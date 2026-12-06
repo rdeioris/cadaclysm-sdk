@@ -57,9 +57,12 @@ static Solid block(double w, double d, double h, double x, double y, double z) {
 // the literals Python's suite pins
 static Result<void> threads_the_table_a_rod_a_tapped_hole_and_a_cosmetic_record() {
     std::vector<bs::ThreadSize> sizes = must(bs::thread_sizes(), "thread_sizes");
-    check(sizes.size() == 108 && sizes.front().designation == "M1" && sizes.back().designation == "1-1/2-12 UNF" &&
-              sizes.back().size == "1-1/2" && sizes.back().family == bs::ThreadFamily::unf && sizes.back().clearance.empty(),
+    check(sizes.size() == 128 && sizes.front().designation == "M1" && sizes[107].designation == "1-1/2-12 UNF" &&
+              sizes[107].size == "1-1/2" && sizes[107].family == bs::ThreadFamily::unf &&
+              sizes[107].clearance.count("medium") == 1 && std::abs(sizes[107].clearance.at("medium") - 1.5312 * 25.4) < 1e-9 &&
+              sizes.back().designation == "R2" && sizes.back().family == bs::ThreadFamily::bspt && sizes.back().clearance.empty(),
           "thread_sizes: " + std::to_string(sizes.size()) + " rows");
+    check(must(bs::thread_size("1/2 NPT"), "1/2 NPT").family == bs::ThreadFamily::npt, "thread_size 1/2 NPT: the npt family");
     bs::ThreadSize m10 = must(bs::thread_size("M10"), "thread_size");
     const std::map<std::string, double> clearance = {{"fine", 10.5}, {"medium", 11.0}, {"coarse", 12.0}};
     check(m10.family == bs::ThreadFamily::iso_metric_coarse && m10.designation == "M10" && m10.size == "M10" && m10.major == 10.0 &&
@@ -114,7 +117,7 @@ static Result<void> threads_the_table_a_rod_a_tapped_hole_and_a_cosmetic_record(
     Solid marked = must(rod.cosmetic_thread(cyl, std::string("m10"), marked_options), "cosmetic_thread");
     std::optional<bs::ThreadRecord> rec = must(marked.thread_record(cyl), "thread_record");
     check(rec && rec->designation == "M10" && rec->major == 10.0 && rec->pitch == 1.5 && rec->length == 8.0 && rec->offset == 1.0 &&
-              !rec->internal && rec->left_handed && rec->reverse && marked.faces() == rod.faces(),
+              !rec->internal && rec->left_handed && rec->reverse && marked.face_count() == rod.face_count(),
           "cosmetic_thread round trip");
     check(must(marked.thread_records(), "thread_records").size() == 1, "thread_records of the marked rod");
     check(!must(rod.thread_record(cyl), "bare thread_record"), "a bare rod has a thread record");

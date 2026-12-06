@@ -3,12 +3,11 @@
 //     import Blacksmith
 //
 //     let outline = try Profile.rect(80, 40).withHole(try Profile.circle(4))
-//     let plate = try Workplane.xy().extrude(outline, 6).solid()
-//     let pin = try Workplane.fromSolid(plate)
-//         .faces(.max(.z)).workplane()
-//         .cylinder(5, 10).solid()                   // seated over the hole, on material
+//     let plate = try Solid.extrude(outline, try Frame.xy(), 6)
+//     let top = try plate.faces().max(.z).one()     // seated over the hole, on material:
+//     let pin = try Solid.cylinder(5, 10).place(try Frame.of(plate.faceFrame(top)))
 //     var part = try plate.join(pin)
-//     let corners = try part.edges.filter { e in   // the plate's own corners: vertical
+//     let corners = try part.edgeRows.filter { e in   // the plate's own corners: vertical
 //         guard let d = e.direction, abs(d.z) > 0.99 else { return false }   // lines
 //         return try e.faces.allSatisfy { try part.faceKind($0) == "plane" }  // between planes
 //     }
@@ -34,11 +33,11 @@
 // same type in Swift-owned memory, safe to outlive the view itself. Strings are copied on the
 // way out and are always safe.
 //
-// The chain mirrors the Rust `Workplane`
-// --------------------------------------
-// A build call (`cuboid`, `cylinder`, `extrude`, `revolve`, ...) makes a fresh `Solid`;
-// combining two solids is explicit -- build the pin as its own solid, then
-// `plate.join(pin)`. Every step throws `BuildError` at once with the library's own text.
+// Building solids
+// ---------------
+// A build call (`Solid.cuboid`, `Solid.cylinder`, `Solid.extrude`, `Solid.revolve`, ...) makes
+// a fresh `Solid`; combining two solids is explicit -- build the pin as its own solid, then
+// `plate.join(pin)`. Every call throws `BuildError` at once with the library's own text.
 //
 // Frames
 // ------
@@ -182,8 +181,8 @@ public func license(_ textOrPath: String) throws {
 /// Set a kernel option, by its name, for the whole process from the next call on:
 /// `"boolean.mesh_budget"`, `"boolean.finest_tolerance"`, `"profile_boolean.point_budget"`,
 /// `"measure.default_accuracy"`, `"step.validation_properties"`,
-/// `"step.validation_accuracy"`, `"tolerance.relative"`, `"tolerance.angular"` or
-/// `"intersect.free_form_exact"`. Throws -- and changes nothing -- for a name that is not
+/// `"step.validation_accuracy"`, `"tolerance.relative"`, `"tolerance.angular"`,
+/// `"intersect.free_form_exact"`, `"boolean.free_form_exact"` or `"boolean.fuzzy_value"`. Throws -- and changes nothing -- for a name that is not
 /// an option or a value it does not take, saying which and what it takes. The step pair stamps
 /// a written STEP part file with each body's measured area, volume and centroid, there for
 /// the kernel that reads the file to check the transfer against; off by default, since it
@@ -192,6 +191,13 @@ public func license(_ textOrPath: String) throws {
 /// take free-form faces too (NURBS, extrusion, revolution and sum faces, held exactly)
 /// rather than send them to the mesh route; off by default, since an exact answer there
 /// costs several times the mesh route's.
+/// `"boolean.free_form_exact"` (0 or 1, default 0) does the same for join, cut, common and split:
+/// their exact route takes free-form faces too, and where it cannot certify a step it
+/// refuses and the mesh route answers, as with it off; off by default, since the attempt
+/// costs time on a free-form body.
+/// `"boolean.fuzzy_value"` (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
+/// section work at the larger of their tolerance and it, so faces, edges and vertices
+/// within it of one another are taken as one.
 public func setOption(_ name: String, _ value: Double) throws {
     if !cadaclysm_blacksmith_option_set(name, value) { throw failure("option '\(name)' refused") }
 }
@@ -217,6 +223,206 @@ public func option(_ name: String) throws -> Double {
     var out: Double = 0
     guard cadaclysm_blacksmith_option_get(name, &out) else { throw failure("no option '\(name)'") }
     return out
+}
+
+/// A part property's value (`Solid.withProperty`, `Assembly.setProperty`): text, a number, or
+/// a calendar date (`YYYY-MM-DD`, checked by the kernel). A string, integer or float literal is
+/// one; a date is `.date("2026-11-29")`.
+public enum PropertyValue: Equatable, Decodable, ExpressibleByStringLiteral, ExpressibleByIntegerLiteral,
+                           ExpressibleByFloatLiteral {
+    case text(String)
+    case number(Double)
+    /// `YYYY-MM-DD`; the kernel refuses one that is not a real day.
+    case date(String)
+
+    public init(stringLiteral value: String) { self = .text(value) }
+    public init(integerLiteral value: Int) { self = .number(Double(value)) }
+    public init(floatLiteral value: Double) { self = .number(value) }
+
+    private enum DateKey: String, CodingKey { case date }
+
+    public init(from decoder: Decoder) throws {
+        if let keyed = try? decoder.container(keyedBy: DateKey.self) {
+            self = .date(try keyed.decode(String.self, forKey: .date))
+            return
+        }
+        let single = try decoder.singleValueContainer()
+        if let n = try? single.decode(Double.self) {
+            self = .number(n)
+        } else {
+            self = .text(try single.decode(String.self))
+        }
+    }
+
+    /// The value as the JSON the kernel reads: a string, a number, or `{"date": "..."}`. A
+    /// number that is not finite goes as `null`, which the kernel refuses.
+    var json: String {
+        switch self {
+        case .text(let t): return jsonString(t)
+        case .number(let n): return jsonNumber(n)
+        case .date(let d): return "{\"date\": \(jsonString(d))}"
+        }
+    }
+}
+
+/// `text` as a JSON string, quoted and escaped.
+private func jsonString(_ text: String) -> String {
+    var out = "\""
+    for u in text.unicodeScalars {
+        switch u {
+        case "\"": out += "\\\""
+        case "\\": out += "\\\\"
+        case _ where u.value < 0x20: out += String(format: "\\u%04x", u.value)
+        default: out.unicodeScalars.append(u)
+        }
+    }
+    return out + "\""
+}
+
+/// `n` as a JSON number, `null` when not finite (refused by the kernel).
+private func jsonNumber(_ n: Double) -> String { n.isFinite ? "\(n)" : "null" }
+
+/// A physical material (`materials()`, `material(_:)`): `density` in kg/m^3, the moduli in
+/// Pa, `thermalExpansion` in 1/K; nil when unknown.
+public struct PhysicalMaterial: Decodable, Equatable {
+    public let name: String
+    public let density: Double
+    public let youngsModulus: Double?
+    public let poissonRatio: Double?
+    public let yieldStrength: Double?
+    public let thermalExpansion: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case name, density
+        case youngsModulus = "youngs_modulus"
+        case poissonRatio = "poisson_ratio"
+        case yieldStrength = "yield_strength"
+        case thermalExpansion = "thermal_expansion"
+    }
+}
+
+/// Every physical material: the built-in table (steels, aluminiums, titanium, brass, copper,
+/// ABS, PLA, PETG, nylons, woods; typical handbook values) less any a user material shadows,
+/// then the user materials in the order they were defined.
+public func materials() throws -> [PhysicalMaterial] {
+    let text = try ownedText(cadaclysm_blacksmith_materials(), "materials")
+    return try JSONDecoder().decode([PhysicalMaterial].self, from: Data(text.utf8))
+}
+
+/// The physical material called `name` (any case; `steel`, `aluminium`, `stainless steel`,
+/// `titanium`, `nylon`, `brass`, `copper` name a representative built-in), a user one before a
+/// built-in. Throws (`material: ...`) for an unknown name.
+public func material(_ name: String) throws -> PhysicalMaterial {
+    let text = try ownedText(cadaclysm_blacksmith_material(name), "material")
+    return try JSONDecoder().decode(PhysicalMaterial.self, from: Data(text.utf8))
+}
+
+/// Define (or redefine) a user material, process-wide: `density` in kg/m^3, the moduli in Pa,
+/// `thermalExpansion` in 1/K. It shadows a built-in of the same name; a part whose `material`
+/// property names it weighs by its density. Throws (`define_material: ...`) for a figure out of
+/// range.
+public func defineMaterial(_ name: String, density: Double, youngsModulus: Double? = nil, poissonRatio: Double? = nil,
+                           yieldStrength: Double? = nil, thermalExpansion: Double? = nil) throws {
+    var json = "{\"name\": \(jsonString(name)), \"density\": \(jsonNumber(density))"
+    for (key, value) in [("youngs_modulus", youngsModulus), ("poisson_ratio", poissonRatio),
+                         ("yield_strength", yieldStrength), ("thermal_expansion", thermalExpansion)] {
+        if let value { json += ", \"\(key)\": \(jsonNumber(value))" }
+    }
+    json += "}"
+    guard cadaclysm_blacksmith_define_material(json) else { throw failure("define_material") }
+}
+
+/// Remove the user material `name`; whether there was one (a built-in it shadowed shows again;
+/// a built-in cannot be removed).
+@discardableResult
+public func forgetMaterial(_ name: String) throws -> Bool {
+    let had = cadaclysm_blacksmith_forget_material(name)
+    if !had && !lastError().isEmpty { throw failure("forget_material") }
+    return had
+}
+
+/// Part properties as the kernel writes them, a JSON object.
+private func propertyMap(_ text: String) throws -> [String: PropertyValue] {
+    try JSONDecoder().decode([String: PropertyValue].self, from: Data(text.utf8))
+}
+
+/// One row of `Assembly.bom`.
+public struct BomRow: Decodable, Equatable {
+    /// `1`, `2`, or `1.1` under an indented bill's sub-assembly.
+    public let item: String
+    public let level: Int
+    public let quantity: Int
+    /// `part` or `assembly`.
+    public let kind: String
+    public let properties: [String: PropertyValue]
+    /// Kg for a model in millimetres; nil when unknown (a line in `notes` says why).
+    public let unitMass: Double?
+    public let totalMass: Double?
+
+    private enum CodingKeys: String, CodingKey {
+        case item, level, quantity, kind, properties
+        case unitMass = "unit_mass"
+        case totalMass = "total_mass"
+    }
+}
+
+/// `Assembly.bom`: a bill of materials.
+public struct Bom: Decodable, Equatable {
+    public let mode: String
+    /// The properties a CSV shows.
+    public let columns: [String]
+    public let rows: [BomRow]
+    public let notes: [String]
+}
+
+/// One unit word `Units.list()` gives: `mm`, a `length`, 0.001 metres.
+public struct UnitWord: Decodable, Equatable {
+    /// The word: `mm cm m in ft deg rad` first, then mass, time, force, pressure, energy and power
+    /// words (`kg s N Pa J W` ...).
+    public let name: String
+    /// `length`, `angle`, `mass`, `time`, `force`, `pressure`, `energy`, `power`, ...
+    public let quantity: String
+    /// The SI amount one is (metres, radians, kilograms, seconds, ...).
+    public let si: Double
+}
+
+/// Unit conversion, unit expressions and formatting, with no document: the parser
+/// `Document.eval` reads `3 in` with, on its own (OCCT's `UnitsAPI`, Fusion's `UnitsManager`).
+///
+/// A unit text is unit words -- `mm cm m in ft` (lengths), `deg rad` (angles) -- each with an
+/// optional integer power, joined by `*` or `/`: `"mm"`, `"in^3"`, `"mm^2"`, `"deg/mm"`. Numbers in
+/// the SDK's own calls carry no unit (they are in model units); these convert at the edges.
+public enum Units {
+    /// `value` in `from` as a number in `to` (`convert(1, "in", "mm")` is 25.4). Throws
+    /// (`convert: ...`) for a unit that does not read and for two units of different dimensions.
+    public static func convert(_ value: Double, _ from: String, _ to: String) throws -> Double {
+        var out: Double = 0
+        guard cadaclysm_blacksmith_units_convert(value, from, to, &out) else { throw failure("convert") }
+        return out
+    }
+
+    /// `text`, a unit expression with no names (`"1 in + 3 mm"`, `"2 mm * 3 mm"`, `"pi * 1 rad"`),
+    /// as a number in `unit`. A bare number is in `unit` already (`evaluate("2 + 1 in", "in")` is
+    /// 3). Throws (`evaluate: ...`) with the parser's words, for a name, or for a result of
+    /// another dimension.
+    public static func evaluate(_ text: String, _ unit: String) throws -> Double {
+        var out: Double = 0
+        guard cadaclysm_blacksmith_units_evaluate(text, unit, &out) else { throw failure("evaluate") }
+        return out
+    }
+
+    /// `value` (a number in `unit`) with `precision` decimals and the unit: `"12.700 mm"`; a
+    /// negative `precision` writes the shortest text that reads back to the same number.
+    public static func format(_ value: Double, _ unit: String, precision: Int = 3) throws -> String {
+        guard let p = Int32(exactly: precision) else { throw BuildError("format: precision \(precision) out of range") }
+        return try ownedText(cadaclysm_blacksmith_units_format(value, unit, p), "format")
+    }
+
+    /// The unit words, in the kernel's order (`mm` first).
+    public static func list() throws -> [UnitWord] {
+        let text = try ownedText(cadaclysm_blacksmith_units_list(), "units_list")
+        return try JSONDecoder().decode([UnitWord].self, from: Data(text.utf8))
+    }
 }
 
 /// One line about the license the library is running under: the license line, or, without
@@ -821,6 +1027,99 @@ public final class Profile {
         return try Profile(cadaclysm_blacksmith_profile_spline(flat, points.count, d, weights, closed))
     }
 
+    /// The planar curve of `degree` (1 to 7) through `points` in order, chord-length parameters
+    /// (OCCT's `Geom2dAPI_Interpolate`), as a one-segment profile -- the same interpolation as
+    /// `NurbsCurve.through`, in the plane. `closed` makes it periodic, smooth through its own
+    /// start, and the profile closes on itself; open, it starts on the first point and ends on the
+    /// last, and `startTangent` / `endTangent` are the directions it leaves and arrives along
+    /// (their length does not matter). Throws (`profile_through: ...`) for a degree out of range,
+    /// too few points, a point not finite or repeating the one before, end tangents on a closed
+    /// curve.
+    public static func through(_ points: [SIMD2<Double>], degree: Int = 3, closed: Bool = false,
+                               startTangent: SIMD2<Double>? = nil, endTangent: SIMD2<Double>? = nil) throws -> Profile {
+        let w = "profile_through"
+        let flat: [Double] = points.flatMap { [$0.x, $0.y] } + [0]  // the extra 0 is never read: a real pointer when empty
+        let d = try index32(degree, "\(w): degree")
+        let start: [Double]? = startTangent.map { [$0.x, $0.y] }
+        let end: [Double]? = endTangent.map { [$0.x, $0.y] }
+        return try Profile(cadaclysm_blacksmith_profile_through(flat, points.count, d, closed, start, end), w)
+    }
+
+    /// A planar curve of `degree` (1 to 7) within `tolerance` of every point, through the first and
+    /// the last -- least squares with as few control points as reach the tolerance (OCCT's
+    /// `Geom2dAPI_PointsToBSpline`), the algorithm of `NurbsCurve.fit` -- as a one-segment open
+    /// profile, with its `error`, the largest distance from a point to it. Throws
+    /// (`profile_fit: ...`) for a degree out of range, a tolerance not positive, too few points, a
+    /// tolerance that cannot be reached.
+    public static func fit(_ points: [SIMD2<Double>], degree: Int = 3, tolerance: Double = 1e-3) throws
+        -> (profile: Profile, error: Double)
+    {
+        let w = "profile_fit"
+        let flat: [Double] = points.flatMap { [$0.x, $0.y] } + [0]  // the extra 0 is never read: a real pointer when empty
+        let d = try index32(degree, "\(w): degree")
+        var error = 0.0
+        let profile = try Profile(cadaclysm_blacksmith_profile_fit(flat, points.count, d, tolerance, &error), w)
+        return (profile, error)
+    }
+
+    /// The planar curve of the formulas `x`, `y` over `t` = (t0, t1) as a one-segment profile --
+    /// closed on itself where its ends meet -- with its `error`, the fit's largest deviation from
+    /// the formulas. The formulas, units (angles in radians) and settings are
+    /// `NurbsCurve.fromEquation`'s; throws (`profile_equation: ...`) as it does.
+    public static func equation(_ x: String, _ y: String = "0", t: (Double, Double) = (0, 1), paramsJSON: String? = nil,
+                                tolerance: Double? = 1e-4, degree: Int = 3, closed: Bool? = nil, maxPoints: Int = 0,
+                                variable: String = "t") throws -> (profile: Profile, error: Double) {
+        let w = "profile_equation"
+        let d = try index32(degree, "\(w): degree")
+        let m = try index32(maxPoints, "\(w): max_points")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        let c: Int32 = closed.map { $0 ? 1 : 0 } ?? -1
+        var error = 0.0
+        let h = x.withCString { cx in
+            y.withCString { cy in
+                variable.withCString { cv in
+                    withOptionalText(params) { cp in
+                        cadaclysm_blacksmith_profile_equation(cx, cy, cv, t.0, t.1, cp, unsetTolerance(tolerance), d, c, m, &error)
+                    }
+                }
+            }
+        }
+        return (try Profile(h, w), error)
+    }
+
+    /// The medial axis of this closed region, holes allowed (OCCT's `BRepMAT2d`): the points inside
+    /// it with two or more nearest boundary points, as branches between junctions and ends -- a
+    /// convex corner (radius 0), a junction, or the centre of a boundary arc curving round the
+    /// material. Every point lies on the axis to rounding, with its radius (its distance to the
+    /// boundary); each branch's spline is fitted to its points within `tolerance` (nil: the
+    /// profile's effective tolerance). Throws (`profile_medial_axis: ...`) for a region whose loops
+    /// cross.
+    public func medialAxis(tolerance: Double? = nil) throws -> [MedialBranch] {
+        guard let axis = cadaclysm_blacksmith_profile_medial_axis(handle, unsetTolerance(tolerance)) else {
+            throw failure("profile_medial_axis")
+        }
+        // Every branch read, then the axis freed at once: it never escapes.
+        defer { cadaclysm_blacksmith_medial_axis_free(axis) }
+        let count = cadaclysm_blacksmith_medial_axis_count(axis)
+        var out: [MedialBranch] = []
+        out.reserveCapacity(Int(count))
+        for i in 0..<count {
+            let n = cadaclysm_blacksmith_medial_axis_branch_points(axis, i, nil, 0)
+            if n < 0 { throw failure("medial_axis_branch_points") }
+            var buf = [Double](repeating: 0, count: 3 * Int(n) + 1)
+            guard cadaclysm_blacksmith_medial_axis_branch_points(axis, i, &buf, UInt32(n)) == n else {
+                throw failure("medial_axis_branch_points")
+            }
+            var error = 0.0
+            let curve = try Profile(cadaclysm_blacksmith_medial_axis_branch_curve(axis, i, &error), "medial_axis_branch_curve")
+            let points = (0..<Int(n)).map { SIMD2(buf[3 * $0], buf[3 * $0 + 1]) }
+            let radii = (0..<Int(n)).map { buf[3 * $0 + 2] }
+            out.append(MedialBranch(points: points, radii: radii, curve: curve, error: error,
+                                    closed: points.count > 2 && points.first == points.last))
+        }
+        return out
+    }
+
     /// Start drawing an outline segment by segment at `start`; see `Path`.
     public static func path(_ start: SIMD2<Double>) throws -> Path {
         try Path(start)
@@ -998,6 +1297,15 @@ public final class Profile {
         }
         if !ok { throw failure("profile_beziers") }
         return Array(out[0..<(16 * n)])
+    }
+
+    /// Per Bezier of `beziers()`, the segment of this profile it came from (an arc split into
+    /// several Beziers repeats its index); one per sixteen numbers.
+    public func bezierSegments() throws -> [UInt32] {
+        let n = Int(cadaclysm_blacksmith_profile_bezier_count(handle))
+        var out = [UInt32](repeating: 0, count: n + 1)
+        if !cadaclysm_blacksmith_profile_bezier_segments(handle, &out) { throw failure("profile_bezier_segments") }
+        return Array(out[0..<n])
     }
 
     /// This profile closed -- the forge's sketch "close": where its last segment stops short
@@ -1520,6 +1828,15 @@ public final class SweepPath {
         return SweepPath(handle: try checked(raw, "sweep_path_along"))
     }
 
+    /// The path the chain `chain` runs along: a straight piece a straight piece, a piece on a
+    /// circle (within `tolerance`) an exact arc, and any other piece fitted with 3D biarcs -- arcs
+    /// tangent to each other and to the curve at both ends -- halved until each is within
+    /// `tolerance` (nil: the tolerance the chain was made at). Corners are the chain's own.
+    public static func alongComposite(_ chain: CompositeCurve, tolerance: Double? = nil) throws -> SweepPath {
+        let raw = withExtendedLifetime(chain) { cadaclysm_blacksmith_sweep_path_along_composite(chain.handle, unsetTolerance(tolerance)) }
+        return SweepPath(handle: try checked(raw, "sweep_path_along_composite"))
+    }
+
     func live() throws -> OpaquePointer {
         guard let handle else { throw BuildError("sweep_path: closed") }
         return handle
@@ -1537,7 +1854,7 @@ public final class SweepPath {
     }
 
     /// Turn `angle` radians about the axis through `centre` with direction `axis` (need not
-    /// be unit); `angle` must be in `(0, 2 pi]`.
+    /// be unit); `angle` must be in `[-2 pi, 0)` or `(0, 2 pi]`; a negative angle turns the other way.
     @discardableResult
     public func arc(_ centre: SIMD3<Double>, _ axis: SIMD3<Double>, _ angle: Double) throws -> SweepPath {
         let ok = cadaclysm_blacksmith_sweep_path_arc(try live(), centre.x, centre.y, centre.z,
@@ -1882,7 +2199,7 @@ public final class FemMesh: NativeMemoryOwner {
     /// geometry. The reader's `cadaclysm_node_fem_mesh` sets it for a node with no brep.
     public var fromMesh: Bool { raw.from_mesh }
 
-    /// The smallest interior angle of any triangle, in degrees. There is always one: a solid that
+    /// The smallest interior angle of any triangle, in radians. There is always one: a solid that
     /// meshed to no triangles is a refusal, not a mesh.
     public var minAngle: Double { raw.min_angle }
 
@@ -2050,13 +2367,27 @@ public final class Solid {
     /// similarity, and on every solid neither call made.
     public private(set) var inexactTrims = 0
 
+    /// How many surfaces the `convertToRevolution` call that made this solid rewrote; 0 on every
+    /// solid that call did not make.
+    public private(set) var converted = 0
+
     /// The largest distance from the sheet to what it was fitted to, on the sheets `sweepRail`,
     /// `sweepTwoRails`, `edgeSurface`, `networkSurface` and `filletSurfaces` make; nil on every
     /// other solid.
     public fileprivate(set) var sheetError: Double?
 
-    /// How well the patch `nSidedPatch` made meets its neighbours; nil on every other solid.
+    /// How well the patch `nSidedPatch` or `nSidedPatchGuided` made meets its neighbours; nil on
+    /// every other solid.
     public fileprivate(set) var patchReport: PatchReport?
+
+    /// How well the sheet `loftMatched` (start, end) or `networkSurfaceMatched` (its four sides)
+    /// made meets the faces it was matched to, all 0 where free; nil on every other solid.
+    public fileprivate(set) var matchReport: [Continuity]?
+
+    /// How far `Morph.solid`'s refit strays from the true morph (0 where exact), or the surface's
+    /// largest deviation from the formulas on a solid from `fromEquation` or `fromHeight`; nil on
+    /// every other solid.
+    public fileprivate(set) var fitError: Double?
 
     init(_ raw: OpaquePointer?, _ what: String = "solid") throws {
         handle = try checked(raw, what)
@@ -2193,6 +2524,14 @@ public final class Solid {
     /// A sphere of radius `r` about the origin.
     public static func sphere(_ r: Double) throws -> Solid {
         try Solid(cadaclysm_blacksmith_sphere(r))
+    }
+
+    /// An ellipsoid of semi-axes `rx`, `ry`, `rz` along x, y and z about the origin
+    /// (FeatureScript's `fEllipsoid`): the unit sphere stretched, exact, its one face a rational
+    /// NURBS (equal radii give the sphere itself). Throws (`ellipsoid: ...`) for a radius that is
+    /// not positive and finite.
+    public static func ellipsoid(_ rx: Double, _ ry: Double, _ rz: Double) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_ellipsoid(rx, ry, rz))
     }
 
     /// A torus about the z axis: `major` to the tube's centre, `minor` the tube's radius.
@@ -2343,6 +2682,55 @@ public final class Solid {
         try Solid(cadaclysm_blacksmith_sweep_open(profile.handle, frame.values, try path.live()))
     }
 
+    /// `profile` on `frame` extruded as a CAD feature (Fusion's extents, SOLIDWORKS' end
+    /// conditions), Python's `Solid.extrude_feature`: each side of `spec` ends at a distance,
+    /// through all, up to next, a face, a body, a vertex or a plane; it may start off the profile or
+    /// on a face, have thin walls, and join, cut or intersect `target` in one call. Faces and bodies
+    /// are read off `bound` (nil: the target); `target` nil for a new body. Ends on a plane are exact
+    /// caps; a cylinder, sphere or torus face, a body or the next change cut a long tool down by
+    /// booleans, keeping the piece holding the start. `tolerance` nil is the inputs' effective
+    /// tolerance. Throws (`extrude_feature: ...`) for an operation with no target, an extent with no
+    /// body to read, a face past the end, a plane holding the sweep, a face on another surface, a
+    /// bound never met, an open chain without thin walls.
+    public static func extrudeFeature(_ profile: Profile, _ frame: Frame, _ spec: FeatureSpec, target: Solid? = nil,
+                                      bound: Solid? = nil, tolerance: Double? = nil) throws -> Solid {
+        let values = try frameValues(frame.values)
+        return try withExtendedLifetime((profile, target, bound)) {
+            try Solid(cadaclysm_blacksmith_extrude_feature(profile.handle, values, spec.raw, try target?.h(), try bound?.h(),
+                                                           unsetTolerance(tolerance)), "extrude_feature")
+        }
+    }
+
+    /// `profile` on `frame` revolved as a feature about the axis through the sketch points `a` and
+    /// `b` (as `revolveInPlane`), Python's `Solid.revolve_feature`: side one turns right-handed about
+    /// `b - a`, side two the other way, distances angles in radians. Through all is a full turn; a
+    /// vertex, or a plane or planar face holding the axis, ends it at the exact angle; any other end
+    /// is side one's, side two then an angle or none. Offsets and start options are refused. Throws
+    /// (`revolve_feature: ...`).
+    public static func revolveFeature(_ profile: Profile, _ frame: Frame, _ a: SIMD2<Double>, _ b: SIMD2<Double>,
+                                      _ spec: FeatureSpec, target: Solid? = nil, bound: Solid? = nil,
+                                      tolerance: Double? = nil) throws -> Solid {
+        let values = try frameValues(frame.values)
+        return try withExtendedLifetime((profile, target, bound)) {
+            try Solid(cadaclysm_blacksmith_revolve_feature(profile.handle, values, [a.x, a.y, b.x, b.y], spec.raw,
+                                                           try target?.h(), try bound?.h(), unsetTolerance(tolerance)),
+                      "revolve_feature")
+        }
+    }
+
+    /// `profile` on `frame` swept along `path` as a feature (as `sweep`), Python's
+    /// `Solid.sweep_feature`: side one `.none` for the whole path, or up to a face, a body, the next
+    /// change or a plane along it -- OCCT's pipe feature up to a face; no second side, start option
+    /// or offset. `path` is only borrowed. Throws (`sweep_feature: ...`).
+    public static func sweepFeature(_ profile: Profile, _ frame: Frame, _ path: SweepPath, _ spec: FeatureSpec,
+                                    target: Solid? = nil, bound: Solid? = nil, tolerance: Double? = nil) throws -> Solid {
+        let values = try frameValues(frame.values)
+        return try withExtendedLifetime((profile, path, target, bound)) {
+            try Solid(cadaclysm_blacksmith_sweep_feature(profile.handle, values, try path.live(), spec.raw, try target?.h(),
+                                                         try bound?.h(), unsetTolerance(tolerance)), "sweep_feature")
+        }
+    }
+
     /// A circle of `radius` swept along `path`, square to its start: a rod,
     /// or with a positive `thickness` a tube whose walls are that thick. `path` is only
     /// borrowed, as by `sweep`.
@@ -2366,6 +2754,44 @@ public final class Solid {
 
     static func face(_ profile: Profile, raw frame: [Double]) throws -> Solid {
         try Solid(cadaclysm_blacksmith_face(profile.handle, try frameValues(frame)))
+    }
+
+    /// The draft sheet of `profile` drawn on `frame` (OCCT's `BRepOffsetAPI_MakeDraft`): the curve,
+    /// open or closed, swept along the frame's z while leaning `angle` radians out of it to the
+    /// right of its walk (outward for a closed curve walked counter-clockwise; in, when negative)
+    /// -- exact walls, a plane off a line and a cone off an arc, straight corners mitred. Without
+    /// `stop` the walls run `length` (back along -z when negative); with a closed `stop` body they
+    /// run along z (back when `length` is negative) until they enter it, and only the walls still
+    /// reaching back to the curve are kept. `tolerance` nil is the inputs' effective tolerance.
+    /// Throws (`draft_sheet: ...`) for an angle of a right angle or more, a length of zero without
+    /// a stop, a draft that closes the curve, a stop body behind the curve's plane or never
+    /// reached.
+    public static func draftSheet(_ profile: Profile, _ frame: Frame, _ angle: Double, length: Double = 0, stop: Solid? = nil,
+                                  tolerance: Double? = nil) throws -> Solid {
+        let values = try frameValues(frame.values)
+        return try withExtendedLifetime((profile, stop)) {
+            try Solid(cadaclysm_blacksmith_draft_sheet(profile.handle, values, angle, length, try stop?.h(), unsetTolerance(tolerance)),
+                      "draft_sheet")
+        }
+    }
+
+    /// `spine` (a closed profile on `frame`, holes allowed) evolved by `profile` (OCCT's
+    /// `BRepOffsetAPI_MakeEvolved`): `profile` is drawn in the spine's offset plane, its x the
+    /// distance out from the spine's boundary (negative inside) and its y the height along the
+    /// frame's z, its sides straight. Every side sweeps a band -- the spine offset to the side's
+    /// start ruled to the spine offset to its end. `closed` reads the profile as a closed region and
+    /// returns the closed solid; otherwise the bands come back as a shell. `join` `.sharp` mitres
+    /// the spine's corners at every offset, `.round` rounds the ones the offset pulls apart (that
+    /// needs the profile wholly on one side of a spine with corners). `tolerance` nil is the
+    /// inputs' effective tolerance. Throws (`evolved: ...`) for a profile side that is not a line,
+    /// an offset along the profile that changes the spine's shape.
+    public static func evolved(_ spine: Profile, _ frame: Frame, _ profile: Profile, closed: Bool = true, join: EvolvedJoin = .sharp,
+                               tolerance: Double? = nil) throws -> Solid {
+        let values = try frameValues(frame.values)
+        return try withExtendedLifetime((spine, profile)) {
+            try Solid(cadaclysm_blacksmith_evolved(spine.handle, values, profile.handle, closed, join.rawValue, unsetTolerance(tolerance)),
+                      "evolved")
+        }
     }
 
     // MARK: Faces and sheets
@@ -2520,6 +2946,135 @@ public final class Solid {
         }
     }
 
+    /// This solid with its faces divided along their own isolines, still one closed body with
+    /// more faces (OCCT's `ShapeUpgrade_ShapeDivide*`). `.closed` cuts every face that goes all
+    /// the way round its surface into `figure` pieces (a whole 2 to 64; nil: 2) along each
+    /// direction it closes -- a cylinder's wall in halves, a torus in quarters; `.angle` cuts every
+    /// face of a cylinder, cone, sphere, torus or surface of revolution turning further than
+    /// `figure` radians round its axis into equal turns; `.area` cuts every face larger than
+    /// `figure` into a grid of pieces no larger, as square as the face allows; `.continuity` cuts
+    /// every face whose surface is only C0 inside it there, so each piece is C1 (`figure` unused).
+    /// Every cut is the surface's exact isoline, and an edge a cut ends on is split on both its
+    /// faces. A face whose cuts would run into a pole (a sphere's meridians, a cone's rulings to
+    /// its apex) is left whole. Each piece keeps its face's colour and attributes; the first keeps
+    /// its id, the others get new ids whose origin is the face. `tolerance` nil is the solid's
+    /// effective tolerance. Throws for `.angle` or `.area` with no figure, a figure out of range,
+    /// or a body that is not a manifold.
+    public func divideFaces(_ how: Divide, _ figure: Double? = nil, tolerance: Double? = nil) throws -> Solid {
+        var f = 0.0
+        if let figure {
+            f = figure
+        } else if how == .closed {
+            f = 2
+        } else if how != .continuity {
+            throw BuildError("divide_faces: .\(how) needs a figure")
+        }
+        return try Solid(cadaclysm_blacksmith_solid_divide_faces(try h(), how.rawValue, f, tolerance ?? 0), "divide_faces")
+    }
+
+    /// This solid with its small solids healed away (OCCT's `ShapeFix_FixSmallSolid`): each
+    /// closed lump -- an edge-connected run of faces -- with less volume than `volume`, or
+    /// narrower than `width` (twice its volume over its area: a slab's thickness), removed, merged
+    /// into the solid it touches (kept where it touches none), or merged where it can and removed
+    /// elsewhere, as `mode` says. A merge is the exact union with the solid, not small itself,
+    /// whose boundary comes within `tolerance` of it (the nearest, then the largest), and must come
+    /// out one closed solid. An open sheet is never small. At least one of `volume` and `width`
+    /// must be given. Gives the healed solid and how many small solids were removed, merged and
+    /// kept; kept faces keep their colours, ids and attributes. `tolerance` nil is the solid's
+    /// effective tolerance. Throws for no threshold or a body whose every solid is small.
+    public func healSmallSolids(volume: Double? = nil, width: Double? = nil, mode: SmallSolidMode = .mergeElseRemove,
+                                tolerance: Double? = nil) throws -> SmallSolidsHealed {
+        var counts = [UInt32](repeating: 0, count: 3)
+        let v = volume ?? Double.nan
+        let w = width ?? Double.nan
+        let out = try Solid(cadaclysm_blacksmith_solid_heal_small_solids(try h(), v, w, mode.rawValue, tolerance ?? 0, &counts),
+                            "heal_small_solids")
+        return SmallSolidsHealed(solid: out, removed: Int(counts[0]), merged: Int(counts[1]), kept: Int(counts[2]))
+    }
+
+    /// This solid rebuilt with sub-shapes replaced or removed, every face that uses one rebuilt
+    /// with it so the shared topology stays one (OCCT's `BRepTools_ReShape`). Faces are indices,
+    /// edges indices into `edges`, vertices indices into the vertex list (`vertexCount`), all of
+    /// this solid as it is. `removeFaces` leaves their edges open on their neighbours; each
+    /// (face, sheet) of `replaceFaces` puts the sheet's faces in its place, each rim edge of the
+    /// sheet running where an edge of the face ran becoming that edge. `removeEdges` joins the two
+    /// faces either side of each into one -- only faces on one surface (a split put back); each
+    /// (edge, curve) of `replaceEdges` gives the edge that curve on every face, between its two
+    /// vertices. `removeVertices` joins the two edges at each into one -- only edges on one curve;
+    /// each (vertex, point) of `replaceVertices` moves it there, every edge ending at it with it,
+    /// refused off any of its faces. Vertices go first, then edges, then faces. A kept face keeps
+    /// its colour, id and attributes; a sheet's faces and a joined face take the face they replace.
+    /// `tolerance` nil is the solid's effective tolerance. Throws for nothing asked, an index out
+    /// of range, a sub-shape named twice, an edge changed whose vertex changes too, and each
+    /// refusal above.
+    public func reshape(removeFaces: [Int] = [], replaceFaces: [(Int, Solid)] = [], removeEdges: [Int] = [],
+                        replaceEdges: [(Int, NurbsCurve)] = [], removeVertices: [Int] = [],
+                        replaceVertices: [(Int, SIMD3<Double>)] = [], tolerance: Double? = nil) throws -> Solid {
+        let rf = try indices32(removeFaces, "reshape: face")
+        let pf = try indices32(replaceFaces.map { $0.0 }, "reshape: face")
+        let sheetOwners: [Solid] = replaceFaces.map { $0.1 }
+        let sheets: [OpaquePointer?] = try sheetOwners.map { try $0.h() } + [nil]
+        let re = try indices32(removeEdges, "reshape: edge")
+        let pe = try indices32(replaceEdges.map { $0.0 }, "reshape: edge")
+        let curveOwners: [NurbsCurve] = replaceEdges.map { $0.1 }
+        let curves: [OpaquePointer?] = curveOwners.map { $0.handle } + [nil]
+        let rv = try indices32(removeVertices, "reshape: vertex")
+        let pv = try indices32(replaceVertices.map { $0.0 }, "reshape: vertex")
+        var points: [Double] = []
+        for (_, p) in replaceVertices {
+            points.append(p.x)
+            points.append(p.y)
+            points.append(p.z)
+        }
+        points.append(0)
+        let me = try h()
+        let tol = tolerance ?? 0
+        return try withExtendedLifetime((sheetOwners, curveOwners)) {
+            try Solid(cadaclysm_blacksmith_solid_reshape(me, rf, rf.count, pf, sheets, pf.count, re, re.count, pe, curves, pe.count,
+                                                         rv, rv.count, pv, points, pv.count, tol),
+                      "reshape")
+        }
+    }
+
+    /// This solid with the faces at `faces` replaced by face `targetFace` of `target` -- its
+    /// surface, trimmed to fit (Fusion's `ReplaceFaceFeatures`). The faces go; every face beside
+    /// them is grown or cut back on its own surface until it meets the target's surface -- the
+    /// edge it shared with them becomes the exact curve the two surfaces meet on, and each
+    /// straight edge running up to it is carried along its line -- and the target's surface,
+    /// trimmed by those new edges, closes the solid, facing the way the replaced faces faced. A
+    /// box's top replaced by a slanted plane is the box cut (or grown) to the plane; by a sphere,
+    /// a domed box. A NURBS face beside them too small to reach the target is grown past its side
+    /// first. The new face is the last face of the result and takes the first replaced face's
+    /// colour, id and attributes; the others keep theirs, in their order. `tolerance` nil is the
+    /// bodies' effective tolerance. Throws for no faces or one this solid has not, a solid that is
+    /// not closed, a target face the target has not, an edge to carry that is not straight, an
+    /// edge the target cuts back past its far end, a target the faces beside never reach or meet
+    /// in no curve, a target cutting through any other edge of the solid, and a result that does
+    /// not close.
+    public func replaceFaces(_ faces: [Int], _ target: Solid, targetFace: Int = 0, tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "replace_faces: face")
+        let tf = try index32(targetFace, "replace_faces: target_face")
+        return try withExtendedLifetime(target) {
+            try Solid(cadaclysm_blacksmith_solid_replace_faces(try h(), which, which.count, try target.h(), tf, tolerance ?? 0),
+                      "replace_faces")
+        }
+    }
+
+    /// This body with faces `faceA` and `faceB` extended -- or cut back -- until they meet
+    /// (Rhino's `Brep.ExtendBrepFacesToConnect`): on each, the free edge nearest the other face's
+    /// surface is moved onto that surface, the straight edges beside it carried along their lines
+    /// to it, the edge itself the exact curve the two surfaces meet on; where the two new edges
+    /// have the same ends the faces share one edge there, joined. Every face keeps its index,
+    /// colour, id and attributes. `tolerance` nil is the body's effective tolerance. Throws for a
+    /// face the body has not, the same face twice, a face with no free edge, an edge beside the
+    /// moved one that another face shares or that is not straight, an edge cut back past its far
+    /// end, and surfaces that meet in no curve through the moved corners.
+    public func extendFacesToConnect(_ faceA: Int, _ faceB: Int, tolerance: Double? = nil) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_solid_extend_faces_to_connect(try h(), try index32(faceA, "extend_faces_to_connect: face_a"),
+                                                                     try index32(faceB, "extend_faces_to_connect: face_b"), tolerance ?? 0),
+                  "extend_faces_to_connect")
+    }
+
     /// This solid without the faces at `faces` (repeats allowed): the rest keep their
     /// surfaces, loops and curves, in their order, so an index into the result is this one's
     /// with the dropped ones closed up. An open sheet unless nothing was dropped.
@@ -2593,6 +3148,100 @@ public final class Solid {
         let out = try Solid(cadaclysm_blacksmith_solid_convert_to_nurbs(try h(), code, &lost), "solid_convert_to_nurbs")
         out.inexactTrims = Int(lost)
         return out
+    }
+
+    /// This solid with every NURBS face and edge curve outside the caps refitted within them
+    /// (OCCT's `ShapeCustom_BSplineRestriction`), and a `RestrictReport`: a degree no higher than
+    /// `maxDegree`, no more than `maxSegments` spans either way (nil: no cap on either), and
+    /// `continuity` (0 C0, 1 C1, 2 C2) at every interior knot -- what a writer to a format with
+    /// limits needs. Each refit keeps its domain, so every trim still reads its face, and lies
+    /// within `tolerance` of the old geometry (nil: `1e-4` of the body's diagonal), which each
+    /// edge on it records as its `edgeTolerance`; one that no fit within the caps brings within
+    /// it is left and counted as `refused`. Analytic and swept faces have no degree: convert them
+    /// first (`convertToNurbs`). Colours and name kept. Throws for a continuity past 2 or a
+    /// degree cap not above it.
+    public func restrictBsplines(maxDegree: Int? = nil, maxSegments: Int? = nil, continuity: Int = 0,
+                                 tolerance: Double? = nil) throws -> (Solid, RestrictReport) {
+        let degree = maxDegree ?? 0, segments = maxSegments ?? 0
+        guard degree >= 0, segments >= 0, continuity >= 0,
+              degree <= Int(UInt32.max), segments <= Int(UInt32.max), continuity <= Int(UInt32.max) else {
+            throw BuildError("restrict_bsplines: the caps and the continuity must be at least 0")
+        }
+        var report = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_RESTRICT_REPORT))
+        let out = try Solid(cadaclysm_blacksmith_solid_restrict_bsplines(try h(), UInt32(degree), UInt32(segments),
+                                                                         UInt32(continuity), tolerance ?? .nan,
+                                                                         &report), "solid_restrict_bsplines")
+        return (out, RestrictReport(report))
+    }
+
+    /// This solid with every cylinder, cone, sphere and torus rewritten as the exact surface of
+    /// revolution it is (OCCT's `ShapeCustom_ConvertToRevolution`): a line or an arc spun about
+    /// the axis, with the same parameters, so no trim changes. Colours and name kept; the
+    /// result's `converted` says how many surfaces were. `recognize` takes them back
+    /// (`ShapeCustom_SweptToElementary`).
+    public func convertToRevolution() throws -> Solid {
+        var n: UInt32 = 0
+        let out = try Solid(cadaclysm_blacksmith_solid_convert_to_revolution(try h(), &n), "solid_convert_to_revolution")
+        out.converted = Int(n)
+        return out
+    }
+
+    /// This solid through a healing pipeline (OCCT's `ShapeProcess`), and one report record a
+    /// step, parsed (`JSONSerialization`). `steps` is JSON text: a list of steps, or
+    /// `{"name": ..., "steps": [...]}`; a step is `{"op": ..., "name": ...?, parameters}` with
+    /// `op` one of `"sew"` (`tolerance`, `vertex`), `"heal"` (`tolerance`, `edges`, `faces`,
+    /// `holes`), `"recognize"` (`tolerance`), `"convert_to_nurbs"` (`level`: `"procedural"`,
+    /// `"analytic"`, `"all"`), `"convert_to_revolution"` and `"restrict_bsplines"`
+    /// (`max_degree`, `max_segments`, `continuity`, `tolerance`), run in order. Each record has
+    /// `op`, `name` where given, `changed` (what the step changed) and the operator's own
+    /// figures. Throws naming the step for an unknown operator or parameter, a value of the
+    /// wrong kind, or a step that refuses.
+    public func process(_ steps: String) throws -> (Solid, [[String: Any]]) {
+        var raw: UnsafeMutablePointer<CChar>?
+        let out = try Solid(cadaclysm_blacksmith_solid_process(try h(), steps, &raw), "solid_process")
+        guard let raw else { throw BuildError("solid_process: no report") }
+        defer { cadaclysm_blacksmith_string_free(raw) }
+        let text = String(cString: raw)
+        guard let report = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]] else {
+            throw BuildError("solid_process: the report is not a list of records: \(text)")
+        }
+        return (out, report)
+    }
+
+    /// `process(_:)` with the steps as an array of step dictionaries, written as JSON
+    /// (`JSONSerialization`).
+    public func process(_ steps: [Any]) throws -> (Solid, [[String: Any]]) { try process(json: steps) }
+
+    /// `process(_:)` with the pipeline as a dictionary (`["name": ..., "steps": [...]]`).
+    public func process(_ steps: [String: Any]) throws -> (Solid, [[String: Any]]) { try process(json: steps) }
+
+    private func process(json steps: Any) throws -> (Solid, [[String: Any]]) {
+        guard JSONSerialization.isValidJSONObject(steps) else {
+            throw BuildError("process: the steps are not a JSON list or object")
+        }
+        let data = try JSONSerialization.data(withJSONObject: steps)
+        return try process(String(decoding: data, as: UTF8.self))
+    }
+
+    /// This solid placed by `t` made rigid (OCCT's `BRepTools_PurgeLocations`): the part of `t`
+    /// that scales, shears or mirrors baked into the returned solid, and the proper rigid rest of
+    /// `t` (a rotation with no reflection, and the translation) as a `Transform` -- placing the
+    /// result by it is placing this solid by `t`. A uniform scale or a mirror keeps every
+    /// surface's kind; a non-uniform scale or a shear turns the curved ones into their exact
+    /// NURBS, and the result's `inexactTrims` counts the trims that lost (as `transform`'s). A
+    /// rigid right-handed `t` comes back as itself. Throws for a singular, non-finite or
+    /// non-affine `t`.
+    public func purgePlacement(_ t: Transform) throws -> (Solid, Transform) { try purgePlacement(t.rows) }
+
+    /// `purgePlacement(_:)` with the placement as 16 numbers, row-major.
+    public func purgePlacement(_ matrix: [Double]) throws -> (Solid, Transform) {
+        let matrix = try countedValues(matrix, 16, "purge_placement")
+        var rigid = [Double](repeating: 0, count: 16)
+        var lost: UInt32 = 0
+        let out = try Solid(cadaclysm_blacksmith_solid_purge_placement(try h(), matrix, &rigid, &lost),
+                            "solid_purge_placement")
+        out.inexactTrims = Int(lost)
+        return (out, try Transform(rigid))
     }
 
     // MARK: Booleans
@@ -2814,8 +3463,9 @@ public final class Solid {
 
     // MARK: Asking
 
-    /// How many faces, in the solid's own order; a face index runs to this.
-    public var faces: Int {
+    /// How many faces, in the solid's own order; a face index runs to this. (`faces()` is the
+    /// query root.)
+    public var faceCount: Int {
         get throws {
             let n = cadaclysm_blacksmith_face_count(try h())
             if n == 0 && !lastError().isEmpty { throw failure("face_count") }
@@ -2832,10 +3482,12 @@ public final class Solid {
         return text(raw)
     }
 
-    /// The solid's axis-aligned box, at the same cost whatever its size: its mesh at a
-    /// thousandth of its own extent, in `Double`, so the box is inside the exact one and short
-    /// of it by at most that. Worked out once per solid, apart from the tessellation `mesh`
-    /// caches. `boundsAt` is the box of the mesh at a tolerance you name.
+    /// The solid's exact axis-aligned box, in `Double`, with no mesh: the extremes of its
+    /// edges and curved faces themselves -- tight, a cylinder of radius 3 boxes to exactly ±3
+    /// (a body whose curved-face trims cannot be drawn falls back to its mesh at a thousandth
+    /// of its own extent, inside the exact box by at most that). Worked out once per solid,
+    /// apart from the tessellation `mesh` caches. `boundsAt` is the box of the mesh at a
+    /// tolerance you name.
     public var bounds: (min: SIMD3<Double>, max: SIMD3<Double>) {
         get throws {
             var lo = [Double](repeating: 0, count: 3)
@@ -3311,22 +3963,6 @@ public final class Solid {
         return Beziers64(points: points, weights: weights)
     }
 
-    // MARK: Selecting
-
-    /// The index of the face `selector` picks; throws when none does.
-    public func selectFace(_ selector: Selector) throws -> Int {
-        let h = try h()
-        let index = try index32(selector.index, "select_face")
-        let i: UInt32
-        if let v = selector.direction {
-            i = cadaclysm_blacksmith_select_face(h, selector.kind, [v.x, v.y, v.z], index)
-        } else {
-            i = cadaclysm_blacksmith_select_face(h, selector.kind, nil, index)
-        }
-        if i == none { throw failure("select_face") }
-        return Int(i)
-    }
-
     /// What the solid measures, per unit density: its area, its volume, where its mass sits and how
     /// it resists being spun about that point, each beside a bound on its own error. `accuracy` is
     /// relative; 0 asks for the default, a part in ten million.
@@ -3360,6 +3996,54 @@ public final class Solid {
             throw failure("edge_length")
         }
         return Length(raw)
+    }
+
+    /// Face `face`'s exact area to the relative `accuracy` (0 asks for the default), as a
+    /// `FaceArea` (Onshape's `evArea`, SOLIDWORKS's `IFace2.GetArea`, Fusion's `BRepFace.area`):
+    /// the face taken out alone and measured as `mass` measures a body, so the faces' areas add up
+    /// to the body's within their errors. Not `faceSize` (the face's flattened width and height),
+    /// and not the display mesh's area. Throws (`face_area: ...`) for a face past the end and an
+    /// accuracy that is a NaN or infinite.
+    public func faceArea(_ face: Int, _ accuracy: Double = 0) throws -> FaceArea {
+        var raw = CadaclysmBlacksmithFaceArea()
+        if !cadaclysm_blacksmith_face_area(try h(), try index32(face, "face_area: face"), accuracy, &raw) {
+            throw failure("face_area")
+        }
+        return FaceArea(raw)
+    }
+
+    /// The faces at `faces` taken out as one thin shell of unit areal density and measured to the
+    /// relative `accuracy` (0 asks for the default, as `mass` takes it), as an `AreaMass` (NX's
+    /// `CreateMeasureFaceBuilder`, SOLIDWORKS's mass properties of selected faces, OCCT's
+    /// `BRepGProp::SurfaceProperties` over a face set). Their senses do not matter and they need
+    /// not close; one face's area is `faceArea`'s. Throws (`faces_mass: ...`) for no faces, a face
+    /// past the end or named twice, an accuracy that is a NaN or infinite, and a merge's body.
+    public func facesMass(_ faces: [Int], _ accuracy: Double = 0) throws -> AreaMass {
+        let which = try indices32(faces, "faces_mass: face")
+        var raw = CadaclysmBlacksmithAreaMass()
+        if !cadaclysm_blacksmith_faces_mass(try h(), which, which.count, accuracy, &raw) {
+            throw failure("faces_mass")
+        }
+        return AreaMass(raw)
+    }
+
+    /// The edges `edges` as one wire of unit length density, each over its `edgeCurve` range,
+    /// measured to the relative `accuracy` (0 asks for the default): the figures
+    /// `NurbsCurve.mass` gives a curve, for a set of edges.
+    public func edgesMass(_ edges: [Edge], _ accuracy: Double = 0) throws -> LengthMass {
+        try edgesMass(edges.map { $0.index }, accuracy)
+    }
+
+    /// `edgesMass` by edge index (the index `edgeLength` takes). Throws (`edges_mass: ...`) for no
+    /// edges, an edge past the end or named twice, an edge with no exact curve, and an accuracy
+    /// that is a NaN or infinite.
+    public func edgesMass(_ edges: [Int], _ accuracy: Double = 0) throws -> LengthMass {
+        let which = try indices32(edges, "edges_mass: edge")
+        var raw = CadaclysmBlacksmithLengthMass()
+        if !cadaclysm_blacksmith_edges_mass(try h(), which, which.count, accuracy, &raw) {
+            throw failure("edges_mass")
+        }
+        return LengthMass(raw)
     }
 
     /// The point `s` along edge `edge` from the start of its own range, its unit tangent there and
@@ -3496,7 +4180,7 @@ public final class Solid {
         return (out[0], SIMD3(out[1], out[2], out[3]), out[4])
     }
 
-    /// Twelve numbers: origin, x, y, z of the workplane on `face` -- its centre, world X laid
+    /// Twelve numbers: origin, x, y, z of the frame on `face` -- its centre, world X laid
     /// onto it (world Y on a face facing close to X) and its outward normal, as `Frame.at`
     /// lays them. `Frame.of` reads them as a `Frame`.
     public func faceFrame(_ face: Int) throws -> [Double] {
@@ -3775,6 +4459,43 @@ public final class Solid {
         try Solid(cadaclysm_blacksmith_without_attribute(try h(), key), "without_attribute")
     }
 
+    // MARK: Part properties: typed part data (written to STEP and .3dm, read by a BOM)
+
+    /// This solid's part properties, by key. Properties are the part's identity --
+    /// `part_number`, `name`, `description`, `revision`, `material`, `vendor` or any key -- kept
+    /// through every verb (a boolean takes its first operand's) and written to STEP on the part's
+    /// product and to `.3dm` as user text.
+    public var properties: [String: PropertyValue] {
+        get throws { try propertyMap(try ownedText(cadaclysm_blacksmith_solid_properties(try h()), "properties")) }
+    }
+
+    /// This solid with part property `key` set to `value` (text, a number, or `.date(...)`), over
+    /// any it had: a new solid. `bom` (0 or `"false"`) leaves the part out of a bill of materials,
+    /// `mass` declares its mass there, `density` (or a known `material`) is its density. Throws
+    /// (`with_property: ...`) for an empty key or a malformed date.
+    public func withProperty(_ key: String, _ value: PropertyValue) throws -> Solid {
+        try withPropertyJson(key, value.json)
+    }
+
+    /// `withProperty` with the value as its JSON text: a string, a number, or
+    /// `{"date": "YYYY-MM-DD"}`.
+    public func withPropertyJson(_ key: String, _ valueJson: String) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_solid_with_property(try h(), key, valueJson), "with_property")
+    }
+
+    /// This solid without part property `key`: a new solid, equal to this one where it had none.
+    public func withoutProperty(_ key: String) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_solid_without_property(try h(), key), "without_property")
+    }
+
+    /// This solid with the part properties a file reader found on its node: `pairs` the node's
+    /// text attributes; those named `part:<key>` (with a `:number` or `:date` suffix) become
+    /// properties, the rest are ignored. A new solid.
+    func withFileProperties(_ pairs: [(String, String)]) throws -> Solid {
+        let json = "[" + pairs.map { "[\(jsonString($0.0)), \(jsonString($0.1))]" }.joined(separator: ", ") + "]"
+        return try Solid(cadaclysm_blacksmith_solid_with_file_properties(try h(), json), "with_file_properties")
+    }
+
     /// Face `face`'s attributes, (key, value) in key order. A face's attributes follow its id:
     /// kept through a verb, and copied to every face that names it as an origin (each piece of
     /// a split face has its parent's). They stay in memory: no file carries them. Throws for a
@@ -3823,10 +4544,236 @@ public final class Solid {
                   "without_face_attribute")
     }
 
+    // MARK: PMI: datums, dimensions, tolerances and notes on faces and edges
+
+    /// This solid's PMI -- datums, dimensions, geometric tolerances and notes on its faces and
+    /// edges -- each the reader's `Pmi`, read as `Scene.pmi`'s are but for the node: every
+    /// target's `node` is 0, a face by its index on this solid, an edge by its index in `edges`;
+    /// no polylines. Authored with `withDatum`, `withDimension`, `withTolerance` and `withNote`,
+    /// or taken from a file by `fromNode`. Every verb that carries face and edge ids carries
+    /// the items: a target follows its face onto every output face lying on it, and an item
+    /// whose every target is gone is dropped. `unitSize`, `unitSecondSize` and `unitArea` are a
+    /// per-unit tolerance's unit (`withPmiUnit`), nil, nil and `""` for a zone over the whole
+    /// feature.
+    public var pmi: [Pmi] {
+        get throws {
+            let h = try h()
+            func number(_ v: Double) -> Double? { v.isNaN ? nil : v }
+            let elements = ["face", "edge", "body"]
+            // The kind code is -1 past the end: an item the count promised and the solid does not
+            // answer ends the list rather than reading as empty strings, as `Scene.pmi` does.
+            return (0..<cadaclysm_blacksmith_pmi_count(h)).prefix { cadaclysm_blacksmith_pmi_kind(h, $0) >= 0 }.map { i -> Pmi in
+                let modifiers = (0..<cadaclysm_blacksmith_pmi_modifier_count(h, i)).map { text(cadaclysm_blacksmith_pmi_modifier(h, i, $0)) }
+                let datums = (0..<cadaclysm_blacksmith_pmi_datum_count(h, i)).map { d -> PmiDatum in
+                    let joined = text(cadaclysm_blacksmith_pmi_datum_modifiers(h, i, d))
+                    return PmiDatum(label: text(cadaclysm_blacksmith_pmi_datum_label(h, i, d)),
+                                    modifiers: joined.isEmpty ? [] : joined.split(separator: ",").map(String.init))
+                }
+                var targets: [PmiTarget] = []
+                for k in 0..<cadaclysm_blacksmith_pmi_target_count(h, i) {
+                    var element: UInt32 = 0, at: UInt32 = 0, side: UInt32 = 0
+                    guard cadaclysm_blacksmith_pmi_target(h, i, k, &element, &at, &side), Int(element) < elements.count else { continue }
+                    targets.append(PmiTarget(node: 0, element: elements[Int(element)], index: Int(at), side: Int(side)))
+                }
+                return Pmi(index: Int(i), kind: text(cadaclysm_blacksmith_pmi_kind_name(h, i)), type: text(cadaclysm_blacksmith_pmi_type(h, i)),
+                           name: text(cadaclysm_blacksmith_pmi_name(h, i)), label: text(cadaclysm_blacksmith_pmi_label(h, i)),
+                           text: text(cadaclysm_blacksmith_pmi_text(h, i)), callout: text(cadaclysm_blacksmith_pmi_callout(h, i)),
+                           value: number(cadaclysm_blacksmith_pmi_value(h, i)), lower: number(cadaclysm_blacksmith_pmi_lower(h, i)),
+                           upper: number(cadaclysm_blacksmith_pmi_upper(h, i)), fit: text(cadaclysm_blacksmith_pmi_fit(h, i)),
+                           modifiers: modifiers, datums: datums, targets: targets,
+                           unitSize: number(cadaclysm_blacksmith_pmi_unit_size(h, i)),
+                           unitSecondSize: number(cadaclysm_blacksmith_pmi_unit_second_size(h, i)),
+                           unitArea: text(cadaclysm_blacksmith_pmi_unit_area(h, i)))
+            }
+        }
+    }
+
+    /// This solid with datum `label` (capital letters: `"A"`, `"AB"`) on face `face`: a new
+    /// solid, tracked if this one was not. Refused past the faces, for a label not capital
+    /// letters and for a letter the solid's datums already use.
+    public func withDatum(_ face: Int, _ label: String) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_with_datum(try h(), try index32(face, "with_datum"), label), "with_datum")
+    }
+
+    /// This solid with a dimension of class `type` -- a size (`"diameter"`, `"radius"`,
+    /// `"thickness"`, `"angular_size"`, ...) or a location (`"linear_distance"`,
+    /// `"angular_location"`, ...) -- on `faces` and `edges` (indices): nominal `value` and the
+    /// signed deviations `lower` and `upper` (nil: no bound), lengths in the solid's units, an
+    /// angular class's in radians. A location's first `originCount` targets (faces, then edges)
+    /// are its origin, the rest its other end. Refused for an unknown class, no target, a face or
+    /// edge past the solid's, an `originCount` past the targets or given for a size, a negative
+    /// value, `lower` above `upper`.
+    public func withDimension(_ type: String, _ faces: [Int], _ edges: [Int], originCount: Int = 0, value: Double,
+                              lower: Double? = nil, upper: Double? = nil) throws -> Solid {
+        let (f, e) = (try indices32(faces, "with_dimension"), try indices32(edges, "with_dimension"))
+        guard originCount >= 0 else { throw BuildError("with_dimension: origin_count \(originCount) is negative") }
+        return try Solid(cadaclysm_blacksmith_with_dimension(try h(), type, f, f.count, e, e.count, originCount, value,
+                                                             lower ?? .nan, upper ?? .nan), "with_dimension")
+    }
+
+    /// This solid with a geometric tolerance of class `type` (`"flatness"`, `"position"`,
+    /// `"perpendicularity"`, `"surface_profile"`, ...) on `faces` and `edges`: zone `value` in the
+    /// solid's units, its datum reference frame `datums` in compartment order (`"A"`; a common
+    /// datum `"A-B"`; a reference's modifiers in parentheses, `"A(M)"`) and its `modifiers`
+    /// (`"M"`, `"diameter_zone"`, ...). Refused for an unknown class, no target, a face or edge
+    /// past the solid's, a datum letter the solid has no datum for, a blank modifier, a negative
+    /// zone.
+    public func withTolerance(_ type: String, _ faces: [Int], _ edges: [Int], value: Double, datums: [String] = [],
+                              modifiers: [String] = []) throws -> Solid {
+        let (f, e) = (try indices32(faces, "with_tolerance"), try indices32(edges, "with_tolerance"))
+        return try Solid(cadaclysm_blacksmith_with_tolerance(try h(), type, f, f.count, e, e.count, value,
+                                                             datums.joined(separator: ","), modifiers.joined(separator: ",")),
+                         "with_tolerance")
+    }
+
+    /// This solid with a note saying `text` on `faces` and `edges`, or, with neither, on the
+    /// solid as a whole. Refused for a blank text and a face or edge past the solid's.
+    public func withNote(_ faces: [Int], _ edges: [Int], _ note: String) throws -> Solid {
+        let (f, e) = (try indices32(faces, "with_note"), try indices32(edges, "with_note"))
+        return try Solid(cadaclysm_blacksmith_with_note(try h(), f, f.count, e, e.count, note), "with_note")
+    }
+
+    /// This solid without PMI item `index` (its position in `pmi`). Refused past the items, and
+    /// for a datum a tolerance of the solid still names: remove the tolerance first.
+    public func withoutPmi(_ index: Int) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_without_pmi(try h(), try index32(index, "without_pmi")), "without_pmi")
+    }
+
+    /// This solid with tolerance `index`'s zone held per unit: per unit length where `area` is
+    /// `""`, else per unit area -- `"square"` (`size` its side), `"rectangular"` (`size` by
+    /// `second`) or `"circular"` (`size` its diameter) -- in the solid's units. `size` nil makes
+    /// the zone the whole feature's again. The callout then writes the unit after the zone
+    /// (`"⏥ 0.05/25×25"`), and `step` writes it as AP242's per-unit tolerance. Refused past the
+    /// items, for an item not a tolerance, an unknown area, a size not finite and positive, a
+    /// `second` for anything but a rectangle or none for one.
+    public func withPmiUnit(_ index: Int, area: String = "", size: Double? = nil, second: Double? = nil) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_with_pmi_unit(try h(), try index32(index, "with_pmi_unit"), area, size ?? .nan,
+                                                     second ?? .nan), "with_pmi_unit")
+    }
+
+    /// This solid's saved views -- each the reader's `PmiView`, read as `Scene.pmiViews`' are,
+    /// in the solid's own frame and units, its `items` indices into `pmi`. Authored with
+    /// `withPmiView` or taken from a file by `fromNode`. A move moves them with the solid;
+    /// every other verb keeps them, each showing the items still on the solid, renumbered as
+    /// `pmi` is.
+    public var pmiViews: [PmiView] {
+        get throws {
+            let h = try h()
+            func number(_ v: Double) -> Double? { v.isNaN ? nil : v }
+            var out: [PmiView] = []
+            for v in 0..<cadaclysm_blacksmith_pmi_view_count(h) {
+                var c = [Double](repeating: .nan, count: 14)
+                let ok = c.withUnsafeMutableBufferPointer { cadaclysm_blacksmith_pmi_view_camera(h, v, $0.baseAddress) }
+                if !ok { break }
+                var planes: [PmiClipPlane] = []
+                for k in 0..<cadaclysm_blacksmith_pmi_view_clip_plane_count(h, v) {
+                    var p = [Double](repeating: .nan, count: 6)
+                    let got = p.withUnsafeMutableBufferPointer { cadaclysm_blacksmith_pmi_view_clip_plane(h, v, k, $0.baseAddress) }
+                    if !got { break }
+                    planes.append(PmiClipPlane(point: SIMD3(p[0], p[1], p[2]), normal: SIMD3(p[3], p[4], p[5])))
+                }
+                let items = (0..<cadaclysm_blacksmith_pmi_view_item_count(h, v)).map { Int(cadaclysm_blacksmith_pmi_view_item(h, v, $0)) }
+                out.append(PmiView(index: Int(v), name: text(cadaclysm_blacksmith_pmi_view_name(h, v)), eye: SIMD3(c[0], c[1], c[2]),
+                                   direction: SIMD3(c[3], c[4], c[5]), up: SIMD3(c[6], c[7], c[8]),
+                                   perspective: cadaclysm_blacksmith_pmi_view_perspective(h, v) == 1, viewPlaneDistance: c[9],
+                                   windowWidth: c[10], windowHeight: c[11], frontClip: number(c[12]), backClip: number(c[13]),
+                                   clipPlanes: planes, items: items))
+            }
+            return out
+        }
+    }
+
+    /// This solid with a saved view added after its others: a camera called `name` at `eye`
+    /// looking along `direction`, `up` up on the screen, in the solid's own frame and units;
+    /// `perspective` for a central projection; the view plane `viewPlaneDistance` from the eye,
+    /// the view window `windowWidth` by `windowHeight` on it; the clipping planes' distances
+    /// from the eye (nil where it does not clip); `clipPlanes`, section planes, the model kept
+    /// on the side each normal points away from; and the `items` it shows, indices into `pmi`.
+    /// `step` writes it as an AP242 saved view. Throws a `BuildError`: a number not finite, a
+    /// zero direction, up or normal, up along the direction, a negative distance or window
+    /// side, an item past the solid's.
+    public func withPmiView(_ name: String, eye: SIMD3<Double>, direction: SIMD3<Double>, up: SIMD3<Double>,
+                            perspective: Bool = false, viewPlaneDistance: Double = 0, windowWidth: Double = 0,
+                            windowHeight: Double = 0, frontClip: Double? = nil, backClip: Double? = nil,
+                            clipPlanes: [PmiClipPlane] = [], items: [Int] = []) throws -> Solid {
+        let camera = [eye.x, eye.y, eye.z, direction.x, direction.y, direction.z, up.x, up.y, up.z, viewPlaneDistance,
+                      windowWidth, windowHeight, frontClip ?? .nan, backClip ?? .nan]
+        let planes = clipPlanes.flatMap { [$0.point.x, $0.point.y, $0.point.z, $0.normal.x, $0.normal.y, $0.normal.z] }
+        var shown: [UInt32] = []
+        for i in items { shown.append(try index32(i, "with_pmi_view")) }
+        return try Solid(cadaclysm_blacksmith_with_pmi_view(try h(), name, camera, perspective, planes, clipPlanes.count,
+                                                            shown, shown.count), "with_pmi_view")
+    }
+
+    /// This solid without saved view `index` (its position in `pmiViews`). Refused past the
+    /// views.
+    public func withoutPmiView(_ index: Int) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_without_pmi_view(try h(), try index32(index, "without_pmi_view")), "without_pmi_view")
+    }
+
+    /// A reader's view (in the file's world frame) moved by the inverse of the rigid row-major
+    /// placement `m` into the node's own frame: `(eye, direction, up, planes)`.
+    fileprivate static func localView(_ view: PmiView, _ m: [[Double]]?)
+        -> (SIMD3<Double>, SIMD3<Double>, SIMD3<Double>, [PmiClipPlane]) {
+        guard let m = m, !isIdentity(m) else { return (view.eye, view.direction, view.up, view.clipPlanes) }
+        func back(_ d: SIMD3<Double>) -> SIMD3<Double> {
+            SIMD3(m[0][0] * d.x + m[1][0] * d.y + m[2][0] * d.z,
+                  m[0][1] * d.x + m[1][1] * d.y + m[2][1] * d.z,
+                  m[0][2] * d.x + m[1][2] * d.y + m[2][2] * d.z)
+        }
+        func point(_ p: SIMD3<Double>) -> SIMD3<Double> { back(p - SIMD3(m[0][3], m[1][3], m[2][3])) }
+        return (point(view.eye), back(view.direction), back(view.up),
+                view.clipPlanes.map { PmiClipPlane(point: point($0.point), normal: back($0.normal)) })
+    }
+
+    /// `solid` (node `node`'s body; freed here) with the file's PMI items that annotate that node
+    /// and no other, handed across one item at a time: the reader's fields and targets, its edge
+    /// ids taken to the edge table on the kernel's side. Then the file's saved views, moved into
+    /// the node's own frame by the inverse of its placement `matrix`: each view showing any of the
+    /// items kept, showing those renumbered, and where `first` (the file's first body) each view
+    /// showing no item at all.
+    fileprivate static func withFilePmi(_ solid: Solid, _ items: [Pmi], _ node: Int, _ views: [PmiView] = [],
+                                        _ matrix: [[Double]]? = nil, _ first: Bool = false) throws -> Solid {
+        var out = solid
+        let codes = ["face": UInt32(0), "edge": 1, "body": 2]
+        var kept: [Int: Int] = [:]
+        for (at, item) in items.enumerated() where !item.targets.isEmpty && item.targets.allSatisfy({ $0.node == node }) {
+            let flat: [UInt32] = item.targets.flatMap { (t: PmiTarget) -> [UInt32] in [codes[t.element] ?? 0, UInt32(t.index), UInt32(t.side)] }
+            let datums = item.datums.map { $0.modifiers.isEmpty ? $0.label : "\($0.label)(\($0.modifiers.joined(separator: ",")))" }
+            let raw = cadaclysm_blacksmith_with_pmi_item(try out.h(), item.kind, item.type, item.name, item.label, item.text,
+                                                         item.value ?? .nan, item.lower ?? .nan, item.upper ?? .nan, item.fit,
+                                                         item.modifiers.joined(separator: ","), datums.joined(separator: ","),
+                                                         flat, item.targets.count)
+            let before = cadaclysm_blacksmith_pmi_count(try out.h())
+            out.close()
+            out = try Solid(raw, "with_pmi_item")
+            if cadaclysm_blacksmith_pmi_count(try out.h()) > before { kept[at] = Int(before) }
+            // A per-unit zone's unit crosses after the item, onto the item just added.
+            if let size = item.unitSize, cadaclysm_blacksmith_pmi_count(try out.h()) > before {
+                let unit = cadaclysm_blacksmith_with_pmi_unit(try out.h(), before, item.unitArea, size, item.unitSecondSize ?? .nan)
+                out.close()
+                out = try Solid(unit, "with_pmi_unit")
+            }
+        }
+        for view in views {
+            let shown = Array(Set(view.items.compactMap { kept[$0] })).sorted()
+            let own = view.items.allSatisfy { i in i >= items.count || items[i].targets.allSatisfy { $0.node == node } }
+            if shown.isEmpty && !(first && own) { continue }
+            let (eye, direction, up, planes) = localView(view, matrix)
+            let next = try out.withPmiView(view.name, eye: eye, direction: direction, up: up, perspective: view.perspective,
+                                           viewPlaneDistance: view.viewPlaneDistance, windowWidth: view.windowWidth,
+                                           windowHeight: view.windowHeight, frontClip: view.frontClip, backClip: view.backClip,
+                                           clipPlanes: planes, items: shown)
+            out.close()
+            out = next
+        }
+        return out
+    }
+
     // MARK: Colour
 
     /// This solid coloured (r, g, b), each in 0..1 -- or with `face` (an index, as
-    /// `selectFace` returns) just that face, whose colour then wins over the solid's. What is
+    /// `faces().one()` returns) just that face, whose colour then wins over the solid's. What is
     /// made from a coloured solid inherits: a move keeps every colour; a boolean, fillet,
     /// chamfer or shell gives each face the colour of the face it lies on (a cut's bore the
     /// tool's), and a new face the solid's.
@@ -3854,7 +4801,7 @@ public final class Solid {
         guard let face else { return none }
         // A negative index would wrap to NONE, the whole solid.
         guard face >= 0, face < Int(none) else {
-            throw BuildError("\(what): face \(face) is not one of the solid's \(try faces)")
+            throw BuildError("\(what): face \(face) is not one of the solid's \(try faceCount)")
         }
         return UInt32(face)
     }
@@ -3927,8 +4874,9 @@ public final class Solid {
 
     // MARK: Edges and finishing
 
-    /// The edges a fillet indexes, as `Edge` records (copied; safe to keep).
-    public var edges: [Edge] {
+    /// The edges a fillet indexes, as `Edge` records (copied; safe to keep). (`edges()` is the
+    /// query root.)
+    public var edgeRows: [Edge] {
         get throws {
             let h = try h()
             let n = cadaclysm_blacksmith_edge_count(h)
@@ -4011,6 +4959,23 @@ public final class Solid {
     public func filletChord(_ edges: [Int], _ chord: Double, tolerance: Double? = 1e-6) throws -> Solid {
         let which = try indices32(edges, "fillet_chord")
         return try Solid(cadaclysm_blacksmith_fillet_chord(try h(), which, which.count, chord, unsetTolerance(tolerance)), "fillet_chord")
+    }
+
+    /// `fillet` with the cross-section's shape chosen: `.circular` (the fillet itself), `.conic`
+    /// (a conic of `rho`, strictly between 0 and 1: a parabola at 0.5) or `.curvatureContinuous`
+    /// (G2). The setbacks are the rolling ball's of `radius` whatever the shape; the conic and G2
+    /// shapes round each picked edge between any two faces, and edges meeting at a corner are refused.
+    public func filletShaped(_ edges: [Edge], _ radius: Double, shape: FilletShape = .circular, rho: Double = 0.5,
+                             tolerance: Double? = 1e-6) throws -> Solid {
+        try filletShaped(edges.map { $0.index }, radius, shape: shape, rho: rho, tolerance: tolerance)
+    }
+
+    /// `filletShaped` by edge index.
+    public func filletShaped(_ edges: [Int], _ radius: Double, shape: FilletShape = .circular, rho: Double = 0.5,
+                             tolerance: Double? = 1e-6) throws -> Solid {
+        let which = try indices32(edges, "fillet_shaped")
+        return try Solid(cadaclysm_blacksmith_fillet_shaped(try h(), which, which.count, radius, shape.rawValue, rho, unsetTolerance(tolerance)),
+                         "fillet_shaped")
     }
 
     /// `fillet` with two set-backs: each straight edge cut back `distance` along `face` (which
@@ -4221,6 +5186,20 @@ public final class Solid {
         return try Solid(cadaclysm_blacksmith_shell(try h(), thickness, which, which.count, unsetTolerance(tolerance), nil, nil))
     }
 
+    /// `shell` with walls of more than one thickness: face `faces[i]` gets wall `thicknesses[i]`,
+    /// every other face `thickness`. Each goes the same way as `thickness` (inward positive) and
+    /// names a face not open, once; faces tangent along an edge must share one thickness.
+    public func shellVaried(_ thickness: Double, open openFaces: [Int] = [], faces: [Int] = [], thicknesses: [Double] = [],
+                            tolerance: Double? = 1e-6) throws -> Solid {
+        let which = try indices32(openFaces, "shell_varied")
+        let walled = try indices32(faces, "shell_varied")
+        guard walled.count == thicknesses.count else {
+            throw BuildError("shell_varied: \(walled.count) faces but \(thicknesses.count) thicknesses")
+        }
+        return try Solid(cadaclysm_blacksmith_shell_varied(try h(), thickness, which, which.count, walled, thicknesses, walled.count,
+                                                           unsetTolerance(tolerance), nil, nil))
+    }
+
     // MARK: - Files (needs the reader)
 
     /// The body `node` of a reader `Scene` draws, as a solid -- **sharing the reader's brep,
@@ -4235,10 +5214,12 @@ public final class Solid {
     ///
     /// The reader library must come from the same release as this one's: the brep is handed
     /// across by pointer, and the two libraries' layouts (`brepLayoutId()`) are compared first.
+    /// The file's PMI items that annotate this node and no other come with it (`pmi`).
     public static func fromNode(_ scene: Scene, _ node: Node, placed: Bool = true) throws -> Solid {
         let label = !node.name.isEmpty ? node.name : !node.kind.isEmpty ? node.kind : "?"
         let what = "from_node: node \(node.index) (\(label))"
-        guard let solid = try fromBrep(node) else {
+        let views = scene.pmiViews
+        guard let solid = try fromBrep(node, scene.pmi, views, node.transform, views.isEmpty ? nil : firstBody(scene)) else {
             throw BuildError("\(what) has no brep: only a B-rep body has one (STEP, ACIS, Rhino, BREP (.brep), "
                 + "IGES, IFC, OpenSCAD), not a mesh, a curve or a CSG body")
         }
@@ -4324,8 +5305,8 @@ public final class Solid {
 
     /// The body a CAD file holds, as a solid: a STEP (AP203/214/242), ACIS `.sat`, Rhino
     /// `.3dm`, BREP (`.brep`), IGES, IFC or OpenSCAD file, read where it draws, in the file's own units
-    /// and axes. A file drawing several bodies needs `body` (0-based, in drawing order) or
-    /// `openAll`.
+    /// and axes. A file drawing several bodies opens as their `compound` (each body one of its
+    /// `lumps()`); `body` (0-based, in drawing order) picks one, `openAll` gives them apart.
     ///
     /// What such a solid can do is what its geometry allows: fillet and chamfer want line and
     /// circle edges; booleans take any surface, but the new edges they trace on a free-form
@@ -4337,9 +5318,8 @@ public final class Solid {
         let name = URL(fileURLWithPath: path).lastPathComponent
         if body == nil && solids.count == 1 { return solids[0] }
         guard let body else {
-            solids.forEach { $0.close() }
-            throw BuildError("open: \(name) holds \(solids.count) bodies: pass body: (0 to \(solids.count - 1)), "
-                + "or use Solid.openAll")
+            defer { solids.forEach { $0.close() } }
+            return try compound(solids)
         }
         guard body >= 0, body < solids.count else {
             solids.forEach { $0.close() }
@@ -4350,8 +5330,8 @@ public final class Solid {
     }
 
     /// Every body a CAD file draws, as solids placed where it draws them: one per placement,
-    /// so a part placed twice is two solids. A placement that scales or shears is refused (a
-    /// brep cannot follow it exactly). See `open`.
+    /// so a part placed twice is two solids. A placement that scales or shears is baked into
+    /// the geometry (`transform`). See `open`.
     public static func openAll(_ path: String) throws -> [Solid] {
         let scene: Scene
         do {
@@ -4362,10 +5342,12 @@ public final class Solid {
         defer { scene.close() }
         var solids: [Solid] = []
         do {
+            let pmi = scene.pmi, views = scene.pmiViews
+            let first = views.isEmpty ? nil : firstBody(scene)
             for placement in scene.placements {
                 let node = placement.geometry
                 let label = !node.name.isEmpty ? node.name : !node.kind.isEmpty ? node.kind : "\(node.index)"
-                if let solid = try fromBrep(node) {
+                if let solid = try fromBrep(node, pmi, views, placement.transform, first) {
                     solids.append(try solid.placed(placement.transform, "open: \(label)"))
                 }
             }
@@ -4381,12 +5363,51 @@ public final class Solid {
         return solids
     }
 
+    /// The brep of `scene`'s first node drawing one, as an address: the body a file's saved views
+    /// showing no item come with.
+    private static func firstBody(_ scene: Scene) -> UInt? {
+        for node in scene.nodes {
+            if let brep = node.brep {
+                defer { brep.release() }
+                return UInt(bitPattern: brep.pointer)
+            }
+        }
+        return nil
+    }
+
     /// The node's brep as a solid, shared: the reader's reference handed across and given
-    /// straight back, the solid holding one of its own. Nil where the node has no brep.
-    private static func fromBrep(_ node: Node) throws -> Solid? {
+    /// straight back, the solid holding one of its own. Nil where the node has no brep. With
+    /// the file's PMI items (`pmi`, the scene's) that annotate the node, and its saved views
+    /// (`views`) moved into the node's frame by the inverse of `matrix`, those showing no item
+    /// where the node draws the brep `first` (`firstBody`).
+    private static func fromBrep(_ node: Node, _ pmi: [Pmi] = [], _ views: [PmiView] = [], _ matrix: [[Double]]? = nil,
+                                 _ first: UInt? = nil) throws -> Solid? {
         guard let brep = node.brep else { return nil }
         defer { brep.release() }
-        return try Solid(cadaclysm_blacksmith_from_brep(brep.pointer, Brep.layoutId()))
+        let solid = try Solid(cadaclysm_blacksmith_from_brep(brep.pointer, Brep.layoutId()))
+        let isFirst = first != nil && UInt(bitPattern: brep.pointer) == first
+        let withPmi = pmi.isEmpty && views.isEmpty ? solid : try withFilePmi(solid, pmi, node.index, views, matrix, isFirst)
+        let pairs = filePartPairs(node)
+        if pairs.isEmpty { return withPmi }
+        defer { withPmi.close() }
+        return try withPmi.withFileProperties(pairs)
+    }
+
+    /// The text attributes of `node`, or of its nearest ancestor carrying a part property
+    /// (`part:<key>`, as the STEP and `.3dm` readers name them), as (name, text) pairs.
+    private static func filePartPairs(_ node: Node) -> [(String, String)] {
+        var at: Node? = node
+        while let n = at {
+            let attributes = n.attributes
+            if attributes.contains(where: { $0.name.hasPrefix("part:") }) {
+                return attributes.compactMap { a in
+                    if a.kind == .text, case .text(let t)? = a.value { return (a.name, t) }
+                    return nil
+                }
+            }
+            at = n.parent
+        }
+        return []
     }
 
     private static func isIdentity(_ m: [[Double]]) -> Bool {
@@ -4399,10 +5420,13 @@ public final class Solid {
     }
 
     /// This solid moved by a 4x4 row-major placement: itself at the identity, a moved copy for
-    /// a rigid move (a mirror included; this one freed), refused for a scale or shear, which a
-    /// brep cannot follow exactly (a cylinder's radius is a number, not a point).
+    /// a rigid move (a mirror included; this one freed), and for a placement that scales or
+    /// shears the placement baked into the geometry (OCCT's `BRepTools_PurgeLocations`;
+    /// `transform`): a uniform scale keeps every surface's kind, a non-uniform one turns the
+    /// curved surfaces into their exact NURBS.
     private func placed(_ m: [[Double]], _ what: String) throws -> Solid {
         if Solid.isIdentity(m) { return self }
+        defer { close() }
         // The axes' Gram matrix against the identity, as numpy's allclose (atol 1e-9, rtol
         // 1e-5) reads it in Python's `_placed`.
         for a in 0..<3 {
@@ -4410,11 +5434,10 @@ public final class Solid {
                 let dot = m[0][a] * m[0][b] + m[1][a] * m[1][b] + m[2][a] * m[2][b]
                 let want = a == b ? 1.0 : 0.0
                 if abs(dot - want) > 1e-9 + 1e-5 * want {
-                    throw BuildError("\(what): the placement scales or shears, which a brep cannot follow")
+                    return try transform(m.flatMap { $0 })
                 }
             }
         }
-        defer { close() }
         // Unchecked, as twelve numbers: a mirror is a left-handed frame, which `Frame` refuses.
         return try place(raw: [m[0][3], m[1][3], m[2][3], m[0][0], m[1][0], m[2][0],
                                m[0][1], m[1][1], m[2][1], m[0][2], m[1][2], m[2][2]])
@@ -4537,7 +5560,7 @@ public final class Assembly {
 
     /// Give joint `name` its pair: `kind` (a name of the kind table -- `revolute`,
     /// `prismatic`, `cylindrical`, `screw`, `spherical`, `spherical_with_pin`, `planar`,
-    /// `universal`, `homokinetic`, `fully_constrained` or `unconstrained`), the contact
+    /// `universal`, `homokinetic`, `pin_slot`, `fully_constrained` or `unconstrained`), the contact
     /// frame at rest, an optional `endFrame` (the frame the pair reaches at its rest
     /// values; `frame` itself, i.e. all-zero rest values, when omitted), `ranges` (one
     /// entry per freedom of `kind`, each side `nil` for unbounded; omitted entirely for a
@@ -4689,6 +5712,78 @@ public final class Assembly {
         return names
     }
 
+    /// Sets this assembly's own part property `key` to `value` (text, a number, or `.date(...)`),
+    /// or removes it for nil: the sub-assembly's part data, shared by every placement of it,
+    /// written on its STEP product and read by its bill of materials. Throws
+    /// (`assembly_set_property: ...`) for an empty key or a malformed date.
+    public func setProperty(_ key: String, _ value: PropertyValue?) throws {
+        let handle = try h()
+        let ok = try withOptionalCString(value?.json) { cadaclysm_blacksmith_assembly_set_property(handle, key, $0) }
+        guard ok else { throw failure("assembly_set_property") }
+    }
+
+    /// Removes this assembly's own part property `key` (none there: nothing changes).
+    public func removeProperty(_ key: String) throws { try setProperty(key, nil) }
+
+    /// This assembly's own part properties, by key.
+    public var properties: [String: PropertyValue] {
+        get throws { try propertyMap(try ownedText(cadaclysm_blacksmith_assembly_properties(try h()), "assembly_properties")) }
+    }
+
+    /// This assembly's bill of materials. `mode` is `top` (this assembly's own placements, a
+    /// sub-assembly one row), `indented` (each sub-assembly's rows under it, items `1`, `1.1`,
+    /// `2`) or `parts` (every solid at any depth, quantities multiplied through). Rows group by
+    /// part identity, or by the value of property `groupBy` when given; a part with property
+    /// `bom` 0 or `"false"` is left out with everything under it. A row's unit mass is its `mass`
+    /// property, else its volume by its `density` or its `material`'s table density (kg for a
+    /// model in millimetres), else nil and a line in `notes`. `columns` (nil: `part_number`,
+    /// `name`, `description`, `material`) lists the properties a CSV shows. Throws (`bom: ...`)
+    /// for another mode or an empty `groupBy` or column.
+    public func bom(_ mode: String = "top", groupBy: String? = nil, columns: [String]? = nil) throws -> Bom {
+        let text = try bomText(mode, groupBy, columns, csv: false)
+        return try JSONDecoder().decode(Bom.self, from: Data(text.utf8))
+    }
+
+    /// `bom` as CSV (RFC 4180, lines ending CRLF): header
+    /// `item,quantity,<columns>,unit_mass,total_mass`, an unknown mass an empty cell.
+    public func bomCsv(_ mode: String = "top", groupBy: String? = nil, columns: [String]? = nil) throws -> String {
+        try bomText(mode, groupBy, columns, csv: true)
+    }
+
+    private func bomText(_ mode: String, _ groupBy: String?, _ columns: [String]?, csv: Bool) throws -> String {
+        let handle = try h()
+        let cols = columns.map { "[" + $0.map(jsonString).joined(separator: ", ") + "]" }
+        let raw = try withOptionalCString(groupBy) { g in
+            try withOptionalCString(cols) { c in cadaclysm_blacksmith_assembly_bom(handle, mode, g, c, csv) }
+        }
+        return try ownedText(raw, "bom")
+    }
+
+    /// The assembly's mass properties at rest: every solid under it (placed twice, counted
+    /// twice) weighed by its density -- `densities` by placement path (as `parts()` names them),
+    /// by an ancestor placement's path, or by the solid's name, else `density` -- and summed by
+    /// the parallel-axis theorem; each distinct body measured once to the relative `accuracy`
+    /// (0: the default). A density of 0 lists a part and weighs nothing. Throws
+    /// (`assembly_mass: ...`) for an empty assembly, a bad density or key, an open part, or a
+    /// total mass of zero.
+    public func massProperties(density: Double = 1, densities: [String: Double] = [:],
+                               accuracy: Double = 0) throws -> AssemblyMass {
+        let handle = try h()
+        var keys: String? = nil
+        if !densities.isEmpty {
+            guard densities.values.allSatisfy({ $0.isFinite }) else {
+                throw BuildError("assembly_mass: a density is not finite")
+            }
+            let data = try JSONSerialization.data(withJSONObject: densities)
+            keys = String(decoding: data, as: UTF8.self)
+        }
+        let raw = try withOptionalCString(keys) { cadaclysm_blacksmith_assembly_mass_properties(handle, density, $0, accuracy) }
+        let text = try ownedText(raw, "assembly_mass")
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        return try decoder.decode(AssemblyMass.self, from: Data(text.utf8))
+    }
+
     /// Every pair of this assembly's solids (indexed as `parts()` lists them) that penetrates,
     /// touches or comes within `clearance` of the other anywhere while this assembly's own
     /// mechanism moves through `keyframes`, as `SweptClash` rows in pair order. Each keyframe is
@@ -4784,6 +5879,31 @@ public final class Assembly {
     /// refuses it; the assembly is then unchanged.
     public func base(_ link: String) throws {
         guard cadaclysm_blacksmith_assembly_base(try h(), link) else { throw failure("assembly_base") }
+    }
+
+    /// Expand compound parts into assemblies (OCCT's `XCAFDoc_Editor::Expand`): a placed part
+    /// whose body is several bodies sharing no edge becomes a sub-assembly named as the
+    /// placement, one part a body placed `"<placement> 1"`, `"<placement> 2"`, ... at the
+    /// identity, so nothing moves; the placement keeps its name, frame and links. `placement`
+    /// names one placement of this assembly; nil expands every compound part in the whole tree.
+    /// Returns how many placements were expanded (a part of one body counts nothing). Throws for
+    /// a placement this assembly does not have, or one that places an assembly.
+    @discardableResult
+    public func expand(_ placement: String? = nil) throws -> Int {
+        let handle = try h()
+        let n = placement.map { cadaclysm_blacksmith_assembly_expand(handle, $0) }
+            ?? cadaclysm_blacksmith_assembly_expand(handle, nil)
+        if n < 0 || (n == 0 && !lastError().isEmpty) { throw failure("assembly_expand") }
+        return Int(n)
+    }
+
+    /// Every length in this assembly and every assembly placed under it times `factor`, about
+    /// the origin (OCCT's `XCAFDoc_Editor::RescaleGeometry`): the parts' bodies (a part placed
+    /// twice is still one part), the placements' positions, the pairs' contact frames, sliding
+    /// freedoms' ranges and state values, screw pitches, rack pinions, exploded views' distances and pivots, and gear radii. Angles are
+    /// kept. Throws for a factor that is not positive and finite; the assembly is then unchanged.
+    public func rescale(_ factor: Double) throws {
+        guard cadaclysm_blacksmith_assembly_rescale(try h(), factor) else { throw failure("assembly_rescale") }
     }
 
     /// How many freedoms a pair kind has -- see `cadaclysm_blacksmith_pair_freedom_count`.
@@ -4885,40 +6005,6 @@ private func withCStrings<R>(_ strings: [String], _ body: ([UnsafePointer<CChar>
 private func withOptionalArray<T, R>(_ values: [T]?, _ body: (UnsafePointer<T>?) -> R) -> R {
     guard let values else { return body(nil) }
     return values.withUnsafeBufferPointer { body($0.baseAddress) }
-}
-
-/// The three world axes `Selector.max` and `Selector.min` take.
-public enum Axis: Int {
-    case x = 0
-    case y = 1
-    case z = 2
-}
-
-/// Which face: furthest along an axis, furthest against it, by outward normal, or by index
-/// -- `Selector::Max/Min/Normal/Index` in the crate. Used by `Workplane.faces` and
-/// `Solid.selectFace`.
-public struct Selector {
-    let kind: UInt32
-    let direction: SIMD3<Double>?
-    let index: Int
-
-    private init(_ kind: UInt32, _ direction: SIMD3<Double>?, _ index: Int) {
-        self.kind = kind
-        self.direction = direction
-        self.index = index
-    }
-
-    /// The face furthest along `axis`.
-    public static func max(_ axis: Axis) -> Selector { Selector(0, nil, axis.rawValue) }
-
-    /// The face furthest against `axis`.
-    public static func min(_ axis: Axis) -> Selector { Selector(1, nil, axis.rawValue) }
-
-    /// The face whose outward normal is nearest `direction` (need not be unit).
-    public static func normal(_ direction: SIMD3<Double>) -> Selector { Selector(2, direction, 0) }
-
-    /// The face with index `i`.
-    public static func index(_ i: Int) -> Selector { Selector(3, nil, i) }
 }
 
 /// One edge's, or one intersection chain's, exact curve as plain data copied out
@@ -5034,6 +6120,50 @@ public struct Edge: CustomStringConvertible {
 /// `volume`, `centroid`, `inertia` and `principalMoments` mean something only where `closed`. Where
 /// `accuracyMet` is false the refinement stopped before the accuracy asked for: the figures are
 /// honest, they are simply less certain, and the errors say by how much.
+/// One solid of an `Assembly.massProperties` result, by its placement path.
+public struct AssemblyMassPart: Decodable, Equatable {
+    /// Its placement path, as `Assembly.parts()` names it.
+    public let path: String
+    /// Its solid's name, nil when it has none.
+    public let name: String?
+    /// The density it was weighed at.
+    public let density: Double
+    public let mass: Double
+    public let volume: Double
+    /// Its centroid, in the assembly's frame.
+    public let centroid: [Double]
+}
+
+/// `Assembly.massProperties`: the assembly's mass properties at rest. Each `*Error` is a
+/// first-order bound built from the parts' own.
+public struct AssemblyMass: Decodable, Equatable {
+    public let mass: Double
+    public let massError: Double
+    public let volume: Double
+    public let volumeError: Double
+    public let area: Double
+    public let areaError: Double
+    /// `[x, y, z]`.
+    public let centroid: [Double]
+    public let centroidError: Double
+    /// About the centroid, three rows, products negated as a solid's.
+    public let inertia: [[Double]]
+    public let inertiaError: Double
+    /// About the assembly's origin.
+    public let inertiaOrigin: [[Double]]
+    public let inertiaOriginError: Double
+    /// Ascending.
+    public let principalMoments: [Double]
+    /// Row `i` belongs to moment `i`.
+    public let principalAxes: [[Double]]
+    /// Every part's figures came under the accuracy asked for.
+    public let accuracyMet: Bool
+    /// Some part was measured on a mesh.
+    public let fromMesh: Bool
+    /// Every solid, in `Assembly.parts()` order.
+    public let parts: [AssemblyMassPart]
+}
+
 public struct Mass: Equatable, CustomStringConvertible {
     /// Closed, so the volume-side figures mean something.
     public let closed: Bool
@@ -5388,6 +6518,320 @@ public enum FromMeshMode: UInt32, CaseIterable {
     case prismatic = 2
 }
 
+// MARK: Equation surfaces, solids, implicit fields
+
+/// How a surface from formulas was fitted (`NurbsSurface.fromEquation`, `Solid.fromEquation`, the
+/// height fields). `error`: the largest deviation found between the surface and the formulas, at
+/// the samples and between them. `samples`: the grid points evaluated. `closed`: whether the
+/// surface closes along (u, v) (its opposite sides meet); `periodic`: whether that seam is
+/// smooth. `poles`: which sides collapse to a point (a sphere's ends), (u0, u1, v0, v1).
+public struct EquationSurfaceReport: Equatable, CustomStringConvertible {
+    public let error: Double
+    public let samples: Int
+    public let closedU: Bool
+    public let closedV: Bool
+    public let periodicU: Bool
+    public let periodicV: Bool
+    public let poleU0: Bool
+    public let poleU1: Bool
+    public let poleV0: Bool
+    public let poleV1: Bool
+
+    init(_ r: [Double]) {
+        let p = Int(r[6])
+        error = r[0]
+        samples = Int(r[1])
+        closedU = r[2] != 0
+        periodicU = r[3] != 0
+        closedV = r[4] != 0
+        periodicV = r[5] != 0
+        poleU0 = p & 1 != 0
+        poleU1 = p & 2 != 0
+        poleV0 = p & 4 != 0
+        poleV1 = p & 8 != 0
+    }
+
+    public var description: String {
+        "EquationSurfaceReport(error=\(error), samples=\(samples), closed=(\(closedU), \(closedV)), "
+            + "periodic=(\(periodicU), \(periodicV)), poles=(\(poleU0), \(poleU1), \(poleV0), \(poleV1)))"
+    }
+}
+
+/// How an implicit field was meshed (`TriangleMesh.fromImplicit`, `Solid.fromImplicit`, the
+/// lattice infills). `volume`: the mesh's enclosed volume. `deviation`: the largest first-order
+/// distance |f| / |grad f| from the mesh's vertices and triangle centres to the field's surface
+/// -- a volume error is at most the mesh's area times it. `samples`: the grid points evaluated;
+/// `triangles`: the mesh's; `closed`: watertight.
+public struct ImplicitReport: Equatable, CustomStringConvertible {
+    public let volume: Double
+    public let deviation: Double
+    public let samples: Int
+    public let triangles: Int
+    public let closed: Bool
+
+    init(_ r: [Double]) {
+        volume = r[0]
+        deviation = r[1]
+        samples = Int(r[2])
+        triangles = Int(r[3])
+        closed = r[4] != 0
+    }
+
+    public var description: String {
+        "ImplicitReport(volume=\(volume), deviation=\(deviation), samples=\(samples), triangles=\(triangles), closed=\(closed))"
+    }
+}
+
+/// The lattice `Solid.latticeInfill` fills with, valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_LATTICE_GYROID`, `_SCHWARZ_P`, `_DIAMOND`).
+public enum Lattice: UInt32, CaseIterable {
+    /// The gyroid.
+    case gyroid = 0
+    /// Schwarz's P surface.
+    case schwarzP = 1
+    /// Schwarz's D (diamond) surface.
+    case diamond = 2
+}
+
+/// The closed setting's C code: -1 auto, 0 never, 1 always.
+private func closedCode(_ closed: Bool?) -> Int32 { closed.map { $0 ? 1 : 0 } ?? -1 }
+
+/// The six numbers of a box, min x, y, z then max x, y, z.
+private func implicitBounds(_ min: SIMD3<Double>, _ max: SIMD3<Double>) -> [Double] {
+    [min.x, min.y, min.z, max.x, max.y, max.z]
+}
+
+extension NurbsSurface {
+    /// The surface of the formulas `x(u, v)`, `y(u, v)`, `z(u, v)` over `u` = (u0, u1) and `v` =
+    /// (v0, v1) (NX's body by equation, as a sheet), and an `EquationSurfaceReport`: sampled on a
+    /// grid that refines itself where the fit misses, interpolated in the formulas' own parameters
+    /// -- the surface's domain is the rectangle, and its point at (u, v) lies within `fitError` of
+    /// the formulas' point there -- and checked between the samples.
+    ///
+    /// The formulas are text in the document's expression language, as
+    /// `NurbsCurve.fromEquation`'s: its functions, units and dimension checks; **angles are
+    /// radians** (`cos(u)` over 0..2 pi is one turn). Each coordinate is a length or a plain
+    /// number. `variables` names the two variables; `paramsJSON` nil (or empty) for none, else a
+    /// JSON object `{"name": number, ...}` of the other names the formulas read. `tolerance` nil:
+    /// 1e-3. `degree` 1 to 7 each way. `closed` (u, v) nil closes a direction where its opposite
+    /// sides meet within the tolerance (periodic where the seam is smooth), false never, true
+    /// always. `maxPoints` 0: 250000, the most grid samples spent; `frame` is where the
+    /// coordinates are read. A side whose samples all meet in one point is a pole (a sphere's
+    /// ends), made exactly degenerate.
+    ///
+    /// A torus: `x = "(R + r*cos(v))*cos(u)"`, `y = "(R + r*cos(v))*sin(u)"`, `z = "r*sin(v)"` over
+    /// u = v = (0, 2 pi).
+    ///
+    /// Throws (`nurbs_surface_from_equation: ...`) for a formula that does not parse, reads an
+    /// unknown name, fails or is not finite at some (u, v) (named), a coordinate that is not a
+    /// length, no surface, a tolerance not reached within `maxPoints`, and a surface that passes
+    /// through itself.
+    public static func fromEquation(_ x: String, _ y: String = "0", _ z: String = "0", u: (Double, Double) = (0, 1),
+                                    v: (Double, Double) = (0, 1), paramsJSON: String? = nil, tolerance: Double? = 1e-3,
+                                    degree: Int = 3, closed: (Bool?, Bool?) = (nil, nil), maxPoints: Int = 0,
+                                    frame: Frame? = nil, variables: (String, String) = ("u", "v"))
+        throws -> (surface: NurbsSurface, report: EquationSurfaceReport)
+    {
+        let w = "nurbs_surface_from_equation"
+        let d = try index32(degree, "\(w): degree")
+        let m = try index32(maxPoints, "\(w): max_points")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN))
+        let raw = x.withCString { cx in
+            y.withCString { cy in
+                z.withCString { cz in
+                    variables.0.withCString { cu in
+                        variables.1.withCString { cv in
+                            withOptionalText(params) { cp in
+                                cadaclysm_blacksmith_nurbs_surface_from_equation(
+                                    cx, cy, cz, cu, cv, u.0, u.1, v.0, v.1, cp, unsetTolerance(tolerance), d,
+                                    closedCode(closed.0), closedCode(closed.1), m, frame?.values, &r)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let surface = try NurbsSurface(adopting: raw, w)
+        let report = EquationSurfaceReport(r)
+        surface.fitError = report.error
+        return (surface, report)
+    }
+
+    /// The height field `z = f(x, y)` over `x` = (x0, x1), `y` = (y0, y1) as a surface, as
+    /// `fromEquation` with x and y its own parameters: the formula reads `x`, `y` and the
+    /// params' names, and the surface's point at (x, y) lies over (x, y). Never closed. Throws
+    /// (`nurbs_surface_from_height: ...`) as that does.
+    public static func fromHeight(_ z: String, x: (Double, Double) = (0, 1), y: (Double, Double) = (0, 1),
+                                  paramsJSON: String? = nil, tolerance: Double? = 1e-3, degree: Int = 3, maxPoints: Int = 0)
+        throws -> (surface: NurbsSurface, report: EquationSurfaceReport)
+    {
+        let w = "nurbs_surface_from_height"
+        let d = try index32(degree, "\(w): degree")
+        let m = try index32(maxPoints, "\(w): max_points")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN))
+        let raw = z.withCString { cz in
+            withOptionalText(params) { cp in
+                cadaclysm_blacksmith_nurbs_surface_from_height(cz, x.0, x.1, y.0, y.1, cp, unsetTolerance(tolerance), d, m, &r)
+            }
+        }
+        let surface = try NurbsSurface(adopting: raw, w)
+        let report = EquationSurfaceReport(r)
+        surface.fitError = report.error
+        return (surface, report)
+    }
+}
+
+extension Solid {
+    /// The solid the formulas' surface bounds (NX's body by equation; arguments as
+    /// `NurbsSurface.fromEquation`), and the fit's `EquationSurfaceReport`; its `fitError` is the
+    /// report's error. A surface closed both ways (a torus), or closed one way with poles at the
+    /// other's ends (a sphere), is the solid's whole boundary, turned to face out. An open surface
+    /// is thickened by `thickness` along its normals (d/du x d/dv; against them when negative):
+    /// its offset fitted from the formulas, the open rims walled. Throws (`solid_from_equation:
+    /// ...`) as the surface refuses, and for an open surface with no thickness.
+    public static func fromEquation(_ x: String, _ y: String = "0", _ z: String = "0", u: (Double, Double) = (0, 1),
+                                    v: (Double, Double) = (0, 1), paramsJSON: String? = nil, tolerance: Double? = 1e-3,
+                                    degree: Int = 3, closed: (Bool?, Bool?) = (nil, nil), maxPoints: Int = 0,
+                                    frame: Frame? = nil, variables: (String, String) = ("u", "v"), thickness: Double = 0)
+        throws -> (solid: Solid, report: EquationSurfaceReport)
+    {
+        let w = "solid_from_equation"
+        let d = try index32(degree, "\(w): degree")
+        let m = try index32(maxPoints, "\(w): max_points")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN))
+        let raw = x.withCString { cx in
+            y.withCString { cy in
+                z.withCString { cz in
+                    variables.0.withCString { cu in
+                        variables.1.withCString { cv in
+                            withOptionalText(params) { cp in
+                                cadaclysm_blacksmith_solid_from_equation(
+                                    cx, cy, cz, cu, cv, u.0, u.1, v.0, v.1, cp, unsetTolerance(tolerance), d,
+                                    closedCode(closed.0), closedCode(closed.1), m, frame?.values, thickness, &r)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let solid = try Solid(raw, w)
+        let report = EquationSurfaceReport(r)
+        solid.fitError = report.error
+        return (solid, report)
+    }
+
+    /// The solid between the height field `z = f(x, y)` (as `NurbsSurface.fromHeight`) and the
+    /// plane `z = base`: the field's surface, four walls and a floor; its `fitError` is the
+    /// report's error. Throws (`solid_from_height: ...`) as the surface refuses, and where the
+    /// field reaches the base.
+    public static func fromHeight(_ z: String, x: (Double, Double) = (0, 1), y: (Double, Double) = (0, 1),
+                                  paramsJSON: String? = nil, tolerance: Double? = 1e-3, degree: Int = 3, maxPoints: Int = 0,
+                                  base: Double = 0) throws -> (solid: Solid, report: EquationSurfaceReport)
+    {
+        let w = "solid_from_height"
+        let d = try index32(degree, "\(w): degree")
+        let m = try index32(maxPoints, "\(w): max_points")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN))
+        let raw = z.withCString { cz in
+            withOptionalText(params) { cp in
+                cadaclysm_blacksmith_solid_from_height(cz, x.0, x.1, y.0, y.1, cp, unsetTolerance(tolerance), d, m, base, &r)
+            }
+        }
+        let solid = try Solid(raw, w)
+        let report = EquationSurfaceReport(r)
+        solid.fitError = report.error
+        return (solid, report)
+    }
+
+    /// The solid inside the implicit field `f(x, y, z) < 0` within the box `min`..`max`: the mesh
+    /// `TriangleMesh.fromImplicit` makes, made a B-rep in `mode` as `fromMesh` does (`.faceted`
+    /// by default; `.planes` makes a box's flat cuts one face each), and its `ImplicitReport`.
+    /// Throws (`solid_from_implicit: ...`) as the mesh refuses, and for a mesh that does not close.
+    public static func fromImplicit(_ f: String, min: SIMD3<Double>, max: SIMD3<Double>, voxel: Double,
+                                    paramsJSON: String? = nil, maxVoxels: Int = 0, mode: FromMeshMode = .faceted)
+        throws -> (solid: Solid, report: ImplicitReport)
+    {
+        let w = "solid_from_implicit"
+        let mv = try index32(maxVoxels, "\(w): max_voxels")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        let bounds = implicitBounds(min, max)
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN))
+        let raw = f.withCString { cf in
+            withOptionalText(params) { cp in
+                cadaclysm_blacksmith_solid_from_implicit(cf, cp, bounds, voxel, mv, mode.rawValue, &r)
+            }
+        }
+        return (try Solid(raw, w), ImplicitReport(r))
+    }
+
+    /// This solid as a skin `wall` thick filled with `lattice`, one period every `cell`, its sheet
+    /// `thickness` thick -- all on the field side (the solid's signed distance measured to its
+    /// exact surfaces) -- meshed watertight at `voxel` as `TriangleMesh.fromImplicit` meshes, and
+    /// its `ImplicitReport`. `maxVoxels` 0: 256^3. Throws (`triangle_mesh_lattice_infill: ...`)
+    /// for an open solid, a wall, cell, thickness or voxel that is not a positive length, and a
+    /// grid past `maxVoxels`.
+    public func latticeInfillMesh(wall: Double, cell: Double, thickness: Double, voxel: Double, lattice: Lattice = .gyroid,
+                                  maxVoxels: Int = 0) throws -> (mesh: TriangleMesh, report: ImplicitReport)
+    {
+        let w = "triangle_mesh_lattice_infill"
+        let mv = try index32(maxVoxels, "\(w): max_voxels")
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN))
+        let raw = cadaclysm_blacksmith_triangle_mesh_lattice_infill(try h(), wall, lattice.rawValue, cell, thickness, voxel, mv, &r)
+        return (try TriangleMesh(adopting: raw, w), ImplicitReport(r))
+    }
+
+    /// `latticeInfillMesh`'s mesh made a solid in `mode` (`.faceted` by default), as `fromMesh`
+    /// does, and its `ImplicitReport`. Throws (`solid_lattice_infill: ...`) as the mesh refuses,
+    /// and for a mesh that does not close.
+    public func latticeInfill(wall: Double, cell: Double, thickness: Double, voxel: Double, lattice: Lattice = .gyroid,
+                              maxVoxels: Int = 0, mode: FromMeshMode = .faceted) throws -> (solid: Solid, report: ImplicitReport)
+    {
+        let w = "solid_lattice_infill"
+        let mv = try index32(maxVoxels, "\(w): max_voxels")
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN))
+        let raw = cadaclysm_blacksmith_solid_lattice_infill(try h(), wall, lattice.rawValue, cell, thickness, voxel, mv, mode.rawValue, &r)
+        return (try Solid(raw, w), ImplicitReport(r))
+    }
+}
+
+extension TriangleMesh {
+    /// The implicit field `f(x, y, z)` -- inside where it is negative -- over the box `min`..`max`,
+    /// meshed watertight by dual contouring at `voxel`, and its `ImplicitReport`. The field is cut
+    /// by the box, so what reaches it closes on its faces; sharp creases (an `smax`, a box's
+    /// corners) stay sharp.
+    ///
+    /// `f` is text in the document's expression language over `x`, `y`, `z` (millimetres) and
+    /// the params' names (`paramsJSON` nil for none), with the fields `gyroid(x, y, z, cell)`,
+    /// `schwarz_p(...)`, `diamond(...)`, the blends `smin(a, b, k)` and `smax(a, b, k)`, and
+    /// `metaballs(x, y, z, centres, radii)`. A sphere: `"sqrt(x^2 + y^2 + z^2) - 10"`; a gyroid
+    /// sheet: `"abs(gyroid(x, y, z, 10)) - 0.4"`. `maxVoxels` 0: 256^3; a coarse voxel is a fast
+    /// preview.
+    ///
+    /// Throws (`triangle_mesh_from_implicit: ...`) for a formula that does not parse or fails at a
+    /// sample (named), a voxel that is not a positive length, a box whose min is not below its
+    /// max, a grid past `maxVoxels` (naming the voxel that would fit), and a field with no inside
+    /// in the box.
+    public static func fromImplicit(_ f: String, min: SIMD3<Double>, max: SIMD3<Double>, voxel: Double,
+                                    paramsJSON: String? = nil, maxVoxels: Int = 0) throws -> (mesh: TriangleMesh, report: ImplicitReport)
+    {
+        let w = "triangle_mesh_from_implicit"
+        let mv = try index32(maxVoxels, "\(w): max_voxels")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        let bounds = implicitBounds(min, max)
+        var r = [Double](repeating: 0, count: Int(CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN))
+        let raw = f.withCString { cf in
+            withOptionalText(params) { cp in
+                cadaclysm_blacksmith_triangle_mesh_from_implicit(cf, cp, bounds, voxel, mv, &r)
+            }
+        }
+        return (try TriangleMesh(adopting: raw, w), ImplicitReport(r))
+    }
+}
+
 /// What `Solid.healed` did, as plain data: the `tolerance` it healed at, the furthest any trim
 /// the result keeps `moved`, whether the body guard refused fixes (`guarded`), the `fixes` made
 /// and the features `refused`; and the body's health before and after at that tolerance -- its
@@ -5493,6 +6937,36 @@ public struct RecognizedEdge: Equatable {
         self.edge = edge
         self.kind = kind
         self.deviation = deviation
+    }
+}
+
+/// What `Solid.restrictBsplines` did: the `tolerance` used, how many NURBS `surfaces` and edge
+/// `curves` it refitted, the furthest a refit moved (`maxDeviation`), and how many were outside a
+/// cap and left (`refused`: no fit within the caps came within the tolerance).
+public struct RestrictReport: Equatable, CustomStringConvertible {
+    public let tolerance: Double
+    public let surfaces: Int
+    public let curves: Int
+    public let maxDeviation: Double
+    public let refused: Int
+
+    public init(tolerance: Double, surfaces: Int, curves: Int, maxDeviation: Double, refused: Int) {
+        self.tolerance = tolerance
+        self.surfaces = surfaces
+        self.curves = curves
+        self.maxDeviation = maxDeviation
+        self.refused = refused
+    }
+
+    /// The five doubles of `CADACLYSM_BLACKSMITH_RESTRICT_REPORT`, in order.
+    init(_ raw: [Double]) {
+        self.init(tolerance: raw[0], surfaces: Int(raw[1]), curves: Int(raw[2]), maxDeviation: raw[3],
+                  refused: Int(raw[4]))
+    }
+
+    public var description: String {
+        "RestrictReport(tolerance=\(tolerance), surfaces=\(surfaces), curves=\(curves), "
+            + "maxDeviation=\(maxDeviation), refused=\(refused))"
     }
 }
 
@@ -5735,6 +7209,65 @@ public struct Length: Equatable, CustomStringConvertible {
     }
 }
 
+/// One face's exact area beside a bound on its own error (`Solid.faceArea`): `accuracyMet` says
+/// the error is inside the relative accuracy asked for (the area is honest either way, only less
+/// certain); `fromMesh` that the face had no exact surface form and its mesh was measured.
+public struct FaceArea: Equatable, CustomStringConvertible {
+    public let area: Double
+    public let areaError: Double
+    public let accuracyMet: Bool
+    public let fromMesh: Bool
+
+    init(_ raw: CadaclysmBlacksmithFaceArea) {
+        area = raw.area
+        areaError = raw.area_error
+        accuracyMet = raw.accuracy_met != 0
+        fromMesh = raw.from_mesh != 0
+    }
+
+    public var description: String {
+        "FaceArea(\(area), areaError=\(areaError), accuracyMet=\(accuracyMet), fromMesh=\(fromMesh))"
+    }
+}
+
+/// A set of faces' mass properties as a thin shell of unit areal density (`Solid.facesMass`),
+/// each figure beside a bound on its own error: `LengthMass`'s layout with the area for the
+/// length and no `fromPolyline`. `inertia` is three rows about the centroid, products negated;
+/// `principalMoments` ascend, row `i` of `principalAxes` belonging to moment `i`; `radii[i]` is
+/// the radius of gyration about it. `accuracyMet` says every error is within the accuracy asked
+/// of its scale (the figures are honest either way, only less certain).
+public struct AreaMass: Equatable, CustomStringConvertible {
+    public let area: Double
+    public let areaError: Double
+    public let centroid: SIMD3<Double>
+    public let centroidError: Double
+    public let inertia: [SIMD3<Double>]
+    public let inertiaError: Double
+    public let principalMoments: SIMD3<Double>
+    public let principalAxes: [SIMD3<Double>]
+    public let radii: SIMD3<Double>
+    public let accuracyMet: Bool
+
+    init(_ raw: CadaclysmBlacksmithAreaMass) {
+        area = raw.area
+        areaError = raw.area_error
+        centroid = SIMD3(raw.centroid.0, raw.centroid.1, raw.centroid.2)
+        centroidError = raw.centroid_error
+        let i = raw.inertia
+        inertia = [SIMD3(i.0, i.1, i.2), SIMD3(i.3, i.4, i.5), SIMD3(i.6, i.7, i.8)]
+        inertiaError = raw.inertia_error
+        principalMoments = SIMD3(raw.principal_moments.0, raw.principal_moments.1, raw.principal_moments.2)
+        let a = raw.principal_axes
+        principalAxes = [SIMD3(a.0, a.1, a.2), SIMD3(a.3, a.4, a.5), SIMD3(a.6, a.7, a.8)]
+        radii = SIMD3(raw.radii.0, raw.radii.1, raw.radii.2)
+        accuracyMet = raw.accuracy_met != 0
+    }
+
+    public var description: String {
+        "AreaMass(area=\(area), centroid=\(centroid), principalMoments=\(principalMoments), radii=\(radii), accuracyMet=\(accuracyMet))"
+    }
+}
+
 /// A point `s` along an edge or a profile's outer loop (`Solid.edgePointAtLength`,
 /// `Profile.pointAtLength`, the divides): where it is, the unit `tangent` there and the curve's
 /// `parameter`. `segment` is nil on a solid's edge; on a profile it is the side the point lies on
@@ -5844,7 +7377,7 @@ public enum NoInflection: Equatable {
 private func flatPoints(_ points: [SIMD3<Double>]) -> [Double] { points.flatMap { [$0.x, $0.y, $0.z] } }
 
 /// `NurbsCurve.tween`'s methods, as `cadaclysm_blacksmith_nurbs_curve_tween` numbers them.
-private let tweenMethods: [(String, UInt32)] = [("plain", 0), ("matching", 1), ("sampling", 2)]
+private let tweenMethods: [(String, UInt32)] = [("plain", 0), ("matching", 1), ("sampling", 2), ("corresponded", 3), ("rigid", 4)]
 
 /// A curve in space -- always a NURBS, so a line, an arc or a conic is an exact rational one -- to
 /// model with: built through points, read off an edge or a face, projected onto a plane or a
@@ -5859,10 +7392,13 @@ public final class NurbsCurve {
     /// The largest distance from the points (or the surface) the curve was fitted to; nil on a
     /// curve built any other way.
     public let fitError: Double?
+    /// How many samples `fromEquation` took; nil on a curve built any other way.
+    public let samples: UInt32?
 
-    init(_ raw: OpaquePointer?, _ what: String, fitError: Double? = nil) throws {
+    init(_ raw: OpaquePointer?, _ what: String, fitError: Double? = nil, samples: UInt32? = nil) throws {
         handle = try checked(raw, what)
         self.fitError = fitError
+        self.samples = samples
     }
 
     deinit { cadaclysm_blacksmith_nurbs_curve_free(handle) }
@@ -5894,6 +7430,19 @@ public final class NurbsCurve {
             cadaclysm_blacksmith_nurbs_curve_through(flatPoints(points), points.count, d, closed, s, e), "nurbs_curve_through")
     }
 
+    /// The cubic Hermite spline through `points` with first derivatives `tangents` there (one per
+    /// point; Revit's `HermiteSpline`): the parameter runs 0, 1, 2, ... from point to point, each
+    /// span the cubic Bezier `P_i, P_i + T_i / 3, P_(i+1) - T_(i+1) / 3, P_(i+1)`. Throws
+    /// (`nurbs_curve_hermite: ...`) for fewer than two points, a different number of tangents, or
+    /// a coordinate that is not finite.
+    public static func hermite(_ points: [SIMD3<Double>], _ tangents: [SIMD3<Double>]) throws -> NurbsCurve {
+        let what = "nurbs_curve_hermite"
+        if tangents.count != points.count {
+            throw BuildError("\(what): \(points.count) points need \(points.count) tangents, got \(tangents.count)")
+        }
+        return try NurbsCurve(cadaclysm_blacksmith_nurbs_curve_hermite(flatPoints(points), flatPoints(tangents), points.count), what)
+    }
+
     /// A curve of `degree` within `tolerance` of every point, through the first and the last
     /// (least squares); its `fitError` is the largest distance from a point to it. nil
     /// `tolerance` asks for the inputs' effective tolerance.
@@ -5902,6 +7451,55 @@ public final class NurbsCurve {
         var error = 0.0
         let h = cadaclysm_blacksmith_nurbs_curve_fit(flatPoints(points), points.count, d, tolerance ?? 0, &error)
         return try NurbsCurve(h, "nurbs_curve_fit", fitError: error)
+    }
+
+    /// The curve of the formulas `x`, `y`, `z` over `t` = (t0, t1) (SOLIDWORKS' equation-driven
+    /// curve, NX's law curve by equation): sampled adaptively, fitted in the formulas' own
+    /// parameter -- its domain is `t`, and `point(t)` lies within `fitError` of the formulas'
+    /// point at t -- and checked against the formulas between the samples too. `fitError` is the
+    /// largest deviation found, `samples` how many samples it took.
+    ///
+    /// The formulas are text in the document's expression language: its functions, units and
+    /// dimension checks. **Angles are radians**: `cos(2 * pi * t)` over t in 0..1 is one turn; write
+    /// `cos(deg(t))` to read t as degrees. Each coordinate must come out a length or a plain
+    /// number. `x = "t"` gives the explicit y = f(x) form. `paramsJSON` nil (or empty) for none,
+    /// else a JSON object `{"name": number, ...}` of the other names the formulas read;
+    /// `variable` renames the sampling variable. `closed` nil closes the curve where its ends meet
+    /// within the tolerance (periodic where the seam is smooth), false never, true always.
+    /// `maxPoints` 0: 5000, the most samples spent; `frame` is where the formulas' coordinates
+    /// are read.
+    ///
+    /// Throws (`nurbs_curve_from_equation: ...`) for a formula that does not parse or reads an
+    /// unknown name, one that fails or is not finite at some t ("y at t = 0.5: sqrt of a negative
+    /// number"), a coordinate that is not a length, and a tolerance not reached within `maxPoints`.
+    public static func fromEquation(_ x: String, _ y: String = "0", _ z: String = "0", t: (Double, Double) = (0, 1),
+                                    paramsJSON: String? = nil, tolerance: Double? = 1e-4, degree: Int = 3,
+                                    closed: Bool? = nil, maxPoints: Int = 0, frame: Frame? = nil,
+                                    variable: String = "t") throws -> NurbsCurve {
+        let w = "nurbs_curve_from_equation"
+        let d = try index32(degree, "\(w): degree")
+        let m = try index32(maxPoints, "\(w): max_points")
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        let c: Int32 = closed.map { $0 ? 1 : 0 } ?? -1
+        var error = 0.0
+        var samples: UInt32 = 0
+        let h = x.withCString { cx in
+            y.withCString { cy in
+                z.withCString { cz in
+                    variable.withCString { cv in
+                        withOptionalText(params) { cp in
+                            if let frame {
+                                return cadaclysm_blacksmith_nurbs_curve_from_equation(
+                                    cx, cy, cz, cv, t.0, t.1, cp, unsetTolerance(tolerance), d, c, m, frame.values, &error, &samples)
+                            }
+                            return cadaclysm_blacksmith_nurbs_curve_from_equation(
+                                cx, cy, cz, cv, t.0, t.1, cp, unsetTolerance(tolerance), d, c, m, nil, &error, &samples)
+                        }
+                    }
+                }
+            }
+        }
+        return try NurbsCurve(h, w, fitError: error, samples: samples)
     }
 
     /// The smoothest curve of `degree` (3 to 7) within `tolerance` of every point, through the
@@ -5943,7 +7541,8 @@ public final class NurbsCurve {
 
     /// The curve bridging `a` (at its end when `aEnd`, else its start) to `b` (at its end when
     /// `bEnd`, else its start): `continuity` 1 matches position and tangent (a cubic), 2 also the
-    /// curvature (a quintic); `bulge` (positive) scales how far the tangents reach.
+    /// curvature (a quintic), 3 also the curvature's rate (G3, a septic); `bulge` (positive)
+    /// scales how far the tangents reach.
     public static func blend(_ a: NurbsCurve, _ aEnd: Bool, _ b: NurbsCurve, _ bEnd: Bool,
                              continuity: Int = 2, bulge: Double = 1) throws -> NurbsCurve {
         let c = try index32(continuity, "nurbs_curve_blend: continuity")
@@ -5965,20 +7564,26 @@ public final class NurbsCurve {
     /// `count` curves blending evenly from this curve to `other` (Rhino's CreateTweenCurves
     /// family), tween `i` at the fraction `(i + 1) / (count + 1)`. `method` is the string
     /// `"plain"` (control point by control point; the curves must share one structure),
-    /// `"matching"` (made compatible exactly, then blended in homogeneous coordinates) or
-    /// `"sampling"` (both divided by arc length into `samples` pieces, required here and refused
-    /// otherwise, and a cubic interpolated through the blended samples). `align` turns `other`,
-    /// and moves a closed curve's seam, to line it up with this one first. nil `tolerance`: the
-    /// inputs' effective tolerance.
+    /// `"matching"` (made compatible exactly, then blended in homogeneous coordinates),
+    /// `"sampling"` (both divided by arc length into `samples` pieces, required here and by the
+    /// two below and refused otherwise, and a cubic interpolated through the blended samples),
+    /// `"corresponded"` (`other`'s start and direction searched first -- 64 starts on a closed
+    /// curve, each both ways round; an open one both ways -- for the blend that bends least, then
+    /// blended as sampling) or `"rigid"` (the same search, then each piece between the samples
+    /// turned and scaled, so the tweens keep their length). Both avoid the pinch a mismatched
+    /// start or direction causes; flat curves that wind differently (a circle into a
+    /// figure-eight) still pass through a cusp. `align` turns `other`, and moves a closed curve's seam, to line it up with this
+    /// one first; corresponded and rigid ignore it. nil `tolerance`: the inputs' effective
+    /// tolerance.
     public func tween(_ other: NurbsCurve, _ count: Int, method: String = "matching", samples: Int? = nil,
                       align: Bool = true, tolerance: Double? = nil) throws -> [NurbsCurve] {
         guard let code = tweenMethods.first(where: { $0.0 == method })?.1 else {
             throw BuildError("nurbs_curve_tween: method must be one of \(tweenMethods.map { $0.0 }.joined(separator: ", ")), not '\(method)'")
         }
-        if method == "sampling" {
-            if samples == nil { throw BuildError("nurbs_curve_tween: sampling needs samples") }
+        if code >= 2 {
+            if samples == nil { throw BuildError("nurbs_curve_tween: \(method) needs samples") }
         } else if samples != nil {
-            throw BuildError("nurbs_curve_tween: samples is read only by sampling, not \(method)")
+            throw BuildError("nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not \(method)")
         }
         let n = try index32(count, "nurbs_curve_tween: count")
         let s = try index32(samples ?? 0, "nurbs_curve_tween: samples")
@@ -5991,7 +7596,7 @@ public final class NurbsCurve {
 
     /// A curve of its own over the same numbers (`nurbs_curve_clone`).
     public func copy() throws -> NurbsCurve {
-        try NurbsCurve(cadaclysm_blacksmith_nurbs_curve_clone(handle), "nurbs_curve_clone", fitError: fitError)
+        try NurbsCurve(cadaclysm_blacksmith_nurbs_curve_clone(handle), "nurbs_curve_clone", fitError: fitError, samples: samples)
     }
 
     // MARK: Edits
@@ -6454,6 +8059,40 @@ public final class NurbsCurve {
         return Curvature(raw)
     }
 
+    /// The torsion at `t` (Rhino's `TorsionAt`): how fast the osculating plane turns about the
+    /// tangent per unit length, positive for a right-handed helix; 0 where the curve is straight
+    /// or planar. Throws (`nurbs_curve_torsion: ...`) outside the domain or where there is no
+    /// tangent.
+    public func torsion(_ t: Double) throws -> Double {
+        var out = 0.0
+        if !cadaclysm_blacksmith_nurbs_curve_torsion(handle, t, &out) { throw failure("nurbs_curve_torsion") }
+        return out
+    }
+
+    /// How fast the curvature changes along the curve at `t`, per unit length (`dk/ds`; Onshape's
+    /// `evEdgeCurvatureDerivative`): exact, from the first three derivatives. Throws
+    /// (`nurbs_curve_curvature_derivative: ...`) outside the domain or where there is no tangent.
+    public func curvatureDerivative(_ t: Double) throws -> Double {
+        var out = 0.0
+        if !cadaclysm_blacksmith_nurbs_curve_curvature_derivative(handle, t, &out) { throw failure("nurbs_curve_curvature_derivative") }
+        return out
+    }
+
+    /// Rotation-minimising frames at the parameters `ts` (Rhino's `GetPerpendicularFrames`): each
+    /// `Frame`'s origin on the curve, its x the unit tangent, its y and z turned about it no more
+    /// than the curve turns them -- propagated from the curve's start, so a frame is the same
+    /// whichever others are asked for. No parameters, no frames. Throws
+    /// (`nurbs_curve_perpendicular_frames: ...`) for a parameter outside the domain or where the
+    /// curve has no tangent.
+    public func perpendicularFrames(_ ts: [Double]) throws -> [Frame] {
+        if ts.isEmpty { return [] }
+        var out = [Double](repeating: 0, count: 12 * ts.count)
+        if !cadaclysm_blacksmith_nurbs_curve_perpendicular_frames(handle, ts, ts.count, &out) {
+            throw failure("nurbs_curve_perpendicular_frames")
+        }
+        return (0..<ts.count).map { Frame(canonical: Array(out[12 * $0..<12 * $0 + 12])) }
+    }
+
     /// The curve's length, to the relative `accuracy` (0 asks for the default).
     public func length(_ accuracy: Double = 0) throws -> Length {
         var raw = CadaclysmBlacksmithLength()
@@ -6690,22 +8329,25 @@ public struct FaceDraft: Equatable, CustomStringConvertible {
 /// `boundary` continuity against the neighbours (the gap over every side, the angle over those
 /// met at G1 or G2, the curvature jump over those at G2), the worst `internal` one across the
 /// patch's own spokes, and `cornerAngle` (radians), the most a corner of the hole leaves no patch
-/// able to meet: zero where the neighbours meet each other at G1.
+/// able to meet: zero where the neighbours meet each other at G1; `guides`, the largest distance
+/// from the guides to the patch (`Solid.nSidedPatchGuided`; 0 for a patch with none).
 public struct PatchReport: Equatable, CustomStringConvertible {
     public let faces: Int
     public let boundary: Continuity
     public let `internal`: Continuity
     public let cornerAngle: Double
+    public let guides: Double
 
-    init(_ raw: CadaclysmBlacksmithPatchReport) {
+    init(_ raw: CadaclysmBlacksmithPatchReport, guides: Double = 0) {
         faces = Int(raw.faces)
         boundary = Continuity(raw.boundary)
         `internal` = Continuity(raw.internal)
         cornerAngle = raw.corner_angle
+        self.guides = guides
     }
 
     public var description: String {
-        "PatchReport(faces=\(faces), boundary=\(boundary), internal=\(`internal`), cornerAngle=\(cornerAngle))"
+        "PatchReport(faces=\(faces), boundary=\(boundary), internal=\(`internal`), cornerAngle=\(cornerAngle), guides=\(guides))"
     }
 }
 
@@ -6800,6 +8442,174 @@ public enum FeatureOp: UInt32, CaseIterable {
     case join = 1
 }
 
+/// How `Solid.deleteFaces` closes the gap the deleted faces leave, valued as the C ABI's modes.
+public enum DeleteMode: UInt32, CaseIterable {
+    /// Grow the faces round the gap on their own surfaces until they close it.
+    case heal = 0
+    /// Fill each ring of edges round the gap with a flat face of its own.
+    case patch = 1
+    /// Leave the gap open: a sheet.
+    case open = 2
+}
+
+/// A kind of feature `Solid.detectFeatures` finds and `Solid.removeFeatures` removes, valued as
+/// the C ABI's mask bits.
+public enum FeatureKind: UInt32, CaseIterable {
+    case hole = 1
+    case round = 2
+    case chamfer = 4
+    case boss = 8
+    case pocket = 16
+}
+
+/// One feature `Solid.detectFeatures` found: its `kind`, its `faces` (ascending) and its `size`
+/// (a hole's diameter, a round's radius, a chamfer's distance, a boss's or a pocket's largest
+/// extent).
+public struct DetectedFeature: Hashable {
+    public let kind: FeatureKind
+    public let faces: [Int]
+    public let size: Double
+}
+
+/// Where one side of a feature ends (`Solid.extrudeFeature`, `revolveFeature`, `sweepFeature`),
+/// valued as the C constants (`CADACLYSM_BLACKSMITH_BOUND_NONE` ... `_TO_PLANE`). Python's
+/// FeatureBound kind names.
+public enum FeatureBoundKind: UInt32, CaseIterable {
+    /// No second side; a sweep's whole path.
+    case none = 0
+    /// `value` along the sweep -- for a revolution an angle in radians.
+    case distance = 1
+    /// Past the bound body's box; a revolution's full turn.
+    case throughAll = 2
+    /// Up to the next change between air and material.
+    case toNext = 3
+    /// The bound body's `face`.
+    case toFace = 4
+    /// The bound body.
+    case toBody = 5
+    /// The plane through `point` square to the sweep; a revolution's half-plane through the axis
+    /// and it.
+    case toPoint = 6
+    /// The plane through `point` square to `normal`.
+    case toPlane = 7
+}
+
+/// How a feature meets its target, valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_FEATURE_NEW_BODY`, `_JOIN_BODY`, `_CUT_BODY`, `_INTERSECT_BODY`).
+public enum FeatureOperation: UInt32, CaseIterable {
+    /// The feature alone, no target.
+    case newBody = 0
+    /// Joined to the target.
+    case join = 1
+    /// Cut from the target.
+    case cut = 2
+    /// What the feature and the target share.
+    case intersect = 3
+}
+
+/// Where an extrusion feature starts, valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_FEATURE_START_PROFILE`, `_OFFSET`, `_FACE`).
+public enum FeatureStart: UInt32, CaseIterable {
+    /// On the profile.
+    case profile = 0
+    /// `startOffset` along the sweep.
+    case offset = 1
+    /// On the bound body's `startFace`, moved `startOffset`.
+    case face = 2
+}
+
+/// Where one side of a feature ends, Python's `FeatureBound`: `kind`, `value` (a distance's
+/// distance or angle), `face` (`toFace`'s face), `point` and `normal` (`toPoint`, `toPlane`) and
+/// `offset`, run past the bound along the sweep (negative, short of it). `FeatureBound()` is
+/// `.none`; build the others with the static constructors.
+public struct FeatureBound: Hashable {
+    public var kind: FeatureBoundKind = .none
+    public var value: Double = 0
+    public var face: Int? = nil
+    public var point: SIMD3<Double> = .zero
+    public var normal: SIMD3<Double> = .zero
+    public var offset: Double = 0
+
+    public init(kind: FeatureBoundKind = .none, value: Double = 0, face: Int? = nil, point: SIMD3<Double> = .zero,
+                normal: SIMD3<Double> = .zero, offset: Double = 0) {
+        self.kind = kind
+        self.value = value
+        self.face = face
+        self.point = point
+        self.normal = normal
+        self.offset = offset
+    }
+
+    /// No side: a sweep's whole path, no second side.
+    public static let none = FeatureBound()
+
+    public static func distance(_ value: Double) -> FeatureBound { FeatureBound(kind: .distance, value: value) }
+
+    public static func throughAll() -> FeatureBound { FeatureBound(kind: .throughAll) }
+
+    public static func toNext() -> FeatureBound { FeatureBound(kind: .toNext) }
+
+    public static func toFace(_ face: Int, offset: Double = 0) -> FeatureBound {
+        FeatureBound(kind: .toFace, face: face, offset: offset)
+    }
+
+    public static func toBody(offset: Double = 0) -> FeatureBound { FeatureBound(kind: .toBody, offset: offset) }
+
+    public static func toPoint(_ point: SIMD3<Double>, offset: Double = 0) -> FeatureBound {
+        FeatureBound(kind: .toPoint, point: point, offset: offset)
+    }
+
+    public static func toPlane(_ point: SIMD3<Double>, _ normal: SIMD3<Double>, offset: Double = 0) -> FeatureBound {
+        FeatureBound(kind: .toPlane, point: point, normal: normal, offset: offset)
+    }
+
+    var numbers: [Double] {
+        [Double(kind.rawValue), value, face.map(Double.init) ?? .nan, point.x, point.y, point.z,
+         normal.x, normal.y, normal.z, offset]
+    }
+}
+
+/// One feature, Python's `FeatureSpec`: `side1` along the sweep (an extrusion's frame z, a
+/// revolution's right-handed turn, a sweep's path), `side2` the other way (`.none` for none);
+/// `operation` against the target; `start` on the profile, an offset or a face -- an extrusion's
+/// only; thin walls `thinInside` in from a closed profile's loops and `thinOutside` out (left and
+/// right of an open chain), both 0 for a full section.
+public struct FeatureSpec: Hashable {
+    public var side1: FeatureBound
+    public var side2: FeatureBound
+    public var operation: FeatureOperation
+    public var start: FeatureStart
+    public var startOffset: Double
+    public var startFace: Int?
+    public var thinInside: Double
+    public var thinOutside: Double
+
+    public init(_ side1: FeatureBound, side2: FeatureBound = .none, operation: FeatureOperation = .newBody,
+                start: FeatureStart = .profile, startOffset: Double = 0, startFace: Int? = nil,
+                thinInside: Double = 0, thinOutside: Double = 0) {
+        self.side1 = side1
+        self.side2 = side2
+        self.operation = operation
+        self.start = start
+        self.startOffset = startOffset
+        self.startFace = startFace
+        self.thinInside = thinInside
+        self.thinOutside = thinOutside
+    }
+
+    /// Mid-plane: `total` split evenly either side of the profile.
+    public static func symmetric(_ total: Double, operation: FeatureOperation = .newBody) -> FeatureSpec {
+        let half = FeatureBound.distance(total / 2)
+        return FeatureSpec(half, side2: half, operation: operation)
+    }
+
+    /// The 26 doubles the C ABI takes (`CADACLYSM_BLACKSMITH_FEATURE_SPEC_LEN`).
+    var raw: [Double] {
+        [Double(operation.rawValue), Double(start.rawValue), startOffset, startFace.map(Double.init) ?? .nan]
+            + side1.numbers + side2.numbers + [thinInside, thinOutside]
+    }
+}
+
 /// Which side of its plane a `Solid.rib` is thickened, valued as the C constants
 /// (`CADACLYSM_BLACKSMITH_RIB_BOTH`, `_FRONT`, `_BACK`).
 public enum RibSide: UInt32, CaseIterable {
@@ -6876,8 +8686,193 @@ public struct HoleReport: Equatable, CustomStringConvertible {
     }
 }
 
+/// The cap `Solid.dome` raises, valued as the C constants (`CADACLYSM_BLACKSMITH_DOME_SPHERICAL`,
+/// `_ELLIPTICAL`).
+public enum DomeShape: UInt32, CaseIterable {
+    /// The sphere through the face's furthest point.
+    case spherical = 0
+    /// The half ellipsoid of revolution, the reach across and the height up.
+    case elliptical = 1
+}
+
+/// The cross-section `Solid.filletShaped` rolls, valued as the C ABI's `shape`.
+public enum FilletShape: UInt32, CaseIterable {
+    /// The circular arc: the fillet itself.
+    case circular = 0
+    /// A conic of `rho`, strictly between 0 and 1: a parabola at 0.5, flatter below, fuller above.
+    case conic = 1
+    /// Curvature-continuous (G2): the section meets each face at that face's own curvature.
+    case curvatureContinuous = 2
+}
+
+/// The grid `Solid.fillPattern` copies its tool on, valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_FILL_SQUARE`, `_HEXAGONAL`, `_CIRCULAR`).
+public enum FillLayout: UInt32, CaseIterable {
+    /// Rows and columns `spacing` apart.
+    case square = 0
+    /// Each copy `spacing` from its six neighbours.
+    case hexagonal = 1
+    /// Rings `spacing` apart round the origin.
+    case circular = 2
+}
+
+/// What `Solid.fillPattern` did: copies placed, grid points `skipped` (inside the face but crossing
+/// its edges or margin), booleans run, copies that `missed` the body.
+public struct FillReport: Equatable, CustomStringConvertible {
+    public let instances: Int
+    public let skipped: Int
+    public let booleans: Int
+    public let missed: Int
+
+    init(_ raw: [UInt32]) {
+        instances = Int(raw[0])
+        skipped = Int(raw[1])
+        booleans = Int(raw[2])
+        missed = Int(raw[3])
+    }
+
+    public var description: String {
+        "FillReport(instances=\(instances), skipped=\(skipped), booleans=\(booleans), missed=\(missed))"
+    }
+}
+
+/// A body's part in `holeSeries`, valued as the C constants (`CADACLYSM_BLACKSMITH_SERIES_MISSED`,
+/// `_START`, `_MIDDLE`, `_END`).
+public enum SeriesRole: UInt32, CaseIterable {
+    /// A body the axis misses, given back as it was.
+    case missed = 0
+    /// The first body the axis enters, drilled with the head.
+    case start = 1
+    /// A body between the start and the end.
+    case middle = 2
+    /// The last body the axis enters.
+    case end = 3
+}
+
+/// What `holeSeries` did: the `bodies` in the order given (drilled, or as they were), each one's
+/// role and its entry distance along the axis from the point (NaN for a body missed).
+public struct HoleSeriesResult {
+    public let bodies: [Solid]
+    public let roles: [SeriesRole]
+    public let entries: [Double]
+}
+
+/// A point of `Solid.pointCloud`: on face `face`, with that face's outward unit `normal` there.
+public struct CloudPoint: Equatable {
+    public let point: SIMD3<Double>
+    public let normal: SIMD3<Double>
+    public let face: Int
+}
+
+/// A row of `Solid.edgeDeviations`: how far edge `edge` (the index `Solid.edges` uses) strays from
+/// face `face` at worst, the edge curve's `parameter` there, and the pcurve's (NaN where the edge
+/// has no pcurve and the surface itself was asked).
+public struct EdgeDeviation {
+    public let edge: Int
+    public let face: Int
+    public let deviation: Double
+    public let parameter: Double
+    public let pcurveParameter: Double
+}
+
+/// A patch of `Solid.midSurface`'s sheet: its `face` of the sheet, the body's face `source` offset
+/// to make it, `partner` the first body face facing it across the wall, the wall `thickness` there
+/// and the patch's `area`.
+public struct MidPatch: Equatable {
+    public let face: Int
+    public let source: Int
+    public let partner: Int
+    public let thickness: Double
+    public let area: Double
+}
+
+/// What `Solid.midSurface` made of a thin body: the mid-surface `sheet`, one `MidPatch` per face of
+/// it, and the body faces it could not match (`unmatched`): neither paired with an opposite face nor
+/// a side within a wall's thickness of one.
+public struct MidSurface {
+    public let sheet: Solid
+    public let patches: [MidPatch]
+    public let unmatched: [Int]
+}
+
+/// Two free edges running along one another (`contiguousEdges`): each edge's body (index into the
+/// bodies given), its index into that body's edges and the face it borders; the widest `gap` over
+/// the stretch they share, that stretch's length (`overlap`), and `full` where each lies along the
+/// whole of the other (sewable as it is) rather than only part.
+public struct ContiguousPair: Equatable {
+    public let bodyA: Int
+    public let edgeA: Int
+    public let faceA: Int
+    public let bodyB: Int
+    public let edgeB: Int
+    public let faceB: Int
+    public let gap: Double
+    public let overlap: Double
+    public let full: Bool
+}
+
+/// Edges that coincide across faces that are not sewn (OCCT's `BRepOffsetAPI_FindContigousEdges`):
+/// the free edges of `solids` -- bordered by one face -- that run along one another within
+/// `tolerance` (nil: the bodies' effective tolerance), one `ContiguousPair` each, whole pairs
+/// first, then those that only partly overlap. Nothing is changed. Throws
+/// (`contiguous_edges: ...`) for no solids.
+public func contiguousEdges(_ solids: [Solid], tolerance: Double? = nil) throws -> [ContiguousPair] {
+    if solids.isEmpty { throw BuildError("contiguous_edges: no bodies were given") }
+    let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+    let tol = unsetTolerance(tolerance)
+    return try withExtendedLifetime(solids) {
+        try handles.withUnsafeBufferPointer { hs in
+            let size = Int(cadaclysm_blacksmith_contiguous_edges(hs.baseAddress, hs.count, tol, nil))
+            if size == 0 {
+                if !lastError().isEmpty { throw failure("contiguous_edges") }
+                return []
+            }
+            var buf = [Double](repeating: 0, count: 9 * size)
+            guard Int(cadaclysm_blacksmith_contiguous_edges(hs.baseAddress, hs.count, tol, &buf)) == size else {
+                throw failure("contiguous_edges")
+            }
+            return (0..<size).map { i in
+                let r = 9 * i
+                return ContiguousPair(bodyA: Int(buf[r]), edgeA: Int(buf[r + 1]), faceA: Int(buf[r + 2]), bodyB: Int(buf[r + 3]),
+                                      edgeB: Int(buf[r + 4]), faceB: Int(buf[r + 5]), gap: buf[r + 6], overlap: buf[r + 7],
+                                      full: buf[r + 8] != 0)
+            }
+        }
+    }
+}
+
+/// `bodies` drilled along one axis by one hole series (SOLIDWORKS' hole series): the axis from
+/// `point` along `direction`; the bodies it enters, nearest first, are the series -- the first (the
+/// start) drilled through with `startDiameter` and the head (`.counterbore` `headDiameter` by
+/// `headDepth`, `.countersink` `headDiameter` at `headAngle`, from its entry), each middle one
+/// through with `middleDiameter`, the last (the end) with `endDiameter`, through, or blind
+/// `endDepth` deep from its entry with a drill point of `tipAngle`. Bodies the axis misses come
+/// back as they were. `tolerance` nil is the inputs' effective tolerance. Throws for a zero
+/// direction, a diameter not positive, fewer than two bodies on the axis, or a body's own hole
+/// refusals.
+public func holeSeries(_ bodies: [Solid], _ point: SIMD3<Double>, _ direction: SIMD3<Double>, _ startDiameter: Double,
+                       _ middleDiameter: Double, _ endDiameter: Double, head: HoleHead = .simple, headDiameter: Double = 0,
+                       headDepth: Double = 0, headAngle: Double = Double.pi / 2, endDepth: Double? = nil,
+                       tipAngle: Double = 118 * Double.pi / 180, tolerance: Double? = nil) throws -> HoleSeriesResult {
+    let handles: [OpaquePointer?] = try bodies.map { try $0.h() } + [nil]
+    let n = bodies.count
+    var out = [OpaquePointer?](repeating: nil, count: n + 1)
+    var roles = [UInt32](repeating: 0, count: n + 1)
+    var entries = [Double](repeating: 0, count: n + 1)
+    let ok = withExtendedLifetime(bodies) {
+        cadaclysm_blacksmith_hole_series(handles, n, xyz(point), xyz(direction), startDiameter, head.rawValue, headDiameter, headDepth,
+                                         headAngle, middleDiameter, endDiameter, endDepth ?? .nan, tipAngle, unsetTolerance(tolerance),
+                                         &out, &roles, &entries)
+    }
+    if !ok { throw failure("hole_series") }
+    // Every handle adopted before any can throw, so none leaks.
+    let adopted = (0..<n).map { i in Result { try Solid(out[i], "hole_series") } }
+    return HoleSeriesResult(bodies: try adopted.map { try $0.get() }, roles: (0..<n).map { SeriesRole(rawValue: roles[$0]) ?? .missed },
+                            entries: Array(entries.prefix(n)))
+}
+
 /// A thread size table row's family: the C constants
-/// `CADACLYSM_BLACKSMITH_THREAD_ISO_METRIC_COARSE` .. `_UNF`, in their order.
+/// `CADACLYSM_BLACKSMITH_THREAD_ISO_METRIC_COARSE` .. `_BSPT`, in their order.
 public enum ThreadFamily: UInt32, CaseIterable {
     /// ISO metric coarse (ISO 261 / 262).
     case isoMetricCoarse = 0
@@ -6887,14 +8882,19 @@ public enum ThreadFamily: UInt32, CaseIterable {
     case unc = 2
     /// UNF (ASME B1.1).
     case unf = 3
+    /// NPT, the tapered American pipe thread (ASME B1.20.1).
+    case npt = 4
+    /// BSPT, the tapered British pipe thread (ISO 7-1, `R` sizes).
+    case bspt = 5
 }
 
 /// One row of the thread size table (`threadSizes()`, `threadSize(_:)`): its `family`,
-/// `designation` ("M10", "M10x1.25", "1/4-20 UNC"), `size` ("M10", "1/4"), and in millimetres
-/// the `major` diameter, the `pitch`, the basic `minor` diameter `D - 1.082532 P`, the
-/// `pitchDiameter` `D - 0.649519 P`, the `tapDrill` `D - P` (the ~75 % engagement rule, not a
-/// drill chart) and ISO 273's `clearance` holes by fit ("fine", "medium", "coarse"; empty for a
-/// UN row or a size ISO 273 has no row for).
+/// `designation` ("M10", "M10x1.25", "1/4-20 UNC", "1/2-14 NPT", "R1/2"), `size` ("M10",
+/// "1/4"), and in millimetres the `major` diameter (a pipe thread's at the small end of its
+/// gauge length), the `pitch`, the basic `minor` diameter `D - 5/4 H`, the `pitchDiameter`
+/// `D - 3/4 H`, the `tapDrill` `D - P` (the ~75 % engagement rule, not a drill chart) and the
+/// `clearance` holes by fit ("fine", "medium", "coarse": ISO 273's for a metric row, the inch
+/// chart's close, normal and loose for a UN row; empty for a pipe thread or a size with no row).
 public struct ThreadSize: Equatable, CustomStringConvertible {
     public let family: ThreadFamily
     public let designation: String
@@ -6958,7 +8958,8 @@ public struct ThreadReport: Equatable, CustomStringConvertible {
 
 /// A cosmetic thread as a face carries it (`Solid.cosmeticThread`, or a tapped hole not
 /// modelled): the `designation` ("" for an explicit form), `major`, `pitch`, the span's
-/// `length` and `offset`, and whether it is `internal`, `leftHanded`, `reverse`.
+/// `length` and `offset`, whether it is `internal`, `leftHanded`, `reverse`, its `starts` (1 for
+/// an ordinary thread) and its `taper` (the radius grown per unit along the span; 0 parallel).
 public struct ThreadRecord: Equatable {
     public let designation: String
     public let major: Double
@@ -6968,9 +8969,11 @@ public struct ThreadRecord: Equatable {
     public let `internal`: Bool
     public let leftHanded: Bool
     public let reverse: Bool
+    public let starts: Int
+    public let taper: Double
 
     public init(designation: String, major: Double, pitch: Double, length: Double, offset: Double, internal: Bool, leftHanded: Bool,
-                reverse: Bool) {
+                reverse: Bool, starts: Int = 1, taper: Double = 0) {
         self.designation = designation
         self.major = major
         self.pitch = pitch
@@ -6979,7 +8982,149 @@ public struct ThreadRecord: Equatable {
         self.`internal` = `internal`
         self.leftHanded = leftHanded
         self.reverse = reverse
+        self.starts = starts
+        self.taper = taper
     }
+}
+
+/// How a wrap mapped flat onto the face (`WrapReport.kind`), valued as the report's code.
+public enum WrapKind: Int, CaseIterable {
+    /// Exact: a plane, a cylinder or a cone.
+    case exact = 0
+    /// Through a developable spline's grid.
+    case developed = 1
+    /// The projected mapping (a `plane` given).
+    case projected = 2
+    /// A best fit on a face that is not developable.
+    case bestFit = 3
+}
+
+/// What a wrap did (`Solid.wrapCurve`, `Solid.wrapProfiles`, `Solid.scribe`,
+/// `Solid.embossTool`): the map's `kind`, the refit's largest `deviation` from the true map, and
+/// how the map stretches lengths, wrapped over flat: `stretch` as (min, max, mean) (1 where exact).
+public struct WrapReport: Equatable, CustomStringConvertible {
+    public let kind: WrapKind
+    public let deviation: Double
+    /// (min, max, mean) of wrapped length over flat length.
+    public let stretch: SIMD3<Double>
+
+    init(_ r: [Double]) {
+        kind = WrapKind(rawValue: Int(r[0])) ?? .bestFit
+        deviation = r[1]
+        stretch = SIMD3(r[2], r[3], r[4])
+    }
+
+    public var description: String { "WrapReport(kind=\(kind), deviation=\(deviation), stretch=\(stretch))" }
+}
+
+/// What `Solid.emboss` did: a `WrapReport`'s fields, and `facesAdded`, the result's faces on no
+/// surface of the body.
+public struct EmbossReport: Equatable, CustomStringConvertible {
+    public let kind: WrapKind
+    public let deviation: Double
+    /// (min, max, mean) of wrapped length over flat length.
+    public let stretch: SIMD3<Double>
+    public let facesAdded: Int
+
+    init(_ r: [Double]) {
+        let wrap = WrapReport(r)
+        kind = wrap.kind
+        deviation = wrap.deviation
+        stretch = wrap.stretch
+        facesAdded = Int(r[5])
+    }
+
+    public var description: String {
+        "EmbossReport(kind=\(kind), deviation=\(deviation), stretch=\(stretch), facesAdded=\(facesAdded))"
+    }
+}
+
+/// What `Solid.indent` did: the `bulges` joined on the far side, the pieces `dropped` (the tool's
+/// way in) and the press `direction` used.
+public struct IndentReport: Equatable, CustomStringConvertible {
+    public let bulges: Int
+    public let dropped: Int
+    public let direction: SIMD3<Double>
+
+    init(_ r: [Double]) {
+        bulges = Int(r[0])
+        dropped = Int(r[1])
+        direction = SIMD3(r[2], r[3], r[4])
+    }
+
+    public var description: String { "IndentReport(bulges=\(bulges), dropped=\(dropped), direction=\(direction))" }
+}
+
+/// What `Solid.holeStack` did: the `holes` drilled, the `facesAdded`, and each hole's far face
+/// along its axis (`exits`, one a point).
+public struct StackReport: Equatable, CustomStringConvertible {
+    public let holes: Int
+    public let facesAdded: Int
+    public let exits: [Double]
+
+    init(_ r: [Double], _ exits: [Double]) {
+        holes = Int(r[0])
+        facesAdded = Int(r[1])
+        self.exits = exits
+    }
+
+    public var description: String { "StackReport(holes=\(holes), facesAdded=\(facesAdded), exits=\(exits))" }
+}
+
+/// One element of `Solid.holeStack`'s near or far stack. Build with `bore` (a counterbore, a
+/// clearance or plain bore), `countersink`, `taper` or `tapped`. Angles in radians; a `depth` of
+/// nil (the near stack's last element only) runs on to the far stack or the hole's end. `numbers`
+/// are the C ABI's seven: kind, diameter, depth (NaN open), angle, thread row, thread length (NaN:
+/// the element's depth), thread flags.
+public struct HoleElement: Equatable, CustomStringConvertible {
+    public let numbers: [Double]
+
+    init(_ numbers: [Double]) { self.numbers = numbers }
+
+    /// A straight bore `diameter` across, `depth` deep.
+    public static func bore(_ diameter: Double, depth: Double? = nil) -> HoleElement {
+        HoleElement([0, diameter, depth ?? .nan, 0, 0, .nan, 0])
+    }
+
+    /// A cone of included `angle` from `diameter` down to the next element's diameter.
+    public static func countersink(_ diameter: Double, angle: Double = Double.pi / 2) -> HoleElement {
+        HoleElement([1, diameter, .nan, angle, 0, .nan, 0])
+    }
+
+    /// A cone from `diameter` narrowing by the half angle `angle` over `depth`.
+    public static func taper(_ diameter: Double, angle: Double, depth: Double) -> HoleElement {
+        HoleElement([2, diameter, depth, angle, 0, .nan, 0])
+    }
+
+    /// A tapped bore: `size` from the thread table (a pipe thread's -- "1/8-27 NPT" -- taps a
+    /// tapered bore with a tapered thread, its small end at the element's end), `diameter` 0 the
+    /// tap drill, the thread `threadLength` long (nil: the element's depth); `modelled` false
+    /// drills the bore alone. Throws (`hole_stack: ...`) for a size not in the table.
+    public static func tapped(_ size: String, depth: Double? = nil, diameter: Double = 0, threadLength: Double? = nil,
+                              leftHanded: Bool = false, starts: Int = 1, modelled: Bool = true) throws -> HoleElement {
+        let row = cadaclysm_blacksmith_thread_size_find(size)
+        guard row >= 0 else { throw failure("hole_stack") }
+        let flags = (leftHanded ? threadLeftHanded : 0) | (modelled ? 0 : threadCosmetic) | (try threadStartsFlags(starts, "hole_stack"))
+        return HoleElement([3, diameter, depth ?? .nan, 0, Double(row), threadLength ?? .nan, Double(flags)])
+    }
+
+    public var description: String { "HoleElement(\(numbers))" }
+
+    public static func == (a: HoleElement, b: HoleElement) -> Bool {
+        a.numbers.count == b.numbers.count && zip(a.numbers, b.numbers).allSatisfy { $0 == $1 || ($0.isNaN && $1.isNaN) }
+    }
+}
+
+/// A wrap's mapping as the C ABI takes it: no plane is the length-true mapping (an optional
+/// anchor), a plane the projected one (an optional direction); both refused together.
+private func wrapMapping(_ what: String, _ anchor: SIMD3<Double>?, _ plane: Frame?,
+                         _ direction: SIMD3<Double>?) throws -> (mode: UInt32, anchor: [Double]?, plane: [Double]?, direction: [Double]?) {
+    guard let plane else {
+        if direction != nil { throw BuildError("\(what): a direction takes a plane (the projected mapping)") }
+        return (0, anchor.map { [$0.x, $0.y, $0.z] }, nil, nil)
+    }
+    if anchor != nil { throw BuildError("\(what): an anchor is the length-true mapping's; a plane is the projected one's") }
+    return (1, nil, plane.values, direction.map { [$0.x, $0.y, $0.z] })
 }
 
 private func threadRow(_ index: UInt32) throws -> ThreadSize {
@@ -6989,7 +9134,8 @@ private func threadRow(_ index: UInt32) throws -> ThreadSize {
 }
 
 /// The whole thread size table: ISO metric coarse M1 .. M64, ISO metric fine M8x1 .. M64x4, UNC
-/// #1 .. 1-1/2", UNF #0 .. 1-1/2", in that order, each by ascending major.
+/// #1 .. 1-1/2", UNF #0 .. 1-1/2", NPT 1/16 .. 2, BSPT R1/16 .. R2, in that order, each by
+/// ascending major.
 public func threadSizes() throws -> [ThreadSize] {
     try (0..<cadaclysm_blacksmith_thread_size_count()).map { try threadRow($0) }
 }
@@ -7223,6 +9369,12 @@ public func contactSettle(_ driver: Profile, driverPivot: SIMD2<Double>, driverA
 /// The thread flags: `CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED`, `_REVERSE`, `_COSMETIC`.
 private let threadLeftHanded: UInt32 = 1, threadReverse: UInt32 = 2, threadCosmetic: UInt32 = 4
 
+/// `starts` in a thread's flags, bits 8 to 15 (`CADACLYSM_BLACKSMITH_THREAD_STARTS_SHIFT`; 1: nothing).
+private func threadStartsFlags(_ starts: Int, _ what: String) throws -> UInt32 {
+    guard (1...255).contains(starts) else { throw BuildError("\(what): starts \(starts) is not a whole number from 1 to 255") }
+    return starts == 1 ? 0 : UInt32(starts) << 8
+}
+
 /// Placements for `Solid.pattern` and `Solid.patternFeature`: lists of rigid `Transform`s,
 /// instance 0 the identity (the original). `skip` leaves instances out by index (Fusion's
 /// suppressed instances), 0 included. Angles are radians. Each throws `BuildError` for what the
@@ -7291,6 +9443,36 @@ public enum Pattern {
     }
 }
 
+/// A face a matched loft's end (`Solid.loftMatched`) or a matched network's side
+/// (`Solid.networkSurfaceMatched`) meets: face `face` of `solid`, at G`level` (0 position, 1
+/// tangent plane, 2 curvature), the surface leaving it `weight` times as fast as it would
+/// unmatched (1 as unmatched).
+public struct FaceMatch {
+    public let solid: Solid
+    public let face: Int
+    public let level: Int
+    public let weight: Double
+
+    public init(_ solid: Solid, face: Int = 0, level: Int = 1, weight: Double = 1) {
+        self.solid = solid
+        self.face = face
+        self.level = level
+        self.weight = weight
+    }
+
+    /// The C row; keep `solid` alive across the call.
+    func raw(_ what: String) throws -> CadaclysmBlacksmithFaceMatch {
+        CadaclysmBlacksmithFaceMatch(solid: try solid.h(), face: try index32(face, "\(what): face"),
+                                     level: try index32(level, "\(what): level"), weight: weight)
+    }
+}
+
+/// `body` given a pointer to `value`, or nil when there is none.
+private func withOptionalPointer<T, R>(_ value: T?, _ body: (UnsafePointer<T>?) throws -> R) rethrows -> R {
+    guard let value else { return try body(nil) }
+    return try withUnsafePointer(to: value) { try body($0) }
+}
+
 /// One side of the hole `Solid.nSidedPatch` fills, in order round the hole and either way round:
 /// a sheet's side met at G`level` (0, 1 or 2) over `from`...`to` of the side's parameter (0 to 1
 /// the whole side, 1 to 0 the whole side backwards), or a curve, met at G0.
@@ -7339,6 +9521,101 @@ extension Solid {
         }
         out.sheetError = error
         return out
+    }
+
+    /// `sections` swept along `rail` (OCCT's `MakePipeShell`, Rhino's `Sweep1`): each carried by
+    /// the rail's frame and blended between, steered by `guide` where `options` ask (`"frame":
+    /// "guide"`). `options` is C's JSON text, every key optional -- `frame` (`"corrected_frenet"`
+    /// default, `"frenet"`, `"fixed"`, `"binormal"`, `"spine"`, `"guide"`), `up` `[x, y, z]`,
+    /// `curvilinear`, `guide_scaling` (`"none"`, `"scale"`, `"stretch"`), `twist` (radians or a
+    /// law object), `scale` (end scale or a law object), `taper` (radians), `blend` (`"linear"`,
+    /// `"smooth"`), `solid` -- and nil takes every default. Fitted within `tolerance`
+    /// (`sheetError`). Throws `BuildError` (`sweep_along: ...`).
+    public static func sweepAlong(_ rail: NurbsCurve, _ sections: [NurbsCurve], guide: NurbsCurve? = nil, options: String? = nil,
+                                  tolerance: Double? = 1e-3) throws -> Solid {
+        let hs = handles(sections)
+        var error = 0.0
+        let out = try withExtendedLifetime((rail, sections, guide)) {
+            try Solid(withOptionalText(options) {
+                cadaclysm_blacksmith_sweep_along(rail.handle, hs, hs.count, guide?.handle, $0, unsetTolerance(tolerance), &error)
+            }, "sweep_along")
+        }
+        out.sheetError = error
+        return out
+    }
+
+    /// A sketch swept along `path` and solved again at every station (a variational sweep): the
+    /// sketch's `"=expressions"` read `s` (0 to 1 along the path) and `distance`, so a dimension
+    /// follows a law; `guides` steer the sketch points `options`' `guide_points` names. `section`
+    /// is a sketch's JSON (`Sketch.save()`). `options` is C's JSON text, every key optional --
+    /// `frame` (`"corrected_frenet"` default, `"frenet"`, `"fixed"`, `"binormal"` with `up`),
+    /// `x_axis`, `guide_points`, `stations`, `solid`. Fitted within `tolerance` (`sheetError`).
+    /// Throws `BuildError` (`varsweep: ...`).
+    public static func varsweep(_ path: NurbsCurve, _ section: String, guides: [NurbsCurve] = [], options: String? = nil,
+                                tolerance: Double? = 1e-3) throws -> Solid {
+        let hs = handles(guides)
+        var error = 0.0
+        let out = try withExtendedLifetime((path, guides)) {
+            try Solid(section.withCString { sectionPtr in
+                withOptionalText(options) {
+                    cadaclysm_blacksmith_varsweep(path.handle, sectionPtr, hs.isEmpty ? nil : hs, hs.count, $0, unsetTolerance(tolerance), &error)
+                }
+            }, "varsweep")
+        }
+        out.sheetError = error
+        return out
+    }
+
+    /// A pipe along `rail` (OCCT's `MakePipe`, Rhino's `CreatePipe`/`CreateThickPipe`): a section
+    /// of `radius` -- hollow, its walls `thickness` thick, where `thickness` is above zero -- swept
+    /// by the rail's frame. `options` is C's JSON text, every key optional -- `section`
+    /// (`"circle"` default, `"square"`, `"triangle"`), `caps` (`"flat"` default, `"none"`),
+    /// `frame`, `up`, `twist`, `scale`, `taper` as `sweepAlong` -- and nil takes every default.
+    /// Fitted within `tolerance` (`sheetError`). Throws `BuildError` (`pipe_along: ...`) for a
+    /// radius not positive, a thickness negative or reaching the radius, and so on.
+    public static func pipeAlong(_ rail: NurbsCurve, _ radius: Double, thickness: Double = 0, options: String? = nil,
+                                 tolerance: Double? = 1e-3) throws -> Solid {
+        var error = 0.0
+        let out = try withExtendedLifetime(rail) {
+            try Solid(withOptionalText(options) {
+                cadaclysm_blacksmith_pipe_along(rail.handle, radius, thickness, $0, unsetTolerance(tolerance), &error)
+            }, "pipe_along")
+        }
+        out.sheetError = error
+        return out
+    }
+
+    /// `sections` lofted (OCCT's `ThruSections`, Rhino's `CreateFromLoft`) through `rails` (each
+    /// touching every section) or round `centreline`, with end conditions and point ends.
+    /// `options` is C's JSON text, every key optional -- `degree` (1 ruled to 7, default 3),
+    /// `closed`, `start` and `end` (`"free"`, `"normal"` or `{"condition": "free" | "normal" |
+    /// "direction" | "point", "weight", "direction": [x, y, z], "point": [x, y, z], "tangent",
+    /// "axis": [x, y, z]}`), `solid` -- and nil takes every default. A solid where the sections
+    /// close and each end is a plane curve or a point, else the sheet; `sheetError` is the
+    /// steered fit's error (0 unsteered). Throws `BuildError` (`loft_along: ...`).
+    public static func loftAlong(_ sections: [NurbsCurve], rails: [NurbsCurve] = [], centreline: NurbsCurve? = nil,
+                                 options: String? = nil, tolerance: Double? = 1e-3) throws -> Solid {
+        let hs = handles(sections)
+        let rs = handles(rails)
+        var error = 0.0
+        let out = try withExtendedLifetime((sections, rails, centreline)) {
+            try Solid(withOptionalText(options) {
+                cadaclysm_blacksmith_loft_along(hs, hs.count, rs, rs.count, centreline?.handle, $0,
+                                                unsetTolerance(tolerance), &error)
+            }, "loft_along")
+        }
+        out.sheetError = error
+        return out
+    }
+
+    /// The surface of `NurbsSurface.railRevolve` as a one-face sheet, or with `solid` a closed
+    /// body: the profile must be closed, and an open rail is capped by a plane at each end. Throws
+    /// as that call does, and (`solid`) for an open profile.
+    public static func railRevolve(_ profile: NurbsCurve, _ rail: NurbsCurve, _ axis: (origin: SIMD3<Double>, direction: SIMD3<Double>),
+                                   scaleHeight: Bool = false, solid: Bool = false) throws -> Solid {
+        try withExtendedLifetime((profile, rail)) {
+            try Solid(cadaclysm_blacksmith_rail_revolve(profile.handle, rail.handle, axisValues(axis), scaleHeight, solid), "rail_revolve")
+        }
     }
 
     /// The Coons sheet of 2, 3 or 4 boundary curves meeting end to end within `tolerance` (in
@@ -7500,6 +9777,48 @@ extension Solid {
                          "draft")
     }
 
+    /// The whole body drafted about a planar parting line (Onshape's `opBodyDraft`): the parting
+    /// `edges` (indices into `edges`) must lie in one plane square to `pull`; every wall -- every
+    /// face but the planes square to the pull -- is turned about that plane, those above it
+    /// (along `+pull`) to `above` against `+pull` and those below to `below` against `-pull`
+    /// (radians), so for positive angles both sides narrow away from the parting line. A parting
+    /// line round the body's bottom drafts every wall one way, to `above`. Walls may be planes,
+    /// and cylinders and cones along the pull, as `draftTwoSided` drafts them. Throws
+    /// (`body_draft: ...`) for no parting edges, an edge past the end, parting edges not in one
+    /// plane square to the pull (a stepped or slanted parting line, which is not drafted), a pull
+    /// zero or not finite, an angle outside (-pi/2, pi/2), and a wall that is a sphere, torus or
+    /// free-form surface or a cylinder or cone across the pull (named by its face). nil
+    /// `tolerance` asks for the effective one.
+    public func bodyDraft(_ edges: [Int], pull: SIMD3<Double>, above: Double, below: Double, tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(edges, "body_draft")
+        let p = [pull.x, pull.y, pull.z]
+        return try Solid(cadaclysm_blacksmith_body_draft(try h(), which, which.count, p, above, below, unsetTolerance(tolerance)), "body_draft")
+    }
+
+    /// `bodyDraft` by `Edge` record.
+    public func bodyDraft(_ edges: [Edge], pull: SIMD3<Double>, above: Double, below: Double, tolerance: Double? = nil) throws -> Solid {
+        try bodyDraft(edges.map { $0.index }, pull: pull, above: above, below: below, tolerance: tolerance)
+    }
+
+    /// This solid with edge `edge` (an index into `edges`) split at each of `fractions` of its
+    /// length (Onshape's `opSplitEdges`), measured from the start of its own range as
+    /// `edgePointAtLength` measures: one edge more per fraction, the pieces each an edge of their
+    /// own (a line's or a circle's too), every face as it was -- same surfaces, order, area,
+    /// colours and attributes. Where the edge already ran through a vertex its pieces there come
+    /// apart too (a primitive's rim is two half circles, so one fraction gives three arcs). The
+    /// fractions may come in any order. Throws (`split_edge: ...`) for an edge past the end, no
+    /// fractions, a fraction not strictly between 0 and 1 or given twice, and an edge whose uses
+    /// carry no edge id to cut by. nil `tolerance` asks for the effective one.
+    public func splitEdge(_ edge: Int, _ fractions: [Double], tolerance: Double? = nil) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_split_edge(try h(), try index32(edge, "split_edge: edge"), fractions, fractions.count, unsetTolerance(tolerance)),
+                  "split_edge")
+    }
+
+    /// `splitEdge` by `Edge` record.
+    public func splitEdge(_ edge: Edge, _ fractions: [Double], tolerance: Double? = nil) throws -> Solid {
+        try splitEdge(edge.index, fractions, tolerance: tolerance)
+    }
+
     /// The point of face `face` nearest `point` and the draft angle there against the pull
     /// direction `pull` (normalised) -- Rhino's `DraftAnglePoint`. A point on the face's boundary
     /// reads the face's own normal there, not the mean of the faces meeting. Throws
@@ -7562,6 +9881,82 @@ extension Solid {
     /// second half along its `"v0"` side and boundary `i + 1`'s first half along its `"u1"`; the
     /// result's `patchReport` holds the worst of them.
     public static func nSidedPatch(_ boundaries: [PatchBoundary], bulge: Double = 1, tolerance: Double? = 0.01) throws -> Solid {
+        let (rows, keep) = try patchRows(boundaries, "n_sided_patch")
+        var report = CadaclysmBlacksmithPatchReport()
+        let out = try withExtendedLifetime(keep) {
+            try Solid(cadaclysm_blacksmith_n_sided_patch(rows, rows.count, bulge, unsetTolerance(tolerance), &report), "n_sided_patch")
+        }
+        out.patchReport = PatchReport(report)
+        return out
+    }
+
+    /// `nSidedPatch` passing through interior `guides` (curves) and `points` too -- Fusion's patch
+    /// with interior rails and points, Onshape's fill with guides, OCCT's MakeFilling with curve
+    /// and point constraints -- each boundary still met at its level. The patch is solved, each
+    /// guide sample's foot found on it, and solved again through them. The result's
+    /// `patchReport.guides` is the largest distance from the guides to the patch.
+    public static func nSidedPatchGuided(_ boundaries: [PatchBoundary], guides: [NurbsCurve] = [], points: [SIMD3<Double>] = [],
+                                         bulge: Double = 1, tolerance: Double? = 0.01) throws -> Solid {
+        let (rows, keep) = try patchRows(boundaries, "n_sided_patch_guided")
+        let gs = handles(guides)
+        let flat = flatPoints(points)
+        var report = CadaclysmBlacksmithPatchReport()
+        var deviation = 0.0
+        let out = try withExtendedLifetime((keep, guides)) {
+            try Solid(cadaclysm_blacksmith_n_sided_patch_guided(rows, rows.count, gs, gs.count, flat, points.count, bulge,
+                                                                unsetTolerance(tolerance), &report, &deviation), "n_sided_patch_guided")
+        }
+        out.patchReport = PatchReport(report, guides: deviation)
+        return out
+    }
+
+    /// The sheet lofted through `sections` (as `loftCurves`, `degree` across them) with its first
+    /// section meeting `start`'s face and its last `end`'s (nil: that end free) -- Onshape's loft
+    /// with MATCH_TANGENT / MATCH_CURVATURE, NX's through curves with G1/G2 to faces. The end
+    /// sections lie on their faces; the loft still passes every section. The result's
+    /// `matchReport` holds each end's `Continuity` against its face (start, end; all 0 where free).
+    public static func loftMatched(_ sections: [NurbsCurve], start: FaceMatch? = nil, end: FaceMatch? = nil,
+                                   degree: Int = 3) throws -> Solid {
+        let d = try index32(degree, "loft_matched: degree")
+        let hs = handles(sections)
+        let ms = try start.map { try $0.raw("loft_matched") }, me = try end.map { try $0.raw("loft_matched") }
+        var a = CadaclysmBlacksmithContinuity(), b = CadaclysmBlacksmithContinuity()
+        let out = try withExtendedLifetime((sections, start?.solid, end?.solid)) {
+            try withOptionalPointer(ms) { ps in
+                try withOptionalPointer(me) { pe in
+                    try Solid(cadaclysm_blacksmith_loft_matched(hs, hs.count, d, ps, pe, &a, &b), "loft_matched")
+                }
+            }
+        }
+        out.matchReport = [Continuity(a), Continuity(b)]
+        return out
+    }
+
+    /// `networkSurface` with its four sides meeting faces -- NX's through curve mesh with G0/G1/G2
+    /// per boundary: `sides` up to four face matches (nil free) in the order the first `u` curve,
+    /// the last `u` curve, the first `v` curve, the last `v` curve. Each matched side's curve lies
+    /// on its face; the curves across a side are kept, so a corner meets the face as well as they
+    /// do. The result's `sheetError` is the largest distance from the matched sheet to every
+    /// curve, and its `matchReport` each side's `Continuity` against its face (all 0 where free).
+    public static func networkSurfaceMatched(_ uCurves: [NurbsCurve], _ vCurves: [NurbsCurve], sides: [FaceMatch?] = [],
+                                             tolerance: Double? = 1e-3) throws -> Solid {
+        guard sides.count <= 4 else { throw BuildError("network_surface_matched: at most four sides, not \(sides.count)") }
+        let us = handles(uCurves), vs = handles(vCurves)
+        let free = CadaclysmBlacksmithFaceMatch(solid: nil, face: 0, level: 0, weight: 1)
+        let rows = try (sides + Array(repeating: nil, count: 4 - sides.count)).map { try $0?.raw("network_surface_matched") ?? free }
+        var error = 0.0
+        var outs = Array(repeating: CadaclysmBlacksmithContinuity(), count: 4)
+        let out = try withExtendedLifetime((uCurves, vCurves, sides.map { $0?.solid })) {
+            try Solid(cadaclysm_blacksmith_network_surface_matched(us, us.count, vs, vs.count, rows, unsetTolerance(tolerance), &error, &outs),
+                      "network_surface_matched")
+        }
+        out.sheetError = error
+        out.matchReport = outs.map(Continuity.init)
+        return out
+    }
+
+    /// `boundaries` as the C rows, and the objects the rows point into (keep them alive across the call).
+    private static func patchRows(_ boundaries: [PatchBoundary], _ what: String) throws -> ([CadaclysmBlacksmithPatchBoundary], [AnyObject]) {
         var rows: [CadaclysmBlacksmithPatchBoundary] = []
         var keep: [AnyObject] = []
         for b in boundaries {
@@ -7573,21 +9968,16 @@ extension Solid {
                 keep.append(c)
             case let .side(sheet, side, level, face, from, to):
                 row.sheet = try sheet.h()
-                row.face = try index32(face, "n_sided_patch: face")
+                row.face = try index32(face, "\(what): face")
                 row.side = try sheetSide(side)
                 row.from = from
                 row.to = to
-                row.level = try index32(level, "n_sided_patch: level")
+                row.level = try index32(level, "\(what): level")
                 keep.append(sheet)
             }
             rows.append(row)
         }
-        var report = CadaclysmBlacksmithPatchReport()
-        let out = try withExtendedLifetime(keep) {
-            try Solid(cadaclysm_blacksmith_n_sided_patch(rows, rows.count, bulge, unsetTolerance(tolerance), &report), "n_sided_patch")
-        }
-        out.patchReport = PatchReport(report)
-        return out
+        return (rows, keep)
     }
 
     /// The rolling-ball fillet between `a`'s face `faceA` and `b`'s face `faceB` (their whole
@@ -7706,6 +10096,25 @@ extension Solid {
         return (out, JoinReport(raw))
     }
 
+    /// Solids from bounding sheets (OCCT's `BOPAlgo_MakerVolume`; Fusion's boundary fill with
+    /// sheets as tools): `bodies` -- sheets, and closed solids -- cut through one another, and the
+    /// closed cells their pieces bound built as solids. `points` picks the cells a point lies
+    /// inside (empty for every cell). The cells come side by side in one solid, in cell order, one
+    /// lump each (`lumps()`), or -- `fuse` -- made one, the walls between picked cells gone.
+    /// Refused (`fill_cells: ...`) for no bodies, bodies that bound no closed cell, a point in no
+    /// cell or on a wall.
+    public static func fillCells(_ bodies: [Solid], points: [SIMD3<Double>] = [], fuse: Bool = false,
+                                 tolerance: Double? = 0) throws -> Solid {
+        let hs: [OpaquePointer?] = try bodies.map { try $0.h() }
+        let flat = flatPoints(points)
+        return try withExtendedLifetime(bodies) {
+            try flat.withUnsafeBufferPointer { at in
+                try Solid(cadaclysm_blacksmith_fill_cells(hs, hs.count, points.isEmpty ? nil : at.baseAddress, points.count, fuse,
+                                                          unsetTolerance(tolerance)), "fill_cells")
+            }
+        }
+    }
+
     /// This sheet cut along `curve`, a curve lying on it (within ten times `tolerance`), with no
     /// direction: the cut is made in each face's own parameters, so it follows the curve however
     /// far the sheet rolls, and runs across the seams of a joined sheet. An open curve is carried
@@ -7736,6 +10145,111 @@ extension Solid {
         let left = Result { try Solid(out[0], "panel_gap") }
         let right = Result { try Solid(out[1], "panel_gap") }
         return (try left.get(), try right.get())
+    }
+
+    /// A sheet trim's side as C takes it: 0 where a point is given, else 1 for `"front"`, -1 for
+    /// `"back"`; `what` names the refusal for anything else.
+    fileprivate static func trimSide(_ keep: String, _ point: SIMD3<Double>?, _ what: String) throws -> Int32 {
+        if point != nil { return 0 }
+        switch keep {
+        case "front": return 1
+        case "back": return -1
+        default: throw BuildError("\(what): keep must be 'front' or 'back', not '\(keep)'")
+        }
+    }
+
+    /// This solid split by the open `sheet` -- flat or curved, one face or many -- into every
+    /// piece it cuts it into, each a solid (OCCT's `BRepAlgoAPI_Splitter` with a face for its
+    /// tool; Fusion's split body by a surface). The new faces are pieces of the sheet's, every new
+    /// edge the exact crossing. With `extend` a one-face sheet is first run on past this solid
+    /// (its surface continued past its edges, curvature-continuously), so a sheet that stops short
+    /// still cuts through. Faces keep the colours of the faces they are pieces of. `tolerance` 0
+    /// or nil: the inputs' effective tolerance. Throws (`split_by_sheet: ...`) for a body that is
+    /// not closed, a tool that is not an open sheet, a sheet that cuts nothing through (it misses,
+    /// only touches, or stops inside -- pass `extend`), a tool face lying on a face of the solid,
+    /// and pieces whose volumes do not add up to the solid's.
+    public func splitBySheet(_ sheet: Solid, extend: Bool = false, tolerance: Double? = 0) throws -> [Solid] {
+        let all = try withExtendedLifetime(sheet) {
+            try Solid(cadaclysm_blacksmith_split_by_sheet(try h(), try sheet.h(), extend, unsetTolerance(tolerance)), "split_by_sheet")
+        }
+        defer { all.close() }
+        return try all.lumps()
+    }
+
+    /// This sheet trimmed by the open sheet `tool` (flat or curved): cut where the tool crosses
+    /// it, and the pieces on one side of the tool kept -- `keep` `"front"` those in front of the
+    /// tool's faces (where their normals point), `"back"` those behind, or, `point` given, those
+    /// on the side the point lies on (Fusion's trim, FeatureScript's `opSplitFace` with one side
+    /// dropped). With `extend` a one-face tool is first run on past this sheet. `tolerance` 0 or
+    /// nil: the inputs' effective tolerance. Throws (`trim_by_sheet: ...`) for a `keep` other than
+    /// `"front"` or `"back"`, a tool that cuts nothing through (pass `extend`), nothing on the side
+    /// kept, or a point on the tool.
+    public func trimBySheet(_ tool: Solid, keep: String = "front", point: SIMD3<Double>? = nil, extend: Bool = false,
+                            tolerance: Double? = 0) throws -> Solid {
+        let side = try Solid.trimSide(keep, point, "trim_by_sheet")
+        return try withExtendedLifetime(tool) {
+            try Solid(cadaclysm_blacksmith_trim_by_sheet(try h(), try tool.h(), side, point.map(xyz), extend, unsetTolerance(tolerance)),
+                      "trim_by_sheet")
+        }
+    }
+
+    /// This sheet and `other` trimmed against each other (FeatureScript's `mutualTrim`): this one
+    /// keeps `keep`'s (or `point`'s) side of `other`, `other` keeps `otherKeep`'s (or
+    /// `otherPoint`'s) side of this one, each read as `trimBySheet` reads it. Each must cut the
+    /// other through. This sheet trimmed first, then `other`; they meet along the crossing, each
+    /// with its own copy of the edge (`joinSheets` sews them). Throws (`mutual_trim: ...`) as
+    /// `trimBySheet` for either trim.
+    public func mutualTrim(_ other: Solid, keep: String = "front", point: SIMD3<Double>? = nil, otherKeep: String = "front",
+                           otherPoint: SIMD3<Double>? = nil, tolerance: Double? = 0) throws -> (Solid, Solid) {
+        let sideA = try Solid.trimSide(keep, point, "mutual_trim")
+        let sideB = try Solid.trimSide(otherKeep, otherPoint, "mutual_trim")
+        var out = [OpaquePointer?](repeating: nil, count: 2)
+        let ok = try withExtendedLifetime(other) {
+            cadaclysm_blacksmith_mutual_trim(try h(), try other.h(), sideA, point.map(xyz), sideB, otherPoint.map(xyz),
+                                             unsetTolerance(tolerance), &out)
+        }
+        if !ok { throw failure("mutual_trim") }
+        // Both adopted before either can throw, so neither leaks.
+        let a = Result { try Solid(out[0], "mutual_trim") }
+        let b = Result { try Solid(out[1], "mutual_trim") }
+        return (try a.get(), try b.get())
+    }
+
+    /// This body with its faces split where `tool` -- an open sheet, flat or curved, or a closed
+    /// body -- crosses them, nothing taken away (Fusion's and FeatureScript's split face by a
+    /// surface): still one body, closed if it was, its volume unchanged, with more faces. A
+    /// stretch the tool leaves hanging inside a face is not laid. Both pieces of a split face keep
+    /// its colour and attributes; the first keeps its id. Throws (`split_faces_by_sheet: ...`) for
+    /// a tool that crosses no face all the way through, or a tool face lying on a face.
+    public func splitFacesBySheet(_ tool: Solid, tolerance: Double? = 0) throws -> Solid {
+        try withExtendedLifetime(tool) {
+            try Solid(cadaclysm_blacksmith_split_faces_by_sheet(try h(), try tool.h(), unsetTolerance(tolerance)), "split_faces_by_sheet")
+        }
+    }
+
+    /// This body with its faces split along the plane through `plane`'s origin square to its z,
+    /// nothing taken away -- as `splitFacesBySheet`. Throws (`split_faces_by_plane: ...`) for a
+    /// plane that crosses no face.
+    public func splitFacesByPlane(_ plane: Frame, tolerance: Double? = 0) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_split_faces_by_plane(try h(), plane.values, unsetTolerance(tolerance)), "split_faces_by_plane")
+    }
+
+    /// This body and `other` imprinted on each other, neither fused into the other (ACIS's
+    /// `api_imprint`; Fusion's imprint of overlapping bodies): each one's faces split where the
+    /// other crosses them, each still the body it was -- closed if it was, its volume unchanged --
+    /// the two with matching edges along every crossing. Solids and sheets alike. This body first,
+    /// then `other`. Throws (`imprint_bodies: ...`) for bodies that do not cross or faces lying on
+    /// one another.
+    public func imprintBodies(_ other: Solid, tolerance: Double? = 0) throws -> (Solid, Solid) {
+        var out = [OpaquePointer?](repeating: nil, count: 2)
+        let ok = try withExtendedLifetime(other) {
+            cadaclysm_blacksmith_imprint_bodies(try h(), try other.h(), unsetTolerance(tolerance), &out)
+        }
+        if !ok { throw failure("imprint_bodies") }
+        // Both adopted before either can throw, so neither leaks.
+        let a = Result { try Solid(out[0], "imprint_bodies") }
+        let b = Result { try Solid(out[1], "imprint_bodies") }
+        return (try a.get(), try b.get())
     }
 
     /// This sheet with an opening recessed into it along `outline` -- a window, a lamp, a grille
@@ -7802,6 +10316,98 @@ extension Solid {
         let out = try Solid(cadaclysm_blacksmith_pattern_feature(try h(), try tool.h(), op.rawValue, flat, UInt32(transforms.count),
                                                                  unsetTolerance(tolerance), &raw), "pattern_feature")
         return (out, PatternReport(raw))
+    }
+
+    /// This body with `faces` taken away and the gap they leave dealt with as `mode` says (OCCT's
+    /// `Defeaturing`, Fusion's `DeleteFaceFeatures`, FeatureScript's `opDeleteFace`, ACIS's
+    /// `api_remove_faces`): `.heal` grows the faces round the gap on their own surfaces until they
+    /// close it -- a boss, a pocket, a hole taken off, a round or a chamfer taken back; `.patch`
+    /// fills each ring of edges round the gap with a flat face of its own; `.open` leaves the gap
+    /// open, a sheet. The faces left keep their order, colour, id and attributes; a patch comes
+    /// after them with the first deleted face's. `tolerance` nil is the body's effective
+    /// tolerance. Throws for no faces or one the body has not, every face, a body that is not
+    /// closed (to heal or patch), and a gap the faces round it cannot close.
+    public func deleteFaces(_ faces: [Int], _ mode: DeleteMode = .heal, tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "delete_faces: face")
+        return try Solid(cadaclysm_blacksmith_solid_delete_faces(try h(), which, which.count, mode.rawValue, tolerance ?? 0),
+                         "delete_faces")
+    }
+
+    /// This body with `faces` carried through the rigid map `transform` and the faces round them
+    /// following -- each grown or cut back on its own surface, its edges made again as the exact
+    /// curves they now meet on (FeatureScript's `opMoveFace`, ACIS's `api_move_faces`): a hole
+    /// moved across its face, a boss slid or turned. A free-form face moves with its control
+    /// points. Every face keeps its index, colour, id and attributes. Throws for no faces or one
+    /// the body has not, a map that is not rigid, faces round them that do not meet the moved
+    /// ones, and a move too large for the body's edges to follow.
+    public func moveFaces(_ faces: [Int], _ transform: Transform, tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "move_faces: face")
+        return try Solid(cadaclysm_blacksmith_solid_move_faces(try h(), which, which.count, transform.rows, tolerance ?? 0),
+                         "move_faces")
+    }
+
+    /// This body with `faces` pushed out along their normals by `distance` (negative: in) and
+    /// the faces round them following, as `moveFaces` does. Every face keeps its index, colour,
+    /// id and attributes. Throws for no faces or one the body has not, a distance that is not
+    /// finite, and an offset the faces round them cannot follow.
+    public func offsetFaces(_ faces: [Int], _ distance: Double, tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "offset_faces: face")
+        return try Solid(cadaclysm_blacksmith_solid_offset_faces(try h(), which, which.count, distance, tolerance ?? 0),
+                         "offset_faces")
+    }
+
+    /// This body with the round faces `faces` (a hole's cylinder, a round's fillet) given
+    /// `radius`, the faces round them following, as `moveFaces` does. Every face keeps its index,
+    /// colour, id and attributes. Throws for no faces or one the body has not, a face that is not
+    /// a cylinder, cone, sphere or torus, a radius not positive, and a resize the faces round
+    /// them cannot follow.
+    public func resizeFaces(_ faces: [Int], _ radius: Double, tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "resize_faces: face")
+        return try Solid(cadaclysm_blacksmith_solid_resize_faces(try h(), which, which.count, radius, tolerance ?? 0),
+                         "resize_faces")
+    }
+
+    /// The holes, rounds, chamfers, bosses and pockets of this body (ACIS's `api_detect_features`,
+    /// FeatureScript's `qFilletFaces`) of `kinds` -- `.hole` (a round hole, blind or through; its
+    /// size the diameter), `.round` (its radius), `.chamfer` (its distance), `.boss` (faces
+    /// standing out of one face; its largest extent) and `.pocket` (faces sunk into one; its
+    /// largest extent), empty for all -- no larger than `maxSize` (0 for any size). A face belongs
+    /// to one feature at most. Holes, bosses and pockets come first, then rounds and chamfers by
+    /// face. Throws for a size negative or not finite.
+    public func detectFeatures(_ kinds: [FeatureKind] = [], maxSize: Double = 0) throws -> [DetectedFeature] {
+        let mask = kinds.reduce(UInt32(0)) { $0 | $1.rawValue }
+        let n = try faceCount
+        var perFace = [UInt32](repeating: 0, count: max(n, 1))
+        var kindsOut = [UInt32](repeating: 0, count: max(n, 1))
+        var sizes = [Double](repeating: 0, count: max(n, 1))
+        let count = cadaclysm_blacksmith_solid_detect_features(try h(), mask, maxSize, &perFace, &kindsOut, &sizes)
+        if count < 0 { throw failure("detect_features") }
+        var faces = [[Int]](repeating: [], count: Int(count))
+        for f in 0..<n where perFace[f] != 0xFFFF_FFFF && Int(perFace[f]) < faces.count { faces[Int(perFace[f])].append(f) }
+        return try (0..<Int(count)).map { k in
+            guard let kind = FeatureKind(rawValue: kindsOut[k]) else { throw failure("detect_features") }
+            return DetectedFeature(kind: kind, faces: faces[k], size: sizes[k])
+        }
+    }
+
+    /// This body with the features `detectFeatures(kinds, maxSize:)` finds deleted and healed
+    /// (ACIS's `api_remove_features`): all in one edit where they heal together, else one at a
+    /// time, each that does not heal left. A body with none comes back as it is. The faces left
+    /// keep their colour, id and attributes. Throws as `detectFeatures`.
+    public func removeFeatures(_ kinds: [FeatureKind] = [], maxSize: Double = 0, tolerance: Double? = nil) throws -> Solid {
+        let mask = kinds.reduce(UInt32(0)) { $0 | $1.rawValue }
+        return try Solid(cadaclysm_blacksmith_solid_remove_features(try h(), mask, maxSize, tolerance ?? 0), "remove_features")
+    }
+
+    /// This body with the feature `faces` make -- a boss, a rib, a pocket, a hole -- copied at
+    /// each of `transforms` (rigid or a mirror), the copies joined where the faces were added and
+    /// cut where they were sunk. Throws for no faces or one the body has not, no transforms, one
+    /// that is neither rigid nor a mirror, and faces that are not a feature.
+    public func patternFaces(_ faces: [Int], _ transforms: [Transform], tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "pattern_faces: face")
+        let flat = transforms.flatMap { $0.rows } + [0.0]
+        return try Solid(cadaclysm_blacksmith_solid_pattern_faces(try h(), which, which.count, flat, transforms.count, tolerance ?? 0),
+                         "pattern_faces")
     }
 
     /// This body drilled at `points` (one hole each, all one spec, one cut) -- the bore an exact
@@ -7895,6 +10501,143 @@ extension Solid {
                      threadModelled: threadModelled, leftHanded: leftHanded, tolerance: tolerance)
     }
 
+    /// This body with a dome `height` high on planar face `face` (SOLIDWORKS `InsertDome`). The
+    /// face's outer loop gives a centre (its area centroid) and a reach (its furthest point from the
+    /// centre); `shape` `.spherical` is the sphere through that furthest point whose top stands
+    /// `height` above the centre, `.elliptical` the half ellipsoid of revolution with the reach
+    /// across and `height` up -- both exact. On a disc the cap's rim is the face's edge; on any other
+    /// face the cap is cut back to the face's prism, rising straight from its edges. `inward` cuts
+    /// the same cap into the body (a dish) instead of joining it. `tolerance` nil is the input's
+    /// effective tolerance. Throws for a height not positive or a face that is not planar.
+    public func dome(_ face: Int, _ height: Double, shape: DomeShape = .spherical, inward: Bool = false,
+                     tolerance: Double? = nil) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_dome(try h(), try index32(face, "dome: face"), height, shape.rawValue, inward,
+                                            unsetTolerance(tolerance)), "dome")
+    }
+
+    /// `tool` (a closed solid) copied over planar face `face` on a grid, as many copies as fit, and
+    /// applied by `op` -- SOLIDWORKS' fill pattern -- with a `FillReport`. `layout` `.square` (rows
+    /// and columns `spacing` apart), `.hexagonal` (each copy `spacing` from its six neighbours) or
+    /// `.circular` (rings `spacing` apart round the origin). The grid lies in the face's plane
+    /// through `origin` (nil: the face's boundary centroid), its first axis the face frame's x
+    /// turned `angle` radians about the outward normal. The tool as given is the copy at the
+    /// origin, the others it moved; a copy is kept when the circle round it seen along the normal
+    /// lies inside the face `margin` clear of every edge. Throws for a face that is not planar, a
+    /// spacing not positive, or no copy that fits.
+    public func fillPattern(_ face: Int, _ tool: Solid, _ op: FeatureOp, _ spacing: Double, layout: FillLayout = .square,
+                            margin: Double = 0, angle: Double = 0, origin: SIMD3<Double>? = nil,
+                            tolerance: Double? = nil) throws -> (solid: Solid, report: FillReport) {
+        var counts = [UInt32](repeating: 0, count: 4)
+        let out = try Solid(cadaclysm_blacksmith_fill_pattern(try h(), try index32(face, "fill_pattern: face"), try tool.h(), op.rawValue,
+                                                              layout.rawValue, spacing, margin, angle, origin.map(xyz),
+                                                              unsetTolerance(tolerance), &counts), "fill_pattern")
+        return (out, FillReport(counts))
+    }
+
+    /// The solid on `point`'s side of face `face`'s whole surface, for a boolean with `reach`
+    /// (OCCT's `BRepPrimAPI_MakeHalfSpace`). Bounded, not infinite: a finite solid covering `reach`
+    /// with room to spare, so cutting, joining or intersecting `reach` with it is what the infinite
+    /// half-space would give. A plane gives a box standing on it; a cylinder, sphere or torus their
+    /// inside, or a box round `reach` less it outside. `tolerance` nil is the inputs' effective
+    /// tolerance. Throws for a cone, a surface of revolution or a NURBS face, or a point on the
+    /// surface.
+    public func halfSpace(_ face: Int, _ point: SIMD3<Double>, _ reach: Solid, tolerance: Double? = nil) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_half_space(try h(), try index32(face, "half_space: face"), xyz(point), try reach.h(),
+                                                  unsetTolerance(tolerance)), "half_space")
+    }
+
+    /// This body's faces sampled as points (OCCT's `BRepLib_PointCloudShape`): `count` points, or
+    /// `density` points per unit area, spread evenly by area, each on its face's exact surface with
+    /// the face's outward unit normal. The same body, count, tolerance and `seed` give the same
+    /// points everywhere. `tolerance` nil is the input's effective tolerance. Throws for neither or
+    /// both of `count` and `density`, a density not positive, or more than 10 000 000 points.
+    public func pointCloud(count: Int? = nil, density: Double? = nil, seed: UInt64 = 0,
+                           tolerance: Double? = nil) throws -> [CloudPoint] {
+        guard (count == nil) != (density == nil) else {
+            throw BuildError("point_cloud: give a count or a density, not both or neither")
+        }
+        if count == 0 { throw BuildError("point_cloud: a count of 0 points") }
+        let n = try count.map { try index32($0, "point_cloud: count") } ?? 0
+        let d = density ?? .nan
+        let me = try h()
+        let tol = unsetTolerance(tolerance)
+        let size = Int(cadaclysm_blacksmith_solid_point_cloud(me, n, d, seed, tol, nil))
+        if size == 0 { throw failure("point_cloud") }
+        var buf = [Double](repeating: 0, count: 7 * size)
+        guard Int(cadaclysm_blacksmith_solid_point_cloud(me, n, d, seed, tol, &buf)) == size else { throw failure("point_cloud") }
+        return (0..<size).map { i in
+            CloudPoint(point: SIMD3(buf[7 * i], buf[7 * i + 1], buf[7 * i + 2]),
+                       normal: SIMD3(buf[7 * i + 3], buf[7 * i + 4], buf[7 * i + 5]), face: Int(buf[7 * i + 6]))
+        }
+    }
+
+    /// How far each edge's exact 3D curve strays from each face it bounds (OCCT's
+    /// `BRepLib_CheckCurveOnSurface`), one `EdgeDeviation` an edge and face: the lifted pcurve's
+    /// distance from the curve where the edge has a pcurve, else the curve's distance from the
+    /// face's surface; the worst, refined, and where along the curve it is. Empty for a body with
+    /// no edges.
+    public func edgeDeviations() throws -> [EdgeDeviation] {
+        let me = try h()
+        let size = Int(cadaclysm_blacksmith_solid_edge_deviations(me, nil))
+        if size == 0 {
+            if !lastError().isEmpty { throw failure("edge_deviations") }
+            return []
+        }
+        var buf = [Double](repeating: 0, count: 5 * size)
+        guard Int(cadaclysm_blacksmith_solid_edge_deviations(me, &buf)) == size else { throw failure("edge_deviations") }
+        return (0..<size).map { i in
+            EdgeDeviation(edge: Int(buf[5 * i]), face: Int(buf[5 * i + 1]), deviation: buf[5 * i + 2], parameter: buf[5 * i + 3],
+                          pcurveParameter: buf[5 * i + 4])
+        }
+    }
+
+    /// The mid-surface of this thin body (SOLIDWORKS' mid-surface): the sheet halfway between its
+    /// paired opposite faces, as a `MidSurface` with each patch's thickness. Two faces pair where
+    /// one is an offset of the other laid behind it across the material (parallel planes; coaxial
+    /// cylinders, cones, spheres and tori; free forms by sampling), each the other's nearest.
+    /// Paired faces are grouped by thickness and one side of each group offset half its thickness
+    /// inward as one sheet -- walls meet sharp on their mid-planes, a bend's mid-cylinder runs on
+    /// into its flanges; a rib's one-face group reaches down to the mid-plane of the face it stands
+    /// on -- and the groups are joined and sewn. A face with no partner is a side where it lies
+    /// within a wall's thickness of one, else it is reported in `unmatched`. `maxThickness` bounds
+    /// how far apart two paired faces may lie (nil: a quarter of the body's diagonal). Throws
+    /// (`mid_surface: ...`) where no two faces pair.
+    public func midSurface(_ maxThickness: Double? = nil, tolerance: Double? = nil) throws -> MidSurface {
+        let me = try h()
+        let mx = maxThickness ?? .nan
+        let tol = unsetTolerance(tolerance)
+        let sheet = try Solid(cadaclysm_blacksmith_solid_mid_surface(me, mx, tol), "mid_surface")
+        let size = Int(cadaclysm_blacksmith_solid_mid_surface_patches(me, mx, tol, nil))
+        if size == 0 { throw failure("mid_surface_patches") }
+        var buf = [Double](repeating: 0, count: 5 * size)
+        guard Int(cadaclysm_blacksmith_solid_mid_surface_patches(me, mx, tol, &buf)) == size else { throw failure("mid_surface_patches") }
+        var patches: [MidPatch] = [], unmatched: [Int] = []
+        for i in 0..<size {
+            let r = 5 * i
+            if buf[r] >= 0 {
+                patches.append(MidPatch(face: Int(buf[r]), source: Int(buf[r + 1]), partner: Int(buf[r + 2]), thickness: buf[r + 3],
+                                        area: buf[r + 4]))
+            } else {
+                unmatched.append(Int(buf[r + 1]))
+            }
+        }
+        return MidSurface(sheet: sheet, patches: patches, unmatched: unmatched)
+    }
+
+    /// The spine of this pipe-like body from planar face `start` to planar face `end` (OCCT's
+    /// `BRepOffsetAPI_MiddlePath`): a cubic B-spline through the centroids of sections cut square
+    /// to it, marched from the start face. A prism's is the straight line between its end faces'
+    /// centroids, a tube's its bore's centre line. The curve's `fitError` is the largest distance
+    /// from it to a section centroid between the marched ones. Throws (`middle_path: ...`) for a
+    /// face missing or not a plane, one face given twice, or a march that does not reach the end
+    /// face.
+    public func middlePath(_ start: Int, _ end: Int, tolerance: Double? = nil) throws -> NurbsCurve {
+        var error = 0.0
+        let raw = cadaclysm_blacksmith_solid_middle_path(try h(), try index32(start, "middle_path: start"),
+                                                         try index32(end, "middle_path: end"), unsetTolerance(tolerance), &error)
+        return try NurbsCurve(raw, "middle_path", fitError: error)
+    }
+
     /// This body with a screw thread cut into cylindrical face `face` -- external on a rod,
     /// internal in a bore (the face's normal decides) -- and a `ThreadReport`. The cutter is one
     /// coil of the basic ISO 68-1 profile at `angle` (the included flank angle, radians), cut in
@@ -7909,23 +10652,29 @@ extension Solid {
     /// cylindrical, a size not in the table, a size and a pitch or diameter both given, neither,
     /// figures not positive, an angle out of range, the face outside the band, the span past the
     /// face, or a cut that removes nothing.
+    ///
+    /// `starts` cuts that many threads side by side, a pitch apart, each of lead `starts x pitch`.
+    /// On a cone (under 45 degrees) the thread tapers with it, the major read where the span
+    /// starts; a pipe thread's size ("1/2-14 NPT", "R1/2") needs a cone tapering 1 in 16 on the
+    /// diameter. `angle` nil is the size's (60 degrees; a BSPT row's 55).
     public func thread(_ face: Int, _ size: String? = nil, pitch: Double? = nil, diameter: Double? = nil, length: Double? = nil,
-                       offset: Double = 0, reverse: Bool = false, leftHanded: Bool = false, angle: Double = Double.pi / 3,
+                       offset: Double = 0, reverse: Bool = false, leftHanded: Bool = false, angle: Double? = nil, starts: Int = 1,
                        tolerance: Double? = nil) throws -> (solid: Solid, report: ThreadReport) {
         var r = [Double](repeating: 0, count: 13)
-        let flags = (leftHanded ? threadLeftHanded : 0) | (reverse ? threadReverse : 0)
-        let out = try Solid(cadaclysm_blacksmith_thread(try h(), try index32(face, "thread: face"), size, pitch ?? .nan, diameter ?? .nan, angle,
+        let flags = (leftHanded ? threadLeftHanded : 0) | (reverse ? threadReverse : 0) | (try threadStartsFlags(starts, "thread"))
+        let out = try Solid(cadaclysm_blacksmith_thread(try h(), try index32(face, "thread: face"), size, pitch ?? .nan, diameter ?? .nan,
+                                                        angle ?? .nan,
                                                         length ?? .nan, offset, flags, unsetTolerance(tolerance), &r), "thread")
         return (out, ThreadReport(r))
     }
 
-    /// The cutter `thread` cuts with, from the same arguments: one closed coil.
+    /// The cutter `thread` cuts with, from the same arguments: one closed coil a start.
     public func threadTool(_ face: Int, _ size: String? = nil, pitch: Double? = nil, diameter: Double? = nil, length: Double? = nil,
-                           offset: Double = 0, reverse: Bool = false, leftHanded: Bool = false, angle: Double = Double.pi / 3,
+                           offset: Double = 0, reverse: Bool = false, leftHanded: Bool = false, angle: Double? = nil, starts: Int = 1,
                            tolerance: Double? = nil) throws -> Solid {
-        let flags = (leftHanded ? threadLeftHanded : 0) | (reverse ? threadReverse : 0)
+        let flags = (leftHanded ? threadLeftHanded : 0) | (reverse ? threadReverse : 0) | (try threadStartsFlags(starts, "thread_tool"))
         return try Solid(cadaclysm_blacksmith_thread_tool(try h(), try index32(face, "thread_tool: face"), size, pitch ?? .nan, diameter ?? .nan,
-                                                          angle, length ?? .nan, offset, flags, unsetTolerance(tolerance)), "thread_tool")
+                                                          angle ?? .nan, length ?? .nan, offset, flags, unsetTolerance(tolerance)), "thread_tool")
     }
 
     /// This body unchanged but for a cosmetic thread on face `face`: validated as `thread`
@@ -7933,8 +10682,9 @@ extension Solid {
     /// which verbs carry to the faces of their results. Read it back with `threadRecord`. Throws
     /// `BuildError` starting "cosmetic_thread: " as `thread` does.
     public func cosmeticThread(_ face: Int, _ size: String? = nil, pitch: Double? = nil, diameter: Double? = nil, length: Double? = nil,
-                               offset: Double = 0, reverse: Bool = false, leftHanded: Bool = false, tolerance: Double? = nil) throws -> Solid {
-        let flags = (leftHanded ? threadLeftHanded : 0) | (reverse ? threadReverse : 0)
+                               offset: Double = 0, reverse: Bool = false, leftHanded: Bool = false, starts: Int = 1,
+                               tolerance: Double? = nil) throws -> Solid {
+        let flags = (leftHanded ? threadLeftHanded : 0) | (reverse ? threadReverse : 0) | (try threadStartsFlags(starts, "cosmetic_thread"))
         return try Solid(cadaclysm_blacksmith_cosmetic_thread(try h(), try index32(face, "cosmetic_thread: face"), size, pitch ?? .nan,
                                                               diameter ?? .nan, length ?? .nan, offset, flags, unsetTolerance(tolerance)),
                          "cosmetic_thread")
@@ -7949,17 +10699,161 @@ extension Solid {
             if !lastError().isEmpty { throw failure("thread_record") }
             return nil
         }
+        var form: [Double] = [1, 0]
+        _ = cadaclysm_blacksmith_thread_record_form(try h(), try index32(face, "thread_record: face"), &form)
         return ThreadRecord(designation: text(designation), major: r[0], pitch: r[1], length: r[2], offset: r[3], internal: r[4] != 0,
-                            leftHanded: r[5] != 0, reverse: r[6] != 0)
+                            leftHanded: r[5] != 0, reverse: r[6] != 0, starts: Int(form[0]), taper: form[1])
     }
 
     /// Every face's cosmetic thread record, as `(face, record)` in face order.
     public func threadRecords() throws -> [(face: Int, record: ThreadRecord)] {
         var out: [(face: Int, record: ThreadRecord)] = []
-        for f in 0..<(try faces) {
+        for f in 0..<(try faceCount) {
             if let r = try threadRecord(f) { out.append((f, r)) }
         }
         return out
+    }
+
+    /// `curve`, drawn flat (its x, y; its z a height off the face), laid onto face `face`, and a
+    /// `WrapReport`. Without a `plane` the mapping is length-true: the face's own development --
+    /// where `unroll` lays the face alone -- inverted, so lengths along the face are kept and the
+    /// wrapped curve unrolls back to itself (exact on planes, cylinders and cones; a face that is
+    /// not developable takes a best fit, its squish inverted); `anchor` moves the flat origin to
+    /// that point's place on the face. With a `plane` each flat point is the plane's, carried along
+    /// `direction` (nil: the plane's normal) onto the face. An anchor and a plane together are
+    /// refused. Throws `BuildError` (`wrap_curve: ...`).
+    public func wrapCurve(_ face: Int, _ curve: NurbsCurve, anchor: SIMD3<Double>? = nil, plane: Frame? = nil,
+                          direction: SIMD3<Double>? = nil, tolerance: Double? = nil) throws -> (curve: NurbsCurve, report: WrapReport) {
+        let m = try wrapMapping("wrap_curve", anchor, plane, direction)
+        var r = [Double](repeating: 0, count: 5)
+        let raw = try withExtendedLifetime(curve) {
+            cadaclysm_blacksmith_wrap_curve(try h(), try index32(face, "wrap_curve: face"), curve.handle, m.mode, m.anchor, m.plane,
+                                            m.direction, unsetTolerance(tolerance), &r)
+        }
+        return (try NurbsCurve(raw, "wrap_curve"), WrapReport(r))
+    }
+
+    /// `profiles`, drawn flat, laid onto face `face` as one sheet (a face a profile), mapped as
+    /// `wrapCurve` maps, and a `WrapReport`.
+    public func wrapProfiles(_ face: Int, _ profiles: [Profile], anchor: SIMD3<Double>? = nil, plane: Frame? = nil,
+                             direction: SIMD3<Double>? = nil, tolerance: Double? = nil) throws -> (solid: Solid, report: WrapReport) {
+        let m = try wrapMapping("wrap_profiles", anchor, plane, direction)
+        let handles: [OpaquePointer?] = profiles.map { $0.handle } + [nil]
+        var r = [Double](repeating: 0, count: 5)
+        let out = try withExtendedLifetime(profiles) {
+            try Solid(cadaclysm_blacksmith_wrap_profiles(try h(), try index32(face, "wrap_profiles: face"), handles, UInt32(profiles.count),
+                                                         m.mode, m.anchor, m.plane, m.direction, unsetTolerance(tolerance), &r), "wrap_profiles")
+        }
+        return (out, WrapReport(r))
+    }
+
+    /// This body with face `face` split along `curves`, drawn flat and laid onto it as `wrapCurve`
+    /// lays them (each must close or cross the face from edge to edge), and a `WrapReport`. The
+    /// volume is unchanged.
+    public func scribe(_ face: Int, _ curves: [NurbsCurve], anchor: SIMD3<Double>? = nil, plane: Frame? = nil,
+                       direction: SIMD3<Double>? = nil, tolerance: Double? = nil) throws -> (solid: Solid, report: WrapReport) {
+        let m = try wrapMapping("scribe", anchor, plane, direction)
+        let handles: [OpaquePointer?] = curves.map { $0.handle } + [nil]
+        var r = [Double](repeating: 0, count: 5)
+        let out = try withExtendedLifetime(curves) {
+            try Solid(cadaclysm_blacksmith_scribe(try h(), try index32(face, "scribe: face"), handles, UInt32(curves.count), m.mode, m.anchor,
+                                                  m.plane, m.direction, unsetTolerance(tolerance), &r), "scribe")
+        }
+        return (out, WrapReport(r))
+    }
+
+    /// This body with `profiles` (text: `Profile.text`'s) embossed onto face `face`, laid on as
+    /// `wrapCurve` lays curves: raised `height` along the face's outward normal and joined, or
+    /// recessed (`height` < 0) and cut, the walls leaning in toward the far end by `draft` radians
+    /// (0 to 60 degrees). One boolean. Throws `BuildError` (`emboss: ...`) for a height of zero, a
+    /// draft out of range, or a tool that changes nothing.
+    public func emboss(_ face: Int, _ profiles: [Profile], height: Double, draft: Double = 0, anchor: SIMD3<Double>? = nil,
+                       plane: Frame? = nil, direction: SIMD3<Double>? = nil,
+                       tolerance: Double? = nil) throws -> (solid: Solid, report: EmbossReport) {
+        let m = try wrapMapping("emboss", anchor, plane, direction)
+        let handles: [OpaquePointer?] = profiles.map { $0.handle } + [nil]
+        var r = [Double](repeating: 0, count: 6)
+        let out = try withExtendedLifetime(profiles) {
+            try Solid(cadaclysm_blacksmith_emboss(try h(), try index32(face, "emboss: face"), handles, UInt32(profiles.count), height, draft,
+                                                  m.mode, m.anchor, m.plane, m.direction, unsetTolerance(tolerance), &r), "emboss")
+        }
+        return (out, EmbossReport(r))
+    }
+
+    /// The tool `emboss` joins or cuts, from the same arguments, and a `WrapReport`.
+    public func embossTool(_ face: Int, _ profiles: [Profile], height: Double, draft: Double = 0, anchor: SIMD3<Double>? = nil,
+                           plane: Frame? = nil, direction: SIMD3<Double>? = nil,
+                           tolerance: Double? = nil) throws -> (solid: Solid, report: WrapReport) {
+        let m = try wrapMapping("emboss_tool", anchor, plane, direction)
+        let handles: [OpaquePointer?] = profiles.map { $0.handle } + [nil]
+        var r = [Double](repeating: 0, count: 5)
+        let out = try withExtendedLifetime(profiles) {
+            try Solid(cadaclysm_blacksmith_emboss_tool(try h(), try index32(face, "emboss_tool: face"), handles, UInt32(profiles.count),
+                                                       height, draft, m.mode, m.anchor, m.plane, m.direction, unsetTolerance(tolerance), &r),
+                      "emboss_tool")
+        }
+        return (out, WrapReport(r))
+    }
+
+    /// This body indented by `tool`: the tool offset by `clearance` cut out, and where the tool
+    /// pushes through, a wall `thickness` thick following it joined on the far side; pressed along
+    /// `direction` (nil: from the tool's centre to this body's). Throws `BuildError`
+    /// (`indent: ...`) for a clearance negative, a thickness not positive, a tool that does not
+    /// offset, or one that misses.
+    public func indent(_ tool: Solid, clearance: Double, thickness: Double, direction: SIMD3<Double>? = nil,
+                       tolerance: Double? = nil) throws -> (solid: Solid, report: IndentReport) {
+        var r = [Double](repeating: 0, count: 5)
+        let out = try withExtendedLifetime(tool) {
+            try Solid(cadaclysm_blacksmith_indent(try h(), try tool.h(), clearance, thickness, direction.map(xyz), unsetTolerance(tolerance),
+                                                  &r), "indent")
+        }
+        return (out, IndentReport(r))
+    }
+
+    /// This body drilled at `points` with an advanced hole: the `near` `HoleElement`s from the
+    /// point along the axis, the `far` ones back from where the axis last leaves the material.
+    /// The near stack's last element may leave its depth open (nil), running to the far stack or
+    /// the hole's end. `direction`, `extent`, `depth`, `face` and `tipAngle` as `hole`'s (a far
+    /// stack needs a hole that goes through). Throws `BuildError` (`hole_stack: ...`) for an
+    /// element out of range, stacks that overlap, a far stack on a blind hole, and `hole`'s
+    /// refusals.
+    public func holeStack(_ points: [SIMD3<Double>], near: [HoleElement], far: [HoleElement] = [], direction: SIMD3<Double>? = nil,
+                          extent: HoleExtent = .through, depth: Double? = nil, face: Int? = nil, tipAngle: Double = 118 * Double.pi / 180,
+                          tolerance: Double? = nil) throws -> (solid: Solid, report: StackReport) {
+        let f = try face.map { try index32($0, "hole_stack: face") } ?? none
+        let nv: [Double] = near.flatMap { $0.numbers } + [0], fv: [Double] = far.flatMap { $0.numbers } + [0]
+        var r = [Double](repeating: 0, count: 2), exits = [Double](repeating: 0, count: Swift.max(points.count, 1))
+        let out = try Solid(cadaclysm_blacksmith_hole_stack(try h(), flatPoints(points), UInt32(points.count), direction.map(xyz),
+                                                            extent.rawValue, depth ?? .nan, f, tipAngle, nv, UInt32(near.count), fv,
+                                                            UInt32(far.count), unsetTolerance(tolerance), &r, &exits), "hole_stack")
+        return (out, StackReport(r, Array(exits.prefix(points.count))))
+    }
+
+    /// `holeStack` at one point.
+    public func holeStack(_ point: SIMD3<Double>, near: [HoleElement], far: [HoleElement] = [], direction: SIMD3<Double>? = nil,
+                          extent: HoleExtent = .through, depth: Double? = nil, face: Int? = nil, tipAngle: Double = 118 * Double.pi / 180,
+                          tolerance: Double? = nil) throws -> (solid: Solid, report: StackReport) {
+        try holeStack([point], near: near, far: far, direction: direction, extent: extent, depth: depth, face: face, tipAngle: tipAngle,
+                      tolerance: tolerance)
+    }
+
+    /// The tool `holeStack` cuts with, from the same arguments.
+    public func holeStackTool(_ points: [SIMD3<Double>], near: [HoleElement], far: [HoleElement] = [], direction: SIMD3<Double>? = nil,
+                              extent: HoleExtent = .through, depth: Double? = nil, face: Int? = nil,
+                              tipAngle: Double = 118 * Double.pi / 180, tolerance: Double? = nil) throws -> Solid {
+        let f = try face.map { try index32($0, "hole_stack_tool: face") } ?? none
+        let nv: [Double] = near.flatMap { $0.numbers } + [0], fv: [Double] = far.flatMap { $0.numbers } + [0]
+        return try Solid(cadaclysm_blacksmith_hole_stack_tool(try h(), flatPoints(points), UInt32(points.count), direction.map(xyz),
+                                                              extent.rawValue, depth ?? .nan, f, tipAngle, nv, UInt32(near.count), fv,
+                                                              UInt32(far.count), unsetTolerance(tolerance)), "hole_stack_tool")
+    }
+
+    /// `holeStackTool` at one point.
+    public func holeStackTool(_ point: SIMD3<Double>, near: [HoleElement], far: [HoleElement] = [], direction: SIMD3<Double>? = nil,
+                              extent: HoleExtent = .through, depth: Double? = nil, face: Int? = nil,
+                              tipAngle: Double = 118 * Double.pi / 180, tolerance: Double? = nil) throws -> Solid {
+        try holeStackTool([point], near: near, far: far, direction: direction, extent: extent, depth: depth, face: face, tipAngle: tipAngle,
+                          tolerance: tolerance)
     }
 
     /// This body with a rib along `curve`, an open curve lying in `plane`: the region of the plane
@@ -8235,6 +11129,85 @@ public struct NearestObject: Equatable, CustomStringConvertible {
     public var description: String { "NearestObject(which=\(which), distance=\(distance), t=\(t), answer=\(answer))" }
 }
 
+/// A `TriangleMesh`'s defects (`TriangleMesh.check()`; Rhino's `Mesh.Check`), counted on its own
+/// vertex indices -- nothing is welded first. `vertices` and `triangles` count the mesh;
+/// `unusedVertices` no triangle uses; `degenerateTriangles` repeat a vertex or have no area;
+/// `duplicateTriangles` use the same three vertices as an earlier one; `boundaryEdges` have one
+/// triangle, and `boundaryLoops` (holes) chain them; `nonManifoldEdges` have three or more;
+/// `disorientedEdges` have two triangles walking them the same way; `components` count the
+/// edge-connected pieces. `oriented`: no disoriented edge. `closed`: no boundary, non-manifold,
+/// degenerate or duplicate, and oriented.
+public struct MeshCheck: Equatable, CustomStringConvertible {
+    public let vertices: Int
+    public let triangles: Int
+    public let unusedVertices: Int
+    public let degenerateTriangles: Int
+    public let duplicateTriangles: Int
+    public let boundaryEdges: Int
+    public let boundaryLoops: Int
+    public let nonManifoldEdges: Int
+    public let disorientedEdges: Int
+    public let components: Int
+    public let closed: Bool
+    public let oriented: Bool
+
+    public var description: String {
+        "MeshCheck(vertices=\(vertices), triangles=\(triangles), unusedVertices=\(unusedVertices), "
+            + "degenerateTriangles=\(degenerateTriangles), duplicateTriangles=\(duplicateTriangles), "
+            + "boundaryEdges=\(boundaryEdges), boundaryLoops=\(boundaryLoops), nonManifoldEdges=\(nonManifoldEdges), "
+            + "disorientedEdges=\(disorientedEdges), components=\(components), closed=\(closed), oriented=\(oriented))"
+    }
+}
+
+/// What `TriangleMesh.repaired` did: `weldedVertices` merged into another, `unusedVertices`
+/// dropped, `degenerateTriangles` and `duplicateTriangles` dropped, `flippedTriangles` turned over
+/// to agree with their neighbours or to point a closed piece outward (a void inward).
+public struct MeshRepairReport: Equatable, CustomStringConvertible {
+    public let weldedVertices: Int
+    public let unusedVertices: Int
+    public let degenerateTriangles: Int
+    public let duplicateTriangles: Int
+    public let flippedTriangles: Int
+
+    public var description: String {
+        "MeshRepairReport(weldedVertices=\(weldedVertices), unusedVertices=\(unusedVertices), "
+            + "degenerateTriangles=\(degenerateTriangles), duplicateTriangles=\(duplicateTriangles), "
+            + "flippedTriangles=\(flippedTriangles))"
+    }
+}
+
+/// Two triangles of one `TriangleMesh` that cross or overlap (`TriangleMesh.selfIntersections()`;
+/// Rhino's `Mesh.GetSelfIntersections`): triangles `a < b`; `overlap` true where they overlap in
+/// one plane, false where they cross. `p` and `q` are the crossing segment's two ends, or for an
+/// overlap two far-apart points of it.
+public struct MeshCrossing: Equatable, CustomStringConvertible {
+    public let a: UInt32
+    public let b: UInt32
+    public let overlap: Bool
+    public let p: SIMD3<Double>
+    public let q: SIMD3<Double>
+
+    public var description: String { "MeshCrossing(a=\(a), b=\(b), overlap=\(overlap), p=\(p), q=\(q))" }
+}
+
+/// How `TriangleMesh.smoothed` moves each point, valued as the C codes.
+public enum MeshSmoothing: UInt32, CaseIterable {
+    /// Each point moves `factor` of the way to its edge neighbours' mean; shrinks.
+    case laplacian = 0
+    /// A Laplacian pass, then one back; does not shrink. The default.
+    case taubin = 1
+}
+
+/// Which way `TriangleMesh.shelled` grows the wall, valued as the C codes.
+public enum MeshShellSide: UInt32, CaseIterable {
+    /// The mesh is the outer face. The default.
+    case inside = 0
+    /// The mesh is the inner face.
+    case outside = 1
+    /// Half each way.
+    case both = 2
+}
+
 /// What a triangle mesh's point lies on, as the word: the library's 0, 1 or 2.
 private func meshKind(_ code: UInt32) throws -> String {
     switch code {
@@ -8242,6 +11215,19 @@ private func meshKind(_ code: UInt32) throws -> String {
     case 1: return "edge"
     case 2: return "vertex"
     default: throw BuildError("triangle mesh: the library answered kind \(code), not 0, 1 or 2")
+    }
+}
+
+/// A bare mesh's measures (`TriangleMesh.measure`): its `area`, the `volume` it encloses (signed
+/// by the winding; meaningful for a closed mesh) and that volume's `centroid` (the area's, for a
+/// mesh enclosing none).
+public struct MeshMeasure: Equatable, CustomStringConvertible {
+    public let area: Double
+    public let volume: Double
+    public let centroid: SIMD3<Double>
+
+    public var description: String {
+        "MeshMeasure(area=\(area), volume=\(volume), centroid=\(centroid))"
     }
 }
 
@@ -8375,6 +11361,16 @@ public final class TriangleMesh: CustomStringConvertible {
         }
     }
 
+    /// The mesh's `MeshMeasure` (Fusion's `MeshBody.area`/`volume`, Rhino's `Mesh.Volume`): the
+    /// triangles' total `area`; the `volume` they enclose, signed by the winding (positive for a
+    /// closed mesh wound outward); and the `centroid` of that volume, or of the triangles' area
+    /// where the volume is zero to rounding (an open or flat mesh).
+    public func measure() throws -> MeshMeasure {
+        var out = [Double](repeating: 0, count: 5)
+        if !cadaclysm_blacksmith_triangle_mesh_measure(try h(), &out) { throw failure("triangle_mesh_measure") }
+        return MeshMeasure(area: out[0], volume: out[1], centroid: SIMD3(out[2], out[3], out[4]))
+    }
+
     /// The nearest point of the mesh to `p`, as a `MeshPoint` -- exact, the lower triangle where
     /// several share the point -- or nil where it lies beyond `maxDistance` (nil, NaN or +inf: no
     /// limit; a point on the mesh is within 0). A point not finite or a negative limit throws.
@@ -8400,11 +11396,400 @@ public final class TriangleMesh: CustomStringConvertible {
         return found == 0 ? nil : try CurveMeshFoot(raw)
     }
 
+    /// The mesh's vertices, in index order.
+    public var positions: [SIMD3<Double>] {
+        get throws {
+            let mesh = try h()
+            let n = Int(cadaclysm_blacksmith_triangle_mesh_vertex_count(mesh))
+            var out = [Double](repeating: 0, count: max(3 * n, 1))
+            if !cadaclysm_blacksmith_triangle_mesh_positions(mesh, &out) { throw failure("triangle_mesh_positions") }
+            return (0..<n).map { SIMD3(out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) }
+        }
+    }
+
+    /// The mesh's triangles, in order, three vertex indices each (the winding kept), as the
+    /// initializer takes them.
+    public var indices: [(UInt32, UInt32, UInt32)] {
+        get throws {
+            let mesh = try h()
+            let n = Int(cadaclysm_blacksmith_triangle_mesh_triangle_count(mesh))
+            var out = [UInt32](repeating: 0, count: max(3 * n, 1))
+            if !cadaclysm_blacksmith_triangle_mesh_indices(mesh, &out) { throw failure("triangle_mesh_indices") }
+            return (0..<n).map { (out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) }
+        }
+    }
+
+    /// The mesh as one file's bytes in `format`, any `meshFile` writes ("stl", "stl-ascii",
+    /// "obj", "glb", "gltf", "3mf", "ply", "ply-ascii"): the file's one body, uncoloured (a light
+    /// grey in a glTF), 3MF in millimetres. `name` the body's (nil or empty: "Mesh").
+    public func file(_ format: String = "stl", name: String? = nil) throws -> [UInt8] {
+        let mesh = try h()
+        var len = 0
+        let raw: UnsafeMutablePointer<UInt8>?
+        if let name {
+            raw = cadaclysm_blacksmith_triangle_mesh_file(mesh, format, name, &len)
+        } else {
+            raw = cadaclysm_blacksmith_triangle_mesh_file(mesh, format, nil, &len)
+        }
+        guard let raw else { throw failure("triangle_mesh_file") }
+        defer { cadaclysm_blacksmith_bytes_free(raw, len) }
+        return Array(UnsafeBufferPointer(start: raw, count: len))
+    }
+
+    /// The mesh's defects as a `MeshCheck` (Rhino's `Mesh.Check`), counted on its own vertex
+    /// indices -- nothing is welded first, so an unwelded STL mesh reads every edge a boundary.
+    public func check() throws -> MeshCheck {
+        var c = [UInt32](repeating: 0, count: 12)
+        if !cadaclysm_blacksmith_triangle_mesh_check(try h(), &c) { throw failure("triangle_mesh_check") }
+        return MeshCheck(vertices: Int(c[0]), triangles: Int(c[1]), unusedVertices: Int(c[2]),
+                         degenerateTriangles: Int(c[3]), duplicateTriangles: Int(c[4]), boundaryEdges: Int(c[5]),
+                         boundaryLoops: Int(c[6]), nonManifoldEdges: Int(c[7]), disorientedEdges: Int(c[8]),
+                         components: Int(c[9]), closed: c[10] != 0, oriented: c[11] != 0)
+    }
+
+    /// This mesh repaired, a new `TriangleMesh`, and a `MeshRepairReport` of what changed (Rhino's
+    /// `Weld`, `CullDegenerateFaces`, `CullUnusedVertices`, `UnifyNormals`; Fusion's mesh repair
+    /// "rebuild"): points within `weldTolerance` welded (transitively; nil, 0 or NaN: a millionth
+    /// of the box diagonal), degenerate and duplicate triangles and unused vertices dropped, each
+    /// edge-connected piece oriented consistently (a non-orientable one left as it was) and each
+    /// closed one pointed outward, a void inside another inward. Non-manifold edges are kept. A
+    /// negative or infinite tolerance, or a mesh left with no triangle, throws.
+    public func repaired(weldTolerance: Double? = nil) throws -> (mesh: TriangleMesh, report: MeshRepairReport) {
+        var r = [UInt32](repeating: 0, count: 5)
+        let mesh = try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_repair(try h(), weldTolerance ?? 0, &r),
+                                    "triangle_mesh_repair")
+        return (mesh, MeshRepairReport(weldedVertices: Int(r[0]), unusedVertices: Int(r[1]), degenerateTriangles: Int(r[2]),
+                                       duplicateTriangles: Int(r[3]), flippedTriangles: Int(r[4])))
+    }
+
+    /// This mesh with each boundary loop of at most `maxEdges` edges (0: every loop) closed by a
+    /// fair patch, a new `TriangleMesh`, and the number of loops filled (Rhino's `FillHoles`,
+    /// Fusion's mesh repair "close holes"). Each patch continues the surface's slope across its rim
+    /// and walks its rim edges against the mesh, so an oriented mesh stays oriented. Weld an STL
+    /// mesh first (`repaired`): unwelded, every triangle is a hole.
+    public func holesFilled(maxEdges: UInt32 = 0) throws -> (mesh: TriangleMesh, filled: Int) {
+        var filled: UInt32 = 0
+        let mesh = try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_fill_holes(try h(), maxEdges, &filled),
+                                    "triangle_mesh_fill_holes")
+        return (mesh, Int(filled))
+    }
+
+    /// This mesh smoothed, a new `TriangleMesh` (Rhino's `Mesh.Smooth`, Fusion's mesh smooth):
+    /// `iterations` passes of `method`, `factor` in (0, 1]. With `keepBoundary` the points on a
+    /// boundary edge stay put; otherwise they move along the boundary only. Points on a
+    /// non-manifold edge always stay. A factor outside (0, 1] throws.
+    public func smoothed(iterations: UInt32 = 1, factor: Double = 0.5, method: MeshSmoothing = .taubin,
+                         keepBoundary: Bool = true) throws -> TriangleMesh {
+        try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_smooth(try h(), iterations, factor, method.rawValue,
+                                                                             keepBoundary),
+                         "triangle_mesh_smooth")
+    }
+
+    /// This mesh made a wall `thickness` thick, a new `TriangleMesh` (Fusion's mesh shell; Rhino's
+    /// `Mesh.Offset` with solidify): the mesh and its offset along the triangles' normals, grown
+    /// `direction`. A box's walls come out exactly `thickness` thick, corners included; an open
+    /// mesh's rims are joined to their offsets, so a sheet comes back closed. Orient the mesh first
+    /// (`repaired`); where the thickness exceeds the local radius of curvature the offset crosses
+    /// itself (`selfIntersections` finds it). A thickness not positive and finite throws.
+    public func shelled(thickness: Double, direction: MeshShellSide = .inside) throws -> TriangleMesh {
+        try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_shell(try h(), thickness, direction.rawValue),
+                         "triangle_mesh_shell")
+    }
+
+    /// Every pair of this mesh's triangles that cross or overlap, ascending, as `MeshCrossing`s
+    /// (Rhino's `Mesh.GetSelfIntersections`). Triangles sharing a vertex count only where they
+    /// cross away from it, two sharing an edge only where they fold onto each other; a crossing no
+    /// larger than a billionth of the mesh's size is not one.
+    public func selfIntersections() throws -> [MeshCrossing] {
+        let what = "triangle_mesh_self_intersections"
+        let mesh = try h()
+        let count = cadaclysm_blacksmith_triangle_mesh_self_intersections(mesh, nil, nil, 0)
+        if count < 0 { throw failure(what) }
+        if count == 0 { return [] }
+        guard count <= Int64(UInt32.max) else { throw BuildError("\(what): too many crossings") }
+        let n = Int(count)
+        var pairs = [UInt32](repeating: 0, count: 3 * n)
+        var points = [Double](repeating: 0, count: 6 * n)
+        if cadaclysm_blacksmith_triangle_mesh_self_intersections(mesh, &pairs, &points, UInt32(n)) != count {
+            throw failure(what)
+        }
+        return (0..<n).map { k in
+            MeshCrossing(a: pairs[3 * k], b: pairs[3 * k + 1], overlap: pairs[3 * k + 2] != 0,
+                         p: SIMD3(points[6 * k], points[6 * k + 1], points[6 * k + 2]),
+                         q: SIMD3(points[6 * k + 3], points[6 * k + 4], points[6 * k + 5]))
+        }
+    }
+
+    // ---- the mesh toolbox: primitives, booleans, editing, evaluation, unwrap ----------------
+
+    /// A closed box from `min` to `max` (Rhino's `Mesh.CreateFromBox`), each face a grid of
+    /// `divisions` (x, y, z; each 1...1024) cells, two triangles a cell, facing outward. Throws
+    /// (`triangle_mesh_box: ...`) for a corner not finite, `min` not below `max` on every axis, or
+    /// a division out of range.
+    public static func box(_ min: SIMD3<Double>, _ max: SIMD3<Double>, divisions: (Int, Int, Int) = (1, 1, 1)) throws -> TriangleMesh {
+        let what = "triangle_mesh_box"
+        let nx = try index32(divisions.0, "\(what): divisions"), ny = try index32(divisions.1, "\(what): divisions"),
+            nz = try index32(divisions.2, "\(what): divisions")
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_box([min.x, min.y, min.z], [max.x, max.y, max.z], nx, ny, nz),
+                                what)
+    }
+
+    /// An open grid of `divisions` cells (each 1...1024) over `origin + s xAxis + t yAxis`, `s` and
+    /// `t` in [0, 1], facing `xAxis × yAxis` (Rhino's `Mesh.CreateFromPlane`). Throws
+    /// (`triangle_mesh_plane: ...`) for axes zero or parallel, or a division out of range.
+    public static func plane(_ origin: SIMD3<Double>, xAxis: SIMD3<Double>, yAxis: SIMD3<Double>,
+                             divisions: (Int, Int) = (1, 1)) throws -> TriangleMesh {
+        let what = "triangle_mesh_plane"
+        let nx = try index32(divisions.0, "\(what): divisions"), ny = try index32(divisions.1, "\(what): divisions")
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_plane([origin.x, origin.y, origin.z], [xAxis.x, xAxis.y, xAxis.z],
+                                                                                   [yAxis.x, yAxis.y, yAxis.z], nx, ny),
+                                what)
+    }
+
+    /// A UV sphere (Rhino's `Mesh.CreateFromSphere`): `segments` (3...4096) round the z axis,
+    /// `rings` (2...4096) from pole to pole, each pole one vertex. Throws
+    /// (`triangle_mesh_sphere: ...`) for a radius not positive and finite or a count out of range.
+    public static func sphere(_ centre: SIMD3<Double>, radius: Double, segments: Int = 32, rings: Int = 16) throws -> TriangleMesh {
+        let what = "triangle_mesh_sphere"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_sphere([centre.x, centre.y, centre.z], radius,
+                                                                                    try index32(segments, "\(what): segments"),
+                                                                                    try index32(rings, "\(what): rings")),
+                                what)
+    }
+
+    /// An icosphere (Rhino's `Mesh.CreateIcoSphere`): an icosahedron split in four `subdivisions`
+    /// times (0...7), the new points on the sphere -- `20 * 4^n` triangles.
+    public static func icoSphere(_ centre: SIMD3<Double>, radius: Double, subdivisions: Int = 3) throws -> TriangleMesh {
+        let what = "triangle_mesh_ico_sphere"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_ico_sphere([centre.x, centre.y, centre.z], radius,
+                                                                                        try index32(subdivisions, "\(what): subdivisions")),
+                                what)
+    }
+
+    /// A quad sphere (Rhino's `Mesh.CreateQuadSphere`): a cube of `subdivisions` squared cells a face
+    /// (1...256), spaced at equal angles and pushed onto the sphere, each cell two triangles --
+    /// `12 n²` triangles.
+    public static func quadSphere(_ centre: SIMD3<Double>, radius: Double, subdivisions: Int = 8) throws -> TriangleMesh {
+        let what = "triangle_mesh_quad_sphere"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_quad_sphere([centre.x, centre.y, centre.z], radius,
+                                                                                         try index32(subdivisions, "\(what): subdivisions")),
+                                what)
+    }
+
+    /// A cylinder from `base` to `top` (Rhino's `Mesh.CreateFromCylinder`), `segments` (3...4096)
+    /// round, closed by a fan at each end where `caps`, else an open tube.
+    public static func cylinder(_ base: SIMD3<Double>, _ top: SIMD3<Double>, radius: Double, segments: Int = 32,
+                                caps: Bool = true) throws -> TriangleMesh {
+        let what = "triangle_mesh_cylinder"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_cylinder([base.x, base.y, base.z], [top.x, top.y, top.z], radius,
+                                                                                      try index32(segments, "\(what): segments"), caps),
+                                what)
+    }
+
+    /// A cone from the circle of `radius` round `base` to `apex` (Rhino's `Mesh.CreateFromCone`),
+    /// `segments` (3...4096) round, its base closed by a fan where `cap`.
+    public static func cone(_ base: SIMD3<Double>, _ apex: SIMD3<Double>, radius: Double, segments: Int = 32,
+                            cap: Bool = true) throws -> TriangleMesh {
+        let what = "triangle_mesh_cone"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_cone([base.x, base.y, base.z], [apex.x, apex.y, apex.z], radius,
+                                                                                  try index32(segments, "\(what): segments"), cap),
+                                what)
+    }
+
+    /// A torus round `axis` through `centre` (Rhino's `Mesh.CreateFromTorus`): a core circle of
+    /// radius `major`, `segments` round it, a tube of radius `minor` (below `major`), `tubeSegments`
+    /// round (each 3...4096).
+    public static func torus(_ centre: SIMD3<Double>, axis: SIMD3<Double>, major: Double, minor: Double, segments: Int = 48,
+                             tubeSegments: Int = 24) throws -> TriangleMesh {
+        let what = "triangle_mesh_torus"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_torus([centre.x, centre.y, centre.z], [axis.x, axis.y, axis.z],
+                                                                                   major, minor, try index32(segments, "\(what): segments"),
+                                                                                   try index32(tubeSegments, "\(what): tube_segments")),
+                                what)
+    }
+
+    /// The planar region inside the closed polyline `outline`, less its `holes` (Rhino's
+    /// `Mesh.CreateFromClosedPolyline` and `CreateFromTessellation`): a constrained Delaunay
+    /// triangulation in the outline's best-fit plane, every edge kept and no point added, facing the
+    /// way the outline winds (right-hand rule). A repeated closing point is dropped. Throws
+    /// (`triangle_mesh_from_polylines: ...`) for a loop of fewer than three distinct points, loops
+    /// crossing or touching, a hole outside the outline, or points off the plane.
+    public static func fromPolylines(_ outline: [SIMD3<Double>], holes: [[SIMD3<Double>]] = []) throws -> TriangleMesh {
+        let what = "triangle_mesh_from_polylines"
+        let loops = [outline] + holes
+        var flat = loops.flatMap { $0.flatMap { [$0.x, $0.y, $0.z] } }
+        if flat.isEmpty { flat = [0] }
+        let counts = try loops.map { try index32($0.count, "\(what): loop size") }
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_from_polylines(flat, counts, counts.count), what)
+    }
+
+    /// A tube of `radius` along `curve` (Rhino's `Mesh.CreateFromCurvePipe`): rings of `segments`
+    /// (3...4096) points on rotation-minimising frames, at stations where the curve sags no more
+    /// than `tolerance` (nil: a thousandth of its box diagonal) from its chords. A closed curve gives
+    /// a tube closed on itself; an open one is capped where `caps`.
+    public static func pipe(_ curve: NurbsCurve, radius: Double, segments: Int = 16, tolerance: Double? = nil,
+                            caps: Bool = true) throws -> TriangleMesh {
+        let what = "triangle_mesh_pipe"
+        let n = try index32(segments, "\(what): segments")
+        let raw = withExtendedLifetime(curve) {
+            cadaclysm_blacksmith_triangle_mesh_pipe(curve.handle, radius, n, tolerance ?? 0, caps)
+        }
+        return try TriangleMesh(adopting: raw, what)
+    }
+
+    /// The open strip `curve` sweeps moved by `direction` (Rhino's `Mesh.CreateFromCurveExtrusion`),
+    /// at the pipe's stations (`tolerance` as there), facing tangent × direction; a closed curve
+    /// gives a band.
+    public static func extrusion(_ curve: NurbsCurve, direction: SIMD3<Double>, tolerance: Double? = nil) throws -> TriangleMesh {
+        let raw = withExtendedLifetime(curve) {
+            cadaclysm_blacksmith_triangle_mesh_extrusion(curve.handle, [direction.x, direction.y, direction.z], tolerance ?? 0)
+        }
+        return try TriangleMesh(adopting: raw, "triangle_mesh_extrusion")
+    }
+
+    private func boolean(_ other: TriangleMesh, _ op: UInt32) throws -> TriangleMesh {
+        let me = try h(), them = try other.h()
+        let raw = withExtendedLifetime(other) { cadaclysm_blacksmith_triangle_mesh_boolean(me, them, op) }
+        return try TriangleMesh(adopting: raw, "triangle_mesh_boolean")
+    }
+
+    /// Everything inside this mesh or `other` (Rhino's `Mesh.CreateBooleanUnion`), a new closed
+    /// mesh. Both must be closed once welded at their default tolerance; they are cut along each
+    /// other, a face they share in one plane kept once. Throws (`triangle_mesh_boolean: ...`) for a
+    /// mesh that is not closed.
+    public func union(_ other: TriangleMesh) throws -> TriangleMesh { try boolean(other, 0) }
+
+    /// Everything inside this mesh and outside `other` (Rhino's `Mesh.CreateBooleanDifference`), a
+    /// new closed mesh. Throws for a mesh that is not closed, or an empty result.
+    public func difference(_ other: TriangleMesh) throws -> TriangleMesh { try boolean(other, 1) }
+
+    /// Everything inside both meshes (Rhino's `Mesh.CreateBooleanIntersection`), a new closed mesh.
+    /// Throws for a mesh that is not closed, or an empty result (meshes apart:
+    /// `triangle_mesh_boolean: the result is empty`).
+    public func intersection(_ other: TriangleMesh) throws -> TriangleMesh { try boolean(other, 2) }
+
+    /// This mesh split by `other` (Rhino's `Mesh.CreateBooleanSplit`): the part outside it and the
+    /// part inside it, each closed by `other`'s surface, nil where empty. Throws
+    /// (`triangle_mesh_split: ...`) for a mesh that is not closed.
+    public func split(_ other: TriangleMesh) throws -> (outside: TriangleMesh?, inside: TriangleMesh?) {
+        let me = try h(), them = try other.h()
+        var outside: OpaquePointer? = nil, inside: OpaquePointer? = nil
+        let ok = withExtendedLifetime(other) { cadaclysm_blacksmith_triangle_mesh_split(me, them, &outside, &inside) }
+        if !ok { throw failure("triangle_mesh_split") }
+        return (try outside.map { try TriangleMesh(adopting: $0, "triangle_mesh_split") },
+                try inside.map { try TriangleMesh(adopting: $0, "triangle_mesh_split") })
+    }
+
+    /// This mesh subdivided `levels` times (1...6), each triangle into four, a new mesh (Rhino's
+    /// `CreateRefinedLoopMesh` where `smooth`, else `Subdivide` with flat midpoints); a rim stays a
+    /// curve.
+    public func subdivided(_ levels: Int = 1, smooth: Bool = true) throws -> TriangleMesh {
+        let what = "triangle_mesh_subdivide"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_subdivide(try h(), try index32(levels, "\(what): levels"), smooth),
+                                what)
+    }
+
+    /// This mesh reduced to at most `targetTriangles` (Rhino's `Mesh.Reduce`) by quadric edge
+    /// collapse, a new mesh. Throws (`triangle_mesh_reduce: ...`) for a target of 0.
+    public func reduced(_ targetTriangles: Int) throws -> TriangleMesh {
+        let what = "triangle_mesh_reduce"
+        return try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_reduce(try h(),
+                                                                                    try index32(targetTriangles, "\(what): target_triangles")),
+                                what)
+    }
+
+    /// This mesh with every edge shorter than `minLength` collapsed (Rhino's
+    /// `CollapseFacesByEdgeLength`), and the number of collapses; a collapse that would make it
+    /// non-manifold or turn a triangle over is skipped.
+    public func collapsedShortEdges(_ minLength: Double) throws -> (mesh: TriangleMesh, collapsed: Int) {
+        var n: UInt32 = 0
+        let mesh = try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_collapse_short_edges(try h(), minLength, &n),
+                                    "triangle_mesh_collapse_short_edges")
+        return (mesh, Int(n))
+    }
+
+    /// The lone offset surface `distance` along the normals (Rhino's `Mesh.Offset` without
+    /// solidify; negative against them), a new mesh with the same triangles. Throws
+    /// (`triangle_mesh_offset: ...`) for a distance of 0 or not finite.
+    public func offset(_ distance: Double) throws -> TriangleMesh {
+        try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_offset(try h(), distance), "triangle_mesh_offset")
+    }
+
+    /// This mesh with naked edges within `distance` of each other welded or split onto each other
+    /// (Rhino's `HealNakedEdges`, `MatchEdges`), and the number of naked edges closed.
+    public func nakedEdgesHealed(_ distance: Double) throws -> (mesh: TriangleMesh, healed: Int) {
+        var n: UInt32 = 0
+        let mesh = try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_heal_naked_edges(try h(), distance, &n),
+                                    "triangle_mesh_heal_naked_edges")
+        return (mesh, Int(n))
+    }
+
+    /// This mesh unwelded (Rhino's `Mesh.Unweld`): an edge stays shared only where its two
+    /// triangles' normals are less than `angle` radians (0...pi) apart; 0 gives every triangle its
+    /// own corners. Triangle order is kept.
+    public func unwelded(_ angle: Double = 0) throws -> TriangleMesh {
+        try TriangleMesh(adopting: cadaclysm_blacksmith_triangle_mesh_unweld(try h(), angle), "triangle_mesh_unweld")
+    }
+
+    /// The point at `barycentric` (three weights, divided by their sum) on `triangle` (Rhino's
+    /// `Mesh.PointAt`). Throws (`triangle_mesh_point_at: ...`) for a triangle past the count or
+    /// weights not finite or summing to 0.
+    public func pointAt(_ triangle: Int, _ barycentric: SIMD3<Double>) throws -> SIMD3<Double> {
+        let what = "triangle_mesh_point_at"
+        var out = [Double](repeating: 0, count: 3)
+        if !cadaclysm_blacksmith_triangle_mesh_point_at(try h(), try index32(triangle, "\(what): triangle"),
+                                                        [barycentric.x, barycentric.y, barycentric.z], &out) {
+            throw failure(what)
+        }
+        return SIMD3(out[0], out[1], out[2])
+    }
+
+    /// The unit normal at `barycentric` on `triangle` (Rhino's `Mesh.NormalAt`): the angle-weighted
+    /// vertex normals blended by the weights, the face normal where the blend vanishes. Throws
+    /// (`triangle_mesh_normal_at: ...`) as `pointAt`.
+    public func normalAt(_ triangle: Int, _ barycentric: SIMD3<Double>) throws -> SIMD3<Double> {
+        let what = "triangle_mesh_normal_at"
+        var out = [Double](repeating: 0, count: 3)
+        if !cadaclysm_blacksmith_triangle_mesh_normal_at(try h(), try index32(triangle, "\(what): triangle"),
+                                                         [barycentric.x, barycentric.y, barycentric.z], &out) {
+            throw failure(what)
+        }
+        return SIMD3(out[0], out[1], out[2])
+    }
+
+    /// This mesh unwrapped (Rhino's `MeshUnwrapper`, LSCM), as a `MeshUnwrap`: charts grown while
+    /// their triangles' normals stay within `maxAngle` radians (nil: 60 degrees) of the chart's, cut
+    /// until each is a disk, flattened by least-squares conformal maps at their true area and packed
+    /// without overlap in 0..1. Throws (`triangle_mesh_unwrap: ...`) for an angle out of range.
+    public func unwrapped(maxAngle: Double? = nil) throws -> MeshUnwrap {
+        let mesh = try h()
+        let n = Int(cadaclysm_blacksmith_triangle_mesh_triangle_count(mesh))
+        var uvs = [Double](repeating: 0, count: max(6 * n, 1))
+        var charts = [UInt32](repeating: 0, count: max(n, 1))
+        var count: UInt32 = 0
+        if !cadaclysm_blacksmith_triangle_mesh_unwrap(mesh, maxAngle ?? 0, &uvs, &charts, &count) {
+            throw failure("triangle_mesh_unwrap")
+        }
+        let uv = { (t: Int, k: Int) in SIMD2(uvs[6 * t + 2 * k], uvs[6 * t + 2 * k + 1]) }
+        return MeshUnwrap(uvs: (0..<n).map { (uv($0, 0), uv($0, 1), uv($0, 2)) }, charts: (0..<n).map { Int(charts[$0]) },
+                          chartCount: Int(count))
+    }
+
     public var description: String {
         guard let handle else { return "TriangleMesh(closed)" }
         return "TriangleMesh(\(cadaclysm_blacksmith_triangle_mesh_vertex_count(handle)) vertices, "
             + "\(cadaclysm_blacksmith_triangle_mesh_triangle_count(handle)) triangles)"
     }
+}
+
+/// A `TriangleMesh` unwrapped (`TriangleMesh.unwrapped`; Rhino's `MeshUnwrapper`): `uvs` holds each
+/// triangle's three corner `(u, v)`s in the unit square, in triangle and corner order; `charts` each
+/// triangle's chart, numbered from 0 in order of first triangle; `chartCount` how many charts. A
+/// vertex has one uv within its chart.
+public struct MeshUnwrap {
+    public let uvs: [(SIMD2<Double>, SIMD2<Double>, SIMD2<Double>)]
+    public let charts: [Int]
+    public let chartCount: Int
 }
 
 /// The nearest point of a `NurbsSurface` to a query point (`NurbsSurface.closestPoint`). Exact: no
@@ -8511,6 +11896,34 @@ public enum Ruling: UInt32, CaseIterable {
     case direction = 2
 }
 
+/// How `Solid.divideFaces` divides, valued as the C ABI's `CADACLYSM_BLACKSMITH_DIVIDE_*`: closed
+/// faces at their seams into pieces, faces turning further than an angle round their axis, faces
+/// larger than an area, or faces whose surface is only C0 inside them at those knots.
+public enum Divide: UInt32, CaseIterable {
+    case closed = 0
+    case angle = 1
+    case area = 2
+    case continuity = 3
+}
+
+/// What `Solid.healSmallSolids` does with each small solid, valued as the C ABI's
+/// `CADACLYSM_BLACKSMITH_SMALL_SOLIDS_*`: removes it, merges it into the solid it touches (kept
+/// where it touches none), or merges it where it can and removes it elsewhere.
+public enum SmallSolidMode: UInt32, CaseIterable {
+    case remove = 0
+    case merge = 1
+    case mergeElseRemove = 2
+}
+
+/// What `Solid.healSmallSolids` did: the healed `solid`, and how many small solids it removed,
+/// merged into a neighbour and kept.
+public struct SmallSolidsHealed {
+    public let solid: Solid
+    public let removed: Int
+    public let merged: Int
+    public let kept: Int
+}
+
 /// A surface's bending at a point (`NurbsSurface.curvature`), signed about `normal` (`dS/du x
 /// dS/dv`, unit): a curvature is positive where the surface bends toward the normal. `k1 >= k2`
 /// are the principal curvatures, `dir1` and `dir2` their unit tangent directions (any orthonormal
@@ -8540,6 +11953,48 @@ public struct SurfaceCurvature: Equatable, CustomStringConvertible {
     }
 }
 
+/// How a surface's bending changes at a point (`NurbsSurface.curvatureDerivative`): `k1 >= k2`
+/// the principal curvatures there, signed as `SurfaceCurvature` signs them; `direction` the unit
+/// tangent the rates are taken along (the direction asked for with its part along the normal
+/// taken out); `dK1`, `dK2`, `dGaussian`, `dMean` each curvature's rate of change per unit length
+/// along it; `grad*` each one's gradient on the surface, the tangent vector whose dot product
+/// with a unit tangent is the rate along it. `umbilic` is true where the principal curvatures
+/// meet (every point of a sphere): their rates and gradients are then the mean curvature's.
+public struct CurvatureDerivative: Equatable, CustomStringConvertible {
+    public let k1: Double
+    public let k2: Double
+    public let direction: SIMD3<Double>
+    public let dK1: Double
+    public let dK2: Double
+    public let dGaussian: Double
+    public let dMean: Double
+    public let gradK1: SIMD3<Double>
+    public let gradK2: SIMD3<Double>
+    public let gradGaussian: SIMD3<Double>
+    public let gradMean: SIMD3<Double>
+    public let umbilic: Bool
+
+    init(_ raw: CadaclysmBlacksmithCurvatureDerivative) {
+        func v(_ a: (Double, Double, Double)) -> SIMD3<Double> { SIMD3(a.0, a.1, a.2) }
+        k1 = raw.k1
+        k2 = raw.k2
+        direction = v(raw.direction)
+        dK1 = raw.d_k1
+        dK2 = raw.d_k2
+        dGaussian = raw.d_gaussian
+        dMean = raw.d_mean
+        gradK1 = v(raw.grad_k1)
+        gradK2 = v(raw.grad_k2)
+        gradGaussian = v(raw.grad_gaussian)
+        gradMean = v(raw.grad_mean)
+        umbilic = raw.umbilic != 0
+    }
+
+    public var description: String {
+        "CurvatureDerivative(k1=\(k1), k2=\(k2), direction=\(direction), dK1=\(dK1), dK2=\(dK2), dGaussian=\(dGaussian), dMean=\(dMean), umbilic=\(umbilic))"
+    }
+}
+
 /// An untrimmed NURBS surface, immutable: nearest points (`closestPoint`) and nearest points to a
 /// curve (`curveClosestPoints`) are answered exactly against it -- no tolerance, no `refined`
 /// figure. The initializer copies a control net; `Solid.faceSurface` gives a face's own. Its Bézier
@@ -8549,8 +12004,9 @@ public final class NurbsSurface: CustomStringConvertible {
     private var handle: OpaquePointer?
 
     /// The fit's bound on the distance from the exact surface: set only on a surface from
-    /// `offset`, else nil.
-    public private(set) var fitError: Double?
+    /// `offset` or `Morph.surface`, or the largest deviation from the formulas on one from
+    /// `fromEquation` or `fromHeight`; else nil.
+    public fileprivate(set) var fitError: Double?
 
     /// The surface of the control net `points`, `counts = (nU, nV)` points, rows along `u` (point
     /// `i * nV + j` is row `i`, column `j`); degrees 1 to 7; `weights` one per point, positive and
@@ -8735,6 +12191,19 @@ public final class NurbsSurface: CustomStringConvertible {
         return s
     }
 
+    /// `profile` revolved once about `axis` (a point on it and its direction) while `rail` scales
+    /// it (Rhino's `CreateRailRevolvedSurface`): at each angle the profile is scaled about the axis
+    /// so that its end nearer the rail rides on the rail; with `scaleHeight` its heights along the
+    /// axis scale the same way. Exact: the two curves' tensor product. Throws for an axis with no
+    /// direction, a reference end on the axis, or (with `scaleHeight`) one at the axis's height.
+    public static func railRevolve(_ profile: NurbsCurve, _ rail: NurbsCurve, _ axis: (origin: SIMD3<Double>, direction: SIMD3<Double>),
+                                   scaleHeight: Bool = false) throws -> NurbsSurface {
+        try withExtendedLifetime((profile, rail)) {
+            try NurbsSurface(adopting: cadaclysm_blacksmith_nurbs_surface_rail_revolve(profile.handle, rail.handle, axisValues(axis), scaleHeight),
+                             "nurbs_surface_rail_revolve")
+        }
+    }
+
     /// This surface and `other` joined along a side they share into one surface (Rhino's
     /// `MergeSurfaces`): a side of each, any of the four either way along, must be the same curve
     /// within `tolerance` (nil: the two nets' effective tolerance); `other` is turned to continue
@@ -8779,6 +12248,29 @@ public final class NurbsSurface: CustomStringConvertible {
         var raw = CadaclysmBlacksmithSurfaceCurvature()
         if !cadaclysm_blacksmith_nurbs_surface_curvature(try h(), u, v, &raw) { throw failure("nurbs_surface_curvature") }
         return SurfaceCurvature(raw)
+    }
+
+    /// The point and its partial derivatives to third order at `(u, v)`: `(S, Su, Sv, Suu, Suv,
+    /// Svv, Suuu, Suuv, Suvv, Svvv)` (Fusion's `SurfaceEvaluator` third derivatives). A parameter
+    /// outside the domain or not finite throws.
+    public func thirdDerivatives(_ u: Double, _ v: Double) throws -> [SIMD3<Double>] {
+        var out = [Double](repeating: 0, count: 30)
+        if !cadaclysm_blacksmith_nurbs_surface_third_derivatives(try h(), u, v, &out) { throw failure("nurbs_surface_third_derivatives") }
+        return (0..<10).map { SIMD3(out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) }
+    }
+
+    /// How the principal, Gaussian and mean curvatures change at `(u, v)` along `direction` (any
+    /// vector not along the normal), exactly, from the third derivatives (Onshape's
+    /// `evFaceCurvatureDerivative`). A parameter outside the domain or not finite, a pole (no
+    /// normal), and a direction zero, not finite or along the normal throw
+    /// (`nurbs_surface_curvature_derivative: ...`).
+    public func curvatureDerivative(_ u: Double, _ v: Double, _ direction: SIMD3<Double>) throws -> CurvatureDerivative {
+        var raw = CadaclysmBlacksmithCurvatureDerivative()
+        let d = [direction.x, direction.y, direction.z]
+        if !cadaclysm_blacksmith_nurbs_surface_curvature_derivative(try h(), u, v, d, &raw) {
+            throw failure("nurbs_surface_curvature_derivative")
+        }
+        return CurvatureDerivative(raw)
     }
 
     /// The bicubic Hermite surface through a `u.count` x `v.count` grid (Rhino's `HermiteSurface`):
@@ -10264,6 +13756,192 @@ public final class Interpolator: CustomStringConvertible {
     }
 }
 
+// MARK: - Space morphs
+
+/// A mesh a `Morph` moved: its positions and its triangles (three vertex indices each).
+public struct MorphedMesh: Equatable {
+    public let positions: [SIMD3<Double>]
+    public let triangles: [SIMD3<UInt32>]
+}
+
+/// A space morph, as Rhino's `Rhino.Geometry.Morphs`: a map of space applied to points, a
+/// triangle mesh, a `NurbsCurve`, a `NurbsSurface` or a `Solid`. Made by `twist`, `bend`,
+/// `taper`, `stretch`, `flow`, `splop`, `sporph` or `maelstrom`; `withOptions` gives a copy with
+/// Rhino's `Tolerance`, `QuickPreview` and `PreserveStructure`. Points and mesh vertices map
+/// exactly. A curve, a surface and a solid's faces are refitted as cubic NURBS over their own
+/// parameters within the tolerance, and the result's `fitError` is the deviation reached -- 0
+/// where the morph is affine over the object and the result is the mapped geometry itself.
+/// Immutable; `close()` frees it; so does `deinit`. Python's `Morph`.
+public final class Morph: CustomStringConvertible {
+    private var handle: OpaquePointer?
+
+    private init(_ raw: OpaquePointer?, _ what: String) throws {
+        handle = try checked(raw, what)
+    }
+
+    deinit { close() }
+
+    /// Free the morph now. Idempotent; every call on it throws after.
+    public func close() {
+        if let handle { cadaclysm_blacksmith_morph_free(handle) }
+        handle = nil
+    }
+
+    /// Whether `close()` has run.
+    public var isClosed: Bool { handle == nil }
+
+    func h() throws -> OpaquePointer {
+        guard let handle else { throw BuildError("morph: closed") }
+        return handle
+    }
+
+    /// Space turned about the axis `start -> end` by 0 at `start` and `angle` radians at `end`
+    /// (right-handed), in proportion between. `infinite` keeps turning past both ends; otherwise
+    /// space before `start` stays and space past `end` turns by the whole angle.
+    public static func twist(_ start: SIMD3<Double>, _ end: SIMD3<Double>, angle: Double, infinite: Bool = false) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_twist(xyz(start), xyz(end), angle, infinite), "morph_twist")
+    }
+
+    /// The spine `start -> end` laid on a circle tangent to it at `start`, keeping its length:
+    /// through `point` (`angle` 0), or toward it by `angle` radians over the spine. `straight`
+    /// runs space past the spine's end on straight along the bent end's tangent (otherwise it
+    /// keeps bending round the circle); `symmetric` bends space behind `start` the mirror way.
+    public static func bend(_ start: SIMD3<Double>, _ end: SIMD3<Double>, point: SIMD3<Double>, angle: Double = 0,
+                            straight: Bool = true, symmetric: Bool = false) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_bend(xyz(start), xyz(end), xyz(point), angle, straight, symmetric), "morph_bend")
+    }
+
+    /// Space across the axis `start -> end` scaled from 1 at `start` to
+    /// `endRadius / startRadius` at `end`, linearly between. `flat` (a direction across the axis)
+    /// scales that direction only; nil tapers round. `infinite` keeps tapering past both ends;
+    /// otherwise space before `start` stays and space past `end` takes the end's factor.
+    public static func taper(_ start: SIMD3<Double>, _ end: SIMD3<Double>, startRadius: Double, endRadius: Double,
+                             flat: SIMD3<Double>? = nil, infinite: Bool = false) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_taper(xyz(start), xyz(end), startRadius, endRadius, xyz(flat ?? .zero), infinite),
+                  "morph_taper")
+    }
+
+    /// The span `start -> end` stretched (or squeezed) along it to `newLength`; space before
+    /// `start` stays, space past `end` moves with it.
+    public static func stretch(_ start: SIMD3<Double>, _ end: SIMD3<Double>, newLength: Double) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_stretch(xyz(start), xyz(end), newLength), "morph_stretch")
+    }
+
+    /// Space along `source` carried to `target`: a point's nearest point on `source` and its
+    /// offset there, in `source`'s rotation-minimising frame, are laid at the matching place on
+    /// `target` -- by the fraction of length, or with `preventStretching` by length itself.
+    public static func flow(_ source: NurbsCurve, _ target: NurbsCurve, preventStretching: Bool = false) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_flow(source.handle, target.handle, preventStretching), "morph_flow")
+    }
+
+    /// The neighbourhood of `plane` laid on `surface` at its parameters `(u, v)`, turned by
+    /// `angle` radians about the plane's normal and scaled by `scale`.
+    public static func splop(_ plane: Frame, _ surface: NurbsSurface, u: Double, v: Double, scale: Double = 1,
+                             angle: Double = 0) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_splop(plane.values, try surface.h(), u, v, scale, angle), "morph_splop")
+    }
+
+    /// Space near `source` carried to `target`: a point's nearest point on `source` and its
+    /// height along the normal there are laid at the same normalised parameters on `target`.
+    public static func sporph(_ source: NurbsSurface, _ target: NurbsSurface) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_sporph(try source.h(), try target.h()), "morph_sporph")
+    }
+
+    /// Space turned about `plane`'s normal through its origin by `angle` radians within
+    /// `radius0` of that axis, fading linearly to none at `radius1`.
+    public static func maelstrom(_ plane: Frame, radius0: Double, radius1: Double, angle: Double) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_maelstrom(plane.values, radius0, radius1, angle), "morph_maelstrom")
+    }
+
+    /// A copy with Rhino's options: `tolerance` how far a refit or a mesh's chord may stray from
+    /// the true morph (nil or 0: a share of each object's size); `quickPreview` moves a mesh's
+    /// vertices without splitting edges, and curves, surfaces and solids by their control points;
+    /// `preserveStructure` moves NURBS control points only, degrees and knots kept.
+    public func withOptions(tolerance: Double? = nil, quickPreview: Bool = false, preserveStructure: Bool = false) throws -> Morph {
+        try Morph(cadaclysm_blacksmith_morph_with_options(try h(), tolerance ?? 0, quickPreview, preserveStructure),
+                  "morph_with_options")
+    }
+
+    /// `"twist"`, `"bend"`, `"taper"`, `"stretch"`, `"flow"`, `"splop"`, `"sporph"` or `"maelstrom"`.
+    public var kind: String {
+        get throws {
+            guard let raw = cadaclysm_blacksmith_morph_kind(try h()) else { throw failure("morph_kind") }
+            return String(cString: raw)
+        }
+    }
+
+    /// `p` morphed, exactly.
+    public func point(_ p: SIMD3<Double>) throws -> SIMD3<Double> {
+        try points([p])[0]
+    }
+
+    /// `points` morphed, exactly.
+    public func points(_ points: [SIMD3<Double>]) throws -> [SIMD3<Double>] {
+        let flat = flatPoints(points)
+        var out = [Double](repeating: 0, count: Swift.max(flat.count, 1))
+        let handle = try h()
+        let ok = flat.withUnsafeBufferPointer { at in
+            cadaclysm_blacksmith_morph_points(handle, points.isEmpty ? nil : at.baseAddress, points.count, &out)
+        }
+        if !ok { throw failure("morph_points") }
+        return (0..<points.count).map { SIMD3(out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) }
+    }
+
+    /// A triangle mesh morphed: its positions and triangles. Without quick preview, every edge
+    /// whose morphed midpoint strays from its morphed chord by more than the tolerance is split
+    /// first (its two triangles with it), so the vertices are the input's then the new midpoints;
+    /// with it, the vertices move and nothing is split.
+    public func mesh(_ positions: [SIMD3<Double>], _ triangles: [SIMD3<UInt32>]) throws -> MorphedMesh {
+        let handle = try h()
+        let pos = flatPoints(positions)
+        let idx = triangles.flatMap { [$0.x, $0.y, $0.z] }
+        return try pos.withUnsafeBufferPointer { p in
+            try idx.withUnsafeBufferPointer { i in
+                let pp = pos.isEmpty ? nil : p.baseAddress, ii = idx.isEmpty ? nil : i.baseAddress
+                let n = Int(cadaclysm_blacksmith_morph_mesh(handle, pp, pos.count, ii, idx.count, nil))
+                if n == 0 && !pos.isEmpty { throw failure("morph_mesh") }
+                var out = [Double](repeating: 0, count: Swift.max(3 * n, 1))
+                if n > 0 { _ = cadaclysm_blacksmith_morph_mesh(handle, pp, pos.count, ii, idx.count, &out) }
+                let t = Int(cadaclysm_blacksmith_morph_mesh_indices(handle, pp, pos.count, ii, idx.count, nil))
+                if t == 0 && !idx.isEmpty { throw failure("morph_mesh_indices") }
+                var tri = [UInt32](repeating: 0, count: Swift.max(3 * t, 1))
+                if t > 0 { _ = cadaclysm_blacksmith_morph_mesh_indices(handle, pp, pos.count, ii, idx.count, &tri) }
+                return MorphedMesh(positions: (0..<n).map { SIMD3(out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) },
+                                   triangles: (0..<t).map { SIMD3(tri[3 * $0], tri[3 * $0 + 1], tri[3 * $0 + 2]) })
+            }
+        }
+    }
+
+    /// `curve` morphed; its `fitError` is the deviation from the true morph (0 where exact).
+    public func curve(_ curve: NurbsCurve) throws -> NurbsCurve {
+        var error = 0.0
+        let raw = cadaclysm_blacksmith_morph_curve(try h(), curve.handle, &error)
+        return try NurbsCurve(raw, "morph_curve", fitError: error)
+    }
+
+    /// `surface` morphed over its own domain; its `fitError` is the deviation (0 where exact).
+    public func surface(_ surface: NurbsSurface) throws -> NurbsSurface {
+        var error = 0.0
+        let s = try NurbsSurface(adopting: cadaclysm_blacksmith_morph_surface(try h(), try surface.h(), &error), "morph_surface")
+        s.fitError = error
+        return s
+    }
+
+    /// `solid` morphed, colours and name kept; its `fitError` is the deviation (0 where the morph
+    /// moved the whole body affinely and the result is exact).
+    public func solid(_ solid: Solid) throws -> Solid {
+        var error = 0.0
+        let out = try Solid(cadaclysm_blacksmith_morph_solid(try h(), try solid.h(), &error), "morph_solid")
+        out.fitError = error
+        return out
+    }
+
+    public var description: String {
+        guard let handle, let raw = cadaclysm_blacksmith_morph_kind(handle) else { return "Morph(closed)" }
+        return "Morph(\(String(cString: raw)))"
+    }
+}
+
 // MARK: - Animation
 
 /// What an `Animation` track drives, valued as the C constants (`CADACLYSM_BLACKSMITH_CHANNEL_*`).
@@ -10271,7 +13949,7 @@ public final class Interpolator: CustomStringConvertible {
 public enum AnimationChannel: UInt32, CaseIterable {
     /// An offset `(x, y, z)`.
     case translate = 0
-    /// An angle in degrees about the track's axis through its pivot.
+    /// An angle in radians about the track's axis through its pivot.
     case rotate = 1
     /// Factors `(sx, sy, sz)` about the track's pivot.
     case scale = 2
@@ -10283,6 +13961,10 @@ public enum AnimationChannel: UInt32, CaseIterable {
     case ghost = 5
     /// Any number, or numbers of any length: a dial, a gauge, a host's own signal.
     case value = 6
+    /// Where a camera stands `(x, y, z)`; with a `look` track on the same target, a camera.
+    case eye = 7
+    /// The point a camera looks at `(x, y, z)`.
+    case look = 8
 }
 
 /// One track of an `Animation`, read back as it was given by `Animation.track`: a plain value,
@@ -10319,7 +14001,8 @@ public struct AnimationTrack: Equatable, CustomStringConvertible {
 /// Keyframe tracks over named targets: what moves, turns, scales, shows, tints or ghosts, and
 /// when. A host plays it by asking, at a time `t` in seconds, for each target's `placementAt`
 /// (a 4x4 matrix) and each track's `valueAt`. Tracks are added with `addTrack` or a channel
-/// helper (`translate`, `rotate`, `scale`, `visible`, `colour`, `ghost`, `value`); a key is a
+/// helper (`translate`, `rotate`, `scale`, `visible`, `colour`, `ghost`, `value`, `eye`, `look`,
+/// `cameraPath`); a key is a
 /// time in seconds (strictly increasing) and a value of the channel's kind. A refused track
 /// leaves the animation unchanged. `close()` frees it; so does `deinit`. Python's `Animation`.
 public final class Animation: CustomStringConvertible {
@@ -10363,7 +14046,8 @@ public final class Animation: CustomStringConvertible {
                          mode: InterpolatorMode = .linear) throws -> Int {
         let handle = try h()
         if target.utf8.contains(0) { throw BuildError("animation: target has a NUL byte") }
-        let dimension = keys.first?.value.count ?? (channel == .translate || channel == .scale || channel == .colour ? 3 : 1)
+        let dimension = keys.first?.value.count
+            ?? ([.translate, .scale, .colour, .eye, .look].contains(channel) ? 3 : 1)
         if keys.contains(where: { $0.value.count != dimension }) {
             throw BuildError("animation: key values differ in length")
         }
@@ -10389,7 +14073,7 @@ public final class Animation: CustomStringConvertible {
         try addTrack(target, .translate, keys.map { (time: $0.time, value: [$0.value.x, $0.value.y, $0.value.z]) }, mode: mode)
     }
 
-    /// A rotate track: keys `(time, degrees)` about `axis` (+Z by default, any non-zero vector,
+    /// A rotate track: keys `(time, radians)` about `axis` (+Z by default, any non-zero vector,
     /// taken as a direction) through `pivot` (the origin by default), right-handed. A pivot or
     /// axis with an entry NaN or infinite, or an axis too short to point anywhere, is refused,
     /// and adds no track.
@@ -10441,6 +14125,62 @@ public final class Animation: CustomStringConvertible {
     public func value(_ target: String, _ keys: [(time: Double, value: Double)],
                       mode: InterpolatorMode = .linear) throws -> Int {
         try addTrack(target, .value, keys, mode: mode)
+    }
+
+    /// A camera eye track: keys `(time, point)`, where the camera stands.
+    @discardableResult
+    public func eye(_ target: String, _ keys: [(time: Double, value: SIMD3<Double>)],
+                    mode: InterpolatorMode = .linear) throws -> Int {
+        try addTrack(target, .eye, keys.map { (time: $0.time, value: [$0.value.x, $0.value.y, $0.value.z]) }, mode: mode)
+    }
+
+    /// A camera look track: keys `(time, point)`, the point the camera looks at. One key holds
+    /// it on a fixed point.
+    @discardableResult
+    public func look(_ target: String, _ keys: [(time: Double, value: SIMD3<Double>)],
+                     mode: InterpolatorMode = .linear) throws -> Int {
+        try addTrack(target, .look, keys.map { (time: $0.time, value: [$0.value.x, $0.value.y, $0.value.z]) }, mode: mode)
+    }
+
+    /// The camera at time `t`: the first target, in order of appearance, keying both an `eye`
+    /// and a `look` track, each channel read from its last track on that target. nil when no
+    /// target keys a camera. A `t` NaN or infinite is refused. Python's `camera_at`.
+    public func cameraAt(_ t: Double) throws -> (eye: SIMD3<Double>, look: SIMD3<Double>)? {
+        let handle = try h()
+        var out = [Double](repeating: 0, count: 6)
+        if !cadaclysm_blacksmith_animation_camera_at(handle, t, &out) {
+            // An empty last_error is no camera, not a failure.
+            let reason = lastError()
+            if reason.isEmpty { return nil }
+            throw BuildError(reason)
+        }
+        return (eye: SIMD3(out[0], out[1], out[2]), look: SIMD3(out[3], out[4], out[5]))
+    }
+
+    /// Key a camera along `curve` from `start` to `end` seconds on `target`: an eye track of
+    /// `count` keys at even fractions of the curve's length, read by `mode`, so the camera moves
+    /// at a constant speed. With a `lookAhead` above 0 (a fraction of the length, at most 1) a
+    /// look track too, keyed at the same times at the point that much further along: around
+    /// again on a closed curve, on along the end tangent past an open curve's end. With 0, only
+    /// the eye: add the look with `look` (one key holds it on a fixed point). The eye track's
+    /// index; the look track, when added, is the next. The library's refusals (an empty target,
+    /// fewer than 2 keys or more than 1000000, a start that is not a time, an end not after the
+    /// start, a look-ahead outside [0, 1], a curve with no length) leave the animation as it
+    /// was. Python's `camera_path`.
+    @discardableResult
+    public func cameraPath(_ target: String, _ curve: NurbsCurve, start: Double, end: Double, count: Int,
+                           lookAhead: Double = 0, mode: InterpolatorMode = .linear) throws -> Int {
+        let handle = try h()
+        if target.utf8.contains(0) { throw BuildError("animation: target has a NUL byte") }
+        guard let keys = UInt32(exactly: count) else {
+            throw BuildError("animation_add_camera_path: a camera path takes 2 to 1000000 keys, not \(count)")
+        }
+        let k = withExtendedLifetime(curve) {
+            cadaclysm_blacksmith_animation_add_camera_path(handle, target, curve.handle, start, end, keys, lookAhead,
+                                                           mode.rawValue)
+        }
+        if k < 0 { throw failure("animation_add_camera_path") }
+        return Int(k)
     }
 
     // The pivot is checked as the library checks it before the track is added, so a refused
@@ -10669,27 +14409,33 @@ public struct SubdMesh {
 /// and `refined` ones from a refined neighbourhood; the Catmull-Clark `steps` taken first (1
 /// or 2); `levels`, the deepest local refinement a patch took (0 when none was refined); the
 /// largest `deviation` from the limit surface, as a fraction of the cage's bounding-box
-/// diagonal; the largest tangent break `g1AngleDeg` across a side that is not creased, in
-/// degrees; and the world points they were measured at, `deviationAt` and `g1At`.
+/// diagonal; the largest tangent break `g1Angle` across a side that is not creased, in
+/// radians; the world points they were measured at, `deviationAt` and `g1At`; the solid's
+/// `faces`; and `packedFaces`, how many of them hold more than one patch merged into one
+/// surface (0 with packing off).
 public struct SubdReport: Equatable {
     public let regular: UInt32
     public let refined: UInt32
     public let steps: UInt32
     public let levels: UInt32
     public let deviation: Double
-    public let g1AngleDeg: Double
+    public let g1Angle: Double
     public let deviationAt: SIMD3<Double>
     public let g1At: SIMD3<Double>
+    public let faces: UInt32
+    public let packedFaces: UInt32
 
-    init(_ raw: CadaclysmBlacksmithSubdReport) {
+    init(_ raw: CadaclysmBlacksmithSubdReport, _ packing: CadaclysmBlacksmithSubdPacking) {
         regular = raw.regular
         refined = raw.refined
         steps = raw.steps
         levels = raw.levels
         deviation = raw.deviation
-        g1AngleDeg = raw.g1_angle_deg
+        g1Angle = raw.g1_angle
         deviationAt = SIMD3(raw.deviation_at.0, raw.deviation_at.1, raw.deviation_at.2)
         g1At = SIMD3(raw.g1_at.0, raw.g1_at.1, raw.g1_at.2)
+        faces = packing.faces
+        packedFaces = packing.packed_faces
     }
 }
 
@@ -10735,7 +14481,7 @@ public final class Subd {
     /// A cylinder along +Z: one n-gon cap per end with `sides` sides and `rings` bands of
     /// quads between them; with `creasedRims` the two rim loops are creased, so the caps stay
     /// flat. The rims are creased by default, which is what converts: an uncreased cylinder of
-    /// 7 or more sides is refused by `toSolid` at the default tolerances.
+    /// 9 or more sides is refused by `toSolid` at the default tolerances.
     public static func cylinder(radius: Double = 1.0, height: Double = 2.0, sides: UInt32 = 8, rings: UInt32 = 1,
                                 creasedRims: Bool = true) throws -> Subd {
         try Subd(cadaclysm_blacksmith_subd_cylinder(radius, height, sides, rings, creasedRims), "subd_cylinder")
@@ -10986,39 +14732,66 @@ public final class Subd {
         }
     }
 
-    /// The cage as an exact solid, one NURBS face per patch, and a `SubdReport` of what the
-    /// conversion did. `tolerance` is the largest deviation from the limit surface as a
-    /// fraction of the cage's diagonal, `g1Angle` the largest tangent break across an
-    /// uncreased side in degrees, `maxLevels` the deepest local refinement (2 to 6). A
-    /// `tolerance` or `g1Angle` of 0 or less, or a `maxLevels` of 0, takes the default; any
-    /// other `maxLevels` outside 2 to 6 is refused. A cage that cannot be held within them is
-    /// refused with the figures it measured.
-    public func toSolid(tolerance: Double = 1e-4, g1Angle: Double = 0.1,
-                        maxLevels: UInt32 = 6) throws -> (Solid, SubdReport) {
+    /// The cage as an exact solid and a `SubdReport` of what the conversion did. `tolerance`
+    /// is the largest deviation from the limit surface as a fraction of the cage's diagonal,
+    /// `g1Angle` the largest tangent break across an uncreased side in radians (0.1 degrees by
+    /// default), `maxLevels`
+    /// the deepest local refinement (2 to 7). A `tolerance` or `g1Angle` of 0 or less, or a
+    /// `maxLevels` of 0, takes the default; any other `maxLevels` outside 2 to 7 is refused.
+    /// A cage that cannot be held within them is refused with the figures it measured. With
+    /// `pack` (the default) a regular, uncreased stretch of patches becomes one face, so a box
+    /// cage is six faces; without, each patch is a face of its own.
+    public func toSolid(tolerance: Double = 1e-4, g1Angle: Double = 0.1 * Double.pi / 180,
+                        maxLevels: UInt32 = 7, pack: Bool = true) throws -> (Solid, SubdReport) {
         var report = CadaclysmBlacksmithSubdReport()
+        var packing = CadaclysmBlacksmithSubdPacking()
         let handle = try h()
         let raw = withExtendedLifetime(self) {
-            cadaclysm_blacksmith_subd_to_solid(handle, tolerance, g1Angle, maxLevels, &report)
+            cadaclysm_blacksmith_subd_to_solid_with(handle, tolerance, g1Angle, maxLevels, pack, &report, &packing)
         }
-        return (try Solid(raw, "subd_to_solid"), SubdReport(report))
+        return (try Solid(raw, "subd_to_solid_with"), SubdReport(report, packing))
+    }
+}
+
+/// `cadaclysm_blacksmith_subd_to_solid` is no longer called: `Subd.toSolid` calls
+/// `cadaclysm_blacksmith_subd_to_solid_with`, which makes packing a choice and reports it.
+/// Python still declares it, and the SDK's cross-language parity check requires every binding
+/// to call each entry point somewhere -- named here, under a branch that never runs, the same
+/// shape as `legacyTessellationEntryPointsForParity`. Never called from anywhere in this package.
+private func legacySubdToSolidEntryPointForParity(_ handle: OpaquePointer?) {
+    if handle == nil {
+        _ = cadaclysm_blacksmith_subd_to_solid(handle, 0, 0, 0, nil)
     }
 }
 
 // MARK: - Sketch
 
 // The C ABI's codes, by position; Swift speaks the names, as Python does.
-fileprivate let sketchEntityKinds = ["point", "line", "circle", "arc", "free_curve"]
+fileprivate let sketchEntityKinds = ["point", "line", "circle", "arc", "free_curve", "ellipse", "elliptical_arc",
+                                     "fitted_spline", "text", "equation_curve", "parabola", "surface", "text_box",
+                                     "text_path", "image"]
 let sketchConstraintKinds = [
     "coincident", "point_on_line", "point_on_circle", "horizontal", "vertical", "parallel", "perpendicular",
     "collinear", "tangent", "tangent_at_end", "concentric", "equal_length", "equal_radius", "midpoint",
     "symmetric", "fix", "distance", "point_line_distance", "line_distance", "circle_line_distance",
     "circle_distance", "horizontal_distance", "vertical_distance", "length", "angle", "radius", "diameter",
-    "smooth", "translated", "rotated",
+    "smooth", "translated", "rotated", "concentric_distance", "major_radius", "minor_radius",
+    "on_surface", "parallel_to_surface", "perpendicular_to_surface", "surface_distance", "centreline_distance", "rho",
+    "tangent_distance", "placed",
 ]
 fileprivate let sketchSenses = ["auto", "positive", "negative"]
+/// A text box's alignment across (`addTextBox`'s `halign`) and up (`valign`).
+fileprivate let sketchHaligns = ["left", "centre", "right"]
+fileprivate let sketchValigns = ["top", "middle", "bottom"]
 fileprivate let sketchEnds = ["start", "end"]
 fileprivate let sketchStatuses = ["converged", "conflicting", "diverged"]
 fileprivate let sketchStates = ["under", "full", "over"]
+/// `CADACLYSM_BLACKSMITH_SKETCH_NO_ENTITY`: a fitted spline end with no handle.
+fileprivate let sketchNoEntity = UInt32.max
+
+/// A fitted spline's handle as the library gives it: `NO_ENTITY` is nil.
+fileprivate func sketchHandle(_ id: UInt32) -> UInt32? { id == sketchNoEntity ? nil : id }
+fileprivate let sketchFeatures = ["circular", "rectangular", "polygon"]
 
 // sketch_dof_list's and sketch_dof_part_list's `which`.
 fileprivate let sketchDofRedundant: UInt32 = 0
@@ -11056,14 +14829,16 @@ public struct PartDof: Equatable {
     public let freeEntities: [UInt32]
 }
 
-/// A regular polygon `Sketch.addPolygon` built: its centre point, construction `circumcircle` and
-/// `incircle`, the `corners` (corner 0 at the given vertex) and the `sides`, side `i` from corner `i`.
+/// A regular polygon `Sketch.addPolygonAt` built: its centre point, construction `circumcircle` and
+/// `incircle`, the `corners` (corner 0 at the given vertex) and the `sides`, side `i` from corner `i`,
+/// and its `feature` id (`Sketch.feature(_:)`, `Sketch.setCount`).
 public struct Polygon: Equatable {
     public let centre: UInt32
     public let circumcircle: UInt32
     public let incircle: UInt32
     public let corners: [UInt32]
     public let sides: [UInt32]
+    public let feature: UInt32
 }
 
 /// A corner cut `Sketch.chamfer` made: the new `line`, its `points` (on the first and the second
@@ -11079,12 +14854,64 @@ public struct Chamfer: Equatable {
     }
 }
 
+/// A rounded corner `Sketch.fillet` made: the new `arc`, its tangent `points` (on the first and
+/// the second line), its `centre`, the old `corner` (kept as the virtual sharp), the two `tangents`
+/// holding the arc at its joints and the driving `radius` dimension.
+public struct SketchFillet: Equatable {
+    public let arc: UInt32
+    public let points: (UInt32, UInt32)
+    public let centre: UInt32
+    public let corner: UInt32
+    public let tangents: (UInt32, UInt32)
+    public let radius: UInt32
+
+    public static func == (a: SketchFillet, b: SketchFillet) -> Bool {
+        a.arc == b.arc && a.points == b.points && a.centre == b.centre && a.corner == b.corner
+            && a.tangents == b.tangents && a.radius == b.radius
+    }
+}
+
 /// The copies a sketch pattern made: `copies[j]` holds copy `j`'s entities in the source order,
-/// `steps` the constraint-holding step entities and `dimensions` the driving dimensions.
+/// `steps` the constraint-holding step entities and `dimensions` the driving dimensions, and its
+/// `feature` id (`Sketch.feature(_:)`, `Sketch.setCount`).
 public struct SketchPattern: Equatable {
     public let copies: [[UInt32]]
     public let steps: [UInt32]
     public let dimensions: [UInt32]
+    public let feature: UInt32
+}
+
+/// A feature as it is now (`Sketch.feature(_:)`): a pattern or a polygon.
+public enum SketchFeature: Equatable {
+    case pattern(SketchPattern)
+    case polygon(Polygon)
+}
+
+/// A pattern count: a number, or an "=expression" (the `=` optional) evaluated again before every
+/// solve. A string literal is an expression: `patternCircular([hole], c, "=holes", "=deg(360) / holes")`.
+public enum SketchCount: Equatable, ExpressibleByStringLiteral {
+    case number(UInt32)
+    case expression(String)
+
+    public init(stringLiteral value: String) { self = .expression(value) }
+
+    fileprivate var number: UInt32 {
+        if case .number(let n) = self { return n }
+        return 0
+    }
+    fileprivate var text: String? {
+        if case .expression(let t) = self { return t }
+        return nil
+    }
+}
+
+/// A circular pattern's step: radians, or an "=expression" in radians too ("=deg(360) / holes"). A string
+/// literal is an expression.
+public enum SketchStep: Equatable, ExpressibleByStringLiteral {
+    case radians(Double)
+    case degrees(String)
+
+    public init(stringLiteral value: String) { self = .degrees(value) }
 }
 
 /// What a sketch mirror made: the `copies` (one entity id per source entity, in their order) and
@@ -11093,6 +14920,50 @@ public struct SketchPattern: Equatable {
 public struct SketchMirror: Equatable {
     public let copies: [UInt32]
     public let constraints: [UInt32]
+}
+
+/// A straight slot (`Sketch.addSlotAt`, `addSlotCentreAt`, `addSlotOverallAt`): its two arc
+/// `centres`, the construction `centreline` between them, the two cap `arcs` (about centre 0,
+/// then centre 1), the two `sides`, and its other `points` (the sides' ends; a centre slot's
+/// centre point; an overall slot's two tips).
+public struct SketchSlot: Equatable {
+    public let centres: [UInt32]
+    public let centreline: UInt32
+    public let arcs: [UInt32]
+    public let sides: [UInt32]
+    public let points: [UInt32]
+}
+
+/// An arc slot (`Sketch.addArcSlotAt`, `addArcSlotThroughAt`): its `centre`, the construction
+/// `centreline` arc and its `ends` (start, end points), the `outer` and `inner` arcs, and the
+/// two `caps` (at the start, then the end).
+public struct SketchArcSlot: Equatable {
+    public let centre: UInt32
+    public let ends: [UInt32]
+    public let centreline: UInt32
+    public let outer: UInt32
+    public let inner: UInt32
+    public let caps: [UInt32]
+}
+
+/// A circle tangent to curves (`Sketch.addCircleTwoTangents`, `addCircleThreeTangents`): its
+/// `centre` point, the `circle`, the `tangents` holding it (one per curve, in order) and, for
+/// two tangents, the driving `radius` dimension (else nil).
+public struct SketchTangentCircle: Equatable {
+    public let centre: UInt32
+    public let circle: UInt32
+    public let tangents: [UInt32]
+    public let radius: UInt32?
+}
+
+/// An offset (`Sketch.offset`): `copies[k][i]` is side `k`'s copy of curve `i` (one side, or two
+/// for a two-sided offset, the positive first), the construction `connectors` holding an open
+/// chain's copied ends square, and the offset `dimensions` -- the first named `offsetN` and
+/// driving, the others reading it.
+public struct SketchOffset: Equatable {
+    public let copies: [[UInt32]]
+    public let connectors: [UInt32]
+    public let dimensions: [UInt32]
 }
 
 /// A sketch's degrees of freedom (`Sketch.diagnose`): how many are `free`, its `state` ("under",
@@ -11149,7 +15020,8 @@ fileprivate func withSketchDoubles<R>(_ values: [Double], _ body: (UnsafePointer
 
 /// A 2D sketch of points, lines, circles, arcs and free curves held by geometric constraints
 /// and dimensions, solved on request. Entities and constraints are named by `UInt32` ids.
-/// Entity kinds are "point", "line", "circle", "arc" and "free_curve"; constraint kinds the
+/// Entity kinds are "point", "line", "circle", "arc", "free_curve", "ellipse", "elliptical_arc",
+/// "fitted_spline", "text" and "equation_curve"; constraint kinds the
 /// names of the methods that add them ("point_line_distance", ...) -- but for `radiusOf`, whose
 /// kind is "radius". Senses are "auto", "positive" or "negative"; ends "start" or "end".
 ///
@@ -11320,30 +15192,513 @@ public final class Sketch {
     /// The rectangle with opposite corners `a` and `b`: its four corner points, counter-clockwise
     /// from `a`, and its four sides (side `i` from corner `i`).
     @discardableResult
-    public func addRect(_ a: SIMD2<Double>, _ b: SIMD2<Double>) throws -> (corners: [UInt32], sides: [UInt32]) {
+    public func addRectAt(_ a: SIMD2<Double>, _ b: SIMD2<Double>) throws -> (corners: [UInt32], sides: [UInt32]) {
         let handle = try h()
         var n = 0
-        let ids = try lent(cadaclysm_blacksmith_sketch_add_rect(handle, a.x, a.y, b.x, b.y, &n), n, "sketch_add_rect")
+        let ids = try lent(cadaclysm_blacksmith_sketch_add_rect_at(handle, a.x, a.y, b.x, b.y, &n), n, "sketch_add_rect_at")
         guard ids.count == 8 else {
-            throw BuildError("sketch_add_rect: the library answered \(ids.count) ids, not 8")
+            throw BuildError("sketch_add_rect_at: the library answered \(ids.count) ids, not 8")
         }
         return (Array(ids[0..<4]), Array(ids[4..<8]))
+    }
+
+    /// A circle of radius `r` about a new point at `centre`: the centre point and the circle. A
+    /// centre that is not finite or a radius that is not positive is refused
+    /// (`sketch_add_circle_at: ...`) and the sketch is unchanged.
+    @discardableResult
+    public func addCircleAt(_ centre: SIMD2<Double>, _ r: Double) throws -> (centre: UInt32, circle: UInt32) {
+        let handle = try h()
+        var n = 0
+        let ids = try lent(cadaclysm_blacksmith_sketch_add_circle_at(handle, centre.x, centre.y, r, &n), n,
+                           "sketch_add_circle_at")
+        guard ids.count == 2 else {
+            throw BuildError("sketch_add_circle_at: the library answered \(ids.count) ids, not 2")
+        }
+        return (ids[0], ids[1])
+    }
+
+    /// A counter-clockwise arc about a new point at `centre` from a new point at `start` to a new
+    /// point at `end`: the centre, start and end points and the arc. A point that is not finite,
+    /// or two at one place, is refused (`sketch_add_arc_at: ...`) and the sketch is unchanged.
+    @discardableResult
+    public func addArcAt(_ centre: SIMD2<Double>, _ start: SIMD2<Double>,
+                         _ end: SIMD2<Double>) throws -> (centre: UInt32, start: UInt32, end: UInt32, arc: UInt32) {
+        let handle = try h()
+        var n = 0
+        let ids = try lent(cadaclysm_blacksmith_sketch_add_arc_at(handle, centre.x, centre.y, start.x, start.y,
+                                                                  end.x, end.y, &n), n, "sketch_add_arc_at")
+        guard ids.count == 4 else {
+            throw BuildError("sketch_add_arc_at: the library answered \(ids.count) ids, not 4")
+        }
+        return (ids[0], ids[1], ids[2], ids[3])
+    }
+
+    /// A list a sketch edit lent (nil: the library's reason with any ids it names), refused
+    /// when it holds fewer than `want` ids.
+    private func edited(_ p: UnsafePointer<UInt32>?, _ n: Int, _ want: Int, _ what: String) throws -> [UInt32] {
+        guard let p else { throw refused(what) }
+        let ids = Array(UnsafeBufferPointer(start: p, count: n))
+        guard ids.count >= want else {
+            throw BuildError("\(what): the library answered \(ids.count) ids, not \(want)")
+        }
+        return ids
+    }
+
+    /// A list an `_at` call lent, which must hold exactly `want` ids.
+    private func exactly(_ p: UnsafePointer<UInt32>?, _ n: Int, _ want: Int, _ what: String) throws -> [UInt32] {
+        let ids = try lent(p, n, what)
+        guard ids.count == want else {
+            throw BuildError("\(what): the library answered \(ids.count) ids, not \(want)")
+        }
+        return ids
+    }
+
+    /// An ellipse about the point `centre`: the point `major` ends its major radius, the point
+    /// `minor` its minor radius (held square to the major).
+    @discardableResult
+    public func addEllipse(_ centre: UInt32, _ major: UInt32, _ minor: UInt32) throws -> UInt32 {
+        let handle = try h()
+        return try id(cadaclysm_blacksmith_sketch_add_ellipse(handle, centre, major, minor), "sketch_add_ellipse")
+    }
+
+    /// An elliptical arc on the ellipse of `centre`, `major` and `minor` (as `addEllipse`),
+    /// counter-clockwise from the point `start` to the point `end`, both held on it.
+    @discardableResult
+    public func addEllipticalArc(_ centre: UInt32, _ major: UInt32, _ minor: UInt32, _ start: UInt32,
+                                 _ end: UInt32) throws -> UInt32 {
+        let handle = try h()
+        return try id(cadaclysm_blacksmith_sketch_add_elliptical_arc(handle, centre, major, minor, start, end),
+                      "sketch_add_elliptical_arc")
+    }
+
+    /// A fitted spline: a cubic through the points `points` (at least 2) in order, with a
+    /// tangent handle point at either end (nil: a natural end).
+    @discardableResult
+    public func addFittedSpline(_ points: [UInt32], startHandle: UInt32? = nil,
+                                endHandle: UInt32? = nil) throws -> UInt32 {
+        let handle = try h()
+        let got = withSketchIDs(points) {
+            cadaclysm_blacksmith_sketch_add_fitted_spline(handle, $0, points.count, startHandle ?? sketchNoEntity,
+                                                          endHandle ?? sketchNoEntity)
+        }
+        return try id(got, "sketch_add_fitted_spline")
+    }
+
+    /// A line of text from the point `anchor` (its baseline's start) with the point `top` above
+    /// it (their distance the text's height); `font` nil for the built-in one. Its glyphs join
+    /// the sketch's profiles.
+    @discardableResult
+    public func addText(_ anchor: UInt32, _ top: UInt32, _ text: String, font: String? = nil) throws -> UInt32 {
+        let handle = try h()
+        let got = text.withCString { t in
+            withOptionalText(font) { cadaclysm_blacksmith_sketch_add_text(handle, anchor, top, t, $0) }
+        }
+        return try id(got, "sketch_add_text")
+    }
+
+    /// A piece of the parabola with vertex `vertex` and focus `focus` from `start` to `end`: four
+    /// different existing points; the solver puts the ends on it.
+    @discardableResult
+    public func addParabola(_ vertex: UInt32, _ focus: UInt32, _ start: UInt32, _ end: UInt32) throws -> UInt32 {
+        let handle = try h()
+        return try id(cadaclysm_blacksmith_sketch_add_parabola(handle, vertex, focus, start, end), "sketch_add_parabola")
+    }
+
+    /// `text` in lines inside the box with corners `corner` and `opposite` (two existing points),
+    /// set in `font` (nil: the bundled Liberation Sans) at capital height `height`: each newline
+    /// starts a paragraph, words wrap to the box's width, the lines aligned by `halign` ("left",
+    /// "centre", "right") and `valign` ("top", "middle", "bottom"). Its glyphs are profiles.
+    @discardableResult
+    public func addTextBox(_ corner: UInt32, _ opposite: UInt32, _ text: String, font: String? = nil, height: Double = 1,
+                           halign: String = "left", valign: String = "top") throws -> UInt32 {
+        let across = try sketchCode(sketchHaligns, halign, "sketch_add_text_box", "halign")
+        let up = try sketchCode(sketchValigns, valign, "sketch_add_text_box", "valign")
+        let handle = try h()
+        let got = text.withCString { t in
+            withOptionalText(font) {
+                cadaclysm_blacksmith_sketch_add_text_box(handle, corner, opposite, t, $0, height, across, up)
+            }
+        }
+        return try id(got, "sketch_add_text_box")
+    }
+
+    /// `text` set in `font` (nil: the bundled face) at capital height `height` along the sketch
+    /// curve `curve`, on its left: from its start at the font's spacing, or spread over the whole
+    /// curve where `fit`. It follows the curve as it moves.
+    @discardableResult
+    public func addTextPath(_ curve: UInt32, _ text: String, font: String? = nil, height: Double = 1,
+                            fit: Bool = false) throws -> UInt32 {
+        let handle = try h()
+        let got = text.withCString { t in
+            withOptionalText(font) { cadaclysm_blacksmith_sketch_add_text_path(handle, curve, t, $0, height, fit) }
+        }
+        return try id(got, "sketch_add_text_path")
+    }
+
+    /// A reference image `width` x `height` pixels (`rgba`: four bytes a pixel, rows top first,
+    /// copied in) with its bottom edge from the point `origin` to the point `along`, its height in
+    /// proportion: never in a profile, saved in the sketch's JSON. `rgba` must hold
+    /// `width * height * 4` bytes.
+    @discardableResult
+    public func addImage(_ origin: UInt32, _ along: UInt32, _ rgba: [UInt8], _ width: UInt32,
+                         _ height: UInt32) throws -> UInt32 {
+        let want = UInt64(width) * UInt64(height) * 4
+        guard UInt64(rgba.count) == want else {
+            throw BuildError("sketch_add_image: rgba holds \(rgba.count) bytes, not width * height * 4 = \(want)")
+        }
+        let handle = try h()
+        let padded = rgba.isEmpty ? [UInt8(0)] : rgba
+        let got = padded.withUnsafeBufferPointer {
+            cadaclysm_blacksmith_sketch_add_image(handle, origin, along, $0.baseAddress, width, height)
+        }
+        return try id(got, "sketch_add_image")
+    }
+
+    /// The image `id`'s size in pixels: width, height.
+    public func imageSize(_ id: UInt32) throws -> (width: UInt32, height: UInt32) {
+        let handle = try h()
+        var out = [UInt32](repeating: 0, count: 2)
+        guard cadaclysm_blacksmith_sketch_image_size(handle, id, &out) else { throw failure("sketch_image_size") }
+        return (out[0], out[1])
+    }
+
+    /// The image `id`'s pixels, `width * height * 4` bytes, rows top first.
+    public func imageRgba(_ id: UInt32) throws -> [UInt8] {
+        let handle = try h()
+        var len = 0
+        guard let raw = cadaclysm_blacksmith_sketch_image_rgba(handle, id, &len) else { throw failure("sketch_image_rgba") }
+        defer { cadaclysm_blacksmith_bytes_free(raw, len) }
+        return Array(UnsafeBufferPointer(start: raw, count: len))
+    }
+
+    /// The image `id`'s four corners on the plane of `frame` in space -- bottom-left,
+    /// bottom-right, top-right, top-left; twelve numbers -- as the View's `showImage` places it.
+    public func imageCorners(_ id: UInt32, _ frame: Frame) throws -> [Double] {
+        let handle = try h()
+        var out = [Double](repeating: 0, count: 12)
+        guard cadaclysm_blacksmith_sketch_image_corners(handle, id, frame.values, &out) else {
+            throw failure("sketch_image_corners")
+        }
+        return out
+    }
+
+    /// An ellipse about a new point at `centre` whose major radius runs to a new point at
+    /// `major`, its minor radius `minor` square to it on its left: the centre, major and minor
+    /// points and the ellipse.
+    @discardableResult
+    public func addEllipseAt(_ centre: SIMD2<Double>, _ major: SIMD2<Double>,
+                             _ minor: Double) throws -> (centre: UInt32, major: UInt32, minor: UInt32, ellipse: UInt32) {
+        let handle = try h()
+        var n = 0
+        let ids = try exactly(cadaclysm_blacksmith_sketch_add_ellipse_at(handle, centre.x, centre.y, major.x, major.y,
+                                                                         minor, &n), n, 4, "sketch_add_ellipse_at")
+        return (ids[0], ids[1], ids[2], ids[3])
+    }
+
+    /// An elliptical arc on `addEllipseAt`'s ellipse, counter-clockwise from `start` to `end`
+    /// (each projected onto it): the centre, major, minor, start and end points and the arc.
+    @discardableResult
+    public func addEllipticalArcAt(_ centre: SIMD2<Double>, _ major: SIMD2<Double>, _ minor: Double,
+                                   _ start: SIMD2<Double>, _ end: SIMD2<Double>) throws
+        -> (centre: UInt32, major: UInt32, minor: UInt32, start: UInt32, end: UInt32, arc: UInt32) {
+        let handle = try h()
+        var n = 0
+        let ids = try exactly(cadaclysm_blacksmith_sketch_add_elliptical_arc_at(handle, centre.x, centre.y, major.x,
+                                                                                major.y, minor, start.x, start.y,
+                                                                                end.x, end.y, &n),
+                              n, 6, "sketch_add_elliptical_arc_at")
+        return (ids[0], ids[1], ids[2], ids[3], ids[4], ids[5])
+    }
+
+    /// A fitted spline through new points at `points` (at least 2), with tangent handles at new
+    /// points `startHandle` / `endHandle` (nil: a natural end): the spline, the handles (nil
+    /// where absent) and the through points.
+    @discardableResult
+    public func addFittedSplineAt(_ points: [SIMD2<Double>], startHandle: SIMD2<Double>? = nil,
+                                  endHandle: SIMD2<Double>? = nil) throws
+        -> (spline: UInt32, startHandle: UInt32?, endHandle: UInt32?, points: [UInt32]) {
+        let handle = try h()
+        let flat = points.flatMap { [$0.x, $0.y] }
+        let sh = startHandle ?? SIMD2(Double.nan, Double.nan)
+        let eh = endHandle ?? SIMD2(Double.nan, Double.nan)
+        var n = 0
+        let got = withSketchDoubles(flat) {
+            cadaclysm_blacksmith_sketch_add_fitted_spline_at(handle, $0, points.count, sh.x, sh.y, eh.x, eh.y, &n)
+        }
+        let ids = try lent(got, n, "sketch_add_fitted_spline_at")
+        guard ids.count >= 3 else {
+            throw BuildError("sketch_add_fitted_spline_at: the library answered \(ids.count) ids")
+        }
+        return (ids[0], sketchHandle(ids[1]), sketchHandle(ids[2]), Array(ids[3...]))
+    }
+
+    /// A line of text at a new anchor point `anchor`, `size` tall (a capital's height), its
+    /// baseline turned `angle` radians counter-clockwise from x: the anchor and top points and
+    /// the text.
+    @discardableResult
+    public func addTextAt(_ anchor: SIMD2<Double>, _ size: Double, _ text: String, angle: Double = 0,
+                          font: String? = nil) throws -> (anchor: UInt32, top: UInt32, text: UInt32) {
+        let handle = try h()
+        var n = 0
+        let got = text.withCString { t in
+            withOptionalText(font) {
+                cadaclysm_blacksmith_sketch_add_text_at(handle, anchor.x, anchor.y, size, angle, t, $0, &n)
+            }
+        }
+        let ids = try exactly(got, n, 3, "sketch_add_text_at")
+        return (ids[0], ids[1], ids[2])
+    }
+
+    /// A rigid curve from the formulas `x`, `y` (text in the document's expression language;
+    /// angles in radians, so `cos(2 * pi * t)` is one turn over t in 0..1) over `t`, fitted within
+    /// `tolerance` (0 or NaN: 1e-4): its start and end points and the curve. `paramsJSON` nil (or
+    /// empty) for none, else a JSON object of the other names the formulas read: numbers, or
+    /// `"=expression"` text over the sketch's parameters, re-read before each solve. Constraints
+    /// move and turn the curve, never bend it.
+    @discardableResult
+    public func addEquationCurveAt(_ x: String, _ y: String, t: (Double, Double) = (0, 1), paramsJSON: String? = nil,
+                                   variable: String = "t", tolerance: Double = 1e-4) throws
+        -> (start: UInt32, end: UInt32, curve: UInt32)
+    {
+        let handle = try h()
+        let params = paramsJSON.flatMap { $0.isEmpty ? nil : $0 }
+        var n = 0
+        let got = x.withCString { cx in
+            y.withCString { cy in
+                variable.withCString { cv in
+                    withOptionalText(params) {
+                        cadaclysm_blacksmith_sketch_add_equation_curve_at(handle, cx, cy, cv, t.0, t.1, $0, tolerance, &n)
+                    }
+                }
+            }
+        }
+        let ids = try exactly(got, n, 3, "sketch_add_equation_curve_at")
+        return (ids[0], ids[1], ids[2])
+    }
+
+    /// The fitted spline `id`'s tangent handle points (nil where it has none).
+    public func splineHandles(_ id: UInt32) throws -> (start: UInt32?, end: UInt32?) {
+        let handle = try h()
+        var n = 0
+        let ids = try edited(cadaclysm_blacksmith_sketch_spline_handles(handle, id, &n), n, 2, "sketch_spline_handles")
+        return (sketchHandle(ids[0]), sketchHandle(ids[1]))
+    }
+
+    /// The text entity `id`'s string.
+    public func text(_ id: UInt32) throws -> String {
+        let handle = try h()
+        return try ownedText(cadaclysm_blacksmith_sketch_text(handle, id), "sketch_text")
+    }
+
+    /// The text entity `id`'s font, as given ("" for the built-in one).
+    public func textFont(_ id: UInt32) throws -> String {
+        let handle = try h()
+        return try ownedText(cadaclysm_blacksmith_sketch_text_font(handle, id), "sketch_text_font")
+    }
+
+    /// Replace the text entity `id`'s string.
+    public func setText(_ id: UInt32, _ text: String) throws {
+        let handle = try h()
+        let done = text.withCString { cadaclysm_blacksmith_sketch_set_text(handle, id, $0) }
+        if !done { throw failure("sketch_set_text") }
+    }
+
+    /// A straight slot `width` wide between arc centres at new points `a` and `b`: two
+    /// half-circle caps joined tangent to two sides, the caps' radii held equal.
+    @discardableResult
+    public func addSlotAt(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ width: Double) throws -> SketchSlot {
+        let handle = try h()
+        var n = 0
+        return try slotted(cadaclysm_blacksmith_sketch_add_slot_at(handle, a.x, a.y, b.x, b.y, width, &n), n,
+                           "sketch_add_slot_at")
+    }
+
+    /// `addSlotAt`'s slot centred on a new point at `centre` (held at the centreline's midpoint,
+    /// among `points`) with one arc centre at `end`.
+    @discardableResult
+    public func addSlotCentreAt(_ centre: SIMD2<Double>, _ end: SIMD2<Double>, _ width: Double) throws -> SketchSlot {
+        let handle = try h()
+        var n = 0
+        return try slotted(cadaclysm_blacksmith_sketch_add_slot_centre_at(handle, centre.x, centre.y, end.x, end.y,
+                                                                          width, &n), n, "sketch_add_slot_centre_at")
+    }
+
+    /// `addSlotAt`'s slot whose caps' tips are new points at `a` and `b` (among `points`), held
+    /// on the centreline and the caps, so the overall length can be dimensioned.
+    @discardableResult
+    public func addSlotOverallAt(_ a: SIMD2<Double>, _ b: SIMD2<Double>, _ width: Double) throws -> SketchSlot {
+        let handle = try h()
+        var n = 0
+        return try slotted(cadaclysm_blacksmith_sketch_add_slot_overall_at(handle, a.x, a.y, b.x, b.y, width, &n), n,
+                           "sketch_add_slot_overall_at")
+    }
+
+    /// A straight slot's `[centre_0, centre_1, centreline, arc_0, arc_1, side_0, side_1, points...]`.
+    private func slotted(_ p: UnsafePointer<UInt32>?, _ n: Int, _ what: String) throws -> SketchSlot {
+        let ids = try lent(p, n, what)
+        guard ids.count >= 7 else { throw BuildError("\(what): the library answered \(ids.count) ids") }
+        return SketchSlot(centres: [ids[0], ids[1]], centreline: ids[2], arcs: [ids[3], ids[4]],
+                          sides: [ids[5], ids[6]], points: Array(ids[7...]))
+    }
+
+    /// An arc slot `width` wide whose centreline is the counter-clockwise arc about a new point
+    /// at `centre` from `start` to `end`: outer and inner arcs joined by half-circle caps.
+    @discardableResult
+    public func addArcSlotAt(_ centre: SIMD2<Double>, _ start: SIMD2<Double>, _ end: SIMD2<Double>,
+                             _ width: Double) throws -> SketchArcSlot {
+        let handle = try h()
+        var n = 0
+        return try arcSlotted(cadaclysm_blacksmith_sketch_add_arc_slot_at(handle, centre.x, centre.y, start.x, start.y,
+                                                                          end.x, end.y, width, &n),
+                              n, "sketch_add_arc_slot_at")
+    }
+
+    /// `addArcSlotAt`'s slot with its centreline the arc from `start` through `through` to `end`.
+    @discardableResult
+    public func addArcSlotThroughAt(_ start: SIMD2<Double>, _ through: SIMD2<Double>, _ end: SIMD2<Double>,
+                                    _ width: Double) throws -> SketchArcSlot {
+        let handle = try h()
+        var n = 0
+        return try arcSlotted(cadaclysm_blacksmith_sketch_add_arc_slot_through_at(handle, start.x, start.y, through.x,
+                                                                                  through.y, end.x, end.y, width, &n),
+                              n, "sketch_add_arc_slot_through_at")
+    }
+
+    /// An arc slot's `[centre, start, end, centreline, outer, inner, cap_start, cap_end]`.
+    private func arcSlotted(_ p: UnsafePointer<UInt32>?, _ n: Int, _ what: String) throws -> SketchArcSlot {
+        let ids = try exactly(p, n, 8, what)
+        return SketchArcSlot(centre: ids[0], ends: [ids[1], ids[2]], centreline: ids[3], outer: ids[4],
+                             inner: ids[5], caps: [ids[6], ids[7]])
+    }
+
+    /// A circle of radius `r` tangent to the curves `a` and `b` (lines, circles or arcs) on the
+    /// sides of them `hint` is on (left or right of a line, inside or outside a circle); held by
+    /// two tangents and a driving radius dimension.
+    @discardableResult
+    public func addCircleTwoTangents(_ a: UInt32, _ b: UInt32, _ r: Double,
+                                     _ hint: SIMD2<Double>) throws -> SketchTangentCircle {
+        let handle = try h()
+        var n = 0
+        let ids = try edited(cadaclysm_blacksmith_sketch_add_circle_two_tangents(handle, a, b, r, hint.x, hint.y, &n),
+                             n, 5, "sketch_add_circle_two_tangents")
+        return SketchTangentCircle(centre: ids[0], circle: ids[1], tangents: [ids[2], ids[3]], radius: ids[4])
+    }
+
+    /// The circle tangent to the curves `a`, `b` and `c` (lines, circles or arcs) on the sides of
+    /// them `hint` is on; held by three tangents (`radius` nil).
+    @discardableResult
+    public func addCircleThreeTangents(_ a: UInt32, _ b: UInt32, _ c: UInt32,
+                                       _ hint: SIMD2<Double>) throws -> SketchTangentCircle {
+        let handle = try h()
+        var n = 0
+        let ids = try edited(cadaclysm_blacksmith_sketch_add_circle_three_tangents(handle, a, b, c, hint.x, hint.y, &n),
+                             n, 5, "sketch_add_circle_three_tangents")
+        return SketchTangentCircle(centre: ids[0], circle: ids[1], tangents: [ids[2], ids[3], ids[4]], radius: nil)
+    }
+
+    /// Cut the line, arc or elliptical arc `curve` in two at the point on it nearest `at`: the
+    /// curve keeps its start, a new piece runs on to its end. The new joint point and the new
+    /// piece.
+    @discardableResult
+    public func split(_ curve: UInt32, _ at: SIMD2<Double>) throws -> (point: UInt32, second: UInt32) {
+        let handle = try h()
+        var n = 0
+        let ids = try edited(cadaclysm_blacksmith_sketch_split(handle, curve, at.x, at.y, &n), n, 2, "sketch_split")
+        return (ids[0], ids[1])
+    }
+
+    /// Break the line, arc or circle `curve` where the curves crossing it either side of the
+    /// point picked at `near` cross it, each cut held on its cutter: the pieces, in order along
+    /// it (C's `sketch_break`; `break` is a Swift keyword).
+    @discardableResult
+    public func breakCurve(_ curve: UInt32, _ near: SIMD2<Double>) throws -> [UInt32] {
+        let handle = try h()
+        var n = 0
+        return try edited(cadaclysm_blacksmith_sketch_break(handle, curve, near.x, near.y, &n), n, 0, "sketch_break")
+    }
+
+    /// Take away the stretch of the line, arc or circle `curve` picked at `near`, between the
+    /// crossings either side (or its ends); a curve nothing crosses goes whole. The pieces left,
+    /// in order along it (empty when it went whole).
+    @discardableResult
+    public func trim(_ curve: UInt32, _ near: SIMD2<Double>) throws -> [UInt32] {
+        let handle = try h()
+        var n = 0
+        return try edited(cadaclysm_blacksmith_sketch_trim(handle, curve, near.x, near.y, &n), n, 0, "sketch_trim")
+    }
+
+    /// Run the line or arc `curve` on from its `end` ("start" or "end") to the nearest curve
+    /// ahead, the end held there: the moved end point, the curve it reached and the constraint
+    /// holding it.
+    @discardableResult
+    public func extend(_ curve: UInt32, end: String = "end") throws -> (point: UInt32, target: UInt32, constraint: UInt32) {
+        let handle = try h()
+        let code = try sketchCode(sketchEnds, end, "extend", "end")
+        var n = 0
+        let ids = try edited(cadaclysm_blacksmith_sketch_extend(handle, curve, code, &n), n, 3, "sketch_extend")
+        return (ids[0], ids[1], ids[2])
+    }
+
+    /// Copy the chain `curves` (lines and arcs joined end to end, in order, or one circle)
+    /// `distance` to the left of its travel (negative: its right; a circle runs
+    /// counter-clockwise), or to both sides; the copies are held parallel or concentric and meet
+    /// where the chain does, and one dimension named `offsetN` holds the distance -- the others
+    /// read it, so changing it moves every copy.
+    @discardableResult
+    public func offset(_ curves: [UInt32], _ distance: Double, twoSided: Bool = false) throws -> SketchOffset {
+        let handle = try h()
+        var n = 0
+        let got = withSketchIDs(curves) {
+            cadaclysm_blacksmith_sketch_offset(handle, $0, curves.count, distance, twoSided, &n)
+        }
+        let v = try edited(got, n, 2, "sketch_offset").map { Int($0) }
+        let malformed = BuildError("sketch_offset: the library answered a malformed list of \(v.count) ids")
+        let k = v[0], m = v[1]
+        var at = 2 + k * m
+        guard at + 1 <= v.count else { throw malformed }
+        let copies = (0..<k).map { j in v[(2 + j * m)..<(2 + (j + 1) * m)].map { UInt32($0) } }
+        let c = v[at]
+        guard at + 1 + c + 1 <= v.count else { throw malformed }
+        let connectors = v[(at + 1)..<(at + 1 + c)].map { UInt32($0) }
+        at += 1 + c
+        let d = v[at]
+        guard at + 1 + d <= v.count else { throw malformed }
+        return SketchOffset(copies: copies, connectors: connectors,
+                            dimensions: v[(at + 1)..<(at + 1 + d)].map { UInt32($0) })
     }
 
     /// A regular polygon of `sides` (3 to 1024) about `centre`, corner 0 at `vertex`, the sides
     /// kept equal, with construction circumcircle and incircle about one centre point.
     @discardableResult
-    public func addPolygon(_ centre: SIMD2<Double>, _ vertex: SIMD2<Double>, _ sides: UInt32) throws -> Polygon {
+    public func addPolygonAt(_ centre: SIMD2<Double>, _ vertex: SIMD2<Double>, _ sides: UInt32) throws -> Polygon {
+        try polygonExpr(centre, vertex, sides, nil)
+    }
+
+    /// As `addPolygonAt`, `sides` an "=expression" ("=n"), evaluated again before every solve: a
+    /// change rebuilds the corners and sides (re-read them with `feature(_:)`).
+    @discardableResult
+    public func addPolygonAt(_ centre: SIMD2<Double>, _ vertex: SIMD2<Double>, _ sides: String) throws -> Polygon {
+        try polygonExpr(centre, vertex, 0, sides)
+    }
+
+    private func polygonExpr(_ centre: SIMD2<Double>, _ vertex: SIMD2<Double>, _ sides: UInt32,
+                             _ text: String?) throws -> Polygon {
         let handle = try h()
         var n = 0
-        let ids = try lent(cadaclysm_blacksmith_sketch_add_polygon(handle, centre.x, centre.y, vertex.x, vertex.y,
-                                                                   sides, &n), n, "sketch_add_polygon")
-        let m = Int(sides)
-        guard ids.count == 3 + 2 * m else {
-            throw BuildError("sketch_add_polygon: the library answered \(ids.count) ids, not \(3 + 2 * m)")
+        let got = withOptionalText(text) {
+            cadaclysm_blacksmith_sketch_add_polygon_at_expr(handle, centre.x, centre.y, vertex.x, vertex.y, sides, $0, &n)
         }
-        return Polygon(centre: ids[0], circumcircle: ids[1], incircle: ids[2],
-                       corners: Array(ids[3..<(3 + m)]), sides: Array(ids[(3 + m)..<(3 + 2 * m)]))
+        return try polygoned(lent(got, n, "sketch_add_polygon_at_expr"), "sketch_add_polygon_at_expr")
+    }
+
+    /// A polygon's `[feature, centre, circumcircle, incircle, corners..., sides...]`.
+    private func polygoned(_ ids: [UInt32], _ what: String) throws -> Polygon {
+        guard ids.count >= 4, (ids.count - 4) % 2 == 0 else {
+            throw BuildError("\(what): the library answered \(ids.count) ids, not 4 + 2 * sides")
+        }
+        let m = (ids.count - 4) / 2
+        return Polygon(centre: ids[1], circumcircle: ids[2], incircle: ids[3],
+                       corners: Array(ids[4..<(4 + m)]), sides: Array(ids[(4 + m)..<(4 + 2 * m)]), feature: ids[0])
     }
 
     private func chamfered(_ ids: [UInt32], _ what: String) throws -> Chamfer {
@@ -11374,16 +15729,45 @@ public final class Sketch {
                                   "sketch_chamfer_angle"), "sketch_chamfer_angle")
     }
 
-    private func patterned(_ ids: [UInt32], _ what: String) throws -> SketchPattern {
-        guard ids.count >= 4 else { throw BuildError("\(what): the library answered \(ids.count) ids, not 4 or more") }
-        let k = Int(ids[0]), m = Int(ids[1]), s = Int(ids[2]), d = Int(ids[3])
-        guard ids.count == 4 + k * m + s + d else {
-            throw BuildError("\(what): the library answered \(ids.count) ids, not \(4 + k * m + s + d)")
+    /// Round the corner where the lines `a` and `b` meet with an arc of `radius` tangent to both:
+    /// each line is trimmed back to its tangent point, tangents hold the arc at both joints and a
+    /// driving radius dimension sizes it; the old corner stays as the virtual sharp. A refusal (a
+    /// radius whose tangent points would not fall inside both lines, parallel lines, ...) leaves
+    /// the sketch unchanged.
+    @discardableResult
+    public func fillet(_ a: UInt32, _ b: UInt32, _ radius: Double) throws -> SketchFillet {
+        try filletExpr(a, b, radius, nil)
+    }
+
+    /// As `fillet`, `radius` an "=expression" ("=r * 2"), evaluated again before every solve.
+    @discardableResult
+    public func fillet(_ a: UInt32, _ b: UInt32, _ radius: String) throws -> SketchFillet {
+        try filletExpr(a, b, 0, radius)
+    }
+
+    private func filletExpr(_ a: UInt32, _ b: UInt32, _ radius: Double, _ text: String?) throws -> SketchFillet {
+        let handle = try h()
+        var n = 0
+        let got = withOptionalText(text) { cadaclysm_blacksmith_sketch_fillet(handle, a, b, radius, $0, &n) }
+        let ids = try lent(got, n, "sketch_fillet")
+        guard ids.count == 8 else {
+            throw BuildError("sketch_fillet: the library answered \(ids.count) ids, not 8")
         }
-        let copies = (0..<k).map { j in Array(ids[(4 + j * m)..<(4 + (j + 1) * m)]) }
-        let at = 4 + k * m
+        return SketchFillet(arc: ids[0], points: (ids[1], ids[2]), centre: ids[3], corner: ids[4],
+                            tangents: (ids[5], ids[6]), radius: ids[7])
+    }
+
+    /// A pattern's `[feature, k, m, s, d, copies..., steps..., dimensions...]`.
+    private func patterned(_ ids: [UInt32], _ what: String) throws -> SketchPattern {
+        guard ids.count >= 5 else { throw BuildError("\(what): the library answered \(ids.count) ids, not 5 or more") }
+        let k = Int(ids[1]), m = Int(ids[2]), s = Int(ids[3]), d = Int(ids[4])
+        guard ids.count == 5 + k * m + s + d else {
+            throw BuildError("\(what): the library answered \(ids.count) ids, not \(5 + k * m + s + d)")
+        }
+        let copies = (0..<k).map { j in Array(ids[(5 + j * m)..<(5 + (j + 1) * m)]) }
+        let at = 5 + k * m
         return SketchPattern(copies: copies, steps: Array(ids[at..<(at + s)]),
-                             dimensions: Array(ids[(at + s)..<(at + s + d)]))
+                             dimensions: Array(ids[(at + s)..<(at + s + d)]), feature: ids[0])
     }
 
     /// Copy `entities` into an `n1` by `n2` grid (both counts include the source) along `d1` and
@@ -11391,12 +15775,26 @@ public final class Sketch {
     @discardableResult
     public func patternRectangular(_ entities: [UInt32], _ d1: SIMD2<Double>, _ n1: UInt32,
                                    _ d2: SIMD2<Double> = SIMD2(0, 0), _ n2: UInt32 = 1) throws -> SketchPattern {
+        try patternRectangular(entities, d1, SketchCount.number(n1), d2, SketchCount.number(n2))
+    }
+
+    /// As `patternRectangular`, each count a `SketchCount`: a number or an "=expression" (a string
+    /// literal), evaluated again before every solve: a change rebuilds the copies (re-read them
+    /// with `feature(_:)`).
+    @discardableResult
+    public func patternRectangular(_ entities: [UInt32], _ d1: SIMD2<Double>, _ n1: SketchCount,
+                                   _ d2: SIMD2<Double> = SIMD2(0, 0), _ n2: SketchCount = .number(1)) throws -> SketchPattern {
         let handle = try h()
         var n = 0
-        let got = withSketchIDs(entities) {
-            cadaclysm_blacksmith_sketch_pattern_rectangular(handle, $0, entities.count, d1.x, d1.y, n1, d2.x, d2.y, n2, &n)
+        let got = withOptionalText(n1.text) { t1 in
+            withOptionalText(n2.text) { t2 in
+                withSketchIDs(entities) {
+                    cadaclysm_blacksmith_sketch_pattern_rectangular_expr(handle, $0, entities.count, d1.x, d1.y, n1.number, t1,
+                                                                         d2.x, d2.y, n2.number, t2, &n)
+                }
+            }
         }
-        return try patterned(lent(got, n, "sketch_pattern_rectangular"), "sketch_pattern_rectangular")
+        return try patterned(lent(got, n, "sketch_pattern_rectangular_expr"), "sketch_pattern_rectangular_expr")
     }
 
     /// Copy `entities` round the point `centre`: `count` instances (the source included), each
@@ -11405,12 +15803,94 @@ public final class Sketch {
     @discardableResult
     public func patternCircular(_ entities: [UInt32], _ centre: UInt32, _ count: UInt32,
                                 _ step: Double) throws -> SketchPattern {
+        try patternCircular(entities, centre, SketchCount.number(count), SketchStep.radians(step))
+    }
+
+    /// As `patternCircular`, `count` a `SketchCount` and `step` a `SketchStep` (radians, or an
+    /// "=expression" in radians), both evaluated again before every solve:
+    /// `patternCircular([hole], c, "=holes", "=deg(360) / holes")` keeps the copies spread round the
+    /// full circle as `holes` changes.
+    @discardableResult
+    public func patternCircular(_ entities: [UInt32], _ centre: UInt32, _ count: SketchCount,
+                                _ step: SketchStep) throws -> SketchPattern {
         let handle = try h()
         var n = 0
-        let got = withSketchIDs(entities) {
-            cadaclysm_blacksmith_sketch_pattern_circular(handle, $0, entities.count, centre, count, step, &n)
+        var radians = 0.0
+        var stepText: String? = nil
+        switch step {
+        case .radians(let r): radians = r
+        case .degrees(let t): stepText = t
         }
-        return try patterned(lent(got, n, "sketch_pattern_circular"), "sketch_pattern_circular")
+        let got = withOptionalText(count.text) { ct in
+            withOptionalText(stepText) { st in
+                withSketchIDs(entities) {
+                    cadaclysm_blacksmith_sketch_pattern_circular_expr(handle, $0, entities.count, centre, count.number, ct,
+                                                                      radians, st, &n)
+                }
+            }
+        }
+        return try patterned(lent(got, n, "sketch_pattern_circular_expr"), "sketch_pattern_circular_expr")
+    }
+
+    // MARK: Features: the patterns and polygons, whose counts may be expressions
+
+    /// Every live feature's id (the patterns and polygons made here, but those dissolved by
+    /// removing one of their entities), in the order they were made.
+    public func features() throws -> [UInt32] {
+        let handle = try h()
+        var n = 0
+        return try lent(cadaclysm_blacksmith_sketch_features(handle, &n), n, "sketch_features")
+    }
+
+    /// A feature's kind: "circular", "rectangular" or "polygon".
+    public func featureKind(_ feature: UInt32) throws -> String {
+        let handle = try h()
+        return try sketchNamed(sketchFeatures, cadaclysm_blacksmith_sketch_feature_kind(handle, feature), "sketch_feature_kind")
+    }
+
+    /// A feature as it is now: its copies (or corners and sides) follow its counts.
+    public func feature(_ feature: UInt32) throws -> SketchFeature {
+        let kind = try featureKind(feature)
+        let handle = try h()
+        var n = 0
+        let ids = try lent(cadaclysm_blacksmith_sketch_feature_ids(handle, feature, &n), n, "sketch_feature_ids")
+        if kind == "polygon" { return .polygon(try polygoned(ids, "sketch_feature_ids")) }
+        return .pattern(try patterned(ids, "sketch_feature_ids"))
+    }
+
+    /// A feature's count now: `which` 0 (a circular pattern's instances, a polygon's sides, a
+    /// rectangular pattern's `n1`) or 1 (a rectangular pattern's `n2`).
+    public func count(_ feature: UInt32, _ which: UInt32 = 0) throws -> UInt32 {
+        let handle = try h()
+        return try id(cadaclysm_blacksmith_sketch_count(handle, feature, which), "sketch_count")
+    }
+
+    /// A count's expression without its `=`; nil for a number.
+    public func countExpression(_ feature: UInt32, _ which: UInt32 = 0) throws -> String? {
+        let handle = try h()
+        return try maybeText(cadaclysm_blacksmith_sketch_count_expression(handle, feature, which), "sketch_count_expression")
+    }
+
+    /// Set a count (`which` as `count`) to a number and re-solve. A change rebuilds the copies
+    /// with new ids (re-read them with `feature(_:)`). A count out of range or a copy point another
+    /// entity uses is refused, changing nothing.
+    @discardableResult
+    public func setCount(_ feature: UInt32, _ which: UInt32, _ value: UInt32) throws -> SolveReport {
+        try setCountExpr(feature, which, value, nil)
+    }
+
+    /// Set a count to an "=expression" and re-solve; an unknown name, a cycle or a value out of
+    /// range or not whole is refused, changing nothing.
+    @discardableResult
+    public func setCount(_ feature: UInt32, _ which: UInt32, _ expression: String) throws -> SolveReport {
+        try setCountExpr(feature, which, 0, expression)
+    }
+
+    private func setCountExpr(_ feature: UInt32, _ which: UInt32, _ value: UInt32, _ text: String?) throws -> SolveReport {
+        let handle = try h()
+        var report = [Double](repeating: 0, count: 3)
+        let done = withOptionalText(text) { cadaclysm_blacksmith_sketch_set_count(handle, feature, which, value, $0, &report) }
+        return try solved(handle, done, report, "sketch_set_count")
     }
 
     /// Copy `entities` reflected across the line `line` (which must not be among them), each copy
@@ -11441,7 +15921,8 @@ public final class Sketch {
                         "sketch_auto_constrain")
     }
 
-    /// The kind of entity `id`: "point", "line", "circle", "arc" or "free_curve".
+    /// The kind of entity `id`: "point", "line", "circle", "arc", "free_curve", "ellipse",
+    /// "elliptical_arc", "fitted_spline", "text" or "equation_curve".
     public func kind(_ id: UInt32) throws -> String {
         let handle = try h()
         return try sketchNamed(sketchEntityKinds, cadaclysm_blacksmith_sketch_kind(handle, id), "sketch_kind")
@@ -11489,7 +15970,9 @@ public final class Sketch {
     }
 
     /// The points entity `id` runs between: a line's [a, b], an arc's [start, end], a free
-    /// curve's [start, controls..., end].
+    /// curve's [start, controls..., end], an ellipse's [centre, major, minor], an elliptical
+    /// arc's [centre, major, minor, start, end], a fitted spline's through points, a text's
+    /// [anchor, top].
     public func ends(_ id: UInt32) throws -> [UInt32] {
         let handle = try h()
         var n = 0
@@ -11550,6 +16033,190 @@ public final class Sketch {
             cadaclysm_blacksmith_sketch_update_reference(handle, id, otherHandle, &report)
         }
         return try solved(handle, done, report, "sketch_update_reference")
+    }
+
+    // MARK: Model edges into the sketch
+
+    /// `solid`'s `edges` projected onto the plane of `frame` -- this sketch's plane in space
+    /// (origin, x, y; the normal is x × y) -- as fixed geometry (SOLIDWORKS' convert entities,
+    /// Fusion's `Sketch.project`): one entity id an edge, in order. A line stays a line (a point
+    /// where it runs along the normal); a circle or an ellipse is a circle or an arc where it lies
+    /// parallel to the sketch, a line where it stands square to it, else an ellipse or an
+    /// elliptical arc; a NURBS a NURBS on its projected control points -- all exact. Fixed
+    /// entities stay where they are and are constrained and dimensioned against like references
+    /// (`isReference` is true); they bound profiles unless `construction`. All or nothing: throws
+    /// for an edge past the end or with no exact curve, or a frame with x and y parallel.
+    @discardableResult
+    public func projectEdges(_ solid: Solid, _ edges: [Int], _ frame: Frame, construction: Bool = false) throws -> [UInt32] {
+        let ids = try indices32(edges, "sketch_project_edges: edges")
+        let handle = try h()
+        let solidHandle = try solid.h()
+        var n = 0
+        let got = withExtendedLifetime(solid) {
+            withSketchIDs(ids) {
+                cadaclysm_blacksmith_sketch_project_edges(handle, solidHandle, $0, ids.count, frame.values, construction, &n)
+            }
+        }
+        return try lent(got, n, "sketch_project_edges")
+    }
+
+    /// `projectEdges` by `Edge` record (what `Solid.edgeRows` hands back).
+    @discardableResult
+    public func projectEdges(_ solid: Solid, _ edges: [Edge], _ frame: Frame, construction: Bool = false) throws -> [UInt32] {
+        try projectEdges(solid, edges.map { $0.index }, frame, construction: construction)
+    }
+
+    /// Every boundary edge of `solid`'s `faces` -- an edge two of them share once, in the edge
+    /// table's order -- projected as `projectEdges` projects them.
+    @discardableResult
+    public func projectFaces(_ solid: Solid, _ faces: [Int], _ frame: Frame, construction: Bool = false) throws -> [UInt32] {
+        let ids = try indices32(faces, "sketch_project_faces: faces")
+        let handle = try h()
+        let solidHandle = try solid.h()
+        var n = 0
+        let got = withExtendedLifetime(solid) {
+            withSketchIDs(ids) {
+                cadaclysm_blacksmith_sketch_project_faces(handle, solidHandle, $0, ids.count, frame.values, construction, &n)
+            }
+        }
+        return try lent(got, n, "sketch_project_faces")
+    }
+
+    /// Where the plane of `frame` cuts `solid` (Fusion's `intersectWithSketchPlane`, SOLIDWORKS'
+    /// intersection curves), as fixed geometry: each section curve split at its corners, each
+    /// piece a line where it is straight, a circle or an arc where it lies on one, else a NURBS.
+    /// `tolerance` nil or 0: the solid's own. A plane missing the solid adds nothing (an empty
+    /// list).
+    @discardableResult
+    public func intersectPlane(_ solid: Solid, _ frame: Frame, construction: Bool = false,
+                               tolerance: Double? = nil) throws -> [UInt32] {
+        let handle = try h()
+        let solidHandle = try solid.h()
+        var n = 0
+        let got = withExtendedLifetime(solid) {
+            cadaclysm_blacksmith_sketch_intersect_plane(handle, solidHandle, frame.values, construction, unsetTolerance(tolerance), &n)
+        }
+        return try lent(got, n, "sketch_intersect_plane")
+    }
+
+    /// `solid`'s face `face` as a fixed "surface" entity in the plane of `frame`, for the surface
+    /// constraints (`onSurface`, `parallelToSurface`, `perpendicularToSurface`, `surfaceDistance`):
+    /// a planar, cylindrical, conical, spherical or toroidal face. Throws for another kind of face
+    /// or a face past the end.
+    @discardableResult
+    public func referenceFace(_ solid: Solid, _ face: Int, _ frame: Frame) throws -> UInt32 {
+        let index = try index32(face, "sketch_reference_face: face")
+        let handle = try h()
+        let solidHandle = try solid.h()
+        let got = withExtendedLifetime(solid) {
+            cadaclysm_blacksmith_sketch_reference_face(handle, solidHandle, index, frame.values)
+        }
+        return try id(got, "sketch_reference_face")
+    }
+
+    /// The outline of `solid`'s `faces` (nil or empty: every face) seen along the normal of
+    /// `frame` -- where each face turns away from the eye -- projected onto its plane as fixed
+    /// geometry: lines and circles where the surface gives them exactly, else the outline's
+    /// polyline within `tolerance` (nil or 0: the solid's own). A body of flat faces adds nothing.
+    @discardableResult
+    public func projectSilhouette(_ solid: Solid, _ frame: Frame, faces: [Int]? = nil, construction: Bool = false,
+                                  tolerance: Double? = nil) throws -> [UInt32] {
+        let ids = try indices32(faces ?? [], "sketch_project_silhouette: faces")
+        let handle = try h()
+        let solidHandle = try solid.h()
+        var n = 0
+        let got = withExtendedLifetime(solid) {
+            withSketchIDs(ids) {
+                cadaclysm_blacksmith_sketch_project_silhouette(handle, solidHandle, $0, ids.count, frame.values, construction,
+                                                               unsetTolerance(tolerance), &n)
+            }
+        }
+        return try lent(got, n, "sketch_project_silhouette")
+    }
+
+    /// Where each of `solid`'s `edges` passes through the plane of `frame`, as fixed points
+    /// (SOLIDWORKS' and FeatureScript's pierce): every crossing, in order along each edge; none
+    /// for an edge missing the plane or lying in it.
+    @discardableResult
+    public func pierceEdges(_ solid: Solid, _ edges: [Int], _ frame: Frame) throws -> [UInt32] {
+        let ids = try indices32(edges, "sketch_pierce_edges: edges")
+        let handle = try h()
+        let solidHandle = try solid.h()
+        var n = 0
+        let got = withExtendedLifetime(solid) {
+            withSketchIDs(ids) {
+                cadaclysm_blacksmith_sketch_pierce_edges(handle, solidHandle, $0, ids.count, frame.values, &n)
+            }
+        }
+        return try lent(got, n, "sketch_pierce_edges")
+    }
+
+    /// `pierceEdges` by `Edge` record (what `Solid.edgeRows` hands back).
+    @discardableResult
+    public func pierceEdges(_ solid: Solid, _ edges: [Edge], _ frame: Frame) throws -> [UInt32] {
+        try pierceEdges(solid, edges.map { $0.index }, frame)
+    }
+
+    // MARK: Blocks
+
+    /// A block named `name` of the `entities`, placed about the point `base`; the entities stay
+    /// where they are, the definition every instance copies. Its id. Throws for an empty or used
+    /// name, or a surface, an image or a text on a curve among the entities.
+    @discardableResult
+    public func defineBlock(_ name: String, _ entities: [UInt32], _ base: UInt32) throws -> UInt32 {
+        let handle = try h()
+        let got = name.withCString { n in
+            withSketchIDs(entities) { cadaclysm_blacksmith_sketch_define_block(handle, n, $0, entities.count, base) }
+        }
+        return try id(got, "sketch_define_block")
+    }
+
+    /// An instance of `block` with its base at (`x`, `y`), turned by `angle` (radians,
+    /// counter-clockwise), solved: `[at, dir, copies...]` -- its insertion point, its direction
+    /// point and a copy of each of the definition's entities, in order, each point held to its
+    /// original by a "placed" constraint. A refusal carries the conflict's ids.
+    @discardableResult
+    public func insertBlock(_ block: UInt32, _ x: Double, _ y: Double, angle: Double = 0) throws -> [UInt32] {
+        let handle = try h()
+        var n = 0
+        guard let p = cadaclysm_blacksmith_sketch_insert_block(handle, block, x, y, angle, &n) else {
+            throw refused("sketch_insert_block")
+        }
+        return Array(UnsafeBufferPointer(start: p, count: n))
+    }
+
+    /// The live blocks' ids, in the order they were defined.
+    public func blocks() throws -> [UInt32] {
+        let handle = try h()
+        var n = 0
+        return try lent(cadaclysm_blacksmith_sketch_blocks(handle, &n), n, "sketch_blocks")
+    }
+
+    /// The block `block`'s name.
+    public func blockName(_ block: UInt32) throws -> String {
+        let handle = try h()
+        return try ownedText(cadaclysm_blacksmith_sketch_block_name(handle, block), "sketch_block_name")
+    }
+
+    /// The block `block`'s definition: `[base, entities...]`.
+    public func blockDefinition(_ block: UInt32) throws -> [UInt32] {
+        let handle = try h()
+        var n = 0
+        return try lent(cadaclysm_blacksmith_sketch_block_definition(handle, block, &n), n, "sketch_block_definition")
+    }
+
+    /// How many instances the block `block` has.
+    public func blockInstanceCount(_ block: UInt32) throws -> Int {
+        let handle = try h()
+        return Int(try id(cadaclysm_blacksmith_sketch_block_instance_count(handle, block), "sketch_block_instance_count"))
+    }
+
+    /// The block `block`'s `index`th instance: `[at, dir, copies...]`.
+    public func blockInstance(_ block: UInt32, _ index: Int) throws -> [UInt32] {
+        let i = try index32(index, "sketch_block_instance: index")
+        let handle = try h()
+        var n = 0
+        return try lent(cadaclysm_blacksmith_sketch_block_instance(handle, block, i, &n), n, "sketch_block_instance")
     }
 
     // MARK: Constraints: each returns the new constraint's id
@@ -11677,6 +16344,32 @@ public final class Sketch {
         try constrain("rotated", [a, b, centre, from, to])
     }
 
+    /// Hold `entity` -- a point, or a line on a planar face -- on the surface entity `surface`
+    /// (`referenceFace`'s).
+    @discardableResult
+    public func onSurface(_ entity: UInt32, _ surface: UInt32) throws -> UInt32 {
+        try constrain("on_surface", [entity, surface])
+    }
+
+    /// Make the line `line` parallel to the surface entity `surface`.
+    @discardableResult
+    public func parallelToSurface(_ line: UInt32, _ surface: UInt32) throws -> UInt32 {
+        try constrain("parallel_to_surface", [line, surface])
+    }
+
+    /// Make the line `line` square to the surface entity `surface`.
+    @discardableResult
+    public func perpendicularToSurface(_ line: UInt32, _ surface: UInt32) throws -> UInt32 {
+        try constrain("perpendicular_to_surface", [line, surface])
+    }
+
+    /// The point `b` is the point `a` placed as a block instance places it: `a` measured from the
+    /// point `base`, put at the point `at` and turned toward the point `dir`.
+    @discardableResult
+    public func placed(_ a: UInt32, _ b: UInt32, _ base: UInt32, _ at: UInt32, _ dir: UInt32) throws -> UInt32 {
+        try constrain("placed", [a, b, base, at, dir])
+    }
+
     /// Hold `entity` where it is.
     @discardableResult
     public func fix(_ entity: UInt32) throws -> UInt32 {
@@ -11734,7 +16427,7 @@ public final class Sketch {
         try constrain("length", [line], value: value, driving: driving)
     }
 
-    /// Dimension the angle from line `a` to line `b`, in radians.
+    /// Dimension the angle from line `a` to line `b`, in radians (an "=expression" is radians too).
     @discardableResult
     public func angle(_ a: UInt32, _ b: UInt32, _ value: Double, driving: Bool = true) throws -> UInt32 {
         try constrain("angle", [a, b], value: value, driving: driving)
@@ -11750,6 +16443,187 @@ public final class Sketch {
     @discardableResult
     public func diameter(_ circle: UInt32, _ value: Double, driving: Bool = true) throws -> UInt32 {
         try constrain("diameter", [circle], value: value, driving: driving)
+    }
+
+    /// Hold the circles or arcs `a` and `b` concentric with `b`'s radius less `a`'s at `value`
+    /// (signed).
+    @discardableResult
+    public func concentricDistance(_ a: UInt32, _ b: UInt32, _ value: Double, driving: Bool = true) throws -> UInt32 {
+        try constrain("concentric_distance", [a, b], value: value, driving: driving)
+    }
+
+    /// Dimension the major radius of the ellipse or elliptical arc `ellipse`.
+    @discardableResult
+    public func majorRadius(_ ellipse: UInt32, _ value: Double, driving: Bool = true) throws -> UInt32 {
+        try constrain("major_radius", [ellipse], value: value, driving: driving)
+    }
+
+    /// Dimension the minor radius of the ellipse or elliptical arc `ellipse`.
+    @discardableResult
+    public func minorRadius(_ ellipse: UInt32, _ value: Double, driving: Bool = true) throws -> UInt32 {
+        try constrain("minor_radius", [ellipse], value: value, driving: driving)
+    }
+
+    /// Dimension the distance from `entity` (a point, or a line to a planar face) to the surface
+    /// entity `surface`.
+    @discardableResult
+    public func surfaceDistance(_ entity: UInt32, _ surface: UInt32, _ value: Double, driving: Bool = true,
+                                sense: String = "auto") throws -> UInt32 {
+        try constrain("surface_distance", [entity, surface], value: value, driving: driving, sense: sense)
+    }
+
+    /// A diameter about a centreline: twice the point `point`'s distance from the line `axis`.
+    @discardableResult
+    public func centrelineDistance(_ point: UInt32, _ axis: UInt32, _ value: Double, driving: Bool = true,
+                                   sense: String = "auto") throws -> UInt32 {
+        try constrain("centreline_distance", [point, axis], value: value, driving: driving, sense: sense)
+    }
+
+    /// Dimension the conic free curve `conic`'s rho (0 < value < 1; 0.5 a parabola).
+    @discardableResult
+    public func rho(_ conic: UInt32, _ value: Double, driving: Bool = true) throws -> UInt32 {
+        try constrain("rho", [conic], value: value, driving: driving)
+    }
+
+    /// Dimension the distance from `entity` (a point or a line) to the circle or arc `circle`'s
+    /// tangent: sense "positive" the near one, "negative" the far one.
+    @discardableResult
+    public func tangentDistance(_ entity: UInt32, _ circle: UInt32, _ value: Double, driving: Bool = true,
+                                sense: String = "positive") throws -> UInt32 {
+        try constrain("tangent_distance", [entity, circle], value: value, driving: driving, sense: sense)
+    }
+
+    // MARK: Dimensions holding an "=expression"
+
+    // `value` an "=expression" in the sketch's units (an angle in radians), evaluated again
+    // before every solve; `name` names the dimension for other expressions to read.
+
+    /// A dimension holding `text`: added driven at a placeholder, made driving (at what it
+    /// measures), named, then given its expression. A refusal part-way removes it again, so
+    /// the call adds nothing.
+    private func expressed(_ kind: String, _ refs: [UInt32], _ text: String, _ name: String?,
+                           sense: String = "auto") throws -> UInt32 {
+        let id = try constrain(kind, refs, value: 1, driving: false, sense: sense)
+        do {
+            try setDriving(id, true)
+            if let name { try setDimensionName(id, name) }
+            try setExpression(id, text)
+        } catch {
+            if let handle { _ = cadaclysm_blacksmith_sketch_remove(handle, id) }
+            throw error
+        }
+        return id
+    }
+
+    /// `distance` holding an "=expression".
+    @discardableResult
+    public func distance(_ a: UInt32, _ b: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("distance", [a, b], value, name)
+    }
+
+    /// `pointLineDistance` holding an "=expression".
+    @discardableResult
+    public func pointLineDistance(_ point: UInt32, _ line: UInt32, _ value: String, sense: String = "auto", name: String? = nil) throws -> UInt32 {
+        try expressed("point_line_distance", [point, line], value, name, sense: sense)
+    }
+
+    /// `lineDistance` holding an "=expression".
+    @discardableResult
+    public func lineDistance(_ a: UInt32, _ b: UInt32, _ value: String, sense: String = "auto", name: String? = nil) throws -> UInt32 {
+        try expressed("line_distance", [a, b], value, name, sense: sense)
+    }
+
+    /// `circleLineDistance` holding an "=expression".
+    @discardableResult
+    public func circleLineDistance(_ circle: UInt32, _ line: UInt32, _ value: String, sense: String = "auto", name: String? = nil) throws -> UInt32 {
+        try expressed("circle_line_distance", [circle, line], value, name, sense: sense)
+    }
+
+    /// `circleDistance` holding an "=expression".
+    @discardableResult
+    public func circleDistance(_ a: UInt32, _ b: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("circle_distance", [a, b], value, name)
+    }
+
+    /// `horizontalDistance` holding an "=expression".
+    @discardableResult
+    public func horizontalDistance(_ a: UInt32, _ b: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("horizontal_distance", [a, b], value, name)
+    }
+
+    /// `verticalDistance` holding an "=expression".
+    @discardableResult
+    public func verticalDistance(_ a: UInt32, _ b: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("vertical_distance", [a, b], value, name)
+    }
+
+    /// `length` holding an "=expression".
+    @discardableResult
+    public func length(_ line: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("length", [line], value, name)
+    }
+
+    /// `angle` holding an "=expression", in radians, as a number is (deg() reads degrees).
+    @discardableResult
+    public func angle(_ a: UInt32, _ b: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("angle", [a, b], value, name)
+    }
+
+    /// `radiusOf` holding an "=expression".
+    @discardableResult
+    public func radiusOf(_ circle: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("radius", [circle], value, name)
+    }
+
+    /// `diameter` holding an "=expression".
+    @discardableResult
+    public func diameter(_ circle: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("diameter", [circle], value, name)
+    }
+
+    /// `concentricDistance` holding an "=expression".
+    @discardableResult
+    public func concentricDistance(_ a: UInt32, _ b: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("concentric_distance", [a, b], value, name)
+    }
+
+    /// `majorRadius` holding an "=expression".
+    @discardableResult
+    public func majorRadius(_ ellipse: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("major_radius", [ellipse], value, name)
+    }
+
+    /// `minorRadius` holding an "=expression".
+    @discardableResult
+    public func minorRadius(_ ellipse: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("minor_radius", [ellipse], value, name)
+    }
+
+    /// `surfaceDistance` holding an "=expression".
+    @discardableResult
+    public func surfaceDistance(_ entity: UInt32, _ surface: UInt32, _ value: String, sense: String = "auto",
+                                name: String? = nil) throws -> UInt32 {
+        try expressed("surface_distance", [entity, surface], value, name, sense: sense)
+    }
+
+    /// `centrelineDistance` holding an "=expression".
+    @discardableResult
+    public func centrelineDistance(_ point: UInt32, _ axis: UInt32, _ value: String, sense: String = "auto",
+                                   name: String? = nil) throws -> UInt32 {
+        try expressed("centreline_distance", [point, axis], value, name, sense: sense)
+    }
+
+    /// `rho` holding an "=expression".
+    @discardableResult
+    public func rho(_ conic: UInt32, _ value: String, name: String? = nil) throws -> UInt32 {
+        try expressed("rho", [conic], value, name)
+    }
+
+    /// `tangentDistance` holding an "=expression".
+    @discardableResult
+    public func tangentDistance(_ entity: UInt32, _ circle: UInt32, _ value: String, sense: String = "positive",
+                                name: String? = nil) throws -> UInt32 {
+        try expressed("tangent_distance", [entity, circle], value, name, sense: sense)
     }
 
     // MARK: Constraint readers
@@ -11850,6 +16724,101 @@ public final class Sketch {
         let v = cadaclysm_blacksmith_sketch_measure(handle, id)
         if v.isNaN { throw failure("sketch_measure") }
         return v
+    }
+
+    // MARK: Names, expressions and sketch parameters
+
+    /// Owned text that may be absent: nil with no `last_error` is nil, nil with one throws.
+    private func maybeText(_ raw: UnsafeMutablePointer<CChar>?, _ what: String) throws -> String? {
+        guard let raw else {
+            if lastError().isEmpty { return nil }
+            throw failure(what)
+        }
+        defer { cadaclysm_blacksmith_string_free(raw) }
+        return String(cString: raw)
+    }
+
+    /// Name the dimension `id` so expressions can read it (nil takes its name away). A name is
+    /// an identifier, not a unit or a function name, unique among the sketch's dimensions and
+    /// parameters; a name an expression reads changes through `rename(_:_:)`.
+    public func setDimensionName(_ id: UInt32, _ name: String?) throws {
+        let handle = try h()
+        let done = withOptionalText(name) { cadaclysm_blacksmith_sketch_set_dimension_name(handle, id, $0) }
+        if !done { throw failure("sketch_set_dimension_name") }
+    }
+
+    /// The name of the dimension `id`; nil when it has none or is not a dimension.
+    public func dimensionName(_ id: UInt32) throws -> String? {
+        let handle = try h()
+        return try maybeText(cadaclysm_blacksmith_sketch_dimension_name(handle, id), "sketch_dimension_name")
+    }
+
+    /// Give the driving dimension `id` an expression (the leading `=` optional; nil clears it,
+    /// keeping the value) and re-solve. It reads sketch parameters and named dimensions, in the
+    /// sketch's units (an angle in radians), and is evaluated again before every solve.
+    @discardableResult
+    public func setExpression(_ id: UInt32, _ text: String?) throws -> SolveReport {
+        let handle = try h()
+        var report = [Double](repeating: 0, count: 3)
+        let done = withOptionalText(text) { cadaclysm_blacksmith_sketch_set_expression(handle, id, $0, &report) }
+        return try solved(handle, done, report, "sketch_set_expression")
+    }
+
+    /// The expression of the dimension `id`, without its `=`; nil when it has none.
+    public func expression(_ id: UInt32) throws -> String? {
+        let handle = try h()
+        return try maybeText(cadaclysm_blacksmith_sketch_expression(handle, id), "sketch_expression")
+    }
+
+    /// Set the sketch parameter `name` to a number and re-solve.
+    @discardableResult
+    public func setParam(_ name: String, _ value: Double) throws -> SolveReport {
+        let handle = try h()
+        var report = [Double](repeating: 0, count: 3)
+        let done = cadaclysm_blacksmith_sketch_param_set(handle, name, value, nil, &report)
+        return try solved(handle, done, report, "sketch_param_set")
+    }
+
+    /// Set the sketch parameter `name` to an "=expression" and re-solve.
+    @discardableResult
+    public func setParam(_ name: String, _ expression: String) throws -> SolveReport {
+        let handle = try h()
+        var report = [Double](repeating: 0, count: 3)
+        let done = cadaclysm_blacksmith_sketch_param_set(handle, name, 0, expression, &report)
+        return try solved(handle, done, report, "sketch_param_set")
+    }
+
+    /// Take the sketch parameter `name` away; refused while an expression reads it.
+    public func removeParam(_ name: String) throws {
+        let handle = try h()
+        if !cadaclysm_blacksmith_sketch_param_remove(handle, name) { throw failure("sketch_param_remove") }
+    }
+
+    /// The sketch parameters as JSON text, an object in name order: a number, or an
+    /// expression's text with its `=` (`{"r": 5, "s": "=r * 2"}`).
+    public func params() throws -> String {
+        let handle = try h()
+        return try ownedText(cadaclysm_blacksmith_sketch_params(handle), "sketch_params")
+    }
+
+    /// Rename a dimension or a sketch parameter, and every expression that reads it. Nothing is
+    /// solved.
+    public func rename(_ from: String, _ to: String) throws {
+        let handle = try h()
+        if !cadaclysm_blacksmith_sketch_rename(handle, from, to) { throw failure("sketch_rename") }
+    }
+
+    /// The sketch as JSON text: entities, constraints (with their names and expressions) and
+    /// parameters.
+    public func save() throws -> String {
+        let handle = try h()
+        return try ownedText(cadaclysm_blacksmith_sketch_to_json(handle), "sketch_to_json")
+    }
+
+    /// A sketch from `save()`'s text, solved. Ids follow the text's order: a sketch saved after
+    /// removals comes back with other ids (find its dimensions again by name).
+    public static func load(_ text: String) throws -> Sketch {
+        try Sketch(cadaclysm_blacksmith_sketch_from_json(text), "sketch_from_json")
     }
 
     // MARK: Solving and diagnosis
@@ -11981,7 +16950,7 @@ public struct Hit: Equatable, CustomStringConvertible {
 
 /// A cutter: Grbl tool `number` (1 to 255, the `T` word), `diameter` and `fluteLength` in
 /// mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed, ramping into its cuts at
-/// `rampAngle` degrees. Immutable; a job keeps its own copy, so freeing a tool a job has
+/// `rampAngle` radians. Immutable; a job keeps its own copy, so freeing a tool a job has
 /// used changes nothing there. `deinit` frees it; there is no `close()` of its own.
 public final class Tool {
     let handle: OpaquePointer
@@ -11992,21 +16961,24 @@ public final class Tool {
 
     deinit { cadaclysm_blacksmith_tool_free(handle) }
 
+    /// The library's own ramp angle, 3 degrees in radians.
+    public static let defaultRampAngle: Double = 0.05235987755982988
+
     /// `made` wrapped, then turned to `rampAngle` when it is not the library's own default --
     /// the unramped handle freed at once rather than kept around.
     private static func ramped(_ made: OpaquePointer?, rampAngle: Double, _ what: String) throws -> Tool {
         let tool = try Tool(made, what)
-        guard rampAngle != 3.0 else { return tool }
+        guard rampAngle != defaultRampAngle else { return tool }
         return try tool.withRampAngle(rampAngle)
     }
 
     /// A flat end mill: Grbl tool `number` (at least 1), `diameter` and `fluteLength` in mm,
     /// `feed` and `plunge` in mm/min, `rpm` its spindle speed. It ramps into its cuts at
-    /// `rampAngle` degrees (the library's own default is 3). Throws for a `number` of 0 or
-    /// above 255, a size, feed or speed not positive and finite, or a `rampAngle` outside
-    /// (0, 90].
+    /// `rampAngle` radians (the library's own default is 3 degrees, `defaultRampAngle`). Throws
+    /// for a `number` of 0 or above 255, a size, feed or speed not positive and finite, or a
+    /// `rampAngle` outside (0, pi/2].
     public static func flat(_ number: Int, diameter: Double, fluteLength: Double, feed: Double, plunge: Double,
-                            rpm: Double, rampAngle: Double = 3.0) throws -> Tool {
+                            rpm: Double, rampAngle: Double = Tool.defaultRampAngle) throws -> Tool {
         let made = cadaclysm_blacksmith_tool_flat(UInt32(clamping: number), diameter, fluteLength, feed, plunge, rpm)
         return try ramped(made, rampAngle: rampAngle, "tool_flat")
     }
@@ -12014,7 +16986,7 @@ public final class Tool {
     /// A ball end mill, as `flat`, its tip a half sphere of the diameter; in 2.5D it cuts
     /// where a flat does, `bottom` being the tip.
     public static func ball(_ number: Int, diameter: Double, fluteLength: Double, feed: Double, plunge: Double,
-                            rpm: Double, rampAngle: Double = 3.0) throws -> Tool {
+                            rpm: Double, rampAngle: Double = Tool.defaultRampAngle) throws -> Tool {
         let made = cadaclysm_blacksmith_tool_ball(UInt32(clamping: number), diameter, fluteLength, feed, plunge, rpm)
         return try ramped(made, rampAngle: rampAngle, "tool_ball")
     }
@@ -12025,10 +16997,10 @@ public final class Tool {
         try Tool(cadaclysm_blacksmith_tool_drill(UInt32(clamping: number), diameter, fluteLength, feed, rpm), "tool_drill")
     }
 
-    /// A new tool: this one, ramping into its cuts at `degrees` from the horizontal instead.
-    /// Throws for an angle outside (0, 90].
-    public func withRampAngle(_ degrees: Double) throws -> Tool {
-        try Tool(cadaclysm_blacksmith_tool_with_ramp_angle(handle, degrees), "tool_with_ramp_angle")
+    /// A new tool: this one, ramping into its cuts at `angle` radians from the horizontal
+    /// instead. Throws for an angle outside (0, pi/2].
+    public func withRampAngle(_ angle: Double) throws -> Tool {
+        try Tool(cadaclysm_blacksmith_tool_with_ramp_angle(handle, angle), "tool_with_ramp_angle")
     }
 }
 
@@ -12450,7 +17422,7 @@ public struct Frame: Hashable, CustomStringConvertible {
         values = [origin.x, origin.y, origin.z, x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z].map { $0 + 0.0 }
     }
 
-    /// Twelve numbers -- what `Solid.faceFrame` and `Workplane.frame` hand back -- checked as
+    /// Twelve numbers -- what `Solid.faceFrame` hands back -- checked as
     /// the constructor checks.
     public init(values: [Double]) throws {
         let v = try frameValues(values)
@@ -12480,13 +17452,13 @@ public struct Frame: Hashable, CustomStringConvertible {
         try Frame(origin, SIMD3(v[3], v[4], v[5]), SIMD3(v[6], v[7], v[8]), SIMD3(v[9], v[10], v[11]))
     }
 
-    /// The world XY plane through `origin`: z up, as `Workplane.xy`.
+    /// The world XY plane through `origin`: z up.
     public static func xy(_ origin: SIMD3<Double> = .zero) throws -> Frame { try world(xyValues, origin) }
 
-    /// The world XZ plane through `origin`: x along X, y along Z, so z is -Y, as `Workplane.xz`.
+    /// The world XZ plane through `origin`: x along X, y along Z, so z is -Y.
     public static func xz(_ origin: SIMD3<Double> = .zero) throws -> Frame { try world(xzValues, origin) }
 
-    /// The world YZ plane through `origin`: x along Y, y along Z, so z is +X, as `Workplane.yz`.
+    /// The world YZ plane through `origin`: x along Y, y along Z, so z is +X.
     public static func yz(_ origin: SIMD3<Double> = .zero) throws -> Frame { try world(yzValues, origin) }
 
     /// The plane through `origin` square to `normal` (the frame's z; it need not be unit). Its
@@ -13822,123 +18794,6 @@ extension Curve {
     }
 }
 
-// MARK: - Workplane
-
-/// The fluent chain, mirroring the Rust `Workplane`: a frame, the solid built so far, and the
-/// face last picked. A build call *replaces* the solid (as `Workplane::set_brep` does);
-/// combine solids explicitly with `Solid.join`. Every step throws `BuildError` at once rather
-/// than latching it, and returns the workplane itself, so the calls chain.
-public final class Workplane {
-    /// Twelve numbers: origin, x, y, z -- the plane the next build call sketches on. Settable,
-    /// as Python's is; a build call refuses anything but twelve numbers.
-    public var frame: [Double]
-    private var current: Solid?
-    private var selected: Int?
-
-    /// A chain on `frame`, holding `solid` if given -- what `on` and `fromSolid` build.
-    public init(_ frame: Frame, solid: Solid? = nil) {
-        self.frame = frame.values
-        current = solid
-    }
-
-    private init(values: [Double], solid: Solid?) {
-        frame = values
-        current = solid
-    }
-
-    /// Start on the XY plane at the origin (Z up).
-    public static func xy() -> Workplane { Workplane(values: xyValues, solid: nil) }
-
-    /// Start on the XZ plane at the origin (z along -Y).
-    public static func xz() -> Workplane { Workplane(values: xzValues, solid: nil) }
-
-    /// Start on the YZ plane at the origin (z along +X).
-    public static func yz() -> Workplane { Workplane(values: yzValues, solid: nil) }
-
-    /// Start on any frame.
-    public static func on(_ frame: Frame) -> Workplane { Workplane(values: frame.values, solid: nil) }
-
-    /// Start from an existing solid, on the XY plane -- the usual way to pick one of its faces
-    /// and build on it.
-    public static func fromSolid(_ solid: Solid) -> Workplane { Workplane(values: xyValues, solid: solid) }
-
-    private func set(_ solid: Solid) -> Workplane {
-        current = solid
-        selected = nil
-        return self
-    }
-
-    /// A box `x` x `y` x `z` on the current frame; replaces the solid.
-    @discardableResult
-    public func cuboid(_ x: Double, _ y: Double, _ z: Double) throws -> Workplane {
-        let raw = try Solid.cuboid(x, y, z)
-        defer { raw.close() }
-        return set(try raw.place(raw: frame))
-    }
-
-    /// A cylinder of radius `r` and height `h` standing on the current frame; replaces the
-    /// solid.
-    @discardableResult
-    public func cylinder(_ r: Double, _ h: Double) throws -> Workplane {
-        let raw = try Solid.cylinder(r, h)
-        defer { raw.close() }
-        return set(try raw.place(raw: frame))
-    }
-
-    /// `profile` extruded `height` along the frame's z; replaces the solid.
-    @discardableResult
-    public func extrude(_ profile: Profile, _ height: Double) throws -> Workplane {
-        set(try Solid.extrude(profile, raw: frame, height))
-    }
-
-    /// The flat sheet `profile` bounds on this workplane's frame -- `Solid.face`; replaces the
-    /// solid.
-    @discardableResult
-    public func face(_ profile: Profile) throws -> Workplane {
-        set(try Solid.face(profile, raw: frame))
-    }
-
-    /// `profile` revolved `angle` radians about this workplane's own y axis through its
-    /// origin, as the Rust chain; replaces the solid.
-    @discardableResult
-    public func revolve(_ profile: Profile, _ angle: Double) throws -> Workplane {
-        let f = try frameValues(frame)
-        return set(try Solid.revolve(profile, (SIMD3(f[0], f[1], f[2]), SIMD3(f[6], f[7], f[8])), angle))
-    }
-
-    /// Slide the current solid. Unlike a build call this keeps `faces`'s selection: a rigid
-    /// translation carries every face along at the same index. (Rust's is a silent no-op on an
-    /// empty workplane; this throws, like every other step.)
-    @discardableResult
-    public func translate(_ dx: Double, _ dy: Double, _ dz: Double) throws -> Workplane {
-        guard let current else { throw BuildError("translate: the workplane holds no solid (BuildError::Empty)") }
-        self.current = try current.translate(dx, dy, dz)
-        return self
-    }
-
-    /// Pick a face of the current solid with a `Selector`.
-    @discardableResult
-    public func faces(_ selector: Selector) throws -> Workplane {
-        guard let current else { throw BuildError("faces: the workplane holds no solid (BuildError::Empty)") }
-        selected = try current.selectFace(selector)
-        return self
-    }
-
-    /// Adopt the frame on the face last picked (outward normal as z), so the next step builds
-    /// on it; a no-op if none is picked.
-    @discardableResult
-    public func workplane() throws -> Workplane {
-        if let current, let selected { frame = try current.faceFrame(selected) }
-        return self
-    }
-
-    /// The solid built so far. On an empty chain it throws.
-    public func solid() throws -> Solid {
-        guard let current else { throw BuildError("solid: nothing was built (BuildError::Empty)") }
-        return current
-    }
-}
-
 // MARK: - Documents
 
 /// The owned text a document call returns, read out and freed; nil is the refusal `last_error`
@@ -14091,7 +18946,7 @@ public final class Document: CustomStringConvertible {
     /// Applies one op, as JSON text (`{"op": "add", "node": {...}}`, `set`, `remove`, `rename`,
     /// `param`), and records it as one commit with `message` (nil or empty: none). The changed
     /// set's JSON text, `{"added": [ids], "changed": [ids], "removed": [ids], "params": [names],
-    /// "variants": bool, "components": [names]}`.
+    /// "configurations": bool, "components": [names]}`.
     @discardableResult
     public func apply(_ op: String, message: String? = nil) throws -> String {
         try text("apply") { doc in
@@ -14258,7 +19113,7 @@ public final class Document: CustomStringConvertible {
     // MARK: Evaluating and reading back
 
     /// Evaluates the nodes that are stale (only the cheap kinds with `cheapOnly`); the JSON text
-    /// of every node's status, `[{"id", "state": "ok"|"error"|"blocked"|"pending", ...}]`.
+    /// of every node's status, `[{"id", "state": "ok"|"error"|"blocked"|"pending"|"rolled_back", ...}]`.
     @discardableResult
     public func evaluate(cheapOnly: Bool = false) throws -> String {
         try text("evaluate") { cadaclysm_blacksmith_document_evaluate($0, cheapOnly) }
@@ -14297,6 +19152,20 @@ public final class Document: CustomStringConvertible {
     public func value(_ id: String) throws -> String {
         try evaluate()
         return try text("value") { doc in id.withCString { cadaclysm_blacksmith_document_value(doc, $0) } }
+    }
+
+    /// `text` -- an expression, its `=` optional: `w / 2`, `=c.max.z`, `2.5` -- evaluated against
+    /// the document as it is, a batch's or preview's edits included; the value as JSON text, as
+    /// `value` returns a node's. Evaluates first, as `value` does. `params` is a JSON object of
+    /// overrides for this call only (name to a literal, an `"=expression"`, or null to take one
+    /// away). A node is read as that evaluation left it; with overrides, a node reading an
+    /// overridden parameter is refused. Throws (`document_eval: ...`) for a text that does not
+    /// evaluate or an unknown name.
+    public func eval(_ text: String, params: String? = nil) throws -> String {
+        try evaluate()
+        return try self.text("eval") { doc in
+            text.withCString { t in withOptionalText(params) { cadaclysm_blacksmith_document_eval(doc, t, $0) } }
+        }
     }
 
     /// What node `id` evaluated to: `solid`, `sheet`, `profile`, `profiles`, `nurbs`, `subd`,
@@ -14385,6 +19254,33 @@ public final class Document: CustomStringConvertible {
         cadaclysm_blacksmith_document_revision(try h())
     }
 
+    /// The document's own physical materials, by name. Set by the
+    /// `{"op": "material", "name": ..., "material": {...} | null}` op (one undoable commit); a
+    /// `part.properties` node's `material` naming one of them (or a built-in) adds its density.
+    public func materials() throws -> [String: PhysicalMaterial] {
+        let text = try ownedText(cadaclysm_blacksmith_document_materials(try h()), "document_materials")
+        return try JSONDecoder().decode([String: PhysicalMaterial].self, from: Data(text.utf8))
+    }
+
+    /// The rollback marker: the nodes before this position are evaluated, the rest are rolled back
+    /// (status `rolled_back`, their `suppressed` flags untouched, a live node reading one fails).
+    /// nil: no marker. Move it with `rollTo`, or the `{"op": "rollback", "at": n}` op; an `add`
+    /// without `at` lands at the marker.
+    public func rollback() throws -> Int? {
+        let m = cadaclysm_blacksmith_document_rollback(try h())
+        return m < 0 ? nil : Int(m)
+    }
+
+    /// Moves the rollback marker to position `at`, or just after node `after`; with neither, takes
+    /// it away (a marker at the end is none). One undoable commit, as `apply`; the changed set.
+    @discardableResult
+    public func rollTo(at: Int? = nil, after: String? = nil, message: String? = nil) throws -> String {
+        var op: [String: Any] = ["op": "rollback"]
+        if let after { op["after"] = after } else { op["at"] = at.map { $0 as Any } ?? NSNull() }
+        let data = try JSONSerialization.data(withJSONObject: op)
+        return try apply(String(decoding: data, as: UTF8.self), message: message)
+    }
+
     /// `ids` as the JSON text of a list of strings.
     private static func idsJSON(_ ids: [String]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: ids)
@@ -14440,6 +19336,104 @@ public final class Document: CustomStringConvertible {
             return nil
         }
         return try ownedText(raw, "document_meta")
+    }
+
+    /// Every configuration (name, params overrides, the nodes it marks suppressed or
+    /// hidden, material, label, ...) as the JSON text of a list, in document order. Set them
+    /// with a `configurations` op through `apply`; make one active with
+    /// `{"op": "configuration", "name": ...}` (null: none).
+    public func configurations() throws -> String {
+        try text("configurations") { cadaclysm_blacksmith_document_configurations($0) }
+    }
+
+    /// One node's feature, as JSON text: `{"id", "kind", "name"?, "health", "state", "message"?, "by"?,
+    /// "warnings", "entities": {"of"?, "faces", "edges"}, "parents", "children", "bodies", "traced",
+    /// "faces"?, "edges"?}`; `faces`/`edges` are `{"created": [i], "modified": [i], "kept": n,
+    /// "deleted": {opid: [i]}}`. Brings the document's cache up to date. Throws for an unknown id.
+    public func feature(_ id: String) throws -> String {
+        try text("feature") { doc in id.withCString { cadaclysm_blacksmith_document_feature(doc, $0) } }
+    }
+
+    /// Which feature made each face and edge of a node's result, as JSON text: `{"faces":
+    /// [{"created", "modified"}], "edges": [...]}`. Throws if the node did not evaluate.
+    public func owners(_ id: String) throws -> String {
+        try text("owners") { doc in id.withCString { cadaclysm_blacksmith_document_owners(doc, $0) } }
+    }
+
+    /// A node's definition, as JSON text: `{"id", "kind", ..., "args": [{"name", "role", "type", ...,
+    /// "written", "value"}]}`.
+    public func definition(_ id: String) throws -> String {
+        try text("definition") { doc in id.withCString { cadaclysm_blacksmith_document_definition(doc, $0) } }
+    }
+
+    /// Sets a node's arguments from `args`, JSON text: an object `{name: value | null}`, the
+    /// definition's `args` list, or the whole definition. Recorded as one commit with `message`
+    /// (nil: none). The changed set's JSON text, as `apply` returns.
+    @discardableResult
+    public func setDefinition(_ id: String, _ args: String, message: String? = nil) throws -> String {
+        try text("set_definition") { doc in
+            id.withCString { i in args.withCString { a in
+                withOptionalText(message) { cadaclysm_blacksmith_document_set_definition(doc, i, a, $0) }
+            } }
+        }
+    }
+
+    /// The document as the active configuration makes it, as JSON text: `{"name", "params",
+    /// "suppressed", "hidden", "material", "label"}`. What evaluation computes.
+    public func configuration() throws -> String {
+        try text("configuration") { cadaclysm_blacksmith_document_configuration($0) }
+    }
+
+    /// Every linked component and jig against its source file, in name order, as the JSON text of a
+    /// list: `[{"name", "what", "path", "auto_update", "status", "hash", "source_hash"?, "message"?, "version"?, "source_version"?}]`,
+    /// `status` one of `up_to_date`, `changed`, `missing`, `unreadable`. Link paths are relative
+    /// to `baseDir`, the folder the document is saved in (nil: the current folder). Nothing
+    /// changes. Link with `{"op": "link", "name": ..., "path": ...}` or `{"op": "component",
+    /// ..., "link": {"path": ...}}` through `apply`.
+    public func checkLinks(_ baseDir: String? = nil) throws -> String {
+        try text("check_links") { doc in
+            withOptionalText(baseDir) { cadaclysm_blacksmith_document_check_links(doc, $0) }
+        }
+    }
+
+    /// Replaces linked copies from their source files (relative to `baseDir`, nil: the current
+    /// folder), one commit (`message`, nil: "update links"; none when nothing changed): `name`'s
+    /// link only (throws `BuildError` when its source is missing or unreadable), or every
+    /// changed link (nil; the missing ones reported and left); `autoOnly` takes only links with
+    /// `auto_update` set, what an app calls after opening. JSON text: `{"links": [check entries,
+    /// each with "updated"], "changed": {...}}`.
+    @discardableResult
+    public func updateLinks(_ baseDir: String? = nil, name: String? = nil, autoOnly: Bool = false,
+                            message: String? = nil) throws -> String {
+        try text("update_links") { doc in
+            withOptionalText(baseDir) { base in
+                withOptionalText(name) { who in
+                    withOptionalText(message) { cadaclysm_blacksmith_document_update_links(doc, base, who, autoOnly, $0) }
+                }
+            }
+        }
+    }
+
+    /// `checkLinks` with the sources handed in rather than read: `sources` is the JSON text of
+    /// an object `{path: text | null}` keyed by the links' paths (null or absent: missing). For
+    /// files the caller holds.
+    public func checkLinksFrom(_ sources: String) throws -> String {
+        try text("check_links_from") { doc in
+            sources.withCString { cadaclysm_blacksmith_document_check_links_from(doc, $0) }
+        }
+    }
+
+    /// `updateLinks` with the sources handed in, as `checkLinksFrom` takes them.
+    @discardableResult
+    public func updateLinksFrom(_ sources: String, name: String? = nil, autoOnly: Bool = false,
+                                message: String? = nil) throws -> String {
+        try text("update_links_from") { doc in
+            sources.withCString { src in
+                withOptionalText(name) { who in
+                    withOptionalText(message) { cadaclysm_blacksmith_document_update_links_from(doc, src, who, autoOnly, $0) }
+                }
+            }
+        }
     }
 }
 
@@ -14593,6 +19587,154 @@ public struct Angle: Equatable, CustomStringConvertible {
     public var description: String { "Angle(\(angle), \(kind))" }
 }
 
+private func xyz3(_ a: (Double, Double, Double)) -> SIMD3<Double> { SIMD3(a.0, a.1, a.2) }
+
+/// A face's bending at one point (`Solid.faceCurvatureAt`), signed about its outward normal --
+/// positive bending away from it, as a ball's outside does: the face's `point` and its surface
+/// parameters `uv`, the outward unit `normal`, the larger and smaller principal curvatures `max`
+/// and `min` (1/length) and their unit directions, `gaussian` (`max * min`) and `mean`
+/// (`(max + min) / 2`).
+public struct FaceCurvature: Equatable, CustomStringConvertible {
+    public let point: SIMD3<Double>
+    public let uv: SIMD2<Double>
+    public let normal: SIMD3<Double>
+    public let max: Double
+    public let min: Double
+    public let maxDirection: SIMD3<Double>
+    public let minDirection: SIMD3<Double>
+    public let gaussian: Double
+    public let mean: Double
+
+    init(_ raw: CadaclysmBlacksmithFaceCurvature) {
+        point = xyz3(raw.point)
+        uv = SIMD2(raw.uv.0, raw.uv.1)
+        normal = xyz3(raw.normal)
+        max = raw.max
+        min = raw.min
+        maxDirection = xyz3(raw.max_direction)
+        minDirection = xyz3(raw.min_direction)
+        gaussian = raw.gaussian
+        mean = raw.mean
+    }
+
+    public var description: String { "FaceCurvature(max=\(max), min=\(min), gaussian=\(gaussian), mean=\(mean))" }
+}
+
+/// The least and greatest of one figure over a face, and where each is (`minAt`, `maxAt`).
+public struct ValueRange: Equatable, CustomStringConvertible {
+    public let min: Double
+    public let max: Double
+    public let minAt: SIMD3<Double>
+    public let maxAt: SIMD3<Double>
+
+    init(_ raw: CadaclysmBlacksmithRange) {
+        min = raw.min
+        max = raw.max
+        minAt = xyz3(raw.min_at)
+        maxAt = xyz3(raw.max_at)
+    }
+
+    public var description: String { "ValueRange(\(min)...\(max))" }
+}
+
+/// A face's curvature over all of it (`Solid.faceCurvatureMap`; Fusion's curvature map): how many
+/// `samples` inside its trims were read, the `ValueRange` of the `gaussian`, `mean`, larger
+/// (`max`) and smaller (`min`) principal curvature over them, signed as `FaceCurvature` signs
+/// them, and the smallest `radius` of curvature (infinity for a flat face) and where it is
+/// (`radiusAt`).
+public struct FaceCurvatureMap: Equatable, CustomStringConvertible {
+    public let samples: Int
+    public let gaussian: ValueRange
+    public let mean: ValueRange
+    public let max: ValueRange
+    public let min: ValueRange
+    public let radius: Double
+    public let radiusAt: SIMD3<Double>
+
+    init(_ raw: CadaclysmBlacksmithFaceCurvatureMap) {
+        samples = Int(raw.samples)
+        gaussian = ValueRange(raw.gaussian)
+        mean = ValueRange(raw.mean)
+        max = ValueRange(raw.max)
+        min = ValueRange(raw.min)
+        radius = raw.radius
+        radiusAt = xyz3(raw.radius_at)
+    }
+
+    public var description: String { "FaceCurvatureMap(samples=\(samples), max=\(max), min=\(min), radius=\(radius))" }
+}
+
+/// A face's slope against a direction (`Solid.faceSlope`): how many `samples` were read and the
+/// `ValueRange` of the `angle` in radians (0 to pi) between the face's outward normal and the
+/// direction -- 0 facing along it, pi/2 standing square to it.
+public struct FaceSlope: Equatable, CustomStringConvertible {
+    public let samples: Int
+    public let angle: ValueRange
+
+    init(_ raw: CadaclysmBlacksmithFaceSlope) {
+        samples = Int(raw.samples)
+        angle = ValueRange(raw.angle)
+    }
+
+    public var description: String { "FaceSlope(samples=\(samples), angle=\(angle))" }
+}
+
+/// How far points or another face stand off a face (`Solid.pointsDeviation`,
+/// `Solid.facesDeviation`; Python's `Deviation`, renamed beside `Profile.deviation`'s), each
+/// measured to its nearest point of the trimmed face and signed by the face's outward normal
+/// (positive outside): `count` measured and `within` the tolerance, the largest distance `max`
+/// and the point there `maxAt`, the `mean` and `rms` distance, the most negative (`low`) and
+/// most positive (`high`) signed one, and between two faces the largest `angle` (radians)
+/// between their normals and where (`angleAt`; 0 for points).
+public struct FaceDeviation: Equatable, CustomStringConvertible {
+    public let count: Int
+    public let within: Int
+    public let max: Double
+    public let maxAt: SIMD3<Double>
+    public let mean: Double
+    public let rms: Double
+    public let low: Double
+    public let high: Double
+    public let angle: Double
+    public let angleAt: SIMD3<Double>
+
+    init(_ raw: CadaclysmBlacksmithDeviation) {
+        count = Int(raw.count)
+        within = Int(raw.within)
+        max = raw.max
+        maxAt = xyz3(raw.max_at)
+        mean = raw.mean
+        rms = raw.rms
+        low = raw.low
+        high = raw.high
+        angle = raw.angle
+        angleAt = xyz3(raw.angle_at)
+    }
+
+    public var description: String {
+        "FaceDeviation(count=\(count), within=\(within), max=\(max), low=\(low), high=\(high), angle=\(angle))"
+    }
+}
+
+/// A face's tangent plane at a point of one of its edges (`Solid.faceTangentPlaneAtEdge`): the
+/// edge's `point`, the face's outward unit `normal`, the edge's unit `tangent` the way its curve
+/// runs, and the unit direction in the plane square to the edge `inward`, into the face.
+public struct EdgeTangentPlane: Equatable, CustomStringConvertible {
+    public let point: SIMD3<Double>
+    public let normal: SIMD3<Double>
+    public let tangent: SIMD3<Double>
+    public let inward: SIMD3<Double>
+
+    init(_ raw: CadaclysmBlacksmithEdgeTangentPlane) {
+        point = xyz3(raw.point)
+        normal = xyz3(raw.normal)
+        tangent = xyz3(raw.tangent)
+        inward = xyz3(raw.inward)
+    }
+
+    public var description: String { "EdgeTangentPlane(point=\(point), normal=\(normal))" }
+}
+
 /// A face's smallest radius of curvature (`Solid.faceMinimumRadius`): the `radius`, the principal
 /// `curvature` there signed about the outward normal, `at` and `uv` where, its unit principal
 /// `direction`, and the grid `samples` read (0 for a closed form).
@@ -14742,7 +19884,7 @@ extension Solid {
         try edgeConvexity(edge.index, angularTolerance: angularTolerance, samples: samples)
     }
 
-    /// Every edge's convexity kind (as `edgeConvexity`'s, 16 samples), in `edges`' order.
+    /// Every edge's convexity kind (as `edgeConvexity`'s, 16 samples), in `edgeRows`' order.
     public func edgesConvexity(angularTolerance: Double? = nil) throws -> [String] {
         let solid = try h()
         let n = Int(cadaclysm_blacksmith_edge_count(solid))
@@ -14751,21 +19893,11 @@ extension Solid {
         return out[0..<n].map { EdgeConvexity.kinds[Int($0)] }
     }
 
-    /// The indices of the edges whose faces meet concave all along (Fusion's `concaveEdges`).
-    public func concaveEdges(angularTolerance: Double? = nil) throws -> [Int] {
-        try edgesConvexity(angularTolerance: angularTolerance).enumerated().filter { $0.element == "concave" }.map { $0.offset }
-    }
-
-    /// The indices of the edges whose faces meet convex all along (Fusion's `convexEdges`).
-    public func convexEdges(angularTolerance: Double? = nil) throws -> [Int] {
-        try edgesConvexity(angularTolerance: angularTolerance).enumerated().filter { $0.element == "convex" }.map { $0.offset }
-    }
-
     /// Face `face` and every face reached from it across edges whose faces meet smoothly
     /// (`edgeConvexity` `"smooth"`): breadth first, the face first, then each face's new neighbours
     /// ascending. Fusion's `tangentiallyConnectedFaces`.
     public func tangentFaces(_ face: Int, angularTolerance: Double? = nil) throws -> [Int] {
-        let count = try faces
+        let count = try faceCount
         var out = [UInt32](repeating: 0, count: max(count, 1))
         let n = cadaclysm_blacksmith_tangent_faces(try h(), try index32(face, "tangent_faces: face"), unsetTolerance(angularTolerance), &out)
         if n < 0 { throw failure("tangent_faces") }
@@ -14791,7 +19923,7 @@ extension Solid {
     /// The faces in groups joined smoothly (as `tangentFaces`), group `g` its faces ascending, the
     /// groups in the order of their lowest face. Rhino's `GetTangentConnectedComponents`.
     public func tangentFaceGroups(angularTolerance: Double? = nil) throws -> [[Int]] {
-        let n = try faces
+        let n = try faceCount
         var out = [UInt32](repeating: 0, count: max(n, 1))
         let count = cadaclysm_blacksmith_tangent_face_groups(try h(), unsetTolerance(angularTolerance), &out)
         if count < 0 { throw failure("tangent_face_groups") }
@@ -14836,6 +19968,85 @@ extension Solid {
             throw failure("face_minimum_radius")
         }
         return MinimumRadius(raw)
+    }
+
+    /// Face `face`'s curvature at its nearest point to `point`, exactly, from the face's own
+    /// surface (a NURBS, a plane or a quadric; a swept surface's derivatives differenced): see
+    /// `FaceCurvature`, positive bending away from the outward normal.
+    public func faceCurvatureAt(_ face: Int, _ point: SIMD3<Double>) throws -> FaceCurvature {
+        var raw = CadaclysmBlacksmithFaceCurvature()
+        let p = [point.x, point.y, point.z]
+        if !cadaclysm_blacksmith_face_curvature_at(try h(), try index32(face, "face_curvature_at: face"), p, &raw) {
+            throw failure("face_curvature_at")
+        }
+        return FaceCurvature(raw)
+    }
+
+    /// Face `face`'s curvature over all of it (Fusion's curvature map, NX's face curvature
+    /// analysis): a `samples` x `samples` grid over the face's trims, each sample inside them read
+    /// exactly from its surface. See `FaceCurvatureMap`.
+    public func faceCurvatureMap(_ face: Int, samples: Int = 32) throws -> FaceCurvatureMap {
+        var raw = CadaclysmBlacksmithFaceCurvatureMap()
+        if !cadaclysm_blacksmith_face_curvature_map(try h(), try index32(face, "face_curvature_map: face"),
+                                                    try index32(samples, "face_curvature_map: samples"), &raw) {
+            throw failure("face_curvature_map")
+        }
+        return FaceCurvatureMap(raw)
+    }
+
+    /// Face `face`'s slope against `direction` (NX's slope analysis): the range of the angle
+    /// between its outward normal and the direction over a `samples` x `samples` grid.
+    public func faceSlope(_ face: Int, _ direction: SIMD3<Double>, samples: Int = 32) throws -> FaceSlope {
+        var raw = CadaclysmBlacksmithFaceSlope()
+        let d = [direction.x, direction.y, direction.z]
+        if !cadaclysm_blacksmith_face_slope(try h(), try index32(face, "face_slope: face"), d,
+                                            try index32(samples, "face_slope: samples"), &raw) {
+            throw failure("face_slope")
+        }
+        return FaceSlope(raw)
+    }
+
+    /// How far `points` stand off face `face` (NX's deviation gauge), each to its nearest point
+    /// of the trimmed face, signed by the outward normal; `within` counts those within `tolerance`
+    /// (nil: the solid's effective tolerance).
+    public func pointsDeviation(_ face: Int, _ points: [SIMD3<Double>], tolerance: Double? = nil) throws -> FaceDeviation {
+        var raw = CadaclysmBlacksmithDeviation()
+        if !cadaclysm_blacksmith_points_deviation(try h(), try index32(face, "points_deviation: face"), flatPoints(points), points.count,
+                                                  unsetTolerance(tolerance), &raw) {
+            throw failure("points_deviation")
+        }
+        return FaceDeviation(raw)
+    }
+
+    /// How far face `face` stands off `other`'s face `otherFace` (NX's deviation gauge): a
+    /// `samples` x `samples` grid of the first face measured to the second, with the largest
+    /// angle between their normals; `within` counts those within `tolerance` (nil: the bodies'
+    /// effective tolerance).
+    public func facesDeviation(_ face: Int, _ other: Solid, _ otherFace: Int, samples: Int = 32,
+                               tolerance: Double? = nil) throws -> FaceDeviation {
+        var raw = CadaclysmBlacksmithDeviation()
+        if !cadaclysm_blacksmith_faces_deviation(try h(), try index32(face, "faces_deviation: face"), try other.h(),
+                                                 try index32(otherFace, "faces_deviation: other_face"),
+                                                 try index32(samples, "faces_deviation: samples"), unsetTolerance(tolerance), &raw) {
+            throw failure("faces_deviation")
+        }
+        return withExtendedLifetime(other) { FaceDeviation(raw) }
+    }
+
+    /// Face `face`'s tangent plane at `t` (0 to 1) along its edge `edge` (Onshape's
+    /// `evFaceTangentPlaneAtEdge`): see `EdgeTangentPlane`.
+    public func faceTangentPlaneAtEdge(_ face: Int, _ edge: Int, t: Double = 0.5) throws -> EdgeTangentPlane {
+        var raw = CadaclysmBlacksmithEdgeTangentPlane()
+        if !cadaclysm_blacksmith_face_tangent_plane_at_edge(try h(), try index32(face, "face_tangent_plane_at_edge: face"),
+                                                            try index32(edge, "face_tangent_plane_at_edge: edge"), t, &raw) {
+            throw failure("face_tangent_plane_at_edge")
+        }
+        return EdgeTangentPlane(raw)
+    }
+
+    /// `faceTangentPlaneAtEdge` for an `Edge` read off this solid.
+    public func faceTangentPlaneAtEdge(_ face: Int, _ edge: Edge, t: Double = 0.5) throws -> EdgeTangentPlane {
+        try faceTangentPlaneAtEdge(face, edge.index, t: t)
     }
 }
 
@@ -15098,6 +20309,37 @@ public func projectedOutline(_ solids: [Solid], _ options: HlrOptions = HlrOptio
     return try Profile.list(list, "projected_outline")
 }
 
+/// What `spunProfile` gives: the closed `profiles` (outer loops counter-clockwise, holes
+/// clockwise), the worst distance of a fitted piece from the exact outline (`deviation`, 0 when
+/// nothing was fitted) and how many pieces were `fitted`.
+public struct SpunProfile {
+    public let profiles: [Profile]
+    public let deviation: Double
+    public let fitted: Int
+}
+
+/// The spun profile of `solids` about `axis` (a point on it and its direction; Fusion's
+/// `createSpunProfile`): the region the bodies sweep when spun about the axis, cut by the half
+/// plane through the axis toward `toward`. Profile x is the distance from the axis, y the height
+/// along it from the axis point. Plane, cylinder, cone, sphere and torus faces and line and circle
+/// edges give exact lines, arcs and hyperbolas; free-form folds are fitted within `tolerance` (nil:
+/// a millionth of the outline's size). Throws for no solids or a `toward` along the axis.
+public func spunProfile(_ solids: [Solid], _ axis: (origin: SIMD3<Double>, direction: SIMD3<Double>), toward: SIMD3<Double>,
+                        tolerance: Double? = nil) throws -> SpunProfile {
+    let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+    let ax = axisValues(axis)
+    let to = xyz(toward)
+    var deviation = 0.0
+    var fitted: UInt32 = 0
+    let list = withExtendedLifetime(solids) {
+        handles.withUnsafeBufferPointer { hs in
+            cadaclysm_blacksmith_spun_profile(hs.baseAddress, hs.count, ax, to, unsetTolerance(tolerance), &deviation, &fitted)
+        }
+    }
+    let profiles = try Profile.list(list, "spun_profile")
+    return SpunProfile(profiles: profiles, deviation: deviation, fitted: Int(fitted))
+}
+
 /// How an SVG draws hidden lines (`writeSvgText(_:options:hidden:)`): every line (`.drawn`), only
 /// what is seen, the solids hiding one another (`.removed`), or that and the hidden lines dashed
 /// in a `solid-<i>-hidden` group (`.dashed`).
@@ -15236,6 +20478,16 @@ public func dxfProfiles(_ text: String, tolerance: Double? = nil) throws -> [Pro
     try Profile.list(cadaclysm_blacksmith_dxf_profiles(text, tolerance ?? 0), "dxf_profiles")
 }
 
+/// An SVG file's closed shapes as profiles: its paths (lines, cubic and quadratic Beziers and
+/// elliptical arcs, absolute and relative), rectangles (rounded too), circles, ellipses and
+/// polygons, each with its groups' transforms, every curve exact, y flipped so the drawing reads
+/// upright -- chained and nested as `dxfProfiles` does, in the file's user units. `tolerance`
+/// nil: the effective tolerance over the drawing's extents. Throws for text with no `<svg>`
+/// element, or a path or transform that cannot be read.
+public func svgProfiles(_ text: String, tolerance: Double? = nil) throws -> [Profile] {
+    try Profile.list(cadaclysm_blacksmith_svg_profiles(text, tolerance ?? 0), "svg_profiles")
+}
+
 // MARK: - Profile toolkit
 
 /// Where a point lies against a closed profile (`Profile.contains`), valued as the C constants
@@ -15278,6 +20530,28 @@ public enum OffsetCorner: UInt32, CaseIterable {
     case smooth = 2
     /// A line across.
     case chamfer = 3
+}
+
+/// How `Solid.evolved` treats the spine's corners, valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_EVOLVED_SHARP`, `_ROUND`). Python's join names.
+public enum EvolvedJoin: UInt32, CaseIterable {
+    /// The spine's corners mitred at every offset.
+    case sharp = 0
+    /// The corners the offset pulls apart rounded by it.
+    case round = 1
+}
+
+/// One branch of a region's medial axis (`Profile.medialAxis`): `points` along it end to end, each
+/// on the axis to rounding, `radii` the distance to the boundary at each, `curve` a cubic spline
+/// through them (a one-segment open profile) and `error` the largest distance from a point to it;
+/// `closed` for a branch that closes on itself (the axis of a ring), whose last point repeats its
+/// first.
+public struct MedialBranch {
+    public let points: [SIMD2<Double>]
+    public let radii: [Double]
+    public let curve: Profile
+    public let error: Double
+    public let closed: Bool
 }
 
 /// How `Profile.offsetOpen` ends an open chain, valued as the C constants
@@ -15675,8 +20949,17 @@ public final class PolygonSet: CustomStringConvertible {
 
     /// Each polygon as a straight-sided `Profile` with its holes -- the outer loop
     /// counter-clockwise, holes clockwise -- ready to extrude, revolve or combine exactly.
-    public func toProfiles() throws -> [Profile] {
-        try Profile.list(cadaclysm_blacksmith_polygon_set_profiles(try h()), "polygon_set_profiles")
+    ///
+    /// `arcTolerance` finds the arcs again: each run of three or more sides whose corners lie on
+    /// one circle within it (a buffer's round ends and joins, a ring sampled from a circle) becomes
+    /// one exact arc through the run's ends, so an extrusion has one cylinder face where it had a
+    /// wall a side. A polygon whose arcs would make its loops cross keeps its sides. 0: straight
+    /// sides. Throws (`polygon_set_profiles_arcs: ...`) for a tolerance negative or not finite.
+    public func toProfiles(arcTolerance: Double = 0) throws -> [Profile] {
+        if arcTolerance == 0 {
+            return try Profile.list(cadaclysm_blacksmith_polygon_set_profiles(try h()), "polygon_set_profiles")
+        }
+        return try Profile.list(cadaclysm_blacksmith_polygon_set_profiles_arcs(try h(), arcTolerance), "polygon_set_profiles_arcs")
     }
 }
 
@@ -15716,6 +20999,56 @@ public enum HemKind: UInt32, CaseIterable {
     case double = 5
 }
 
+/// What a jog's offset measures (`Solid.sheetJog`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_JOG_FACES` ... `_OVERALL`). Python's dimensions.
+public enum JogDimension: UInt32, CaseIterable {
+    /// Face to face.
+    case faces = 0
+    /// The clear gap.
+    case inside = 1
+    /// Outside to outside.
+    case overall = 2
+}
+
+/// How closed corners meet (`Solid.sheetCloseCorners`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_CLOSURE_BUTT` ... `_UNDERLAP`). Python's closures.
+public enum SheetClosure: UInt32, CaseIterable {
+    /// Each wall to the other's inner face, less the gap.
+    case butt = 0
+    /// The first wall covers the other's end.
+    case overlap = 1
+    /// The second wall covers the first's end.
+    case underlap = 2
+}
+
+/// How a flat's convex corners are broken (`FlatPattern.trim`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_BREAK_NONE` ... `_CHAMFER`). Python's breaks.
+public enum CornerBreak: UInt32, CaseIterable {
+    case none = 0
+    case fillet = 1
+    case chamfer = 2
+}
+
+/// A formed feature's tool (`Solid.sheetForm`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_FORM_LOUVRE` ... `_PUNCH`). Python's `FORM_KINDS`. `sheetForm` takes
+/// the first five; `gusset` and `punch` only read back from `FlatPattern.forms`.
+public enum FormKind: UInt32, CaseIterable {
+    /// A hood lanced along one long side.
+    case louvre = 0
+    /// A spherical cap, `width` across.
+    case dimple = 1
+    /// A rounded rectangle, `radius` its corners.
+    case emboss = 2
+    /// A bridge lanced along both sides, `radius` its legs' run (0: the depth).
+    case lance = 3
+    /// A round bead along a straight run, its ends rounded.
+    case rib = 4
+    /// A gusset pressed across a bend (`Solid.sheetGusset`).
+    case gusset = 5
+    /// A form punched by a tool body (`Solid.sheetPunch`).
+    case punch = 6
+}
+
 /// Which edges `Solid.filletRule` rounds of those its faces pick, valued as the C constants
 /// (`CADACLYSM_BLACKSMITH_EDGE_RULE_ALL` ... `_CONVEX`). Python's rules.
 public enum EdgeRule: UInt32, CaseIterable {
@@ -15742,10 +21075,13 @@ public struct SheetRule: Equatable, CustomStringConvertible {
     public var corner: SheetCorner
     public var cornerSize: Double
     public var miterGap: Double
+    /// Where set, `Solid.flatPattern` lays each bend at the table's allowance, deduction or
+    /// K-factor instead of `kFactor`.
+    public var bendTable: BendTable?
 
     public init(_ thickness: Double, bendRadius: Double? = nil, kFactor: Double = 0.44, relief: SheetRelief = .rectangular,
                 reliefWidth: Double = 0, reliefDepth: Double = 0, corner: SheetCorner = .round, cornerSize: Double = 0,
-                miterGap: Double = 0) {
+                miterGap: Double = 0, bendTable: BendTable? = nil) {
         self.thickness = thickness
         self.bendRadius = bendRadius
         self.kFactor = kFactor
@@ -15755,6 +21091,15 @@ public struct SheetRule: Equatable, CustomStringConvertible {
         self.corner = corner
         self.cornerSize = cornerSize
         self.miterGap = miterGap
+        self.bendTable = bendTable
+    }
+
+    /// The rule for gauge `gauge` of `table` (a built-in material, `"steel"`, `"stainless"` or
+    /// `"aluminium"`, or a `GaugeTable`'s CSV or JSON text): its thickness, bend radius and
+    /// K-factor, the rest the defaults. Throws (`gauge_count: ...` / `gauge_rule: ...`) for a
+    /// table that does not read and a gauge it does not list.
+    public static func gauge(_ table: String, _ gauge: String) throws -> SheetRule {
+        try GaugeTable(table).rule(gauge)
     }
 
     var raw: CadaclysmBlacksmithSheetRule {
@@ -15781,6 +21126,108 @@ public struct SheetRule: Equatable, CustomStringConvertible {
         return SheetRule(r.thickness, bendRadius: r.bend_radius, kFactor: r.k_factor, relief: SheetRelief(rawValue: r.relief) ?? .rectangular,
                          reliefWidth: r.relief_width, reliefDepth: r.relief_depth, corner: SheetCorner(rawValue: r.corner) ?? .round,
                          cornerSize: r.corner_size, miterGap: r.miter_gap)
+    }
+}
+
+/// A bend table's and a bend override's kind, valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_BEND_ALLOWANCE` ... `_K_FACTOR`). Python's `BEND_KINDS`.
+public enum BendKind: UInt32, CaseIterable {
+    /// The bend zone's flat width.
+    case allowance = 0
+    /// What the flat loses against the two flanges' outside lengths.
+    case deduction = 1
+    /// The neutral layer `K T` past the inner face.
+    case kFactor = 2
+}
+
+/// A bend table (CSV or JSON text): a bend's allowance, deduction or K-factor by sheet thickness,
+/// inner radius and bend angle, interpolated linearly between the rows. CSV: a header row of
+/// `thickness`, `radius`, `angle` (radians; or `angle_deg` in degrees; optional in a K-factor
+/// table) and one value column named `allowance`, `deduction` or `k_factor`, then a row per
+/// entry. JSON: `{"kind": "deduction", "rows": [...]}`. Set it on a `SheetRule` (or pass it to
+/// `Solid.flatPattern`) and the flat lays each bend at the table's value.
+public struct BendTable: Equatable, CustomStringConvertible {
+    /// The table's text.
+    public let text: String
+    /// What its value column holds.
+    public let kind: BendKind
+
+    /// The table `text` holds. Throws (`bend_table_kind: ...`) for text that does not read.
+    public init(_ text: String) throws {
+        let code = cadaclysm_blacksmith_bend_table_kind(text)
+        guard code >= 0, let kind = BendKind(rawValue: UInt32(code)) else { throw failure("bend_table_kind") }
+        self.text = text
+        self.kind = kind
+    }
+
+    /// A table of `kind` from `(thickness, radius, angle, value)` rows, the angle in radians.
+    public static func fromRows(_ kind: BendKind, _ rows: [(Double, Double, Double, Double)]) throws -> BendTable {
+        let names: [BendKind: String] = [.allowance: "allowance", .deduction: "deduction", .kFactor: "k_factor"]
+        var text = "thickness,radius,angle,\(names[kind]!)\n"
+        for row in rows {
+            text += "\(row.0),\(row.1),\(row.2),\(row.3)\n"
+        }
+        return try BendTable(text)
+    }
+
+    /// What the table gives a bend turned `angle` (radians) at inner `radius` in sheet
+    /// `thickness` thick: `(allowance, deduction, kFactor)`. Throws (`bend_table_lookup: ...`)
+    /// past what the table lists.
+    public func lookup(_ thickness: Double, _ radius: Double, _ angle: Double) throws -> (allowance: Double, deduction: Double, kFactor: Double) {
+        var out = [Double](repeating: 0, count: 3)
+        guard cadaclysm_blacksmith_bend_table_lookup(text, thickness, radius, angle, &out) else { throw failure("bend_table_lookup") }
+        return (out[0], out[1], out[2])
+    }
+
+    public var description: String { "BendTable(\(kind), \(text.debugDescription))" }
+}
+
+/// One bend's own allowance, deduction or K-factor for `Solid.flatPattern`: `face` either
+/// cylinder face of the bend (`BendInfo.aFace` or `bFace`), `kind` what `value` is.
+public struct BendOverride: Equatable {
+    public var face: Int
+    public var kind: BendKind
+    public var value: Double
+
+    public init(_ face: Int, _ kind: BendKind, _ value: Double) {
+        self.face = face
+        self.kind = kind
+        self.value = value
+    }
+}
+
+/// A material's gauge table: a built-in material (`"steel"`: Manufacturers' Standard Gauge, bend
+/// radius `T`, K 0.44; `"stainless"`: US Standard, `T`, 0.45; `"aluminium"`: Brown & Sharpe,
+/// `1.5 T`, 0.43; gauges 3 to 30 in millimetres) or CSV (`gauge`, `thickness`, optional
+/// `bend_radius`, `k_factor`) or JSON (`{"material": ..., "gauges": [...]}`) text.
+public struct GaugeTable: Equatable {
+    /// The table as given.
+    public let table: String
+    /// The gauges, in the table's order.
+    public let names: [String]
+
+    /// The table `table` names, its gauges read in its order. Throws (`gauge_count: ...`) for
+    /// one that does not read.
+    public init(_ table: String) throws {
+        let n = cadaclysm_blacksmith_gauge_count(table)
+        guard n >= 0 else { throw failure("gauge_count") }
+        var names: [String] = []
+        for i in 0..<UInt32(n) {
+            guard let raw = cadaclysm_blacksmith_gauge_name(table, i) else { throw failure("gauge_name") }
+            defer { cadaclysm_blacksmith_string_free(raw) }
+            names.append(String(cString: raw))
+        }
+        self.table = table
+        self.names = names
+    }
+
+    /// The rule for gauge `gauge` (`"16"`, `"16ga"` and `"16 gauge"` alike): its thickness, bend
+    /// radius and K-factor, the rest the defaults. Throws (`gauge_rule: ...`) for a gauge the
+    /// table does not list.
+    public func rule(_ gauge: String) throws -> SheetRule {
+        var r = CadaclysmBlacksmithSheetRule()
+        guard cadaclysm_blacksmith_gauge_rule(table, gauge, &r) else { throw failure("gauge_rule") }
+        return SheetRule(r.thickness, bendRadius: r.bend_radius, kFactor: r.k_factor)
     }
 }
 
@@ -15894,6 +21341,18 @@ public struct Bend: Equatable, CustomStringConvertible {
     public var description: String { "Bend(\(line.start) -> \(line.end), angle=\(angle), radius=\(radius))" }
 }
 
+/// A formed feature of a flat pattern (`FlatPattern.forms`): its `kind`, its `centre` and its
+/// footprint seen from the flat's top (`outline`, a closed ring of points), in the flat's plane;
+/// `lanced` where the press cuts the sheet (louvres and lances).
+public struct FlatForm: Equatable, CustomStringConvertible {
+    public let kind: FormKind
+    public let centre: SIMD2<Double>
+    public let outline: [SIMD2<Double>]
+    public let lanced: Bool
+
+    public var description: String { "FlatForm(\(kind), centre=\(centre), \(outline.count) points\(lanced ? ", lanced" : ""))" }
+}
+
 private func line2(_ v: (Double, Double, Double, Double)) -> (start: SIMD2<Double>, end: SIMD2<Double>) {
     (SIMD2(v.0, v.1), SIMD2(v.2, v.3))
 }
@@ -15915,6 +21374,8 @@ public final class FlatPattern: CustomStringConvertible {
     public let frame: Frame
     public let bends: [FlatBend]
     public let foldBends: [Bend]
+    /// The formed features' footprints, in the flat's own plane.
+    public let forms: [FlatForm]
 
     init(_ raw: OpaquePointer?) throws {
         let h = try checked(raw, "flat_pattern")
@@ -15933,8 +21394,20 @@ public final class FlatPattern: CustomStringConvertible {
                 if !cadaclysm_blacksmith_flat_pattern_fold_bend(h, i, &b) { throw failure("flat_pattern_fold_bend") }
                 folds.append(Bend(b))
             }
+            var shapes: [FlatForm] = []
+            for i in 0..<cadaclysm_blacksmith_flat_pattern_form_count(h) {
+                var g = CadaclysmBlacksmithFlatForm()
+                if !cadaclysm_blacksmith_flat_pattern_form(h, i, &g) { throw failure("flat_pattern_form") }
+                guard let kind = FormKind(rawValue: g.kind) else { throw BuildError("flat_pattern_form: kind \(g.kind) is not a FormKind") }
+                let n = Int(cadaclysm_blacksmith_flat_pattern_form_point_count(h, i))
+                var xy = [Double](repeating: 0, count: max(2 * n, 1))
+                if !cadaclysm_blacksmith_flat_pattern_form_outline(h, i, &xy) { throw failure("flat_pattern_form_outline") }
+                shapes.append(FlatForm(kind: kind, centre: SIMD2(g.centre.0, g.centre.1), outline: (0..<n).map { SIMD2(xy[2 * $0], xy[2 * $0 + 1]) },
+                                       lanced: g.lanced != 0))
+            }
             bends = zones
             foldBends = folds
+            forms = shapes
         } catch {
             cadaclysm_blacksmith_flat_pattern_free(h)
             throw error
@@ -15966,6 +21439,30 @@ public final class FlatPattern: CustomStringConvertible {
     /// The flat's outline, in the frame's plane.
     public var profile: Profile {
         get throws { try Profile(cadaclysm_blacksmith_flat_pattern_profile(try h()), "flat_pattern_profile") }
+    }
+
+    /// The flat blank with formed features left standing, for a form that is not flattened:
+    /// `forms` indices into `forms` (nil: every form but the gussets). `body` stays the plain
+    /// blank. Throws (`flat_pattern_formed_body: ...`) for an index out of range and a gusset,
+    /// which crosses a bend and cannot stand on the flat.
+    public func formedBody(_ forms: [Int]? = nil, tolerance: Double? = nil) throws -> Solid {
+        if let forms, forms.isEmpty {
+            throw BuildError("flat_pattern_formed_body: forms: none listed (nil for every form)")
+        }
+        let which = try indices32(forms ?? [], "flat_pattern_formed_body: forms")
+        return try Solid(cadaclysm_blacksmith_flat_pattern_formed_body(try h(), which, which.count, unsetTolerance(tolerance)),
+                         "flat_pattern_formed_body")
+    }
+
+    /// The flat trimmed for the blank, as a new flat pattern: a corner `relief` (`reliefSize`
+    /// across, 0 the rule's corner size) wherever two bend zones end at a corner, and every convex
+    /// corner between two straight sides off the bend zones broken by `cornerBreak` (`breakSize`
+    /// the radius or the leg). The bends, the forms and the folded part are kept. Throws
+    /// (`flat_pattern_trim: ...`) for a size not positive.
+    public func trim(relief: SheetCorner = .round, reliefSize: Double = 0, cornerBreak: CornerBreak = .none, breakSize: Double = 0,
+                     tolerance: Double? = nil) throws -> FlatPattern {
+        try FlatPattern(cadaclysm_blacksmith_flat_pattern_trim(try h(), relief.rawValue, reliefSize, cornerBreak.rawValue, breakSize,
+                                                               unsetTolerance(tolerance)))
     }
 
     /// The flat pattern alone as DXF R2000 text in `units` (as `Page` takes them): the outline on
@@ -16265,6 +21762,82 @@ extension Solid {
         try sheetChamfer(edges.map(\.index), distance, rule, tolerance: tolerance)
     }
 
+    /// A jog on flat broad face `face` along the line through the two points `line`: the material
+    /// beyond the line (away from the part's largest face) set `offset` off the wall -- towards the
+    /// side `face` looks to when positive -- by two bends of `rule`'s radius turned `angle` (0: a
+    /// right angle; at most a right angle) and back. `dimension` says what the offset measures.
+    /// With `fixedLength` the far wall's end stays where it was and the flat grows by what the jog
+    /// takes; otherwise the flat keeps its length. Throws (`sheet_jog: ...`) for a bend, a hole or
+    /// a form in the jog and an offset less than the two bends need.
+    public func sheetJog(_ face: Int, _ line: (SIMD3<Double>, SIMD3<Double>), _ offset: Double, _ rule: SheetRule, angle: Double = 0,
+                         dimension: JogDimension = .faces, fixedLength: Bool = false, tolerance: Double? = nil) throws -> Solid {
+        let (a, b) = line
+        var r = rule.raw
+        return try Solid(cadaclysm_blacksmith_sheet_jog(try h(), try index32(face, "sheet_jog: face"), [a.x, a.y, a.z, b.x, b.y, b.z],
+                                                        offset, angle, dimension.rawValue, fixedLength, &r, unsetTolerance(tolerance)),
+                         "sheet_jog")
+    }
+
+    /// Closed corners: where two right-angle flanges off one wall meet square, each flange's wall
+    /// runs on along its edge to meet the other as `closure` says, `gap` apart (0: `rule`'s miter
+    /// gap). With no `faces` every such corner is closed, the earlier bend's flange the first wall;
+    /// otherwise only the corners of the flanges whose broad faces are listed. Throws
+    /// (`sheet_close_corners: ...`) for no corner to close and a flange that carries further bends.
+    public func sheetCloseCorners(_ rule: SheetRule, closure: SheetClosure = .butt, faces: [Int] = [], gap: Double = 0,
+                                  tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(faces, "sheet_close_corners: faces")
+        var r = rule.raw
+        return try Solid(cadaclysm_blacksmith_sheet_close_corners(try h(), which, which.count, closure.rawValue, gap, &r,
+                                                                  unsetTolerance(tolerance)),
+                         "sheet_close_corners")
+    }
+
+    /// A formed feature from the library pressed into flat broad face `face`, centred at `point`,
+    /// its length along `direction`: `width` across (a dimple's diameter, a rib's chord), `depth`
+    /// > 0 out of the face, < 0 into it, `length` a louvre's, an emboss's and a lance's length or a
+    /// rib's straight run, `radius` an emboss's corners or a lance's legs' run (0: the depth). The
+    /// form unfolds with its wall and `FlatPattern.forms` lists its footprint. Throws
+    /// (`sheet_form: ...`) for a size the sheet cannot make and a form that crosses a bend, a hole,
+    /// the outline or another form.
+    public func sheetForm(_ face: Int, _ point: SIMD3<Double>, _ direction: SIMD3<Double>, _ kind: FormKind, _ rule: SheetRule,
+                          width: Double, depth: Double, length: Double = 0, radius: Double = 0, tolerance: Double? = nil) throws -> Solid {
+        var r = rule.raw
+        return try Solid(cadaclysm_blacksmith_sheet_form(try h(), try index32(face, "sheet_form: face"), [point.x, point.y, point.z],
+                                                         [direction.x, direction.y, direction.z], kind.rawValue, length, width, depth,
+                                                         radius, &r, unsetTolerance(tolerance)),
+                         "sheet_form")
+    }
+
+    /// Stiffening gussets pressed across the bend whose face is `face` (either cylinder): the
+    /// first `at` along the bend's line, then `count - 1` more every `spacing`. Each is `width`
+    /// across its foot and pushes the bend's outside corner in by `depth`; its sides lean `draft`
+    /// (radians), or with `rounded` its crest is a half-round of the width. The part stays sheet
+    /// metal: the flat pattern keeps the plain blank and outlines each gusset's footprint across
+    /// the bend zone. Throws (`sheet_gusset: ...`) for a face that is not a bend's, a depth that
+    /// does not push the bend in, a gusset past the bend's end or one whose legs leave the walls.
+    public func sheetGusset(_ face: Int, _ at: Double, _ rule: SheetRule, width: Double, depth: Double, draft: Double = 0,
+                            rounded: Bool = false, count: Int = 1, spacing: Double = 0, tolerance: Double? = nil) throws -> Solid {
+        guard count >= 1 else { throw BuildError("sheet_gusset: count must be at least 1") }
+        var r = rule.raw
+        return try Solid(cadaclysm_blacksmith_sheet_gusset(try h(), try index32(face, "sheet_gusset: face"), at, width, depth, draft, rounded,
+                                                           try index32(count, "sheet_gusset: count"), spacing, &r, unsetTolerance(tolerance)),
+                         "sheet_gusset")
+    }
+
+    /// A form punched into flat broad face `face` by the tool body `tool`, standing on that face
+    /// and pressing out of it: the sheet takes the tool's shape at the sheet's thickness, and each
+    /// of the tool's faces in `removal` is cut open. The form unfolds with its wall and
+    /// `FlatPattern.forms` lists it as `.punch`; `FlatPattern.formedBody` leaves it standing on
+    /// the flat. Throws (`sheet_punch: ...`) for a tool that does not touch the face, a removal
+    /// face out of range and a form that crosses a bend or the outline.
+    public func sheetPunch(_ face: Int, _ tool: Solid, _ rule: SheetRule, removal: [Int] = [], tolerance: Double? = nil) throws -> Solid {
+        let which = try indices32(removal, "sheet_punch: removal")
+        var r = rule.raw
+        return try Solid(cadaclysm_blacksmith_sheet_punch(try h(), try index32(face, "sheet_punch: face"), try tool.h(), which, which.count,
+                                                          &r, unsetTolerance(tolerance)),
+                         "sheet_punch")
+    }
+
     /// Whether the body is sheet metal: two broad sides of constant thickness, flat faces and
     /// cylindrical bends, side faces one thickness wide.
     public func isSheetMetal(tolerance: Double? = nil) throws -> Bool {
@@ -16275,7 +21848,7 @@ extension Solid {
     /// a body that is not sheet metal.
     public func sheetBendFaces(tolerance: Double? = nil) throws -> [Int] {
         let h = try h()
-        var out = [UInt32](repeating: 0, count: Swift.max(try faces, 1))
+        var out = [UInt32](repeating: 0, count: Swift.max(try faceCount, 1))
         let n = cadaclysm_blacksmith_sheet_bend_faces(h, unsetTolerance(tolerance), &out)
         if n < 0 { throw failure("sheet_bend_faces") }
         return out.prefix(Int(n)).map { Int($0) }
@@ -16296,13 +21869,37 @@ extension Solid {
     }
 
     /// The body unfolded from flat broad face `fixedFace` under `rule`: every bend laid flat at its
-    /// allowance `|angle| (R + K T)`. Throws (`flat_pattern: ...`) for a body that is not sheet
-    /// metal, a face that is not a flat broad face, a rule thickness not the body's, and a flat
-    /// that overlaps itself.
-    public func flatPattern(_ fixedFace: Int, _ rule: SheetRule, tolerance: Double? = nil) throws -> FlatPattern {
+    /// allowance `|angle| (R + K T)` -- or at the bend table's value (`bendTable`, else the
+    /// rule's), and a bend's own `overrides` over both. Throws (`flat_pattern: ...`, or
+    /// `flat_pattern_with: ...` with a table or overrides) for a body that is not sheet metal, a
+    /// face that is not a flat broad face, a rule thickness not the body's, a flat that overlaps
+    /// itself, a bend the table does not cover and a value that puts a bend's neutral layer
+    /// outside the sheet.
+    public func flatPattern(_ fixedFace: Int, _ rule: SheetRule, tolerance: Double? = nil, bendTable: BendTable? = nil,
+                            overrides: [BendOverride] = []) throws -> FlatPattern {
         var r = rule.raw
-        return try FlatPattern(cadaclysm_blacksmith_flat_pattern(try h(), try index32(fixedFace, "flat_pattern: fixed_face"), &r,
-                                                                 unsetTolerance(tolerance)))
+        let face = try index32(fixedFace, "flat_pattern: fixed_face")
+        let table = bendTable ?? rule.bendTable
+        if table == nil && overrides.isEmpty {
+            return try FlatPattern(cadaclysm_blacksmith_flat_pattern(try h(), face, &r, unsetTolerance(tolerance)))
+        }
+        var rows = try overrides.map { o -> CadaclysmBlacksmithBendOverride in
+            var row = CadaclysmBlacksmithBendOverride()
+            row.face = try index32(o.face, "flat_pattern: override face")
+            row.kind = o.kind.rawValue
+            row.value = o.value
+            return row
+        }
+        if rows.isEmpty { rows.append(CadaclysmBlacksmithBendOverride()) }   // a real pointer; the count says none
+        let count = overrides.count
+        let solid = try h()
+        let raw: OpaquePointer?
+        if let table {
+            raw = cadaclysm_blacksmith_flat_pattern_with(solid, face, &r, table.text, &rows, count, unsetTolerance(tolerance))
+        } else {
+            raw = cadaclysm_blacksmith_flat_pattern_with(solid, face, &r, nil, &rows, count, unsetTolerance(tolerance))
+        }
+        return try FlatPattern(raw)
     }
 
     /// Faces `faces` (nil: all) laid flat in the xy plane -- Rhino's `Unroller`. Planes, cylinders
@@ -16425,6 +22022,179 @@ extension Page {
     }
 }
 
+/// `options` (a JSON object text, nil or `{}` for none) with `"kind"` merged in first.
+private func withKind(_ kind: String, _ options: String?) -> String { withKey("kind", kind, options) }
+
+/// `options` (a JSON object text, nil or `{}` for none) with `"key": value` merged in first,
+/// `value` as an escaped JSON string.
+private func withKey(_ key: String, _ value: String, _ options: String?) -> String {
+    let quoted = jsonString(value)
+    let rest = (options ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+    if rest.isEmpty || rest == "{}" { return "{\"\(key)\":\(quoted)}" }
+    guard rest.hasPrefix("{") else { return rest }
+    return "{\"\(key)\":\(quoted)," + rest.dropFirst()
+}
+
+/// Owned PDF bytes copied out and released with `bytes_free`; nil is the refusal `last_error` names.
+private func takenBytes(_ raw: UnsafeMutablePointer<UInt8>?, _ len: Int, _ what: String) throws -> [UInt8] {
+    guard let raw else { throw failure(what) }
+    defer { cadaclysm_blacksmith_bytes_free(raw, len) }
+    return Array(UnsafeBufferPointer(start: raw, count: len))
+}
+
+extension Page {
+    private func pageCount(_ n: Int32, _ what: String) throws -> Int {
+        if n < 0 { throw failure(what) }
+        return Int(n)
+    }
+
+    /// `solids`' orthographic view placed on the page (Python's `Page.add_model_view`).
+    /// `options` is C's JSON object text -- `view` (`"front"` default, `"top"`, ...), `at`
+    /// `[x, y]`, `scale`, `tolerance`, ... -- nil takes every default. Returns the view's number.
+    /// Throws `BuildError` (`page_add_model_view: ...`) on a refusal.
+    @discardableResult
+    public func addModelView(_ solids: [Solid], options: String? = nil) throws -> Int {
+        let page = try h()
+        let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+        let n = withExtendedLifetime(solids) {
+            withOptionalText(options) { cadaclysm_blacksmith_page_add_model_view(page, handles, handles.count, $0) }
+        }
+        return try pageCount(n, "page_add_model_view")
+    }
+
+    /// A view derived from view `parent`: `kind` (`"projected"`, `"section"`, `"detail"`,
+    /// `"auxiliary"`, ...) is merged into `options`, a JSON object text. Returns the view's number.
+    /// Throws `BuildError` (`page_add_derived_view: ...`) on a refusal.
+    @discardableResult
+    public func addDerivedView(_ parent: Int, _ kind: String, options: String? = nil) throws -> Int {
+        let page = try h()
+        let n = withKind(kind, options).withCString { cadaclysm_blacksmith_page_add_derived_view(page, Int32(parent), $0) }
+        return try pageCount(n, "page_add_derived_view")
+    }
+
+    /// Breaks `view` between `start` and `end` along `axis` (`"x"` or `"y"`), leaving `gap` paper
+    /// millimetres. Returns 0. Throws `BuildError` (`page_add_view_break: ...`) on a refusal.
+    @discardableResult
+    public func addViewBreak(_ view: Int, start: Double, end: Double, axis: String = "x", gap: Double = 6.0) throws -> Int {
+        let page = try h()
+        let quoted = "\"" + axis.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+        let json = "{\"axis\":\(quoted),\"from\":\(start),\"to\":\(end),\"gap\":\(gap)}"
+        let n = json.withCString { cadaclysm_blacksmith_page_add_view_break(page, Int32(view), $0) }
+        return try pageCount(n, "page_add_view_break")
+    }
+
+    /// A dimension of `kind` (`"horizontal"`, `"vertical"`, `"angular"`, `"auto"`, ...) on `view`;
+    /// `options` is a JSON object text. Returns how many were added. Throws `BuildError`
+    /// (`page_add_dimension: ...`) on a refusal.
+    @discardableResult
+    public func addDimension(_ view: Int, _ kind: String, options: String? = nil) throws -> Int {
+        let page = try h()
+        let n = withKind(kind, options).withCString { cadaclysm_blacksmith_page_add_dimension(page, Int32(view), $0) }
+        return try pageCount(n, "page_add_dimension")
+    }
+
+    /// `sketch`'s dimensional constraints placed on `view` as drawing dimensions; `options` is a
+    /// JSON object text (`{"driven":true}` adds the driven ones too). Returns how many were added.
+    /// Throws `BuildError` (`page_add_sketch_dimensions: ...`) on a refusal.
+    @discardableResult
+    public func addSketchDimensions(_ view: Int, _ sketch: Sketch, options: String? = nil) throws -> Int {
+        let page = try h(), sk = try sketch.h()
+        let n = withExtendedLifetime(sketch) {
+            withOptionalText(options) { cadaclysm_blacksmith_page_add_sketch_dimensions(page, Int32(view), sk, $0) }
+        }
+        return try pageCount(n, "page_add_sketch_dimensions")
+    }
+
+    /// A table of `view`'s holes, each tagged on the view. Returns the number of holes. Throws
+    /// `BuildError` (`page_add_hole_table: ...`) on a refusal.
+    @discardableResult
+    public func addHoleTable(_ view: Int, options: String? = nil) throws -> Int {
+        let page = try h()
+        let n = withOptionalText(options) { cadaclysm_blacksmith_page_add_hole_table(page, Int32(view), $0) }
+        return try pageCount(n, "page_add_hole_table")
+    }
+
+    /// Paper, a frame and a title block (Python's `Page.set_paper`): `options` is C's JSON
+    /// object text -- `size` (`"iso-a4"`, `"ansi-b"`, ...), `orientation`, `title_block`
+    /// `{"fields": {...}}`, ... -- nil for the defaults. Throws `BuildError`
+    /// (`page_set_paper: ...`) on a refusal.
+    @discardableResult
+    public func setPaper(_ options: String? = nil) throws -> Page {
+        let page = try h()
+        guard withOptionalText(options, { cadaclysm_blacksmith_page_set_paper(page, $0) }) else {
+            throw failure("page_set_paper")
+        }
+        return self
+    }
+
+    /// Defines or restyles layer `name`: `options` is a JSON object text (`colour` `[r, g, b]`,
+    /// `weight` mm, `linetype`). Throws `BuildError` (`page_set_layer: ...`) on a refusal.
+    @discardableResult
+    public func setLayer(_ name: String, options: String? = nil) throws -> Page {
+        let page = try h()
+        guard withKey("name", name, options).withCString({ cadaclysm_blacksmith_page_set_layer(page, $0) }) else {
+            throw failure("page_set_layer")
+        }
+        return self
+    }
+
+    /// Annotations of `kind` (`"note"`, `"balloon"`, `"gdt"`, `"datum"`, `"surface_finish"`,
+    /// `"centre_marks"`, ...) on view `view`, or loose on the sheet with `view` -1; `options` is a
+    /// JSON object text. Returns how many were added. Throws `BuildError`
+    /// (`page_add_annotation: ...`) on a refusal.
+    @discardableResult
+    public func addAnnotation(_ view: Int, _ kind: String, options: String? = nil) throws -> Int {
+        let page = try h()
+        let n = withKind(kind, options).withCString { cadaclysm_blacksmith_page_add_annotation(page, Int32(view), $0) }
+        return try pageCount(n, "page_add_annotation")
+    }
+
+    /// A table of `kind` (`"revision"` or `"general"`) on the sheet; its `rows` go in `options`,
+    /// a JSON object text. Returns its row count, the header not counted. Throws `BuildError`
+    /// (`page_add_table: ...`) on a refusal.
+    @discardableResult
+    public func addTable(_ kind: String, options: String? = nil) throws -> Int {
+        let page = try h()
+        let n = withKind(kind, options).withCString { cadaclysm_blacksmith_page_add_table(page, $0) }
+        return try pageCount(n, "page_add_table")
+    }
+
+    /// A parts list from `assembly`'s bill of materials; `options` is a JSON object text
+    /// (`columns`, `mode`, `group_by`, `balloons` a view number, `at`, ...). Returns the row
+    /// count. Throws `BuildError` (`page_add_parts_list: ...`) on a refusal.
+    @discardableResult
+    public func addPartsList(_ assembly: Assembly, options: String? = nil) throws -> Int {
+        let page = try h(), asm = try assembly.h()
+        let n = withExtendedLifetime(assembly) {
+            withOptionalText(options) { cadaclysm_blacksmith_page_add_parts_list(page, asm, $0) }
+        }
+        return try pageCount(n, "page_add_parts_list")
+    }
+
+    /// The page as a one-page PDF's bytes. Throws `BuildError` (`page_pdf: ...`) on a refusal.
+    public func pdf() throws -> [UInt8] {
+        var len = 0
+        let raw = cadaclysm_blacksmith_page_pdf(try h(), &len)
+        return try takenBytes(raw, len, "page_pdf")
+    }
+
+    /// `pages` as one PDF, a page each in order, each title block's `sheet` reading `n / count`.
+    /// Throws `BuildError` (`pages_pdf: no pages`, ...) on a refusal.
+    public static func pagesPdf(_ pages: [Page]) throws -> [UInt8] {
+        let handles: [OpaquePointer?] = try pages.map { try $0.h() }
+        var len = 0
+        let raw = withExtendedLifetime(pages) {
+            handles.withUnsafeBufferPointer { cadaclysm_blacksmith_pages_pdf($0.baseAddress, handles.count, &len) }
+        }
+        return try takenBytes(raw, len, "pages_pdf")
+    }
+
+    /// The page's views, dimensions and tables as JSON text.
+    public func info() throws -> String {
+        try ownedText(cadaclysm_blacksmith_page_info_json(try h()), "page_info_json")
+    }
+}
+
 // MARK: Curves as objects
 
 /// A curve's length mass properties per unit length density (`NurbsCurve.mass`), each figure
@@ -16466,6 +22236,115 @@ public struct LengthMass: Equatable, CustomStringConvertible {
     }
 }
 
+/// The boolean `Solid.curvesBoolean` runs: `common` keeps the pieces inside the solid or on its
+/// boundary, `cut` (the curves less the solid) and `join` (the pieces beside the unchanged solid
+/// in a fuse) the pieces outside it.
+public enum CurvesBooleanOp: UInt32 {
+    case join = 0
+    case cut = 1
+    case common = 2
+}
+
+extension Solid {
+    /// `solids` glued into one solid with no boolean run (OCCT's `BOPAlgo_GlueFull` and
+    /// `LocOpe_Gluer`): every whole face two of them share -- the same surface, the same edges,
+    /// facing opposite ways, to `tolerance` -- dropped from both and its edges joined, every other
+    /// face kept as it was, in the solids' order, keeping its colour. The solids are trusted to
+    /// touch nowhere but along those faces. Throws (`glue: ...`) for fewer than two solids, an open
+    /// one, solids that share no whole face, a face shared only in part (`join` imprints one on the
+    /// other), two faces that are one but face the same way, and a result that does not close.
+    /// nil or 0 `tolerance`: the inputs' effective tolerance.
+    public static func glue(_ solids: [Solid], tolerance: Double? = 0) throws -> Solid {
+        let hs: [OpaquePointer?] = try solids.map { try $0.h() } + [nil]
+        return try withExtendedLifetime(solids) {
+            try Solid(cadaclysm_blacksmith_glue(hs, solids.count, unsetTolerance(tolerance)), "glue")
+        }
+    }
+
+    /// `solids` side by side as one solid, with no boolean run and nothing compared (OCCT's
+    /// `TopoDS_Compound`, `BRep_Builder::MakeCompound`): disjoint, touching or overlapping, each
+    /// keeps its faces, edges and colours, in the solids' order. Its bodies are its `lumps()` --
+    /// one per connected body given, two touching face to face staying two -- and its volume, area
+    /// and box are the solids' sums and union. It shows as one item and writes as one: STEP one
+    /// solid per body in one shape, `.brep` one solid per body under one compound. One solid gives
+    /// a copy. Throws (`compound: ...`) for no solids and a wire body.
+    public static func compound(_ solids: [Solid]) throws -> Solid {
+        let hs: [OpaquePointer?] = try solids.map { try $0.h() } + [nil]
+        return try withExtendedLifetime(solids) {
+            try Solid(cadaclysm_blacksmith_compound(hs, solids.count), "compound")
+        }
+    }
+
+    /// `solids` as one compsolid (OCCT's `TopoDS_CompSolid`): a body whose cells are the solids,
+    /// every whole face two of them share kept once as the wall between them (the second solid's
+    /// copy dropped), every other face as it was, keeping its colour. Walk it with `cellCount()`
+    /// and `cell(_:)` (or `cells()`); the verbs that need a manifold solid refuse it. One solid is a
+    /// compsolid of one cell. Throws (`compsolid: ...`) as `glue` does, but for a result that does
+    /// not close.
+    public static func compsolid(_ solids: [Solid], tolerance: Double? = 0) throws -> Solid {
+        let hs: [OpaquePointer?] = try solids.map { try $0.h() } + [nil]
+        return try withExtendedLifetime(solids) {
+            try Solid(cadaclysm_blacksmith_compsolid(hs, solids.count, unsetTolerance(tolerance)), "compsolid")
+        }
+    }
+
+    /// How many cells this body holds -- its finite regions: 1 for an ordinary solid, one per
+    /// solid of a compsolid, one per cell of a merge.
+    public func cellCount() throws -> Int {
+        let n = cadaclysm_blacksmith_cell_count(try h())
+        if n == 0 { throw failure("cell_count") }
+        return Int(n)
+    }
+
+    /// Cell `index` (`0 ..< cellCount()`, in region order) as a closed solid of its own: the faces
+    /// bounding it, each turned to point out of it, each keeping its colour. An index a `UInt32`
+    /// cannot hold is refused before the call.
+    public func cell(_ index: Int) throws -> Solid {
+        guard let i = UInt32(exactly: index) else { throw BuildError("cell: index is out of range: \(index)") }
+        return try Solid(cadaclysm_blacksmith_cell(try h(), i), "cell")
+    }
+
+    /// Every cell, as `cell(i)` for each `i`: a compsolid's solids, an ordinary solid itself.
+    public func cells() throws -> [Solid] {
+        try (0..<(try cellCount())).map { try cell($0) }
+    }
+
+    /// The pieces of `curves` (edges, a wire's curves) against this closed solid, by OpenCascade's
+    /// rules for a solid and an edge (see `CurvesBooleanOp`). Each piece is its curve between two
+    /// crossings, exactly, in curve order. Crossings are found by classifying 256 points along each
+    /// curve and bisecting, so a dip in and out between two samples is missed. Throws
+    /// (`curves_boolean: ...`) for an open solid, no curves, and nothing kept.
+    public func curvesBoolean(_ curves: [NurbsCurve], op: CurvesBooleanOp = .common, tolerance: Double? = 0) throws -> [NurbsCurve] {
+        let hs: [OpaquePointer?] = curves.map { $0.handle } + [nil]
+        return try withExtendedLifetime(curves) {
+            try curveListOf(cadaclysm_blacksmith_curves_boolean(try h(), hs, curves.count, op.rawValue, unsetTolerance(tolerance)),
+                            "curves_boolean").map(\.curve)
+        }
+    }
+
+    /// This solid made periodic (OCCT's `BOPAlgo_MakePeriodic`, trimmed): along x, y and z wherever
+    /// `period` is above 0, trimmed to one period from `first` in that direction; a period of 0
+    /// leaves a direction as it is, and a direction along which the solid already lies within its
+    /// period is not cut. Faces keep their colours. Throws (`make_periodic: ...`) for no period
+    /// above 0, a negative one, an open solid, and a period that leaves nothing.
+    public func makePeriodic(_ period: SIMD3<Double>, first: SIMD3<Double> = .zero, tolerance: Double? = 0) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_make_periodic(try h(), xyz(period), xyz(first), unsetTolerance(tolerance)), "make_periodic")
+    }
+
+    /// `counts` copies of this solid along x, y and z (OCCT's `MakePeriodic::XRepeat` and kin),
+    /// copy `i` moved by `i * period[k]`, the original the first: glued where they share whole
+    /// faces (a periodic cell's opposite sides), side by side where they do not touch, joined by the
+    /// boolean where they overlap. A count of 1 is no repetition. Throws (`repeat: ...`) for a count
+    /// of 0, a direction repeated with no period above 0, and more than 4096 copies; a count a
+    /// `UInt32` cannot hold before the call.
+    public func `repeat`(_ period: SIMD3<Double>, counts: (Int, Int, Int), tolerance: Double? = 0) throws -> Solid {
+        guard let cx = UInt32(exactly: counts.0), let cy = UInt32(exactly: counts.1), let cz = UInt32(exactly: counts.2) else {
+            throw BuildError("repeat: counts are out of range: \(counts)")
+        }
+        return try Solid(cadaclysm_blacksmith_repeat(try h(), xyz(period), [cx, cy, cz], unsetTolerance(tolerance)), "repeat")
+    }
+}
+
 /// Which isocurve a curve runs along (`NurbsCurve.isIsoparametric`): along `u` with `v` held at
 /// the value, or along `v` with `u` held.
 public enum Isoparametric: Equatable {
@@ -16502,6 +22381,157 @@ private func curveListOf(_ list: OpaquePointer?, _ what: String) throws -> [Sect
     return out
 }
 
+/// One stretch of `CompositeCurve.projected`: the `curve` (its `fitError` is `error`), the `face`
+/// it lies on, whether it is `closed`, whether it is the wire's `exact` image (onto a plane), and
+/// `error`, how far a fitted one stands off the exact image (0 where exact).
+public struct ProjectedCurve {
+    public let curve: NurbsCurve
+    public let face: UInt32
+    public let closed: Bool
+    public let exact: Bool
+    public let error: Double
+}
+
+/// The nearest point of a `CompositeCurve` (`CompositeCurve.closestPoint`): the chain's parameter
+/// `t`, the `point`, its `distance` and the `piece` it lies on (the earlier on a tie).
+public struct CompositeFoot: Equatable, CustomStringConvertible {
+    public let t: Double
+    public let point: SIMD3<Double>
+    public let distance: Double
+    public let piece: Int
+
+    public var description: String { "CompositeFoot(t=\(t), point=\(point), distance=\(distance), piece=\(piece))" }
+}
+
+/// A chain of curves walked as one curve (OpenCascade's `BRepAdaptor_CompCurve`, Fusion's
+/// `Path`): its pieces laid end to end, each kept as it is (only reversed where it runs the other
+/// way), with one parameter -- piece `i` occupies `[start_i, start_i + its own span]`, the first
+/// starting at 0. At a joint the piece starting there answers. Immutable; `deinit` frees it.
+///
+/// `projected` carries it onto a solid's faces; `SweepPath.alongComposite` turns it into a path
+/// to sweep or pipe along.
+public final class CompositeCurve {
+    fileprivate let handle: OpaquePointer
+
+    private init(_ raw: OpaquePointer?, _ what: String) throws {
+        handle = try checked(raw, what)
+    }
+
+    deinit { cadaclysm_blacksmith_composite_curve_free(handle) }
+
+    /// `curves` laid end to end into one chain, in whatever order and direction makes their ends
+    /// meet within `tolerance` (nil: their effective tolerance): the first keeps its direction,
+    /// each other is attached at the end of the chain it meets, reversed where it runs the other
+    /// way. The curves are copied. Throws for no curves or one meeting neither end of the chain.
+    public convenience init(_ curves: [NurbsCurve], tolerance: Double? = nil) throws {
+        let handles: [OpaquePointer?] = curves.map { $0.handle }
+        let raw = withExtendedLifetime(curves) {
+            handles.withUnsafeBufferPointer {
+                cadaclysm_blacksmith_composite_curve_new($0.baseAddress, handles.count, unsetTolerance(tolerance))
+            }
+        }
+        try self.init(raw, "composite_curve_new")
+    }
+
+    /// Edges `edges` of `solid` laid end to end into one chain, as the initialiser lays curves:
+    /// each edge's exact curve over its range (Fusion's `Path.create` over edges). nil
+    /// `tolerance`: the solid's effective tolerance.
+    public static func fromEdges(_ solid: Solid, _ edges: [Int], tolerance: Double? = nil) throws -> CompositeCurve {
+        let ids = try edges.map { try index32($0, "composite_curve_from_edges: edge") }
+        let raw = cadaclysm_blacksmith_composite_curve_from_edges(try solid.h(), ids.isEmpty ? [0] : ids, ids.count, unsetTolerance(tolerance))
+        return try CompositeCurve(raw, "composite_curve_from_edges")
+    }
+
+    /// How many pieces the chain holds.
+    public var count: Int { Int(cadaclysm_blacksmith_composite_curve_piece_count(handle)) }
+
+    /// The pieces in chain order, each a copy running the way the chain does.
+    public var pieces: [NurbsCurve] {
+        get throws {
+            try (0..<count).map { try NurbsCurve(cadaclysm_blacksmith_composite_curve_piece(handle, UInt32($0)), "composite_curve_piece") }
+        }
+    }
+
+    /// The range piece `i` occupies in the chain's parameter.
+    public func pieceRange(_ i: Int) throws -> (lo: Double, hi: Double) {
+        let k = try index32(i, "composite_curve_piece_range: piece")
+        var out = [Double](repeating: 0, count: 2)
+        if !cadaclysm_blacksmith_composite_curve_piece_range(handle, k, &out) { throw failure("composite_curve_piece_range") }
+        return (out[0], out[1])
+    }
+
+    /// `(0, total)`, the pieces' spans summed.
+    public var domain: (lo: Double, hi: Double) {
+        get throws {
+            var out = [Double](repeating: 0, count: 2)
+            if !cadaclysm_blacksmith_composite_curve_domain(handle, &out) { throw failure("composite_curve_domain") }
+            return (out[0], out[1])
+        }
+    }
+
+    /// Whether the chain's end comes back to its start within the tolerance it was made at.
+    public var isClosed: Bool { cadaclysm_blacksmith_composite_curve_is_closed(handle) }
+
+    /// The point at the chain's parameter `t` (clamped to the domain).
+    public func point(_ t: Double) throws -> SIMD3<Double> {
+        var out = [Double](repeating: 0, count: 3)
+        if !cadaclysm_blacksmith_composite_curve_point(handle, t, &out) { throw failure("composite_curve_point") }
+        return SIMD3(out[0], out[1], out[2])
+    }
+
+    /// The point and its derivatives at `t` up to `order` (at most 8), with respect to the chain's
+    /// parameter: `[C, C', C'', ...]`. At a joint, the piece starting there.
+    public func derivatives(_ t: Double, _ order: Int = 2) throws -> [SIMD3<Double>] {
+        let k = try index32(order, "composite_curve_derivatives: order")
+        var out = [Double](repeating: 0, count: 3 * (min(Int(k), 8) + 1))
+        if !cadaclysm_blacksmith_composite_curve_derivatives(handle, t, k, &out) { throw failure("composite_curve_derivatives") }
+        return (0...Int(k)).map { SIMD3(out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) }
+    }
+
+    /// The chain's length, every piece's summed, to the relative `accuracy` (0: the default).
+    public func length(_ accuracy: Double = 0) throws -> Length {
+        var raw = CadaclysmBlacksmithLength()
+        if !cadaclysm_blacksmith_composite_curve_length(handle, accuracy, &raw) { throw failure("composite_curve_length") }
+        return Length(raw)
+    }
+
+    /// The nearest point of the chain to `p`.
+    public func closestPoint(_ p: SIMD3<Double>) throws -> CompositeFoot {
+        var out = [Double](repeating: 0, count: 6)
+        if cadaclysm_blacksmith_composite_curve_closest_point(handle, [p.x, p.y, p.z], &out) < 0 {
+            throw failure("composite_curve_closest_point")
+        }
+        return CompositeFoot(t: out[0], point: SIMD3(out[1], out[2], out[3]), distance: out[4], piece: Int(out[5]))
+    }
+
+    /// The chain joined into one curve (Rhino's `JoinCurves` of its pieces): C0 at the joints,
+    /// exact; its own parameter, each piece over `[k, k + 1]`.
+    public func toNurbs() throws -> NurbsCurve {
+        try NurbsCurve(cadaclysm_blacksmith_composite_curve_to_nurbs(handle), "composite_curve_to_nurbs")
+    }
+
+    /// The chain projected onto `faces` of `solid` (nil: every face; OpenCascade's
+    /// `BRepAlgo_NormalProjection` and `BRepProj_Projection`): along the direction `along` both
+    /// ways (cylindrical), from the eye at `eye` along the rays through the chain (conical), or,
+    /// with neither, along the faces' normals -- each point to its nearest point on a face, within
+    /// `maxDistance` (nil: no limit). A face receives the stretches whose image lies inside its
+    /// trims, cut at its edges. Each `ProjectedCurve` is exact onto a plane and fitted within
+    /// `tolerance` (nil: the solid's effective tolerance) elsewhere.
+    public func projected(_ solid: Solid, faces: [Int]? = nil, along: SIMD3<Double>? = nil, eye: SIMD3<Double>? = nil,
+                          maxDistance: Double? = nil, tolerance: Double? = nil) throws -> [ProjectedCurve] {
+        let what = "composite_curve_projected"
+        if along != nil && eye != nil { throw BuildError("\(what): give `along` or `eye`, not both") }
+        let mode: UInt32 = along != nil ? 1 : eye != nil ? 2 : 0
+        let vector: [Double]? = (along ?? eye).map { [$0.x, $0.y, $0.z] }
+        let ids = try (faces ?? []).map { try index32($0, "\(what): face") }
+        let list = cadaclysm_blacksmith_composite_curve_projected(handle, try solid.h(), ids.isEmpty ? [0] : ids, ids.count, mode, vector,
+                                                                  maxDistance ?? .nan, unsetTolerance(tolerance))
+        return try curveListOf(list, what).map {
+            ProjectedCurve(curve: $0.curve, face: $0.plane, closed: $0.closed, exact: $0.exact, error: $0.error)
+        }
+    }
+}
+
 extension NurbsCurve {
     /// A helix or spiral about `axis` (a point on it and its direction) from `start`, turning the
     /// right-hand way about the direction and climbing `pitch` along it each turn for `turns`
@@ -16525,6 +22555,22 @@ extension NurbsCurve {
         let f = try index32(face, "nurbs_curve_face_isocurves: face")
         let list = cadaclysm_blacksmith_nurbs_curve_face_isocurves(try solid.h(), f, alongU, at, tolerance ?? 0)
         return try curveListOf(list, "nurbs_curve_face_isocurves").map { $0.curve }
+    }
+
+    /// The space curve whose projection along `directionA` is `a` and along `directionB` is `b`
+    /// (FeatureScript's `projectCurves`: two sketches' curves, each direction its sketch's normal)
+    /// -- where the sheets the two curves sweep along their directions cross. Each result is a
+    /// cubic within `tolerance` (nil or 0: both curves' own) of the exact crossing (`exact` false,
+    /// `error` how far), running as `a` runs; stretches meeting end to end are one curve, `closed`
+    /// where it comes back to its start. Pieces of either curve flat along
+    /// `directionA × directionB` are left out; no overlap is an empty list. Throws for a direction
+    /// zero or the two parallel.
+    public static func fromTwoViews(_ a: NurbsCurve, _ directionA: SIMD3<Double>, _ b: NurbsCurve,
+                                    _ directionB: SIMD3<Double>, tolerance: Double? = nil) throws -> [SectionCurve] {
+        let list = withExtendedLifetime((a, b)) {
+            cadaclysm_blacksmith_nurbs_curve_from_two_views(a.handle, xyz(directionA), b.handle, xyz(directionB), unsetTolerance(tolerance))
+        }
+        return try curveListOf(list, "nurbs_curve_from_two_views")
     }
 
     /// The length of the curve over `t0...t1` of its parameter. Throws for a range running
@@ -16627,5 +22673,2583 @@ extension Solid {
                               tolerance: Double? = nil) throws -> [SectionCurve] {
         try curveListOf(cadaclysm_blacksmith_solid_contour_curves(try h(), xyz(start), xyz(end), interval, tolerance ?? 0),
                         "solid_contour_curves")
+    }
+
+    /// The isoclines of this body against the pull `direction` (normalised) at the draft angle
+    /// `angle` (radians, inside (-pi/2, pi/2)): the curves on its faces where the draft angle
+    /// `asin(n . d)` -- as `draftAngleAt` reads it -- is `angle` (Onshape's `opCreateIsocline`),
+    /// trimmed to their faces, one `Isocline` each. Exact circles and lines on spheres, cylinders
+    /// and cones; a cubic fitted within `tolerance` (nil: the effective tolerance) elsewhere.
+    /// `angle` 0 is the silhouette seen along `direction`. A face leaning at `angle` all over (a
+    /// plane) gives no curve. Throws (`isoclines: ...`) for a direction zero or not finite and an
+    /// angle outside (-pi/2, pi/2).
+    public func isoclines(_ direction: SIMD3<Double>, _ angle: Double, tolerance: Double? = nil) throws -> [Isocline] {
+        try curveListOf(cadaclysm_blacksmith_isoclines(try h(), xyz(direction), angle, unsetTolerance(tolerance)), "isoclines").map {
+            Isocline(curve: $0.curve, face: $0.plane, closed: $0.closed, exact: $0.exact, error: $0.error)
+        }
+    }
+
+    /// This solid with its faces split along its `isoclines` against `direction` at `angle`
+    /// (radians; Onshape's `opSplitByIsocline`): every face a curve crosses cut into the part
+    /// leaning more than `angle` and the part leaning less, still one closed body. Colours, ids
+    /// and attributes as `splitFaces`. Throws (`split_along_isocline: ...`) as `isoclines` does,
+    /// and for isoclines crossing no face. nil `tolerance` asks for the effective one.
+    public func splitAlongIsocline(_ direction: SIMD3<Double>, _ angle: Double, tolerance: Double? = nil) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_split_along_isocline(try h(), xyz(direction), angle, unsetTolerance(tolerance)), "split_along_isocline")
+    }
+}
+
+/// One curve of `Solid.isoclines`: the `curve`, the `face` it lies on, whether it is `closed`,
+/// whether it is `exact` (a circle or line on a sphere, cylinder or cone), and its fit `error`
+/// (0 where exact; also the curve's `fitError`).
+public struct Isocline {
+    public let curve: NurbsCurve
+    public let face: UInt32
+    public let closed: Bool
+    public let exact: Bool
+    public let error: Double
+}
+
+extension Solid {
+}
+
+// MARK: - Frames and weldments
+
+/// A structural section's kind (`Profile.sectionCustom`, `Section.kind`), valued as the C
+/// constants (`CADACLYSM_BLACKSMITH_SECTION_SQUARE_TUBE` ... `_I_BEAM`). Python's `SECTION_KINDS`.
+public enum SectionKind: UInt32, CaseIterable {
+    case squareTube = 0
+    case rectTube = 1
+    case roundTube = 2
+    case angle = 3
+    case channel = 4
+    case iBeam = 5
+}
+
+/// The profile's point laid on a member's line (`Weldment.add`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_ANCHOR_ORIGIN` ... `_CENTROID`). Python's `WELD_ANCHORS`.
+public enum WeldAnchor: UInt32, CaseIterable {
+    case origin = 0
+    case centre = 1
+    case bottomLeft = 2
+    case bottom = 3
+    case bottomRight = 4
+    case left = 5
+    case right = 6
+    case topLeft = 7
+    case top = 8
+    case topRight = 9
+    case centroid = 10
+}
+
+/// How two members of one `Weldment.add` group meeting end to end are cut, valued as the C
+/// constants (`CADACLYSM_BLACKSMITH_FRAME_MITER` ... `_SQUARE`). Python's `WELD_CORNERS`.
+public enum WeldCorner: UInt32, CaseIterable {
+    case miter = 0
+    case butt = 1
+    case square = 2
+}
+
+/// How a joint is cut (`Weldment.trim`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_JOINT_MITER` ... `_SQUARE`). Python's `WELD_TRIMS`.
+public enum WeldTrim: UInt32, CaseIterable {
+    case miter = 0
+    /// `a` runs through and `b` stops on it.
+    case butt = 1
+    /// `b` stops on `a`, `a` left alone.
+    case trimToMember = 2
+    case square = 3
+}
+
+/// One row of the section table (`section(_:)`): its kind, depth `h`, width `b`, wall or web
+/// `t`, flange `tf`, root radius `r1`, toe or outer radius `r2`.
+public struct Section: Equatable, CustomStringConvertible {
+    public let designation: String
+    public let kind: SectionKind
+    public let h: Double
+    public let b: Double
+    public let t: Double
+    public let tf: Double
+    public let r1: Double
+    public let r2: Double
+
+    public var description: String {
+        "Section(\(designation), \(kind), h \(h), b \(b), t \(t), tf \(tf), r1 \(r1), r2 \(r2))"
+    }
+}
+
+/// The section table's designations, in table order: square and rectangular hollow sections
+/// (`SHS`, `RHS`), round tube (`CHS`), angles (`L`), channels (`UPE`) and I-beams (`IPE`).
+public func sectionNames() throws -> [String] {
+    try ownedText(cadaclysm_blacksmith_section_names(), "section_names").split(separator: "\n").map(String.init)
+}
+
+/// The table's section `designation` (matched ignoring case and spaces) as its dimensions.
+/// Throws (`section_dimensions: ...`) for a name not in the table.
+public func section(_ designation: String) throws -> Section {
+    var kind: UInt32 = 0
+    var out = [Double](repeating: 0, count: 6)
+    if !cadaclysm_blacksmith_section_dimensions(designation, &kind, &out) { throw failure("section_dimensions") }
+    guard let k = SectionKind(rawValue: kind) else { throw BuildError("section_dimensions: unknown kind \(kind)") }
+    return Section(designation: designation, kind: k, h: out[0], b: out[1], t: out[2], tf: out[3], r1: out[4], r2: out[5])
+}
+
+extension Profile {
+    /// The section table's `designation` (see `sectionNames()`; matched ignoring case and spaces,
+    /// `"SHS 40x40x3"`, `"ipe 100"`) as an exact profile centred on its bounding box, `h` along y.
+    /// Tubes have their hole. Throws (`section_profile: ...`) for a name not in the table.
+    public static func section(_ designation: String) throws -> Profile {
+        try Profile(cadaclysm_blacksmith_section_profile(designation), "section_profile")
+    }
+
+    /// A section of `kind` from its dimensions, as `section` draws the table's: depth `h`, width
+    /// `b`, wall or web `t`, flange `tf` (channels and I-beams), root radius `r1` and toe or outer
+    /// radius `r2`. Throws (`section_custom: ...`) for dimensions that draw no section.
+    public static func sectionCustom(_ kind: SectionKind, _ h: Double, _ b: Double, _ t: Double, tf: Double = 0,
+                                     r1: Double = 0, r2: Double = 0) throws -> Profile {
+        try Profile(cadaclysm_blacksmith_section_custom(kind.rawValue, h, b, t, tf, r1, r2), "section_custom")
+    }
+}
+
+/// One structure member (`Weldment.info`): its line, its `frame` (z along the member, y the
+/// profile's up), its stock `length` (long point to long point), its end cut `angles` (radians
+/// from square), its `group` and the member each end stops on (`restsOn`, nil for a mitre or a
+/// free end).
+public struct Member: CustomStringConvertible {
+    public let start: SIMD3<Double>
+    public let end: SIMD3<Double>
+    public let frame: Frame
+    public let length: Double
+    public let angles: (start: Double, end: Double)
+    public let group: Int
+    public let restsOn: (start: Int?, end: Int?)
+
+    init(_ raw: CadaclysmBlacksmithMemberInfo) throws {
+        start = SIMD3(raw.start.0, raw.start.1, raw.start.2)
+        end = SIMD3(raw.end.0, raw.end.1, raw.end.2)
+        let f = raw.frame
+        frame = try Frame(values: [f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7, f.8, f.9, f.10, f.11])
+        length = raw.length
+        angles = (start: raw.angle_start, end: raw.angle_end)
+        group = Int(raw.group)
+        restsOn = (start: raw.rests_start < 0 ? nil : Int(raw.rests_start), end: raw.rests_end < 0 ? nil : Int(raw.rests_end))
+    }
+
+    public var description: String {
+        "Member(\(start) -> \(end), length \(length), angles \(angles), group \(group), rests on \(restsOn))"
+    }
+}
+
+/// A frame of structure members: a profile swept along lines in groups (`add`), their joints
+/// mitred, butted or trimmed (`trim`), with end caps, gussets and joint welds. `close()` frees
+/// the handle; so does deinit.
+public final class Weldment: CustomStringConvertible {
+    private var handle: OpaquePointer?
+
+    /// An empty weldment; `tolerance` how near two line ends must be to meet (nil: 1e-6 of the
+    /// lines' extent).
+    public init(tolerance: Double? = nil) throws {
+        handle = try checked(cadaclysm_blacksmith_weldment_new(unsetTolerance(tolerance)), "weldment_new")
+    }
+
+    deinit { close() }
+
+    /// Free the weldment now. Idempotent; every call on it throws after.
+    public func close() {
+        if let handle { cadaclysm_blacksmith_weldment_free(handle) }
+        handle = nil
+    }
+
+    /// Whether `close()` has run.
+    public var isClosed: Bool { handle == nil }
+
+    private func h() throws -> OpaquePointer {
+        guard let handle else { throw BuildError("weldment: closed") }
+        return handle
+    }
+
+    /// A group of members: `profile` swept along each `(start, end)` line, the profile's `anchor`
+    /// point moved by `offset` laid on the line, turned `rotation` radians and mirrored about its
+    /// y axis if `mirror`, its y towards `up` (nil: +Z). Two ends meeting take the group's
+    /// `corner`; an end inside another member's line is trimmed to it; three or more butt on the
+    /// earliest. Returns the first new member's index. Throws (`weldment_add: ...`).
+    @discardableResult
+    public func add(_ profile: Profile, _ lines: [(SIMD3<Double>, SIMD3<Double>)], anchor: WeldAnchor = .centre,
+                    offset: SIMD2<Double> = .zero, rotation: Double = 0, mirror: Bool = false, up: SIMD3<Double>? = nil,
+                    corner: WeldCorner = .miter) throws -> Int {
+        if lines.isEmpty { throw BuildError("weldment_add: the lines are (start, end) pairs of points") }
+        let flat = lines.flatMap { [$0.0.x, $0.0.y, $0.0.z, $0.1.x, $0.1.y, $0.1.z] }
+        let w = try h()
+        let upValues: [Double]? = up.map { [$0.x, $0.y, $0.z] }
+        let r = withExtendedLifetime(profile) {
+            withOptionalArray(upValues) { u in
+                cadaclysm_blacksmith_weldment_add(w, profile.handle, flat, lines.count, anchor.rawValue, offset.x, offset.y,
+                                                  rotation, mirror, u, corner.rawValue)
+            }
+        }
+        if r < 0 { throw failure("weldment_add") }
+        return Int(r)
+    }
+
+    /// The joint where members `a` and `b` meet, cut as `kind`: `.butt` runs `a` through and stops
+    /// `b` on it, `.trimToMember` stops `b` on `a` alone. Throws (`weldment_trim: ...`) for members
+    /// that do not meet.
+    @discardableResult
+    public func trim(_ a: Int, _ b: Int, _ kind: WeldTrim = .butt) throws -> Weldment {
+        let w = try h(), ia = try index32(a, "weldment_trim: a"), ib = try index32(b, "weldment_trim: b")
+        if !cadaclysm_blacksmith_weldment_trim(w, ia, ib, kind.rawValue) { throw failure("weldment_trim") }
+        return self
+    }
+
+    /// How many members the weldment has.
+    public var count: Int {
+        get throws { Int(cadaclysm_blacksmith_weldment_member_count(try h())) }
+    }
+
+    /// Member `i`'s solid.
+    public func member(_ i: Int) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_weldment_member(try h(), try index32(i, "weldment_member: i")), "weldment_member")
+    }
+
+    /// Member `i`'s line, frame, length, end angles, group and rests.
+    public func info(_ i: Int) throws -> Member {
+        var raw = CadaclysmBlacksmithMemberInfo()
+        if !cadaclysm_blacksmith_weldment_member_info(try h(), try index32(i, "weldment_member_info: i"), &raw) {
+            throw failure("weldment_member_info")
+        }
+        return try Member(raw)
+    }
+
+    /// Every member's `info`, in order.
+    public func members() throws -> [Member] { try (0..<count).map { try info($0) } }
+
+    /// Every member's solid, in order.
+    public func solids() throws -> [Solid] { try (0..<count).map { try member($0) } }
+
+    /// A plate of `thickness` closing member `member`'s end `end` (0 start, 1 end), its outline the
+    /// profile's outer loop inset `offset`; outside the end unless `inward`. Throws
+    /// (`weldment_end_cap: ...`) for a mitred or butted end.
+    public func endCap(_ member: Int, _ end: Int, thickness: Double, offset: Double = 0, inward: Bool = false) throws -> Solid {
+        let w = try h(), m = try index32(member, "weldment_end_cap: member"), e = try index32(end, "weldment_end_cap: end")
+        return try Solid(cadaclysm_blacksmith_weldment_end_cap(w, m, e, thickness, offset, inward), "weldment_end_cap")
+    }
+
+    /// A triangular plate of `thickness` in the corner of members `a` and `b`, legs `legA` along `a`
+    /// and `legB` along `b` from their faces, its inner corner chamfered `chamfer`, moved `offset`
+    /// off the members' common plane. Throws (`weldment_gusset: ...`).
+    public func gusset(_ a: Int, _ b: Int, legA: Double, legB: Double, thickness: Double, chamfer: Double = 0,
+                       offset: Double = 0) throws -> Solid {
+        let w = try h(), ia = try index32(a, "weldment_gusset: a"), ib = try index32(b, "weldment_gusset: b")
+        return try Solid(cadaclysm_blacksmith_weldment_gusset(w, ia, ib, legA, legB, thickness, chamfer, offset), "weldment_gusset")
+    }
+
+    /// The fillet weld of leg `size` all round member `b`'s end where it stops on member `a`, and
+    /// its length. Throws (`weldment_weld: ...`) for `b` not resting on `a`.
+    public func weld(_ a: Int, _ b: Int, size: Double) throws -> (solid: Solid, length: Double) {
+        let w = try h(), ia = try index32(a, "weldment_weld: a"), ib = try index32(b, "weldment_weld: b")
+        var length = 0.0
+        let bead = try Solid(cadaclysm_blacksmith_weldment_weld(w, ia, ib, size, &length), "weldment_weld")
+        return (bead, length)
+    }
+
+    public var description: String { "Weldment(\((try? count) ?? 0) members)" }
+}
+
+extension Solid {
+    /// A cosmetic fillet weld along edge `edge`, a concave corner between two faces: a right
+    /// triangle of leg `size` on each face swept along the edge (a line or a circle). Returns the
+    /// bead and its length. Throws (`weld_bead: ...`) for an edge that is not a concave corner of
+    /// two faces, or a curve neither a line nor a circle.
+    public func weldBead(_ edge: Int, size: Double) throws -> (solid: Solid, length: Double) {
+        let s = try h(), e = try index32(edge, "weld_bead: edge")
+        var length = 0.0
+        let bead = try Solid(cadaclysm_blacksmith_solid_weld_bead(s, e, size, &length), "weld_bead")
+        return (bead, length)
+    }
+
+    /// The rigid motion carrying this body onto `other` as a frame (where the world's origin and
+    /// axes go), or nil when they are not the same body within `tolerance` (nil: 1e-6 of the
+    /// larger extent). A mirror image is not the same body.
+    public func coincidenceTransform(_ other: Solid, tolerance: Double? = nil) throws -> Frame? {
+        let a = try h(), b = try other.h()
+        var out = [Double](repeating: 0, count: 12)
+        let r = withExtendedLifetime((self, other)) {
+            cadaclysm_blacksmith_solid_coincidence_transform(a, b, unsetTolerance(tolerance), &out)
+        }
+        if r < 0 { throw failure("coincidence_transform") }
+        return r == 0 ? nil : try Frame(values: out)
+    }
+}
+
+/// One line of a cut list: the identical `bodies` (indices into the list given), their `tag`,
+/// the stock `length` along the body's axis, the end cut `angles` (radians from square, smaller
+/// first; NaN for an end that is no plane) and one body's `volume`.
+public struct CutGroup: CustomStringConvertible {
+    public let bodies: [Int]
+    public let tag: String
+    public let length: Double
+    public let angles: (low: Double, high: Double)
+    public let volume: Double
+
+    public var description: String { "CutGroup(\(bodies), \(tag), length \(length), angles \(angles), volume \(volume))" }
+}
+
+/// Bodies grouped where they are the same body up to a rigid motion (`cutList`), and the list as
+/// CSV (`item,quantity,tag,length,angle1,angle2,volume,bodies`, angles in degrees).
+public struct CutList: CustomStringConvertible {
+    public let groups: [CutGroup]
+    public let csv: String
+
+    public var description: String { "CutList(\(groups.count) groups)" }
+}
+
+/// `solids` grouped into identical bodies (equal up to a rigid motion, mirror images apart), with
+/// each group's length, end angles and volume -- a weldment's cut list. `tags` one per solid (nil:
+/// none); a group keeps its first body's. Throws (`cut_list: ...`).
+public func cutList(_ solids: [Solid], tags: [String]? = nil, tolerance: Double? = nil) throws -> CutList {
+    if solids.isEmpty { throw BuildError("cut_list: no solids") }
+    if let tags, tags.count != solids.count { throw BuildError("cut_list: \(tags.count) tags for \(solids.count) solids") }
+    let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+    let raw = withExtendedLifetime(solids) {
+        withCStrings(tags ?? []) { pointers in
+            pointers.withUnsafeBufferPointer { names in
+                handles.withUnsafeBufferPointer { hs in
+                    cadaclysm_blacksmith_cut_list(hs.baseAddress, hs.count, tags == nil ? nil : names.baseAddress,
+                                                  unsetTolerance(tolerance))
+                }
+            }
+        }
+    }
+    return try readCutList(raw, "cut_list")
+}
+
+/// Reads and frees a cut list (`cutList`, `StructureSystem.cutList`): every group copied out
+/// with its bodies and tag, and the CSV; a null list throws the library's text as `what`, and
+/// the list is freed on every path.
+private func readCutList(_ raw: OpaquePointer?, _ what: String) throws -> CutList {
+    let list = try checked(raw, what)
+    defer { cadaclysm_blacksmith_cut_list_free(list) }
+    var groups: [CutGroup] = []
+    for g in 0..<cadaclysm_blacksmith_cut_list_group_count(list) {
+        var group = CadaclysmBlacksmithCutGroup()
+        if !cadaclysm_blacksmith_cut_list_group(list, g, &group) { throw failure("cut_list_group") }
+        var ids = [UInt32](repeating: 0, count: Swift.max(1, Int(group.count)))
+        if !cadaclysm_blacksmith_cut_list_group_bodies(list, g, &ids) { throw failure("cut_list_group_bodies") }
+        let tag = try ownedText(cadaclysm_blacksmith_cut_list_group_tag(list, g), "cut_list_group_tag")
+        groups.append(CutGroup(bodies: ids.prefix(Int(group.count)).map { Int($0) }, tag: tag, length: group.length,
+                               angles: (low: group.angle_low, high: group.angle_high), volume: group.volume))
+    }
+    return CutList(groups: groups, csv: try ownedText(cadaclysm_blacksmith_cut_list_csv(list), "cut_list_csv"))
+}
+
+// MARK: - Joint inference and exploded views
+
+/// An exploded view step's kind (`Assembly.explodeStep`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_EXPLODE_TRANSLATE` ... `_RADIAL`). Python's `EXPLODE_KINDS`.
+public enum ExplodeKind: UInt32, CaseIterable {
+    /// Move the components `amount` along the direction.
+    case translate = 0
+    /// Turn the components `amount` radians about the direction through the pivot.
+    case rotate = 1
+    /// Move each part `amount` straight away from the axis (the direction through the pivot).
+    case radial = 2
+}
+
+/// What `inferJoints` keeps a solid's candidates to: those resting on one face, or on one
+/// edge-table edge. Python's `pick_a` / `pick_b` (an index, `("face", i)` or `("edge", i)`).
+public enum JointPick: Equatable {
+    case face(Int)
+    case edge(Int)
+}
+
+/// A joint `inferJoints` proposes: its `kind` (a name `Assembly.pair` takes), the contact
+/// `frame` (in the coordinates the two frames placed the solids in; the pair's rest values
+/// zero), its `score` in (0, 1] (higher is likelier), a one-line `reason`, and the faces and
+/// edge-table edges of each solid it rests on (nil: none).
+public struct JointCandidate: CustomStringConvertible {
+    public let kind: String
+    public let frame: Frame
+    public let score: Double
+    public let reason: String
+    public let faceA: Int?
+    public let faceB: Int?
+    public let edgeA: Int?
+    public let edgeB: Int?
+
+    public var description: String {
+        "JointCandidate(\(kind), score \(score), origin \(Array(frame.values[0..<3])), \(reason))"
+    }
+}
+
+/// The joints `a` and `b` suggest, best first, each solid placed by its frame (nil: where it
+/// is) -- concentric cylinders or circular edges that fit (radii within 10%) give `revolute`
+/// and `cylindrical` (revolute first when a shoulder stops the slide), a pin between two
+/// facing walls `pin_slot`, matching spheres `spherical`, coplanar faces facing each other
+/// `planar`. `pickA` / `pickB` keep those resting on one face or edge-table edge. An empty list
+/// where nothing fits. Apply one with `Assembly.pairCandidate`. Throws (`infer_joints: ...`).
+public func inferJoints(_ a: Solid, _ b: Solid, frameA: Frame? = nil, frameB: Frame? = nil,
+                        pickA: JointPick? = nil, pickB: JointPick? = nil, tolerance: Double? = nil) throws -> [JointCandidate] {
+    func pick(_ p: JointPick?, _ what: String) throws -> (Int32, Bool) {
+        guard let p else { return (-1, false) }
+        let (i, edge): (Int, Bool)
+        switch p {
+        case .face(let f): (i, edge) = (f, false)
+        case .edge(let e): (i, edge) = (e, true)
+        }
+        guard i >= 0, i <= Int(Int32.max) else { throw BuildError("\(what): index \(i) is out of range") }
+        return (Int32(i), edge)
+    }
+    let (pa, ea) = try pick(pickA, "infer_joints: pick_a")
+    let (pb, eb) = try pick(pickB, "infer_joints: pick_b")
+    let ha = try a.h(), hb = try b.h()
+    let fa = try frameA.map { try frameValues($0.values) }, fb = try frameB.map { try frameValues($0.values) }
+    let raw = withExtendedLifetime((a, b)) {
+        withOptionalArray(fa) { pfa in
+            withOptionalArray(fb) { pfb in
+                cadaclysm_blacksmith_infer_joints(ha, pfa, pa, ea, hb, pfb, pb, eb, unsetTolerance(tolerance))
+            }
+        }
+    }
+    let list = try checked(raw, "infer_joints")
+    defer { cadaclysm_blacksmith_joint_candidates_free(list) }
+    let some: (Int32) -> Int? = { $0 < 0 ? nil : Int($0) }
+    var out: [JointCandidate] = []
+    for i in 0..<cadaclysm_blacksmith_joint_candidates_count(list) {
+        var c = CadaclysmBlacksmithJointCandidate()
+        if !cadaclysm_blacksmith_joint_candidate(list, i, &c) { throw failure("joint_candidate") }
+        let kind = try ownedText(cadaclysm_blacksmith_joint_candidate_kind(list, i), "joint_candidate_kind")
+        let reason = try ownedText(cadaclysm_blacksmith_joint_candidate_reason(list, i), "joint_candidate_reason")
+        let f = c.frame
+        let frame = try Frame(values: [f.0, f.1, f.2, f.3, f.4, f.5, f.6, f.7, f.8, f.9, f.10, f.11])
+        out.append(JointCandidate(kind: kind, frame: frame, score: c.score, reason: reason,
+                                  faceA: some(c.face_a), faceB: some(c.face_b),
+                                  edgeA: some(c.edge_a), edgeB: some(c.edge_b)))
+    }
+    return out
+}
+
+extension Animation {
+    /// An animation handle a kernel call made, owned from here on.
+    fileprivate static func adopting(_ handle: OpaquePointer) -> Animation { Animation(adopting: handle) }
+}
+
+extension Assembly {
+    /// Give joint `joint` the pair `candidate` (from `inferJoints`) proposes: its kind at its
+    /// frame, the parts where they stand; `ranges` as `pair`'s.
+    public func pairCandidate(_ joint: String, _ candidate: JointCandidate, ranges: [(Double?, Double?)]? = nil) throws {
+        try pair(joint, candidate.kind, candidate.frame, ranges: ranges)
+    }
+
+    /// Append a step to the exploded view `explode` (its first step makes it) and return the
+    /// step's index. `components` placement paths as `parts()` spells them (a part, or a
+    /// sub-assembly's path for every part under it). `.translate` moves them `amount` along
+    /// `direction`; `.rotate` turns them `amount` radians about `direction` through `pivot`;
+    /// `.radial` moves each part `amount` straight away from the axis `direction` through
+    /// `pivot`. A rotate's pivot is in assembled coordinates and rides the part's earlier moves.
+    /// Throws (`explode_step: ...`), the assembly unchanged.
+    @discardableResult
+    public func explodeStep(_ explode: String, _ components: [String], _ kind: ExplodeKind = .translate,
+                            direction: SIMD3<Double> = SIMD3(0, 0, 1), amount: Double = 0,
+                            pivot: SIMD3<Double>? = nil) throws -> Int {
+        let handle = try h()
+        let dir = [direction.x, direction.y, direction.z]
+        let piv: [Double]? = pivot.map { [$0.x, $0.y, $0.z] }
+        let step = withCStrings(components) { pointers in
+            pointers.withUnsafeBufferPointer { names in
+                withOptionalArray(piv) { p in
+                    cadaclysm_blacksmith_assembly_explode_step(handle, explode, names.baseAddress, names.count,
+                                                               kind.rawValue, dir, p, amount)
+                }
+            }
+        }
+        if step < 0 { throw failure("assembly_explode_step") }
+        return Int(step)
+    }
+
+    /// How many steps the exploded view `explode` has. Throws for an unknown one.
+    public func explodeStepCount(_ explode: String) throws -> Int {
+        let n = cadaclysm_blacksmith_assembly_explode_step_count(try h(), explode)
+        if n == 0 { throw failure("assembly_explode_step_count") }
+        return Int(n)
+    }
+
+    /// Every solid's world placement at `t` of the exploded view `explode`, in `parts()` order,
+    /// twelve numbers each (origin, x, y, z): step `k` (from 0) runs over `[k, k+1]`, linearly
+    /// in distance and angle; 0 is assembled, `explodeStepCount` fully exploded.
+    public func explodedPlacements(_ explode: String, _ t: Double) throws -> [[Double]] {
+        let handle = try h()
+        let count = Int(cadaclysm_blacksmith_assembly_part_count(handle))
+        var flat = [Double](repeating: 0, count: Swift.max(1, 12 * count))
+        if !cadaclysm_blacksmith_assembly_exploded_placements(handle, explode, t, &flat, 12 * count) {
+            throw failure("assembly_exploded_placements")
+        }
+        return (0..<count).map { Array(flat[12 * $0..<12 * $0 + 12]) }
+    }
+
+    /// Solid `part`'s explode line (`parts()` index): its reference point (the centre of its
+    /// placed bounds) from assembled to fully exploded, a point at each end of every step that
+    /// moves it, turns sampled every 5 degrees or finer; one point if nothing moves it.
+    public func explodeTrail(_ explode: String, _ part: Int) throws -> [SIMD3<Double>] {
+        let handle = try h(), p = try index32(part, "explode_trail: part")
+        let n = cadaclysm_blacksmith_assembly_explode_trail(handle, explode, p, nil, 0)
+        if n == 0 { throw failure("assembly_explode_trail") }
+        var out = [Double](repeating: 0, count: 3 * n)
+        if cadaclysm_blacksmith_assembly_explode_trail(handle, explode, p, &out, out.count) != n {
+            throw failure("assembly_explode_trail")
+        }
+        return (0..<n).map { SIMD3(out[3 * $0], out[3 * $0 + 1], out[3 * $0 + 2]) }
+    }
+
+    /// `explodeTrail` for every solid, in `parts()` order.
+    public func explodeTrails(_ explode: String) throws -> [[SIMD3<Double>]] {
+        let count = Int(cadaclysm_blacksmith_assembly_part_count(try h()))
+        return try (0..<count).map { try explodeTrail(explode, $0) }
+    }
+
+    /// The exploded view `explode` as an `Animation`: one target per part a step moves, named
+    /// by its `parts()` path; a linear translate track per moving step and a linear rotate
+    /// track per turning step, step `k` over `[k, k+1] * secondsPerStep`. Played on a View with
+    /// each target bound to its part, it explodes; seeked back, it collapses.
+    public func explodeAnimation(_ explode: String, secondsPerStep: Double = 1) throws -> Animation {
+        let raw = cadaclysm_blacksmith_assembly_explode_animation(try h(), explode, secondsPerStep)
+        return Animation.adopting(try checked(raw, "assembly_explode_animation"))
+    }
+}
+
+// MARK: - Mesh silhouettes
+
+/// One chain of `TriangleMesh.silhouette`: the degree-1 `curve` through its `points`, `closed`
+/// where it comes back to its start (the first point repeated last).
+public struct Silhouette {
+    public let curve: NurbsCurve
+    public let points: [SIMD3<Double>]
+    public let closed: Bool
+}
+
+extension TriangleMesh {
+    /// This mesh's silhouette (Fusion's `MeshBody.silhouette`) seen along `direction` (a parallel
+    /// view): every edge between a triangle facing the eye and one facing away (edge-on and
+    /// zero-area triangles face away) and, with `boundary`, every rim edge of an open mesh,
+    /// chained into polylines through each vertex where exactly two such edges meet. Coincident
+    /// vertices count as one. With `plane` every point is projected onto it along the view.
+    /// No silhouette: an empty list. Throws (`mesh_silhouette: ...`) for a zero direction, a zero
+    /// plane normal and a view direction lying in the plane.
+    public func silhouette(_ direction: SIMD3<Double>, boundary: Bool = true,
+                           plane: (point: SIMD3<Double>, normal: SIMD3<Double>)? = nil) throws -> [Silhouette] {
+        try silhouette(perspective: false, direction, boundary: boundary, plane: plane)
+    }
+
+    /// `silhouette(_:boundary:plane:)` seen from the point `eye` (a perspective view); with
+    /// `plane` every point is projected onto it from the eye. Throws (`mesh_silhouette: ...`) as
+    /// that, and for an eye on the plane and a point whose ray runs parallel to or away from it.
+    public func silhouette(from eye: SIMD3<Double>, boundary: Bool = true,
+                           plane: (point: SIMD3<Double>, normal: SIMD3<Double>)? = nil) throws -> [Silhouette] {
+        try silhouette(perspective: true, eye, boundary: boundary, plane: plane)
+    }
+
+    private func silhouette(perspective: Bool, _ v: SIMD3<Double>, boundary: Bool,
+                            plane: (point: SIMD3<Double>, normal: SIMD3<Double>)?) throws -> [Silhouette] {
+        let m = try h()
+        let p: [Double]? = plane.map { xyz($0.point) + xyz($0.normal) }
+        let list = withExtendedLifetime(self) {
+            withOptionalArray(p) { cadaclysm_blacksmith_mesh_silhouette(m, perspective, xyz(v), boundary, $0) }
+        }
+        return try curveListOf(list, "mesh_silhouette").map {
+            Silhouette(curve: $0.curve, points: try $0.curve.controlPoints, closed: $0.closed)
+        }
+    }
+}
+
+// MARK: - 2D nesting
+
+/// One placed copy (`nest`): profile `part`'s copy `copy` on sheet `sheet`, turned `angle` radians
+/// (counter-clockwise), `transform` `(a, b, c, d, e, f)` taking the part's own point `(x, y)` to
+/// `(a x + b y + c, d x + e y + f)` on its sheet (the sheet's lower-left corner the origin).
+public struct NestPlacement: Equatable, CustomStringConvertible {
+    public let part: Int
+    public let copy: Int
+    public let sheet: Int
+    public let angle: Double
+    public let transform: [Double]
+
+    /// The part's own point `p` on its sheet.
+    public func apply(_ p: SIMD2<Double>) -> SIMD2<Double> {
+        let t = transform
+        return SIMD2(t[0] * p.x + t[1] * p.y + t[2], t[3] * p.x + t[4] * p.y + t[5])
+    }
+
+    public var description: String {
+        "NestPlacement(part \(part), copy \(copy), sheet \(sheet), angle \(angle), transform \(transform))"
+    }
+}
+
+/// A nesting's answer (`nest`): the `placements` in placing order, the `unplaced` copies as
+/// `(part, copy)`, how many `sheets` were used, each sheet's utilisation (its parts' area over its
+/// own) and the overall `utilisation`.
+public struct Nest: Equatable, CustomStringConvertible {
+    public let placements: [NestPlacement]
+    public let unplaced: [(part: Int, copy: Int)]
+    public let sheets: Int
+    public let sheetUtilisation: [Double]
+    public let utilisation: Double
+
+    public static func == (a: Nest, b: Nest) -> Bool {
+        a.placements == b.placements && a.sheets == b.sheets && a.sheetUtilisation == b.sheetUtilisation
+            && a.utilisation == b.utilisation && a.unplaced.count == b.unplaced.count
+            && zip(a.unplaced, b.unplaced).allSatisfy { $0.part == $1.part && $0.copy == $1.copy }
+    }
+
+    public var description: String {
+        "Nest(\(placements.count) placed, \(unplaced.count) unplaced, \(sheets) sheets, utilisation \(utilisation))"
+    }
+}
+
+/// 2D true-shape nesting (Fusion's arrange, 2D): closed `profiles` (holes kept, so small parts
+/// drop into them) packed onto sheets `sheetWidth` x `sheetHeight`, `quantities` copies of each
+/// (nil: one), higher `priorities` first then larger area then profile order, at most `maxSheets`
+/// sheets (0: as many as needed), at least `spacing` apart and `margin` inside the edges, turned
+/// in `rotations` equal steps (1 none, 4 every 90 degrees). A deterministic raster bottom-left
+/// fill on a grid of `resolution` (nil: the larger sheet side / 400), curves chorded within
+/// `tolerance` (nil: resolution / 10): the same answer on every run. Throws (`nest: ...`) for no
+/// profiles, a size, spacing, margin or resolution negative, rotations 0, a margin leaving no
+/// room, a grid over 4000 cells a side, an open profile.
+public func nest(_ profiles: [Profile], sheetWidth: Double, sheetHeight: Double, quantities: [Int]? = nil,
+                 priorities: [Int]? = nil, maxSheets: Int = 0, spacing: Double = 0, margin: Double = 0, rotations: Int = 4,
+                 resolution: Double? = nil, tolerance: Double? = nil) throws -> Nest {
+    let what = "nest"
+    if profiles.isEmpty { throw BuildError("\(what): no parts") }
+    let n = profiles.count
+    if let quantities, quantities.count != n { throw BuildError("\(what): \(quantities.count) quantities for \(n) profiles") }
+    if let priorities, priorities.count != n { throw BuildError("\(what): \(priorities.count) priorities for \(n) profiles") }
+    func u32(_ v: Int, _ name: String) throws -> UInt32 {
+        guard let v32 = UInt32(exactly: v) else { throw BuildError("\(what): \(name) \(v) is out of range") }
+        return v32
+    }
+    let q: [UInt32]? = try quantities.map { try $0.map { try u32($0, "quantity") } }
+    let p: [Int32]? = try priorities.map {
+        try $0.map { v in
+            guard let p32 = Int32(exactly: v) else { throw BuildError("\(what): priority \(v) does not fit 32 bits") }
+            return p32
+        }
+    }
+    let sheetsMax = try u32(maxSheets, "max_sheets"), turns = try u32(rotations, "rotations")
+    let handles: [OpaquePointer?] = profiles.map { $0.handle }
+    let raw = withExtendedLifetime(profiles) {
+        handles.withUnsafeBufferPointer { hs in
+            withOptionalArray(q) { qs in
+                withOptionalArray(p) { ps in
+                    cadaclysm_blacksmith_nest(hs.baseAddress, hs.count, qs, ps, sheetWidth, sheetHeight, sheetsMax, spacing, margin,
+                                              turns, unsetTolerance(resolution), unsetTolerance(tolerance))
+                }
+            }
+        }
+    }
+    let handle = try checked(raw, what)
+    defer { cadaclysm_blacksmith_nest_free(handle) }
+    var placements: [NestPlacement] = []
+    for i in 0..<cadaclysm_blacksmith_nest_placement_count(handle) {
+        var r = CadaclysmBlacksmithNestPlacement()
+        if !cadaclysm_blacksmith_nest_placement(handle, i, &r) { throw failure("nest_placement") }
+        let t = r.transform
+        placements.append(NestPlacement(part: Int(r.part), copy: Int(r.copy), sheet: Int(r.sheet), angle: r.angle,
+                                        transform: [t.0, t.1, t.2, t.3, t.4, t.5]))
+    }
+    var unplaced: [(part: Int, copy: Int)] = []
+    for i in 0..<cadaclysm_blacksmith_nest_unplaced_count(handle) {
+        var pair: [UInt32] = [0, 0]
+        if !cadaclysm_blacksmith_nest_unplaced(handle, i, &pair) { throw failure("nest_unplaced") }
+        unplaced.append((part: Int(pair[0]), copy: Int(pair[1])))
+    }
+    let sheets = cadaclysm_blacksmith_nest_sheet_count(handle)
+    let perSheet = (0..<sheets).map { cadaclysm_blacksmith_nest_sheet_utilisation(handle, $0) }
+    return Nest(placements: placements, unplaced: unplaced, sheets: Int(sheets), sheetUtilisation: perSheet,
+                utilisation: cadaclysm_blacksmith_nest_utilisation(handle))
+}
+
+// MARK: - Structure systems
+
+/// A structure-system corner's trim rule (`StructureSystem.setCorner`), valued as the C
+/// constants (`CADACLYSM_BLACKSMITH_STRUCTURE_OPEN` ... `_END_CAP`). Python's `_STRUCTURE_RULES`.
+public enum StructureRule: UInt32, CaseIterable {
+    /// A free end, left square.
+    case open = 0
+    /// Two member ends mitred on the bisecting plane.
+    case miter = 1
+    /// The member on top runs on, the others stop on it.
+    case butt = 2
+    /// Every end cut square at the corner point.
+    case square = 3
+    /// A free end closed by a plate.
+    case endCap = 4
+}
+
+/// Which part of a member is at a corner (`StructureCorner.members`), valued as the C constants
+/// (`CADACLYSM_BLACKSMITH_STRUCTURE_START`, `_END`, `_THROUGH`). Python's `_STRUCTURE_ENDS`.
+public enum StructurePlace: UInt32, CaseIterable {
+    case start = 0
+    case end = 1
+    /// The member passes through the corner (a T).
+    case through = 2
+}
+
+/// How a structure member's path was given (`StructureSystem.source`). Python's `_STRUCTURE_SOURCES`.
+public enum StructureSource: UInt32, CaseIterable {
+    case points = 0
+    case planes = 1
+    case edge = 2
+    case sketchLine = 3
+}
+
+/// One row of a structure system's corner table (`StructureSystem.corners`): where it is, its
+/// `members` as `(member, place)` pairs in member order, its `rule`, the member on `top` of a butt
+/// (nil otherwise) and an end cap's `cap` (nil otherwise).
+public struct StructureCorner: CustomStringConvertible {
+    public let point: SIMD3<Double>
+    public let members: [(member: Int, place: StructurePlace)]
+    public let rule: StructureRule
+    public let top: Int?
+    public let cap: (thickness: Double, offset: Double, inward: Bool)?
+
+    public var description: String {
+        "StructureCorner(\(point), members \(members), \(rule), top \(top.map(String.init) ?? "nil"), cap \(cap.map { "\($0)" } ?? "nil"))"
+    }
+}
+
+/// A structure system (SOLIDWORKS' structure system): straight members laid point to point
+/// (`addPoints`), where two planes meet between two more (`addPlanes`), along a solid's straight
+/// edge (`addEdge`) or a sketch line (`addSketchLine`), and a corner table found from where their
+/// ends meet -- each corner's trim rule a record (`corners`, `setCorner`): open, miter, butt with a
+/// chosen member on top, square or an end cap. A free end starts open, two ends mitred, three or
+/// more butted on the earliest member and a T butted on the member passing through. Every change
+/// rebuilds every member. The bodies (members, then end caps) give the cut list (`cutList`).
+/// `close()` frees the handle; so does deinit.
+public final class StructureSystem: CustomStringConvertible {
+    private var handle: OpaquePointer?
+
+    /// An empty system; `tolerance` how near member ends must be to meet (nil: 1e-6 of the lines'
+    /// extent).
+    public init(tolerance: Double? = nil) throws {
+        handle = try checked(cadaclysm_blacksmith_structure_new(unsetTolerance(tolerance)), "structure_new")
+    }
+
+    deinit { close() }
+
+    /// Free the system now. Idempotent; every call on it throws after.
+    public func close() {
+        if let handle { cadaclysm_blacksmith_structure_free(handle) }
+        handle = nil
+    }
+
+    /// Whether `close()` has run.
+    public var isClosed: Bool { handle == nil }
+
+    private func h() throws -> OpaquePointer {
+        guard let handle else { throw BuildError("structure: closed") }
+        return handle
+    }
+
+    /// Runs one `structure_add_*` call with the laying arguments every one takes, and reads its
+    /// index (-1 throws `what`'s refusal).
+    private func added(_ what: String, _ profile: Profile, _ keep: AnyObject?, _ up: SIMD3<Double>?, _ tag: String?,
+                       _ call: (OpaquePointer, OpaquePointer, UnsafePointer<Double>?, UnsafePointer<CChar>?) -> Int32) throws -> Int {
+        let s = try h()
+        let upValues: [Double]? = up.map { xyz($0) }
+        let r = withExtendedLifetime((profile, keep)) {
+            withOptionalArray(upValues) { u in withOptionalText(tag) { t in call(s, profile.handle, u, t) } }
+        }
+        if r < 0 { throw failure(what) }
+        return Int(r)
+    }
+
+    /// A member from `start` to `end`: `profile` laid as `Weldment.add` lays it (its `anchor` point
+    /// moved by `offset`, turned `rotation` radians, mirrored if `mirror`, its y towards `up`, nil
+    /// +Z), tagged `tag` for the cut list. Returns its index. Throws (`structure_add_points: ...`),
+    /// the system unchanged, for a member shorter than the tolerance, a corner too sharp for the
+    /// profile or a profile that does not extrude.
+    @discardableResult
+    public func addPoints(_ profile: Profile, _ start: SIMD3<Double>, _ end: SIMD3<Double>, anchor: WeldAnchor = .centre,
+                          offset: SIMD2<Double> = .zero, rotation: Double = 0, mirror: Bool = false, up: SIMD3<Double>? = nil,
+                          tag: String? = nil) throws -> Int {
+        let line = xyz(start) + xyz(end)
+        return try added("structure_add_points", profile, nil, up, tag) { s, p, u, t in
+            cadaclysm_blacksmith_structure_add_points(s, p, line, anchor.rawValue, offset.x, offset.y, rotation, mirror, u, t)
+        }
+    }
+
+    /// A member along the line where planes `a` and `b` meet, from where it crosses plane `start`
+    /// to where it crosses plane `end`, each plane a point and a normal; laid and tagged as
+    /// `addPoints`. Throws (`structure_add_planes: ...`) as that, and for two parallel planes, an
+    /// end plane the line runs along and a zero normal.
+    @discardableResult
+    public func addPlanes(_ profile: Profile, _ a: (point: SIMD3<Double>, normal: SIMD3<Double>),
+                          _ b: (point: SIMD3<Double>, normal: SIMD3<Double>),
+                          start: (point: SIMD3<Double>, normal: SIMD3<Double>), end: (point: SIMD3<Double>, normal: SIMD3<Double>),
+                          anchor: WeldAnchor = .centre, offset: SIMD2<Double> = .zero, rotation: Double = 0, mirror: Bool = false,
+                          up: SIMD3<Double>? = nil, tag: String? = nil) throws -> Int {
+        let planes = [a, b, start, end].flatMap { xyz($0.point) + xyz($0.normal) }
+        return try added("structure_add_planes", profile, nil, up, tag) { s, p, u, t in
+            cadaclysm_blacksmith_structure_add_planes(s, p, planes, anchor.rawValue, offset.x, offset.y, rotation, mirror, u, t)
+        }
+    }
+
+    /// A member along `solid`'s straight edge `edge` (an index into its edge table), start to end;
+    /// laid and tagged as `addPoints`. Throws (`structure_add_edge: ...`) as that, and for an edge
+    /// past the count or not straight.
+    @discardableResult
+    public func addEdge(_ profile: Profile, _ solid: Solid, _ edge: Int, anchor: WeldAnchor = .centre,
+                        offset: SIMD2<Double> = .zero, rotation: Double = 0, mirror: Bool = false, up: SIMD3<Double>? = nil,
+                        tag: String? = nil) throws -> Int {
+        let body = try solid.h(), e = try index32(edge, "structure_add_edge: edge")
+        return try added("structure_add_edge", profile, solid, up, tag) { s, p, u, t in
+            cadaclysm_blacksmith_structure_add_edge(s, p, body, e, anchor.rawValue, offset.x, offset.y, rotation, mirror, u, t)
+        }
+    }
+
+    /// A member along `sketch`'s line entity `line`, the sketch's plane laid in space by `frame`
+    /// (its point `(u, v)` at `origin + u x + v y`); laid and tagged as `addPoints`. Throws
+    /// (`structure_add_sketch_line: ...`) as that, and for an entity that is not a line.
+    @discardableResult
+    public func addSketchLine(_ profile: Profile, _ sketch: Sketch, _ line: UInt32, frame: Frame, anchor: WeldAnchor = .centre,
+                              offset: SIMD2<Double> = .zero, rotation: Double = 0, mirror: Bool = false, up: SIMD3<Double>? = nil,
+                              tag: String? = nil) throws -> Int {
+        let sk = try sketch.h(), f = frame.values
+        return try added("structure_add_sketch_line", profile, sketch, up, tag) { s, p, u, t in
+            cadaclysm_blacksmith_structure_add_sketch_line(s, p, sk, line, f, anchor.rawValue, offset.x, offset.y, rotation, mirror, u, t)
+        }
+    }
+
+    /// How many members the system has.
+    public var count: Int {
+        get throws { Int(cadaclysm_blacksmith_structure_member_count(try h())) }
+    }
+
+    /// Member `i`'s solid.
+    public func member(_ i: Int) throws -> Solid {
+        try Solid(cadaclysm_blacksmith_structure_member(try h(), try index32(i, "structure_member: i")), "structure_member")
+    }
+
+    /// Member `i`'s line, frame, length, end angles, group (its own index) and rests, as
+    /// `Weldment.info` reads a weldment's.
+    public func info(_ i: Int) throws -> Member {
+        var raw = CadaclysmBlacksmithMemberInfo()
+        if !cadaclysm_blacksmith_structure_member_info(try h(), try index32(i, "structure_member_info: i"), &raw) {
+            throw failure("structure_member_info")
+        }
+        return try Member(raw)
+    }
+
+    /// Every member's `info`, in order.
+    public func members() throws -> [Member] { try (0..<count).map { try info($0) } }
+
+    private func tagged(_ i: Int) throws -> (tag: String, source: UInt32) {
+        var source: UInt32 = 0
+        let text = try ownedText(cadaclysm_blacksmith_structure_member_tag(try h(), try index32(i, "structure_member_tag: i"), &source),
+                                 "structure_member_tag")
+        return (text, source)
+    }
+
+    /// Member `i`'s cut-list tag ("" for none).
+    public func tag(_ i: Int) throws -> String { try tagged(i).tag }
+
+    /// How member `i`'s path was given.
+    public func source(_ i: Int) throws -> StructureSource {
+        let code = try tagged(i).source
+        guard let s = StructureSource(rawValue: code) else { throw BuildError("structure_member_tag: unknown source \(code)") }
+        return s
+    }
+
+    /// Corner `i`'s record. Corners are numbered in the order first met, member by member, start
+    /// then end.
+    public func corner(_ i: Int) throws -> StructureCorner {
+        let s = try h(), at = try index32(i, "structure_corner: i")
+        var raw = CadaclysmBlacksmithStructureCorner()
+        if !cadaclysm_blacksmith_structure_corner(s, at, &raw) { throw failure("structure_corner") }
+        let n = Int(raw.member_count)
+        var ids = [UInt32](repeating: 0, count: Swift.max(2, 2 * n))
+        if !cadaclysm_blacksmith_structure_corner_members(s, at, &ids) { throw failure("structure_corner_members") }
+        let members: [(member: Int, place: StructurePlace)] = try (0..<n).map { k in
+            guard let place = StructurePlace(rawValue: ids[2 * k + 1]) else {
+                throw BuildError("structure_corner_members: unknown place \(ids[2 * k + 1])")
+            }
+            return (member: Int(ids[2 * k]), place: place)
+        }
+        guard let rule = StructureRule(rawValue: raw.rule) else { throw BuildError("structure_corner: unknown rule \(raw.rule)") }
+        return StructureCorner(point: SIMD3(raw.point.0, raw.point.1, raw.point.2), members: members, rule: rule,
+                               top: rule == .butt ? Int(raw.top) : nil,
+                               cap: rule == .endCap ? (thickness: raw.cap_thickness, offset: raw.cap_offset, inward: raw.cap_inward != 0) : nil)
+    }
+
+    /// The corner table: every corner's `corner` record, in order.
+    public func corners() throws -> [StructureCorner] {
+        try (0..<Int(cadaclysm_blacksmith_structure_corner_count(try h()))).map { try corner($0) }
+    }
+
+    /// Corner `i`'s `rule`: `top` the member on top of a butt; `thickness`, `offset` and `inward` an
+    /// end cap's plate (as `Weldment.endCap`). Rebuilds. Throws (`structure_set_corner: ...`), the
+    /// system unchanged, for a rule that does not fit the corner: open or an end cap on other than
+    /// a free end, a miter on other than two member ends, a butt whose top is not there (or not the
+    /// member through a T), a square or butt on a free end, a cap thickness not positive.
+    @discardableResult
+    public func setCorner(_ i: Int, _ rule: StructureRule, top: Int? = nil, thickness: Double = 0, offset: Double = 0,
+                          inward: Bool = false) throws -> StructureSystem {
+        let s = try h(), at = try index32(i, "structure_set_corner: i")
+        var t: Int32 = -1
+        if let top {
+            guard let t32 = Int32(exactly: top), t32 >= 0 else { throw BuildError("structure_set_corner: top \(top) is out of range") }
+            t = t32
+        }
+        if !cadaclysm_blacksmith_structure_set_corner(s, at, rule.rawValue, t, thickness, offset, inward) {
+            throw failure("structure_set_corner")
+        }
+        return self
+    }
+
+    /// Every body: the members in order, then the end caps in corner order.
+    public func bodies() throws -> [Solid] {
+        let s = try h()
+        return try (0..<cadaclysm_blacksmith_structure_body_count(s)).map {
+            try Solid(cadaclysm_blacksmith_structure_body(s, $0), "structure_body")
+        }
+    }
+
+    /// The bodies' cut list (as `cutList` groups them), each member tagged with its tag and each
+    /// end cap "end cap"; `tolerance` as that call's.
+    public func cutList(tolerance: Double? = nil) throws -> CutList {
+        try readCutList(cadaclysm_blacksmith_structure_cut_list(try h(), unsetTolerance(tolerance)), "structure_cut_list")
+    }
+
+    public var description: String { "StructureSystem(\((try? count) ?? 0) members)" }
+}
+
+// MARK: - Intersection and query pairs
+
+/// One place two curves meet (`NurbsCurve.curveHits`, Rhino's `Intersection.CurveCurve`): a point
+/// (`overlap` false; `a0 == a1`, `b0 == b1`) or an overlap, the stretch `a0...a1` of the curve
+/// asked lying along the other from `b0` to `b1` (`b1 < b0` where they run opposite ways). `touch`
+/// is a point where the tangents are parallel (within 1e-3 in sine). `pointA0`/`pointA1` are on the
+/// curve asked at `a0`/`a1`, `pointB0`/`pointB1` on the other at `b0`/`b1`; `distance` the least gap
+/// at the meeting (0 for a crossing).
+public struct CurveCurveHit: Equatable {
+    public let overlap: Bool
+    public let touch: Bool
+    public let a0: Double
+    public let a1: Double
+    public let b0: Double
+    public let b1: Double
+    public let pointA0: SIMD3<Double>
+    public let pointA1: SIMD3<Double>
+    public let pointB0: SIMD3<Double>
+    public let pointB1: SIMD3<Double>
+    public let distance: Double
+}
+
+/// How far apart two curves run (`NurbsCurve.deviation`, Rhino's `Curve.GetDistancesBetweenCurves`):
+/// the largest distance from a point of either curve to the other, `maxDistance`, between `maxA`
+/// (at `maxTA` on the curve asked) and `maxB` (at `maxTB` on the other), within the tolerance of
+/// the true one; and the smallest, `minDistance`, between `minA` and `minB` at `minTA`, `minTB`,
+/// exact.
+public struct CurveDeviation: Equatable {
+    public let maxDistance: Double
+    public let maxTA: Double
+    public let maxTB: Double
+    public let maxA: SIMD3<Double>
+    public let maxB: SIMD3<Double>
+    public let minDistance: Double
+    public let minTA: Double
+    public let minTB: Double
+    public let minA: SIMD3<Double>
+    public let minB: SIMD3<Double>
+}
+
+/// How a `FaceHit` meets its face, valued as the C row's `kind`.
+public enum FaceHitKind: UInt32, CaseIterable {
+    /// The curve changes side of the face along its outward normal.
+    case cross = 0
+    /// A meeting within the tolerance that does not change side.
+    case touch = 1
+    /// The curve runs along the face from `t0` to `t1`.
+    case overlap = 2
+}
+
+/// One place a curve or a ray meets a solid's face (`Solid.curveHits`, `Solid.rayHits`): the
+/// `kind`, the `face`, the curve's points `point0`/`point1` at `t0`/`t1` (equal for a cross or a
+/// touch), the face's `uv0`/`uv1` there (nil where the foot lies on the face's boundary), the least
+/// `distance`, and the face's unit outward `normal` at `point0`.
+public struct FaceHit: Equatable {
+    public let kind: FaceHitKind
+    public let face: Int
+    public let t0: Double
+    public let t1: Double
+    public let point0: SIMD3<Double>
+    public let point1: SIMD3<Double>
+    public let uv0: SIMD2<Double>?
+    public let uv1: SIMD2<Double>?
+    public let distance: Double
+    public let normal: SIMD3<Double>
+}
+
+/// One strike of `rayShoot`: the `point`, the `body` (index into the solids given) and `face`
+/// struck, and the face's unit outward `normal` there.
+public struct RayBounce: Equatable {
+    public let point: SIMD3<Double>
+    public let body: Int
+    public let face: Int
+    public let normal: SIMD3<Double>
+}
+
+/// One place a line or a polyline passes through a triangle mesh (`TriangleMesh.lineHits`,
+/// `TriangleMesh.polylineHits`): the line's parameter `t` (a polyline's: the segment index plus
+/// the fraction along it), the `triangle`, the `barycentric` weights on its corners in index order,
+/// and the `point`.
+public struct MeshHit: Equatable {
+    public let t: Double
+    public let triangle: Int
+    public let barycentric: SIMD3<Double>
+    public let point: SIMD3<Double>
+}
+
+/// One polyline of `TriangleMesh.planeSection`: the degree-1 `curve` through its `points`,
+/// `closed` where it comes back to its start (the first point repeated last).
+public struct MeshSection {
+    public let curve: NurbsCurve
+    public let points: [SIMD3<Double>]
+    public let closed: Bool
+}
+
+/// A two-call rows query: `call(nil)` counts (0 with `lastError` set is a refusal, thrown), then
+/// `call(buffer)` fills `width` doubles a row. The rows, flat, and their count.
+private func queryRows(_ what: String, _ width: Int, _ call: (UnsafeMutablePointer<Double>?) -> UInt32) throws -> (rows: [Double], count: Int) {
+    let n = Int(call(nil))
+    if n == 0 {
+        if !lastError().isEmpty { throw failure(what) }
+        return ([], 0)
+    }
+    var buf = [Double](repeating: 0, count: width * n)
+    let filled = buf.withUnsafeMutableBufferPointer { Int(call($0.baseAddress)) }
+    guard filled == n else { throw failure(what) }
+    return (buf, n)
+}
+
+private func triple(_ r: [Double], _ at: Int) -> SIMD3<Double> { SIMD3(r[at], r[at + 1], r[at + 2]) }
+
+/// `n` rows of 18 doubles (C's `solid_curve_hits`) as `FaceHit`s.
+private func faceHits(_ r: [Double], _ n: Int, _ what: String) throws -> [FaceHit] {
+    try (0..<n).map { i in
+        let o = 18 * i
+        guard let kind = FaceHitKind(rawValue: UInt32(r[o])) else { throw BuildError("\(what): the library answered kind \(r[o])") }
+        return FaceHit(kind: kind, face: Int(r[o + 1]), t0: r[o + 2], t1: r[o + 3], point0: triple(r, o + 4), point1: triple(r, o + 7),
+                       uv0: r[o + 10].isNaN ? nil : SIMD2(r[o + 10], r[o + 11]), uv1: r[o + 12].isNaN ? nil : SIMD2(r[o + 12], r[o + 13]),
+                       distance: r[o + 14], normal: triple(r, o + 15))
+    }
+}
+
+/// `n` rows of 8 doubles (C's `triangle_mesh_line_hits`) as `MeshHit`s.
+private func meshHits(_ r: [Double], _ n: Int) -> [MeshHit] {
+    (0..<n).map { i in
+        MeshHit(t: r[8 * i], triangle: Int(r[8 * i + 1]), barycentric: triple(r, 8 * i + 2), point: triple(r, 8 * i + 5))
+    }
+}
+
+/// A ray shot from `origin` along `direction` through `solids`, reflected off each face it strikes
+/// about the face's outward normal (Rhino's `Intersection.RayShoot`): the strikes in order, at most
+/// `maxReflections`, ending early where the ray leaves every body. `tolerance` nil: the bodies'
+/// effective tolerance. Throws (`ray_shoot: ...`) for no solids, a direction with no length or
+/// `maxReflections` 0.
+public func rayShoot(_ solids: [Solid], _ origin: SIMD3<Double>, _ direction: SIMD3<Double>, maxReflections: Int = 10,
+                     tolerance: Double? = nil) throws -> [RayBounce] {
+    let what = "ray_shoot"
+    if solids.isEmpty { throw BuildError("\(what): no bodies were given") }
+    if maxReflections < 1 { throw BuildError("\(what): maxReflections must be at least 1") }
+    let m = try index32(maxReflections, "\(what): maxReflections")
+    let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+    let o = xyz(origin), d = xyz(direction), tol = unsetTolerance(tolerance)
+    let (r, n) = try withExtendedLifetime(solids) {
+        try queryRows(what, 8) { cadaclysm_blacksmith_ray_shoot(handles, handles.count, o, d, m, tol, $0) }
+    }
+    return (0..<n).map { i in
+        RayBounce(point: triple(r, 8 * i), body: Int(r[8 * i + 3]), face: Int(r[8 * i + 4]), normal: triple(r, 8 * i + 5))
+    }
+}
+
+/// The convex solid enclosing `solids`, its faces pushed out by `offset` (NX's wrap geometry):
+/// every body lies inside it, and each face plane stands between `offset` and `offset + tolerance`
+/// off the bodies' convex hull -- exactly `offset` where every body is planar; curved bodies are
+/// followed by their mesh at `tolerance` (nil: the bodies' effective tolerance). `planes`, each
+/// `(origin, normal)`, at most 8, split the geometry first: each side is wrapped on its own and the
+/// wraps united, which follows a bent or L-shaped part more closely. Throws (`wrap: ...`) for no
+/// solids, a negative `offset`, a plane with a zero normal, more than 8 planes, or bodies that span
+/// no volume.
+public func wrap(_ solids: [Solid], offset: Double = 0, tolerance: Double? = nil,
+                 planes: [(origin: SIMD3<Double>, normal: SIMD3<Double>)] = []) throws -> Solid {
+    let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+    let flat = planes.flatMap { xyz($0.origin) + xyz($0.normal) }
+    let tol = unsetTolerance(tolerance)
+    let raw: OpaquePointer? = withExtendedLifetime(solids) {
+        handles.withUnsafeBufferPointer { hs in
+            flat.withUnsafeBufferPointer { ps in
+                cadaclysm_blacksmith_wrap(hs.baseAddress, UInt32(hs.count), offset, tol,
+                                          ps.isEmpty ? nil : ps.baseAddress, UInt32(planes.count))
+            }
+        }
+    }
+    return try Solid(raw, "wrap")
+}
+
+extension Solid {
+    /// This body's wrap: `wrap` of this one solid.
+    public func wrapped(offset: Double = 0, tolerance: Double? = nil,
+                        planes: [(origin: SIMD3<Double>, normal: SIMD3<Double>)] = []) throws -> Solid {
+        try wrap([self], offset: offset, tolerance: tolerance, planes: planes)
+    }
+}
+
+/// One pair `meshClash` found: `a`, `b` the mesh indices (one set: `a < b`; two sets: `a` indexes
+/// the first, `b` the second); `kind` `"penetrating"`, `"touching"` or `"too_close"`; `distance` the
+/// gap (0 penetrating); `onA`, `onB` the closest pair -- penetrating, the deepest vertex inside the
+/// other mesh and its foot there, else the first crossing point twice; `triangleA`, `triangleB` the
+/// triangles those lie on (nil where a vertex stands for its mesh); `depth` (penetrating) how deep
+/// the deepest vertex of either lies inside the other, 0 where none does (two bars crossing like a
+/// plus); `crossings` how many triangle pairs cross.
+public struct MeshClash: Equatable {
+    public let a: Int
+    public let b: Int
+    public let kind: String
+    public let distance: Double
+    public let onA: SIMD3<Double>
+    public let onB: SIMD3<Double>
+    public let triangleA: Int?
+    public let triangleB: Int?
+    public let depth: Double
+    public let crossings: Int
+}
+
+private let meshClashKinds = ["penetrating", "touching", "too_close"]
+
+/// Every pair of `meshes` -- or, with `others`, every mesh of `meshes` against every one of
+/// `others` -- that penetrates, touches or comes within `clearance` (Rhino's `MeshClash` and
+/// `MeshInterference`), as `MeshClash` rows in pair order. A pair penetrates where an edge of one
+/// passes through a triangle of the other with its ends more than `tolerance` either side, or where
+/// a vertex of one lies inside the other by more than `tolerance` (containment, closed meshes); else
+/// it touches within `tolerance` and is too close within `clearance`. `tolerance` nil: rounding.
+/// `allowed` index pairs, flat as `clash` takes them (`(a0, b0, a1, b1, ...)`), are never asked
+/// (designed contacts). Throws (`triangle_mesh_clash: ...`) for an empty set, an `allowed` of odd
+/// length or with a pair out of range, a `clearance` negative or not finite.
+public func meshClash(_ meshes: [TriangleMesh], _ others: [TriangleMesh]? = nil, clearance: Double = 0,
+                      tolerance: Double? = nil, allowed: [UInt32] = []) throws -> [MeshClash] {
+    let what = "triangle_mesh_clash"
+    if let others, others.isEmpty { throw BuildError("\(what): an empty set") }
+    if allowed.count % 2 != 0 { throw BuildError("\(what): allowed is \(allowed.count) numbers, not pairs") }
+    let first: [OpaquePointer?] = try meshes.map { try $0.h() }
+    let second: [OpaquePointer?] = try (others ?? []).map { try $0.h() }
+    let tol = tolerance ?? 0
+    let (r, n) = try withExtendedLifetime((meshes, others)) {
+        try first.withUnsafeBufferPointer { fa in
+            try second.withUnsafeBufferPointer { sb in
+                try allowed.withUnsafeBufferPointer { al in
+                    try queryRows(what, 14) {
+                        cadaclysm_blacksmith_triangle_mesh_clash(fa.baseAddress, UInt32(fa.count), sb.isEmpty ? nil : sb.baseAddress,
+                                                                 UInt32(sb.count), clearance, tol, al.isEmpty ? nil : al.baseAddress,
+                                                                 UInt32(al.count / 2), $0)
+                    }
+                }
+            }
+        }
+    }
+    return try (0..<n).map { i in
+        let o = 14 * i
+        let k = Int(r[o + 2])
+        guard meshClashKinds.indices.contains(k) else { throw BuildError("\(what): the library answered kind \(r[o + 2])") }
+        return MeshClash(a: Int(r[o]), b: Int(r[o + 1]), kind: meshClashKinds[k], distance: r[o + 3], onA: triple(r, o + 4),
+                         onB: triple(r, o + 7), triangleA: r[o + 10] < 0 ? nil : Int(r[o + 10]),
+                         triangleB: r[o + 11] < 0 ? nil : Int(r[o + 11]), depth: r[o + 12], crossings: Int(r[o + 13]))
+    }
+}
+
+extension NurbsCurve {
+    /// Where this curve and `other` meet within `tolerance` (Rhino's `Intersection.CurveCurve`, in
+    /// space): crossings, touches and overlaps, in order along this curve, with the parameters on
+    /// both, as `CurveCurveHit`s. Exact: a stretch of this curve is dropped only where its Bezier
+    /// hull proves it farther than `tolerance` from `other`; an overlap is a flat stretch within it
+    /// (a shallow crossing or a tangency is one point). Meetings closer than the tolerance merge.
+    /// nil: the effective tolerance. Throws (`nurbs_curve_curve_hits: ...`) for an invalid curve.
+    public func curveHits(_ other: NurbsCurve, tolerance: Double? = nil) throws -> [CurveCurveHit] {
+        let tol = unsetTolerance(tolerance)
+        let (r, n) = try withExtendedLifetime(other) {
+            try queryRows("nurbs_curve_curve_hits", 19) { cadaclysm_blacksmith_nurbs_curve_curve_hits(handle, other.handle, tol, $0) }
+        }
+        return (0..<n).map { i in
+            let o = 19 * i
+            return CurveCurveHit(overlap: r[o] != 0, touch: r[o + 1] != 0, a0: r[o + 2], a1: r[o + 3], b0: r[o + 4], b1: r[o + 5],
+                                 pointA0: triple(r, o + 6), pointA1: triple(r, o + 9), pointB0: triple(r, o + 12),
+                                 pointB1: triple(r, o + 15), distance: r[o + 18])
+        }
+    }
+
+    /// How far apart this curve and `other` run (Rhino's `Curve.GetDistancesBetweenCurves`), as a
+    /// `CurveDeviation`: the largest distance from a point of either curve to the other, within
+    /// `tolerance` of the true one, and the smallest, exact. nil: the effective tolerance. Throws
+    /// (`nurbs_curve_deviation: ...`) for an invalid curve.
+    public func deviation(_ other: NurbsCurve, tolerance: Double? = nil) throws -> CurveDeviation {
+        var v = [Double](repeating: 0, count: 18)
+        let ok = withExtendedLifetime(other) {
+            cadaclysm_blacksmith_nurbs_curve_deviation(handle, other.handle, unsetTolerance(tolerance), &v)
+        }
+        if !ok { throw failure("nurbs_curve_deviation") }
+        return CurveDeviation(maxDistance: v[0], maxTA: v[1], maxTB: v[2], maxA: triple(v, 3), maxB: triple(v, 6),
+                              minDistance: v[9], minTA: v[10], minTB: v[11], minA: triple(v, 12), minB: triple(v, 15))
+    }
+}
+
+extension Solid {
+    /// Where `curve` meets this solid's faces (Rhino's `Intersection.CurveBrep`; with `face` only
+    /// that face, `CurveBrepFace`) within `tolerance`, in order along the curve, as `FaceHit`s:
+    /// crossings, touches and overlaps (the curve along a face). Each face is the exact distance to
+    /// the trimmed face, no mesh: a stretch of the curve is dropped only where its Bezier hull
+    /// proves it farther than `tolerance`. A crossing through an edge two faces share is one hit,
+    /// on the lower face. nil: the solid's effective tolerance. Throws (`solid_curve_hits: ...`)
+    /// for a face past the solid's or an invalid curve.
+    public func curveHits(_ curve: NurbsCurve, tolerance: Double? = nil, face: Int? = nil) throws -> [FaceHit] {
+        let what = "solid_curve_hits"
+        var f: Int32 = -1
+        if let face {
+            guard face >= 0, let v = Int32(exactly: face) else { throw BuildError("\(what): face \(face) is out of range") }
+            f = v
+        }
+        let me = try h(), tol = unsetTolerance(tolerance)
+        let (r, n) = try withExtendedLifetime(curve) {
+            try queryRows(what, 18) { cadaclysm_blacksmith_solid_curve_hits(me, curve.handle, f, tol, $0) }
+        }
+        return try faceHits(r, n, what)
+    }
+
+    /// Where the ray from `origin` along `direction` meets this solid's faces, in order along it
+    /// (FeatureScript's `evRaycast`), as `FaceHit`s with `t` the ray's parameter in units of
+    /// `direction`'s length -- `curveHits` on the ray. Throws (`solid_ray_hits: ...`) for a
+    /// direction with no length.
+    public func rayHits(_ origin: SIMD3<Double>, _ direction: SIMD3<Double>, tolerance: Double? = nil) throws -> [FaceHit] {
+        let what = "solid_ray_hits"
+        let me = try h(), o = xyz(origin), d = xyz(direction), tol = unsetTolerance(tolerance)
+        let (r, n) = try queryRows(what, 18) { cadaclysm_blacksmith_solid_ray_hits(me, o, d, tol, $0) }
+        return try faceHits(r, n, what)
+    }
+
+    /// A point strictly inside this closed solid (Rhino's `Brep.GetPointInside`): a ray shot inward
+    /// from a point inside one of its faces, the midpoint to its next hit, kept where the solid
+    /// classifies it inside at `tolerance` (nil: the effective tolerance). Throws
+    /// (`solid_point_inside: ...`) where no face gives one (an open body).
+    public func pointInside(tolerance: Double? = nil) throws -> SIMD3<Double> {
+        var out = [Double](repeating: 0, count: 3)
+        if !cadaclysm_blacksmith_solid_point_inside(try h(), unsetTolerance(tolerance), &out) { throw failure("solid_point_inside") }
+        return SIMD3(out[0], out[1], out[2])
+    }
+}
+
+extension NurbsSurface {
+    /// Where this untrimmed surface and `other` meet (Rhino's `Intersection.SurfaceSurface`): each
+    /// as its one-face sheet, intersected as `Solid.intersect` intersects two bodies, as an
+    /// `Intersection` (every chain's faces 0). nil: the effective tolerance. Throws
+    /// (`nurbs_surface_intersect: ...`) for what the sheet or the intersection refuse.
+    public func intersect(_ other: NurbsSurface, tolerance: Double? = nil) throws -> Intersection {
+        try withExtendedLifetime(other) {
+            guard let found = cadaclysm_blacksmith_nurbs_surface_intersect(try h(), try other.h(), unsetTolerance(tolerance), nil, nil) else {
+                throw failure("nurbs_surface_intersect")
+            }
+            return try intersectionOf(found)
+        }
+    }
+}
+
+extension TriangleMesh {
+    /// Where the line `origin + t direction`, `t` in `[t0, t1]`, passes through this mesh's
+    /// triangles, in increasing `t`, as `MeshHit`s: the default range is a ray (Rhino's
+    /// `Intersection.MeshRay`), `(0, 1)` the segment to `origin + direction` (`MeshLine`),
+    /// `(-inf, inf)` a whole line. Exact per triangle; a line in a triangle's plane does not hit
+    /// it; one hit where triangles share an edge or a vertex, the lowest triangle's. Throws
+    /// (`triangle_mesh_line_hits: ...`) for a direction with no length or `t1 < t0`.
+    public func lineHits(_ origin: SIMD3<Double>, _ direction: SIMD3<Double>, t0: Double = 0,
+                         t1: Double = .infinity) throws -> [MeshHit] {
+        let mesh = try h(), o = xyz(origin), d = xyz(direction)
+        let (r, n) = try queryRows("triangle_mesh_line_hits", 8) { cadaclysm_blacksmith_triangle_mesh_line_hits(mesh, o, d, t0, t1, $0) }
+        return meshHits(r, n)
+    }
+
+    /// Where the polyline through `points` passes through this mesh (Rhino's
+    /// `Intersection.MeshPolyline`), in order along it, as `MeshHit`s with `t` the segment index
+    /// plus the fraction along it. Throws (`triangle_mesh_polyline_hits: ...`) for fewer than two
+    /// points.
+    public func polylineHits(_ points: [SIMD3<Double>]) throws -> [MeshHit] {
+        let mesh = try h(), flat = flatPoints(points), count = points.count
+        let (r, n) = try queryRows("triangle_mesh_polyline_hits", 8) {
+            cadaclysm_blacksmith_triangle_mesh_polyline_hits(mesh, count == 0 ? nil : flat, count, $0)
+        }
+        return meshHits(r, n)
+    }
+
+    /// This mesh cut by the plane through `origin` with `normal` (Rhino's `Intersection.MeshPlane`):
+    /// polylines as `MeshSection`s, `closed` where they come back to their start. A triangle lying
+    /// in the plane gives its region's outline, an edge touching the plane from one side nothing.
+    /// Throws (`triangle_mesh_plane_section: ...`) for a normal of zero length.
+    public func planeSection(_ origin: SIMD3<Double>, _ normal: SIMD3<Double>) throws -> [MeshSection] {
+        let what = "triangle_mesh_plane_section"
+        let rows = try curveListOf(cadaclysm_blacksmith_triangle_mesh_plane_section(try h(), xyz(origin) + xyz(normal)), what)
+        return try rows.map { MeshSection(curve: $0.curve, points: try $0.curve.controlPoints, closed: $0.closed) }
+    }
+
+    /// Where `point` lies against this mesh (Rhino's `Mesh.IsPointInside`): `"on"` within
+    /// `tolerance` of a triangle (nil: to rounding), else `"inside"` where the mesh's winding number
+    /// about it is more than one half (inside a closed outward mesh), else `"outside"`.
+    public func contains(_ point: SIMD3<Double>, tolerance: Double? = nil) throws -> String {
+        var code: UInt32 = none
+        if !cadaclysm_blacksmith_triangle_mesh_contains(try h(), xyz(point), unsetTolerance(tolerance), &code) {
+            throw failure("triangle_mesh_contains")
+        }
+        return try containment(code, "triangle_mesh_contains")
+    }
+}
+
+// MARK: - Face geometry, surface pairs, entity distance, reference geometry
+
+/// The surface kinds by their codes: what `Solid.faceKind` names and `Surface.kind` holds.
+public let surfaceKinds = ["plane", "cylinder", "cone", "sphere", "torus", "nurbs", "revolution", "extrusion", "other"]
+
+/// `SurfaceHit.kind`, by the library's row codes.
+let surfaceHitKinds = ["line", "circle", "ellipse", "point", "coincident", "curve"]
+
+/// One side of `Solid.entityDistance`: the whole body, or a face, an edge or a vertex by index.
+public enum EntityKind: UInt32 {
+    case body = 0, face, edge, vertex
+}
+
+/// A surface as data, unbounded: what `Solid.faceGeometry` reads off a face (Fusion's
+/// `BRepFace.geometry`), or an analytic one made here to intersect (`Surface.plane`, `cylinder`,
+/// `cone`, `sphere`, `torus`).
+///
+/// `kind` is one of `surfaceKinds`. `frame`: a plane's own frame (z its normal); a cylinder's,
+/// cone's or torus's z is its axis; a sphere's origin its centre; a revolution's origin is on its
+/// axis and its z along it; an extrusion's origin the profile's start and z its direction (nil for
+/// a NURBS or other face). A cylinder's and a sphere's `radius`; a cone's `radius` at the frame's
+/// origin and `halfAngle` (radians: the radius grows by `tan(halfAngle)` per unit along z); a
+/// torus's `major` and `minor`. A revolution's and an extrusion's `profile` (world coordinates), an
+/// extrusion's `direction` (the vector the profile slides along, its length included); a NURBS
+/// face's `nurbs`. `reversed`: the face's outward side is against the surface's own normal. Fields
+/// a kind does not use are nil.
+public struct Surface: CustomStringConvertible {
+    public let kind: String
+    public let frame: Frame?
+    public let radius: Double?
+    public let halfAngle: Double?
+    public let major: Double?
+    public let minor: Double?
+    public let reversed: Bool
+    public let profile: NurbsCurve?
+    public let direction: SIMD3<Double>?
+    public let nurbs: NurbsSurface?
+    let code: Int32
+    let a: Double
+    let b: Double
+
+    init(code: Int32, frame: Frame?, a: Double, b: Double, reversed: Bool = false, profile: NurbsCurve? = nil, nurbs: NurbsSurface? = nil) {
+        let kind = surfaceKinds[Int(code)]
+        self.kind = kind
+        self.code = code
+        self.a = a
+        self.b = b
+        self.frame = frame
+        radius = ["cylinder", "cone", "sphere"].contains(kind) ? a : nil
+        halfAngle = kind == "cone" ? b : nil
+        major = kind == "torus" ? a : nil
+        minor = kind == "torus" ? b : nil
+        self.reversed = reversed
+        self.profile = profile
+        direction = kind == "extrusion" ? frame.map { $0.z * a } : nil
+        self.nurbs = nurbs
+    }
+
+    /// The plane of `frame` (z its normal).
+    public static func plane(_ frame: Frame) -> Surface { Surface(code: 0, frame: frame, a: .nan, b: .nan) }
+    /// The cylinder of `radius` about `frame`'s z.
+    public static func cylinder(_ frame: Frame, _ radius: Double) -> Surface { Surface(code: 1, frame: frame, a: radius, b: .nan) }
+    /// The cone of `radius` on the frame's x-y plane, widening by `tan(halfAngle)` per unit along its z.
+    public static func cone(_ frame: Frame, _ radius: Double, _ halfAngle: Double) -> Surface {
+        Surface(code: 2, frame: frame, a: radius, b: halfAngle)
+    }
+    /// The sphere of `radius` about `frame`'s origin.
+    public static func sphere(_ frame: Frame, _ radius: Double) -> Surface { Surface(code: 3, frame: frame, a: radius, b: .nan) }
+    /// The torus of `major` and `minor` radii about `frame`'s z.
+    public static func torus(_ frame: Frame, _ major: Double, _ minor: Double) -> Surface {
+        Surface(code: 4, frame: frame, a: major, b: minor)
+    }
+
+    /// A cylinder's, cone's, torus's or revolution's axis as a `Ray` (its frame's origin and z),
+    /// nil for any other kind.
+    public var axis: Ray? {
+        guard ["cylinder", "cone", "torus", "revolution"].contains(kind), let frame else { return nil }
+        return Ray(canonical: Array(frame.values[0..<3]) + Array(frame.values[9..<12]))
+    }
+
+    /// The fourteen numbers the library reads: the frame (NaN for none), `a`, `b`.
+    var array: [Double] { (frame?.values ?? [Double](repeating: .nan, count: 12)) + [a, b] }
+
+    /// Where this surface and `other` meet, both analytic (Rhino's exact pairs `PlanePlane`,
+    /// `PlaneSphere`, `SphereSphere`, OCCT's `IntAna`), as `SurfaceHit`s: lines, circles and
+    /// ellipses in closed form, contact points, a coincident pair, and the other branches (open
+    /// conics, quadric pairs) traced within `tolerance` (nil: the effective tolerance). Empty: they
+    /// do not meet. Throws (`surface_intersect: ...`) for a NURBS, revolution or extrusion side --
+    /// `NurbsSurface.intersect` takes those.
+    public func intersect(_ other: Surface, tolerance: Double? = nil) throws -> [SurfaceHit] {
+        let what = "surface_intersect"
+        let tol = unsetTolerance(tolerance)
+        let a = array, b = other.array
+        let n = Int(cadaclysm_blacksmith_surface_intersect(code, a, other.code, b, tol, nil))
+        if n == 0 {
+            if !lastError().isEmpty { throw failure(what) }
+            return []
+        }
+        var out = [Double](repeating: 0, count: 16 * n)
+        guard Int(cadaclysm_blacksmith_surface_intersect(code, a, other.code, b, tol, &out)) == n else { throw failure(what) }
+        return try (0..<n).map { i in
+            let r = Array(out[16 * i ..< 16 * i + 16])
+            let kind = surfaceHitKinds[Int(r[0])]
+            var point: SIMD3<Double>?, direction: SIMD3<Double>?, frame: Frame?
+            var radius: Double?, r1: Double?, r2: Double?, separation: Double?, curve: NurbsCurve?
+            switch kind {
+            case "line": point = SIMD3(r[2], r[3], r[4]); direction = SIMD3(r[5], r[6], r[7])
+            case "circle": frame = Frame(canonical: Array(r[2..<14])); radius = r[14]
+            case "ellipse": frame = Frame(canonical: Array(r[2..<14])); r1 = r[14]; r2 = r[15]
+            case "point": point = SIMD3(r[2], r[3], r[4])
+            case "coincident": separation = r[2]
+            default: break
+            }
+            if ["line", "circle", "ellipse", "curve"].contains(kind) {
+                curve = try NurbsCurve(cadaclysm_blacksmith_surface_intersect_curve(code, a, other.code, b, tol, UInt32(i)),
+                                       "surface_intersect_curve")
+            }
+            return SurfaceHit(kind: kind, tangent: r[1] != 0, point: point, direction: direction, frame: frame, radius: radius,
+                              r1: r1, r2: r2, separation: separation, curve: curve)
+        }
+    }
+
+    public var description: String {
+        var fields = ["kind=\(kind)"]
+        for (name, value) in [("radius", radius), ("halfAngle", halfAngle), ("major", major), ("minor", minor)] {
+            if let value { fields.append("\(name)=\(value)") }
+        }
+        return "Surface(\(fields.joined(separator: ", ")))"
+    }
+}
+
+/// One meeting of two surfaces (`Surface.intersect`). `kind` is `"line"` (`point` on it, nearest
+/// the first surface's origin, and its unit `direction`), `"circle"` (`frame`, `radius`),
+/// `"ellipse"` (`frame`, `r1` along its x, `r2` along its y), `"point"` (a contact no curve passes
+/// through), `"coincident"` (the two are one surface; `separation` a lower bound on the worst gap)
+/// or `"curve"` (an open conic or a traced branch). `tangent` is true where the normals agree along
+/// it. `curve` is the meeting as an exact `NurbsCurve` for every curve kind (a line over the reach
+/// the answer was taken at), nil for a point or a coincident pair. Fields a kind does not use are nil.
+public struct SurfaceHit {
+    public let kind: String
+    public let tangent: Bool
+    public let point: SIMD3<Double>?
+    public let direction: SIMD3<Double>?
+    public let frame: Frame?
+    public let radius: Double?
+    public let r1: Double?
+    public let r2: Double?
+    public let separation: Double?
+    public let curve: NurbsCurve?
+}
+
+/// The least distance between two chosen entities (`Solid.entityDistance`): `distance`, the point
+/// on each side, each side's two parameters (a face's `u v`, an edge's `t` and NaN, NaN NaN for a
+/// vertex or a body), `error` -- how far `distance` may lie above the true least distance: 0 for
+/// the exact pairs, the tolerance where a mesh seeded the search -- and `refined`: false where that
+/// search fell back to the mesh's answer (then within `[d - 2/3 tolerance, d + tolerance]` of the
+/// true `d`).
+public struct EntityDistance: Equatable {
+    public let distance: Double
+    public let pointA: SIMD3<Double>
+    public let pointB: SIMD3<Double>
+    public let parametersA: SIMD2<Double>
+    public let parametersB: SIMD2<Double>
+    public let error: Double
+    public let refined: Bool
+}
+
+/// `count` doubles filled by `call`, which reports success; a refusal throws in `what`'s name.
+private func referenceOut(_ count: Int, _ what: String, _ call: (UnsafeMutablePointer<Double>) throws -> Bool) throws -> [Double] {
+    var out = [Double](repeating: 0, count: count)
+    let ok = try out.withUnsafeMutableBufferPointer { try call($0.baseAddress!) }
+    if !ok { throw failure(what) }
+    return out
+}
+
+extension Solid {
+    /// Face `face`'s surface as data (Fusion's `BRepFace.geometry`, FeatureScript's
+    /// `evSurfaceDefinition`), a `Surface`: a plane's frame; a cylinder's, cone's, sphere's or
+    /// torus's frame and radii (the half-angle of a cone); a revolution's axis and profile; an
+    /// extrusion's profile and direction; a NURBS face's `NurbsSurface`. Its trims are not part of
+    /// it. Throws (`face_geometry: ...`) for a face out of range or one with no surface.
+    public func faceGeometry(_ face: Int) throws -> Surface {
+        let what = "face_geometry"
+        let f = try index32(face, "\(what): face")
+        let solid = try h()
+        let v = try referenceOut(16, what) { cadaclysm_blacksmith_face_geometry(solid, f, $0) }
+        let code = Int32(v[0])
+        let kind = surfaceKinds[Int(code)]
+        var profile: NurbsCurve?, nurbs: NurbsSurface?
+        if kind == "revolution" || kind == "extrusion" {
+            profile = try NurbsCurve(cadaclysm_blacksmith_face_geometry_profile(solid, f), "face_geometry_profile")
+        } else if kind == "nurbs" {
+            nurbs = try faceSurface(face)
+        }
+        let frame = v[1].isNaN ? nil : Frame(canonical: Array(v[1..<13]))
+        return Surface(code: code, frame: frame, a: v[13], b: v[14], reversed: v[15] != 0, profile: profile, nurbs: nurbs)
+    }
+
+    /// The least distance between a chosen entity of this solid and one of `other` (this solid again
+    /// for two of its own) -- Fusion's `measureMinimumDistance`, FeatureScript's `evDistance` -- as an
+    /// `EntityDistance`. Each side is a kind and its index (a face's row, an edge's, a vertex's;
+    /// ignored for a body). Exact for a vertex against anything but a body and for two edges; seeded
+    /// on the meshes at `tolerance` (nil: the effective tolerance) for a face or a body, `error`
+    /// saying how far the distance may lie above the true one. Throws (`entity_distance: ...`).
+    public func entityDistance(_ kindA: EntityKind, _ indexA: Int, _ other: Solid, _ kindB: EntityKind, _ indexB: Int,
+                               tolerance: Double? = nil) throws -> EntityDistance {
+        let what = "entity_distance"
+        let ia = try index32(indexA, "\(what): index"), ib = try index32(indexB, "\(what): index")
+        let a = try h(), b = try other.h()
+        let v = try withExtendedLifetime(other) {
+            try referenceOut(13, what) {
+                cadaclysm_blacksmith_entity_distance(a, kindA.rawValue, ia, b, kindB.rawValue, ib, unsetTolerance(tolerance), $0)
+            }
+        }
+        return EntityDistance(distance: v[0], pointA: SIMD3(v[1], v[2], v[3]), pointB: SIMD3(v[4], v[5], v[6]),
+                              parametersA: SIMD2(v[7], v[8]), parametersB: SIMD2(v[9], v[10]), error: v[11], refined: v[12] != 0)
+    }
+
+    /// The plane through straight edge `edge` at `angle` radians to the plane of flat face `face`
+    /// (nil: the first flat face meeting on the edge), turned about the edge by the right-hand rule
+    /// -- 0 is the face's own plane. Origin the edge's start, x along it. Throws
+    /// (`frame_at_angle: ...`) for a curved edge, a face that is not flat, or an edge off its plane.
+    public func frameAtAngle(_ edge: Int, _ angle: Double, face: Int? = nil) throws -> Frame {
+        let what = "frame_at_angle"
+        let e = try index32(edge, "\(what): edge")
+        var f: Int32 = -1
+        if let face { f = Int32(try index32(face, "\(what): face")) }
+        let solid = try h()
+        let fi = f
+        return Frame(canonical: try referenceOut(12, what) { cadaclysm_blacksmith_frame_at_angle(solid, e, angle, fi, $0) })
+    }
+
+    /// The plane tangent to face `face` where it comes nearest `point`: origin there, z the face's
+    /// outward normal, x as `Frame.at` lays it. Throws (`frame_tangent: ...`).
+    public func frameTangent(_ face: Int, _ point: SIMD3<Double>) throws -> Frame {
+        let what = "frame_tangent"
+        let f = try index32(face, "\(what): face")
+        let solid = try h()
+        let p = [point.x, point.y, point.z]
+        return Frame(canonical: try referenceOut(12, what) { cadaclysm_blacksmith_frame_tangent(solid, f, p, $0) })
+    }
+
+    /// The plane through two straight edges that cross or run parallel; origin `edgeA`'s start, x
+    /// along it. Throws (`frame_through_edges: ...`) for a curved edge, two edges on one line, or
+    /// skew edges.
+    public func frameThroughEdges(_ edgeA: Int, _ edgeB: Int) throws -> Frame {
+        let what = "frame_through_edges"
+        let a = try index32(edgeA, "\(what): edge"), b = try index32(edgeB, "\(what): edge")
+        let solid = try h()
+        return Frame(canonical: try referenceOut(12, what) { cadaclysm_blacksmith_frame_through_edges(solid, a, b, $0) })
+    }
+
+    /// The plane square to edge `edge` at arc length `length` along it from its start: origin there,
+    /// z the tangent. Throws (`frame_normal_to_edge: ...`).
+    public func frameNormalToEdge(_ edge: Int, _ length: Double) throws -> Frame {
+        let what = "frame_normal_to_edge"
+        let e = try index32(edge, "\(what): edge")
+        let solid = try h()
+        return Frame(canonical: try referenceOut(12, what) { cadaclysm_blacksmith_frame_normal_to_edge(solid, e, length, $0) })
+    }
+
+    /// The axis of a cylinder, cone, torus or revolution face, as a `Ray` (a point on it and its unit
+    /// direction) -- FeatureScript's `evAxis`. Throws (`axis_of_face: ...`) for any other kind.
+    public func axisOfFace(_ face: Int) throws -> Ray {
+        let what = "axis_of_face"
+        let f = try index32(face, "\(what): face")
+        let solid = try h()
+        return Ray(canonical: try referenceOut(6, what) { cadaclysm_blacksmith_axis_of_face(solid, f, $0) })
+    }
+
+    /// A straight edge's line (its start and unit direction), or a circular or elliptical edge's
+    /// axis through its centre, as a `Ray`. Throws (`axis_of_edge: ...`).
+    public func axisOfEdge(_ edge: Int) throws -> Ray {
+        let what = "axis_of_edge"
+        let e = try index32(edge, "\(what): edge")
+        let solid = try h()
+        return Ray(canonical: try referenceOut(6, what) { cadaclysm_blacksmith_axis_of_edge(solid, e, $0) })
+    }
+
+    /// The outward normal of face `face` where it comes nearest `point`, as a `Ray`. Throws
+    /// (`axis_normal: ...`).
+    public func axisNormal(_ face: Int, _ point: SIMD3<Double>) throws -> Ray {
+        let what = "axis_normal"
+        let f = try index32(face, "\(what): face")
+        let solid = try h()
+        let p = [point.x, point.y, point.z]
+        return Ray(canonical: try referenceOut(6, what) { cadaclysm_blacksmith_axis_normal(solid, f, p, $0) })
+    }
+
+    /// Where two edges meet: two straight edges' infinite lines (within `tolerance` of each other;
+    /// nil: the effective tolerance), any other pair where the edges themselves meet, the first along
+    /// `edgeA`. Throws (`point_edge_edge: ...`) for parallel lines and edges that do not meet.
+    public func pointEdgeEdge(_ edgeA: Int, _ edgeB: Int, tolerance: Double? = nil) throws -> SIMD3<Double> {
+        let what = "point_edge_edge"
+        let a = try index32(edgeA, "\(what): edge"), b = try index32(edgeB, "\(what): edge")
+        let solid = try h()
+        let tol = unsetTolerance(tolerance)
+        let v = try referenceOut(3, what) { cadaclysm_blacksmith_point_edge_edge(solid, a, b, tol, $0) }
+        return SIMD3(v[0], v[1], v[2])
+    }
+
+    /// Where edge `edge` crosses the plane of `frame`: a straight edge's infinite line, another
+    /// edge's first crossing along it. Throws (`point_edge_plane: ...`).
+    public func pointEdgePlane(_ edge: Int, _ frame: Frame) throws -> SIMD3<Double> {
+        let what = "point_edge_plane"
+        let e = try index32(edge, "\(what): edge")
+        let solid = try h()
+        let v = try referenceOut(3, what) { cadaclysm_blacksmith_point_edge_plane(solid, e, frame.values, $0) }
+        return SIMD3(v[0], v[1], v[2])
+    }
+
+    /// The centre of a circular or elliptical edge. Throws (`point_centre: ...`).
+    public func pointCentre(_ edge: Int) throws -> SIMD3<Double> {
+        let what = "point_centre"
+        let e = try index32(edge, "\(what): edge")
+        let solid = try h()
+        let v = try referenceOut(3, what) { cadaclysm_blacksmith_point_centre(solid, e, $0) }
+        return SIMD3(v[0], v[1], v[2])
+    }
+}
+
+extension Frame {
+    /// The line the planes of `a` and `b` meet on, as a `Ray`: its point nearest the world origin
+    /// and its unit direction `a.z x b.z`. Throws (`axis_of_planes: ...`) for parallel planes.
+    public static func axisOfPlanes(_ a: Frame, _ b: Frame) throws -> Ray {
+        Ray(canonical: try referenceOut(6, "axis_of_planes") { cadaclysm_blacksmith_axis_of_planes(a.values, b.values, $0) })
+    }
+
+    /// The point the planes of `a`, `b` and `c` share. Throws (`point_three_planes: ...`) for planes
+    /// that meet in no single point.
+    public static func pointThreePlanes(_ a: Frame, _ b: Frame, _ c: Frame) throws -> SIMD3<Double> {
+        let v = try referenceOut(3, "point_three_planes") { cadaclysm_blacksmith_point_three_planes(a.values, b.values, c.values, $0) }
+        return SIMD3(v[0], v[1], v[2])
+    }
+}
+
+/// The boolean `Solid.booleanMany` runs over its lists: `join` one body of every target and tool,
+/// `cut` and `common` one body per target.
+public enum BooleanManyOp: UInt32, CaseIterable {
+    case join = 0
+    case cut = 1
+    case common = 2
+}
+
+extension Solid {
+    /// This body with faces `faces` (indices) turned the other side out -- every face when `faces`
+    /// is empty: a sheet's normal flipped, some faces of it, or a solid turned inside out (which
+    /// then measures as inverted). Each face's loops turn with it; flipping twice gives back the
+    /// same faces. Throws (`flip: ...`) for a face past the end or listed twice.
+    public func flip(_ faces: [Int] = []) throws -> Solid {
+        let which = try indices32(faces, "flip")
+        return try Solid(cadaclysm_blacksmith_flip_faces(try h(), which.isEmpty ? nil : which, which.count), "flip")
+    }
+
+    /// `chamfer` with two set-backs: each edge cut back `distance` along face `face` (which every
+    /// edge must border) and `distanceOther` along its other face, the cut flat -- a cone round a
+    /// circular edge. Equal distances are `chamfer`. Throws (`chamfer: ...`) with the reason.
+    public func chamferTwoDistances(_ edges: [Int], _ face: Int, _ distance: Double, _ distanceOther: Double,
+                                    tolerance: Double? = 1e-6) throws -> Solid {
+        let which = try indices32(edges, "chamfer")
+        return try Solid(cadaclysm_blacksmith_chamfer_two_distances(try h(), which, which.count, try index32(face, "chamfer"), distance,
+                                                                    distanceOther, unsetTolerance(tolerance)), "chamfer")
+    }
+
+    /// `chamferTwoDistances` of `Edge`s.
+    public func chamferTwoDistances(_ edges: [Edge], _ face: Int, _ distance: Double, _ distanceOther: Double,
+                                    tolerance: Double? = 1e-6) throws -> Solid {
+        try chamferTwoDistances(edges.map { $0.index }, face, distance, distanceOther, tolerance: tolerance)
+    }
+
+    /// `chamferTwoDistances` by a distance and an angle: each edge cut back `distance` along face
+    /// `face`, the bevel leaving that face at `angle` (radians, in (0, pi), measured inside the
+    /// material). Refused where the bevel would never meet the other face, and on a rim of a
+    /// sphere or torus. Throws (`chamfer: ...`).
+    public func chamferAngle(_ edges: [Int], _ face: Int, _ distance: Double, _ angle: Double,
+                             tolerance: Double? = 1e-6) throws -> Solid {
+        let which = try indices32(edges, "chamfer")
+        return try Solid(cadaclysm_blacksmith_chamfer_angle(try h(), which, which.count, try index32(face, "chamfer"), distance, angle,
+                                                            unsetTolerance(tolerance)), "chamfer")
+    }
+
+    /// `chamferAngle` of `Edge`s.
+    public func chamferAngle(_ edges: [Edge], _ face: Int, _ distance: Double, _ angle: Double,
+                             tolerance: Double? = 1e-6) throws -> Solid {
+        try chamferAngle(edges.map { $0.index }, face, distance, angle, tolerance: tolerance)
+    }
+
+    /// This body with every edge's and vertex's tolerance worked out from its geometry: an edge's
+    /// the worst of its `edgeDeviations` rows, a vertex's the largest of its edges' and of its gaps
+    /// to their curve ends. An edge meeting its trims to rounding noise is exact and carries none.
+    /// Read the result with `isTolerant`.
+    public func resetTolerances() throws -> Solid {
+        try Solid(cadaclysm_blacksmith_reset_tolerances(try h()), "reset_tolerances")
+    }
+
+    /// Whether edge `edge` (an index into `edges`) carries a recorded tolerance above `threshold`
+    /// (0 or less: the body's effective tolerance) -- an edge with no record is exact. Throws
+    /// (`edge_is_tolerant: ...`) for an edge past the end.
+    public func isTolerant(_ edge: Int, threshold: Double = 0) throws -> Bool {
+        let r = cadaclysm_blacksmith_edge_is_tolerant(try h(), try index32(edge, "edge_is_tolerant"), threshold)
+        if r < 0 { throw failure("edge_is_tolerant") }
+        return r != 0
+    }
+
+    /// `isTolerant` of an `Edge`.
+    public func isTolerant(_ edge: Edge, threshold: Double = 0) throws -> Bool {
+        try isTolerant(edge.index, threshold: threshold)
+    }
+
+    /// `targets` combined with `tools` in one call, in the kernel: `.join` gives one body (every
+    /// target and tool, joined piece by piece); `.cut` and `.common` one body per target, in
+    /// order -- a cut takes the tools whose boxes reach the target away at once, a common keeps
+    /// what the target shares with every tool. Throws (`boolean_many: target i: ...; ...`) naming
+    /// every body that failed (the others freed), or for no targets, a cut or common with no
+    /// tools. `tolerance` 0 or nil: the inputs' effective tolerance.
+    public static func booleanMany(_ targets: [Solid], _ tools: [Solid] = [], op: BooleanManyOp = .join,
+                                   tolerance: Double? = 0) throws -> [Solid] {
+        let th: [OpaquePointer?] = try targets.map { try $0.h() } + [nil]
+        let kh: [OpaquePointer?] = try tools.map { try $0.h() } + [nil]
+        var out = [OpaquePointer?](repeating: nil, count: targets.count + 1)
+        let got = withExtendedLifetime((targets, tools)) {
+            Int(cadaclysm_blacksmith_boolean_many(th, targets.count, kh, tools.count, op.rawValue, unsetTolerance(tolerance), &out))
+        }
+        let handles = Array(out.prefix(got))
+        if got == 0 || handles.contains(where: { $0 == nil }) {
+            let reason = lastError()   // first: freeing may clear it
+            for case let handle? in handles { _ = try? Solid(handle, "boolean_many") }
+            throw BuildError(reason.isEmpty ? "boolean_many" : reason)
+        }
+        return try handles.map { try Solid($0, "boolean_many") }
+    }
+
+    /// The box of least volume found holding this body, in any orientation (OCCT's optimal
+    /// `Bnd_OBB`, Rhino's `Box`), an `OrientedBox`: axes largest extent first, right-handed; volume
+    /// `8 * hx * hy * hz`. Searched on the convex hull of a sample meshed at a share `accuracy` of
+    /// the diagonal (0 or less: 1e-4), and grown by that much. Open bodies too, unlike
+    /// `orientedBox`. Throws (`minimal_box: ...`) for an `accuracy` that is NaN, infinite or 1 or more.
+    public func minimalBox(_ accuracy: Double = 0) throws -> OrientedBox {
+        var raw = CadaclysmBlacksmithOrientedBox()
+        if !cadaclysm_blacksmith_minimal_box(try h(), accuracy, &raw) { throw failure("minimal_box") }
+        return OrientedBox(raw)
+    }
+}
+
+/// The three query entries, for `Query.all(on:)`: here, beside the other C calls, so the binding
+/// parity gate (crates/cadaclysm-capi/tests/bindings.rs) sees them.
+func runQuery(_ entity: QueryEntity, _ h: OpaquePointer, _ text: UnsafePointer<CChar>, _ out: inout [UInt32]) -> Int32 {
+    switch entity {
+    case .faces: return cadaclysm_blacksmith_query_faces(h, text, &out)
+    case .edges: return cadaclysm_blacksmith_query_edges(h, text, &out)
+    case .vertices: return cadaclysm_blacksmith_query_vertices(h, text, &out)
+    }
+}
+
+// MARK: - Topology reads and the B-rep builder
+
+/// `Shell.kind` by the library's codes: "outer" (closed, enclosing positive volume), "void" (closed,
+/// a cavity) and "open" (a sheet, or a skin with a hole).
+public let shellKinds = ["outer", "void", "open"]
+
+/// `Coedge.trimType` by the library's codes.
+public let trimTypes = ["unknown", "boundary", "mated", "seam", "singular"]
+
+/// `Coedge.iso` by the library's codes: where the coedge lies in its face's parameter box.
+public let isoKinds = ["none", "u_iso", "v_iso", "west", "south", "east", "north"]
+
+private func word(_ words: [String], _ code: Double) -> String {
+    let i = Int(code)
+    return i >= 0 && i < words.count ? words[i] : "unknown"
+}
+
+/// A set of faces connected through shared edges (`Solid.shells`): `kind` one of `shellKinds`,
+/// `faces` ascending.
+public struct Shell: Equatable {
+    public let index: Int
+    public let kind: String
+    public let faces: [Int]
+}
+
+/// One use of an edge by a face, along its loop's walk (the face's material on the left). `edge`,
+/// `start` and `end` are nil where there is none (a singular coedge, a coedge with no exact curve);
+/// `sense` is whether it runs along its edge's curve; `degenerate` a coedge collapsed to a point (a
+/// cone's apex). `trimType` is one of `trimTypes`, `iso` one of `isoKinds`.
+public struct Coedge {
+    public let face: Int
+    public let loop: Int
+    public let index: Int
+    public let edge: Int?
+    public let sense: Bool
+    public let start: Int?
+    public let end: Int?
+    public let degenerate: Bool
+    public let trimType: String
+    public let iso: String
+    let solid: Solid
+
+    /// The coedge as a curve in the face's surface parameters, (u, v) as x and y with z = 0, in the
+    /// coedge's direction.
+    public func pcurve() throws -> NurbsCurve {
+        let f = try index32(face, "coedge_pcurve: face")
+        return try NurbsCurve(cadaclysm_blacksmith_coedge_pcurve(try solid.h(), f, UInt32(loop), UInt32(index)), "coedge_pcurve")
+    }
+
+    /// The coedge's piece of curve in space, in the coedge's direction.
+    public func curve() throws -> NurbsCurve {
+        let f = try index32(face, "coedge_curve: face")
+        return try NurbsCurve(cadaclysm_blacksmith_coedge_curve(try solid.h(), f, UInt32(loop), UInt32(index)), "coedge_curve")
+    }
+}
+
+/// One closed boundary of a face (`Solid.faceLoops`): `kind` "outer" or "inner" (a hole), its
+/// `coedges` along the walk and its `edges` in order.
+public struct Loop {
+    public let face: Int
+    public let index: Int
+    public let kind: String
+    public let coedges: [Coedge]
+    public let edges: [Int]
+}
+
+/// `Solid.faceFlags`: whether the surface closes on itself in u or v (and the period, nil where it
+/// does not), whether the face's outward side is against the surface normal, `cap` (nil, "start" or
+/// "end": the cap plane the building extrude or partial revolve recorded) and whether a side of the
+/// parameter box collapses to a point.
+public struct FaceFlags: Equatable {
+    public let periodicU: Bool
+    public let periodU: Double?
+    public let periodicV: Bool
+    public let periodV: Double?
+    public let reversed: Bool
+    public let cap: String?
+    public let singularU: Bool
+    public let singularV: Bool
+}
+
+/// `Solid.edgeFlags`: `closed` (its two ends are one vertex), `seam` (both its sides are one face),
+/// `faces` (how many faces it borders: 0 a wire edge, 1 naked, 2 mated) and `degenerate`.
+public struct EdgeFlags: Equatable {
+    public let closed: Bool
+    public let seam: Bool
+    public let faces: Int
+    public let degenerate: Bool
+}
+
+/// A two-call rows read: `call(nil)` counts the rows (0 with `last_error` set is a refusal), then
+/// `call(buffer)` fills `width` doubles a row.
+private func topologyRows(_ what: String, _ width: Int, _ call: (UnsafeMutablePointer<Double>?) -> UInt32) throws -> [Double] {
+    let n = Int(call(nil))
+    if n == 0 {
+        if !lastError().isEmpty { throw failure(what) }
+        return []
+    }
+    var buf = [Double](repeating: 0, count: width * n)
+    let got = buf.withUnsafeMutableBufferPointer { Int(call($0.baseAddress)) }
+    guard got == n else { throw failure(what) }
+    return buf
+}
+
+/// `loops` flattened for the C ABI: every curve's handle in one list and each loop's size.
+private func flatLoops(_ loops: [[NurbsCurve]]) -> (handles: [OpaquePointer?], sizes: [UInt32]) {
+    (loops.flatMap { $0 }.map { Optional($0.handle) }, loops.map { UInt32($0.count) })
+}
+
+extension Solid {
+    /// The solid's shells, numbered by their lowest face.
+    public var shells: [Shell] {
+        get throws {
+            let me = try h()
+            let n = cadaclysm_blacksmith_solid_shell_count(me)
+            if n == none { throw failure("solid_shell_count") }
+            return try (0..<n).map { i in
+                var v = [Double](repeating: 0, count: 2)
+                if !cadaclysm_blacksmith_solid_shell(me, i, &v) { throw failure("solid_shell") }
+                let faces = try topologyRows("solid_shell_faces", 1) { cadaclysm_blacksmith_solid_shell_faces(me, i, $0) }
+                return Shell(index: Int(i), kind: word(shellKinds, v[0]), faces: faces.map { Int($0) })
+            }
+        }
+    }
+
+    /// The shell face `face` is on (an index into `shells`).
+    public func faceShell(_ face: Int) throws -> Int {
+        let f = try index32(face, "face_shell: face")
+        let n = cadaclysm_blacksmith_face_shell(try h(), f)
+        if n == none { throw failure("face_shell") }
+        return Int(n)
+    }
+
+    /// The loops that bound face `face`, in the brep's order (the first is not always the outer
+    /// one: read `Loop.kind`), each with its coedges and edges.
+    public func faceLoops(_ face: Int) throws -> [Loop] {
+        let me = try h()
+        let f = try index32(face, "face_loop_count: face")
+        let n = cadaclysm_blacksmith_face_loop_count(me, f)
+        if n == none { throw failure("face_loop_count") }
+        return try (0..<n).map { l in
+            var v = [Double](repeating: 0, count: 2)
+            if !cadaclysm_blacksmith_face_loop(me, f, l, &v) { throw failure("face_loop") }
+            let rows = try topologyRows("loop_coedges", 7) { cadaclysm_blacksmith_loop_coedges(me, f, l, $0) }
+            let optional = { (x: Double) -> Int? in x < 0 ? nil : Int(x) }
+            let coedges = (0..<(rows.count / 7)).map { k -> Coedge in
+                let r = Array(rows[7 * k ..< 7 * k + 7])
+                return Coedge(face: face, loop: Int(l), index: k, edge: optional(r[0]), sense: r[1] != 0, start: optional(r[2]),
+                              end: optional(r[3]), degenerate: r[4] != 0, trimType: word(trimTypes, r[5]), iso: word(isoKinds, r[6]),
+                              solid: self)
+            }
+            let edges = try topologyRows("loop_edges", 1) { cadaclysm_blacksmith_loop_edges(me, f, l, $0) }
+            return Loop(face: face, index: Int(l), kind: v[0] != 0 ? "inner" : "outer", coedges: coedges, edges: edges.map { Int($0) })
+        }
+    }
+
+    /// The vertices on edge `edge` in order along it: its start, any joints where it is stored as
+    /// pieces, its end (a closed edge's one vertex once).
+    public func edgeVertices(_ edge: Int) throws -> [Int] {
+        let me = try h()
+        let e = try index32(edge, "edge_vertices: edge")
+        return try topologyRows("edge_vertices", 1) { cadaclysm_blacksmith_edge_vertices(me, e, $0) }.map { Int($0) }
+    }
+
+    /// The edges with vertex `vertex` on them, ascending.
+    public func vertexEdges(_ vertex: Int) throws -> [Int] {
+        let me = try h()
+        let v = try index32(vertex, "vertex_edges: vertex")
+        return try topologyRows("vertex_edges", 1) { cadaclysm_blacksmith_vertex_edges(me, v, $0) }.map { Int($0) }
+    }
+
+    /// Face `face`'s flags: periodicity, reversal, cap, singular sides.
+    public func faceFlags(_ face: Int) throws -> FaceFlags {
+        let f = try index32(face, "face_flags: face")
+        var v = [Double](repeating: 0, count: 8)
+        if !cadaclysm_blacksmith_face_flags(try h(), f, &v) { throw failure("face_flags") }
+        let cap: String? = v[5] == 1 ? "start" : v[5] == 2 ? "end" : nil
+        return FaceFlags(periodicU: v[0] != 0, periodU: v[1].isNaN ? nil : v[1], periodicV: v[2] != 0, periodV: v[3].isNaN ? nil : v[3],
+                         reversed: v[4] != 0, cap: cap, singularU: v[6] != 0, singularV: v[7] != 0)
+    }
+
+    /// Edge `edge`'s flags: closed, seam, how many faces it borders.
+    public func edgeFlags(_ edge: Int) throws -> EdgeFlags {
+        let e = try index32(edge, "edge_flags: edge")
+        var v = [Double](repeating: 0, count: 4)
+        if !cadaclysm_blacksmith_edge_flags(try h(), e, &v) { throw failure("edge_flags") }
+        return EdgeFlags(closed: v[0] != 0, seam: v[1] != 0, faces: Int(v[2]), degenerate: v[3] != 0)
+    }
+
+    /// A one-face sheet on the analytic surface `kind` (0 plane, 1 cylinder, 2 cone, 3 sphere, 4
+    /// torus: `surfaceKinds`), given as `surface` -- fourteen numbers: a frame (origin, x, y, z),
+    /// then `a` and `b`, as `Surface.intersect` takes it -- bounded by `loops`, the outer loop
+    /// first, each a closed list of curves lying on the surface within `tolerance` (nil: the
+    /// library's own). Refused (`face_from: ...`) for a loop that is open or off the surface, and
+    /// so on.
+    public static func faceFromSurface(_ kind: Int, _ surface: [Double], _ loops: [[NurbsCurve]], tolerance: Double? = nil) throws -> Solid {
+        guard surface.count == 14 else {
+            throw BuildError("face_from_surface: a surface is 14 numbers (a frame's 12, then a and b), not \(surface.count)")
+        }
+        let (handles, sizes) = flatLoops(loops)
+        return try withExtendedLifetime(loops) {
+            try Solid(cadaclysm_blacksmith_face_from_surface(Int32(kind), surface, handles, sizes, UInt32(loops.count), tolerance ?? 0),
+                      "face_from_surface")
+        }
+    }
+
+    /// `faceFromSurface` on a NURBS surface: the loops are curves in space on it.
+    public static func faceFromNurbs(_ surface: NurbsSurface, _ loops: [[NurbsCurve]], tolerance: Double? = nil) throws -> Solid {
+        let (handles, sizes) = flatLoops(loops)
+        let s = try surface.h()
+        return try withExtendedLifetime((surface, loops)) {
+            try Solid(cadaclysm_blacksmith_face_from_nurbs(s, handles, sizes, UInt32(loops.count), tolerance ?? 0), "face_from_nurbs")
+        }
+    }
+
+    /// `faceFromSurface` on the surface face `face` of `solid` lies on, whatever its kind: the way to
+    /// take a solid apart and rebuild it face by face (each loop's `Coedge.curve()`s are curves on
+    /// that surface). The new face's bounds are the loops given, not the old face's.
+    public static func faceFromFace(_ solid: Solid, _ face: Int, _ loops: [[NurbsCurve]], tolerance: Double? = nil) throws -> Solid {
+        let f = try index32(face, "face_from_face: face")
+        let (handles, sizes) = flatLoops(loops)
+        let s = try solid.h()
+        return try withExtendedLifetime((solid, loops)) {
+            try Solid(cadaclysm_blacksmith_face_from_face(s, f, handles, sizes, UInt32(loops.count), tolerance ?? 0), "face_from_face")
+        }
+    }
+
+    /// A wire body of one edge: `curve` from parameter `t0` to `t1` (either order), within its
+    /// domain. Its edge is edge row 0, its ends vertex rows 0 and 1.
+    public static func edgeFrom(_ curve: NurbsCurve, _ t0: Double, _ t1: Double) throws -> Solid {
+        try withExtendedLifetime(curve) { try Solid(cadaclysm_blacksmith_edge_from(curve.handle, t0, t1), "edge_from") }
+    }
+
+    /// A wire body of `curves`, one edge each over its whole domain; ends within `tolerance` (nil:
+    /// the library's own) of each other are welded into one vertex. The curves need not chain: a
+    /// wire body may branch or be several pieces. The booleans, mass and the writers refuse a wire
+    /// body.
+    public static func wireFrom(_ curves: [NurbsCurve], tolerance: Double? = nil) throws -> Solid {
+        let hs: [OpaquePointer?] = curves.map { Optional($0.handle) }
+        return try withExtendedLifetime(curves) {
+            try Solid(cadaclysm_blacksmith_wire_from(hs, UInt32(curves.count), tolerance ?? 0), "wire_from")
+        }
+    }
+
+    /// `sheets` sewn into one closed solid: each turned where its sense disagrees with its
+    /// neighbours, then joined at `tolerance`; the result must close, else the refusal names each
+    /// unpaired edge. For an open result use `shellFromFaces`.
+    public static func solidFromFaces(_ sheets: [Solid], tolerance: Double? = nil) throws -> Solid {
+        let hs: [OpaquePointer?] = try sheets.map { try $0.h() }
+        return try withExtendedLifetime(sheets) {
+            try Solid(cadaclysm_blacksmith_solid_from_faces(hs, UInt32(sheets.count), tolerance ?? 0), "solid_from_faces")
+        }
+    }
+
+    /// `sheets` joined into one body, closed or not: `joinSheets` without its report.
+    public static func shellFromFaces(_ sheets: [Solid], tolerance: Double? = nil) throws -> Solid {
+        try joinSheets(sheets, tolerance: tolerance ?? 0).solid
+    }
+}
+
+// MARK: - Quantities, curve recognition and reduction, point projection, mesh sampling, hatch lines
+
+/// A number with its unit (`Units.parse`): `value` in `unit`. `inUnit` and `to` convert it.
+public struct Quantity: Equatable, CustomStringConvertible {
+    public let value: Double
+    public let unit: String
+
+    public init(_ value: Double, _ unit: String) {
+        self.value = value
+        self.unit = unit
+    }
+
+    /// The value as a number in `unit`. Throws (`convert: ...`) for a unit of another dimension.
+    public func inUnit(_ unit: String) throws -> Double { try Units.convert(value, self.unit, unit) }
+
+    /// The same quantity written in `unit`.
+    public func to(_ unit: String) throws -> Quantity { Quantity(try inUnit(unit), unit) }
+
+    /// The number, then the unit: `12.5 mm`.
+    public var description: String { "\(value) \(unit)" }
+}
+
+extension Units {
+    /// `unit` written plainly: each word once with its total power, the raised ones first, then
+    /// `/` each lowered one (`simplify("mm*mm/s")` is `"mm^2/s"`, `"(N*m)/(N)"` is `"m"`), `"1"`
+    /// where nothing is left. Throws (`simplify: ...`) for a unit that does not read.
+    public static func simplify(_ unit: String) throws -> String {
+        try ownedText(cadaclysm_blacksmith_units_simplify(unit), "simplify")
+    }
+
+    /// A value with its unit read from `text`: a number then a unit (`"12.5 mm"`, `"3 N*m/m"`)
+    /// keeps that unit, simplified (12.5 mm; 3 N); any other expression with no names (`"1 in + 3
+    /// mm"`) is counted in its dimension's base unit (28.4 mm); a bare number has unit `"1"`.
+    /// Throws (`parse: ...`) with the parser's words or for an unknown name.
+    public static func parse(_ text: String) throws -> Quantity {
+        var value = 0.0
+        guard cadaclysm_blacksmith_units_parse_value(text, &value) else { throw failure("parse") }
+        return Quantity(value, try ownedText(cadaclysm_blacksmith_units_parse_unit(text), "parse"))
+    }
+}
+
+/// What `NurbsCurve.recognize` found the curve to be.
+public enum CurveKind: String {
+    case none, line, circle, arc, ellipse, ellipticArc = "elliptic_arc"
+}
+
+/// A curve read as an analytic one (`NurbsCurve.recognize`; Rhino's `TryGetLine/Arc/Circle/Ellipse`
+/// and `TryGetPlane`): the `kind`, the worst `deviation` from it (nil for none), the `center` (a
+/// line's start), `xAxis` (a line's unit direction, a circle's towards the curve's start, an
+/// ellipse's major axis), the `normal` it runs counter-clockwise about (zero for a line), `radius`
+/// (a line's length, the major semi-axis) and `minorRadius` (the radius again for a circle, 0 for a
+/// line), the `angles` from `xAxis` it runs between, its `start` and `end`, and the `plane` it lies
+/// in within the tolerance (nil when it does not).
+public struct CurveRecognition {
+    public let kind: CurveKind
+    public let deviation: Double?
+    public let center: SIMD3<Double>
+    public let xAxis: SIMD3<Double>
+    public let normal: SIMD3<Double>
+    public let radius: Double
+    public let minorRadius: Double
+    public let angles: (Double, Double)
+    public let start: SIMD3<Double>
+    public let end: SIMD3<Double>
+    public let plane: (point: SIMD3<Double>, normal: SIMD3<Double>)?
+}
+
+extension NurbsCurve {
+    /// This curve as an analytic curve within `tolerance` (nil: the curve's effective tolerance).
+    /// Throws (`nurbs_curve_recognize: ...`) for a negative tolerance.
+    public func recognize(tolerance: Double? = nil) throws -> CurveRecognition {
+        var r = [Double](repeating: 0, count: 28)
+        let curve = handle, tol = unsetTolerance(tolerance)
+        let ok = r.withUnsafeMutableBufferPointer { cadaclysm_blacksmith_nurbs_curve_recognize(curve, tol, $0.baseAddress) }
+        if !ok { throw failure("nurbs_curve_recognize") }
+        let kinds: [CurveKind] = [.none, .line, .circle, .arc, .ellipse, .ellipticArc]
+        let k = Int(r[0])
+        guard k >= 0, k < kinds.count else { throw BuildError("nurbs_curve_recognize: the library answered kind \(r[0])") }
+        let kind = kinds[k]
+        let deviation: Double? = kind == .none || r[1].isNaN ? nil : r[1]
+        let plane: (point: SIMD3<Double>, normal: SIMD3<Double>)? = r[21] != 0 ? (point: triple(r, 22), normal: triple(r, 25)) : nil
+        return CurveRecognition(kind: kind, deviation: deviation, center: triple(r, 2), xAxis: triple(r, 5), normal: triple(r, 8),
+                                radius: r[11], minorRadius: r[12], angles: (r[13], r[14]), start: triple(r, 15), end: triple(r, 18),
+                                plane: plane)
+    }
+
+    /// This curve lowered to `degree` within `tolerance` (nil: the curve's effective tolerance): a
+    /// new non-rational B-spline over the same domain with the same ends; its `fitError` is the
+    /// largest distance between the two at equal parameters. Throws
+    /// (`nurbs_curve_reduce_degree: ...`) for a degree of 0 or not below this curve's, or a
+    /// tolerance no fit reaches.
+    public func reduceDegree(_ degree: Int, tolerance: Double? = nil) throws -> NurbsCurve {
+        let d = try index32(degree, "nurbs_curve_reduce_degree: degree")
+        var deviation = 0.0
+        let raw = cadaclysm_blacksmith_nurbs_curve_reduce_degree(handle, d, unsetTolerance(tolerance), &deviation)
+        return try NurbsCurve(raw, "nurbs_curve_reduce_degree", fitError: deviation)
+    }
+}
+
+/// One hit of `projectPointsToSolids` / `projectPointsToMeshes`: the `index` of the point
+/// projected, the `target` it hit (index into the solids or meshes given), the `element` (a face
+/// or a triangle), `t` (signed, in units of the direction's length: the hit is `point + t
+/// direction`) and the hit `point`.
+public struct ProjectedPoint: Equatable {
+    public let index: Int
+    public let target: Int
+    public let element: Int
+    public let t: Double
+    public let point: SIMD3<Double>
+}
+
+/// `n` rows of 7 doubles (C's `project_points_to_*`) as `ProjectedPoint`s.
+private func projectedPoints(_ r: [Double], _ n: Int) -> [ProjectedPoint] {
+    (0..<n).map { i in
+        let o = 7 * i
+        return ProjectedPoint(index: Int(r[o]), target: Int(r[o + 1]), element: Int(r[o + 2]), t: r[o + 3], point: triple(r, o + 4))
+    }
+}
+
+/// `points` projected onto `solids` along `direction` (Rhino's `Intersection.ProjectPointsToBreps`):
+/// where the whole line through each point -- ahead of it and behind -- meets the bodies' faces,
+/// by point, then by `t`. `tolerance` nil: the solids' effective tolerance. Throws
+/// (`project_points_to_solids: ...`) for no solids, a point that is not finite or a direction with
+/// no length.
+public func projectPointsToSolids(_ solids: [Solid], _ points: [SIMD3<Double>], _ direction: SIMD3<Double>,
+                                  tolerance: Double? = nil) throws -> [ProjectedPoint] {
+    let what = "project_points_to_solids"
+    let handles: [OpaquePointer?] = try solids.map { try $0.h() }
+    let flat = flatPoints(points), count = points.count, d = xyz(direction), tol = unsetTolerance(tolerance)
+    let (r, n) = try withExtendedLifetime(solids) {
+        try queryRows(what, 7) { out in
+            handles.withUnsafeBufferPointer { hs in
+                flat.withUnsafeBufferPointer { ps in
+                    cadaclysm_blacksmith_project_points_to_solids(hs.isEmpty ? nil : hs.baseAddress, hs.count,
+                                                                  count == 0 ? nil : ps.baseAddress, count, d, tol, out)
+                }
+            }
+        }
+    }
+    return projectedPoints(r, n)
+}
+
+/// `points` projected onto `meshes` along `direction` (Rhino's `Intersection.ProjectPointsToMeshes`):
+/// `projectPointsToSolids`' rows with the mesh's index as `target` and the triangle as `element`.
+/// Throws (`project_points_to_meshes: ...`) for no meshes, a point that is not finite or a
+/// direction with no length.
+public func projectPointsToMeshes(_ meshes: [TriangleMesh], _ points: [SIMD3<Double>],
+                                  _ direction: SIMD3<Double>) throws -> [ProjectedPoint] {
+    let what = "project_points_to_meshes"
+    let handles: [OpaquePointer?] = try meshes.map { try $0.h() }
+    let flat = flatPoints(points), count = points.count, d = xyz(direction)
+    let (r, n) = try withExtendedLifetime(meshes) {
+        try queryRows(what, 7) { out in
+            handles.withUnsafeBufferPointer { hs in
+                flat.withUnsafeBufferPointer { ps in
+                    cadaclysm_blacksmith_project_points_to_meshes(hs.isEmpty ? nil : hs.baseAddress, hs.count,
+                                                                  count == 0 ? nil : ps.baseAddress, count, d, out)
+                }
+            }
+        }
+    }
+    return projectedPoints(r, n)
+}
+
+/// One point of `TriangleMesh.samplePoints`: the `point` and the `triangle` it lies on.
+public struct MeshSample: Equatable {
+    public let point: SIMD3<Double>
+    public let triangle: Int
+}
+
+extension TriangleMesh {
+    /// `count` points spread at random over this mesh's triangles, each triangle getting its share
+    /// by area: the same `seed` gives the same points on every platform. Throws
+    /// (`triangle_mesh_sample_points: ...`) for a mesh with no area.
+    public func samplePoints(_ count: Int, seed: Int = 0) throws -> [MeshSample] {
+        let what = "triangle_mesh_sample_points"
+        let c = try index32(count, "\(what): count"), s = try index32(seed, "\(what): seed")
+        let mesh = try h()
+        var r = [Double](repeating: 0, count: 4 * count)
+        let ok = r.withUnsafeMutableBufferPointer { buf in
+            cadaclysm_blacksmith_triangle_mesh_sample_points(mesh, c, s, count == 0 ? nil : buf.baseAddress)
+        }
+        if !ok { throw failure(what) }
+        return (0..<count).map { i in MeshSample(point: triple(r, 4 * i), triangle: Int(r[4 * i + 3])) }
+    }
+}
+
+extension Profile {
+    /// The line segments a pattern hatch of this profile draws: its outline filled, its holes left
+    /// out, `pattern` (`ANSI31` -- lines at 45 degrees, `ANSI37` crossed, `ANSI32` / `STEEL`
+    /// paired; any case) turned `angle` radians counter-clockwise, its spacing multiplied by
+    /// `scale`. Each segment's two ends in the profile's plane. Throws (`profile_hatch_lines: ...`)
+    /// for an unknown pattern, a scale not positive and finite or an angle not finite.
+    public func hatchLines(_ pattern: String = "ANSI31", angle: Double = 0,
+                           scale: Double = 1) throws -> [(start: SIMD2<Double>, end: SIMD2<Double>)] {
+        let profile = handle
+        let (r, n) = try withExtendedLifetime(self) {
+            try queryRows("profile_hatch_lines", 4) { cadaclysm_blacksmith_profile_hatch_lines(profile, pattern, angle, scale, $0) }
+        }
+        return (0..<n).map { i in (start: SIMD2(r[4 * i], r[4 * i + 1]), end: SIMD2(r[4 * i + 2], r[4 * i + 3])) }
+    }
+}
+
+// MARK: - Typed attributes on every holder, topology walks, coincidence, concavity at t, mesh topology
+
+/// A typed attribute value: text, a number, a point or a vector. `textForm` is its text form -- the
+/// text itself, a number as JSON writes it (`2.5`, `3`), a point or vector as a JSON list
+/// (`[1,2,3]`) -- which the string readers (`attribute`, `faceAttribute`) and the STEP and 3dm
+/// writers use.
+public enum AttributeValue: Equatable, CustomStringConvertible {
+    case text(String)
+    case number(Double)
+    case point(SIMD3<Double>)
+    case vector(SIMD3<Double>)
+
+    /// The library's value-type code: 1 text, 2 number, 3 point, 4 vector.
+    var code: UInt32 {
+        switch self {
+        case .text: return 1
+        case .number: return 2
+        case .point: return 3
+        case .vector: return 4
+        }
+    }
+
+    private static func numberText(_ x: Double) -> String { x.isFinite ? QueryJson.num(x) : "\(x)" }
+
+    /// The value's text form.
+    public var textForm: String {
+        switch self {
+        case .text(let t): return t
+        case .number(let x): return AttributeValue.numberText(x)
+        case .point(let p), .vector(let p): return "[" + [p.x, p.y, p.z].map(AttributeValue.numberText).joined(separator: ",") + "]"
+        }
+    }
+
+    public var description: String {
+        switch self {
+        case .text(let t): return "text(\(t))"
+        case .number: return "number(\(textForm))"
+        case .point: return "point(\(textForm))"
+        case .vector: return "vector(\(textForm))"
+        }
+    }
+}
+
+/// A loop by its face and its index among the face's loops (`Solid.faceLoops`).
+public struct LoopAddress: Equatable, Hashable {
+    public let face: Int
+    public let loop: Int
+    public init(face: Int, loop: Int) { self.face = face; self.loop = loop }
+}
+
+/// A coedge by its face, loop and index along the loop (`Coedge`'s `face`, `loop` and `index`).
+public struct CoedgeAddress: Equatable, Hashable {
+    public let face: Int
+    public let loop: Int
+    public let coedge: Int
+    public init(face: Int, loop: Int, coedge: Int) { self.face = face; self.loop = loop; self.coedge = coedge }
+}
+
+/// A kind of topological entity, by the library's codes: what `Solid.topologyCollect` takes.
+public enum TopoKind: Int {
+    case solid = 0, lump, shell, face, loop, coedge, edge, vertex
+}
+
+/// One of `TriangleMesh.topologyEdges()`: the two topological vertices it joins (lower first) and
+/// how many triangles meet along it (1 naked, 2 manifold, more non-manifold).
+public struct MeshTopologyEdge: Equatable {
+    public let a: Int
+    public let b: Int
+    public let triangles: Int
+}
+
+/// The holders an entity attribute hangs on, by the library's codes.
+private let holderSolid: UInt32 = 0
+private let holderFace: UInt32 = 1
+private let holderEdge: UInt32 = 2
+private let holderVertex: UInt32 = 3
+
+extension Solid {
+    private func withEntityAttribute(_ kind: UInt32, _ index: Int, _ key: String, _ value: AttributeValue) throws -> Solid {
+        let me = try h()
+        let i = try index32(index, "with_entity_attribute")
+        let raw: OpaquePointer?
+        switch value {
+        case .text(let t):
+            raw = cadaclysm_blacksmith_with_entity_attribute(me, kind, i, key, value.code, t, nil)
+        case .number(let x):
+            raw = cadaclysm_blacksmith_with_entity_attribute(me, kind, i, key, value.code, nil, [x, .nan, .nan])
+        case .point(let p), .vector(let p):
+            raw = cadaclysm_blacksmith_with_entity_attribute(me, kind, i, key, value.code, nil, [p.x, p.y, p.z])
+        }
+        return try Solid(raw, "with_entity_attribute")
+    }
+
+    private func withoutEntityAttribute(_ kind: UInt32, _ index: Int, _ key: String) throws -> Solid {
+        let i = try index32(index, "without_entity_attribute")
+        return try Solid(cadaclysm_blacksmith_without_entity_attribute(try h(), kind, i, key), "without_entity_attribute")
+    }
+
+    private func entityAttribute(_ me: OpaquePointer, _ kind: UInt32, _ i: UInt32, _ key: String) throws -> AttributeValue? {
+        var type: UInt32 = 0
+        var nums = [Double](repeating: .nan, count: 3)
+        if !cadaclysm_blacksmith_entity_attribute(me, kind, i, key, &type, &nums) { throw failure("entity_attribute") }
+        switch type {
+        case 0: return nil
+        case 1:
+            guard let raw = cadaclysm_blacksmith_entity_attribute_text(me, kind, i, key) else { throw failure("entity_attribute_text") }
+            return .text(String(cString: raw))
+        case 2: return .number(nums[0])
+        case 3: return .point(SIMD3(nums[0], nums[1], nums[2]))
+        case 4: return .vector(SIMD3(nums[0], nums[1], nums[2]))
+        default: throw BuildError("entity_attribute: \(type) is not a value type")
+        }
+    }
+
+    private func entityAttribute(_ kind: UInt32, _ index: Int, _ key: String) throws -> AttributeValue? {
+        try entityAttribute(try h(), kind, try index32(index, "entity_attribute"), key)
+    }
+
+    private func entityAttributes(_ kind: UInt32, _ index: Int) throws -> [String: AttributeValue] {
+        let me = try h()
+        let i = try index32(index, "entity_attribute_count")
+        let n = cadaclysm_blacksmith_entity_attribute_count(me, kind, i)
+        if n == none { throw failure("entity_attribute_count") }
+        var out = [String: AttributeValue]()
+        for j in 0..<n {
+            guard let raw = cadaclysm_blacksmith_entity_attribute_key_at(me, kind, i, j) else { throw failure("entity_attribute_key_at") }
+            let key = String(cString: raw)
+            out[key] = try entityAttribute(me, kind, i, key)
+        }
+        return out
+    }
+
+    /// This solid with attribute `key` set to a typed value (text goes through the text call): a
+    /// new solid, tracked if this one was not. Its text form is what `attribute` reads.
+    public func withAttribute(_ key: String, _ value: AttributeValue) throws -> Solid {
+        if case .text(let t) = value { return try withAttribute(key, t) }
+        return try withEntityAttribute(holderSolid, 0, key, value)
+    }
+
+    /// This solid with face `face`'s attribute `key` set to a typed value.
+    public func withFaceAttribute(_ face: Int, _ key: String, _ value: AttributeValue) throws -> Solid {
+        if case .text(let t) = value { return try withFaceAttribute(face, key, t) }
+        return try withEntityAttribute(holderFace, face, key, value)
+    }
+
+    /// This solid with edge `edge`'s attribute `key` set to `value`: a new solid, tracked if this
+    /// one was not. Edge attributes ride through verbs as face attributes do (each piece of a split
+    /// edge has its parent's). Throws for an edge the solid does not have, an empty key or a number
+    /// that is not finite.
+    public func withEdgeAttribute(_ edge: Int, _ key: String, _ value: AttributeValue) throws -> Solid {
+        try withEntityAttribute(holderEdge, edge, key, value)
+    }
+
+    /// This solid with vertex `vertex`'s attribute `key` set to `value` (a vertex's go to the output
+    /// vertex at its place through a verb).
+    public func withVertexAttribute(_ vertex: Int, _ key: String, _ value: AttributeValue) throws -> Solid {
+        try withEntityAttribute(holderVertex, vertex, key, value)
+    }
+
+    /// This solid without edge `edge`'s attribute `key`.
+    public func withoutEdgeAttribute(_ edge: Int, _ key: String) throws -> Solid {
+        try withoutEntityAttribute(holderEdge, edge, key)
+    }
+
+    /// This solid without vertex `vertex`'s attribute `key`.
+    public func withoutVertexAttribute(_ vertex: Int, _ key: String) throws -> Solid {
+        try withoutEntityAttribute(holderVertex, vertex, key)
+    }
+
+    /// This solid's attribute `key` typed, nil where it has none.
+    public func attributeValue(_ key: String) throws -> AttributeValue? { try entityAttribute(holderSolid, 0, key) }
+
+    /// Face `face`'s attribute `key` typed, nil where it has none.
+    public func faceAttributeValue(_ face: Int, _ key: String) throws -> AttributeValue? { try entityAttribute(holderFace, face, key) }
+
+    /// Edge `edge`'s attribute `key`, nil where it has none. Throws for an edge the solid does not
+    /// have.
+    public func edgeAttribute(_ edge: Int, _ key: String) throws -> AttributeValue? { try entityAttribute(holderEdge, edge, key) }
+
+    /// Vertex `vertex`'s attribute `key`, nil where it has none.
+    public func vertexAttribute(_ vertex: Int, _ key: String) throws -> AttributeValue? { try entityAttribute(holderVertex, vertex, key) }
+
+    /// Every attribute of edge `edge`, by key.
+    public func edgeAttributes(_ edge: Int) throws -> [String: AttributeValue] { try entityAttributes(holderEdge, edge) }
+
+    /// Every attribute of vertex `vertex`, by key.
+    public func vertexAttributes(_ vertex: Int) throws -> [String: AttributeValue] { try entityAttributes(holderVertex, vertex) }
+
+    /// The edges bounding face `face`, ascending (Rhino's `BrepFace.AdjacentEdges`).
+    public func faceEdges(_ face: Int) throws -> [Int] {
+        let me = try h()
+        let f = try index32(face, "face_edges")
+        return try topologyRows("face_edges", 1) { cadaclysm_blacksmith_face_edges(me, f, $0) }.map { Int($0) }
+    }
+
+    /// The faces sharing an edge with face `face`, ascending, the face itself left out (Rhino's
+    /// `BrepFace.AdjacentFaces`).
+    public func faceAdjacentFaces(_ face: Int) throws -> [Int] {
+        let me = try h()
+        let f = try index32(face, "face_adjacent_faces")
+        return try topologyRows("face_adjacent_faces", 1) { cadaclysm_blacksmith_face_adjacent_faces(me, f, $0) }.map { Int($0) }
+    }
+
+    /// The faces with vertex `vertex` on one of their edges, ascending.
+    public func vertexFaces(_ vertex: Int) throws -> [Int] {
+        let me = try h()
+        let v = try index32(vertex, "vertex_faces")
+        return try topologyRows("vertex_faces", 1) { cadaclysm_blacksmith_vertex_faces(me, v, $0) }.map { Int($0) }
+    }
+
+    /// The coedges partnering coedge (`face`, `loop`, `coedge`) -- the other coedges on its edge
+    /// (ACIS's `COEDGE::partner`) -- in face, loop and coedge order: a mated edge's coedge has one,
+    /// running the other way; a naked edge's none; a non-manifold edge's several.
+    public func coedgePartners(_ face: Int, _ loop: Int, _ coedge: Int) throws -> [CoedgeAddress] {
+        let me = try h()
+        let f = try index32(face, "coedge_partners"), l = try index32(loop, "coedge_partners"), k = try index32(coedge, "coedge_partners")
+        let r = try topologyRows("coedge_partners", 3) { cadaclysm_blacksmith_coedge_partners(me, f, l, k, $0) }
+        return (0..<(r.count / 3)).map { CoedgeAddress(face: Int(r[3 * $0]), loop: Int(r[3 * $0 + 1]), coedge: Int(r[3 * $0 + 2])) }
+    }
+
+    /// Every `what` under `under` numbered `index` (OCCT's `TopExp::MapShapes`, ACIS's `get_*`),
+    /// ascending, each once: `under` is `.solid` (`index` ignored), `.lump`, `.shell` or `.face`,
+    /// `what` a kind below it. Each row is the entity's address: one number for a lump, shell,
+    /// face, edge or vertex, two (face, loop) for a loop, three (face, loop, coedge) for a coedge.
+    public func topologyCollect(_ what: TopoKind, under: TopoKind, _ index: Int = 0) throws -> [[Int]] {
+        try topologyCollect(what.rawValue, under: under.rawValue, index)
+    }
+
+    /// `topologyCollect` by the library's kind codes (0 solid .. 7 vertex).
+    public func topologyCollect(_ what: Int, under: Int, _ index: Int = 0) throws -> [[Int]] {
+        let me = try h()
+        let w = try index32(what, "topology_collect"), u = try index32(under, "topology_collect"), i = try index32(index, "topology_collect")
+        let width = what == TopoKind.loop.rawValue ? 2 : what == TopoKind.coedge.rawValue ? 3 : 1
+        let r = try topologyRows("topology_collect", width) { cadaclysm_blacksmith_topology_collect(me, w, u, i, $0) }
+        return (0..<(r.count / width)).map { k in r[width * k ..< width * k + width].map { Int($0) } }
+    }
+
+    private func facePair(_ what: String, _ face: Int, _ other: Solid, _ otherFace: Int,
+                          _ call: (OpaquePointer, UInt32, OpaquePointer, UInt32) -> Int32) throws -> Bool {
+        let a = try h(), b = try other.h()
+        let fa = try index32(face, what), fb = try index32(otherFace, what)
+        let r = withExtendedLifetime(other) { call(a, fa, b, fb) }
+        if r < 0 { throw failure(what) }
+        return r == 1
+    }
+
+    /// Whether face `face` of this solid and face `otherFace` of `other` lie on the same surface (a
+    /// plane either way round, a cylinder by its axis and radius), overlapping or not.
+    public func facesSameSurface(_ face: Int, _ other: Solid, _ otherFace: Int) throws -> Bool {
+        try facePair("faces_same_surface", face, other, otherFace) { cadaclysm_blacksmith_faces_same_surface($0, $1, $2, $3) }
+    }
+
+    /// Whether face `face` of this solid and face `otherFace` of `other` are coincident
+    /// (SOLIDWORKS' `IFace2.IsCoincident`): on the same surface and overlapping over some area --
+    /// faces of one plane that only touch along an edge, or lie apart, are not.
+    public func facesCoincident(_ face: Int, _ other: Solid, _ otherFace: Int) throws -> Bool {
+        try facePair("faces_coincident", face, other, otherFace) { cadaclysm_blacksmith_faces_coincident($0, $1, $2, $3) }
+    }
+
+    /// How edge `edge`'s faces meet at parameter `t` of its curve's range (`Curve.t0...t1`; Rhino's
+    /// `BrepEdge.ConcavityAt`): the kind ("smooth" within `angularTolerance` of tangent, "convex",
+    /// "concave" or "open", as `EdgeConvexity.kind`) and the signed turn between the faces'
+    /// normals there in radians (positive convex). `angularTolerance` 0: the solid's declared angle.
+    public func edgeConvexityAt(_ edge: Int, _ t: Double, angularTolerance: Double = 0) throws -> (kind: String, angle: Double) {
+        let e = try index32(edge, "edge_convexity_at")
+        var out = [Double](repeating: 0, count: 2)
+        if !cadaclysm_blacksmith_edge_convexity_at(try h(), e, t, angularTolerance, &out) { throw failure("edge_convexity_at") }
+        let k = Int(out[0])
+        return (k >= 0 && k < EdgeConvexity.kinds.count ? EdgeConvexity.kinds[k] : "unknown", out[1])
+    }
+
+    /// Whether edge `edge` is a smooth manifold edge (Rhino's `BrepEdge.IsSmoothManifoldEdge`):
+    /// between exactly two faces (or a face's own seam) and smooth all along at `angularTolerance`
+    /// (0: the solid's declared angle).
+    public func edgeIsSmoothManifold(_ edge: Int, angularTolerance: Double = 0) throws -> Bool {
+        let e = try index32(edge, "edge_is_smooth_manifold")
+        let r = cadaclysm_blacksmith_edge_is_smooth_manifold(try h(), e, angularTolerance)
+        if r < 0 { throw failure("edge_is_smooth_manifold") }
+        return r == 1
+    }
+}
+
+extension TriangleMesh {
+    /// The mesh's topological vertices (Rhino's `Mesh.TopologyVertices`): mesh vertices at exactly
+    /// one position are one. Each topology call works the topology out afresh.
+    public func topologyVertices() throws -> [SIMD3<Double>] {
+        let me = try h()
+        let r = try topologyRows("triangle_mesh_topology_vertices", 3) { cadaclysm_blacksmith_triangle_mesh_topology_vertices(me, $0) }
+        return (0..<(r.count / 3)).map { SIMD3(r[3 * $0], r[3 * $0 + 1], r[3 * $0 + 2]) }
+    }
+
+    /// The topological vertex of each mesh vertex, in mesh-vertex order.
+    public func topologyVertexOf() throws -> [Int] {
+        let me = try h()
+        return try topologyRows("triangle_mesh_topology_vertex_of", 1) { cadaclysm_blacksmith_triangle_mesh_topology_vertex_of(me, $0) }
+            .map { Int($0) }
+    }
+
+    /// The mesh's topological edges (Rhino's `Mesh.TopologyEdges`): each pair of topological
+    /// vertices a triangle side joins, in the order first met.
+    public func topologyEdges() throws -> [MeshTopologyEdge] {
+        let me = try h()
+        let r = try topologyRows("triangle_mesh_topology_edges", 3) { cadaclysm_blacksmith_triangle_mesh_topology_edges(me, $0) }
+        return (0..<(r.count / 3)).map { MeshTopologyEdge(a: Int(r[3 * $0]), b: Int(r[3 * $0 + 1]), triangles: Int(r[3 * $0 + 2])) }
+    }
+
+    /// The triangles round topological edge `edge`, ascending (`GetConnectedFaces`).
+    public func edgeTriangles(_ edge: Int) throws -> [Int] {
+        let me = try h()
+        let e = try index32(edge, "triangle_mesh_edge_triangles")
+        return try topologyRows("triangle_mesh_edge_triangles", 1) { cadaclysm_blacksmith_triangle_mesh_edge_triangles(me, e, $0) }
+            .map { Int($0) }
+    }
+
+    /// The naked topological edges -- one triangle each (`GetNakedEdges`) -- ascending; a closed
+    /// mesh has none.
+    public func nakedEdges() throws -> [Int] {
+        let me = try h()
+        return try topologyRows("triangle_mesh_naked_edges", 1) { cadaclysm_blacksmith_triangle_mesh_naked_edges(me, $0) }.map { Int($0) }
+    }
+
+    /// How many disjoint pieces the mesh is (`DisjointMeshCount`): its triangles grouped where they
+    /// share a topological vertex.
+    public func disjointCount() throws -> Int {
+        let n = cadaclysm_blacksmith_triangle_mesh_disjoint_count(try h())
+        if n == none { throw failure("triangle_mesh_disjoint_count") }
+        return Int(n)
     }
 }

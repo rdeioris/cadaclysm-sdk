@@ -27,12 +27,12 @@ private func halfBall() throws -> Solid {
 final class BlacksmithSquishTests: XCTestCase {
     func testAHalfBallSquishesWithItsDistortionAndAPoint() throws {
         let half = try halfBall()
-        XCTAssertEqual(try half.faces, 2)
+        XCTAssertEqual(try half.faceCount, 2)
         let q = try half.squish(explode: true)
         XCTAssertEqual(q.faces.count, 2)
         XCTAssertEqual(q.distortion.count, 2)
         XCTAssertEqual(q.exact.count, 1, "the disk alone is developable")
-        XCTAssertEqual(try q.sheet.faces, 2)
+        XCTAssertEqual(try q.sheet.faceCount, 2)
         let disk = try XCTUnwrap(q.faces.firstIndex(of: q.exact[0]))
         let dome = 1 - disk
         XCTAssertEqual(q.distortion[disk].areaMean, 1, accuracy: 1e-6, "the disk's area kept")

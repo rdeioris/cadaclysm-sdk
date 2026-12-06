@@ -219,6 +219,26 @@ static Result<void> and_profile_go_across_and_back() {
     CADACLYSM_TRY(empty, PolygonSet::make());
     CADACLYSM_TRY(none, empty.to_profiles());
     check(none.empty(), "the empty set's profiles");
+    // A stadium (a polyline buffered with round ends) has its arcs found again: one cylinder face
+    // per end instead of a wall a side. 0 is straight sides, a negative tolerance is refused.
+    {
+        CADACLYSM_TRY(stadium, PolygonSet::buffer_polyline(Ring{Vec2{0, 0}, Vec2{10, 0}}, 0.5, 8));
+        CADACLYSM_TRY(straight, stadium.to_profiles());
+        CADACLYSM_TRY(zero, stadium.to_profiles(0));
+        CADACLYSM_TRY(arcs, stadium.to_profiles(1e-6));
+        check(straight.size() == 1 && zero.size() == 1 && arcs.size() == 1, "the stadium's profiles");
+        if (straight.size() == 1 && zero.size() == 1 && arcs.size() == 1) {
+            CADACLYSM_TRY(xy, bs::Frame::xy());
+            CADACLYSM_TRY(s_solid, bs::Solid::extrude(straight[0], xy, 1));
+            CADACLYSM_TRY(z_solid, bs::Solid::extrude(zero[0], xy, 1));
+            CADACLYSM_TRY(a_solid, bs::Solid::extrude(arcs[0], xy, 1));
+            check(a_solid.face_count() == 6 && a_solid.face_count() < s_solid.face_count() &&
+                      z_solid.face_count() == s_solid.face_count(),
+                  "the stadium's faces: " + std::to_string(a_solid.face_count()) + " with arcs, " +
+                      std::to_string(s_solid.face_count()) + " straight");
+        }
+        refused(stadium.to_profiles(-1.0), "polygon_set_profiles_arcs: ", "a negative arc tolerance");
+    }
     Result<PolygonSet> negative = PolygonSet::from_profile(washer, -1.0);
     check(!negative.ok() && negative.error().message.rfind("profile_polygon_set: tolerance", 0) == 0,
           "a negative tolerance: " + (negative.ok() ? std::string("accepted") : negative.error().message));

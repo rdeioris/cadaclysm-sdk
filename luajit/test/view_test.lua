@@ -148,6 +148,63 @@ return function(t)
     os.remove(empty)
   end)
 
+  t.test("the default: the GPU window first on Windows, the terminal first elsewhere, each falling back", function()
+    local function file(b)
+      if ffi.os == "Windows" then return b .. ".dll" end
+      return ffi.os == "OSX" and ("lib" .. b .. ".dylib") or ("lib" .. b .. ".so")
+    end
+    local tfile, wfile = file("cadaclysm_terminal"), file("cadaclysm_view")
+    local root = t.tmp("view-default-library")
+    local host_windows = package.config:sub(1, 1) == "\\"
+    local made = {}
+    local function dir(name, ...)
+      local d = root .. "/" .. name
+      os.execute((host_windows and 'mkdir "%s"' or 'mkdir -p "%s"'):format(host_windows and d:gsub("/", "\\") or d))
+      for _, f in ipairs({ ... }) do
+        local h = assert(io.open(d .. "/" .. f, "wb")); h:write("x"); h:close()
+        made[#made + 1] = d .. "/" .. f
+      end
+      made[#made + 1] = d
+      return d
+    end
+    local both, wonly, tonly, none = dir("both", tfile, wfile), dir("wgpu", wfile), dir("terminal", tfile), dir("none")
+    local function at(d, wgpu_override, terminal_override)
+      return function(which)
+        if which == "wgpu" then return view._find("cadaclysm_view", "CADACLYSM_VIEW_LIBRARY", wgpu_override or "", d) end
+        return view._find("cadaclysm_terminal", "CADACLYSM_TERMINAL_LIBRARY", terminal_override or "", d)
+      end
+    end
+    for _, c in ipairs({
+      { true, both, wfile }, { true, wonly, wfile }, { true, tonly, tfile },
+      { false, both, tfile }, { false, tonly, tfile }, { false, wonly, wfile },
+    }) do
+      t.eq(view._find_default(c[1], at(c[2])), c[2] .. "/" .. c[3], ("windows %s, %s"):format(tostring(c[1]), c[2]))
+    end
+    for _, windows in ipairs({ true, false }) do
+      local ok, err = pcall(view._find_default, windows, at(none))
+      t.ok(not ok and is_view_error(err), "an empty folder found a library: " .. tostring(err))
+      local got = err.message
+      local head = "no view library: neither " .. wfile .. " nor the terminal library was found (searched: "
+      local tail = ") -- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY or CADACLYSM_TERMINAL_LIBRARY to a library, or set CADACLYSM_VIEW"
+      t.eq(got:sub(1, #head), head, "the message's start")
+      t.eq(got:sub(-#tail), tail, "the message's advice")
+      local first = none .. "/" .. (windows and wfile or tfile)
+      local second = none .. "/" .. (windows and tfile or wfile)
+      local semi = got:find("; ", 1, true)
+      local i, j = got:find(first, 1, true), got:find(second, 1, true)
+      t.ok(semi and i and j and i < semi and semi < j, "the searches in the order tried: " .. got)
+    end
+    local nowhere = root .. "/nowhere"
+    local ok, err = pcall(view._find_default, true, at(tonly, nowhere))
+    t.ok(not ok and is_view_error(err), "a wrong wgpu variable fell back: " .. tostring(err))
+    t.eq(err.message, "CADACLYSM_VIEW_LIBRARY=" .. nowhere .. " names nothing that exists")
+    ok, err = pcall(view._find_default, false, at(wonly, nil, nowhere))
+    t.ok(not ok and is_view_error(err), "a wrong terminal variable fell back: " .. tostring(err))
+    t.eq(err.message, "CADACLYSM_TERMINAL_LIBRARY=" .. nowhere .. " names nothing that exists")
+    for k = #made, 1, -1 do os.remove(made[k]) end
+    os.remove(root)
+  end)
+
   t.test("an offscreen view draws a solid by handle, removes it, and refuses once closed", function()
     local v = offscreen(160, 120)
     if not v then return end
@@ -785,6 +842,242 @@ return function(t)
     view._reset()
   end)
 
+  t.test("show_profiles hands the library the Beziers, their segments and the per-profile counts; show routes a profile", function()
+    local state = {}
+    local lib = colour_fake(state)
+    local got
+    lib.C.cadaclysm_view_show_profiles = function(_, b, n, segs, counts, pc, c)
+      local copy, sc, cc = {}, {}, {}
+      for i = 0, n * 16 - 1 do copy[i + 1] = b[i] end
+      for i = 0, n - 1 do sc[i + 1] = segs[i] end
+      for i = 0, pc - 1 do cc[i + 1] = counts[i] end
+      got = { b = copy, n = n, segs = sc, counts = cc, pc = pc, c = c ~= nil and { c[0], c[1], c[2] } or nil }
+      return 5
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local a, c = bs.Profile.rect(4, 2), bs.Profile.arc({ 0, 0 }, 2, 0, math.pi * 1.5)
+    local want, wsegs = {}, {}
+    for _, p in ipairs({ a, c }) do
+      for _, x in ipairs(p:beziers()) do want[#want + 1] = x end
+      for _, x in ipairs(p:bezier_segments()) do wsegs[#wsegs + 1] = x end
+    end
+    local item = v:show_profiles({ a, c }, "red")
+    t.eq(item.id, 5)
+    t.eq(got.n, #want / 16)
+    for i = 1, #want do t.near(got.b[i], want[i], 1e-12, "double " .. i) end
+    t.eq(table.concat(got.segs, ","), table.concat(wsegs, ","), "segments end to end")
+    t.eq(table.concat(got.counts, ","), (#a:beziers() / 16) .. "," .. (#c:beziers() / 16), "per-profile counts")
+    t.eq(got.pc, 2)
+    t.eq(got.c[1], 1); t.eq(got.c[2], 0)
+    v:show_profiles(a)
+    t.eq(got.n, #a:beziers() / 16)
+    t.eq(got.c, nil, "no colour: the curve colour")
+    got = nil
+    v:show(a)
+    t.eq(got.n, #a:beziers() / 16, "show(profile) reaches show_profiles")
+    got = nil
+    v:show({ a, c })
+    t.eq(got.n, #want / 16, "show(list of profiles) reaches show_profiles")
+    got = nil
+    t.raises(function() v:show_profiles({}) end, "show_profiles: no profiles")
+    t.raises(function() v:show_profiles({ 1 }) end, "show_profiles takes profiles")
+    t.raises(function() v:show_profiles({ a, 1 }) end, "show_profiles takes profiles")
+    t.raises(function() v:show_profiles(5) end, "show_profiles takes profiles")
+    t.raises(function() v:show_profiles(bs.Solid.cuboid(1, 1, 1)) end, "show_profiles takes profiles")
+    t.raises(function() v:show(5) end, "show: a Solid, Scene, Node, Profile or NurbsCurve, not")
+    t.ok(got == nil, "no refused call reached the library")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("show_nurbs packs degrees, counts, controls with weights and knots; show routes a curve; refusals", function()
+    local state = {}
+    local lib = colour_fake(state)
+    local got
+    lib.C.cadaclysm_view_show_nurbs = function(_, d, n, count, cp, kn, c)
+      local dd, nn, cc, kk = {}, {}, {}, {}
+      local points, knots = 0, 0
+      for i = 0, count - 1 do
+        dd[i + 1], nn[i + 1] = d[i], n[i]
+        points, knots = points + n[i], knots + n[i] + d[i] + 1
+      end
+      for i = 0, points * 4 - 1 do cc[i + 1] = cp[i] end
+      for i = 0, knots - 1 do kk[i + 1] = kn[i] end
+      got = { d = dd, n = nn, count = count, cp = cc, kn = kk, c = c ~= nil and { c[0], c[1], c[2] } or nil }
+      return 9
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local a = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 2, 0 }, { 3, 2, 1 }, { 4, 0, 1 } }, 3, { 1, 2, 3, 1 })
+    local b = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 1, 0 }, { 2, 0, 0 } }, 2)
+    local item = v:show_nurbs(a, "red")
+    t.eq(item.id, 9)
+    t.eq(got.count, 1); t.eq(got.d[1], 3); t.eq(got.n[1], 4)
+    t.eq(table.concat(got.cp, ",", 1, 8), "0,0,0,1,1,2,0,2", "the first two control points with their weights")
+    t.eq(#got.cp, 16)
+    t.eq(table.concat(got.kn, ","), table.concat(a.knots, ","), "the knots")
+    t.eq(got.c[1], 1); t.eq(got.c[2], 0)
+    v:show_nurbs({ a, b })
+    t.eq(got.count, 2)
+    t.eq(got.d[1] .. "," .. got.d[2], "3,2")
+    t.eq(got.n[1] .. "," .. got.n[2], "4,3")
+    t.eq(#got.kn, (4 + 3 + 1) + (3 + 2 + 1), "knots end to end")
+    t.eq(got.c, nil, "no colour: the curve colour")
+    got = nil
+    v:show(a)
+    t.ok(got and got.count == 1, "show(curve) reaches show_nurbs")
+    got = nil
+    v:show({ a, b })
+    t.ok(got and got.count == 2, "show(list of curves) reaches show_nurbs")
+    got = nil
+    t.raises(function() v:show_nurbs({}) end, "show_nurbs: no curves")
+    t.raises(function() v:show_nurbs({ 1 }) end, "show_nurbs takes NURBS curves")
+    t.raises(function() v:show_nurbs({ a, 1 }) end, "show_nurbs takes NURBS curves")
+    t.raises(function() v:show_nurbs(5) end, "show_nurbs takes NURBS curves")
+    t.raises(function() v:show_nurbs(bs.Profile.rect(1, 1)) end, "show_nurbs takes NURBS curves")
+    t.ok(got == nil, "no refused call reached the library")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.37's item_count, items and set_grid: the live items in order, the grid style's four values, refusals", function()
+    local state = {}
+    local lib = fake(state)
+    local live, grid = {}, nil
+    lib.C.cadaclysm_view_item_count = function() return #live end
+    lib.C.cadaclysm_view_items = function(_, out, capacity)
+      for i = 1, math.min(capacity, #live) do out[i - 1] = live[i] end
+      return #live
+    end
+    lib.C.cadaclysm_view_remove = function(_, id)
+      for i, x in ipairs(live) do if x == id then table.remove(live, i) return true end end
+      return false
+    end
+    lib.C.cadaclysm_view_set_grid_style = function(_, axes, step, extent, fit)
+      if step < 0 then state.error = "cadaclysm_view_set_grid_style: step is negative" return false end
+      state.error = ""
+      grid = { axes, step, extent, fit }
+      return true
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local shown = {}
+    for _, id in ipairs({ 11, 12, 13 }) do
+      live[#live + 1] = id
+      shown[#shown + 1] = v:_item(id)
+    end
+    t.eq(v:item_count(), 3)
+    shown[2]:remove()
+    t.eq(v:item_count(), 2, "one removed")
+    local list = v:items()
+    t.eq(#list, 2)
+    t.ok(list[1] == shown[1] and list[2] == shown[3], "the registered Items, the two live ones in order")
+    live[#live + 1] = 14
+    t.eq(v:items()[3].id, 14, "an item shown another way is made for its id")
+    v:set_grid({ step = 1, extent = 10, fit = "hold" })
+    t.eq(table.concat(grid, ","), "0,1,10,2")
+    v:set_grid({ axes = true, fit = "follow" })
+    t.eq(table.concat(grid, ","), "1,0,0,1", "nil step and extent are automatic")
+    v:set_grid()
+    t.eq(table.concat(grid, ","), "0,0,0,0", "every default")
+    grid = nil
+    t.raises(function() v:set_grid({ fit = "bogus" }) end, "set_grid fit")
+    t.raises(function() v:set_grid({ step = "wide" }) end, "set_grid step")
+    t.raises(function() v:set_grid(5) end, "set_grid")
+    t.ok(grid == nil, "no refused call reached the library")
+    local e = t.raises(function() v:set_grid({ step = -1 }) end, "cadaclysm_view_set_grid_style")
+    t.ok(is_view_error(e), "the library's refusal is a ViewError")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("show_nurbs and show_profiles refuse mismatched lengths before the library", function()
+    local state = {}
+    local lib = colour_fake(state)
+    local called = 0
+    lib.C.cadaclysm_view_show_nurbs = function() called = called + 1 return 9 end
+    lib.C.cadaclysm_view_show_profiles = function() called = called + 1 return 5 end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local function curve(over)
+      local c = { _ptr = 1, degree = 1, control_points = { { 0, 0, 0 }, { 1, 0, 0 } }, weights = { 1, 1 }, knots = { 0, 0, 1, 1 } }
+      for k, x in pairs(over) do c[k] = x end
+      return c
+    end
+    t.ok(v:show_nurbs(curve({})), "a well-formed fake curve passes")
+    called = 0
+    t.raises(function() v:show_nurbs({ curve({}), curve({ weights = { 1 } }) }) end, "show_nurbs: curve 1: 1 weights for 2 control points")
+    t.raises(function() v:show_nurbs(curve({ knots = { 0, 1 } })) end, "show_nurbs: curve 0: 2 knots, not 4")
+    t.raises(function() v:show_nurbs(curve({ degree = -1, knots = { 0, 1 } })) end, "show_nurbs: curve 0: degree %-1")
+    t.raises(function() v:show_nurbs(curve({ degree = 1.5, knots = { 0, 0, 0, 1, 1 } })) end, "show_nurbs: curve 0: degree 1.5")
+    t.raises(function() v:show_nurbs(curve({ control_points = {}, weights = {}, knots = { 0, 1 } })) end, "show_nurbs: curve 0: no control points")
+    t.raises(function() v:show_nurbs(curve({ control_points = { { 0, 0 }, { 1, 0, 0 } } })) end, "a control point is not three numbers")
+    local function profile(b, s)
+      return { _handle = 1, beziers = function() return b end, bezier_segments = function() return s end }
+    end
+    local sixteen = {}
+    for i = 1, 16 do sixteen[i] = 0 end
+    t.ok(v:show_profiles(profile(sixteen, { 0 })), "a well-formed fake profile passes")
+    called = 0
+    t.raises(function() v:show_profiles({ profile(sixteen, { 0 }), profile(sixteen, { 0, 1 }) }) end, "show_profiles: profile 1: 16 Bezier numbers for 2 segments")
+    t.eq(called, 0, "no refused call reached the library")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("a pick carries t where the library set one, nil on a face", function()
+    local state = {}
+    local f = fake(state)
+    local answers = { { 0.75, 1 }, { 0.5, 0 } }
+    f.C.cadaclysm_view_pick_result = function(_, out)
+      local a = table.remove(answers, 1)
+      out.item, out.t, out.has_t = 7, a[1], a[2]
+      return true
+    end
+    view.use(f)
+    local v = view.View.new({ width = 8, height = 8 })
+    t.eq(v:pick(1, 1).t, 0.75, "has_t 1: the parameter")
+    t.eq(v:pick(1, 1).t, nil, "has_t 0: nil")
+    view._reset()
+  end)
+
+  t.test("show_nurbs and show_profiles on the real library: picks carry the node, the segment and t on a curve", function()
+    local v = offscreen(96, 96)
+    if not v then return end
+    local curve = bs.NurbsCurve.new({ { -1, 0, 0 }, { 1, 0, 0 } }, 1)
+    local nurbs = v:show_nurbs({ curve }, "#ff0000")
+    t.ok(nurbs.id ~= 0, "a NURBS item")
+    v:frame()
+    local hit
+    for x = 8, 87, 2 do
+      for y = 40, 56 do
+        local p = not hit and v:pick(x, y) or nil
+        if p and p.item == nurbs.id then hit = p end
+      end
+    end
+    t.ok(hit ~= nil, "the curve picks")
+    t.eq(hit.node, 0, "curve 0 is node 0")
+    t.eq(hit.segment, 0, "its first Bezier")
+    t.ok(hit.t ~= nil and hit.t >= 0 and hit.t <= 1, "t is the curve parameter at the hit: " .. tostring(hit.t))
+    nurbs:remove()
+    local prof = v:show_profiles({ bs.Profile.polyline({ { -1, 0 }, { 1, 0 } }) }, "#00ff00")
+    t.ok(prof.id ~= 0, "a profiles item")
+    v:frame()
+    local phit
+    for x = 8, 87, 2 do
+      for y = 40, 56 do
+        local p = not phit and v:pick(x, y) or nil
+        if p and p.item == prof.id then phit = p end
+      end
+    end
+    t.ok(phit ~= nil, "the profile picks")
+    t.eq(phit.node, 0, "profile 0 is node 0")
+    t.eq(phit.t, nil, "a profile hit has no t")
+    t.raises(function() v:show_nurbs({}) end, "show_nurbs: no curves")
+    v:close()
+  end)
+
   -- 1.11's points: what show_points hands the library, and what it refuses before it.
   t.test("show_points reaches the contract and returns an item", function()
     local state = {}
@@ -881,7 +1174,7 @@ return function(t)
   t.test("1.28's drafting styles on the real library: dashes, point styles and states, marks, on top", function()
     local v = offscreen(64, 48)
     if not v then return end
-    t.ok(ffi.sizeof("CadaclysmViewPick") == 52 and ffi.sizeof("CadaclysmViewEventPick") == 40, "the 1.30 pick and the event's")
+    t.ok(ffi.sizeof("CadaclysmViewPick") == 64 and ffi.sizeof("CadaclysmViewEventPick") == 40, "the 1.36 pick and the event's")
     local line = v:show_lines({ -1, 0, 0, 1, 0, 0 })
     line:set_line_style(6, 4)
     line:set_line_style()
@@ -1068,6 +1361,264 @@ return function(t)
     v:close()
   end)
 
+  -- A 2 x 2 opaque red PNG, what the decal cases lay on a box; a cube from -1 to 1, twelve
+  -- triangles facing out; a column-major translation.
+  local RED_PNG = ("89504e470d0a1a0a0000000d494844520000000200000002080600000072b60d24000000114944415478da63f8cfc0"
+    .. "f01f8419600c0047ca07f91ab6f1a90000000049454e44ae426082"):gsub("%x%x", function(h) return string.char(tonumber(h, 16)) end)
+  local function cube(extra)
+    local m = { positions = { -1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1, -1, -1, 1, 1, -1, 1, 1, 1, 1, -1, 1, 1 },
+      indices = { 0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7 } }
+    for k, v in pairs(extra or {}) do m[k] = v end
+    return m
+  end
+  local function moved(x, y, z) return { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y or 0, z or 0, 1 } end
+
+  t.test("1.40's instances, looks and decals reach the library; a bad name is refused before it", function()
+    local state = {}
+    local lib = fake(state)
+    local sent, instanced, next_id = {}, {}, 20
+    local function last() return sent[#sent] end
+    lib.C.cadaclysm_view_parse_colour = function(text, out)
+      if ffi.string(text) ~= "red" then state.error = "not a colour" return false end
+      out[0], out[1], out[2] = 1, 0, 0
+      return true
+    end
+    lib.C.cadaclysm_view_show_mesh = function() next_id = next_id + 1 return next_id end
+    lib.C.cadaclysm_view_remove = function(_, id) sent[#sent + 1] = { "remove", id } return true end
+    lib.C.cadaclysm_view_show_instances = function(_, source, placements, count, rgb)
+      local flat, colours = {}, nil
+      for k = 0, 16 * count - 1 do flat[#flat + 1] = placements[k] end
+      if rgb ~= nil then
+        colours = {}
+        for k = 0, 3 * count - 1 do colours[#colours + 1] = rgb[k] end
+      end
+      sent[#sent + 1] = { "instances", source, count, flat, colours }
+      next_id = next_id + 1
+      instanced[next_id] = count
+      return next_id
+    end
+    lib.C.cadaclysm_view_set_instances = function(_, id, placements, count, rgb)
+      if not instanced[id] then state.error = "cadaclysm_view_set_instances: not an instanced item" return false end
+      instanced[id] = count
+      sent[#sent + 1] = { "set_instances", id, count, rgb == nil and "no colours" or "colours" }
+      return true
+    end
+    lib.C.cadaclysm_view_instance_count = function(_, id) return ffi.new("int64_t", instanced[id] or -1) end
+    lib.C.cadaclysm_view_set_look = function(_, id, material, opacity)
+      if opacity < 0 or opacity > 1 then state.error = ("cadaclysm_view_set_look: opacity %g is not in 0..1"):format(opacity) return false end
+      sent[#sent + 1] = { "look", id, material, opacity }
+      return true
+    end
+    lib.C.cadaclysm_view_show_decal = function(_, target, d)
+      local faces
+      if d.faces ~= nil then
+        faces = {}
+        for k = 0, d.face_count - 1 do faces[#faces + 1] = d.faces[k] end
+      end
+      sent[#sent + 1] = { "decal", target, d.size, ffi.string(d.image, d.image_len), d.projection, d.mode,
+        { d.centre[0], d.centre[1], d.centre[2] }, { d.right[0], d.right[1], d.right[2] }, { d.up[0], d.up[1], d.up[2] },
+        d.width, d.height, d.depth, { d["repeat"][0], d["repeat"][1] }, faces }
+      next_id = next_id + 1
+      return next_id
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local mesh = v:show_mesh(cube())
+    local inst = v:show_instances(mesh, { moved(-4), moved(0), moved(4) }, { false, "red", { 0, 0, 1 } })
+    t.eq(last()[1], "instances")
+    t.eq(last()[2], mesh.id, "the source's id")
+    t.eq(last()[3], 3, "three placements")
+    t.eq(last()[4][13], -4, "the first placement's x, column-major")
+    t.eq(last()[4][29], 0, "the second's")
+    t.eq(table.concat(last()[5], ","), "-1,0,0,1,0,0,0,0,1", "a negative red for none, then each colour")
+    t.eq(inst:instance_count(), 3)
+    t.eq(mesh:instance_count(), nil, "not an instanced item")
+    inst:set_instances({ moved(1), moved(2) })
+    t.eq(table.concat(last(), ","), "set_instances," .. inst.id .. ",2,no colours")
+    t.eq(inst:instance_count(), 2)
+    v:show_instances(mesh.id, {})
+    t.eq(last()[3], 0, "no placements")
+    t.ok(is_view_error(t.raises(function() mesh:set_instances({ moved(1) }) end, "not an instanced item")), "the library's refusal")
+    local before = #sent
+    t.raises(function() v:show_instances(mesh, { moved(0), { 1, 2, 3 } }) end, "show_instances: placement 2: 16 numbers, not 3")
+    t.raises(function() v:show_instances(mesh, { moved(0), moved(1) }, { "red" }) end, "show_instances: 2 placements but 1 colours")
+    t.raises(function() mesh:set_look("chrome") end, "set_look: material 'chrome' is not 'default', 'plastic'")
+    t.raises(function() mesh:set_look("_list") end, "set_look: material '_list' is not")
+    t.raises(function() v:show_mesh(cube({ material = "chrome" })) end, "show_mesh: material 'chrome' is not")
+    local square = { centre = { 0, 0, 0 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1 }
+    t.raises(function() v:show_decal(mesh, RED_PNG, { projection = "spherical", centre = { 0, 0, 0 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1 }) end, "projection 'spherical'")
+    t.raises(function() v:show_decal(mesh, RED_PNG, { mode = "stamp", centre = { 0, 0, 0 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1 }) end, "mode 'stamp'")
+    t.raises(function() v:show_decal(mesh, RED_PNG, { centre = { 0, 0, 0 }, right = { 1, 0, 0 }, width = 1, height = 1 }) end, "a planar decal needs right and up")
+    t.raises(function() v:show_decal(mesh, 5, square) end, "the image is a string of bytes")
+    t.eq(#sent, before, "nothing refused in the wrapper reached the library")
+    for k, name in ipairs({ "default", "plastic", "metal", "matte", "paint", "brushed", "glass" }) do
+      mesh:set_look(name, 0.5)
+      t.eq(table.concat(last(), ","), "look," .. mesh.id .. "," .. (k - 1) .. ",0.5", name)
+    end
+    mesh:set_look()
+    t.eq(table.concat(last(), ","), "look," .. mesh.id .. ",0,1", "the defaults")
+    local shaded = v:show_mesh(cube({ material = "metal", opacity = 0.5 }))
+    t.eq(table.concat(last(), ","), "look," .. shaded.id .. ",2,0.5", "show_mesh's look")
+    before = #sent
+    v:show_mesh(cube())
+    t.eq(#sent, before, "no material and no opacity: no set_look")
+    t.raises(function() v:show_mesh(cube({ opacity = 2 })) end, "opacity 2 is not in 0..1")
+    t.eq(last()[1], "remove", "a refused look takes the mesh away again")
+    v:show_decal(mesh, RED_PNG, { centre = { 0, 0, 1 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1, depth = 0.1 })
+    local d = last()
+    t.eq(d[2], mesh.id)
+    t.eq(d[3], ffi.sizeof("CadaclysmViewDecal"), "the struct's size")
+    t.eq(d[4], RED_PNG, "the image's bytes")
+    t.eq(d[5] .. "," .. d[6], "0,0", "planar, overlay")
+    t.eq(table.concat(d[7], ","), "0,0,1")
+    t.eq(d[10] .. "," .. d[11] .. "," .. d[12], "1,1,0.1")
+    t.eq(table.concat(d[13], ","), "1,1", "repeat once")
+    t.eq(d[14], nil, "every face")
+    v:show_decal(mesh.id, RED_PNG, { projection = "cylindrical", centre = { 0, 0, 0 }, axis = { 0, 0, 1 }, towards = { 1, 0, 0 },
+      width = 2, height = 1, mode = "replace", ["repeat"] = { 2, 1 }, faces = { 0, 2 } })
+    d = last()
+    t.eq(d[5] .. "," .. d[6], "1,1", "cylindrical, replace")
+    t.eq(table.concat(d[8], ",") .. ";" .. table.concat(d[9], ","), "0,0,1;1,0,0", "the axis and towards")
+    t.eq(table.concat(d[13], ","), "2,1")
+    t.eq(table.concat(d[14], ","), "0,2")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("the decal struct is the header's 1.40 layout", function()
+    if ffi.abi("32bit") then return end
+    local offsets = {}
+    for _, f in ipairs({ "size", "image", "image_len", "projection", "centre", "right", "up", "width", "height", "depth",
+      "mode", "repeat", "faces", "face_count" }) do
+      offsets[#offsets + 1] = f .. "=" .. ffi.offsetof("CadaclysmViewDecal", f)
+    end
+    t.eq(table.concat(offsets, " "), "size=0 image=8 image_len=16 projection=20 centre=24 right=48 up=72 width=96 height=104 depth=112 mode=120 repeat=124 faces=136 face_count=144")
+    t.eq(ffi.sizeof("CadaclysmViewDecal"), 152)
+  end)
+
+  t.test("1.40's instances, looks and decals on the real library", function()
+    local v = offscreen(96, 72)
+    if not v then return end
+    v:set_layer("grid", false)
+    local box = v:show_mesh(cube({ rgb = { 0.8, 0.8, 0.8 } }))
+    local inst = v:show_instances(box, { moved(-4), moved(0), moved(4) }, { false, "red", { 0, 0, 1 } })
+    t.eq(inst:instance_count(), 3)
+    t.eq(box:instance_count(), nil)
+    inst:set_instances({ moved(-3), moved(3) })
+    t.eq(inst:instance_count(), 2)
+    t.ok(is_view_error(t.raises(function() box:set_instances({ moved(1) }) end, "cadaclysm_view_set_instances")), "refused: not instanced")
+    local zero = {}
+    for k = 1, 16 do zero[k] = 0 end
+    t.raises(function() v:show_instances(box, { zero }) end, "cadaclysm_view_show_instances")
+    local shaded = v:show_mesh(cube({ material = "metal", opacity = 0.5 }))
+    shaded:set_look("glass", 0.25)
+    inst:set_look("paint")
+    local count = v:item_count()
+    t.raises(function() v:show_mesh(cube({ material = "chrome" })) end, "show_mesh: material 'chrome'")
+    t.raises(function() shaded:set_look("chrome") end, "set_look: material 'chrome'")
+    t.raises(function() v:show_mesh(cube({ opacity = 2 })) end, "cadaclysm_view_set_look")
+    t.eq(v:item_count(), count, "a refused look takes the mesh away again")
+    v:standard("top")
+    v:frame()
+    local before = v:image()
+    local decal = v:show_decal(box, RED_PNG, { centre = { 0, 0, 1 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1, depth = 0.1 })
+    t.ok(decal.id > 0, "the decal is an item")
+    t.eq(v:item_count(), count + 1)
+    t.ok(changed(before, v:image()) > 0, "the decal draws")
+    t.raises(function() v:show_decal(box, "", { centre = { 0, 0, 1 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1 }) end, "cadaclysm_view_show_decal")
+    t.raises(function() v:show_decal(inst, RED_PNG, { centre = { 0, 0, 1 }, right = { 1, 0, 0 }, up = { 0, 1, 0 }, width = 1, height = 1 }) end, "cadaclysm_view_show_decal")
+    v:close()
+  end)
+
+  t.test("1.41's compiled materials and samples reach the library; a refusal raises in its words", function()
+    local state = {}
+    local lib = fake(state)
+    local sent, samples = {}, 0
+    local function last() return sent[#sent] end
+    local function str(p) return p == nil and "nil" or ffi.string(p) end
+    lib.C.cadaclysm_view_show_mesh = function() return 20 end
+    lib.C.cadaclysm_view_set_material = function(_, id, wgsl, reflection, values)
+      sent[#sent + 1] = { "material", id, str(wgsl), str(reflection), str(values) }
+      return true
+    end
+    lib.C.cadaclysm_view_set_material_value = function(_, id, name, value, count)
+      if ffi.string(name) == "nope" then state.error = "cadaclysm_view_set_material_value: material: no uniform nope (the material's: base_color)" return false end
+      local list = {}
+      for k = 0, count - 1 do list[#list + 1] = ("%.3g"):format(value[k]) end
+      sent[#sent + 1] = { "value", id, ffi.string(name), table.concat(list, ",") }
+      return true
+    end
+    lib.C.cadaclysm_view_set_material_texture = function(_, id, name, bytes, n)
+      sent[#sent + 1] = { "texture", id, ffi.string(name), ffi.string(bytes, n) }
+      return true
+    end
+    lib.C.cadaclysm_view_set_samples = function(_, n)
+      if n > 256 then state.error = ("cadaclysm_view_set_samples: set_samples: %d is more than 256"):format(n) return false end
+      samples = n
+      return true
+    end
+    lib.C.cadaclysm_view_samples = function() return samples end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local mesh = v:show_mesh(cube())
+    v:set_material(mesh, { wgsl = "fn f() {}", reflection = '{"contract":{"version":1}}',
+      values = { base_color = { 1, 0, 0 }, coat_weight = 0.5 }, textures = { ["wood.png"] = "png!" } })
+    t.eq(table.concat(sent[1], "|"), 'material|20|fn f() {}|{"contract":{"version":1}}|{"base_color":[1,0,0],"coat_weight":0.5}')
+    t.eq(table.concat(sent[2], "|"), "texture|20|wood.png|png!")
+    v:set_material(20, { wgsl = "w", reflection = "{}" })
+    t.eq(table.concat(last(), "|"), "material|20|w|{}|nil", "no values: NULL")
+    v:set_material(mesh, nil)
+    t.eq(table.concat(last(), "|"), "material|20|nil|nil|nil", "nil: the item's own shading")
+    t.raises(function() v:set_material(mesh, { wgsl = "w" }) end, "needs its reflection")
+    v:set_material_texture(mesh, 1, "x")
+    t.eq(table.concat(last(), "|"), "texture|20|1|x", "an index as its decimal text")
+    v:set_material_value(mesh, "base_color", { 0.2, 0.4, 0.6 })
+    t.eq(table.concat(last(), "|"), "value|20|base_color|0.2,0.4,0.6")
+    v:set_material_value(mesh.id, "coat_weight", 1)
+    t.eq(table.concat(last(), "|"), "value|20|coat_weight|1")
+    t.ok(is_view_error(t.raises(function() v:set_material_value(mesh, "nope", 1) end, "no uniform nope")), "the library's refusal")
+    t.raises(function() v:set_material_value(mesh, "base_color", "red") end, "a number or a list of numbers")
+    t.eq(v:samples(), 0)
+    v:set_samples(8)
+    t.eq(v:samples(), 8)
+    t.raises(function() v:set_samples(257) end, "257 is more than 256")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.41's compiled materials on the real library", function()
+    local function read(rel)
+      local f = assert(io.open(t.fixture(rel), "rb"))
+      local text = f:read("*a")
+      f:close()
+      return text
+    end
+    local wgsl = read("crates/cadaclysm-view/tests/fixtures/materials/powder_coated_steel.wgsl")
+    local reflection = read("crates/cadaclysm-view/tests/fixtures/materials/powder_coated_steel.json")
+    local v = offscreen(96, 72)
+    if not v then return end
+    v:set_layer("grid", false)
+    local mesh = v:show_mesh(cube({ rgb = { 1, 0, 0 } }))
+    v:standard("iso")
+    v:frame()
+    local before = v:image()
+    v:set_material(mesh, { wgsl = wgsl, reflection = reflection, values = { base_color = { 0.1, 0.3, 0.9 } } })
+    local drawn = v:image()
+    t.ok(changed(before, drawn) > 0, "the material draws")
+    v:set_material_value(mesh, "base_color", { 0.9, 0.9, 0.1 })
+    t.ok(changed(drawn, v:image()) > 0, "the uniform changed the picture")
+    t.ok(is_view_error(t.raises(function() v:set_material_value(mesh, "base_colour", { 1, 0, 0 }) end, "no uniform base_colour")), "named")
+    v:set_material(mesh, nil)
+    t.raises(function() v:set_material_value(mesh, "base_color", { 1, 0, 0 }) end, "has no material")
+    t.raises(function() v:set_material(9999, { wgsl = wgsl, reflection = reflection }) end, "no item 9999 is shown")
+    v:set_samples(8)
+    t.eq(v:samples(), 8)
+    t.raises(function() v:set_samples(257) end, "257 is more than 256")
+    v:set_samples(0)
+    t.eq(v:samples(), 0)
+    v:close()
+  end)
+
   t.test("finish takes the three names on the real library; no finish and another name are refused", function()
     local v = offscreen(64, 48)
     if not v then return end
@@ -1183,8 +1734,10 @@ return function(t)
 
   -- ---- view ABI 1.8: the pick's clicks and point, the double-click opt-in, focus, navigation ----
 
-  t.test("CadaclysmViewPick is the header 1.30 layout: clicks 16, has_point 20, point 24, overlay 36, viewport_label 40, 52 bytes", function()
-    t.eq(ffi.sizeof("CadaclysmViewPick"), 52)
+  t.test("CadaclysmViewPick is the header 1.30 layout: clicks 16, has_point 20, point 24, overlay 36, viewport_label 40, has_t 52, t 56, 64 bytes (1.36)", function()
+    t.eq(ffi.sizeof("CadaclysmViewPick"), 64)
+    t.eq(ffi.offsetof("CadaclysmViewPick", "has_t"), 52)
+    t.eq(ffi.offsetof("CadaclysmViewPick", "t"), 56)
     local at = {}
     for _, f in ipairs({ "size", "item", "node", "face", "clicks", "has_point", "point", "overlay", "viewport_label" }) do at[#at + 1] = ffi.offsetof("CadaclysmViewPick", f) end
     t.eq(table.concat(at, ","), "0,4,8,12,16,20,24,36,40")
@@ -1219,33 +1772,45 @@ return function(t)
     view._reset()
   end)
 
-  t.test("a library answering view ABI 1.8 (1.27 or 2.28) is refused with its version", function()
+  t.test("a library answering view ABI 1.8 (1.27, 1.34 or 2.28) is refused with its version", function()
     local function answering(version)
       return { cadaclysm_view_abi_version = function() return version end }
     end
     local e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 8)) end, "view ABI 1.8")
-    t.eq(tostring(e), "stand-in: view ABI 1.8, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.8, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(2 * 65536 + 28)) end, "view ABI 2.28")
-    t.eq(tostring(e), "stand-in: view ABI 2.28, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 2.28, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 25)) end, "view ABI 1.25")
-    t.eq(tostring(e), "stand-in: view ABI 1.25, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.25, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 26)) end, "view ABI 1.26")
-    t.eq(tostring(e), "stand-in: view ABI 1.26, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.26, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 27)) end, "view ABI 1.27")
-    t.eq(tostring(e), "stand-in: view ABI 1.27, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.27, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 28)) end, "view ABI 1.28")
-    t.eq(tostring(e), "stand-in: view ABI 1.28, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.28, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 29)) end, "view ABI 1.29")
-    t.eq(tostring(e), "stand-in: view ABI 1.29, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.29, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 30)) end, "view ABI 1.30")
-    t.eq(tostring(e), "stand-in: view ABI 1.30, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.30, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 31)) end, "view ABI 1.31")
-    t.eq(tostring(e), "stand-in: view ABI 1.31, this wrapper needs 1.33 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.31, this wrapper needs 1.41 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 32)) end, "view ABI 1.32")
-    t.eq(tostring(e), "stand-in: view ABI 1.32, this wrapper needs 1.33 or a later 1.x")
-    -- 1.33 passes the gate (this stand-in then fails a later check, never the version's).
-    local taken, why = pcall(view._bound, "stand-in", answering(1 * 65536 + 33))
-    t.ok(not taken and not tostring(why):find("view ABI", 1, true), "1.33 passes the version gate: " .. tostring(why))
+    t.eq(tostring(e), "stand-in: view ABI 1.32, this wrapper needs 1.41 or a later 1.x")
+    e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 33)) end, "view ABI 1.33")
+    t.eq(tostring(e), "stand-in: view ABI 1.33, this wrapper needs 1.41 or a later 1.x")
+    e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 34)) end, "view ABI 1.34")
+    t.eq(tostring(e), "stand-in: view ABI 1.34, this wrapper needs 1.41 or a later 1.x")
+    e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 35)) end, "view ABI 1.35")
+    t.eq(tostring(e), "stand-in: view ABI 1.35, this wrapper needs 1.41 or a later 1.x")
+    e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 36)) end, "view ABI 1.36")
+    t.eq(tostring(e), "stand-in: view ABI 1.36, this wrapper needs 1.41 or a later 1.x")
+    for minor = 37, 40 do
+      e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + minor)) end, "view ABI 1." .. minor)
+      t.eq(tostring(e), ("stand-in: view ABI 1.%d, this wrapper needs 1.41 or a later 1.x"):format(minor))
+    end
+    -- 1.41 passes the gate (this stand-in then fails a later check, never the version's).
+    local taken, why = pcall(view._bound, "stand-in", answering(1 * 65536 + 41))
+    t.ok(not taken and not tostring(why):find("view ABI", 1, true), "1.41 passes the version gate: " .. tostring(why))
   end)
 
   t.test("stats: the 1.25 layout; an offscreen view's frames are its images, each with its cost", function()
@@ -1451,8 +2016,10 @@ return function(t)
     v:close()
   end)
 
-  t.test("clip planes: the 1.32 layout, set, read back, refusals as errors, clear", function()
-    t.eq(ffi.sizeof("CadaclysmViewClipPlane"), 120, "sizeof CadaclysmViewClipPlane")
+  t.test("clip planes: the 1.40 layout, set, read back, refusals as errors, clear", function()
+    t.eq(ffi.sizeof("CadaclysmViewClipPlane"), 128, "sizeof CadaclysmViewClipPlane")
+    t.eq(ffi.offsetof("CadaclysmViewClipPlane", "cap_alpha"), 120, "offsetof cap_alpha")
+    t.eq(ffi.offsetof("CadaclysmViewClipPlane", "reserved_1_40"), 124, "offsetof reserved_1_40")
     t.eq(ffi.offsetof("CadaclysmViewClipPlane", "outline"), 96, "offsetof outline")
     t.eq(ffi.offsetof("CadaclysmViewClipPlane", "outline_colour"), 100, "offsetof outline_colour")
     t.eq(ffi.offsetof("CadaclysmViewClipPlane", "outline_width"), 112, "offsetof outline_width")
@@ -1464,11 +2031,11 @@ return function(t)
     v:set_clip_plane(0, { 1, 2, 3 }, { 0, 0, 2 })
     local p = v:clip_plane(0)
     t.ok(p.point[1] == 1 and p.point[3] == 3 and p.normal[3] == 1 and p.normal[1] == 0, "the normal comes back of unit length")
-    t.ok(p.cap == nil and p.hatch == nil and p.hatch_angle == 45 and p.hatch_spacing == 0 and p.hatch_width == 1, "defaults")
-    v:set_clip_plane(2, { 0, 0, 0 }, { 1, 0, 0 }, { cap = "#ff0000", hatch = { 0, 0, 1 }, hatch_angle = 30, hatch_spacing = 0.5, hatch_width = 0 })
+    t.ok(p.cap == nil and p.hatch == nil and p.hatch_angle == math.pi / 4 and p.hatch_spacing == 0 and p.hatch_width == 1, "defaults")
+    v:set_clip_plane(2, { 0, 0, 0 }, { 1, 0, 0 }, { cap = "#ff0000", hatch = { 0, 0, 1 }, hatch_angle = 0.5, hatch_spacing = 0.5, hatch_width = 0 })
     p = v:clip_plane(2)
     t.ok(p.cap[1] == 1 and p.cap[2] == 0 and p.hatch[3] == 1, "cap and hatch colours")
-    t.ok(p.hatch_angle == 30 and p.hatch_spacing == 0.5 and p.hatch_width == 1, "a zero width resolves to 1")
+    t.ok(p.hatch_angle == 0.5 and p.hatch_spacing == 0.5 and p.hatch_width == 1, "a zero width resolves to 1")
     v:draw()
     local e = t.raises(function() v:set_clip_plane(1, { 0, 0, 0 }, { 0, 0, 1 }, { hatch = "red" }) end, "hatch needs a cap")
     t.ok(tostring(e):find("cadaclysm_view_set_clip_plane", 1, true), "the library's words: " .. tostring(e))
@@ -1481,6 +2048,36 @@ return function(t)
     v:clear_clip_plane(0)
     t.eq(v:clip_plane(0), nil, "cleared")
     t.ok(v:clip_plane(2) ~= nil, "the other slot kept")
+    v:close()
+  end)
+
+  t.test("1.40: a translucent cap reads back its alpha; set_camera(eye, target) and look_of round-trip", function()
+    local v = offscreen(64, 64)
+    if not v then return end
+    v:set_clip_plane(0, { 0, 0, 0 }, { 1, 0, 0 }, { cap = "#3366ff", cap_alpha = 0.5 })
+    local p = v:clip_plane(0)
+    t.ok(math.abs(p.cap[1] - 0x33 / 255) < 1e-3 and math.abs(p.cap[2] - 0x66 / 255) < 1e-3 and p.cap[3] == 1, "the cap's colour")
+    t.eq(p.cap_alpha, 0.5, "cap_alpha")
+    v:draw()
+    v:set_clip_plane(0, { 0, 0, 0 }, { 1, 0, 0 }, { cap = { 0, 1, 0, 0.25 } })
+    t.eq(v:clip_plane(0).cap_alpha, 0.25, "a fourth number")
+    v:set_clip_plane(0, { 0, 0, 0 }, { 1, 0, 0 }, { cap = "navy" })
+    t.eq(v:clip_plane(0).cap_alpha, 1, "text alone: opaque")
+    t.raises(function() v:set_clip_plane(0, { 0, 0, 0 }, { 1, 0, 0 }, { cap = "red", cap_alpha = 1.5 }) end, "cap_alpha: a number in %(0, 1%]")
+    t.raises(function() v:set_clip_plane(0, { 0, 0, 0 }, { 1, 0, 0 }, { cap = "red", cap_alpha = 0 }) end, "cap_alpha: a number in %(0, 1%]")
+
+    local function near(a, b) for k = 1, 3 do if math.abs(a[k] - b[k]) > 1e-3 then return false end end return true end
+    v:set_camera({ 3, -4, 2 }, { 0.5, 0.25, 0 })
+    local eye, target, up = v:look_of()
+    t.ok(near(eye, { 3, -4, 2 }), "the eye round-trips")
+    t.ok(near(target, { 0.5, 0.25, 0 }), "the target round-trips")
+    t.ok(math.abs(math.sqrt(up[1] ^ 2 + up[2] ^ 2 + up[3] ^ 2) - 1) < 1e-3, "up is of unit length")
+    local c = v:camera()
+    t.ok(near(c.eye, eye) and near(c.target, target) and near(c.up, up), "camera() agrees, with up")
+    t.raises(function() v:set_camera({ 1, 1, 1 }, { 1, 1, 1 }) end, "cadaclysm_view_look_at")
+    t.ok(near((v:look_of(0)), { 3, -4, 2 }), "a refusal changed nothing")
+    t.raises(function() v:set_camera({ 1, 1 }, { 0, 0, 0 }) end, "set_camera eye: 3 numbers, not 2")
+    t.raises(function() v:look_of(5) end, "viewport")
     v:close()
   end)
 
@@ -1922,7 +2519,7 @@ return function(t)
   end
 
   local FLAT = { number = 1, shape = "flat", diameter = 6, flute_length = 20 }
-  local VBIT = { number = 3, shape = "vbit", diameter = 6, angle = 60 }
+  local VBIT = { number = 3, shape = "vbit", diameter = 6, angle = math.pi / 3 }
   local BOX = { { -1, -2, 0 }, { 1, 2, 3 } }
 
   t.test("show_machining hands the library the programs, the stock, the part and the options (F1)", function()
@@ -1933,7 +2530,7 @@ return function(t)
     local s = state.seen
     t.eq(s.program_count, 2)
     t.eq(s.size, 128)
-    local want = { { 56, 1, 0, 6, 20, 0, 0, "G0 X0\n" }, { 56, 3, 3, 6, 0, 60, 0, "G0 X1\n" } }
+    local want = { { 56, 1, 0, 6, 20, 0, 0, "G0 X0\n" }, { 56, 3, 3, 6, 0, math.pi / 3, 0, "G0 X1\n" } }
     for k = 1, 2 do for f = 1, 8 do t.eq(s.programs[k][f], want[k][f], ("program %d field %d"):format(k, f)) end end
     for k, x in ipairs({ -1, -2, 0, 1, 2, 3 }) do t.eq(s.stock[k], x) end
     t.eq(s.part[1], 3); t.eq(s.part[2], 3)
@@ -2219,8 +2816,11 @@ return function(t)
     return false
   end
 
-  t.test("CadaclysmViewInputEvent is the header 1.30 layout, 424 bytes; the kinds and modifier bits are the header's", function()
-    t.eq(ffi.sizeof("CadaclysmViewInputEvent"), 424)
+  t.test("CadaclysmViewInputEvent is the header 1.36 layout, 440 bytes; the kinds and modifier bits are the header's", function()
+    t.eq(ffi.sizeof("CadaclysmViewInputEvent"), 440)
+    t.eq(ffi.offsetof("CadaclysmViewInputEvent", "pick_has_t"), 424)
+    t.eq(ffi.offsetof("CadaclysmViewInputEvent", "pad2"), 428)
+    t.eq(ffi.offsetof("CadaclysmViewInputEvent", "pick_t"), 432)
     t.eq(ffi.sizeof("CadaclysmViewEventPick"), 40)
     t.eq(ffi.sizeof("CadaclysmViewEventSnap"), 88)
     local at = {}
@@ -2334,7 +2934,7 @@ return function(t)
     t.ok(got[9].snap and got[9].snap.kind == "vertex" and got[9].snap.edge == 4 and got[9].snap.clicks == 1, "the snap")
     t.eq(got[10].pointer, "pen")
     t.eq(v:next_event(), nil, "none left")
-    for _, size in ipairs(state.sizes) do t.eq(size, 424, "the 1.30 struct's size") end
+    for _, size in ipairs(state.sizes) do t.eq(size, 440, "the 1.36 struct's size") end
     -- A failure other than "no event" is the library's words.
     state.error = nil
     f.C.cadaclysm_view_next_event = function()
@@ -2412,7 +3012,7 @@ return function(t)
     local seen = {}
     local cam = v:run(function(e) seen[#seen + 1] = e.type end)
     t.eq(table.concat(seen, ","), "resize,close")
-    t.ok(cam.eye[2] == -5 and math.abs(cam.azimuth + 90) < 1e-9, "the close event's camera")
+    t.ok(cam.eye[2] == -5 and math.abs(cam.azimuth + math.pi / 2) < 1e-9, "the close event's camera")
     t.ok(cam.pick and cam.pick.item == 7, "pick_result's answer, taken as the blocking run takes it")
     t.ok(v:closed() and not seen_call(state, "close"), "closed by itself: never closed by the wrapper")
     view._reset()
@@ -2576,7 +3176,7 @@ return function(t)
   local function drawn(v) v:draw() return v:image() end
   local function turntable(target)
     local anim = bs.Animation()
-    anim:rotate(target or "spin", { { 0, 0 }, { 1, 30 } })
+    anim:rotate(target or "spin", { { 0, 0 }, { 1, math.pi / 6 } })
     return anim
   end
 
@@ -2695,15 +3295,19 @@ return function(t)
       return n
     end
 
-    t.test("1.30's layouts: the pick 52 bytes, the snap 232, the event 424 with its snap frozen at 88 and its camera at 224", function()
-      t.eq(ffi.sizeof("CadaclysmViewPick"), 52, "sizeof CadaclysmViewPick")
+    t.test("1.30's layouts: the pick 64 bytes, the snap 232, the event 440 with its snap frozen at 88 and its camera at 224", function()
+      t.eq(ffi.sizeof("CadaclysmViewPick"), 64, "sizeof CadaclysmViewPick")
       t.eq(ffi.offsetof("CadaclysmViewPick", "segment"), 44, "segment")
       t.eq(ffi.offsetof("CadaclysmViewPick", "distance_px"), 48, "distance_px")
       t.eq(ffi.sizeof("CadaclysmViewSnap"), 232, "sizeof CadaclysmViewSnap")
       t.eq(ffi.offsetof("CadaclysmViewSnap", "label"), 88, "label")
       t.eq(ffi.offsetof("CadaclysmViewSnap", "guides"), 136, "guides")
       t.eq(ffi.sizeof("CadaclysmViewEventSnap"), 88, "sizeof CadaclysmViewEventSnap")
-      t.eq(ffi.sizeof("CadaclysmViewInputEvent"), 424, "sizeof CadaclysmViewInputEvent")
+      t.eq(ffi.sizeof("CadaclysmViewInputEvent"), 440, "sizeof CadaclysmViewInputEvent")
+      t.eq(ffi.offsetof("CadaclysmViewPick", "has_t"), 52, "has_t")
+      t.eq(ffi.offsetof("CadaclysmViewPick", "t"), 56, "t")
+      t.eq(ffi.offsetof("CadaclysmViewInputEvent", "pick_has_t"), 424, "pick_has_t")
+      t.eq(ffi.offsetof("CadaclysmViewInputEvent", "pick_t"), 432, "pick_t")
       t.eq(ffi.offsetof("CadaclysmViewInputEvent", "camera"), 224, "camera")
       t.eq(ffi.offsetof("CadaclysmViewInputEvent", "pick_segment"), 272, "pick_segment")
       t.eq(ffi.offsetof("CadaclysmViewInputEvent", "snap_guides"), 328, "snap_guides")
@@ -2783,14 +3387,14 @@ return function(t)
       view.use(f)
       local v = view.View.new({ width = 8, height = 8 })
       v:set_snap_base(nil)
-      v:set_snap_base({ 1, 2, 3 }, 45)
+      v:set_snap_base({ 1, 2, 3 }, 0.5)
       v:set_snap_base({ 0, 0, 0 })
       v:set_pick_aperture(0)
       local item = v:show_lines({ 0, 0, 0, 1, 0, 0 })
       item:set_snap_points({ { 0.5, 0.5, 0 } })
       item:set_snap_points({ 1, 2, 3 }, "hole")
       item:set_snap_points({})
-      t.eq(table.concat(seen, "; "), "base NULL 15; base 1 2 3 45; base 0 0 0 15; aperture 0; points 5 0.5,0.5,0 1 NULL; "
+      t.eq(table.concat(seen, "; "), "base NULL " .. math.rad(15) .. "; base 1 2 3 0.5; base 0 0 0 " .. ("%g"):format(math.rad(15)) .. "; aperture 0; points 5 0.5,0.5,0 1 NULL; "
         .. "points 5 1,2,3 1 hole; points 5 NULL 0 NULL")
       local before = #seen
       t.ok(is_view_error(t.raises(function() v:set_snap_base({ 1, 2 }) end, "3 numbers, not 2")), "a ViewError")
@@ -2804,12 +3408,12 @@ return function(t)
       -- The event's tail: a pick's segment and distance, a snap's label, lock and guides; a library that leaves
       -- the tail alone answers the none values the buffer starts with.
       events = {
-        function(raw) raw.kind = 8; raw.pick.item = 3; raw.pick_segment = 2; raw.pick_distance_px = 1.5 end,
+        function(raw) raw.kind = 8; raw.pick.item = 3; raw.pick_segment = 2; raw.pick_distance_px = 1.5; raw.pick_has_t = 1; raw.pick_t = 0.25 end,
         function(raw) raw.kind = 8; raw.pick.item = 3 end,
         function(raw)
           raw.kind = 9; raw.snap.kind = bit.lshift(1, 10); raw.snap.item = 3; raw.snap.edge = 0xFFFFFFFF
           ffi.copy(raw.snap_label, "hole")
-          raw.snap_locked, raw.snap_locked_angle, raw.snap_guide_count = 1, 90, 1
+          raw.snap_locked, raw.snap_locked_angle, raw.snap_guide_count = 1, 0.5, 1
           for i, g in ipairs({ 0, 0, 0, 1, 1, 0 }) do raw.snap_guides[i - 1] = g end
         end,
         -- The cap: a guide_count past 2 reads 2 guides, never past the 12 doubles.
@@ -2820,9 +3424,11 @@ return function(t)
       f.C.cadaclysm_view_snap_result = function(_, out) out.kind = bit.lshift(1, 10); out.guide_count = 3 return true end
       t.eq(#v:last_snap().guides, 2, "a snap's guide_count 3 reads 2 guides")
       t.ok(e1.pick.segment == 2 and e1.pick.distance_px == 1.5, "a wire pick's event: its segment and distance")
+      t.eq(e1.pick.t, 0.25, "a nurbs pick's event: its t")
+      t.eq(e2.pick.t, nil, "has_t 0: no t")
       t.ok(e2.pick.item == 3 and e2.pick.segment == nil and e2.pick.viewport_label == nil, "an untouched tail: the none values")
       local s = e3.snap
-      t.ok(s.kind == "point" and s.label == "hole" and s.locked_angle == 90 and #s.guides == 1, "a snap event's tail")
+      t.ok(s.kind == "point" and s.label == "hole" and s.locked_angle == 0.5 and #s.guides == 1, "a snap event's tail")
       t.ok(s.guides[1][1][1] == 0 and s.guides[1][2][1] == 1 and s.guides[1][2][2] == 1 and s.guides[1][2][3] == 0, "its guide")
       view._reset()
     end)
@@ -2913,14 +3519,14 @@ return function(t)
       t.ok(not cleared or cleared.kind ~= "point", "the cleared points no longer snap")
       t.ok(is_view_error(t.raises(function() line:set_snap_points({ { 0, 0, 0 } }, ("x"):rep(32)) end, "at most 31")), "a ViewError")
       -- The lock: face snaps turn onto 45-degree steps about the origin, the lock's ray their guide.
-      gv:set_snap_base({ 0, 0, 0 }, 45)
+      gv:set_snap_base({ 0, 0, 0 }, math.pi / 4)
       gv:set_snap({ "face", "plane" })
       local locked = 0
       for y = 8, 39, 8 do
         for x = 56, 87, 8 do
           local s = gv:snap(x, y)
           if s then
-            t.ok(s.kind == "plane" and s.locked_angle and s.locked_angle % 45 == 0 and #s.guides == 1, "a locked snap")
+            t.ok(s.kind == "plane" and s.locked_angle and math.abs(s.locked_angle / (math.pi / 4) - math.floor(s.locked_angle / (math.pi / 4) + 0.5)) < 1e-5 and #s.guides == 1, "a locked snap")
             locked = locked + 1
           end
         end
@@ -2941,6 +3547,105 @@ return function(t)
       t.ok(unlocked > 0 and #still == 0, "the cleared lock turns nothing: " .. table.concat(still, ", "))
       gv:set_snap(false)
       gv:close()
+    end)
+  end
+
+  -- 1.35: a read scene's PMI. A block of its own: the test function's locals stay under 200.
+  do
+    t.test("1.35's PMI calls reach the library: colours, PMI_NONE for a clear and a none segment, pmi_at's item", function()
+      t.eq(view.PMI_NONE, 0xFFFFFFFF, "CADACLYSM_VIEW_PMI_NONE")
+      local path = t.fixture("crates/cadaclysm-view-capi/include/cadaclysm_view.h")
+      if path then
+        local h = assert(io.open(path, "rb"))
+        local text = h:read("*a")
+        h:close()
+        t.ok(text:find("#define CADACLYSM_VIEW_PMI_NONE UINT32_MAX", 1, true), "the header's PMI_NONE")
+      end
+      local state = {}
+      local f = fake(state)
+      local seen = {}
+      local function rgb(c) return c == nil and "NULL" or ("%g,%g,%g"):format(c[0], c[1], c[2]) end
+      f.C.cadaclysm_view_show_lines = function() return 5 end
+      f.C.cadaclysm_view_show_pmi = function(_, id, c)
+        seen[#seen + 1] = ("show %d %s"):format(id, rgb(c))
+        if id ~= 5 then state.error = "cadaclysm_view_show_pmi: item " .. id .. " is not a shown scene" return 0xFFFFFFFF end
+        state.error = ""
+        return 3
+      end
+      f.C.cadaclysm_view_hide_pmi = function(_, id) seen[#seen + 1] = "hide " .. id return id == 5 end
+      f.C.cadaclysm_view_set_pmi_highlight = function(_, id, pmi, c)
+        seen[#seen + 1] = ("light %d %s %s"):format(id, tostring(pmi), rgb(c))
+        if pmi ~= 0xFFFFFFFF and pmi >= 3 then state.error = "cadaclysm_view_set_pmi_highlight: no PMI item " .. pmi return false end
+        state.error = ""
+        return true
+      end
+      f.C.cadaclysm_view_pmi_at = function(_, picked, segment, scene)
+        seen[#seen + 1] = ("at %d %s"):format(picked, tostring(segment))
+        local hit = picked == 40 and segment == 2
+        scene[0] = hit and 5 or 0
+        return hit and 1 or 0xFFFFFFFF
+      end
+      view.use(f)
+      local v = view.View.new({ width = 8, height = 8 })
+      local item = v:show_lines({ 0, 0, 0, 1, 0, 0 })
+      t.eq(item:show_pmi(), 3, "the count")
+      t.eq(item:show_pmi({ 1, 0, 0 }), 3, "restyled")
+      item:set_pmi_highlight(2, { 0, 1, 0 })
+      item:set_pmi_highlight(0)
+      item:set_pmi_highlight(nil)
+      t.eq(table.concat(seen, "; "), "show 5 NULL; show 5 1,0,0; light 5 2 0,1,0; light 5 0 NULL; light 5 4294967295 NULL")
+      local e = t.raises(function() item:set_pmi_highlight(3) end, "no PMI item 3")
+      t.ok(is_view_error(e), "a ViewError")
+      seen = {}
+      local scene, index = v:pmi_at({ item = 40, segment = 2 })
+      t.ok(scene == item and index == 1, "pmi_at: the scene's Item and the index")
+      t.eq(v:pmi_at({ item = 40 }), nil, "no segment: nothing")
+      t.eq(v:pmi_at(nil), nil, "no pick: nothing asked")
+      t.eq(table.concat(seen, "; "), "at 40 2; at 40 4294967295")
+      t.eq(item:hide_pmi(), true, "hidden")
+      local other = v:_item(9)
+      t.eq(other:hide_pmi(), false, "none drawn: false")
+      e = t.raises(function() other:show_pmi() end, "item 9 is not a shown scene")
+      t.ok(is_view_error(e), "a ViewError")
+      view._reset()
+    end)
+
+    t.test("1.35's PMI on the real library: samples/pmi-block.stp's three items drawn, lit, picked and hidden", function()
+      local cad = require("cadaclysm")
+      local file = t.fixture("samples/pmi-block.stp")
+      if not file then return end
+      local v = offscreen(160, 120)
+      if not v then return end
+      v:set_layer("grid", false)
+      local scene = cad.open(file)
+      local item = v:show_scene(scene)
+      v:standard("iso")
+      v:frame()
+      local before = v:image()
+      t.eq(item:show_pmi(), 3, "a datum, a flatness tolerance and a dimension")
+      local drawn = v:image()
+      t.ok(changed(before, drawn) > 0, "the PMI draws")
+      item:set_pmi_highlight(0)
+      t.ok(changed(drawn, v:image()) > 0, "the datum lit")
+      item:set_pmi_highlight(nil)
+      t.ok(is_view_error(t.raises(function() item:set_pmi_highlight(3) end, "cadaclysm_view_set_pmi_highlight")), "past the last")
+      local found = 0
+      for _, hit in ipairs(v:pick_rect(0, 0, 160, 120)) do
+        if hit.item ~= item.id and hit.kind == "segment" then
+          local at, index = v:pmi_at({ item = hit.item, segment = hit.index })
+          if at then
+            t.ok(at == item and index >= 0 and index < 3, "a PMI line names a PMI item of the scene")
+            found = found + 1
+          end
+        end
+      end
+      t.ok(found > 0, "a PMI line was found in the rectangle")
+      t.eq(v:pmi_at({ item = item.id }), nil, "the part itself is no PMI")
+      t.eq(item:hide_pmi(), true, "hidden")
+      t.eq(item:hide_pmi(), false, "none drawn any more")
+      t.ok(is_view_error(t.raises(function() item:set_pmi_highlight(0) end, "")), "no PMI drawn: refused")
+      v:close()
+      scene:close()
     end)
   end
 end

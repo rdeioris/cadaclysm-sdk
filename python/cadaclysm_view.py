@@ -1,8 +1,10 @@
 """Draw SDK objects through a view library -- `solid.show()`, `scene.view()`.
 
 A view library implements `cadaclysm_view.h`. The one in use is, in order: the last
-`use(library)`; the library named by `CADACLYSM_VIEW`; the terminal library bundled
-with the SDK (`cadaclysm_terminal`). `use()` takes the two words `"terminal"` and
+`use(library)`; the library named by `CADACLYSM_VIEW`; the default -- on Windows the
+wgpu library (`cadaclysm_view`, a GPU window) where it is found, else the terminal
+library bundled with the SDK (`cadaclysm_terminal`); elsewhere the terminal library,
+else the wgpu one. `use()` takes the two words `"terminal"` and
 `"wgpu"` (`cadaclysm_view`, a GPU window), a path to a view library, or -- for tests
 -- an object implementing the contract's functions directly; `CADACLYSM_VIEW` takes
 the same two words or a path. Importing this module loads no library.
@@ -20,6 +22,7 @@ import atexit
 import contextlib
 import ctypes
 import dataclasses
+import json
 import math
 import numbers
 import os
@@ -72,7 +75,23 @@ ABI_MAJOR = 1
 #       `cadaclysm_view_set_clip_mode` and `_clip_mode` (the cutaway), and viewports' own sets:
 #       `_set_viewport_clip_plane`, `_viewport_clip_plane`, `_set_viewport_clip_mode`, `_viewport_clip_mode`.
 # 1.33: `cadaclysm_view_set_textures` and `_textures`: a material's base-colour texture drawn.
-ABI_MINOR = 33
+# 1.34: `cadaclysm_view_image_of` (not bound here).
+# 1.35: a read scene's PMI -- `cadaclysm_view_show_pmi`, `_hide_pmi`, `_pmi_at`, `_set_pmi_highlight`
+#       (`Item.show_pmi`, `.hide_pmi`, `.set_pmi_highlight`, `View.pmi_at`) and `CADACLYSM_VIEW_PMI_NONE`.
+# 1.37: `cadaclysm_view_item_count` and `_items` (`View.item_count`, `.items`) and `_set_grid_style`
+#       (`View.set_grid`).
+# 1.40: instances -- `cadaclysm_view_show_instances`, `_set_instances`, `_instance_count` (`View.show_instances`,
+#       `Item.set_instances`, `.instance_count`); `_set_look` (`Item.set_look`, `show_mesh(..., material=, opacity=)`);
+#       `_show_decal` with `CadaclysmViewDecal` (`View.show_decal`); `_look_at` and `_looking_at` (`View.set_camera`,
+#       `View.camera`); `CadaclysmViewClipPlane.cap_alpha` (128 bytes: `set_clip_plane(cap=, cap_alpha=)`).
+# 1.41: compiled (shadewire) materials -- `cadaclysm_view_set_material`, `_set_material_value`,
+#       `_set_material_texture` (`View.set_material`, `.set_material_value`, `.set_material_texture`;
+#       `materials.compile` makes what they take) -- and averaged stills, `_set_samples` and `_samples`
+#       (`View.set_samples`, `.samples`).
+ABI_MINOR = 41
+
+#: No PMI item (`CADACLYSM_VIEW_PMI_NONE`, 1.35): `show_pmi`'s failure, `pmi_at`'s "nothing".
+PMI_NONE = 0xFFFFFFFF
 
 #: The number of clip-plane slots (`CADACLYSM_VIEW_CLIP_PLANES`, 1.31).
 CLIP_PLANES = 6
@@ -86,8 +105,11 @@ CLIP_VIEWPORTS = 8
 #: (`set_node_colour`, `set_node_highlight`, `set_face_colours`), numbers may be three or four, and text
 #: (or three numbers) means an alpha of 1.
 Colour = Union[str, Sequence[float]]
-VIEWS = {"front": (-90.0, 0.0), "back": (90.0, 0.0), "left": (180.0, 0.0), "right": (0.0, 0.0),
-         "top": (-90.0, 90.0), "bottom": (-90.0, -90.0), "iso": (-50.0, 28.0)}
+#: The named views as (azimuth, elevation) in radians: azimuth about the up axis from +X,
+#: elevation above the horizon. `iso` is -50 degrees, 28 degrees.
+VIEWS = {"front": (-math.pi / 2, 0.0), "back": (math.pi / 2, 0.0), "left": (math.pi, 0.0), "right": (0.0, 0.0),
+         "top": (-math.pi / 2, math.pi / 2), "bottom": (-math.pi / 2, -math.pi / 2),
+         "iso": (math.radians(-50.0), math.radians(28.0))}
 NO_EDGES = 1
 
 _RADIANS_PER_PIXEL = 0.01   # cadaclysm_view::view::ORBIT_PER_PIXEL: a drag's turn per pixel
@@ -98,6 +120,7 @@ _OPEN, _CLOSED = 1, 2
 _INPUT_CLOSE, _INPUT_PICKED = 1, 2
 _WINDOW_KINDS = {"win32": 1, "xlib": 2, "xcb": 3, "wayland": 4, "appkit": 5, "kms": 6}
 _SURFACES = {"exact": 0, "triangles": 1}
+_GRID_FITS = {"steady": 0, "follow": 1, "hold": 2}
 _LIGHTING = {"headlight": 0, "studio": 1, "showroom": 2}
 _ANALYSIS = {"zebra": 1, "isophotes": 2, "gaussian": 3, "mean": 4, "min": 5, "max": 6}
 _OCCLUDED = {"off": 0, "solid": 1, "dashed": 2}
@@ -111,6 +134,9 @@ _POINT_STATES = {"normal": 0, "hover": 1, "selected": 2, "first": 3}
 _FINISH = {"gloss": 0, "satin": 1, "matte": 2}
 #: A shown solid's material (`show_solid(..., material=)`, 1.21): CADACLYSM_VIEW_MATERIAL_*.
 _MATERIAL = {"default": 0, "plastic": 1, "metal": 2, "matte": 3, "paint": 4, "brushed": 5, "glass": 6}
+#: `CADACLYSM_VIEW_DECAL_PLANAR`, `_CYLINDRICAL` and `_OVERLAY`, `_REPLACE` (1.40), by `show_decal`'s names.
+_DECAL_PROJECTIONS = {"planar": 0, "cylindrical": 1}
+_DECAL_MODES = {"overlay": 0, "replace": 1}
 #: The `CADACLYSM_VIEW_SNAP_*` bits, by the names `View.set_snap` takes and `Snap.kind` reports.
 _SNAP_KINDS = {"vertex": 1 << 0, "midpoint": 1 << 1, "centre": 1 << 2, "quadrant": 1 << 3,
                "edge": 1 << 4, "face": 1 << 5, "grid": 1 << 6, "plane": 1 << 7,
@@ -175,6 +201,14 @@ class _Mesh(ctypes.Structure):
                 ("edges", POINTER(c_float)), ("edge_count", c_uint32), ("rgb", POINTER(c_float))]
 
 
+class _Decal(ctypes.Structure):
+    #: CadaclysmViewDecal, cadaclysm_view.h 1.40.
+    _fields_ = [("size", c_uint32), ("image", POINTER(ctypes.c_uint8)), ("image_len", c_uint32),
+                ("projection", c_uint32), ("centre", c_double * 3), ("right", c_double * 3), ("up", c_double * 3),
+                ("width", c_double), ("height", c_double), ("depth", c_double), ("mode", c_uint32),
+                ("repeat", c_float * 2), ("faces", POINTER(c_uint32)), ("face_count", c_uint32)]
+
+
 class _Camera(ctypes.Structure):
     #: CadaclysmViewCamera, cadaclysm_view.h 1.2.
     _fields_ = [("size", c_uint32), ("eye", c_float * 3), ("target", c_float * 3), ("up", c_float * 3),
@@ -189,7 +223,8 @@ class Pick(TypedDict):
     (1.28) is the viewport whose label was hit (`item` 0), else None. `segment` (1.30) is the
     wire hit: a line's segment, a curve's Bezier, a solid's kernel edge; None for a face, a
     point or a glyph. `distance_px` (1.30) is how far the cursor was from the wire or point hit
-    (0 for a face)."""
+    (0 for a face). `t` (1.36) is the curve parameter at the hit on a `show_nurbs` item, else
+    None."""
     item: int
     node: int
     face: int
@@ -199,6 +234,7 @@ class Pick(TypedDict):
     viewport_label: Optional[int]
     segment: Optional[int]
     distance_px: float
+    t: Optional[float]
 
 
 class RectHit(TypedDict):
@@ -219,9 +255,10 @@ class _EventPick(ctypes.Structure):
 
 
 class _Pick(ctypes.Structure):
-    #: CadaclysmViewPick, cadaclysm_view.h 1.30 (1.0 had the first four fields, 1.8 clicks and the
-    #: point, 1.24 overlay, 1.28 viewport_label, 1.30 segment and distance_px).
-    _fields_ = _EventPick._fields_ + [("viewport_label", ctypes.c_int32), ("segment", c_uint32), ("distance_px", c_float)]
+    #: CadaclysmViewPick, cadaclysm_view.h 1.36: 64 bytes (1.0 had the first four fields, 1.8 clicks and the
+    #: point, 1.24 overlay, 1.28 viewport_label, 1.30 segment and distance_px, 1.36 has_t and t).
+    _fields_ = _EventPick._fields_ + [("viewport_label", ctypes.c_int32), ("segment", c_uint32), ("distance_px", c_float),
+                                         ("has_t", c_uint32), ("t", ctypes.c_double)]
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -240,7 +277,7 @@ class Snap(TypedDict):
     click's snap, 2 for a double click's. 1.30 adds the kinds "end", "intersection", "point" and
     "alignment"; `edge` is the pick's `segment` number for the same edge (a line's segment, a
     curve's Bezier, a solid's kernel edge). `label` is a "point" snap's label (`set_snap_points`),
-    else the kind's own name; `locked_angle` the angle, in degrees, an angle lock
+    else the kind's own name; `locked_angle` the angle, in radians (0..2π), an angle lock
     (`set_snap_base`) turned the snap onto, else None; `guides` the alignment or lock guides it
     lies on, as (from, to) world points, 0 to 2 of them."""
     kind: str
@@ -314,30 +351,33 @@ class OccludedStyle:
 
 
 class _ClipPlane(ctypes.Structure):
-    #: CadaclysmViewClipPlane, cadaclysm_view.h 1.32: 120 bytes, no padding (1.31's 96, then the outline).
+    #: CadaclysmViewClipPlane, cadaclysm_view.h 1.40: 128 bytes, no padding (1.31's 96, then the outline,
+    #: then 1.40's cap_alpha).
     _fields_ = [("size", c_uint32), ("cap", c_uint32), ("point", c_double * 3), ("normal", c_double * 3),
                 ("cap_colour", c_float * 3), ("hatch", c_uint32), ("hatch_colour", c_float * 3),
                 ("hatch_angle", c_float), ("hatch_spacing", c_float), ("hatch_width", c_float),
-                ("outline", c_uint32), ("outline_colour", c_float * 3), ("outline_width", c_float), ("reserved", c_uint32)]
+                ("outline", c_uint32), ("outline_colour", c_float * 3), ("outline_width", c_float), ("reserved", c_uint32),
+                ("cap_alpha", c_float), ("reserved_1_40", c_uint32)]
 
 
 @dataclasses.dataclass(frozen=True)
 class ClipPlane:
     """A clip-plane slot as `View.clip_plane` reads it back: a point on the plane and its unit
     normal (the side it points to is hidden), the cap's colour or None, the hatch's colour or
-    None, and the hatch's angle in degrees, spacing in the scene's units (0: automatic, a
+    None, and the hatch's angle in radians, spacing in the scene's units (0: automatic, a
     fiftieth of the scene's size) and width in points. With no hatch the last three are the
-    defaults (45, 0, 1). 1.32: the outline's colour or None, and its width in points (1 with
-    no outline)."""
+    defaults (π/4, 0, 1). 1.32: the outline's colour or None, and its width in points (1 with
+    no outline). 1.40: the cap's opacity in (0, 1] (1: opaque, and with no cap)."""
     point: Tuple[float, float, float]
     normal: Tuple[float, float, float]
     cap: Optional[Tuple[float, float, float]] = None
     hatch: Optional[Tuple[float, float, float]] = None
-    hatch_angle: float = 45.0
+    hatch_angle: float = math.pi / 4
     hatch_spacing: float = 0.0
     hatch_width: float = 1.0
     outline: Optional[Tuple[float, float, float]] = None
     outline_width: float = 1.0
+    cap_alpha: float = 1.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -402,9 +442,9 @@ class _Stats(ctypes.Structure):
 
 
 class _InputEvent(ctypes.Structure):
-    #: CadaclysmViewInputEvent, cadaclysm_view.h 1.30: 424 bytes, padded explicitly (1.26's 272, the
+    #: CadaclysmViewInputEvent, cadaclysm_view.h 1.36: 440 bytes, padded explicitly (1.26's 272, the
     #: snap frozen at its 1.22 layout, then 1.30's tail: the pick's segment and distance, the snap's
-    #: label, lock and guides).
+    #: label, lock and guides; 1.36 adds the pick t).
     _fields_ = [("size", c_uint32), ("kind", c_uint32), ("time_ms", c_double), ("x", c_float), ("y", c_float),
                 ("wheel_y", c_float), ("button", c_uint32), ("modifiers", c_uint32), ("pointer", c_uint32),
                 ("pointer_id", c_uint32), ("width", c_uint32), ("height", c_uint32), ("repeat", c_uint32),
@@ -412,7 +452,8 @@ class _InputEvent(ctypes.Structure):
                 ("snap", _EventSnap), ("camera", _Camera), ("pick_viewport_label", ctypes.c_int32),
                 ("pick_segment", c_uint32), ("pick_distance_px", c_float), ("snap_label", ctypes.c_char * 32),
                 ("snap_locked", c_uint32), ("snap_locked_angle", c_float), ("snap_guide_count", c_uint32),
-                ("pad1", c_uint32), ("snap_guides", c_double * 12)]
+                ("pad1", c_uint32), ("snap_guides", c_double * 12),
+                ("pick_has_t", c_uint32), ("pad2", c_uint32), ("pick_t", c_double)]
 
 
 class _AnimationBinding(ctypes.Structure):
@@ -469,6 +510,9 @@ _SIGNATURES = {
     "cadaclysm_view_image": (c_bool, [V, POINTER(ctypes.c_uint8), ctypes.c_size_t]),
     "cadaclysm_view_show": (c_uint32, [V, V]),
     "cadaclysm_view_remove": (c_bool, [V, c_uint32]),
+    "cadaclysm_view_item_count": (c_uint32, [V]),
+    "cadaclysm_view_items": (c_uint32, [V, POINTER(c_uint32), c_uint32]),
+    "cadaclysm_view_set_grid_style": (c_bool, [V, c_uint32, c_double, c_double, c_uint32]),
     "cadaclysm_view_set_surfaces": (c_bool, [V, c_uint32]),
     "cadaclysm_view_surfaces": (c_uint32, [V]),
     "cadaclysm_view_set_lighting": (c_bool, [V, c_uint32]),
@@ -516,6 +560,10 @@ _SIGNATURES = {
     "cadaclysm_view_show_lines": (c_uint32, [V, F, c_uint32, F]),
     "cadaclysm_view_show_points": (c_uint32, [V, F, c_uint32, F, c_float]),
     "cadaclysm_view_show_curves": (c_uint32, [V, F, c_uint32, F]),
+    "cadaclysm_view_show_nurbs": (c_uint32, [V, POINTER(c_uint32), POINTER(c_uint32), c_uint32, POINTER(c_double),
+                                             POINTER(c_double), F]),
+    "cadaclysm_view_show_profiles": (c_uint32, [V, POINTER(c_double), c_uint32, POINTER(c_uint32), POINTER(c_uint32),
+                                                c_uint32, F]),
     "cadaclysm_view_show_image": (c_uint32, [V, POINTER(_Image)]),
     "cadaclysm_view_set_colour": (c_bool, [V, c_uint32, F]),
     "cadaclysm_view_set_xray": (c_bool, [V, c_uint32, c_bool]),
@@ -594,6 +642,22 @@ _SIGNATURES = {
     "cadaclysm_view_set_snap_base": (c_bool, [V, POINTER(c_float), c_float]),
     "cadaclysm_view_play_animation": (c_uint32, [V, V, POINTER(_AnimationBinding), c_uint32]),
     "cadaclysm_view_timeline_remove": (c_bool, [V, c_uint32]),
+    "cadaclysm_view_show_pmi": (c_uint32, [V, c_uint32, F]),
+    "cadaclysm_view_hide_pmi": (c_bool, [V, c_uint32]),
+    "cadaclysm_view_pmi_at": (c_uint32, [V, c_uint32, c_uint32, POINTER(c_uint32)]),
+    "cadaclysm_view_set_pmi_highlight": (c_bool, [V, c_uint32, c_uint32, F]),
+    "cadaclysm_view_show_instances": (c_uint32, [V, c_uint32, POINTER(c_double), c_uint32, F]),
+    "cadaclysm_view_set_instances": (c_bool, [V, c_uint32, POINTER(c_double), c_uint32, F]),
+    "cadaclysm_view_instance_count": (ctypes.c_int64, [V, c_uint32]),
+    "cadaclysm_view_set_look": (c_bool, [V, c_uint32, c_uint32, c_float]),
+    "cadaclysm_view_show_decal": (c_uint32, [V, c_uint32, POINTER(_Decal)]),
+    "cadaclysm_view_look_at": (c_bool, [V, c_uint32, POINTER(c_double), POINTER(c_double), POINTER(c_float)]),
+    "cadaclysm_view_looking_at": (c_bool, [V, c_uint32, POINTER(c_double), POINTER(c_double), POINTER(c_float)]),
+    "cadaclysm_view_set_material": (c_bool, [V, c_uint32, c_char_p, c_char_p, c_char_p]),
+    "cadaclysm_view_set_material_value": (c_bool, [V, c_uint32, c_char_p, F, c_uint32]),
+    "cadaclysm_view_set_material_texture": (c_bool, [V, c_uint32, c_char_p, POINTER(ctypes.c_uint8), c_size_t]),
+    "cadaclysm_view_set_samples": (c_bool, [V, c_uint32]),
+    "cadaclysm_view_samples": (c_uint32, [V]),
 }
 
 _TOOL_SHAPES = {"flat": 0, "ball": 1, "drill": 2, "vbit": 3, "bullnose": 4}
@@ -689,8 +753,11 @@ def wgpu_library_path() -> Path:
     for c in candidates:
         if c.is_file():
             return c
-    raise ViewError(f"no view library: {name} was not found (searched: {', '.join(str(c) for c in candidates)}) "
-                    "-- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY to it, or use('terminal')")
+    searched = ", ".join(str(c) for c in candidates)
+    error = ViewError(f"no view library: {name} was not found (searched: {searched}) "
+                      "-- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY to it, or use('terminal')")
+    error.searched = searched  # not found by the search: the default may fall back (_default)
+    raise error
 
 
 def _resolve(word):
@@ -706,8 +773,8 @@ def _resolve(word):
 
 
 def use(library: Union[str, os.PathLike[str], Any]) -> Library:
-    """Draw with `library` from now on: "terminal" (the default), "wgpu" (cadaclysm_view, a GPU
-    window), a path to a view library, or (tests) an object with the contract's functions."""
+    """Draw with `library` from now on: "terminal" (the default off Windows), "wgpu" (cadaclysm_view,
+    a GPU window; the default on Windows where found), a path to a view library, or (tests) an object with the contract's functions."""
     global _current
     if isinstance(library, (str, os.PathLike)):
         _current = _load(_resolve(library) if library in ("terminal", "wgpu") else library)
@@ -717,9 +784,31 @@ def use(library: Union[str, os.PathLike[str], Any]) -> Library:
 
 
 def _no_library(searched: str) -> ViewError:
-    return ViewError(f"no view library: the terminal library was not found (searched: {searched}) "
+    error = ViewError(f"no view library: the terminal library was not found (searched: {searched}) "
                       "-- reinstall cadaclysm, set CADACLYSM_TERMINAL_LIBRARY to the library, "
                       "or set CADACLYSM_VIEW")
+    error.searched = searched  # not found by the search: the default may fall back (_default)
+    return error
+
+
+def _default(platform: str = "") -> Any:
+    """The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: on
+    Windows the wgpu library where it is found, else the terminal; elsewhere the terminal, else
+    the wgpu library. Only a library the search did not find falls back: a CADACLYSM_VIEW_LIBRARY
+    or CADACLYSM_TERMINAL_LIBRARY naming nothing, or a library that will not import, raises.
+    `platform` stands in for sys.platform (tests)."""
+    order = ("wgpu", "terminal") if (platform or sys.platform) == "win32" else ("terminal", "wgpu")
+    searched = []
+    for word in order:
+        try:
+            return _resolve(word)
+        except ViewError as e:
+            if getattr(e, "searched", None) is None:
+                raise
+            searched.append(e.searched)
+    raise ViewError(f"no view library: neither {_library_file('cadaclysm_view')} nor the terminal library was "
+                    f"found (searched: {'; '.join(searched)}) -- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY "
+                    "or CADACLYSM_TERMINAL_LIBRARY to a library, or set CADACLYSM_VIEW")
 
 
 def _bundled():
@@ -755,7 +844,8 @@ def current() -> Library:
     if _current is None:
         if sys.platform == "emscripten":
             raise ViewError("in the notebook, draw with show(obj)")
-        _current = _load(_resolve(os.environ.get("CADACLYSM_VIEW") or "terminal"))
+        chosen = os.environ.get("CADACLYSM_VIEW")
+        _current = _load(_resolve(chosen) if chosen else _default())
     return _current
 
 
@@ -896,17 +986,17 @@ def _on_a_terminal(library: Library) -> None:
 
 def _aim(lib, v, opts) -> None:
     """The camera the options ask for: the top view straight down the up axis
-    (`standard`), any other angle an orbit from the front (az -90, el 0), then the fit.
+    (`standard`), any other angle an orbit from the front (az -π/2, el 0), then the fit.
     The zoom (`_zoom`) is a separate step, applied by the caller after whichever framing
     -- this one's `frame(0)`, or (for a `Node`) `item.frame_node()` -- runs last, since
     framing resets the distance zoom sets."""
     az, el = opts["azimuth"], opts["elevation"]
-    if el >= 90.0 and az == -90.0:
+    if el >= math.pi / 2 - 1e-9 and abs(az + math.pi / 2) < 1e-9:
         lib.cadaclysm_view_standard(v, _STANDARD_TOP)
     else:
         lib.cadaclysm_view_standard(v, _STANDARD_FRONT)
-        dx = -math.radians(az + 90.0) / _RADIANS_PER_PIXEL   # the view's yaw is az + 90; a drag right turns it back
-        dy = math.radians(el) / _RADIANS_PER_PIXEL
+        dx = -(az + math.pi / 2) / _RADIANS_PER_PIXEL   # the view's yaw is az + π/2; a drag right turns it back
+        dy = el / _RADIANS_PER_PIXEL
         if dx or dy:
             lib.cadaclysm_view_orbit(v, dx, dy)
     lib.cadaclysm_view_frame(v, 0)
@@ -921,21 +1011,26 @@ def _zoom(lib, v, opts) -> None:
 
 
 def _pick_dict(pick: Any, label: Optional[int] = None, segment: Optional[int] = None,
-               distance: Optional[float] = None) -> "Pick":
+               distance: Optional[float] = None, t: Optional[float] = None,
+               has_t: Optional[bool] = None) -> "Pick":
     """A hit as the dict every pick answer carries: the item, node and face, `clicks` (2 for a
     double click, else 1) and `point` -- where the ray met the model, in the coordinates the
     items were shown in, or None where the library read no depth (no hit to place, a
     machining stock, the terminal library) -- and `viewport_label`: the viewport whose label
     was hit (`item` 0), else None; and, 1.30, `segment` (a line's segment, a curve's Bezier, a
-    solid's kernel edge; None for a face or a point) and `distance_px`. `label`, `segment` and
-    `distance` are an event pick's, which carries them in the event's tail."""
+    solid's kernel edge; None for a face or a point) and `distance_px`; and, 1.36, `t` (a NURBS
+    curve hit's parameter, else None). `label`, `segment`, `distance`, `t` and `has_t` are an
+    event pick's, which carries them in the event's tail."""
     raw = pick.viewport_label if label is None else label
     seg = pick.segment if segment is None else segment
+    if has_t is None:
+        has_t, t = pick.has_t, pick.t
     return {"item": pick.item, "node": pick.node, "face": pick.face, "clicks": pick.clicks,
             "point": tuple(pick.point) if pick.has_point else None, "overlay": bool(pick.overlay),
             "viewport_label": None if raw < 0 else raw,
             "segment": None if seg == _SNAP_NONE else seg,
-            "distance_px": pick.distance_px if distance is None else distance}
+            "distance_px": pick.distance_px if distance is None else distance,
+            "t": float(t) if has_t else None}
 
 
 def _event_dict(e: _InputEvent, y_up: bool) -> Dict[str, Any]:
@@ -953,7 +1048,8 @@ def _event_dict(e: _InputEvent, y_up: bool) -> Dict[str, Any]:
     elif kind == "resize":
         out.update(width=e.width, height=e.height)
     elif kind == "pick":
-        out["pick"] = (_pick_dict(e.pick, e.pick_viewport_label, e.pick_segment, e.pick_distance_px)
+        out["pick"] = (_pick_dict(e.pick, e.pick_viewport_label, e.pick_segment, e.pick_distance_px,
+                              e.pick_t, bool(e.pick_has_t))
                        if e.pick.item or e.pick_viewport_label >= 0 else None)
     elif kind == "snap":
         out["snap"] = _snap_dict(e.snap, tail=e) if e.snap.kind else None
@@ -1012,10 +1108,10 @@ def _camera(cam: _Camera, pick: _Pick, y_up: bool) -> dict:
     d = [c / length for c in d]
     if math.hypot(d[0], d[1]) < 1e-4:
         sign = -1.0 if d[2] < 0.0 else 1.0
-        azimuth = math.degrees(math.atan2(-sign * up_o[1], -sign * up_o[0]))
+        azimuth = math.atan2(-sign * up_o[1], -sign * up_o[0])
     else:
-        azimuth = math.degrees(math.atan2(d[1], d[0]))
-    elevation = math.degrees(math.asin(max(-1.0, min(1.0, d[2]))))
+        azimuth = math.atan2(d[1], d[0])
+    elevation = math.asin(max(-1.0, min(1.0, d[2])))
     return {"eye": eye, "target": target, "up": up, "orthographic": bool(cam.orthographic),
             "azimuth": azimuth, "elevation": elevation,
             "pick": _pick_dict(pick) if pick.item or pick.viewport_label >= 0 else None}
@@ -1159,7 +1255,7 @@ def present(mode: str, obj: Any, *, name: str, default_view: Union[str, Tuple[fl
 def announce(owner: str, last: Optional[Dict[str, Any]]) -> None:
     """After `view()`: the call that shows where the user left the camera."""
     if last:
-        print(f"{owner}.show(az={last['azimuth']:.0f}, el={last['elevation']:.0f})")
+        print(f"{owner}.show(az={last['azimuth']:.4f}, el={last['elevation']:.4f})")
 
 
 # ---- views ----------------------------------------------------------------------
@@ -1443,6 +1539,55 @@ def _u32(value: int, what: str) -> int:
     return value
 
 
+def _material(material: str, call: str) -> int:
+    """A material's name (`_MATERIAL`) as its `CADACLYSM_VIEW_MATERIAL_*` number; ValueError naming it."""
+    if material not in _MATERIAL:
+        raise ValueError(f"{call}: material {material!r} is not 'default', 'plastic', 'metal', 'matte', "
+                         "'paint', 'brushed' or 'glass'")
+    return _MATERIAL[material]
+
+
+def _instances(placements: Any, colours: Any, lib: Any, call: str) -> Tuple[Any, int, Any]:
+    """`show_instances`'/`set_instances`' placements (16 numbers each, column-major) as the C
+    doubles, their count, and `colours` (None, or one colour or None an instance) as the C floats
+    -- a negative red for an instance with no colour of its own."""
+    values: List[float] = []
+    for k, m in enumerate(placements):
+        m = [float(v) for v in m]
+        if len(m) != 16:
+            raise ValueError(f"{call}: placement {k}: 16 numbers, not {len(m)}")
+        values += m
+    count = len(values) // 16
+    rgb = None
+    if colours is not None:
+        colours = list(colours)
+        if len(colours) != count:
+            raise ValueError(f"{call}: {count} placements but {len(colours)} colours")
+        flat: List[float] = []
+        for c in colours:
+            flat += [-1.0, 0.0, 0.0] if c is None else _colour(c, lib)[:3]
+        rgb = ctypes.cast((c_float * max(len(flat), 1))(*flat), POINTER(c_float))
+    doubles = None if count == 0 else ctypes.cast((c_double * len(values))(*values), POINTER(c_double))
+    return doubles, count, rgb
+
+
+def _material_value(value: Any, name: str) -> Union[float, List[float]]:
+    """A material uniform's value: a number, or a list of numbers."""
+    if isinstance(value, numbers.Real):
+        return float(value)
+    try:
+        return [float(v) for v in value]
+    except TypeError:
+        raise ValueError(f"material value {name!r}: a number or a list of numbers, not {value!r}") from None
+
+
+def _vec3(value: Any, what: str) -> List[float]:
+    v = [float(x) for x in value]
+    if len(v) != 3:
+        raise ValueError(f"show_decal: {what} is 3 numbers, not {len(v)}")
+    return v
+
+
 def _bindings(bindings) -> Tuple[Any, list]:
     """`play_animation`'s bindings as the C array, and what must stay alive while it is read."""
     rows = []
@@ -1696,6 +1841,28 @@ class Item:
             raise ValueError(f"finish: {finish!r} is not 'gloss', 'satin' or 'matte'")
         self.view._ok("cadaclysm_view_set_finish", self.id, _FINISH[finish])
 
+    def set_look(self, material: str = "default", opacity: float = 1.0) -> None:
+        """The item shaded in `material` (1.40): "default", "plastic", "metal", "matte", "paint",
+        "brushed" or "glass", at `opacity` 0..1 (1 opaque) -- any shaded item: a mesh, a scene, a
+        solid, an instanced item. The opacity scales the alphas the item was shown with. Uploads
+        again, as a show does. ValueError for another material; ViewError where the library
+        refuses (not a shaded item, an opacity outside 0..1, a library that does not shade it)."""
+        self.view._ok("cadaclysm_view_set_look", self.id, _material(material, "set_look"), float(opacity))
+
+    def set_instances(self, placements: Iterable[Sequence[float]],
+                      colours: Optional[Iterable[Optional[Colour]]] = None) -> None:
+        """This instanced item's (`View.show_instances`) placements and colours replaced, its
+        mesh kept (1.40): 16 numbers a placement, column-major; `colours` None, or one colour (or
+        None: the item's own) a placement. ViewError where the item is not an instanced item or
+        a placement does not fit."""
+        doubles, count, rgb = _instances(placements, colours, self.view._lib, "set_instances")
+        self.view._ok("cadaclysm_view_set_instances", self.id, doubles, count, rgb)
+
+    def instance_count(self) -> Optional[int]:
+        """How many instances this item draws (1.40); None where it is not an instanced item."""
+        n = int(self.view._call("cadaclysm_view_instance_count", self.id))
+        return None if n < 0 else n
+
     def frame(self) -> None:
         self.view._ok("cadaclysm_view_frame", self.id)
 
@@ -1716,6 +1883,31 @@ class Item:
 
     def frame_node(self, node: Any) -> None:
         self.view._ok("cadaclysm_view_frame_node", self.id, _node_index(node))
+
+    def show_pmi(self, rgb: Optional[Colour] = None) -> int:
+        """Draws this shown scene's PMI (1.35): every PMI item's presentation polylines in `rgb`
+        (None: a drafting blue), on top of the parts, and its callout as a label. The number of
+        PMI items the scene has (0: none, nothing drawn). Showing it again replaces what was
+        drawn; removing the item takes it away. Raises ViewError where the library refuses
+        (not a scene, a colour not finite, a reader older than PMI)."""
+        packed = _rgb3(rgb, self.view._lib)
+        count = self.view._call("cadaclysm_view_show_pmi", self.id, None if packed is None else packed[1])
+        if count == PMI_NONE:
+            raise self.view._error()
+        return int(count)
+
+    def hide_pmi(self) -> bool:
+        """Takes away the PMI `show_pmi` drew, and its highlight: False where none was drawn."""
+        return bool(self.view._call("cadaclysm_view_hide_pmi", self.id))
+
+    def set_pmi_highlight(self, index: Optional[int], rgb: Optional[Colour] = None) -> None:
+        """Lights PMI item `index` (as `pmi_at` and the reader number it) in `rgb` (None:
+        orange): the faces and edges it targets, its polylines and label; one at a time, so this
+        replaces the last. `index` None clears. Raises ViewError where no PMI is drawn for this
+        item or `index` is past the last."""
+        pmi = PMI_NONE if index is None else _u32(int(index), "index")
+        packed = _rgb3(rgb, self.view._lib)
+        self.view._ok("cadaclysm_view_set_pmi_highlight", self.id, pmi, None if packed is None else packed[1])
 
 
 class Overlay(Item):
@@ -2067,7 +2259,7 @@ class View:
         return self._overlay(self._ok("cadaclysm_view_show_overlay_image", ctypes.byref(image)), code)
 
     def show(self, obj: Any, rgb: Optional[Colour] = None) -> Item:
-        """A `Solid`, `Scene` or `Node` by handle, a `Profile` as lines, an (n, 3) array as a
+        """A `Solid`, `Scene` or `Node` by handle, a `Profile` or `NurbsCurve` (or a list of them) as its exact curves, an (n, 3) array as a
         triangle soup, or `(positions, indices)` as a mesh. `rgb`: text ("#rgb", "#rrggbb", a
         CSS name) or 3 numbers in 0..1; not for a scene or node, which keep their own."""
         kind = type(obj).__name__
@@ -2077,8 +2269,14 @@ class View:
             return self.show_scene(obj)
         if kind == "Node" and hasattr(obj, "scene"):
             return self._show_node(obj)
-        if kind == "Profile" and hasattr(obj, "polylines"):
-            return self._show_profile(obj, rgb=rgb)
+        if self._is_nurbs(obj):
+            return self.show_nurbs(obj, rgb=rgb)
+        if isinstance(obj, (list, tuple)) and obj and all(self._is_nurbs(c) for c in obj):
+            return self.show_nurbs(list(obj), rgb=rgb)
+        if kind == "Profile" and hasattr(obj, "beziers"):
+            return self.show_profiles(obj, rgb=rgb)
+        if isinstance(obj, (list, tuple)) and obj and all(type(p).__name__ == "Profile" for p in obj):
+            return self.show_profiles(list(obj), rgb=rgb)
         if isinstance(obj, tuple) and len(obj) == 2:
             return self.show_mesh(obj[0], obj[1], rgb=rgb)
         import numpy as np
@@ -2151,7 +2349,8 @@ class View:
         return self.show_lines(np.concatenate(pairs) if pairs else np.empty((0, 6), "f4"), rgb=colour)
 
     def show_mesh(self, positions: Any, indices: Any, normals: Any = None, edges: Any = None,
-                  rgb: Optional[Colour] = None) -> Item:
+                  rgb: Optional[Colour] = None, material: Optional[str] = None,
+                  opacity: Optional[float] = None) -> Item:
         """`positions`/`indices`/`normals`/`edges` are read into the C struct via `.ctypes.data_as`
         pointers; the backing numpy arrays (`p`, `i`, `n`, `e`) are kept alive by staying local
         variables in scope for the whole call (no separate `keep` list is needed).
@@ -2160,8 +2359,14 @@ class View:
         short `normals` would be read past its end; checked against `positions`, as the old
         `draw()` path did. `edges` carries no outside count either: `edge_count` is derived from
         its own size, so a short array cannot be over-read, but one that is not a whole number of
-        segments (two points, six numbers, each) is refused rather than silently truncated."""
+        segments (two points, six numbers, each) is refused rather than silently truncated.
+
+        `material` (1.40: "default", "plastic", "metal", "matte", "paint", "brushed" or "glass")
+        and `opacity` (0..1): where either is given the mesh is shaded so (`Item.set_look`) as it
+        is shown -- refused, the mesh is taken away again and the refusal raised."""
         import numpy as np
+        if material is not None:
+            _material(material, "show_mesh")
         p, pp = _floats(positions)
         i = np.ascontiguousarray(indices, dtype=np.uint32).reshape(-1)
         m = _Mesh()
@@ -2179,7 +2384,130 @@ class View:
         packed = _rgb3(rgb, self._lib)
         if packed is not None:
             m.rgb = packed[1]
-        return self._item(self._ok("cadaclysm_view_show_mesh", ctypes.byref(m)))
+        item = self._item(self._ok("cadaclysm_view_show_mesh", ctypes.byref(m)))
+        if material is not None or opacity is not None:
+            try:
+                item.set_look(material or "default", 1.0 if opacity is None else float(opacity))
+            except BaseException:
+                item.remove()
+                raise
+        return item
+
+    def show_instances(self, source: Any, placements: Iterable[Sequence[float]],
+                       colours: Optional[Iterable[Optional[Colour]]] = None) -> Item:
+        """Item `source`'s (an `Item` or its id) triangles drawn at each placement as one new
+        item (1.40), uploaded once: 16 numbers a placement, column-major, world from the source's
+        own coordinates (the source's placement is not applied). `colours` None, or one colour a
+        placement -- None for one with no colour of its own. The source's material and opacity
+        (`Item.set_look`) are the instances'; the source stays shown. Picked, the item answers
+        the instance hit as `node`. ViewError where the library draws no instances (the
+        terminal), the source has no triangles, or a placement is not invertible."""
+        doubles, count, rgb = _instances(placements, colours, self._lib, "show_instances")
+        shown = self._ok("cadaclysm_view_show_instances", _u32(_item_id(source), "source"), doubles, count, rgb)
+        return self._item(shown, source if isinstance(source, Item) else None)
+
+    def show_decal(self, target: Any, image: Union[bytes, bytearray, memoryview], *, centre: Sequence[float],
+                   width: float, height: float, projection: str = "planar",
+                   right: Optional[Sequence[float]] = None, up: Optional[Sequence[float]] = None,
+                   axis: Optional[Sequence[float]] = None, towards: Optional[Sequence[float]] = None,
+                   depth: float = 0.0, mode: str = "overlay", repeat: Sequence[float] = (1.0, 1.0),
+                   faces: Optional[Iterable[int]] = None) -> Item:
+        """An encoded image (PNG, JPEG, WebP or KTX2 bytes) laid on item `target`'s (an `Item`
+        or its id) faces as a new item (1.40), in the target's own coordinates: it follows the
+        target's placement, visibility and layer, and goes when the target goes.
+
+        `projection` "planar": the image centred at `centre`, its x along `right`, its y along
+        `up`, `width` by `height` model units; only surface within `depth / 2` of its plane
+        takes it (0: any). "cylindrical": `centre` a point on the axis level with the image,
+        `axis` (the image's y) and `towards` (from the axis to the image's centre) -- `right`
+        and `up` are taken in their place too -- and `width` the arc length at the surface.
+        `mode` "overlay" (printed over the faces) or "replace" (in place of the triangles it
+        covers, the image repeating, a texel under half alpha a hole); `repeat` how often the
+        image repeats across and up; `faces` the face numbers that take it (None: every face).
+        ValueError for an unknown projection or mode; ViewError where the library refuses."""
+        if projection not in _DECAL_PROJECTIONS:
+            raise ValueError(f"show_decal: projection {projection!r} is not 'planar' or 'cylindrical'")
+        if mode not in _DECAL_MODES:
+            raise ValueError(f"show_decal: mode {mode!r} is not 'overlay' or 'replace'")
+        x = right if right is not None else axis
+        y = up if up is not None else towards
+        names = ("right", "up") if projection == "planar" else ("axis", "towards")
+        if x is None or y is None:
+            raise ValueError(f"show_decal: a {projection} decal needs {names[0]} and {names[1]}")
+        data = bytes(image)
+        buffer = (ctypes.c_uint8 * max(len(data), 1)).from_buffer_copy(data or b"\0")
+        d = _Decal()
+        d.size, d.image, d.image_len = ctypes.sizeof(_Decal), ctypes.cast(buffer, POINTER(ctypes.c_uint8)), len(data)
+        d.projection, d.mode = _DECAL_PROJECTIONS[projection], _DECAL_MODES[mode]
+        d.centre[:], d.right[:], d.up[:] = _vec3(centre, "centre"), _vec3(x, names[0]), _vec3(y, names[1])
+        d.width, d.height, d.depth = float(width), float(height), float(depth)
+        r = [float(v) for v in repeat]
+        if len(r) != 2:
+            raise ValueError(f"show_decal: repeat is 2 numbers, not {len(r)}")
+        d.repeat[:] = r
+        if faces is not None:
+            numbers = [_u32(int(f), "face") for f in faces]
+            array = (c_uint32 * max(len(numbers), 1))(*numbers)
+            d.faces, d.face_count = ctypes.cast(array, POINTER(c_uint32)), len(numbers)
+        shown = self._ok("cadaclysm_view_show_decal", _u32(_item_id(target), "target"), ctypes.byref(d))
+        return self._item(shown)
+
+    def set_material(self, item: Any, wgsl: Optional[str] = None, reflection: Union[str, Dict[str, Any], None] = None,
+                     values: Optional[Dict[str, Any]] = None, textures: Optional[Dict[Any, Any]] = None) -> None:
+        """Item `item` (an `Item` or its id) drawn through a compiled material (1.41): `wgsl` and
+        `reflection` (its JSON text, or the dict) as shadewire writes them for WGSL --
+        `materials.compile` makes both: `view.set_material(item, **materials.compile(...))` --
+        `values` None or uniform names to a number or a list of numbers, `textures` None or a
+        texture's reflection `file` (or its index) to its encoded image bytes, each given after
+        with `set_material_texture`. `wgsl` None draws the item as before. ViewError where the
+        library refuses (the item not shown or with no triangles, a reflection or value that
+        does not fit, a library that draws no compiled materials), in its words."""
+        target = _u32(_item_id(item), "item")
+        if wgsl is None:
+            self._ok("cadaclysm_view_set_material", target, None, None, None)
+            return
+        if reflection is None:
+            raise ValueError("set_material: a material needs its reflection (shadewire's JSON) with its wgsl")
+        text = reflection if isinstance(reflection, str) else json.dumps(reflection)
+        packed = None
+        if values:
+            packed = json.dumps({str(k): _material_value(v, str(k)) for k, v in values.items()})
+        self._ok("cadaclysm_view_set_material", target, _text_bytes(wgsl), _text_bytes(text),
+                 None if packed is None else packed.encode("utf-8"))
+        for name, data in (textures or {}).items():
+            self.set_material_texture(target, name, data)
+
+    def set_material_value(self, item: Any, name: str, value: Union[float, Sequence[float]]) -> None:
+        """One uniform of item `item`'s material set (1.41): a number, or a list of numbers (3 for
+        a colour3) -- its pipeline kept, only its block written. ViewError where the item has no
+        material, the material has no uniform `name` (the error names those it has) or it takes
+        another count."""
+        value = _material_value(value, str(name))
+        floats = [value] if isinstance(value, float) else value
+        array = (c_float * max(len(floats), 1))(*floats)
+        self._ok("cadaclysm_view_set_material_value", _u32(_item_id(item), "item"), _text_bytes(str(name)),
+                 array, len(floats))
+
+    def set_material_texture(self, item: Any, name: Union[str, int], data: Union[bytes, bytearray, memoryview]) -> None:
+        """One texture of item `item`'s material given an encoded image (PNG, JPEG, WebP or KTX2
+        bytes), by its reflection `file` or its index (1.41), replacing one given before.
+        ViewError where the item has no material, the material has no such texture or the image
+        does not decode."""
+        raw = bytes(data)
+        buffer = (ctypes.c_uint8 * max(len(raw), 1)).from_buffer_copy(raw or b"\0")
+        self._ok("cadaclysm_view_set_material_texture", _u32(_item_id(item), "item"), _text_bytes(str(name)),
+                 ctypes.cast(buffer, POINTER(ctypes.c_uint8)), len(raw))
+
+    def set_samples(self, samples: int) -> None:
+        """How many frames a resting view and an image average (1.41), at most 256: translucency
+        (a hashed alpha) converges to the exact blend and edges are anti-aliased. 0 (the
+        default): 16 where something is translucent, one where nothing is. ViewError above 256
+        or where the library draws no averaged stills (the terminal)."""
+        self._ok("cadaclysm_view_set_samples", _u32(int(samples), "samples"))
+
+    def samples(self) -> int:
+        """The frames `set_samples` set (0: automatic)."""
+        return int(self._call("cadaclysm_view_samples"))
 
     def show_lines(self, segments: Any, rgb: Optional[Colour] = None) -> Item:
         """Segments as (n, 6) or (n, 2, 3): two points each."""
@@ -2210,6 +2538,71 @@ class View:
         packed = _rgb3(rgb, self._lib)
         return self._item(self._ok("cadaclysm_view_show_curves", b.ctypes.data_as(POINTER(c_float)), len(b),
                                    None if packed is None else packed[1]))
+
+    def show_profiles(self, profiles: Any, rgb: Optional[Colour] = None) -> Item:
+        """One profile or a list of them, drawn exact as their curves (`Profile.beziers()`) in
+        their plane at z = 0: one item in one colour (`rgb`, else the curve colour)."""
+        def is_profile(p: Any) -> bool:
+            return type(p).__name__ == "Profile" and hasattr(p, "beziers")
+        shapes = [profiles] if is_profile(profiles) else list(profiles) if isinstance(profiles, (list, tuple)) else None
+        if shapes is None or not all(is_profile(p) for p in shapes):
+            raise ValueError("show_profiles takes profiles")
+        if not shapes:
+            raise ValueError("show_profiles: no profiles")
+        import numpy as np
+        beziers = [np.asarray(p.beziers(), dtype=np.float64) for p in shapes]
+        seg_lists = [np.asarray(p.bezier_segments(), dtype=np.uint32) for p in shapes]
+        for i, (b, sg) in enumerate(zip(beziers, seg_lists)):
+            if len(b) != 16 * len(sg):
+                raise ValueError(f"show_profiles: profile {i}: {len(b)} Bezier numbers for {len(sg)} segment indices")
+        flat = np.ascontiguousarray(np.concatenate(beziers))
+        segs = np.ascontiguousarray(np.concatenate(seg_lists))
+        counts = np.ascontiguousarray([len(b) // 16 for b in beziers], dtype=np.uint32)
+        packed = _rgb3(rgb, self._lib)
+        return self._item(self._ok("cadaclysm_view_show_profiles", flat.ctypes.data_as(POINTER(c_double)),
+                                   len(segs), segs.ctypes.data_as(POINTER(c_uint32)),
+                                   counts.ctypes.data_as(POINTER(c_uint32)), len(counts),
+                                   None if packed is None else packed[1]))
+
+    @staticmethod
+    def _is_nurbs(c: Any) -> bool:
+        return type(c).__name__ == "NurbsCurve" and hasattr(c, "knots")
+
+    def show_nurbs(self, curves: Any, rgb: Optional[Colour] = None) -> Item:
+        """One kernel `NurbsCurve` or a list of them, drawn exact, as one item in one colour
+        (`rgb`, else the curve colour). Curve i is node i; a pick's `segment` is the Bezier piece
+        hit and `t` the curve parameter there."""
+        shapes = [curves] if self._is_nurbs(curves) else list(curves) if isinstance(curves, (list, tuple)) else None
+        if shapes is None or not all(self._is_nurbs(c) for c in shapes):
+            raise ValueError("show_nurbs takes NURBS curves")
+        if not shapes:
+            raise ValueError("show_nurbs: no curves")
+        import numpy as np
+        degrees, counts, controls, knots = [], [], [], []
+        for i, c in enumerate(shapes):
+            pts, w, ks, degree = list(c.control_points), list(c.weights), list(c.knots), c.degree
+            if isinstance(degree, bool) or not isinstance(degree, int) or not 0 <= degree <= 0xFFFFFFFF:
+                raise ValueError(f"show_nurbs: curve {i}: degree {degree!r}")
+            if not pts:
+                raise ValueError(f"show_nurbs: curve {i}: no control points")
+            if any(len(p) != 3 for p in pts):
+                raise ValueError(f"show_nurbs: curve {i}: a control point is not 3 numbers")
+            if len(w) != len(pts):
+                raise ValueError(f"show_nurbs: curve {i}: {len(w)} weights for {len(pts)} control points")
+            if len(ks) != len(pts) + degree + 1:
+                raise ValueError(f"show_nurbs: curve {i}: {len(ks)} knots, not {len(pts) + degree + 1} (control points + degree + 1)")
+            degrees.append(degree)
+            counts.append(len(pts))
+            controls.extend(v for p, wt in zip(pts, w) for v in (*p, wt))
+            knots.extend(ks)
+        d = np.ascontiguousarray(degrees, dtype=np.uint32)
+        n = np.ascontiguousarray(counts, dtype=np.uint32)
+        cp = np.ascontiguousarray(controls, dtype=np.float64)
+        kn = np.ascontiguousarray(knots, dtype=np.float64)
+        packed = _rgb3(rgb, self._lib)
+        return self._item(self._ok("cadaclysm_view_show_nurbs", d.ctypes.data_as(POINTER(c_uint32)),
+                                   n.ctypes.data_as(POINTER(c_uint32)), len(shapes), cp.ctypes.data_as(POINTER(c_double)),
+                                   kn.ctypes.data_as(POINTER(c_double)), None if packed is None else packed[1]))
 
     def show_glyphs(self, at: Any, kind: str, size_pt: float = 12.0, colour: Optional[Colour] = None,
                     dir: Any = None) -> Item:
@@ -2253,7 +2646,7 @@ class View:
                        rapid_rate: Optional[float] = None) -> Machining:
         """A CAM job on a stock, paused at its start: `programs` in run order as
         `(tool, gcode)` -- `tool` a dict of `number`, `shape` ("flat", "ball", "drill",
-        "vbit", "bullnose"), `diameter`, and `flute_length`, `angle` (a V-bit's), `corner_radius`
+        "vbit", "bullnose"), `diameter`, and `flute_length`, `angle` (a V-bit's included angle, radians), `corner_radius`
         (a bull-nose's) where given; `stock` as `(min, max)`; `part` as `(positions, indices)`
         for colouring by deviation. `cell`, `tolerance` (0.05), `skin` (0.3) and `rapid_rate`
         (5000 mm/min) default as the library's. Play it with `play()`."""
@@ -2389,6 +2782,27 @@ class View:
     def set_orthographic(self, on: bool = True) -> None: self._void("cadaclysm_view_set_orthographic", bool(on))
     def frame(self) -> None: self._ok("cadaclysm_view_frame", 0)
 
+    def set_camera(self, eye: Sequence[float], target: Sequence[float], up: Optional[Sequence[float]] = None,
+                   viewport: int = 0) -> None:
+        """Puts viewport `viewport`'s camera at `eye` looking at `target` (world; 1.40), keeping
+        its projection: an orbit camera orbits `target` at the eye's distance, its up the
+        scene's; a fly camera stands at `eye`; an ortho camera turns square to the view, centred
+        on `target`, `up` (3 numbers; None: the scene's up) its screen up -- `up` is read by an
+        ortho camera only. ViewError for `eye` on `target`, a value not finite, a fixed camera or
+        no such viewport; the render view library refuses it."""
+        e, t = _f64(eye, 3), _f64(target, 3)
+        u = None if up is None else _f32(up, 3)
+        self._ok("cadaclysm_view_look_at", _u32(viewport, "viewport"), e, t, u)
+
+    def camera(self, viewport: int = 0) -> Tuple[Tuple[float, float, float], Tuple[float, float, float],
+                                                    Tuple[float, float, float]]:
+        """Viewport `viewport`'s camera as `set_camera` takes it (1.40): `(eye, target, up)`,
+        world, `up` of unit length -- an orbit camera's target, a fly camera's point ahead, an
+        ortho camera's centre. ViewError past the last viewport."""
+        e, t, u = (c_double * 3)(), (c_double * 3)(), (c_float * 3)()
+        self._ok("cadaclysm_view_looking_at", _u32(viewport, "viewport"), e, t, u)
+        return tuple(e), tuple(t), tuple(u)
+
     def set_double_click_frames(self, on: bool) -> None:
         """Whether a double click frames what it hit (off by default: it is a pick answered
         with `clicks` 2 and the camera stays). Applies where the view takes the pick itself
@@ -2479,6 +2893,21 @@ class View:
             raise ViewError(waiting)
         return None
 
+    def pmi_at(self, pick: Optional[Pick]) -> Optional[Tuple[Item, int]]:
+        """The PMI item a pick (a `Pick` from `pick`, `last_pick` or an event) landed on (1.35):
+        (the scene's `Item`, the PMI index as the reader numbers it) where it hit a scene's PMI
+        lines, label or highlight; None for anything else, or no pick."""
+        if not pick:
+            return None
+        segment = pick.get("segment")
+        scene = c_uint32(0)
+        index = self._call("cadaclysm_view_pmi_at", _u32(int(pick["item"]), "item"),
+                           PMI_NONE if segment is None else _u32(int(segment), "segment"), ctypes.byref(scene))
+        if index == PMI_NONE or not scene.value:
+            return None
+        item = self._items.get(scene.value) or self._item(scene.value)
+        return item, int(index)
+
     def set_snap(self, kinds: Union[str, Iterable[str], None] = "default", aperture_px: float = 0.0,
                  marker: bool = True) -> None:
         """What a snap may land on: "default", "all", one kind's name, several, or None to switch
@@ -2546,15 +2975,15 @@ class View:
         """Hides the snap marker and drops any snap asked or answered and not yet read."""
         self._void("cadaclysm_view_clear_snap")
 
-    def set_snap_base(self, point: Optional[Sequence[float]], step_deg: float = 15.0) -> None:
+    def set_snap_base(self, point: Optional[Sequence[float]], step: float = math.radians(15.0)) -> None:
         """The angle lock: snaps that land on no point kind turn about `point` (world, three
-        numbers) onto the nearest multiple of `step_deg` (0 < step <= 180), in the work plane's
+        numbers) onto the nearest multiple of `step` radians (0 < step <= π; 15 degrees by default), in the work plane's
         directions or the plane facing the eye; the answer is kind "plane" with its
-        `locked_angle`. `None` clears it (`step_deg` then ignored). Fewer than three numbers raise
+        `locked_angle`. `None` clears it (`step` then ignored). Fewer than three numbers raise
         ValueError; a point that is not finite or a step out of range raises ViewError. The
         terminal and render view libraries refuse it."""
         xyz = None if point is None else _f32(point, 3)
-        self._ok("cadaclysm_view_set_snap_base", xyz, float(step_deg))
+        self._ok("cadaclysm_view_set_snap_base", xyz, float(step))
 
     def set_pick_aperture(self, points: float) -> None:
         """How far a pick reaches for lines, curves, points and glyphs, in points (times the
@@ -2587,6 +3016,38 @@ class View:
             n = self._call("cadaclysm_view_pick_rect", *args, buf, n)
         names = {code: name for name, code in _HIT_KINDS.items()}
         return [{"item": r.item, "kind": names.get(r.kind, str(r.kind)), "index": r.index} for r in buf[:n]]
+
+    def item_count(self) -> int:
+        """How many items are shown (1.37): meshes, scenes, solids, lines, curves, points, text,
+        images, stocks and overlays, whatever `Item.remove` takes. What `show_pmi` draws is
+        not counted."""
+        return int(self._call("cadaclysm_view_item_count"))
+
+    def items(self) -> List[Item]:
+        """The shown items in drawing order (1.37): the scene's items in the order they were
+        shown, then the overlays. An item this wrapper made is the object it returned; one it
+        has no object for (a machining's stock the library re-showed) is an `Item` made from
+        the id."""
+        while True:
+            total = int(self._call("cadaclysm_view_items", None, 0))
+            buf = (c_uint32 * max(total, 1))()
+            got = int(self._call("cadaclysm_view_items", buf, total))
+            if got <= total:
+                ids = list(buf[:got])
+                break
+        return [self._items.get(i) or self._item(i) for i in ids]
+
+    def set_grid(self, axes: bool = False, step: Optional[float] = None, extent: Optional[float] = None,
+                 fit: str = "steady") -> None:
+        """The ground grid's look (1.37): `axes` draws the coloured axis lines, `step` is the
+        line spacing and `extent` its half-size in world units (None: automatic, from the
+        scene), and `fit` is how automatic values follow the scene: "steady" (the default),
+        "follow" (re-fitted as items come and go) or "hold" (kept as first fitted). A
+        negative or non-finite `step` or `extent` and an unknown `fit` raise."""
+        if fit not in _GRID_FITS:
+            raise ValueError(f"set_grid: fit {fit!r}: 'steady', 'follow' or 'hold'")
+        self._ok("cadaclysm_view_set_grid_style", 1 if axes else 0,
+                 0.0 if step is None else float(step), 0.0 if extent is None else float(extent), _GRID_FITS[fit])
 
     def set_work_plane(self, origin: Optional[Sequence[float]], x_axis: Sequence[float] = (1.0, 0.0, 0.0),
                        normal: Sequence[float] = (0.0, 0.0, 1.0), step: float = 0.0) -> None:
@@ -2843,7 +3304,7 @@ class View:
 
     def zebra(self, stripes: int = 16, angle: float = 0.0, width: float = 0.5) -> None:
         """Zebra stripes: every surface a mirror in a cylinder of light bands fixed to the camera
-        -- `stripes` black bands round the turn, upright on screen at `angle` 0 (degrees; 90 lays
+        -- `stripes` black bands round the turn, upright on screen at `angle` 0 (radians; π/2 lays
         them flat), each `width` of its period (inside 0..1). A G0 joint breaks the stripes, a G1
         joint kinks them, a G2 joint carries them smoothly."""
         self._analyse(_ANALYSIS["zebra"], stripes, angle, width)
@@ -2883,30 +3344,43 @@ class View:
         self._ok("cadaclysm_view_set_occluded_style", ctypes.byref(s))
 
     def set_clip_plane(self, slot: int, point: Sequence[float], normal: Sequence[float], cap: Optional[Colour] = None,
-                       hatch: Optional[Colour] = None, hatch_angle: float = 45.0, hatch_spacing: float = 0.0,
-                       hatch_width: float = 1.0, outline: Optional[Colour] = None, outline_width: float = 1.0) -> None:
+                       hatch: Optional[Colour] = None, hatch_angle: float = math.pi / 4, hatch_spacing: float = 0.0,
+                       hatch_width: float = 1.0, outline: Optional[Colour] = None, outline_width: float = 1.0,
+                       cap_alpha: Optional[float] = None) -> None:
         """Sets clip-plane slot `slot` (0..CLIP_PLANES-1), view-wide (1.31): what lies on the side
         `normal` points to is hidden, from every item, edge, curve, line, point, pick and snap (not
         the grid, text, images or overlays). A point is drawn only where every set plane keeps it,
         so two make a slab and six a box. `cap` (a colour, or None) fills the cut of every closed
-        body; `hatch` (a colour, needs `cap`) draws lines over the cap at `hatch_angle` degrees
+        body; `hatch` (a colour, needs `cap`) draws lines over the cap at `hatch_angle` radians
         from the plane's first axis, `hatch_spacing` apart in the scene's units (0: a fiftieth of
         the scene's size) and `hatch_width` points wide. `outline` (a colour, or None; 1.32) draws
         the cut as a line `outline_width` points wide (0: 1), capped or not. `set_clip_mode`
         ("cutaway") hides only where every plane hides. Translucent items are clipped, never
-        capped. The library refuses (ViewError) a slot past the last, a zero or non-finite
+        capped. 1.40: the cap's opacity is `cap_alpha` (in (0, 1]; below 1 a screen-door
+        translucent cap), else a four-number `cap`'s fourth, else 1; text means 1. The library refuses (ViewError) a slot past the last, a zero or non-finite
         normal, a hatch without a cap, a negative spacing or a width above 100 points; the
         terminal library refuses every plane."""
-        p = self._clip_plane_struct(point, normal, cap, hatch, hatch_angle, hatch_spacing, hatch_width, outline, outline_width)
+        p = self._clip_plane_struct(point, normal, cap, hatch, hatch_angle, hatch_spacing, hatch_width, outline, outline_width,
+                                    cap_alpha)
         self._ok("cadaclysm_view_set_clip_plane", int(slot), ctypes.byref(p))
 
-    def _clip_plane_struct(self, point, normal, cap, hatch, hatch_angle, hatch_spacing, hatch_width, outline, outline_width):
+    def _clip_plane_struct(self, point, normal, cap, hatch, hatch_angle, hatch_spacing, hatch_width, outline, outline_width,
+                           cap_alpha=None):
         p = _ClipPlane(ctypes.sizeof(_ClipPlane))
         p.point[:] = list(_f64(point, 3))
         p.normal[:] = list(_f64(normal, 3))
+        alpha = 1.0
         if cap is not None:
             p.cap = 1
-            p.cap_colour[:] = list(_f32(_colour(cap, self._lib), 3))
+            rgb = _colour(cap, self._lib)
+            p.cap_colour[:] = list(_f32(rgb, 3))
+            if len(rgb) > 3:
+                alpha = float(rgb[3])
+        if cap_alpha is not None:
+            alpha = float(cap_alpha)
+        if not 0.0 < alpha <= 1.0:
+            raise ValueError(f"cap_alpha: a number in (0, 1], not {alpha!r}")
+        p.cap_alpha = alpha
         if hatch is not None:
             p.hatch = 1
             p.hatch_colour[:] = list(_f32(_colour(hatch, self._lib), 3))
@@ -2922,10 +3396,11 @@ class View:
         cap = tuple(out.cap_colour) if out.cap else None
         outline = tuple(out.outline_colour) if out.outline else None
         width = out.outline_width if out.outline else 1.0
+        alpha = out.cap_alpha if out.cap and out.cap_alpha > 0 else 1.0
         if not out.hatch:
-            return ClipPlane(tuple(out.point), tuple(out.normal), cap, outline=outline, outline_width=width)
+            return ClipPlane(tuple(out.point), tuple(out.normal), cap, outline=outline, outline_width=width, cap_alpha=alpha)
         return ClipPlane(tuple(out.point), tuple(out.normal), cap, tuple(out.hatch_colour), out.hatch_angle,
-                         out.hatch_spacing, out.hatch_width, outline, width)
+                         out.hatch_spacing, out.hatch_width, outline, width, alpha)
 
     def clear_clip_plane(self, slot: int) -> None:
         """Clears clip-plane slot `slot` (1.31); an empty slot stays empty."""
@@ -2955,16 +3430,17 @@ class View:
         return "cutaway" if self._call("cadaclysm_view_clip_mode") == _CLIP_MODES["cutaway"] else "intersection"
 
     def set_viewport_clip_plane(self, viewport: int, slot: int, point: Sequence[float], normal: Sequence[float],
-                                cap: Optional[Colour] = None, hatch: Optional[Colour] = None, hatch_angle: float = 45.0,
+                                cap: Optional[Colour] = None, hatch: Optional[Colour] = None, hatch_angle: float = math.pi / 4,
                                 hatch_spacing: float = 0.0, hatch_width: float = 1.0, outline: Optional[Colour] = None,
-                                outline_width: float = 1.0) -> None:
+                                outline_width: float = 1.0, cap_alpha: Optional[float] = None) -> None:
         """Sets slot `slot` of viewport `viewport`'s own clip set (1.32), as `set_clip_plane` sets
         the view-wide one, in that viewport only: the first gives the viewport a set of its own
         (every other slot empty, mode "intersection"), which it then draws, picks and snaps with
         instead of the view-wide set. With no viewports set, viewport 0 is the window. Kept while
         the viewport exists. Refused (ViewError) as `set_clip_plane` is, and for a viewport past
         the last or past CLIP_VIEWPORTS-1."""
-        p = self._clip_plane_struct(point, normal, cap, hatch, hatch_angle, hatch_spacing, hatch_width, outline, outline_width)
+        p = self._clip_plane_struct(point, normal, cap, hatch, hatch_angle, hatch_spacing, hatch_width, outline, outline_width,
+                                    cap_alpha)
         self._ok("cadaclysm_view_set_viewport_clip_plane", _u32(viewport, "viewport"), int(slot), ctypes.byref(p))
 
     def clear_viewport_clip_plane(self, viewport: int, slot: int) -> None:
@@ -3114,3 +3590,181 @@ class View:
                 self.close()
         except Exception:
             pass
+
+
+# -- compiled materials (1.41) --
+
+#: The models the View lights (`cadaclysm_view_set_material`): what `materials.compile` asks shadewire for.
+MATERIAL_MODELS = ("open_pbr_surface", "gltf_pbr")
+#: The bind group the View gives a compiled material's uniforms and textures.
+MATERIAL_GROUP = 2
+
+
+class ShadewireMissing(ImportError):
+    """`materials.compile` found neither the shadewire Python package nor its C library."""
+
+
+class _SwMtlxOptions(ctypes.Structure):
+    _fields_ = [("struct_size", c_uint32), ("models", POINTER(c_char_p)), ("model_count", c_size_t),
+                ("working_colorspace", c_char_p), ("values_as_uniforms", c_bool), ("reserved", ctypes.c_uint8 * 7),
+                ("resolve", c_void_p), ("resolve_user_data", c_void_p), ("distill", c_bool),
+                ("reserved2", ctypes.c_uint8 * 7)]
+
+
+class _SwTarget(ctypes.Structure):
+    _fields_ = [("kind", c_uint32), ("version", c_uint32)]
+
+
+class _SwCompileOptions(ctypes.Structure):
+    _fields_ = [("struct_size", c_uint32), ("group", c_uint32), ("first_binding", c_uint32),
+                ("reserve_uniform_binding", c_bool), ("flip_v", c_bool), ("optimize", c_bool),
+                ("implicit_derivatives", c_bool)]
+
+
+_SW_SIGNATURES = {
+    "shadewire_mtlx_options_default": (None, [POINTER(_SwMtlxOptions)]),
+    "shadewire_compile_options_default": (None, [POINTER(_SwCompileOptions)]),
+    "shadewire_mtlx_to_ir": (c_uint32, [c_char_p, c_size_t, c_char_p, c_char_p, POINTER(_SwMtlxOptions),
+                                        POINTER(c_void_p), POINTER(c_void_p)]),
+    "shadewire_compile": (c_uint32, [c_void_p, _SwTarget, POINTER(_SwCompileOptions), POINTER(c_void_p),
+                                     POINTER(c_void_p)]),
+    "shadewire_compiled_code": (ctypes.c_void_p, [c_void_p, POINTER(c_size_t)]),
+    "shadewire_compiled_reflection_json": (ctypes.c_void_p, [c_void_p, POINTER(c_size_t)]),
+    "shadewire_compiled_free": (None, [c_void_p]),
+    "shadewire_ir_free": (None, [c_void_p]),
+    "shadewire_error_message": (ctypes.c_void_p, [c_void_p, POINTER(c_size_t)]),
+    "shadewire_error_free": (None, [c_void_p]),
+}
+
+
+class _ShadewireC:
+    """shadewire through its C library (`shadewire.h`), for a Python without the package."""
+
+    kind = "capi"
+
+    def __init__(self, path: str):
+        try:
+            lib = ctypes.CDLL(path)
+        except OSError as e:
+            raise ShadewireMissing(f"{path}: could not load the shadewire_capi library: {e} -- pip install "
+                                   "shadewire, or set SHADEWIRE_CAPI to the shadewire_capi library") from None
+        for name, (restype, argtypes) in _SW_SIGNATURES.items():
+            try:
+                function = getattr(lib, name)
+            except AttributeError:
+                raise ShadewireMissing(f"{path}: not the shadewire_capi library (no {name})") from None
+            function.restype, function.argtypes = restype, argtypes
+        self._lib, self.path = lib, path
+
+    def _text(self, function, handle) -> str:
+        n = c_size_t(0)
+        p = function(handle, ctypes.byref(n))
+        return ctypes.string_at(p, n.value).decode("utf-8") if p else ""
+
+    def _fail(self, what: str, err) -> ValueError:
+        message = self._text(self._lib.shadewire_error_message, err) or "failed"
+        self._lib.shadewire_error_free(err)
+        return ValueError(f"materials.compile: {what}: {message}")
+
+    def compile(self, text: str, location: Optional[str], material: Optional[str]) -> Tuple[str, str]:
+        lib = self._lib
+        o = _SwMtlxOptions()
+        lib.shadewire_mtlx_options_default(ctypes.byref(o))
+        models = (c_char_p * len(MATERIAL_MODELS))(*(m.encode() for m in MATERIAL_MODELS))
+        o.models, o.model_count, o.values_as_uniforms = ctypes.cast(models, POINTER(c_char_p)), len(MATERIAL_MODELS), True
+        data = text.encode("utf-8")
+        ir, err = c_void_p(), c_void_p()
+        if lib.shadewire_mtlx_to_ir(data, len(data), None if location is None else location.encode("utf-8"),
+                                    None if material is None else material.encode("utf-8"), ctypes.byref(o),
+                                    ctypes.byref(ir), ctypes.byref(err)) != 0:
+            raise self._fail("MaterialX", err)
+        try:
+            c = _SwCompileOptions()
+            lib.shadewire_compile_options_default(ctypes.byref(c))
+            c.group = MATERIAL_GROUP
+            compiled, err = c_void_p(), c_void_p()
+            if lib.shadewire_compile(ir, _SwTarget(0, 0), ctypes.byref(c), ctypes.byref(compiled), ctypes.byref(err)) != 0:
+                raise self._fail("WGSL", err)
+        finally:
+            lib.shadewire_ir_free(ir)
+        try:
+            return (self._text(lib.shadewire_compiled_code, compiled),
+                    self._text(lib.shadewire_compiled_reflection_json, compiled))
+        finally:
+            lib.shadewire_compiled_free(compiled)
+
+
+class _ShadewirePy:
+    """shadewire through its Python package (`pip install shadewire`)."""
+
+    kind = "python"
+
+    def __init__(self, module):
+        self._sw = module
+
+    def compile(self, text: str, location: Optional[str], material: Optional[str]) -> Tuple[str, str]:
+        import shadewire.mtlx  # noqa: F401 -- the submodules, should the package not import them itself
+        import shadewire.wgsl  # noqa: F401
+        ir = self._sw.mtlx.to_ir(text, location=location, material=material, models=list(MATERIAL_MODELS))
+        compiled = self._sw.wgsl.compile(ir, group=MATERIAL_GROUP)
+        reflection = compiled.reflection
+        return compiled.code, reflection if isinstance(reflection, str) else json.dumps(reflection)
+
+
+class _Materials:
+    """`materials.compile`: a MaterialX document made into what `View.set_material` takes, by
+    shadewire -- its Python package where it imports, else its C library through ctypes
+    (SHADEWIRE_CAPI names it; else shadewire_capi.dll / libshadewire_capi.so / .dylib on the
+    loader's path). Loaded at the first compile."""
+
+    def __init__(self):
+        self._backend = None
+
+    def _load(self):
+        if self._backend is not None:
+            return self._backend
+        try:
+            import shadewire
+            self._backend = _ShadewirePy(shadewire)
+            return self._backend
+        except ImportError:
+            pass
+        path = os.environ.get("SHADEWIRE_CAPI")
+        if path:
+            self._backend = _ShadewireC(path)
+            return self._backend
+        name = _library_file("shadewire_capi")
+        try:
+            self._backend = _ShadewireC(name)
+        except ShadewireMissing:
+            raise ShadewireMissing(f"materials.compile: shadewire not found (no shadewire module, no {name}) -- "
+                                   "pip install shadewire, or set SHADEWIRE_CAPI to the shadewire_capi library") from None
+        return self._backend
+
+    @property
+    def backend(self) -> str:
+        """"python" (the pip package) or "capi" (the C library); loads shadewire if not yet."""
+        return self._load().kind
+
+    def compile(self, source: Union[str, bytes, "os.PathLike[str]"], format: str = "mtlx", material: Optional[str] = None,
+                values: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """A MaterialX document (its text, bytes, or a path to it) compiled for the View: a dict
+        {"wgsl", "reflection", "values"} -- `view.set_material(item, **materials.compile(...))`.
+        `material` names one of the document's materials (None: its only one); `values` is
+        handed on as `set_material`'s. Models open_pbr_surface and gltf_pbr, bind group 2.
+        ShadewireMissing (an ImportError) where shadewire is not found; ValueError where it
+        refuses the document."""
+        if format != "mtlx":
+            raise ValueError(f"materials.compile: format {format!r} is not 'mtlx'")
+        location = None
+        if isinstance(source, os.PathLike) or (isinstance(source, str) and "<" not in source and os.path.isfile(source)):
+            location = os.fspath(source)
+            with open(location, "rb") as f:
+                source = f.read()
+        text = source.decode("utf-8") if isinstance(source, (bytes, bytearray)) else str(source)
+        wgsl, reflection = self._load().compile(text, location, material)
+        return {"wgsl": wgsl, "reflection": reflection, "values": None if values is None else dict(values)}
+
+
+#: `materials.compile(source, format="mtlx", material=None, values=None)` (1.41).
+materials = _Materials()

@@ -338,7 +338,7 @@ static Result<void> to_solid_converts_a_cube() {
     check(r.regular == 0 && r.refined == 24, "report regular/refined are 0/24, got " + std::to_string(r.regular) + "/" +
                                                   std::to_string(r.refined));
     check(r.levels >= 2 && r.steps >= 1, "report levels >= 2 and steps >= 1");
-    check(r.deviation <= 1e-4 && r.g1_angle_deg <= 0.1, "report deviation and g1 angle within the defaults");
+    check(r.deviation <= 1e-4 && r.g1_angle <= 0.0017453292519943296, "report deviation and g1 angle within the defaults");
     check(std::isfinite(r.deviation_at[0]) && std::isfinite(r.deviation_at[1]) && std::isfinite(r.deviation_at[2]) &&
               std::isfinite(r.g1_at[0]) && std::isfinite(r.g1_at[1]) && std::isfinite(r.g1_at[2]),
           "deviation_at and g1_at are three numbers each");
@@ -346,15 +346,40 @@ static Result<void> to_solid_converts_a_cube() {
     check(manifold.is_closed, "the converted cube is closed");
     CADACLYSM_TRY(mass, out.solid.mass());
     check(mass.volume > 0.0, "the converted cube has volume");
-    CADACLYSM_TRY(again, c.to_solid(1e-4, 0.1, 6));
+    // Packed: the cube's 24 patches are its six sides, four patches each.
+    check(r.faces == 6 && r.packed_faces == 6, "report faces/packed_faces are 6/6, got " + std::to_string(r.faces) + "/" +
+                                                   std::to_string(r.packed_faces));
+    check(out.solid.face_count() == 6, "the packed cube has 6 faces");
+    CADACLYSM_TRY(again, c.to_solid(1e-4, 0.0017453292519943296, 6));
     (void)again;
+    return {};
+}
+
+// 10, unpacked
+static Result<void> to_solid_unpacked_is_one_face_per_patch() {
+    CADACLYSM_TRY(c, cube());
+    CADACLYSM_TRY(out, c.to_solid(1e-4, 0.0017453292519943296, 7, false));
+    const bs::SubdReport& r = out.report;
+    check(r.faces == 24 && r.packed_faces == 0, "unpacked report faces/packed_faces are 24/0, got " +
+                                                    std::to_string(r.faces) + "/" + std::to_string(r.packed_faces));
+    check(out.solid.face_count() == 24, "the unpacked cube has 24 faces");
+    CADACLYSM_TRY(manifold, out.solid.manifold());
+    check(manifold.is_closed, "the unpacked cube is closed");
+    CADACLYSM_TRY(packed, c.to_solid());
+    check(packed.report.faces == 6 && packed.report.packed_faces == 6 && packed.solid.face_count() == 6,
+          "the packed cube is 6 faces, all packed");
+    // The same patches either way: the figures agree, and so does the volume.
+    check(packed.report.deviation == r.deviation, "packed and unpacked report the same deviation");
+    CADACLYSM_TRY(packed_mass, packed.solid.mass());
+    CADACLYSM_TRY(unpacked_mass, out.solid.mass());
+    check(std::abs(packed_mass.volume - unpacked_mass.volume) < 1e-9, "packed and unpacked have the same volume");
     return {};
 }
 
 // 11
 static Result<void> to_solid_refuses_with_figures() {
-    CADACLYSM_TRY(cylinder, bs::Subd::cylinder(1.0, 2.0, 8, 1, false));
-    refused(cylinder.to_solid(), Match::between, "subd:", "a cylinder without creased rims", "tangent break");
+    CADACLYSM_TRY(c, cube());
+    refused(c.to_solid(1e-8), Match::between, "subd:", "a cube at tolerance 1e-8", "tangent break");
     return {};
 }
 
@@ -362,7 +387,7 @@ static Result<void> to_solid_refuses_with_figures() {
 static Result<void> default_cylinder_converts() {
     CADACLYSM_TRY(cylinder, bs::Subd::cylinder());
     CADACLYSM_TRY(out, cylinder.to_solid());
-    check(out.report.deviation <= 1e-4 && out.report.g1_angle_deg <= 0.1, "the default cylinder is within the defaults");
+    check(out.report.deviation <= 1e-4 && out.report.g1_angle <= 0.0017453292519943296, "the default cylinder is within the defaults");
     CADACLYSM_TRY(manifold, out.solid.manifold());
     check(manifold.is_closed, "the default cylinder is closed");
     CADACLYSM_TRY(mass, out.solid.mass());
@@ -460,6 +485,7 @@ int main(int argc, char** argv) {
         {"smooth_mesh_is_consistent_and_kept", smooth_mesh_is_consistent_and_kept},
         {"pick_finds_the_element_or_none", pick_finds_the_element_or_none},
         {"to_solid_converts_a_cube", to_solid_converts_a_cube},
+        {"to_solid_unpacked_is_one_face_per_patch", to_solid_unpacked_is_one_face_per_patch},
         {"to_solid_refuses_with_figures", to_solid_refuses_with_figures},
         {"default_cylinder_converts", default_cylinder_converts},
         {"other_primitives_and_bad_ones", other_primitives_and_bad_ones},

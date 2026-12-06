@@ -29,7 +29,7 @@ end
 
 local function count_faces(solid, kind)
   local out = {}
-  for i = 0, solid.faces - 1 do
+  for i = 0, solid.face_count - 1 do
     if solid:face_kind(i) == kind then out[#out + 1] = i end
   end
   return out
@@ -71,7 +71,7 @@ return function(t)
 
   t.test("the library says which flavour it is", function()
     local stem = bs.library_path():match("([^/\\]+)$"):gsub("^lib", ""):gsub("%.%w+$", "")
-    local want = ({ cadaclysm = "full", cadaclysm_kernel_reader = "kernel-reader", cadaclysm_kernel = "kernel" })[stem]
+    local want = ({ cadaclysm = "full", cadaclysm_kernel = "kernel" })[stem]
     t.eq(bs.flavour(), want or "kernel")
     if not want then t.eq(bs.features(), "")
     else t.ok(("," .. bs.features() .. ","):find(",kernel,", 1, true), "features " .. bs.features()) end
@@ -126,9 +126,9 @@ return function(t)
       pipe:close()
       return out
     end
-    t.ok(load("cadaclysm_blacksmith", "cadaclysm_reader"):find("^ERR .*the 'reader' flavour has no kernel"), "the kernel on the reader flavour is not refused")
+    t.ok(load("cadaclysm_blacksmith", "cadaclysm_formats"):find("^ERR .*the 'formats' flavour has no kernel"), "the kernel on the formats flavour is not refused")
     t.ok(load("cadaclysm", "cadaclysm_kernel"):find("^ERR .*the 'kernel' flavour has no node API"), "the reader on the kernel flavour is not refused")
-    for stem, flavour in pairs({ cadaclysm = "full", cadaclysm_kernel_reader = "kernel-reader", cadaclysm_kernel = "kernel" }) do
+    for stem, flavour in pairs({ cadaclysm = "full", cadaclysm_kernel = "kernel" }) do
       local out = load("cadaclysm_blacksmith", stem)
       t.eq(out, "OK " .. flavour, stem)
     end
@@ -153,7 +153,6 @@ return function(t)
     if SCHEMA_AP203 then t.eq(bs.default_schema(), SCHEMA_AP203) end
     t.eq(bs.NONE, 0xFFFFFFFF)
     t.eq(bs.UNITS.mm, 1)
-    t.eq(bs.Axis.Z, 2)
   end)
 
   t.test("a BuildError is a table carrying the library's own text", function()
@@ -182,7 +181,7 @@ return function(t)
     -- A NURBS segment: a quadratic arc-like piece, then closed.
     local nurbs = bs.Profile.path({ 0, 0 }):nurbs_to({ { 5, 5 }, { 10, 0 } }, { 0, 0, 0, 1, 1, 1 }, 2, { 1, 0.7, 1 })
       :line_to(0, 0):end_()
-    t.eq(bs.Solid.extrude(nurbs, XY, 1).faces, 4)
+    t.eq(bs.Solid.extrude(nurbs, XY, 1).face_count, 4)
   end)
 
   t.test("an abandoned Path does not wedge the library, and end/end_open are one-shot", function()
@@ -202,7 +201,7 @@ return function(t)
 
   t.test("solids build, transform, combine, mesh, bound and write STEP", function()
     local plate = bs.Solid.extrude(plate_outline(), XY, 6)
-    t.eq(plate.faces, 12)
+    t.eq(plate.face_count, 12)
     t.eq(plate:face_kind(0), "plane")
     local lo, hi = plate.bounds[1], plate.bounds[2]
     t.near(hi[1] - lo[1], 80, 1e-6)
@@ -222,20 +221,20 @@ return function(t)
     end
     for _, s in ipairs({ bs.Solid.cuboid(1, 2, 3), bs.Solid.cylinder(1, 2), bs.Solid.cone(1, 2), bs.Solid.sphere(1),
       bs.Solid.torus(3, 1), bs.Solid.wedge(2, 2, 2, 1), bs.Solid.pyramid(4, 1, 2) }) do
-      t.ok(s.faces > 0)
+      t.ok(s.face_count > 0)
       s:close()
     end
     t.ok(is_build_error(t.raises(function() bs.Solid.cuboid(-1, 1, 1) end)))
     local pin = bs.Solid.cylinder(4, 10):translate(0, 0, 6):rotate({ { 0, 0, 0 }, { 0, 0, 1 } }, 0.1):place(XY):mirror(XY)
-    t.ok(pin.faces > 0)
+    t.ok(pin.face_count > 0)
     local phases = {}
     local part = plate:join(bs.Solid.cuboid(6, 6, 20):translate(30, 10, -5), 0.05,
       function(phase, done, total) phases[#phases + 1] = { phase, done, total } end)
-    t.ok(part.faces > plate.faces)
+    t.ok(part.face_count > plate.face_count)
     t.ok(#phases > 0 and type(phases[1][1]) == "string" and type(phases[1][2]) == "number")
-    t.ok(plate:join(bs.Solid.cylinder(3, 20):translate(30, 10, -5), 0.05).faces > plate.faces)
-    t.ok(plate:cut(bs.Solid.cylinder(3, 20):translate(30, 10, -5)).faces > 0)
-    t.ok(plate:common(bs.Solid.cuboid(20, 20, 20)).faces > 0)
+    t.ok(plate:join(bs.Solid.cylinder(3, 20):translate(30, 10, -5), 0.05).face_count > plate.face_count)
+    t.ok(plate:cut(bs.Solid.cylinder(3, 20):translate(30, 10, -5)).face_count > 0)
+    t.ok(plate:common(bs.Solid.cuboid(20, 20, 20)).face_count > 0)
     local text = part:step_text(SCHEMA_AP203, "mm")
     t.ok(text:match("^ISO%-10303%-21;"), "STEP text")
     t.raises(function() part:step_text(SCHEMA_AP203, "furlong") end, "unit must be one of")
@@ -273,7 +272,7 @@ return function(t)
     f:close()
     t.raises(function() plate:sat(t.tmp("no/such/dir/plate.sat")) end, "sat: ")
     part:close()
-    t.raises(function() return part.faces end, "solid: closed")
+    t.raises(function() return part.face_count end, "solid: closed")
     part:close()   -- idempotent
   end)
 
@@ -292,12 +291,12 @@ return function(t)
     f:close()
     local back = bs.Solid.open_all(out)
     t.eq(#back, 1)
-    t.eq(back[1].faces, 6)
+    t.eq(back[1].face_count, 6)
     t.ok(math.abs(back[1]:mass().volume - 6000) <= 6e-6, "the volume reads back")
     local two = t.tmp("two.3dm")
     bs.write_3dm(two, { box, bs.Solid.cylinder(4, 10):translate(40, 0, 0) }, "m")
     local faces = {}
-    for _, s in ipairs(bs.Solid.open_all(two)) do faces[#faces + 1] = s.faces end
+    for _, s in ipairs(bs.Solid.open_all(two)) do faces[#faces + 1] = s.face_count end
     t.eq(table.concat(faces, ","), "6,3")
     t.raises(function() box:write_3dm(t.tmp("no/such/dir/nowhere.3dm")) end, "3dm: ")
 
@@ -315,7 +314,7 @@ return function(t)
     t.eq(#placed, 3, "one solid per placement: the arm's two bolts and the rig's own")
     local lows = {}
     for _, s in ipairs(placed) do
-      t.eq(s.faces, 6)
+      t.eq(s.face_count, 6)
       lows[#lows + 1] = s.bounds[1][1]
     end
     table.sort(lows)
@@ -504,9 +503,9 @@ return function(t)
     can = can:coloured({ 0.2, 0.4, 1.0 }, side)
     local shear = bs.Transform.shear(bs.Frame.xy(), { 1, 0, 0 }, 0.5)
     for _, out in ipairs({ can:transform(shear), can:convert_to_nurbs() }) do
-      t.eq(out.faces, can.faces)
+      t.eq(out.face_count, can.face_count)
       t.ok(same(out:face_colour(side), { 0.2, 0.4, 1.0 }), "the side keeps its colour")
-      for i = 0, out.faces - 1 do
+      for i = 0, out.face_count - 1 do
         if i ~= side then t.ok(same(out:face_colour(i), can.colour), "face " .. i .. " keeps the solid's colour") end
       end
       t.eq(out.name, "can")
@@ -516,13 +515,175 @@ return function(t)
   t.test("a solid converts to NURBS at each level", function()
     local can = bs.Solid.cylinder(1, 2)
     local every = can:convert_to_nurbs()
-    t.eq(#count_faces(every, "nurbs"), every.faces, "every face a NURBS")
+    t.eq(#count_faces(every, "nurbs"), every.face_count, "every face a NURBS")
     t.eq(every.inexact_trims, 0)
     local analytic = can:convert_to_nurbs("analytic")
     t.ok(#count_faces(analytic, "plane") > 0 and #count_faces(analytic, "nurbs") > 0, "analytic keeps the planes")
     local e = t.raises(function() can:convert_to_nurbs("some") end,
       "^convert_to_nurbs: level 'some' is not \"procedural\", \"analytic\" or \"all\"")
     t.ok(is_build_error(e))
+  end)
+
+  -- ---- shape customisation (OCCT's ShapeCustom, ShapeProcess, PurgeLocations, XCAFDoc_Editor) ----
+
+  -- `process` hands back its report as JSON text (this module reads no JSON): a small
+  -- decoder for the checks.
+  local function decode_json(text)
+    local i = 1
+    local function ws() i = text:find("[^ \t\r\n]", i) or #text + 1 end
+    local value
+    local function str()
+      local out, j = {}, i + 1
+      while true do
+        local c = text:sub(j, j)
+        if c == '"' then break end
+        if c == "\\" then
+          local e = text:sub(j + 1, j + 1)
+          out[#out + 1] = ({ n = "\n", t = "\t", r = "\r", b = "\b", f = "\f" })[e] or e
+          j = j + 2
+        else
+          out[#out + 1] = c
+          j = j + 1
+        end
+      end
+      i = j + 1
+      return table.concat(out)
+    end
+    function value()
+      ws()
+      local c = text:sub(i, i)
+      if c == "{" then
+        local o = {}
+        i = i + 1
+        ws()
+        if text:sub(i, i) == "}" then i = i + 1 return o end
+        while true do
+          ws()
+          local k = str()
+          ws()
+          i = i + 1 -- ':'
+          o[k] = value()
+          ws()
+          local d = text:sub(i, i)
+          i = i + 1
+          if d == "}" then return o end
+        end
+      elseif c == "[" then
+        local a = {}
+        i = i + 1
+        ws()
+        if text:sub(i, i) == "]" then i = i + 1 return a end
+        while true do
+          a[#a + 1] = value()
+          ws()
+          local d = text:sub(i, i)
+          i = i + 1
+          if d == "]" then return a end
+        end
+      elseif c == '"' then
+        return str()
+      elseif text:sub(i, i + 3) == "true" then i = i + 4 return true
+      elseif text:sub(i, i + 4) == "false" then i = i + 5 return false
+      elseif text:sub(i, i + 3) == "null" then i = i + 4 return nil
+      end
+      local s, e = text:find("^-?[%d.eE+-]+", i)
+      i = e + 1
+      return tonumber(text:sub(s, e))
+    end
+    return value()
+  end
+
+  local function box_near(solid, lo, hi, tolerance, message)
+    local b = solid.bounds
+    t.ok(all_near(b[1], lo, tolerance) and all_near(b[2], hi, tolerance),
+      ("%s: bounds {%s} {%s}"):format(message, table.concat(b[1], ", "), table.concat(b[2], ", ")))
+  end
+
+  t.test("a sphere as NURBS restricted to C1", function()
+    local ball = bs.Solid.sphere(3):convert_to_nurbs("all")
+    local out, r = ball:restrict_bsplines(3, 64, 1, 1e-3)
+    t.ok(r.surfaces >= 1, "surfaces " .. r.surfaces)
+    t.eq(r.refused, 0, "refused")
+    t.ok(r.max_deviation > 0 and r.max_deviation <= 1e-3, "max_deviation " .. r.max_deviation)
+    t.eq(r.tolerance, 1e-3, "tolerance")
+    -- The box, not the volume: the integrator is slow on a refit of 32 spans each way.
+    box_near(out, { -3, -3, -3 }, { 3, 3, 3 }, 2e-3, "restricted")
+    local _, again = out:restrict_bsplines(3, 64, 1, 1e-3)
+    t.eq(again.surfaces, 0) t.eq(again.curves, 0) t.eq(again.refused, 0)
+    local e = t.raises(function() ball:restrict_bsplines(2, nil, 2) end,
+      "^restrict_bsplines: the degree cap must be higher")
+    t.ok(is_build_error(e))
+  end)
+
+  t.test("quadrics spun and recognized back", function()
+    local c = bs.Solid.cylinder(2, 5)
+    t.eq(c.converted, 0, "a solid no conversion made converted nothing")
+    local spun = c:convert_to_revolution()
+    t.eq(spun.converted, 1)
+    t.eq(#count_faces(spun, "revolution"), 1)
+    t.near(spun:mass().volume, c:mass().volume, 1e-6, "volume")
+    local back, text = spun:process('[{"op": "recognize", "tolerance": 1e-4, "name": "elementary"}]')
+    t.eq(type(text), "string", "the report is JSON text")
+    local report = decode_json(text)
+    t.eq(#report, 1)
+    t.eq(report[1].op, "recognize") t.eq(report[1].name, "elementary") t.eq(report[1].changed, 1)
+    t.eq(#count_faces(back, "cylinder"), 1)
+  end)
+
+  t.test("a pipeline runs in order and refuses by step", function()
+    local box = bs.Solid.cuboid(2, 2, 2)
+    local out, text = box:process('{"name": "export", "steps": [{"op": "heal"}, {"op": "convert_to_nurbs", "level": "all"},'
+      .. ' {"op": "restrict_bsplines", "max_degree": 3, "continuity": 1}]}')
+    local report = decode_json(text)
+    t.eq(#report, 3)
+    t.eq(report[1].op, "heal") t.eq(report[2].op, "convert_to_nurbs") t.eq(report[3].op, "restrict_bsplines")
+    t.eq(report[2].changed, 6) t.eq(report[1].changed, 0)
+    t.eq(out.face_count, 6)
+    box_near(out, { -1, -1, -1 }, { 1, 1, 1 }, 1e-6, "processed")
+    local e = t.raises(function() box:process('[{"op": "heal"}, {"op": "melt"}]') end, "^process: step 1: no operator `melt`")
+    t.ok(is_build_error(e))
+    t.raises(function() box:process('[{"op": "heal", "size": 1}]') end, "^process: step 0: `heal` has no parameter `size`")
+  end)
+
+  t.test("a scaled placement purged", function()
+    local box = bs.Solid.cuboid(1, 2, 3)
+    local baked, rigid = box:purge_placement({ 2, 0, 0, 1, 0, -1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1 })
+    t.eq(baked.inexact_trims, 0)
+    local r = rigid.rows
+    local det = r[1] * (r[6] * r[11] - r[7] * r[10]) - r[2] * (r[5] * r[11] - r[7] * r[9])
+      + r[3] * (r[5] * r[10] - r[6] * r[9])
+    t.ok(rigid:is_rigid(), "the rest is rigid")
+    t.near(det, 1, 1e-9, "a proper rotation")
+    t.near(baked:transform(rigid):mass().volume, 12, 1e-9, "volume")
+    local _, rest = box:purge_placement(bs.Transform.translation({ 1, 2, 3 }))
+    t.ok(all_near(rest.rows, { 1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1 }, 1e-12), "a translation is its own rest")
+    local e = t.raises(function() box:purge_placement({ 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }) end,
+      "^purge_placement: ")
+    t.ok(is_build_error(e))
+  end)
+
+  t.test("an assembly expands compounds and rescales", function()
+    local one = bs.Solid.cuboid(1, 1, 1)
+    local two = one:join(one:translate(5, 0, 0))
+    local asm = bs.Assembly.new("top")
+    asm:place(two, { 10, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "pair")
+    asm:place(one, XY, "one")
+    t.eq(asm:expand("one"), 0)
+    t.eq(asm:expand(), 1)
+    t.ok(same(asm:parts(), { "pair/pair 1", "pair/pair 2", "one" }), table.concat(asm:parts(), ", "))
+    t.eq(asm:expand(), 0)
+    local e = t.raises(function() asm:expand("nope") end, "^expand: assembly 'top' has no placement named 'nope'")
+    t.ok(is_build_error(e))
+    asm:rescale(10)
+    -- No part_placements here: the placements' x origins as the reader reads them back, in
+    -- its own order (sorted: the two expanded parts at 100, the plain cube at 0).
+    local scene = asm:to_scene()
+    local xs = {}
+    for _, p in ipairs(scene.placements) do xs[#xs + 1] = p.transform[1][4] end
+    scene:close()
+    table.sort(xs)
+    t.ok(all_near(xs, { 0, 100, 100 }, 1e-9), "x origins " .. table.concat(xs, ", "))
+    t.raises(function() asm:rescale(0) end, "^rescale: the factor must be positive")
   end)
 
   t.test("a profile turns, scales, mirrors and maps", function()
@@ -550,7 +711,7 @@ return function(t)
     t.ok(is_build_error(e))
   end)
 
-  t.test("svg: solid text, a file, several solids' groups, up defaults to z, fov=200 refused", function()
+  t.test("svg: solid text, a file, several solids' groups, up defaults to z, fov=3.5 rad refused", function()
     local plate = bs.Solid.extrude(plate_outline(), XY, 6)
     local text = plate:svg_text()
     t.ok(text:sub(1, 4) == "<svg", text:sub(1, 40))
@@ -575,8 +736,8 @@ return function(t)
     local _, outlines = both:gsub('<g id="[^"]*%-silhouettes"', "")
     t.eq(outlines, 1)
 
-    t.raises(function() plate:svg_text({ fov = 200 }) end, "fov")
-    t.raises(function() plate:svg(t.tmp("no/such/dir/plate.svg"), { fov = 200 }) end, "fov")
+    t.raises(function() plate:svg_text({ fov = 3.5 }) end, "fov")
+    t.raises(function() plate:svg(t.tmp("no/such/dir/plate.svg"), { fov = 3.5 }) end, "fov")
   end)
 
   t.test("svg: a profile's own plane, top by default, and a drawing of both kinds", function()
@@ -695,21 +856,21 @@ return function(t)
     local block, pin = block_and_pin()
     local wall
     local caps = {}
-    for f = 0, pin.faces - 1 do
+    for f = 0, pin.face_count - 1 do
       if pin:face_kind(f) == "cylinder" then wall = f end
     end
     local wall_id = pin:face_id(wall)
-    for f = 0, pin.faces - 1 do
+    for f = 0, pin.face_count - 1 do
       if f ~= wall then caps[#caps + 1] = { 1, pin:face_id(f) } end
     end
     local cut = block:cut(pin)
     local bore
-    for f = 0, cut.faces - 1 do
+    for f = 0, cut.face_count - 1 do
       if cut:face_kind(f) == "cylinder" then bore = f end
     end
     deq_ok(cut:face_origins(bore), { { 1, wall_id } }, "the bore came from the pin's wall")
     t.eq(cut:face_id(bore), 7, "renumbered: the wall's id is the box's")
-    for f = 0, cut.faces - 1 do
+    for f = 0, cut.face_count - 1 do
       if f ~= bore then deq_ok(cut:face_origins(f), { { 0, cut:face_id(f) } }, "the box's own") end
     end
     local h = cut:history(block, pin)
@@ -736,9 +897,9 @@ return function(t)
     local a = bs.Solid.cuboid(10, 10, 10):track()
     local b = bs.Solid.cuboid(10, 10, 10):translate(5, 5, 5):track()
     local joined = a:join(b)
-    t.eq(joined.faces, 12)
+    t.eq(joined.face_count, 12)
     local firsts, seconds, origins_of_seconds = {}, {}, {}
-    for f = 0, joined.faces - 1 do
+    for f = 0, joined.face_count - 1 do
       local o = joined:face_origins(f)[1]
       if o[1] == 0 then
         t.eq(joined:face_id(f), o[2])
@@ -769,7 +930,7 @@ return function(t)
     t.eq(n_sides, 4)
     local cut_faces, caps = 0, 0
     for _, piece in ipairs(pieces) do
-      for f = 0, piece.faces - 1 do
+      for f = 0, piece.face_count - 1 do
         local o, id = piece:face_origins(f), piece:face_id(f)
         if #o == 0 then
           t.ok(id > 6, "a cut face is generated, with a fresh id")
@@ -801,9 +962,9 @@ return function(t)
   t.test("a fillet's round is generated", function()
     local block = bs.Solid.cuboid(10, 10, 10):track()
     local rounded = block:fillet({ 0 }, 1.0)
-    t.eq(rounded.faces, 7)
+    t.eq(rounded.face_count, 7)
     local round
-    for f = 0, rounded.faces - 1 do
+    for f = 0, rounded.face_count - 1 do
       if rounded:face_kind(f) ~= "plane" then round = f end
     end
     deq_ok(rounded:face_origins(round), {})
@@ -818,9 +979,9 @@ return function(t)
     local a = bs.Solid.cuboid(10, 10, 10):track()
     local b = bs.Solid.cuboid(4, 10, 10):translate(7, 0, 0):track()
     local merged = a:join(b, nil, nil, true)
-    t.eq(merged.faces, 6)
+    t.eq(merged.face_count, 6)
     local two = 0
-    for f = 0, merged.faces - 1 do
+    for f = 0, merged.face_count - 1 do
       local o = merged:face_origins(f)
       if math.abs(merged:face_ref(f)[5]) < 0.5 then
         -- The four faces along x: one origin in each box, (0, id) and (1, id).
@@ -847,13 +1008,13 @@ return function(t)
       local block, pin = block_and_pin()
       local cut = block:cut(pin)
       local line
-      for _, e in ipairs(cut.edges) do
+      for _, e in ipairs(cut.edge_rows) do
         if e.is_line then line = e.index break end
       end
       local r = cut:fillet({ line }, 1.0)
       local faces, edges = {}, {}
-      for f = 0, r.faces - 1 do faces[#faces + 1] = r:face_id(f) end
-      for e = 0, #r.edges - 1 do edges[#edges + 1] = r:edge_id(e) end
+      for f = 0, r.face_count - 1 do faces[#faces + 1] = r:face_id(f) end
+      for e = 0, #r.edge_rows - 1 do edges[#edges + 1] = r:edge_id(e) end
       return { faces, edges }
     end
     deq_ok(run(), run())
@@ -875,6 +1036,253 @@ return function(t)
     deq_ok(s:without_attribute("absent").attributes, { { "material", "steel" } })
     deq_ok(s:without_attribute("material").attributes, {})
     deq_ok(bs.Solid.cuboid(1, 1, 1).attributes, {})
+  end)
+
+  -- PMI on a solid (Python's test_pmi_rides_with_a_solid_through_a_cut): a cube, datum A on
+  -- its bottom, flatness 0.05 on its top, a pin cut through the middle -- both items still
+  -- there, the flatness on the bored top.
+  t.test("PMI rides with a solid through a cut", function()
+    local cube = bs.Solid.cuboid(10, 10, 10)
+    local top, bottom = cube:faces():max(bs.Z):one(), cube:faces():min(bs.Z):one()
+    local marked = cube:with_datum(bottom, "A"):with_tolerance("flatness", { top }, {}, 0.05)
+    local cut = marked:cut(bs.Solid.cylinder(2, 20):translate(0, 0, -10))
+    local items = cut:pmi()
+    t.eq(#items, 2)
+    t.eq(items[1].kind, "datum")
+    t.eq(items[1].label, "A")
+    t.eq(items[2].type, "flatness")
+    t.eq(items[2].callout, "\226\143\165 0.05")
+    t.eq(items[2].value, 0.05)
+    t.eq(items[2].lower, nil)
+    t.eq(#items[2].datums + #items[2].polylines, 0)
+    t.eq(#items[1].targets, 1)
+    t.eq(items[1].targets[1].element, "face")
+    t.eq(items[1].targets[1].index, cut:faces():min(bs.Z):one())
+    t.eq(#items[2].targets, 1)
+    t.eq(items[2].targets[1].index, cut:faces():max(bs.Z):one(), "the flatness is on the bored top")
+    t.eq(items[2].targets[1].node + items[2].targets[1].side, 0)
+    t.eq(#cube:pmi(), 0)
+    local ends = { cube:faces():min(bs.X):one(), cube:faces():max(bs.X):one() }
+    local noted = cube:with_dimension("linear_distance", ends, {}, 1, 10, -0.1, 0.1):with_note({}, { 3 }, "deburr")
+    local read = noted:pmi()
+    t.eq(read[1].callout, "10 \194\177" .. "0.1")
+    t.eq(read[2].callout, "deburr")
+    t.eq(read[1].targets[2].index, ends[2])
+    t.eq(read[1].targets[2].side, 1)
+    t.eq(read[2].targets[1].element, "edge")
+    t.eq(read[2].targets[1].index, 3)
+    t.eq(noted:without_pmi(0):pmi()[1].kind, "note")
+    local framed = marked:with_tolerance("perpendicularity", { ends[1] }, {}, 0.1, { "A" })
+    t.eq(framed:pmi()[3].datums[1].label, "A")
+    t.raises(function() framed:without_pmi(0) end, "remove the tolerance first")
+  end)
+
+  -- Python's test_a_tolerance_held_per_unit.
+  t.test("a tolerance held per unit", function()
+    local cube = bs.Solid.cuboid(10, 10, 10)
+    local top = cube:faces():max(bs.Z):one()
+    local flat = cube:with_tolerance("flatness", { top }, {}, 0.05)
+    local square = flat:with_pmi_unit(0, "square", 2.5)
+    local item = square:pmi()[1]
+    t.eq(item.callout, "\226\143\165 0.05/2.5\195\1512.5")
+    t.eq(item.unit_area, "square")
+    t.eq(item.unit_size, 2.5)
+    t.eq(item.unit_second_size, nil)
+    t.eq(flat:with_pmi_unit(0, "rectangular", 2, 4):pmi()[1].callout, "\226\143\165 0.05/2\195\1514")
+    t.eq(flat:with_pmi_unit(0, "", 15):pmi()[1].callout, "\226\143\165 0.05/15")
+    t.eq(flat:with_pmi_unit(0, "circular", 3):pmi()[1].callout, "\226\143\165 0.05/\226\140\1283")
+    local cleared = square:with_pmi_unit(0):pmi()[1]
+    t.eq(cleared.callout, "\226\143\165 0.05")
+    t.eq(cleared.unit_size, nil)
+    t.eq(cleared.unit_area, "")
+    t.eq(flat:pmi()[1].unit_size, nil)
+    t.eq(flat:pmi()[1].unit_area, "")
+    t.raises(function() flat:with_pmi_unit(0, "rectangular", 2) end, "^with_pmi_unit: a rectangle takes a second size")
+    t.raises(function() flat:with_pmi_unit(1, "square", 2) end, "^with_pmi_unit: item 1 is not one of")
+  end)
+
+  t.test("from_node keeps a per-unit tolerance", function()
+    -- This checkout's NIST fixtures, else the main checkout's a worktree's `.git` file leads to.
+    local function nist(name)
+      local block = t.fixture("samples/pmi-block.stp")
+      if block == nil then return nil end
+      local root = block:match("^(.*)/samples/pmi%-block%.stp$")
+      local function exists(p) local f = io.open(p, "rb") if f then f:close() return true end return false end
+      local direct = root .. "/steptools-fixtures/nist-pmi/" .. name
+      if exists(direct) then return direct end
+      local f = io.open(root .. "/.git", "rb")
+      if not f then return nil end
+      local gitdir = (f:read("*a"):match("gitdir:%s*([^\r\n]+)") or ""):gsub("\\", "/")
+      f:close()
+      local c = io.open(gitdir .. "/commondir", "rb")
+      if not c then return nil end
+      local common = gitdir .. "/" .. c:read("*l"):gsub("%s+$", "")
+      c:close()
+      local main = common .. "/../steptools-fixtures/nist-pmi/" .. name
+      if exists(main) then return main end
+      return nil
+    end
+    local path = nist("nist_ftc_10_asme1_ap242-e2.stp")
+    if path == nil then print("  (NIST fixtures not in this checkout)") return end
+    local cad = require("cadaclysm")
+    local scene = cad.open(path)
+    local per
+    for _, p in ipairs(scene.pmi) do if per == nil and p.unit_size ~= nil then per = p end end
+    t.eq(per.callout, "\226\143\164 0.2/15")
+    local solid = bs.Solid.from_node(scene, per.targets[1].node, false)
+    scene:close()
+    local carried = {}
+    for _, p in ipairs(solid:pmi()) do if p.unit_size ~= nil then carried[#carried + 1] = p end end
+    t.eq(#carried, 1)
+    t.eq(carried[1].callout, "\226\143\164 0.2/15")
+    t.eq(carried[1].unit_size, 15)
+    t.eq(carried[1].unit_area, "")
+  end)
+
+  t.test("PMI refusals name the call", function()
+    local cube = bs.Solid.cuboid(10, 10, 10)
+    t.raises(function() cube:with_tolerance("wobbliness", { 0 }, {}, 0.05) end, '^with_tolerance: "wobbliness"')
+    t.raises(function() cube:with_dimension("wobbliness", { 0 }, {}, 0, 1) end, "^with_dimension: ")
+    t.raises(function() cube:with_datum(0, "A"):with_datum(1, "A") end, "already defined")
+    t.raises(function() cube:with_tolerance("flatness", { 0 }, {}, 0.05, { "B" }) end, "not defined")
+    t.raises(function() cube:with_tolerance("flatness", { 0 }, {}, 0.05, "A") end, "^with_tolerance: datums must be a list")
+  end)
+
+  t.test("from_node keeps the file's PMI", function()
+    local cad = require("cadaclysm")
+    local path = t.fixture("samples/pmi-block.stp")
+    if path == nil then return end
+    local scene = cad.open(path)
+    local theirs = scene.pmi
+    local solid = bs.Solid.from_node(scene, theirs[1].targets[1].node, false)
+    scene:close()
+    local ours = solid:pmi()
+    t.eq(#ours, 3)
+    t.eq(ours[1].callout, "A")
+    t.eq(ours[2].callout, "\226\143\165 0.05")
+    t.eq(ours[3].callout, "20 \194\177" .. "0.1")
+    for i = 1, 3 do
+      t.eq(#ours[i].targets, #theirs[i].targets)
+      for k, target in ipairs(theirs[i].targets) do
+        t.eq(ours[i].targets[k].element, target.element)
+        t.eq(ours[i].targets[k].index, target.index)
+        t.eq(ours[i].targets[k].side, target.side)
+      end
+    end
+  end)
+
+  -- Saved views on a solid (Python's test_a_saved_view_rides_with_a_solid and its siblings).
+  local function near3(a, b) return math.abs(a[1] - b[1]) < 1e-9 and math.abs(a[2] - b[2]) < 1e-9 and math.abs(a[3] - b[3]) < 1e-9 end
+  t.test("a saved view rides with a solid", function()
+    local cube = bs.Solid.cuboid(10, 10, 10)
+    local top, bottom = cube:faces():max(bs.Z):one(), cube:faces():min(bs.Z):one()
+    local marked = cube:with_datum(bottom, "A"):with_tolerance("flatness", { top }, {}, 0.05)
+    local viewed = marked:with_pmi_view("MBD_A", { 0, 0, 50 }, { 0, 0, -1 }, { 0, 1, 0 }, {
+      view_plane_distance = 40, window_width = 20, window_height = 15, back_clip = 90,
+      clip_planes = { { { 0, 0, 0 }, { 2, 0, 0 } } }, items = { 1, 0 },
+    })
+    local views = viewed:pmi_views()
+    t.eq(#views, 1)
+    local view = views[1]
+    t.eq(view.index, 0)
+    t.eq(view.name, "MBD_A")
+    t.ok(near3(view.eye, { 0, 0, 50 }) and near3(view.direction, { 0, 0, -1 }) and near3(view.up, { 0, 1, 0 }), "the camera")
+    t.eq(view.perspective, false)
+    t.eq(view.view_plane_distance, 40)
+    t.eq(view.window_width, 20)
+    t.eq(view.window_height, 15)
+    t.eq(view.front_clip, nil)
+    t.eq(view.back_clip, 90)
+    t.eq(#view.items, 2)
+    t.eq(view.items[1], 0)
+    t.eq(view.items[2], 1)
+    t.eq(#view.clip_planes, 1)
+    t.ok(near3(view.clip_planes[1].point, { 0, 0, 0 }) and near3(view.clip_planes[1].normal, { 1, 0, 0 }), "the normal made unit")
+    t.eq(#marked:pmi_views(), 0)
+    -- A move moves it; a cut keeps it, showing what is left; removing an item renumbers it.
+    local moved = viewed:translate(5, 0, 0):pmi_views()[1]
+    t.ok(near3(moved.eye, { 5, 0, 50 }) and near3(moved.clip_planes[1].point, { 5, 0, 0 }), "moved")
+    local cut = viewed:cut(bs.Solid.cylinder(2, 20):translate(0, 0, -10))
+    t.eq(#cut:pmi_views()[1].items, 2)
+    local fewer = viewed:without_pmi(0):pmi_views()[1].items
+    t.eq(#fewer, 1)
+    t.eq(fewer[1], 0)
+    t.eq(#viewed:without_pmi_view(0):pmi_views(), 0)
+    t.raises(function() marked:with_pmi_view("x", { 0, 0, 1 }, { 0, 0, -1 }, { 0, 1, 0 }, { items = { 2 } }) end,
+      "^with_pmi_view: item 2 is not one of the solid's 2")
+    t.raises(function() marked:with_pmi_view("x", { 0, 0, 1 }, { 0, 0, -1 }, { 0, 0, 2 }) end, "^with_pmi_view: up lies along the direction")
+    t.raises(function() marked:without_pmi_view(0) end, "^without_pmi_view:")
+  end)
+
+  t.test("a saved view is written to STEP and read back", function()
+    local cube = bs.Solid.cuboid(10, 10, 10)
+    local top = cube:faces():max(bs.Z):one()
+    local viewed = cube:with_tolerance("flatness", { top }, {}, 0.05):with_pmi_view("Section", { 30, 0, 0 }, { -1, 0, 0 }, { 0, 0, 1 }, {
+      perspective = true, view_plane_distance = 30, window_width = 12, window_height = 12, front_clip = 1,
+      clip_planes = { { point = { 0, 0, 0 }, normal = { 1, 0, 0 } } }, items = { 0 },
+    })
+    local scene = viewed:to_scene()
+    local views = scene.pmi_views
+    t.eq(#views, 1)
+    local view = views[1]
+    t.eq(view.name, "Section")
+    t.eq(view.perspective, true)
+    t.eq(view.front_clip, 1)
+    t.eq(view.back_clip, nil)
+    t.ok(near3(view.eye, { 30, 0, 0 }) and near3(view.direction, { -1, 0, 0 }) and near3(view.up, { 0, 0, 1 }), "the camera")
+    t.eq(#view.items, 1)
+    t.eq(scene.pmi[view.items[1] + 1].callout, "\226\143\165 0.05")
+    t.eq(#view.clip_planes, 1)
+    t.ok(near3(view.clip_planes[1].normal, { 1, 0, 0 }), "the plane's normal")
+    local back = bs.Solid.from_node(scene, scene.pmi[1].targets[1].node)
+    scene:close()
+    local kept = back:pmi_views()
+    t.eq(#kept, 1)
+    t.eq(kept[1].name, "Section")
+    t.eq(kept[1].items[1], 0)
+    t.eq(kept[1].perspective, true)
+    t.ok(near3(kept[1].eye, { 30, 0, 0 }) and near3(kept[1].clip_planes[1].normal, { 1, 0, 0 }), "kept")
+  end)
+
+  t.test("from_node keeps the file's views", function()
+    -- This checkout's NIST fixtures, else the main checkout's a worktree's `.git` file leads to.
+    local function nist(name)
+      local block = t.fixture("samples/pmi-block.stp")
+      if block == nil then return nil end
+      local root = block:match("^(.*)/samples/pmi%-block%.stp$")
+      local function exists(p) local f = io.open(p, "rb") if f then f:close() return true end return false end
+      local direct = root .. "/steptools-fixtures/nist-pmi/" .. name
+      if exists(direct) then return direct end
+      local f = io.open(root .. "/.git", "rb")
+      if not f then return nil end
+      local gitdir = (f:read("*a"):match("gitdir:%s*([^\r\n]+)") or ""):gsub("\\", "/")
+      f:close()
+      local c = io.open(gitdir .. "/commondir", "rb")
+      if not c then return nil end
+      local common = gitdir .. "/" .. c:read("*l"):gsub("%s+$", "")
+      c:close()
+      local main = common .. "/../steptools-fixtures/nist-pmi/" .. name
+      if exists(main) then return main end
+      return nil
+    end
+    local path = nist("nist_ftc_11_asme1_ap242-e2.stp")
+    if path == nil then print("  (NIST fixtures not in this checkout)") return end
+    local cad = require("cadaclysm")
+    local scene = cad.open(path)
+    local theirs = scene.pmi_views
+    local solid = bs.Solid.from_node(scene, scene.pmi[1].targets[1].node, false)
+    scene:close()
+    local ours = solid:pmi_views()
+    t.eq(#ours, #theirs)
+    local shown, section = 0, nil
+    for k, v in ipairs(ours) do
+      t.eq(v.name, theirs[k].name)
+      shown = shown + #v.items
+      if v.name == "MBD_B" then section = v end
+    end
+    t.ok(shown > 0, "the views show items")
+    t.eq(#section.clip_planes, 1)
+    t.ok(near3(section.clip_planes[1].normal, { 1, 0, 0 }), "MBD_B's section plane")
   end)
 
   t.test("face attributes survive a translate and a split", function()
@@ -899,7 +1307,7 @@ return function(t)
     local side_id = s:face_id(side)
     local found = {}
     for _, p in ipairs(s:split_by_plane(XY)) do
-      for f = 0, p.faces - 1 do
+      for f = 0, p.face_count - 1 do
         for _, o in ipairs(p:face_origins(f)) do
           if o[1] == 0 and o[2] == side_id then found[#found + 1] = p:face_attribute(f, "finish") end
         end
@@ -919,7 +1327,7 @@ return function(t)
 
   t.test("edges are found again after a stretch and vertices after a move", function()
     local box, long = bs.Solid.cuboid(10, 10, 10), bs.Solid.cuboid(11, 10, 10)
-    local n = #box.edges
+    local n = #box.edge_rows
     local refs, found = {}, {}
     for e = 0, n - 1 do
       refs[e + 1] = box:edge_ref(e)
@@ -958,15 +1366,14 @@ return function(t)
 
   t.test("faces and edges are queried, selected, filleted, chamfered and shelled", function()
     local box = bs.Solid.cuboid(20, 20, 10)
-    local top = box:select_face(bs.Selector.max(bs.Axis.Z))
+    local top = box:faces():max(bs.Z):one()
     t.eq(box:face_kind(top), "plane")
     local frame = box:face_frame(top)
     t.eq(#frame, 12)
     t.near(frame[12], 1, 1e-9)
-    t.eq(box:select_face(bs.Selector.normal({ 0, 0, -1 })), box:select_face(bs.Selector.min(bs.Axis.Z)))
-    t.eq(box:select_face(bs.Selector.index(2)), 2)
-    t.ok(is_build_error(t.raises(function() box:select_face(bs.Selector.index(99)) end)))
-    local edges = box.edges
+    t.eq(box:faces():planar():facing(-bs.Z):one(), box:faces():min(bs.Z):one())
+    t.ok(is_build_error(t.raises(function() box:faces():kind("sphere"):one() end)))
+    local edges = box.edge_rows
     t.eq(#edges, 12)
     local vertical = {}
     for _, e in ipairs(edges) do
@@ -979,41 +1386,52 @@ return function(t)
       t.eq(getmetatable(e), bs.Edge)
       t.ok(tostring(e):match("^Edge%(%d+, 'line', faces=%(%d+, %d+%)%)$"), tostring(e))
     end
-    t.ok(box:fillet(vertical, 2).faces > box.faces)
+    t.ok(box:fillet(vertical, 2).face_count > box.face_count)
     local indices = {}
     for i, e in ipairs(vertical) do indices[i] = e.index end
-    t.ok(box:chamfer(indices, 1).faces > box.faces)
-    t.ok(box:shell(1, { top }).faces > box.faces)
+    t.ok(box:chamfer(indices, 1).face_count > box.face_count)
+    t.ok(box:shell(1, { top }).face_count > box.face_count)
     t.ok(is_build_error(t.raises(function() box:fillet(vertical, -1) end)))
+  end)
+
+  t.test("shell_varied: a floor of its own thickness; refusals", function()
+    local block = bs.Solid.cuboid(20, 20, 10)
+    local top = block:faces():max(bs.Z):one()
+    local floor = block:faces():min(bs.Z):one()
+    local tray = block:shell_varied(2.0, { top }, { floor }, { 4.0 })
+    local want = 4000 - 16 * 16 * 6
+    t.near(tray:mass().volume, want, 0.002 * want, "volume")
+    t.ok(is_build_error(t.raises(function() block:shell_varied(2.0, { top }, { top }, { 3.0 }) end, "an open face has no wall")))
+    t.ok(is_build_error(t.raises(function() block:shell_varied(2.0, { top }, { floor }, { 4.0, 5.0 }) end, "thicknesses")))
   end)
 
   t.test("a profile becomes a sheet, and the sheet a solid", function()
     local outline = bs.Profile.rect(80, 40):with_hole(bs.Profile.circle(4))
     local sheet = bs.Solid.face(outline, XY)
-    t.eq(sheet.faces, 1)
+    t.eq(sheet.face_count, 1)
     t.eq(sheet:face_kind(0), "plane")
     local f = sheet:face_frame(0)
     t.ok(same({ f[10], f[11], f[12] }, { 0, 0, 1 }))
-    t.eq(sheet:extrude_faces(6).faces, bs.Solid.extrude(outline, XY, 6).faces)
-    t.eq(bs.Workplane.xz():face(outline):solid().faces, 1)
+    t.eq(sheet:extrude_faces(6).face_count, bs.Solid.extrude(outline, XY, 6).face_count)
+    t.eq(bs.Solid.face(outline, bs.Frame.xz()).face_count, 1)
   end)
 
   t.test("a face is pushed and pulled, solids split, rounds and bevels remade", function()
     local box = bs.Solid.cuboid(40, 20, 10)
-    local top = box:select_face(bs.Selector.max(bs.Axis.Z))
+    local top = box:faces():max(bs.Z):one()
     local taller = box:push_pull(top, 6)
-    t.eq(taller.faces, 6)
+    t.eq(taller.face_count, 6)
     t.ok(taller:is_watertight())
-    t.eq(box:push_pull(top, -4).faces, 6)
+    t.eq(box:push_pull(top, -4).face_count, 6)
     local spring = bs.Solid.coil(bs.Profile.circle(1):translate(10, 0), { { 0, 0, 0 }, { 0, 0, 1 } }, 4, 2)
     t.ok(spring:is_watertight())
     local pipe = bs.Solid.pipe(bs.SweepPath.at({ 0, 0, 0 }):line_to({ 0, 0, 10 }), 2, 0.5)
     t.ok(pipe:is_watertight())
-    t.eq(pipe.faces, 6, "two walls outside, two in the bore, two ends")
+    t.eq(pipe.face_count, 6, "two walls outside, two in the bore, two ends")
     local halves = box:split_by_plane({ { 10, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } })
     t.eq(#halves, 2)
-    t.eq(halves[1].faces, 6)
-    t.eq(halves[2].faces, 6)
+    t.eq(halves[1].face_count, 6)
+    t.eq(halves[2].face_count, 6)
     t.eq(#box:lumps(), 1)
     t.raises(function() box:split_by_plane({ { 0, 0, 50 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }) end,
       "split_by_plane: the plane does not cross")
@@ -1030,55 +1448,65 @@ return function(t)
     local parts = box:split(slab)
     t.ok(#parts >= 2, "a box split by a slab through it is at least two bodies, got " .. #parts)
     local can = bs.Solid.cylinder(5, 10)
-    local caps = { [can:select_face(bs.Selector.max(bs.Axis.Z))] = true, [can:select_face(bs.Selector.min(bs.Axis.Z))] = true }
+    local caps = { [can:faces():max(bs.Z):one()] = true, [can:faces():min(bs.Z):one()] = true }
     local wall
     for i = 0, 2 do if not caps[i] then wall = i end end
     local fatter = can:push_pull(wall, 2)
     t.ok(fatter:is_watertight())
-    t.eq(fatter.faces, 3)
+    t.eq(fatter.face_count, 3)
     local block = bs.Solid.cuboid(30, 20, 12)
     local edge
-    for _, e in ipairs(block.edges) do
+    for _, e in ipairs(block.edge_rows) do
       if edge == nil and e.is_line and math.abs(e.direction[1]) > 0.99 then edge = e.index end
     end
     local rounded = block:fillet({ edge }, 2)
     local band = count_faces(rounded, "cylinder")[1]
-    t.eq(rounded:refillet(band, 3).faces, 7)
-    t.eq(rounded:unfillet(band).faces, 6)
+    t.eq(rounded:refillet(band, 3).face_count, 7)
+    t.eq(rounded:unfillet(band).face_count, 6)
     local walls = bs.Solid.extrude_open(bs.Profile.rect(20, 10), XY, 8)
     local thick = walls:thicken(1)
     t.ok(thick:is_watertight())
-    t.eq(thick.faces, 16)
+    t.eq(thick.face_count, 16)
     t.raises(function() walls:thicken(0) end, "^thicken: ")
     local bevelled = block:chamfer({ edge }, 2)
     local bevel
-    for i = 0, bevelled.faces - 1 do
+    for i = 0, bevelled.face_count - 1 do
       local nz = math.floor(bevelled:face_frame(i)[12] * 1e6 + 0.5) / 1e6
       if bevel == nil and bevelled:face_kind(i) == "plane" and nz ~= 0 and nz ~= 1 and nz ~= -1 then bevel = i end
     end
     t.ok(bevel, "a bevel face")
-    t.eq(bevelled:rechamfer(bevel, 3).faces, 7)
-    t.eq(bevelled:unchamfer(bevel).faces, 6)
+    t.eq(bevelled:rechamfer(bevel, 3).face_count, 7)
+    t.eq(bevelled:unchamfer(bevel).face_count, 6)
     local joined = box:join(box:face_sheet(top):extrude_faces(6))
-    t.eq(joined.faces, 10)
-    t.eq(joined:merge_flush().faces, 6)
-    t.eq(box:join(box:face_sheet(top):extrude_faces(6), 0.05, nil, true).faces, 6, "merged as it joins")
+    t.eq(joined.face_count, 10)
+    t.eq(joined:merge_flush().face_count, 6)
+    t.eq(box:join(box:face_sheet(top):extrude_faces(6), 0.05, nil, true).face_count, 6, "merged as it joins")
   end)
 
   t.test("an open profile closes with a line back to its start", function()
     local ell = bs.Profile.path({ 0, 0 }):line_to(10, 0):line_to(10, 5):end_open()
-    t.eq(bs.Solid.extrude_open(ell, XY, 2).faces, 2)
-    t.eq(bs.Solid.extrude_open(ell:close_loop(), XY, 2).faces, 3)
+    t.eq(bs.Solid.extrude_open(ell, XY, 2).face_count, 2)
+    t.eq(bs.Solid.extrude_open(ell:close_loop(), XY, 2).face_count, 3)
   end)
 
   t.test("open profiles chain into one, in any order and either way round", function()
     local function side(a, b) return bs.Profile.path(a):line_to(b[1], b[2]):end_open() end
     local rect = bs.Profile.chain({ side({ 0, 0 }, { 10, 0 }), side({ 10, 5 }, { 0, 5 }), side({ 0, 0 }, { 0, 5 }),
       side({ 10, 0 }, { 10, 5 }) })
-    t.eq(bs.Solid.extrude(rect, XY, 2).faces, 6)
-    t.eq(bs.Solid.extrude_open(bs.Profile.chain({ side({ 0, 0 }, { 10, 0 }), side({ 10, 5 }, { 10, 0 }) }), XY, 2).faces, 2)
+    t.eq(bs.Solid.extrude(rect, XY, 2).face_count, 6)
+    t.eq(bs.Solid.extrude_open(bs.Profile.chain({ side({ 0, 0 }, { 10, 0 }), side({ 10, 5 }, { 10, 0 }) }), XY, 2).face_count, 2)
     local e = t.raises(function() bs.Profile.chain({ side({ 0, 0 }, { 1, 0 }), side({ 5, 5 }, { 6, 5 }) }) end)
     t.eq(e.message, "chain: piece 1 does not meet the others")
+  end)
+
+  t.test("bezier_segments names each Bezier's segment; a split arc repeats its index", function()
+    local circle = bs.Profile.arc({ 0, 0 }, 2, 0, pi * 1.5)
+    local segs = circle:bezier_segments()
+    t.eq(#segs, #circle:beziers() / 16)
+    t.eq(#segs, 3, "a three-quarter arc splits into three Beziers")
+    for i = 1, #segs do t.eq(segs[i], segs[1], "one arc: one segment") end
+    local tri = bs.Profile.polyline({ { 0, 0 }, { 4, 0 }, { 4, 3 } }, true)
+    t.eq(table.concat(tri:bezier_segments(), ","), "0,1,2")
   end)
 
   t.test("sketch curves are profiles that draw as beziers", function()
@@ -1109,7 +1537,7 @@ return function(t)
     t.ok(all_near({ on_front[1], on_front[2], on_front[3], on_front[13], on_front[14], on_front[15] }, { 1, -5, 2, 4, -5, 6 }, 1e-9))
     t.ok(all_near(bs.Profile.from_beziers(flat, false):beziers(), flat, 1e-9))
     local again = bs.Solid.extrude(bs.Profile.from_beziers(flat), XY, 1)
-    for i = 0, again.faces - 1 do
+    for i = 0, again.face_count - 1 do
       local kind = again:face_kind(i)
       t.ok(kind == "cylinder" or kind == "plane", kind)
     end
@@ -1217,7 +1645,7 @@ return function(t)
 
     t.test("document: a probe reads through the results and leaves the document", function()
       local doc = holed()
-      t.eq(doc:result_solid("cut").faces, 7)
+      t.eq(doc:result_solid("cut").face_count, 7)
       local saved, revision = doc:save(), doc:revision()
       local got = doc:probe(set("pin", '{"at": [50, 0, -15]}'), { "cut" }, function(statuses)
         local cut
@@ -1225,12 +1653,12 @@ return function(t)
           if r:find('"id": "cut"', 1, true) then cut = r end
         end
         t.ok(cut and cut:find('"state": "ok"', 1, true), statuses)
-        t.eq(doc:result_solid("cut").faces, 6, "the probe's cut: the pin moved clear")
+        t.eq(doc:result_solid("cut").face_count, 6, "the probe's cut: the pin moved clear")
         t.raises(function() doc:apply('{"op": "remove", "id": "cut"}') end, "a probe is open")
         return "body"
       end)
       t.eq(got, "body")
-      t.eq(doc:result_solid("cut").faces, 7, "the document's cut again")
+      t.eq(doc:result_solid("cut").face_count, 7, "the document's cut again")
       t.eq(doc:save(), saved)
       t.eq(doc:revision(), revision)
       t.raises(function() doc:probe(set("pin", '{"r": 1}'), { "cut" }, function() error("dropped", 0) end) end, "^dropped$")
@@ -1316,7 +1744,7 @@ return function(t)
   t.test("colours are set, read back and inherited", function()
     local block = bs.Solid.cuboid(10, 10, 10)
     t.eq(block.colour, nil)
-    local top = block:select_face(bs.Selector.max(bs.Axis.Z))
+    local top = block:faces():max(bs.Z):one()
     local painted = block:coloured("#cc9966"):coloured({ 0.2, 0.4, 1 }, top)
     t.ok(all_near(painted.colour, { 0.8, 0.6, 0.4 }, 1e-12))
     t.ok(all_near(painted:face_colour(top), { 0.2, 0.4, 1 }, 1e-12))
@@ -1354,7 +1782,7 @@ return function(t)
     t.eq(cube:edge_colour(0), nil)
     t.eq(#cube:edge_polyline_colours(), 0, "no edge paint: nothing to colour")
     local all_gold = cube:edges_coloured("#cc9966")
-    local two = all_gold:edges_coloured({ 0.2, 0.4, 1 }, { cube.edges[1], 5 })
+    local two = all_gold:edges_coloured({ 0.2, 0.4, 1 }, { cube.edge_rows[1], 5 })
     t.ok(all_near(two:edge_colour(5), { 0.2, 0.4, 1 }, 1e-12), "the edge's own")
     t.ok(all_near(two:edge_colour(1), { 0.8, 0.6, 0.4 }, 1e-12), "the all-edges colour")
     t.ok(all_near(two:translate(1, 0, 0):edge_colour(5), { 0.2, 0.4, 1 }, 1e-12))
@@ -1389,23 +1817,18 @@ return function(t)
       "edge_polyline_colours: tolerance must be positive and finite")
   end)
 
-  t.test("the Workplane chain mirrors the Rust one", function()
-    local plate = bs.Workplane.xy():extrude(plate_outline(), 6):solid()
-    local pin = bs.Workplane.from_solid(plate):faces(bs.Selector.max(bs.Axis.Z)):workplane():cylinder(4, 10):solid()
+  t.test("a pin sits on a face picked and framed directly", function()
+    local plate = bs.Solid.extrude(plate_outline(), XY, 6)
+    local pin = bs.Solid.cylinder(4, 10):place(plate:face_frame(plate:faces():max(bs.Z):one()))
     t.near(pin.bounds[1][3], 6, 1e-6, "the pin sits on the top face")
-    t.raises(function() bs.Workplane.xz():solid() end, "nothing was built")
-    t.raises(function() bs.Workplane.yz():translate(1, 0, 0) end, "holds no solid")
-    t.raises(function() bs.Workplane.xy():faces(bs.Selector.max(bs.Axis.Z)) end, "holds no solid")
-    t.eq(bs.Workplane.on(XY):cuboid(1, 1, 1):translate(1, 2, 3):solid().faces, 6)
-    t.ok(bs.Workplane.xy():revolve(bs.Profile.rect(2, 2):translate(5, 0), pi * 2):solid().faces > 0)
-    t.eq(bs.Workplane.xy():workplane().frame[1], 0, "workplane() with nothing picked is a no-op")
-    t.eq(getmetatable(bs.Workplane(XY)), bs.Workplane)
+    t.eq(bs.Solid.cuboid(1, 1, 1):translate(1, 2, 3).face_count, 6)
+    t.ok(bs.Solid.revolve(bs.Profile.rect(2, 2):translate(5, 0), { { 0, 0, 0 }, { 0, 1, 0 } }, pi * 2).face_count > 0)
   end)
 
   t.test("a Frame is built, checked and passed where twelve numbers go", function()
     t.ok(same(bs.Frame.xy():values(), XY))
-    t.ok(same(bs.Frame.xz():values(), bs.Workplane.xz().frame))
-    t.ok(same(bs.Frame.yz():values(), bs.Workplane.yz().frame))
+    t.ok(same(bs.Frame.xz():values(), { 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0 }))
+    t.ok(same(bs.Frame.yz():values(), { 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 }))
     t.eq(bs.Frame.xy()[12], 1, "frame[i] reads the twelve numbers")
     t.ok(bs.Frame.at({ 1, 2, 3 }, { 0, 0, 7 }) == bs.Frame.xy({ 1, 2, 3 }))
     t.ok(bs.Frame.at({ 0, 0, 0 }, { 0, -1, 0 }) == bs.Frame.xz())
@@ -1425,36 +1848,36 @@ return function(t)
     t.ok(tostring(bs.Frame.xy()):match("^Frame%(origin="))
     local lid = bs.Solid.extrude(bs.Profile.rect(10, 4), bs.Frame.xy({ 0, 0, 5 }), 2)
     t.ok(all_near(lid.bounds[1], { -5, -2, 5 }) and all_near(lid.bounds[2], { 5, 2, 7 }))
-    local wall = bs.Workplane.on(bs.Frame.xz({ 0, 3, 0 })):extrude(bs.Profile.rect(10, 4), 1):solid()
+    local wall = bs.Solid.extrude(bs.Profile.rect(10, 4), bs.Frame.xz({ 0, 3, 0 }), 1)
     t.near(wall.bounds[1][2], 2, 1e-9)
     t.near(wall.bounds[2][2], 3, 1e-9)
-    local top = bs.Frame.of(lid:face_frame(lid:select_face(bs.Selector.max(bs.Axis.Z))))
+    local top = bs.Frame.of(lid:face_frame(lid:faces():max(bs.Z):one()))
     t.near(top.origin[3], 7, 1e-9)
     t.ok(all_near(top.z, { 0, 0, 1 }))
     -- Four triples go wherever twelve numbers do.
-    t.eq(bs.Solid.extrude(bs.Profile.rect(1, 1), { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, 1).faces, 6)
+    t.eq(bs.Solid.extrude(bs.Profile.rect(1, 1), { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, 1).face_count, 6)
     t.raises(function() bs.Solid.extrude(bs.Profile.rect(1, 1), { 0, 0, 0 }, 1) end, "frame: expected 12 numbers, got 3")
   end)
 
   t.test("sweep, loft, taper and open sheets", function()
     local sp = bs.SweepPath.at({ 0, 0, 0 }):line_to({ 0, 0, 20 }):arc({ 10, 0, 20 }, { 0, 1, 0 }, pi / 2)
-    t.ok(bs.Solid.sweep(bs.Profile.circle(2), XY, sp).faces > 0)
-    t.ok(bs.Solid.sweep_open(bs.Profile.path({ -2, 0 }):line_to(2, 0):end_open(), XY, sp).faces > 0)
+    t.ok(bs.Solid.sweep(bs.Profile.circle(2), XY, sp).face_count > 0)
+    t.ok(bs.Solid.sweep_open(bs.Profile.path({ -2, 0 }):line_to(2, 0):end_open(), XY, sp).face_count > 0)
     sp:close()
     sp:close()
     t.raises(function() sp:line_to({ 1, 1, 1 }) end, "sweep_path: closed")
     t.raises(function() bs.Solid.sweep(bs.Profile.circle(2), XY, sp) end, "sweep_path: closed")
     local up = { 0, 0, 10, 1, 0, 0, 0, 1, 0, 0, 0, 1 }
-    t.ok(bs.Solid.loft(bs.Profile.rect(10, 10), XY, bs.Profile.polygon({ { -2, -3 }, { 3, -2 }, { 2, 3 }, { -3, 2 } }), up).faces > 0)
+    t.ok(bs.Solid.loft(bs.Profile.rect(10, 10), XY, bs.Profile.polygon({ { -2, -3 }, { 3, -2 }, { 2, 3 }, { -3, 2 } }), up).face_count > 0)
     t.ok(bs.Solid.loft_open(bs.Profile.path({ 0, 0 }):line_to(10, 0):end_open(), XY,
-      bs.Profile.path({ 0, 0 }):line_to(10, 0):end_open(), up).faces > 0)
-    t.eq(bs.Solid.extrude_tapered(bs.Profile.rect(10, 10), XY, 5, 0.1).faces, 6)
+      bs.Profile.path({ 0, 0 }):line_to(10, 0):end_open(), up).face_count > 0)
+    t.eq(bs.Solid.extrude_tapered(bs.Profile.rect(10, 10), XY, 5, 0.1).face_count, 6)
     local sheet = bs.Solid.extrude_open(bs.Profile.path({ 0, 0 }):line_to(10, 0):end_open(), XY, 5)
-    t.ok(sheet.faces >= 1)
-    t.ok(bs.Solid.extrude_open_tapered(bs.Profile.path({ 0, 0 }):line_to(10, 0):end_open(), XY, 5, 0.1).faces >= 1)
-    t.ok(sheet:extrude_faces(2).faces > sheet.faces)
-    t.ok(bs.Solid.revolve_open(bs.Profile.path({ 5, 0 }):line_to(6, 0):end_open(), { { 0, 0, 0 }, { 0, 1, 0 } }, pi).faces >= 1)
-    t.ok(bs.Solid.revolve(bs.Profile.rect(2, 2):translate(5, 0), { 0, 0, 0, 0, 1, 0 }, pi).faces > 0)
+    t.ok(sheet.face_count >= 1)
+    t.ok(bs.Solid.extrude_open_tapered(bs.Profile.path({ 0, 0 }):line_to(10, 0):end_open(), XY, 5, 0.1).face_count >= 1)
+    t.ok(sheet:extrude_faces(2).face_count > sheet.face_count)
+    t.ok(bs.Solid.revolve_open(bs.Profile.path({ 5, 0 }):line_to(6, 0):end_open(), { { 0, 0, 0 }, { 0, 1, 0 } }, pi).face_count >= 1)
+    t.ok(bs.Solid.revolve(bs.Profile.rect(2, 2):translate(5, 0), { 0, 0, 0, 0, 1, 0 }, pi).face_count > 0)
     t.eq(getmetatable(bs.SweepPath({ 0, 0, 0 })), bs.SweepPath)
   end)
 
@@ -1514,7 +1937,7 @@ return function(t)
     -- A cylinder's rims are circles of its radius about a cap centre, in a unit frame, a whole turn each.
     local cyl = bs.Solid.cylinder(5, 3)
     local rims = {}
-    for _, e in ipairs(cyl.edges) do if e.kind == "circle" then rims[#rims + 1] = e.curve end end
+    for _, e in ipairs(cyl.edge_rows) do if e.kind == "circle" then rims[#rims + 1] = e.curve end end
     t.ok(#rims >= 2)
     for _, c in ipairs(rims) do
       t.ok(getmetatable(c) == bs.Curve)
@@ -1535,7 +1958,7 @@ return function(t)
       t.ok(tostring(c):find("^Curve%('circle', origin=%(") ~= nil)
     end
     -- A cuboid's edges are lines: `origin + x` is the far end, both ends its own vertices.
-    for _, e in ipairs(bs.Solid.cuboid(2, 4, 6).edges) do
+    for _, e in ipairs(bs.Solid.cuboid(2, 4, 6).edge_rows) do
       local c = e.curve
       t.eq(c.kind, "line")
       t.eq(c.t0, 0)
@@ -1558,7 +1981,7 @@ return function(t)
     local square = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } }
     local loop = bs.Solid.extrude(bs.Profile.spline(square, 3, nil, true), XY, 2)
     local splines = {}
-    for _, e in ipairs(loop.edges) do if e.kind == "nurbs" then splines[#splines + 1] = e.curve end end
+    for _, e in ipairs(loop.edge_rows) do if e.kind == "nurbs" then splines[#splines + 1] = e.curve end end
     t.ok(#splines > 0)
     for _, c in ipairs(splines) do
       t.eq(c.kind, "nurbs")
@@ -1570,7 +1993,7 @@ return function(t)
     end
     -- A kernel shape's edges all have an exact curve.
     for _, solid in ipairs({ cyl, loop, bs.Solid.sphere(2) }) do
-      for _, e in ipairs(solid.edges) do t.ok(e.curve ~= nil) end
+      for _, e in ipairs(solid.edge_rows) do t.ok(e.curve ~= nil) end
     end
   end)
 
@@ -1586,7 +2009,7 @@ return function(t)
     t.ok(getmetatable(found) == bs.Intersection)
     t.ok(#found.chains > 0)
     t.ok(phases.mesh)
-    local faces = tube.faces
+    local faces = tube.face_count
     for _, c in ipairs(found.chains) do
       t.ok(c.faces[1] ~= c.faces[2] and c.faces[1] < faces and c.faces[2] < faces)
       t.ok(c.curve ~= nil)
@@ -1681,7 +2104,7 @@ return function(t)
     for _, c in ipairs(found.chains) do
       t.ok(getmetatable(c) == bs.Chain)
       t.ok(type(c.closed) == "boolean" and type(c.tangent) == "boolean")
-      t.ok(c.faces[1] >= 0 and c.faces[1] < a.faces and c.faces[2] >= 0 and c.faces[2] < b.faces)
+      t.ok(c.faces[1] >= 0 and c.faces[1] < a.face_count and c.faces[2] >= 0 and c.faces[2] < b.face_count)
       t.ok(#c.points >= 2 and #c.points[1] == 3)
       for _, p in ipairs(c.points) do t.ok(off_a(p) < 50 * tol and off_b(p) < 50 * tol) end
       if c.curve ~= nil then
@@ -1710,7 +2133,7 @@ return function(t)
     t.ok(#shared.overlaps >= 1)
     local o = shared.overlaps[1]
     t.ok(getmetatable(o) == bs.Overlap)
-    t.ok(o.faces[1] >= 0 and o.faces[1] < lower.faces and o.faces[2] >= 0 and o.faces[2] < upper.faces)
+    t.ok(o.faces[1] >= 0 and o.faces[1] < lower.face_count and o.faces[2] >= 0 and o.faces[2] < upper.face_count)
     t.ok(#o.loops >= 1)
     for _, ring in ipairs(o.loops) do
       t.ok(#ring >= 3)
@@ -1754,7 +2177,7 @@ return function(t)
     t.ok(#hit.positions > 0 and #hit.positions[1] == 3)
     t.ok(#hit.normals == #hit.positions)
     local overlap = hit:solid()
-    t.ok(getmetatable(overlap) == bs.Solid and overlap.faces > 0)
+    t.ok(getmetatable(overlap) == bs.Solid and overlap.face_count > 0)
     local stats1 = collider.stats
     t.eq(stats1.considered, 1)
     t.ok(stats1.confirmed + stats1.closed_form + stats1.meshed >= 1)
@@ -1776,7 +2199,7 @@ return function(t)
     collider:close()
     t.eq(#hits, 1)
     local overlap = hits[1]:solid()
-    t.ok(overlap.faces > 0)
+    t.ok(overlap.face_count > 0)
   end)
 
   t.test("the collider refuses a part that is not a closed solid", function()
@@ -2237,7 +2660,7 @@ return function(t)
 
   -- The face of body `body` whose reading at `p` lies at `p`.
   local function thickness_face_holding(gauge, solid, body, p)
-    for f = 0, solid.faces - 1 do
+    for f = 0, solid.face_count - 1 do
       local r = gauge:thickness_at(body, f, p, 100, 0.5)
       if r and near_point(r.point, p, 1e-9) then return f end
     end
@@ -2298,7 +2721,7 @@ return function(t)
     for i, tri in ipairs(m.triangles) do
       t.eq(#tri, 3)
       for _, k in ipairs(tri) do t.ok(k >= 0 and k < #m.positions, "index in range") end
-      t.ok(m.faces[i] >= 0 and m.faces[i] < plate.faces)
+      t.ok(m.faces[i] >= 0 and m.faces[i] < plate.face_count)
     end
     local rows = g:thickness(100, 0.5)
     t.eq(#rows, #m.positions)
@@ -2512,13 +2935,13 @@ return function(t)
     t.eq(r.kind_a, "edge")
     t.eq(r.kind_b, "edge")
     t.eq(type(r.edge_a), "number")
-    for _, seg in ipairs(a.edges[r.edge_a + 1].segments) do
+    for _, seg in ipairs(a.edge_rows[r.edge_a + 1].segments) do
       for _, p in ipairs(seg) do
         t.ok(math.abs(p[1] - 1) <= 2e-3 and math.abs(p[2] - 1) <= 2e-3, "edge_a's point " .. table.concat(p, ", "))
       end
     end
     t.eq(type(r.edge_b), "number")
-    t.ok(r.edge_b < #b.edges, "edge_b " .. r.edge_b)
+    t.ok(r.edge_b < #b.edge_rows, "edge_b " .. r.edge_b)
 
     -- A ball whose surface sits 0.2 off the box's x = 1, y = 1 edge: side a an edge, side b a
     -- face, the row as `Solid:closest` names the same pair.
@@ -2590,7 +3013,7 @@ return function(t)
     t.eq(#lenses, 1)
     t.eq(getmetatable(lenses[1]), bs.Profile)
     -- Four arcs (each circle's own seam stays a join) between two caps.
-    t.eq(bs.Solid.extrude(lenses[1], XY, 1).faces, 6)
+    t.eq(bs.Solid.extrude(lenses[1], XY, 1).face_count, 6)
     t.eq(#a:common(b:translate(100, 0)), 0)
     t.raises(function() a:common(b, -1) end, "profile_common: tolerance must be positive and finite")
   end)
@@ -2616,12 +3039,12 @@ return function(t)
   t.test("a face tells its round radius and chamfer distance", function()
     local cube = bs.Solid.cuboid(10, 10, 10)
     local vertical = {}
-    for _, e in ipairs(cube.edges) do
+    for _, e in ipairs(cube.edge_rows) do
       if e.is_line and math.abs(e.direction[3]) > 0.99 then vertical[#vertical + 1] = e end
     end
     local rounded = cube:fillet(vertical, 1.5)
     local zero, round, other = 0, 0, 0
-    for f = 0, rounded.faces - 1 do
+    for f = 0, rounded.face_count - 1 do
       local r = rounded:face_round_radius(f)
       if r == 0 then zero = zero + 1 elseif math.abs(r - 1.5) < 1e-9 then round = round + 1 else other = other + 1 end
       t.eq(rounded:face_chamfer_distance(f), 0)
@@ -2630,7 +3053,7 @@ return function(t)
     t.eq(round, 4, "one round a vertical edge")
     local bevelled = cube:chamfer(vertical, 2.0)
     local bevels = 0
-    for f = 0, bevelled.faces - 1 do
+    for f = 0, bevelled.face_count - 1 do
       if math.abs(bevelled:face_chamfer_distance(f) - 2.0) < 1e-9 then bevels = bevels + 1 end
       t.eq(bevelled:face_round_radius(f), 0)
     end
@@ -2689,9 +3112,9 @@ return function(t)
 
   t.test("split_sheet cuts a sheet along a solid's boundary", function()
     local sheet = bs.Solid.extrude_open(bs.Profile.rect(40, 40), XY, 20)
-    t.eq(sheet.faces, 4)
+    t.eq(sheet.face_count, 4)
     local tool = bs.Solid.cuboid(10, 10, 10):translate(20, 0, 10)
-    t.ok(sheet:split_sheet(tool).faces > sheet.faces, "the straddled wall comes out in more than one piece")
+    t.ok(sheet:split_sheet(tool).face_count > sheet.face_count, "the straddled wall comes out in more than one piece")
     local reported = {}
     sheet:split_sheet(tool, 0.05, function(phase, done, total) reported[#reported + 1] = { phase, done, total } end)
     t.ok(#reported > 0)
@@ -2703,7 +3126,7 @@ return function(t)
     local rect = bs.Profile.rect(80, 40)
     local between = bs.Solid.extrude_between(rect, XY, 0, bs.Slant.flat(6))
     local plain = bs.Solid.extrude(rect, XY, 6)
-    t.eq(between.faces, plain.faces)
+    t.eq(between.face_count, plain.face_count)
     t.ok(same(between.bounds[1], plain.bounds[1]) and same(between.bounds[2], plain.bounds[2]))
     local flat = bs.Slant.of_plane(XY, { 0, 0, 6 }, { 0, 0, 1 })
     t.eq(getmetatable(flat), bs.Slant)
@@ -2720,7 +3143,7 @@ return function(t)
     t.eq(sloped:is_watertight(), true)
     t.raises(function() bs.Solid.extrude_between(rect, XY, 0, bs.Slant.new(6, { 0.25, 0 })) end, "^extrude_between: ")
     local walls = bs.Solid.extrude_open_between(shifted, XY, 0, bs.Slant.new(6, { 0.25, 0 }))
-    t.eq(walls.faces, bs.Solid.extrude_open(shifted, XY, 6).faces)
+    t.eq(walls.face_count, bs.Solid.extrude_open(shifted, XY, 6).face_count)
     t.eq(walls:is_watertight(), false)
     t.eq(tostring(bs.Slant.new(6, { 0.25, 0 })), "Slant(6, (0.25, 0))")
   end)
@@ -2728,31 +3151,30 @@ return function(t)
   t.test("faces are made, taken, dropped and trimmed; profiles rounded and followed", function()
     local square = bs.Profile.rect(20, 20)
     local sheet = bs.Solid.face(square, XY)
-    t.eq(sheet.faces, 1)
-    t.eq(bs.Workplane.xy():face(square):solid().faces, 1)
+    t.eq(sheet.face_count, 1)
     local peg = bs.Solid.extrude(bs.Profile.circle(4), { 0, 0, -6, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 12)
     local holed = sheet:trim(peg)
     local disc = sheet:trim(peg, "inside")
-    t.eq(holed.faces + disc.faces, sheet.faces * 2)
+    t.eq(holed.face_count + disc.face_count, sheet.face_count * 2)
     t.ok(holed.bounds[2][1] > 9.9 and disc.bounds[2][1] < 4.1, "outside keeps the square, inside the disc")
     local reported = {}
-    t.eq(sheet:trim(peg, "inside", 0.05, function(phase) reported[#reported + 1] = phase end).faces, disc.faces)
+    t.eq(sheet:trim(peg, "inside", 0.05, function(phase) reported[#reported + 1] = phase end).face_count, disc.face_count)
     t.ok(#reported > 0)
     t.raises(function() sheet:trim(peg:translate(100, 0, 0), "inside") end, "trim: nothing of the sheet lies inside the tool")
     t.raises(function() sheet:trim(peg, "both") end, "keep must be 'outside' or 'inside', not 'both'")
     local plate = bs.Solid.extrude(square, XY, 6)
-    local top = plate:select_face(bs.Selector.max(bs.Axis.Z))
-    t.eq(plate:face_sheet(top).faces, 1)
-    t.eq(plate:drop_faces({ 0, 1 }).faces, plate.faces - 2)
+    local top = plate:faces():max(bs.Z):one()
+    t.eq(plate:face_sheet(top).face_count, 1)
+    t.eq(plate:drop_faces({ 0, 1 }).face_count, plate.face_count - 2)
     t.raises(function() plate:face_sheet(6) end, "face_sheet: no face 6 %-%- the solid has 6 %(0 to 5%)")
-    t.eq(bs.Solid.extrude(square:round(2), XY, 1).faces, 10)
-    t.eq(bs.Solid.extrude(square:round(2, { 1 }), XY, 1).faces, 7)
-    t.eq(bs.Solid.extrude(square:round(2, {}), XY, 1).faces, 6, "nothing picked, nothing rounded")
+    t.eq(bs.Solid.extrude(square:round(2), XY, 1).face_count, 10)
+    t.eq(bs.Solid.extrude(square:round(2, { 1 }), XY, 1).face_count, 7)
+    t.eq(bs.Solid.extrude(square:round(2, {}), XY, 1).face_count, 6, "nothing picked, nothing rounded")
     t.raises(function() square:round(30) end, "round: the radius 30 does not fit corner 0")
     local wave = bs.Profile.path({ 0, 0 }):bezier_to({ 20, 0 }, { 20, 20 }, { 40, 10 }):end_open()
     local along = bs.SweepPath.along(wave, XY, 0.01)
     local tube = bs.Solid.sweep(bs.Profile.circle(1), { 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 }, along)
-    t.ok(tube.faces > 2 and tube.bounds[2][1] > 40 and tube.bounds[2][1] < 41, "a tube to the end of the curve")
+    t.ok(tube.face_count > 2 and tube.bounds[2][1] > 40 and tube.bounds[2][1] < 41, "a tube to the end of the curve")
     along:close()
     t.raises(function() bs.SweepPath.along(wave, XY, -1) end, "along: the tolerance must be positive and finite")
   end)
@@ -2767,24 +3189,24 @@ return function(t)
     t.near(hi[3], 8, 1e-6)
     local e = t.raises(function() bs.Solid.revolve_in_plane(plate, XY, { -6, 0 }, { -6, 1 }, 1) end)
     t.eq(e.message, "revolve_in_plane: the profile crosses the axis")
-    t.eq(bs.Solid.revolve_open_in_plane(bs.Profile.path({ 5, 0 }):line_to(5, 10):end_open(), XY, { 0, 0 }, { 0, 1 }, pi).faces, 1)
-    t.eq(bs.Solid.extrude(bs.Profile.from_loops({ bs.Profile.circle(4), bs.Profile.rect(30, 30) }), XY, 2).faces, 8)
+    t.eq(bs.Solid.revolve_open_in_plane(bs.Profile.path({ 5, 0 }):line_to(5, 10):end_open(), XY, { 0, 0 }, { 0, 1 }, pi).face_count, 1)
+    t.eq(bs.Solid.extrude(bs.Profile.from_loops({ bs.Profile.circle(4), bs.Profile.rect(30, 30) }), XY, 2).face_count, 8)
     e = t.raises(function() bs.Profile.from_loops({ bs.Profile.rect(30, 30), bs.Profile.circle(4):translate(100, 0) }) end)
     t.eq(e.message, "from_loops: loop 1 lies outside loop 0")
   end)
 
   t.test("a regular polygon and a spline, open and closed", function()
-    t.eq(bs.Solid.extrude(bs.Profile.regular_polygon({ 0, 0 }, 10, 6), XY, 2).faces, 8)
+    t.eq(bs.Solid.extrude(bs.Profile.regular_polygon({ 0, 0 }, 10, 6), XY, 2).face_count, 8)
     local square = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } }
     local loop = bs.Solid.extrude(bs.Profile.spline(square, 3, nil, true), XY, 2)
-    t.eq(loop.faces, 3)
+    t.eq(loop.face_count, 3)
     t.ok(loop:is_watertight())
-    t.eq(bs.Solid.extrude_open(bs.Profile.spline(square, 3, { 1, 2, 2, 1 }), XY, 2).faces, 1)
+    t.eq(bs.Solid.extrude_open(bs.Profile.spline(square, 3, { 1, 2, 2, 1 }), XY, 2).face_count, 1)
     local e = t.raises(function() bs.Profile.regular_polygon({ 0, 0 }, 10, 2) end)
     t.eq(e.message, "profile_regular_polygon: a polygon has at least 3 sides, not 2")
     -- A five-pointed star: ten walls and two caps.
     local star = bs.Solid.extrude(bs.Profile.star({ 0, 0 }, 10, 4, 5), XY, 2)
-    t.eq(star.faces, 12)
+    t.eq(star.face_count, 12)
     t.ok(star:is_watertight())
     e = t.raises(function() bs.Profile.star({ 0, 0 }, 10, 10, 5) end)
     t.eq(e.message, "profile_star: the inner radius must be under the outer")
@@ -2808,7 +3230,7 @@ return function(t)
     local ring = bs.Solid.extrude(word[3], XY, 2)
     t.ok(ring:is_watertight())
     local spline = false
-    for _, edge in ipairs(ring.edges) do
+    for _, edge in ipairs(ring.edge_rows) do
       if edge.kind == "nurbs" then spline = true end
     end
     t.ok(spline)
@@ -2821,7 +3243,7 @@ return function(t)
       local bytes = file:read("*a")
       file:close()
       local by_bytes = bs.Profile.text("g", 10, nil, nil, nil, nil, nil, bytes)
-      t.eq(bs.Solid.extrude(by_bytes[1], XY, 1).faces, bs.Solid.extrude(unknown[1], XY, 1).faces)
+      t.eq(bs.Solid.extrude(by_bytes[1], XY, 1).face_count, bs.Solid.extrude(unknown[1], XY, 1).face_count)
     end
     t.eq(#bs.Profile.text("", 10), 0)
     local e = t.raises(function() bs.Profile.text("x", 0) end)
@@ -2973,7 +3395,7 @@ return function(t)
     views = nil
     positions, indices = nil, nil
     for _ = 1, 3 do collectgarbage() end
-    t.eq(bs.Solid.cuboid(1, 1, 1).faces, 6, "the library is fine after the collector freed everything")
+    t.eq(bs.Solid.cuboid(1, 1, 1).face_count, 6, "the library is fine after the collector freed everything")
   end)
 
   t.test("a progress callback that raises fails the call, not the process", function()
@@ -2987,28 +3409,59 @@ return function(t)
     end, "stop here")
     t.eq(calls, 1, "the callback is not called again once it raised")
     t.ok(not is_build_error(e), "the callback's own error, not a BuildError")
-    t.eq(box:join(bs.Solid.cuboid(5, 5, 5):translate(5, 0, 0), 0.05).faces > 0, true)
+    t.eq(box:join(bs.Solid.cuboid(5, 5, 5):translate(5, 0, 0), 0.05).face_count > 0, true)
     -- Many calls with a callback: every callback slot is given back.
     for _ = 1, 50 do box:shell(1, { 0 }, 1e-6, function() end) end
-    t.ok(box:fillet({ 0 }, 1, 1e-6, function() end).faces > 6)
-    t.ok(bs.Solid.extrude_open(bs.Profile.rect(4, 4), XY, 2):thicken(1, 1e-6, function() end).faces > 0)
+    t.ok(box:fillet({ 0 }, 1, 1e-6, function() end).face_count > 6)
+    t.ok(bs.Solid.extrude_open(bs.Profile.rect(4, 4), XY, 2):thicken(1, 1e-6, function() end).face_count > 0)
     t.eq(#box:split_by_plane(bs.Frame.yz(), 0.05, function() end), 2)
     t.eq(#box:split(bs.Solid.cuboid(20, 20, 2), 0.05, function() end) >= 2, true)
-    t.eq(box:push_pull(0, 1, 0.05, function() end).faces, 6)
-    t.ok(box:cut(bs.Solid.cylinder(2, 20):translate(0, 0, -10), 0.05, function() end).faces > 6)
-    t.ok(box:common(bs.Solid.cuboid(5, 5, 5), 0.05, function() end).faces > 0)
+    t.eq(box:push_pull(0, 1, 0.05, function() end).face_count, 6)
+    t.ok(box:cut(bs.Solid.cylinder(2, 20):translate(0, 0, -10), 0.05, function() end).face_count > 6)
+    t.ok(box:common(bs.Solid.cuboid(5, 5, 5), 0.05, function() end).face_count > 0)
   end)
 
-  t.test("a placement moves a solid, rows or the flat column-major sixteen, and a scale is refused", function()
+  t.test("a placement moves a solid, rows or the flat column-major sixteen, and a scale is baked", function()
     local cube = bs.Solid.cuboid(2, 2, 2)
     local moved = bs.Solid.cuboid(2, 2, 2):_placed({ { 1, 0, 0, 10 }, { 0, 1, 0, 20 }, { 0, 0, 1, 30 }, { 0, 0, 0, 1 } }, "t")
     t.ok(all_near(moved.bounds[1], { 9, 19, 29 }, 1e-9))
     local flat = bs.Solid.cuboid(2, 2, 2):_placed({ 0, 1, 0, 0, -1, 0, 0, 0, 0, 0, 1, 0, 5, 0, 0, 1 }, "t")
     t.ok(all_near(flat.bounds[1], { 4, -1, -1 }, 1e-9) and all_near(flat.bounds[2], { 6, 1, 1 }, 1e-9))
     t.eq(cube:_placed({ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } }, "t"), cube, "the identity is itself")
+    local stretched = bs.Solid.cuboid(2, 2, 2):_placed({ { 2, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } }, "open: x")
+    t.ok(all_near(stretched.bounds[1], { -2, -1, -1 }, 1e-9) and all_near(stretched.bounds[2], { 2, 1, 1 }, 1e-9),
+      "a scale is baked into the geometry")
     t.raises(function()
-      bs.Solid.cuboid(2, 2, 2):_placed({ { 2, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 1, 0 }, { 0, 0, 0, 1 } }, "open: x")
-    end, "open: x: the placement scales or shears, which a brep cannot follow")
+      bs.Solid.cuboid(2, 2, 2):_placed({ { 1, 0, 0, 0 }, { 0, 1, 0, 0 }, { 0, 0, 0, 0 }, { 0, 0, 0, 1 } }, "open: x")
+    end, "^open: x: solid_transform: ")
+  end)
+
+  t.test("a scaled placement is baked into the geometry", function()
+    -- The same placements kept as block instances in the .3dm -- as defined, rotated, scaled,
+    -- mirrored: the scale is baked into the body, and each body comes out where Rhino's SAT
+    -- export baked it.
+    local path = t.fixture("crates/cadaclysm-acis/tests/fixtures/rhino/block-instances.3dm")
+    local sat = t.fixture("crates/cadaclysm-acis/tests/fixtures/rhino/block-instances.sat")
+    if not path or not sat then return end
+    local function volumes(solids)
+      local v = {}
+      for i, s in ipairs(solids) do v[i] = math.floor(s:mass().volume * 1000 + 0.5) / 1000 end
+      table.sort(v)
+      return v
+    end
+    local baked = bs.Solid.open_all(sat)
+    local solids = bs.Solid.open_all(path)
+    t.eq(#solids, 4)
+    t.ok(same(volumes(solids), volumes(baked)),
+      table.concat(volumes(solids), ", ") .. " vs " .. table.concat(volumes(baked), ", "))
+    for _, s in ipairs(solids) do
+      local found = false
+      for _, b in ipairs(baked) do
+        local sb, bb = s.bounds, b.bounds
+        if all_near(sb[1], bb[1], 1e-3) and all_near(sb[2], bb[2], 1e-3) then found = true end
+      end
+      t.ok(found, "a body where the SAT has one")
+    end
   end)
 
   -- ---- through the reader ----------------------------------------------------------
@@ -3052,21 +3505,23 @@ return function(t)
     local part = bs.Solid.from_node(scene, node)
     local again = bs.Solid.from_node(scene, node.index, false)
     scene:close()
-    t.eq(part.faces, plate.faces)
-    t.eq(again.faces, plate.faces, "the scene can close first")
-    t.ok(part:cut(bs.Solid.cylinder(2, 20):translate(-30, 0, -5)).faces > part.faces)
-    t.eq(bs.Solid.open(file).faces, plate.faces)
+    t.eq(part.face_count, plate.face_count)
+    t.eq(again.face_count, plate.face_count, "the scene can close first")
+    t.ok(part:cut(bs.Solid.cylinder(2, 20):translate(-30, 0, -5)).face_count > part.face_count)
+    t.eq(bs.Solid.open(file).face_count, plate.face_count)
     local all = bs.Solid.open_all(file)
     t.eq(#all, 1)
-    t.eq(all[1].faces, plate.faces)
+    t.eq(all[1].face_count, plate.face_count)
     local e = t.raises(function() bs.Solid.open(t.tmp("missing.stp")) end, "^open: ")
     t.ok(is_build_error(e))
     -- Two bodies: body= picks one, from zero.
     local two = t.tmp("two-bodies.stp")
     bs.write_step(two, { bs.Solid.cuboid(1, 1, 1), bs.Solid.cylinder(1, 3):translate(10, 0, 0) })
     t.eq(#bs.Solid.open_all(two), 2)
-    t.raises(function() bs.Solid.open(two) end, "holds 2 bodies: pass body= %(0 to 1%)")
-    local picked = { bs.Solid.open(two, 0).faces, bs.Solid.open(two, 1).faces }
+    local whole = bs.Solid.open(two)
+    t.eq(#whole:lumps(), 2, "several bodies open as their compound")
+    t.eq(whole.face_count, 9)
+    local picked = { bs.Solid.open(two, 0).face_count, bs.Solid.open(two, 1).face_count }
     table.sort(picked)
     t.eq(picked[1], 3)
     t.eq(picked[2], 6)
@@ -3087,7 +3542,7 @@ return function(t)
     f:close()
     t.raises(function() bs.Solid.open(sheet) end, "open: the %.scad file draws no B%-rep body")
     -- A cube is a B-rep only where the reader library was built with the kernel
-    -- (`cadaclysm-capi`'s `openscad-brep`); in the Reader flavour OpenSCAD is a mesh.
+    -- (`cadaclysm-capi`'s `openscad-brep`); in the formats flavour OpenSCAD is a mesh.
     local probe = cad.open_memory("cube(10);", "scad")
     local exact = probe.nodes[1].brep ~= nil
     probe:close()
@@ -3105,24 +3560,24 @@ return function(t)
     -- The box's top and +x side pushed together: 5 taller and 5 longer, each face found
     -- again after the other's push; a can's top and wall, taller and fatter.
     local box = bs.Solid.cuboid(40, 20, 10)
-    local top = box:select_face(bs.Selector.max(bs.Axis.Z))
-    local side = box:select_face(bs.Selector.max(bs.Axis.X))
+    local top = box:faces():max(bs.Z):one()
+    local side = box:faces():max(bs.X):one()
     local grown = box:push_pull({ top, side }, 5)
     t.ok(grown:is_watertight())
-    t.eq(grown.faces, 6)
+    t.eq(grown.face_count, 6)
     local lo, hi = grown.bounds[1], grown.bounds[2]
     t.near(hi[1] - lo[1], 45, 1e-6)
     t.near(hi[2] - lo[2], 20, 1e-6)
     t.near(hi[3] - lo[3], 15, 1e-6)
     local can = bs.Solid.cylinder(5, 10)
-    local cap, base = can:select_face(bs.Selector.max(bs.Axis.Z)), can:select_face(bs.Selector.min(bs.Axis.Z))
+    local cap, base = can:faces():max(bs.Z):one(), can:faces():min(bs.Z):one()
     local wall
-    for i = 0, can.faces - 1 do
+    for i = 0, can.face_count - 1 do
       if i ~= cap and i ~= base then wall = i end
     end
     local both = can:push_pull({ cap, wall }, 2)
     t.ok(both:is_watertight())
-    t.eq(both.faces, 3)
+    t.eq(both.face_count, 3)
     lo, hi = both.bounds[1], both.bounds[2]
     t.near(hi[3] - lo[3], 12, 1e-6)
     t.near(hi[1] - lo[1], 14, 0.05)
@@ -3159,7 +3614,7 @@ return function(t)
     t.eq(#mesh.open_edges, 0)
     t.eq(#mesh.folded_edges, 0)
     t.eq(#mesh.crossings, 0)
-    t.ok(mesh.min_angle > 0 and mesh.min_angle < 60, tostring(mesh.min_angle))
+    t.ok(mesh.min_angle > 0 and mesh.min_angle < math.pi / 3, tostring(mesh.min_angle))
     t.near(mesh.longest_edge, 80.22468448052632, 1e-9)
     t.ok(mesh.worst_triangle < mesh.triangle_count)
     for i = 0, mesh.triangle_count * 3 - 1 do
@@ -3357,7 +3812,7 @@ return function(t)
       plate:fem_mesh(0.05, 0, nil, function() error("stop here") end)
     end, "stop here")
     t.ok(err ~= nil)
-    t.eq(plate.faces, 12, "the library is fine after a callback raised")
+    t.eq(plate.face_count, 12, "the library is fine after a callback raised")
     plate:close()
   end)
 
@@ -3402,7 +3857,7 @@ return function(t)
     t.ok(#kept:msh_text() > 0)
     kept:free()
     box:close()
-    t.eq(bs.Solid.cuboid(1, 1, 1).faces, 6, "the library is fine after the collector freed everything")
+    t.eq(bs.Solid.cuboid(1, 1, 1).face_count, 6, "the library is fine after the collector freed everything")
   end)
 
   t.test("FemEdge:chains cuts the chain where runs says, turning the ABI's zero-based offsets into Lua's own slices", function()
@@ -3439,7 +3894,7 @@ return function(t)
     t.ok(bs.Solid.extrude(p, XY, 2):is_watertight())
     -- A conic with a quarter circle's weight.
     local q = bs.Profile.path({ 10, 0 }):conic_to(0, 10, { 10, 10 }, math.cos(pi / 4)):line_to(0, 0):line_to(10, 0):end_()
-    t.eq(bs.Solid.extrude(q, XY, 2).faces, 5)
+    t.eq(bs.Solid.extrude(q, XY, 2).face_count, 5)
     t.raises(function() bs.Profile.path({ 0, 0 }):conic_to(2, 0, { 1, 0 }, 1) end,
       "^path_conic_to: the control point lies on the chord$")
     t.raises(function() bs.Profile.path({ 0, 0 }):hyperbola_to(2, 0, { 1, 1 }, 1) end,
@@ -3835,7 +4290,7 @@ return function(t)
         "pair: joint 'shoulder' already has a pair" },
       { function() arm:pair("back", "orbital", bs.Frame.xy()) end,
         "pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, "
-        .. "spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)" },
+        .. "spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)" },
       { function() arm:pair("back", "screw", bs.Frame.xy()) end, "pair: a screw needs a non-zero pitch" },
       { function() arm:pair("back", "revolute", bs.Frame.xy(), { ranges = { { -1, 1 }, { -1, 1 } } }) end,
         "pair: 'revolute' has 1 freedoms, but 2 ranges were given" },
@@ -4133,7 +4588,7 @@ return function(t)
   -- asked: this wrapper once read `fillet(edge, 1)` as no edges.
   t.test("a list argument refuses one edge, face or corner, or a bad item, by name", function()
     local cube = bs.Solid.cuboid(10, 10, 10)
-    local edge = cube.edges[1]
+    local edge = cube.edge_rows[1]
     local cases = {
       { "fillet", "edges", true, function(x) return cube:fillet(x, 0.5) end },
       { "chamfer", "edges", true, function(x) return cube:chamfer(x, 0.5) end },
@@ -4172,8 +4627,8 @@ return function(t)
       says(t.raises(function() run({ -1 }) end), ("%s: %s[1] is not %s: -1"):format(call, param, item))
       says(t.raises(function() run({ 2 ^ 32 }) end), ("%s: %s[1] is not %s: 4294967296"):format(call, param, item))
     end
-    if cube:drop_faces({ 0, 1 }).faces ~= 4 then error("drop_faces({0, 1}) should leave 4 faces") end
-    if not (cube:fillet({ edge, 1 }, 0.5).faces > 6) then error("fillet({edge, 1}) should round two edges") end
+    if cube:drop_faces({ 0, 1 }).face_count ~= 4 then error("drop_faces({0, 1}) should leave 4 faces") end
+    if not (cube:fillet({ edge, 1 }, 0.5).face_count > 6) then error("fillet({edge, 1}) should round two edges") end
     -- An Edge inside a non-edge list names itself "an Edge", not its table repr.
     says(t.raises(function() cube:drop_faces({ edge }) end), "drop_faces: faces[1] is not an index: an Edge")
   end)
@@ -4183,7 +4638,7 @@ return function(t)
   -- refused by push_pull's own name, not the list checker's wording.
   t.test("push_pull's single face is a face index, or refused by name", function()
     local cube = bs.Solid.cuboid(10, 10, 10)
-    local edge = cube.edges[1]
+    local edge = cube.edge_rows[1]
     local function says(err, text)
       local message = type(err) == "table" and err.message or tostring(err)
       if message ~= text then error(("expected %q, got %q"):format(text, message), 2) end
@@ -4197,8 +4652,8 @@ return function(t)
     says(t.raises(function() cube:push_pull("abc", 1) end), message("'abc'"))
     says(t.raises(function() cube:push_pull(edge, 1) end), message("an Edge"))
     says(t.raises(function() cube:push_pull(nil, 1) end), message("nil"))
-    t.eq(cube:push_pull(0, 1).faces, 6)
-    t.eq(cube:push_pull({ 0 }, 1).faces, 6)
+    t.eq(cube:push_pull(0, 1).face_count, 6)
+    t.eq(cube:push_pull({ 0 }, 1).face_count, 6)
   end)
 
   -- Lua's `#` stops at a border, so `{ 5, nil, 7 }` can read as one item and the 7 go
@@ -4876,28 +5331,52 @@ return function(t)
     t.eq(report.regular, 0)
     t.eq(report.refined, 24)
     t.ok(report.levels >= 2 and report.steps >= 1)
-    t.ok(report.deviation <= 1e-4 and report.g1_angle_deg <= 0.1, show({ report.deviation, report.g1_angle_deg }))
+    t.ok(report.deviation <= 1e-4 and report.g1_angle <= math.rad(0.1), show({ report.deviation, report.g1_angle }))
     t.eq(#report.deviation_at, 3)
     t.eq(#report.g1_at, 3)
     t.ok(solid.manifold.is_closed)
     t.ok(solid:mass().volume > 0)
+    -- Packed: the cube's 24 patches are its six sides, four patches each.
+    t.eq(report.faces, 6)
+    t.eq(report.packed_faces, 6)
+    t.eq(solid.face_count, 6)
     solid:close()
-    local again = cube:to_solid(1e-4, 0.1, 6)
+    local again = cube:to_solid(1e-4, math.rad(0.1), 6)
     t.ok(getmetatable(again) == bs.Solid)
     again:close()
     keep.close()
   end)
 
-  t.test("subd: an uncreased cylinder is refused with the figures", function()   -- fact 11
-    local cylinder = bs.Subd.cylinder(1, 2, 8, 1, false)
-    t.raises(function() cylinder:to_solid() end, "subd:.*tangent break")
-    cylinder:close()
+  t.test("subd: to_solid without packing is one face per patch", function()
+    local keep = subd_scope()
+    local cube = keep(bs.Subd.cuboid())
+    local solid, report = cube:to_solid(nil, nil, nil, false)
+    t.eq(report.faces, 24)
+    t.eq(report.packed_faces, 0)
+    t.eq(solid.face_count, 24)
+    t.ok(solid.manifold.is_closed)
+    local packed, again = cube:to_solid()
+    t.eq(again.faces, 6)
+    t.eq(again.packed_faces, 6)
+    t.eq(packed.face_count, 6)
+    -- The same patches either way: the figures agree, and so does the volume.
+    t.eq(again.deviation, report.deviation)
+    t.ok(math.abs(packed:mass().volume - solid:mass().volume) < 1e-9)
+    packed:close()
+    solid:close()
+    keep.close()
+  end)
+
+  t.test("subd: a cage outside a tight tolerance is refused with the figures", function()   -- fact 11
+    local cube = bs.Subd.cuboid()
+    t.raises(function() cube:to_solid(1e-8) end, "subd:.*tangent break")
+    cube:close()
   end)
 
   t.test("subd: the default cylinder has creased rims and converts", function()   -- fact 12
     local cylinder = bs.Subd.cylinder()
     local solid, report = cylinder:to_solid()
-    t.ok(report.deviation <= 1e-4 and report.g1_angle_deg <= 0.1)
+    t.ok(report.deviation <= 1e-4 and report.g1_angle <= math.rad(0.1))
     t.ok(solid.manifold.is_closed and solid:mass().volume > 0)
     solid:close()
     cylinder:close()
@@ -5019,7 +5498,7 @@ return function(t)
   t.test("measure: a cylinder rim is 5 pi long, and an edge past the end is refused", function()   -- 3
     local cylinder = bs.Solid.cylinder(2.5, 4)
     local circles = 0
-    for _, e in ipairs(cylinder.edges) do
+    for _, e in ipairs(cylinder.edge_rows) do
       if e.curve ~= nil and e.curve.kind == "circle" then
         circles = circles + 1
         local l = cylinder:edge_length(e.index, 1e-9)
@@ -5032,7 +5511,7 @@ return function(t)
     end
     t.ok(circles >= 1, "the cylinder has a circle edge")
     local cube = bs.Solid.cuboid(1, 1, 1)
-    t.raises(function() cube:edge_length(#cube.edges) end, "^edge_length: ")
+    t.raises(function() cube:edge_length(#cube.edge_rows) end, "^edge_length: ")
     t.raises(function() cube:edge_length(1.5) end, "^edge_length: edge must be an index")
   end)
 
@@ -5125,7 +5604,7 @@ return function(t)
     t.eq(type(c.edge_a), "number", "edge_a " .. tostring(c.edge_a))
     t.eq(c.kind_b, "face")
     t.eq(c.edge_b, nil)
-    t.eq(box:fillet({ c.edge_a }, 0.2).faces, box.faces + 1)
+    t.eq(box:fillet({ c.edge_a }, 0.2).face_count, box.face_count + 1)
   end)
 
   t.test("measure: closest refuses a zero tolerance and reports its progress", function()   -- 10
@@ -5249,7 +5728,7 @@ return function(t)
     t.test("closest point: face_closest_point stays on its face", function()
       local cube = bs.Solid.cuboid(10, 10, 10)
       local top
-      for f = 0, cube.faces - 1 do
+      for f = 0, cube.face_count - 1 do
         if cube:face_ref(f)[7] > 0.5 then top = f end
       end
       local foot = cube:face_closest_point(top, { 20, 0, 0 })
@@ -5447,7 +5926,7 @@ return function(t)
 
   t.test("sketch: dimensions a plate and extrudes it", function()   -- S1
     local s = bs.Sketch.new()
-    local corners, sides = s:add_rect({ 0, 0 }, { 40, 30 })
+    local corners, sides = s:add_rect_at({ 0, 0 }, { 40, 30 })
     t.eq(#corners, 4)
     t.eq(#sides, 4)
     s:fix(corners[1])
@@ -5477,9 +5956,324 @@ return function(t)
     s:close()
   end)
 
+  t.test("sketch: add_circle_at and add_arc_at make their points with the curve", function()
+    local s = bs.Sketch.new()
+    local centre, circle = s:add_circle_at({ 30, 15 }, 5)
+    t.eq(s:kind(centre), "point")
+    t.eq(s:kind(circle), "circle")
+    local x, y = s:point(centre)
+    t.eq(x, 30)
+    t.eq(y, 15)
+    t.eq(s:radius(circle), 5)
+    t.eq(s:centre(circle), centre)
+    local c, start, end_, arc = s:add_arc_at({ 0, 0 }, { 5, 0 }, { 0, 5 })
+    t.eq(s:kind(c), "point")
+    t.eq(s:kind(start), "point")
+    t.eq(s:kind(end_), "point")
+    t.eq(s:kind(arc), "arc")
+    ids_eq(s:ends(arc), { start, end_ })
+    t.eq(s:centre(arc), c)
+    local before = #s:entities()
+    refusal(function() s:add_circle_at({ 0, 0 }, 0) end, "^sketch_add_circle_at: ")
+    refusal(function() s:add_circle_at({ 0, 0 }, -1) end, "^sketch_add_circle_at: ")
+    refusal(function() s:add_arc_at({ 0, 0 }, { 0, 0 }, { 0, 5 }) end, "^sketch_add_arc_at: ")
+    refusal(function() s:add_circle_at({ 0, 0, 0 }, 1) end, "^sketch_add_circle_at: expected 2 numbers")
+    t.eq(#s:entities(), before, "a refusal leaves the sketch unchanged")
+    s:close()
+  end)
+
+  t.test("sketch entities: ellipse_at, elliptical_arc_at and a major_radius dimension", function()
+    local s = bs.Sketch.new()
+    local c, major, minor, e = s:add_ellipse_at({ 0, 0 }, { 5, 0 }, 2)
+    t.eq(s:kind(e), "ellipse")
+    t.eq(s:kind(c), "point")
+    ids_eq(s:ends(e), { c, major, minor })
+    s:fix(c)
+    local d = s:major_radius(e, 4)
+    t.eq(s:constraint_kind(d), "major_radius")
+    t.ok(s:solve().converged, "the major radius solves")
+    local x, y = s:point(major)
+    t.near(x, 4, 1e-9, "the major point moved in to 4")
+    t.near(y, 0, 1e-9)
+    t.eq(s:constraint_kind(s:minor_radius(e, 1.5)), "minor_radius")
+    local ac, am, an, as, ae, arc = s:add_elliptical_arc_at({ 20, 0 }, { 25, 0 }, 2, { 25, 0 }, { 20, 2 })
+    t.eq(s:kind(arc), "elliptical_arc")
+    ids_eq(s:ends(arc), { ac, am, an, as, ae })
+    -- the id forms on existing points
+    local p0, p1, p2 = s:add_point(40, 0), s:add_point(43, 0), s:add_point(40, 1)
+    t.eq(s:kind(s:add_ellipse(p0, p1, p2)), "ellipse")
+    local q1, q2 = s:add_point(43, 0), s:add_point(40, 1)
+    t.eq(s:kind(s:add_elliptical_arc(p0, p1, p2, q1, q2)), "elliptical_arc")
+    -- a concentric distance between two circles about one point
+    local k, inner = s:add_circle_at({ 0, 30 }, 5)
+    local outer = s:add_circle(k, 7)
+    s:radius_of(inner, 5)
+    t.eq(s:constraint_kind(s:concentric_distance(inner, outer, 2.5)), "concentric_distance")
+    s:solve()
+    t.near(s:radius(outer), 7.5, 1e-9)
+    s:close()
+  end)
+
+  t.test("sketch entities: fitted_spline_at with a start handle", function()
+    local s = bs.Sketch.new()
+    local spline, sh, eh, points = s:add_fitted_spline_at({ { 0, 0 }, { 3, 2 }, { 6, 0 } }, { 1, 1 })
+    t.eq(s:kind(spline), "fitted_spline")
+    t.eq(#points, 3)
+    t.eq(s:kind(sh), "point")
+    t.eq(eh, nil)
+    local hs, he = s:spline_handles(spline)
+    t.eq(hs, sh)
+    t.eq(he, nil)
+    ids_eq(s:ends(spline), points)
+    local x, y = s:point(points[2])
+    t.eq(x, 3)
+    t.eq(y, 2)
+    -- the id form, no handles
+    local a, b = s:add_point(10, 0), s:add_point(12, 1)
+    local plain = s:add_fitted_spline({ a, b })
+    local ps, pe = s:spline_handles(plain)
+    t.eq(ps, nil)
+    t.eq(pe, nil)
+    refusal(function() s:add_fitted_spline_at({ { 0, 0 } }) end, "^sketch_add_fitted_spline_at: ")
+    s:close()
+  end)
+
+  t.test("sketch entities: text_at round-trips its string and adds profiles", function()
+    local s = bs.Sketch.new()
+    local before = #s:profiles(1e-9)
+    local anchor, top, text = s:add_text_at({ 0, 0 }, 10, "O")
+    t.eq(s:kind(text), "text")
+    ids_eq(s:ends(text), { anchor, top })
+    local x, y = s:point(top)
+    t.near(x, 0, 1e-9)
+    t.near(y, 10, 1e-9)
+    t.eq(s:text(text), "O")
+    t.eq(s:text_font(text), "")
+    t.ok(#s:profiles(1e-9) > before, "the glyph is a closed loop")
+    s:set_text(text, "I")
+    t.eq(s:text(text), "I")
+    local p, q = s:add_point(20, 0), s:add_point(20, 5)
+    t.eq(s:text(s:add_text(p, q, "Hi")), "Hi")
+    refusal(function() s:add_text_at({ 0, 0 }, 0, "A") end, "^sketch_add_text_at: ")
+    s:close()
+  end)
+
+  t.test("equation_curves: a helix, a parabola, a circle in degrees, a frame, a profile, a sketch, refusals", function()
+    local function near3(p, q, tol, what)
+      for i = 1, 3 do t.near(p[i], q[i], tol, what) end
+    end
+    local helix = bs.NurbsCurve.from_equation("r * cos(2 * pi * t)", "r * sin(2 * pi * t)", "pitch * t", { 0, 2 }, { r = 5, pitch = 3 })
+    t.ok(helix.fit_error <= 1e-4, "helix fit " .. tostring(helix.fit_error))
+    t.ok(helix.samples > 100, "helix samples " .. tostring(helix.samples))
+    t.eq(helix.domain[1], 0)
+    t.eq(helix.domain[2], 2)
+    near3(helix:point(0.25), { 0, 5, 0.75 }, 1e-4, "helix at 0.25")
+    local length = helix:length(1e-9).length
+    t.ok(math.abs(length / 63.11768183667508 - 1) <= 1e-6, "helix length " .. tostring(length))
+    t.eq(bs.NurbsCurve.fit({ { 0, 0, 0 }, { 1, 1, 0 }, { 2, 0, 0 } }, 2).samples, nil)
+
+    local parabola = bs.NurbsCurve.from_equation("t", "t^2", nil, { -1, 2 })
+    t.ok(parabola.fit_error < 1e-12, "parabola fit " .. tostring(parabola.fit_error))
+    near3(parabola:point(1.5), { 1.5, 2.25, 0 }, 1e-12, "parabola at 1.5")
+
+    local circle = bs.NurbsCurve.from_equation("4 * cos(deg(t))", "4 * sin(deg(t))", nil, { 0, 360 })
+    near3(circle:point(90), { 0, 4, 0 }, 1e-4, "circle at 90")
+    near3(circle:point(0), circle:point(360), 1e-12, "circle's seam")
+
+    local framed = bs.NurbsCurve.from_equation("t", "t^2", nil, { 0, 2 }, nil, nil, nil, nil, nil,
+      { 10, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 })
+    near3(framed:point(2), { 10, 2, 4 }, 1e-12, "framed at 2")
+
+    local ellipse, err = bs.Profile.equation("2 * cos(deg(t))", "sin(deg(t))", { 0, 360 })
+    t.ok(err <= 1e-4, "ellipse fit " .. tostring(err))
+    t.near(ellipse:area_properties().area, 2 * math.pi, 1e-3, "ellipse area")
+
+    local s = bs.Sketch.new()
+    local start, finish, curve = s:add_equation_curve_at("r * cos(pi * t)", "r * sin(pi * t)", { 0, 1 }, { r = 5 })
+    t.ok(start ~= finish and finish ~= curve and start ~= curve, "three ids")
+    t.eq(s:kind(curve), "equation_curve")
+    s:solve()
+    local x, y = s:point(start)
+    t.near(x, 5, 1e-6, "start x")
+    t.near(y, 0, 1e-6, "start y")
+    s:close()
+
+    refusal(function() bs.NurbsCurve.from_equation("t", "sqrt(0.5 - t)", nil, { 0, 1 }) end,
+      "^nurbs_curve_from_equation: y at t = 0%.5: sqrt of a negative number$")
+    refusal(function() bs.NurbsCurve.from_equation("30 deg", "t", nil, { 0, 1 }) end,
+      "^nurbs_curve_from_equation: x at t = 0: expected a length, got an angle$")
+    refusal(function() bs.Profile.equation("t", "sqrt(t - 1)", { 0, 2 }) end, "^profile_equation: y at t = 0: ")
+  end)
+
+  t.test("equation_solids: a torus, a sphere's poles, an open surface, height fields, refusals", function()
+    local torus = { R = 10, r = 3 }
+    local tx, ty, tz = "(R + r * cos(v)) * cos(u)", "(R + r * cos(v)) * sin(u)", "r * sin(v)"
+    local turn = { 0, 2 * math.pi }
+    local sheet, fit = bs.NurbsSurface.from_equation(tx, ty, tz, { u = turn, v = turn, params = torus, tolerance = 1e-4 })
+    t.ok(fit.closed[1] and fit.closed[2] and fit.periodic[1] and fit.periodic[2], tostring(fit))
+    t.ok(fit.error <= 1e-4 and fit.samples > 100, tostring(fit))
+    t.eq(sheet.fit_error, fit.error)
+    local body, bfit = bs.Solid.from_equation(tx, ty, tz, { u = turn, v = turn, params = torus, tolerance = 1e-4 })
+    local want = 2 * math.pi ^ 2 * 10 * 9
+    t.ok(math.abs(body:mass(1e-6).volume / want - 1) <= 1e-4, "torus volume " .. tostring(body:mass(1e-6).volume))
+    t.eq(body.fit_error, bfit.error)
+
+    local ball, pfit = bs.Solid.from_equation("4 * sin(v) * cos(u)", "4 * sin(v) * sin(u)", "4 * cos(v)", { u = turn, v = { 0, math.pi } })
+    t.ok(not pfit.poles[1] and not pfit.poles[2] and pfit.poles[3] and pfit.poles[4], tostring(pfit))
+    t.ok(math.abs(ball:mass(1e-6).volume / (4 / 3 * math.pi * 64) - 1) <= 1e-3, "sphere volume")
+
+    refusal(function() bs.Solid.from_equation("u", "v", "u * v / 4", { u = { 0, 4 }, v = { 0, 3 } }) end,
+      "^solid_from_equation: the surface is open along u and v: give a thickness")
+    local plate = bs.Solid.from_equation("u", "v", "u * v / 4", { u = { 0, 4 }, v = { 0, 3 }, thickness = 0.5 })
+    -- to first order in the thickness, the sheet's area (a midpoint sum of |r_u x r_v|) times the thickness
+    local area = 0
+    for i = 0, 399 do
+      for j = 0, 399 do
+        local a, b = (i + 0.5) / 400, (j + 0.5) * 0.75 / 400
+        area = area + math.sqrt(1 + a * a + b * b)
+      end
+    end
+    area = area * 12 / 160000
+    t.ok(math.abs(plate:mass(1e-6).volume / (area * 0.5) - 1) <= 0.02, "plate volume " .. tostring(plate:mass(1e-6).volume))
+
+    local _, hfit = bs.NurbsSurface.from_height("x^2 + x * y - y^3 / 4", { x = { -1, 2 }, y = { 0, 1 } })
+    t.ok(hfit.error < 1e-9 and not hfit.closed[1] and not hfit.closed[2], tostring(hfit))
+    local block = bs.Solid.from_height("3 + x * y / 10 + sin(x) * sin(y)", { x = { 0, math.pi }, y = { 0, math.pi }, tolerance = 1e-5 })
+    t.near(block:mass(1e-6).volume, 3 * math.pi ^ 2 + (math.pi ^ 2 / 2) ^ 2 / 10 + 4, 1e-3, "block volume")
+
+    refusal(function() bs.Solid.from_height("sin(x)", { x = { 0, 6 } }) end, "^solid_from_height: the surface reaches the base z = 0")
+    refusal(function() bs.NurbsSurface.from_equation("u", "sqrt(0.5 - v)") end, "^nurbs_surface_from_equation: ")
+  end)
+
+  t.test("implicit_fields: a sphere, a box's planes, half a gyroid, lattice infills, refusals", function()
+    local ball, r = bs.TriangleMesh.from_implicit("sqrt(x^2 + y^2 + z^2) - r", { -12, -12, -12, 12, 12, 12 }, 1.0, { params = { r = 10 } })
+    t.ok(r.closed and r.deviation < 0.1 and r.triangles > 1000 and r.samples > 1000, tostring(r))
+    t.ok(math.abs(r.volume / (4 / 3 * math.pi * 1000) - 1) <= 1e-2, "sphere volume " .. tostring(r.volume))
+    -- written out: binary STL, fifty bytes a triangle after the 84-byte head; a 3MF zip
+    t.eq(#ball:file(), 84 + 50 * r.triangles)
+    t.eq(ball:file("3mf", "ball"):sub(1, 2), "PK")
+    refusal(function() ball:file("step") end, '^triangle_mesh_file: format "step"')
+
+    local cube, c = bs.Solid.from_implicit("-1", { { 0, 0, 0 }, { 8, 6, 4 } }, 0.7, { mode = "planes" })
+    t.eq(cube.face_count, 6)
+    t.near(c.volume, 192, 1e-6, "box volume")
+    local _, g = bs.Solid.from_implicit("gyroid(x, y, z, 10)", { -10, -10, -10, 10, 10, 10 }, 0.8)
+    t.near(g.volume / 8000, 0.5, 5e-3, "half the box")
+
+    refusal(function() bs.Solid.from_implicit("-1", { 0, 0, 0, 1, 1, 1 }, 0.5, { mode = "smooth" }) end, "^solid_from_implicit: mode")
+    refusal(function() bs.TriangleMesh.from_implicit("-1", { 0, 0, 0, 100, 100, 100 }, 0.01, { max_voxels = 1000 }) end,
+      "^triangle_mesh_from_implicit: ")
+
+    local box = bs.Solid.cuboid(20, 20, 20)
+    local _, infill = box:lattice_infill_mesh(1.5, 8, 1, 0.8)
+    t.ok(infill.closed and infill.volume > 2000 and infill.volume < 8000, tostring(infill))
+    local solid, d = box:lattice_infill(1.5, 8, 1, 0.8, { lattice = "diamond" })
+    t.ok(d.closed, tostring(d))
+    t.ok(math.abs(solid:mass(1e-6).volume / d.volume - 1) <= 1e-6, "diamond infill volume")
+    refusal(function() box:lattice_infill_mesh(1.5, 8, 1, 0.8, { lattice = "honeycomb" }) end, "^triangle_mesh_lattice_infill: lattice")
+    refusal(function() box:lattice_infill_mesh(0, 8, 1, 0.8) end, "^triangle_mesh_lattice_infill: wall 0 is not a positive length")
+  end)
+
+  t.test("sketch entities: straight and arc slots", function()
+    local s = bs.Sketch.new()
+    local slot = s:add_slot_at({ 0, 0 }, { 10, 0 }, 4)
+    t.eq(#slot.centres, 2)
+    t.eq(#slot.arcs, 2)
+    t.eq(#slot.sides, 2)
+    t.eq(s:kind(slot.arcs[1]), "arc")
+    t.eq(s:kind(slot.sides[1]), "line")
+    t.ok(s:is_construction(slot.centreline), "the centreline is construction")
+    t.eq(#s:profiles(1e-9), 1)
+    t.eq(#s:add_slot_centre_at({ 5, 20 }, { 9, 20 }, 2).points, 1)
+    t.eq(#s:add_slot_overall_at({ 0, 40 }, { 10, 40 }, 2).points, 2)
+    local arc_slot = s:add_arc_slot_at({ 0, 60 }, { 10, 60 }, { 0, 70 }, 2)
+    local ids = { arc_slot.centre, arc_slot.ends[1], arc_slot.ends[2], arc_slot.centreline, arc_slot.outer, arc_slot.inner,
+      arc_slot.caps[1], arc_slot.caps[2] }
+    local seen = {}
+    for _, id in ipairs(ids) do seen[id] = true end
+    local distinct = 0
+    for _ in pairs(seen) do distinct = distinct + 1 end
+    t.eq(distinct, 8, "eight distinct ids")
+    t.eq(s:kind(arc_slot.outer), "arc")
+    t.eq(s:kind(s:add_arc_slot_through_at({ 30, 60 }, { 35, 65 }, { 40, 60 }, 1).inner), "arc")
+    s:close()
+  end)
+
+  t.test("sketch entities: a circle tangent to two lines solves to its corner", function()
+    local s = bs.Sketch.new()
+    local x_axis = s:add_line(s:add_point(0, 0), s:add_point(10, 0))
+    local y_axis = s:add_line(s:add_point(0, 0), s:add_point(0, 10))
+    local c = s:add_circle_two_tangents(x_axis, y_axis, 2, { 3, 3 })
+    t.eq(#c.tangents, 2)
+    t.eq(s:kind(c.circle), "circle")
+    t.eq(s:constraint_kind(c.radius), "radius")
+    local x, y = s:point(c.centre)
+    t.near(x, 2, 1e-9)
+    t.near(y, 2, 1e-9)
+    -- the incircle of a 3-4-5 triangle
+    local u = bs.Sketch.new()
+    local a = u:add_line(u:add_point(0, 0), u:add_point(4, 0))
+    local b = u:add_line(u:add_point(4, 0), u:add_point(0, 3))
+    local d = u:add_line(u:add_point(0, 3), u:add_point(0, 0))
+    local three = u:add_circle_three_tangents(a, b, d, { 1.2, 0.9 })
+    t.eq(#three.tangents, 3)
+    t.eq(three.radius, nil)
+    t.near(u:radius(three.circle), 1, 1e-9)
+    u:close()
+    s:close()
+  end)
+
+  t.test("sketch entities: split, break, trim, extend and offset", function()
+    local s = bs.Sketch.new()
+    local l = s:add_line(s:add_point(0, 0), s:add_point(10, 0))
+    local joint, second = s:split(l, { 4, 0 })
+    local x, y = s:point(joint)
+    t.near(x, 4, 1e-9, "the joint at (4, 0)")
+    t.near(y, 0, 1e-9)
+    t.eq(s:kind(second), "line")
+    -- break: a line crossed at x = 3 and x = 7 comes apart in three
+    local m = s:add_line(s:add_point(0, 10), s:add_point(10, 10))
+    s:add_line(s:add_point(3, 5), s:add_point(3, 15))
+    s:add_line(s:add_point(7, 5), s:add_point(7, 15))
+    t.eq(#s:break_curve(m, { 5, 10 }), 3)
+    -- trim: the end piece past x = 7 goes
+    local n = s:add_line(s:add_point(0, 12), s:add_point(10, 12))
+    ids_eq(s:trim(n, { 9, 12 }), { n })
+    -- trim a lone curve: it goes whole, nothing left
+    ids_eq(s:trim(s:add_line(s:add_point(50, 0), s:add_point(60, 0)), { 55, 0 }), {})
+    -- extend a line on to a wall
+    local e = s:add_line(s:add_point(0, 30), s:add_point(3, 31))
+    local wall = s:add_line(s:add_point(6, 25), s:add_point(6, 35))
+    local p, target = s:extend(e)
+    t.eq(target, wall)
+    x, y = s:point(p)
+    t.near(x, 6, 1e-9)
+    t.near(y, 32, 1e-9)
+    s:close()
+    -- offset a rectangle outward
+    local r = bs.Sketch.new()
+    local _, sides = r:add_rect_at({ 0, 0 }, { 10, 6 })
+    local o = r:offset(sides, -1)
+    t.eq(#o.copies, 1)
+    t.eq(#o.copies[1], 4)
+    t.eq(#o.connectors, 0)
+    t.eq(r:dimension_name(o.dimensions[1]), "offset1")
+    r:close()
+  end)
+
+  t.test("sketch entities: a refusal names its call", function()
+    local s = bs.Sketch.new()
+    refusal(function() s:add_slot_at({ 0, 0 }, { 10, 0 }, 0) end, "sketch_add_slot_at")
+    refusal(function() s:extend(0, "middle") end, "^sketch_extend: end must be one of")
+    local lone = s:add_line(s:add_point(0, 0), s:add_point(1, 0))
+    refusal(function() s:break_curve(lone, { 0.5, 0 }) end, "^sketch_break: ")
+    t.eq(#s:entities(), 3, "the refusals left the sketch as it was")
+    s:close()
+  end)
+
   t.test("sketch: refuses a conflict, and the refusal carries the ids", function()   -- S2
     local s = bs.Sketch()
-    local corners, sides = s:add_rect({ 0, 0 }, { 40, 30 })
+    local corners, sides = s:add_rect_at({ 0, 0 }, { 40, 30 })
     s:fix(corners[1])
     s:length(sides[1], 40)
     s:length(sides[2], 30)
@@ -5498,7 +6292,7 @@ return function(t)
 
   t.test("sketch: drag moves the point it holds", function()   -- S3
     local s = bs.Sketch.new()
-    local corners = s:add_rect({ 0, 0 }, { 40, 30 })
+    local corners = s:add_rect_at({ 0, 0 }, { 40, 30 })
     local r = s:drag({ [corners[1]] = { 5, 5 } })
     t.ok(r.converged, r.status)
     ids_eq(r.ids, {})
@@ -5516,7 +6310,7 @@ return function(t)
 
   t.test("sketch: a reference follows its source", function()   -- S4
     local plate = bs.Sketch.new()
-    local corners, sides = plate:add_rect({ 0, 0 }, { 40, 30 })
+    local corners, sides = plate:add_rect_at({ 0, 0 }, { 40, 30 })
     plate:fix(corners[1])
     local width = plate:length(sides[1], 40)
     plate:length(sides[2], 30)
@@ -5537,6 +6331,129 @@ return function(t)
     local not_one = refusal(function() boss:update_reference(o, plate) end, "^sketch_update_reference: entity")
     ids_eq(not_one.ids, {})
     refusal(function() boss:reference(boss, o) end, "cannot reference itself")
+  end)
+
+  t.test("sketch: projects a block's top face onto a plane below it", function()
+    local block = bs.Solid.cuboid(10, 6, 4)
+    local top = block:faces():max(bs.Z):one()
+    local below = { 0, 0, -20, 1, 0, 0, 0, 1, 0, 0, 0, 1 }
+    local s = bs.Sketch.new()
+    local ids = s:project_faces(block, { top }, below)
+    t.eq(#ids, 4)
+    for _, id in ipairs(ids) do
+      t.ok(s:is_reference(id), "reference " .. id)
+      t.ok(not s:is_construction(id), "not construction " .. id)
+      t.eq(s:kind(id), "line")
+    end
+    t.eq(#s:profiles(1e-9), 1)
+  end)
+
+  t.test("sketch: projects every edge, the upright ones end-on as points", function()
+    local block = bs.Solid.cuboid(10, 6, 4)
+    local below = { 0, 0, -20, 1, 0, 0, 0, 1, 0, 0, 0, 1 }
+    local s = bs.Sketch.new()
+    local ids = s:project_edges(block, block.edge_rows, below, true)
+    t.eq(#ids, #block.edge_rows)
+    local points = 0
+    for _, id in ipairs(ids) do
+      if s:kind(id) == "point" then points = points + 1 end
+    end
+    t.eq(points, 4)
+    t.eq(#s:profiles(1e-9), 0)
+    refusal(function() s:project_edges(block, { 999 }, below) end, "sketch_project_edges")
+  end)
+
+  t.test("sketch: intersects a block with its mid plane", function()
+    local block = bs.Solid.cuboid(10, 6, 4)
+    local b = block.bounds
+    local zmid = (b[1][3] + b[2][3]) / 2
+    local s = bs.Sketch.new()
+    t.eq(#s:intersect_plane(block, { 0, 0, zmid, 1, 0, 0, 0, 1, 0, 0, 0, 1 }), 4)
+  end)
+
+  t.test("sketch: surfaces, parabolas, text boxes and paths, images and blocks", function()
+    local s = bs.Sketch.new()
+    local cyl = bs.Solid.cylinder(3, 10)
+    local xz = { 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0 }
+    t.eq(#s:project_silhouette(cyl, xz, nil, true), 2)
+    local surf
+    for f = 0, cyl.face_count - 1 do
+      surf = s:reference_face(cyl, f, xz)
+      t.eq(s:kind(surf), "surface")
+    end
+    local p = s:add_point(1, 20)
+    t.eq(s:constraint_kind(s:on_surface(p, surf)), "on_surface")
+    -- a parabola
+    local pts = {}
+    for i, xy in ipairs({ { 0, 0 }, { 0, 1 }, { 2, 1 }, { -2, 1 } }) do pts[i] = s:add_point(xy[1], xy[2]) end
+    local par = s:add_parabola(pts[1], pts[2], pts[3], pts[4])
+    t.eq(s:kind(par), "parabola")
+    -- a text box and a text on the parabola
+    local a, b = s:add_point(0, 30), s:add_point(40, 50)
+    t.eq(s:kind(s:add_text_box(a, b, "AB\nC", nil, 5, "centre", "middle")), "text_box")
+    t.raises(function() s:add_text_box(a, b, "X", nil, 5, "justified") end, "sketch_add_text_box: halign")
+    t.raises(function() s:add_text_box(a, b, "X", nil, 5, "left", "centre") end, "sketch_add_text_box: valign")
+    t.eq(s:kind(s:add_text_path(par, "P", nil, 1, true)), "text_path")
+    -- an image 2 x 1 pixels on a bottom edge 4 long
+    local px = ("\255"):rep(8)
+    local img = s:add_image(s:add_point(100, 0), s:add_point(104, 0), px, 2, 1)
+    t.eq(s:kind(img), "image")
+    local w, h = s:image_size(img)
+    t.eq(w, 2)
+    t.eq(h, 1)
+    t.eq(s:image_rgba(img), px)
+    t.raises(function() s:add_image(pts[1], pts[2], "abc", 2, 1) end, "sketch_add_image: rgba holds 3 bytes")
+    local corners = s:image_corners(img, { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 })
+    local want = { 100, 0, 0, 104, 0, 0, 104, 2, 0, 100, 2, 0 }
+    t.eq(#corners, 12)
+    for i = 1, 12 do t.eq(corners[i], want[i], "corner " .. i) end
+    -- a block of the parabola, placed once
+    local blk = s:define_block("par", { par }, pts[1])
+    local inst = s:insert_block(blk, 50, 0)
+    t.eq(#inst, 3)
+    t.eq(s:kind(inst[3]), "parabola")
+    t.eq(s:block_instance_count(blk), 1)
+    t.eq(table.concat(s:block_instance(blk, 0), ","), table.concat(inst, ","))
+    t.eq(table.concat(s:block_definition(blk), ","), pts[1] .. "," .. par)
+    t.eq(table.concat(s:blocks(), ","), tostring(blk))
+    t.eq(s:block_name(blk), "par")
+    refusal(function() s:define_block("par", { par }, pts[1]) end, "^sketch_define_block")
+    refusal(function() s:block_name(blk + 1) end, "^sketch_block_name")
+    -- edges piercing a plane: the cylinder's seam crosses z = 5 once
+    t.ok(#s:pierce_edges(cyl, cyl.edge_rows, { 0, 0, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1 }) >= 1, "pierce points")
+    -- svg
+    t.eq(#bs.svg_profiles("<svg><circle r=\"2\"/></svg>"), 1)
+    t.raises(function() bs.svg_profiles(5) end, "svg_profiles: expected SVG text")
+  end)
+
+  t.test("sketch: centreline and rho dimensions", function()
+    local s = bs.Sketch.new()
+    local axis = s:add_line(s:add_point(0, 0), s:add_point(10, 0))
+    s:fix(axis)
+    local p = s:add_point(3, 4)
+    local d = s:centreline_distance(p, axis, 20)
+    t.eq(s:constraint_kind(d), "centreline_distance")
+    local _, y = s:point(p)
+    t.near(y, 10, 1e-9)
+    local f = s:add_conic(s:add_point(0, 0), { 5, 5 }, { 10, 0 }, 0.5)
+    local r = s:rho(f, 0.5)
+    t.eq(s:constraint_kind(r), "rho")
+    t.near(s:measure(r), 0.5, 1e-12)
+  end)
+
+  t.test("NurbsCurve.from_two_views: the space curve two lines are views of", function()
+    local a = bs.NurbsCurve.new({ { 0, 0, 0 }, { 10, 10, 0 } }, 1)
+    local b = bs.NurbsCurve.new({ { 0, 0, 0 }, { 10, 0, 20 } }, 1)
+    local got = bs.NurbsCurve.from_two_views(a, { 0, 0, 1 }, b, { 0, 1, 0 }, 1e-6)
+    t.eq(#got, 1)
+    t.ok(not got[1].exact)
+    t.ok(got[1].error < 1e-6, "error " .. got[1].error)
+    local c = got[1].curve
+    local p = c:point(c.domain[2])
+    t.near(p[1], 10, 1e-6)
+    t.near(p[2], 10, 1e-6)
+    t.near(p[3], 20, 1e-6)
+    refusal(function() bs.NurbsCurve.from_two_views(a, { 0, 0, 1 }, b, { 0, 0, 2 }, 1e-6) end, "nurbs_curve_from_two_views")
   end)
 
   t.test("sketch: comes from a profile and keeps its tangents", function()   -- S5
@@ -5666,7 +6583,7 @@ return function(t)
 
   t.test("sketch: the diagnosis names the redundant and the conflicting apart", function()   -- S11
     local s = bs.Sketch.new()
-    local corners, sides = s:add_rect({ 0, 0 }, { 40, 30 })
+    local corners, sides = s:add_rect_at({ 0, 0 }, { 40, 30 })
     s:fix(corners[1])
     s:length(sides[1], 40)
     s:length(sides[2], 30)
@@ -5710,7 +6627,7 @@ return function(t)
     refusal(function() bs._sketch_drag_ids({ [1.5] = { 0, 0 } }) end, "^sketch_drag: id must be an id")
     -- and the real call with such a table is a plain solve of its moves
     local s = bs.Sketch.new()
-    local corners = s:add_rect({ 0, 0 }, { 40, 30 })
+    local corners = s:add_rect_at({ 0, 0 }, { 40, 30 })
     local report = s:drag({ [corners[3]] = { 41, 31 }, [corners[1]] = { -1, -1 }, [corners[2]] = { 41, -1 } })
     t.ok(report.converged, "the drag converges")
     s:close()
@@ -5752,7 +6669,7 @@ return function(t)
         codes[name] = tonumber(code)
         ncodes = ncodes + 1
       end
-      t.eq(ncodes, 30)
+      t.eq(ncodes, 41)
     end
     local function check(kind, refs, add, value, sense)
       local id = add((table.unpack or unpack)(refs))
@@ -5830,6 +6747,40 @@ return function(t)
     place()
     check("diameter", { circle(0, 0, 3) }, function(p) return s:diameter(p, 9) end, 9)
     t.eq(#s:constraints(), 28)
+    place()
+    check("concentric_distance", { circle(0, 0, 3), circle(1, 1, 5) }, function(p, q) return s:concentric_distance(p, q, 2) end, 2)
+    place()
+    check("major_radius", { s:add_ellipse(pt(0, 0), pt(5, 0), pt(0, 2)) }, function(p) return s:major_radius(p, 4) end, 4)
+    place()
+    check("minor_radius", { s:add_ellipse(pt(0, 0), pt(5, 0), pt(0, 2)) }, function(p) return s:minor_radius(p, 1) end, 1)
+    -- the surface kinds, on a cuboid's face seen from a plane square to none of its faces
+    local h = math.sqrt(0.5)
+    local box = bs.Solid.cuboid(10, 6, 4)
+    local surf = s:reference_face(box, 0, { 0, 0, 0, h, h, 0, 0, 0, 1, h, -h, 0 })
+    t.eq(s:kind(surf), "surface")
+    place()
+    check("on_surface", { pt(1, 1), surf }, function(p, q) return s:on_surface(p, q) end)
+    place()
+    local anchor = pt(0, 0)
+    s:fix(anchor)
+    check("parallel_to_surface", { s:add_line(anchor, pt(3, 1)), surf }, function(p, q) return s:parallel_to_surface(p, q) end)
+    place()
+    anchor = pt(0, 0)
+    s:fix(anchor)
+    check("perpendicular_to_surface", { s:add_line(anchor, pt(3, 1)), surf },
+      function(p, q) return s:perpendicular_to_surface(p, q) end)
+    place()
+    check("surface_distance", { pt(1, 1), surf }, function(p, q) return s:surface_distance(p, q, 2) end, 2)
+    place()
+    check("centreline_distance", { pt(3, 4), line(0, 0, 10, 0) }, function(p, q) return s:centreline_distance(p, q, 20) end, 20)
+    place()
+    check("rho", { s:add_conic(pt(0, 0), { ox + 5, 5 }, { ox + 10, 0 }, 0.5) }, function(p) return s:rho(p, 0.5) end, 0.5)
+    place()
+    check("tangent_distance", { pt(5, 0), circle(0, 0, 2) }, function(p, q) return s:tangent_distance(p, q, 6) end, 6,
+      "positive")
+    place()
+    check("placed", { pt(0, 0), pt(10, 0), pt(0, 1), pt(10, 1), pt(11, 1) },
+      function(a, b, base, at, dir) return s:placed(a, b, base, at, dir) end)
     local arc = s:add_arc(s:add_point(0, -30), s:add_point(5, -30), s:add_point(0, -25))
     local conic = s:add_conic(s:add_point(0, -60), { 1, -58 }, { 3, -60 }, 0.7)
     t.eq(s:kind(arc), "arc")
@@ -5840,6 +6791,147 @@ return function(t)
     refusal(function() s:fix(nil) end, "^fix: id must be an id")
     refusal(function() s:kind(2 ^ 32) end, "^sketch_kind: id must be an id")
   end)
+
+  -- Sketch expressions: the four cases every wrapper runs; radii read through `radius`.
+  local function two_circles()
+    local s = bs.Sketch()
+    s:set_param("r", 5)
+    local a = s:add_circle(s:add_point(0, 0), 5)
+    local b = s:add_circle(s:add_point(40, 0), 10)
+    local d1 = s:radius_of(a, "=r", true, "d1")
+    local d2 = s:radius_of(b, "=2 * d1")
+    return s, a, b, d1, d2
+  end
+
+  t.test("sketch expressions: two circles follow a sketch parameter", function()
+    local s, a, b = two_circles()
+    s:set_param("r", 8)
+    t.near(s:radius(a), 8, 1e-6)
+    t.near(s:radius(b), 16, 1e-6)
+    s:set_param("s", "=r * 2")
+    t.eq(s:params(), '{"r": 8, "s": "=r * 2"}')
+  end)
+
+  t.test("sketch expressions: a cycle is refused with its words and no ids", function()
+    local s, a, _, d1, d2 = two_circles()
+    s:set_dimension_name(d2, "d2")
+    local cycle = refusal(function() s:set_expression(d1, "=d2 / 2") end,
+      "^sketch_set_expression: `d1` and `d2` read each other$")
+    ids_eq(cycle.ids, {}, "a cycle names no ids")
+    t.near(s:radius(a), 5, 1e-6)
+    local before = #s:constraints()
+    refusal(function() s:radius_of(a, "=nope") end, "unknown name `nope`")
+    t.eq(#s:constraints(), before, "a refused text verb leaves no constraint")
+    refusal(function() s:radius_of(a, "=r", false) end, "^an expression drives")
+  end)
+
+  t.test("sketch expressions: save and load keep them", function()
+    local s, a, b = two_circles()
+    local back = bs.Sketch.load(s:save())
+    back:set_param("r", 3)
+    t.near(back:radius(a), 3, 1e-6)
+    t.near(back:radius(b), 6, 1e-6)
+    refusal(function() bs.Sketch.load("{") end, "^sketch_from_json: ")
+  end)
+
+  t.test("sketch expressions: names, and rename rewrites what reads them", function()
+    local s, a, _, d1, d2 = two_circles()
+    local plain = s:diameter(a, 10, false)
+    t.eq(s:dimension_name(d2), nil)
+    t.eq(s:expression(plain), nil)
+    t.eq(s:dimension_name(d1), "d1")
+    s:rename("d1", "small")
+    t.eq(s:expression(d2), "2 * small")
+    refusal(function() s:expression(99) end, "^sketch_expression: no constraint 99$")
+  end)
+
+  -- Sketch count expressions: Python's _flange, driven by holes, radius and bore.
+  do
+    local function flange(holes, radius, bore)
+      local s = bs.Sketch()
+      s:set_param("holes", holes)
+      s:set_param("radius", radius)
+      s:set_param("bore", bore)
+      local c = s:add_point(0, 0)
+      s:fix(c)
+      s:radius_of(s:add_circle(c, radius), "=radius")
+      s:radius_of(s:add_circle(c, bore), "=bore")
+      local p = s:add_point((radius + bore) / 2, 0)
+      s:distance(c, p, "=(radius + bore) / 2")
+      local hole = s:add_circle(p, (radius - bore) / 8)
+      s:radius_of(hole, "=(radius - bore) / 8")
+      return s, hole, s:pattern_circular({ hole }, c, "=holes", "=deg(360) / holes")
+    end
+
+    t.test("sketch counts: the flange follows its three parameters", function()
+      local s, hole, pattern = flange(4, 55, 15)
+      local f = pattern.feature
+      ids_eq(s:features(), { f }, "features lists the pattern")
+      t.eq(s:feature_kind(f), "circular")
+      t.eq(s:count_expression(f), "holes")
+      t.eq(s:expression(pattern.dimensions[1]), "deg(360) / holes")
+      for _, v in ipairs({ { 4, 55, 15 }, { 6, 70, 28 }, { 8, 85, 40 }, { 5, 62, 12 }, { 10, 90, 52 }, { 12, 80, 30 } }) do
+        local holes, radius, bore = v[1], v[2], v[3]
+        s:set_param("holes", holes)
+        s:set_param("radius", radius)
+        s:set_param("bore", bore)
+        local now = s:feature(f)
+        t.eq(#now.copies, holes - 1, "copies == holes - 1")
+        t.eq(s:count(f), holes, "count == holes")
+        local circles = { hole }
+        for _, copy in ipairs(now.copies) do circles[#circles + 1] = copy[1] end
+        local angles = {}
+        for i, circle in ipairs(circles) do
+          local x, y = s:point(s:centre(circle))
+          t.near(math.sqrt(x * x + y * y), (radius + bore) / 2, 1e-7)
+          angles[i] = math.atan2(y, x)
+        end
+        for i = 2, #angles do
+          t.near((angles[i] - angles[i - 1]) % (2 * math.pi), 2 * math.pi / holes, 1e-7)
+        end
+      end
+      s:set_count(f, 0, 7)
+      t.eq(s:count_expression(f), nil, "a number count holds no expression")
+      t.eq(#s:feature(f).copies, 6, "set_count 7 makes 6 copies")
+      refusal(function() s:set_count(f, 0, "=1") end, "circular pattern 0")
+      refusal(function() s:set_count(f, 0, 1) end, "circular pattern 0")
+      t.eq(s:count(f), 7, "a refused count leaves the count")
+      refusal(function() s:set_count(f, 0, -1) end, "^sketch_set_count: value must be an id")
+      s:set_count(f, 0, "=holes")
+      local back = bs.Sketch.load(s:save())
+      local features = back:features()
+      t.eq(#features, 1, "load keeps the feature")
+      t.eq(back:count_expression(features[1]), "holes", "load keeps the count expression")
+      back:set_param("holes", 7)
+      t.eq(#back:feature(features[1]).copies, 6, "a loaded flange follows holes")
+    end)
+
+    t.test("sketch counts: polygon, rectangular grid and set_count", function()
+      local s = bs.Sketch()
+      s:set_param("n", 6)
+      local hexagon = s:add_polygon_at({ 0, 0 }, { 5, 0 }, "=n")
+      t.eq(#hexagon.sides, 6)
+      t.eq(s:feature_kind(hexagon.feature), "polygon")
+      s:set_param("n", 8)
+      local octagon = s:feature(hexagon.feature)
+      t.eq(#octagon.corners, 8)
+      t.eq(octagon.sides[1], hexagon.sides[1], "side 0 is kept")
+      s:set_count(hexagon.feature, 0, 5)
+      t.eq(s:count_expression(hexagon.feature), nil)
+      t.eq(#s:feature(hexagon.feature).sides, 5)
+      local dot = s:add_circle(s:add_point(20, 0), 1)
+      local grid = s:pattern_rectangular({ dot }, { 4, 0 }, "=n - 3", { 0, 4 }, 2)
+      t.eq(#grid.copies, 2 * 5 - 1)
+      t.eq(s:count(grid.feature, 1), 2)
+      s:set_count(grid.feature, 1, "=n - 4")
+      t.eq(#s:feature(grid.feature).copies, 5 * 4 - 1)
+      refusal(function() s:set_param("n", 3.5) end, "rectangular pattern 1")
+      refusal(function() s:set_count(hexagon.feature, 0, 2) end, "polygon 0")
+      refusal(function() s:count(hexagon.feature, 1) end, "^sketch_count: ")
+      refusal(function() s:feature_kind(9) end, "^sketch_feature_kind: no feature 9")
+      t.eq(s:pattern_circular({ dot }, s:add_point(0, 0), 3, math.pi / 2).feature, 2, "a plain verb returns its feature")
+    end)
+  end
 
   t.test("sketch: a closed sketch refuses every call", function()
     local s = bs.Sketch.new()
@@ -5888,7 +6980,7 @@ return function(t)
     s:close()
     -- polygon
     s = bs.Sketch.new()
-    local poly = s:add_polygon({ 0, 0 }, { 5, 0 }, 6)
+    local poly = s:add_polygon_at({ 0, 0 }, { 5, 0 }, 6)
     t.eq(#poly.corners, 6)
     t.eq(#poly.sides, 6)
     for i = 1, 6 do
@@ -5900,7 +6992,7 @@ return function(t)
     s:close()
     -- chamfer
     s = bs.Sketch.new()
-    local corners, sides = s:add_rect({ 0, 0 }, { 10, 10 })
+    local corners, sides = s:add_rect_at({ 0, 0 }, { 10, 10 })
     local ch = s:chamfer(sides[1], sides[2], 2, 3)
     at(s, ch.points[1], 8, 0, "chamfer point a")
     at(s, ch.points[2], 10, 3, "chamfer point b")
@@ -5934,6 +7026,50 @@ return function(t)
     local added = s:auto_constrain(0, true)
     t.ok(#added > 0, "auto_constrain adds constraints")
     t.eq(s:diagnose().free, 0)
+    s:close()
+  end)
+
+  t.test("sketch fillet: rounds a corner with a tangent arc, driven by its radius", function()
+    local s = bs.Sketch.new()
+    local corners, sides = s:add_rect_at({ 0, 0 }, { 40, 30 })
+    local rounds = {}
+    for i = 1, 4 do rounds[i] = s:fillet(sides[i], sides[i % 4 + 1], 5) end
+    local f = rounds[1]
+    t.eq(s:kind(f.arc), "arc")
+    t.eq(s:centre(f.arc), f.centre)
+    t.eq(f.corner, corners[2])
+    t.eq(#f.points, 2)
+    t.eq(#f.tangents, 2)
+    local cx, cy = s:point(f.centre)
+    t.near(cx, 35, 1e-9, "centre x")
+    t.near(cy, 5, 1e-9, "centre y")
+    t.near(s:radius(f.arc), 5, 1e-9, "radius")
+    t.ok(s:solve().converged, "the filleted rect solves")
+    local solid = bs.Solid.extrude(s:profiles(1e-9)[1], bs.Frame.xy(), 10)
+    t.eq(solid.face_count, 10)
+    t.eq(#count_faces(solid, "cylinder"), 4)
+    -- the radius changed re-solves
+    s:fix(corners[1])
+    s:fix(corners[3])
+    s:set_value(f.radius, 8)
+    t.near(s:radius(f.arc), 8, 1e-6, "radius 8")
+    cx, cy = s:point(f.centre)
+    t.near(cx, 32, 1e-6, "centre x after")
+    t.near(cy, 8, 1e-6, "centre y after")
+    s:close()
+    -- the radius as an expression
+    s = bs.Sketch.new()
+    s:set_param("r", "=3")
+    local _, sides2 = s:add_rect_at({ 0, 0 }, { 40, 30 })
+    local g = s:fillet(sides2[1], sides2[2], "=r * 2")
+    t.near(s:radius(g.arc), 6, 1e-9, "radius from r")
+    t.eq(s:expression(g.radius), "r * 2")
+    -- too large for the side of 30: refused, the sketch unchanged
+    local entities, constraints = s:entities(), s:constraints()
+    local e = refusal(function() s:fillet(sides2[2], sides2[3], 31) end, "sketch_fillet: ")
+    t.ok(e.message:find("sketch_fillet: ", 1, true) == 1, "the refusal names the call")
+    t.ok(same(s:entities(), entities), "entities unchanged")
+    t.ok(same(s:constraints(), constraints), "constraints unchanged")
     s:close()
   end)
 
@@ -5980,7 +7116,7 @@ return function(t)
   t.test("arc length: a cylinder rim a quarter of the way round is a quarter turn", function()
     local cylinder = bs.Solid.cylinder(2.5, 4)
     local rims = 0
-    for _, e in ipairs(cylinder.edges) do
+    for _, e in ipairs(cylinder.edge_rows) do
       if e.curve ~= nil and e.curve.kind == "circle" then
         rims = rims + 1
         local c, i = e.curve, e.index
@@ -6009,7 +7145,7 @@ return function(t)
   t.test("arc length: an open edge has both its ends", function()
     local box = bs.Solid.cuboid(2, 3, 4)
     local checked = 0
-    for _, e in ipairs(box.edges) do
+    for _, e in ipairs(box.edge_rows) do
       if e.kind == "line" and math.abs(box:edge_length(e.index).length - 4) <= 1e-9 and checked == 0 then
         checked = checked + 1
         local five = box:edge_divide_by_count(e.index, 4)
@@ -6048,13 +7184,13 @@ return function(t)
   t.test("arc length: refusals name the call", function()
     local cylinder = bs.Solid.cylinder(2.5, 4)
     local rim
-    for _, e in ipairs(cylinder.edges) do
+    for _, e in ipairs(cylinder.edge_rows) do
       if e.kind == "circle" then rim = e.index break end
     end
     local slot = bs.Profile.slot({ 0, 0 }, 8, 1)
     t.raises(function() cylinder:edge_point_at_length(rim, -1) end, "^edge_point_at_length: ")
     t.raises(function() cylinder:edge_point_at_length(rim, 100) end, "^edge_point_at_length: ")
-    t.raises(function() cylinder:edge_point_at_length(#cylinder.edges, 1) end, "^edge_point_at_length: ")
+    t.raises(function() cylinder:edge_point_at_length(#cylinder.edge_rows, 1) end, "^edge_point_at_length: ")
     t.raises(function() cylinder:edge_divide_by_count(rim, 0) end, "^edge_divide_by_count: .*not at least 1")
     t.raises(function() cylinder:edge_divide_by_count(rim, 1000001) end, "^edge_divide_by_count: .*not at most 1000000")
     t.raises(function() cylinder:edge_divide_by_length(rim, 0) end, "^edge_divide_by_length: ")
@@ -6223,6 +7359,8 @@ return function(t)
     for _, s in ipairs(sampled) do t.eq(s.degree, 3) end
     ends_blended(a, b, sampled, 1e-9)
     t.eq(#a:tween(b, 1, nil, nil, nil, 0.0), 1)
+    t.eq(#a:tween(b, 3, "corresponded", 20), 3)
+    t.eq(#a:tween(b, 3, "rigid", 20), 3)
     local q = bs.NurbsCurve({ { 0, 1, 5 }, { 5, 4, 5 }, { 10, 1, 5 } }, 2)
     t.raises(function() a:tween(q, 2, "plain") end, "^nurbs_curve_tween: .*compatible")
     local mixed = a:tween(q, 2)
@@ -6235,9 +7373,9 @@ return function(t)
     local a = bs.NurbsCurve({ { 0, 0, 0 }, { 3, 2, 0 }, { 6, -1, 0 }, { 10, 0, 0 } }, 3)
     local b = bs.NurbsCurve({ { 0, 1, 5 }, { 4, 4, 5 }, { 7, -3, 6 }, { 10, 1, 5 } }, 3)
     t.raises(function() a:tween(b, 2, "sampling") end, "^nurbs_curve_tween: sampling needs samples$")
-    t.raises(function() a:tween(b, 2, "matching", 10) end, "^nurbs_curve_tween: samples is read only by sampling, not matching$")
+    t.raises(function() a:tween(b, 2, "matching", 10) end, "^nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not matching$")
     t.raises(function() a:tween(b, 2, "loft") end,
-      "^nurbs_curve_tween: method must be one of plain, matching, sampling, not 'loft'$")
+      "^nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'$")
     t.raises(function() a:tween(b, 2, "sampling", 1) end, "^nurbs_curve_tween: sampling needs at least")
   end)
 
@@ -6263,7 +7401,7 @@ return function(t)
   t.test("nurbs curve: from an edge, a plane and a sphere", function()
     local cyl = bs.Solid.cylinder(2.5, 4)
     local rims = {}
-    for _, e in ipairs(cyl.edges) do
+    for _, e in ipairs(cyl.edge_rows) do
       if e.kind == "circle" then rims[#rims + 1] = bs.NurbsCurve.from_edge(cyl, e) end
     end
     t.ok(#rims >= 2, "rims")
@@ -6275,7 +7413,7 @@ return function(t)
       end
     end
     local by_index
-    for _, e in ipairs(cyl.edges) do
+    for _, e in ipairs(cyl.edge_rows) do
       if e.kind == "circle" then by_index = bs.NurbsCurve.from_edge(cyl, e.index) break end
     end
     t.eq(by_index.degree, rims[1].degree)
@@ -6437,7 +7575,7 @@ return function(t)
     local rim
     do
       local cyl = bs.Solid.cylinder(2.5, 4)
-      for _, e in ipairs(cyl.edges) do
+      for _, e in ipairs(cyl.edge_rows) do
         if e.kind == "circle" then rim = bs.NurbsCurve.from_edge(cyl, e) break end
       end
       cyl:close()
@@ -6487,10 +7625,10 @@ return function(t)
     t.test("sheets from curves: loft, sweeps, edge and network surfaces", function()
       local c = { { -1, -1, 1 }, { 1, -1, -1 }, { 1, 1, 1 }, { -1, 1, -1 } }
       local coons = bs.Solid.edge_surface({ line(c[1], c[2]), line(c[2], c[3]), line(c[3], c[4]), line(c[4], c[1]) }, 1e-9)
-      t.eq(coons.faces, 1)
+      t.eq(coons.face_count, 1)
       t.eq(coons.sheet_error, 0.0)
       local loft = bs.Solid.loft_curves({ line({ 0, 0, 0 }, { 2, 0, 0 }), line({ 0, 1, 1 }, { 2, 1, -1 }) })
-      t.eq(loft.faces, 1)
+      t.eq(loft.face_count, 1)
       t.eq(loft.sheet_error, nil)
       t.eq(loft.patch_report, nil)
       t.eq(bs.Solid.cuboid(1, 1, 1).sheet_error, nil)
@@ -6502,21 +7640,21 @@ return function(t)
       local circle = bs.NurbsCurve.through(ring, 3, true)
       local rail = line({ 0, 0, 0 }, { 0, 0, 4 })
       local tube = bs.Solid.sweep_rail(rail, { circle }, nil, nil, 1e-5)
-      t.eq(tube.faces, 1)
+      t.eq(tube.face_count, 1)
       t.ok(tube.sheet_error ~= nil and tube.sheet_error >= 0 and tube.sheet_error <= 1e-5, "tube error")
-      t.eq(bs.Solid.sweep_rail(rail, { circle }, "rmf", nil, 1e-5).faces, 1)
+      t.eq(bs.Solid.sweep_rail(rail, { circle }, "rmf", nil, 1e-5).face_count, 1)
       local upright = bs.Solid.sweep_rail(rail, { circle }, "fixed", { 0, 1, 0 }, 1e-5)
-      t.eq(upright.faces, 1)
+      t.eq(upright.face_count, 1)
       t.ok(upright.sheet_error ~= nil, "fixed error")
       local band = bs.Solid.sweep_two_rails(line({ -1, 0, 0 }, { -1, 5, 0 }), line({ 1, 0, 0 }, { 1, 5, 0 }),
         { line({ -1, 0, 0 }, { 1, 0, 0 }) }, 1e-6)
-      t.eq(band.faces, 1)
+      t.eq(band.face_count, 1)
       t.ok(band.sheet_error ~= nil, "band error")
       local us, vs = {}, {}
       for _, y in ipairs({ -1, 0.2, 1 }) do us[#us + 1] = line({ -1, y, -y }, { 1, y, y }) end
       for _, x in ipairs({ -1, 0.3, 1 }) do vs[#vs + 1] = line({ x, -1, -x }, { x, 1, x }) end
       local net = bs.Solid.network_surface(us, vs, 1e-9)
-      t.eq(net.faces, 1)
+      t.eq(net.face_count, 1)
       t.ok(net.sheet_error ~= nil and net.sheet_error <= 1e-9, "net error")
       t.raises(function() bs.Solid.loft_curves({ circle }) end, "^loft_curves: ")
       t.raises(function() bs.Solid.edge_surface({ line({ 0, 0, 0 }, { 1, 0, 0 }) }) end, "^edge_surface: ")
@@ -6529,6 +7667,49 @@ return function(t)
       t.raises(function() bs.Solid.loft_curves({ circle, 5 }) end, "expected a NurbsCurve")
     end)
 
+    t.test("sweep_along: sweep_along, pipe_along and loft_along close into solids", function()
+      local function square()
+        return bs.NurbsCurve({ { 1, 1, 0 }, { -1, 1, 0 }, { -1, -1, 0 }, { 1, -1, 0 }, { 1, 1, 0 } }, 1, nil,
+          { 0, 0, 0.25, 0.5, 0.75, 1, 1 })
+      end
+      local rail = line({ 0, 0, 0 }, { 0, 0, 10 })
+      local twisted = bs.Solid.sweep_along(rail, { square() }, nil, '{"twist": 1.5707963267948966}')
+      t.eq(twisted.face_count, 3)
+      t.near(twisted:mass().volume, 40, 40e-6, "twisted volume")
+      local flared = bs.Solid.sweep_along(rail, { square() }, nil, '{"scale": 2}', 1e-6)
+      t.near(flared:mass().volume, 280 / 3, 280 / 3 * 1e-6, "flared volume")
+      t.eq(bs.Solid.sweep_along(rail, { square() }, nil, '{"solid": false}').face_count, 1)
+      local hollow = bs.Solid.pipe_along(rail, 1, 0.25, '{"section": "square"}')
+      t.eq(hollow.face_count, 4)
+      t.near(hollow:mass().volume, 17.5, 17.5e-6, "hollow volume")
+      local pyramid = bs.Solid.loft_along({ square() }, nil, nil, '{"degree": 1, "end": {"condition": "point", "point": [0, 0, 3]}}')
+      t.eq(pyramid.face_count, 2)
+      t.eq(pyramid.sheet_error, 0.0)
+      t.near(pyramid:mass().volume, 4, 4e-6, "pyramid volume")
+      t.ok(is_build_error(t.raises(function() bs.Solid.sweep_along(rail, { square() }, nil, '{"frame": "frenet"}') end, "^sweep_along: ")))
+      t.raises(function() bs.Solid.pipe_along(rail, 1, 1) end, "^pipe_along: ")
+      t.raises(function() bs.Solid.loft_along({ square() }, {}, nil, '{"closed": true, "end": "normal"}') end, "^loft_along: ")
+      t.raises(function() bs.Solid.sweep_along(rail, { square() }, nil, { twist = 90 }) end, "^sweep_along: options_json must be JSON text")
+    end)
+
+    t.test("varsweep: a sketch re-solved along a path", function()
+      local function rect(width, h)
+        return '{"entities": [{"id": "p0", "point": [0, 0]}, {"id": "p1", "point": [2, 0]}, {"id": "p2", "point": [2, 1]}, {"id": "p3", "point": [0, 1]}, '
+          .. '{"id": "l4", "line": ["p0", "p1"]}, {"id": "l5", "line": ["p1", "p2"]}, {"id": "l6", "line": ["p2", "p3"]}, {"id": "l7", "line": ["p3", "p0"]}], '
+          .. '"constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "horizontal", "a": "p0", "b": "p1"}, {"kind": "horizontal", "a": "p3", "b": "p2"}, '
+          .. '{"kind": "vertical", "a": "p1", "b": "p2"}, {"kind": "vertical", "a": "p0", "b": "p3"}, ' .. width
+          .. '{"kind": "vertical_distance", "a": "p1", "b": "p2", "value": ' .. h .. '}]}'
+      end
+      local path = line({ 0, 0, 0 }, { 0, 0, 10 })
+      local grown = bs.Solid.varsweep(path, rect('{"kind": "horizontal_distance", "a": "p0", "b": "p1", "value": "=2 + 2 * s"}, ', 2), nil, nil, 1e-6)
+      t.eq(grown.face_count, 3)
+      t.near(grown:mass().volume, 60, 60e-6, "grown volume")
+      local guided = bs.Solid.varsweep(path, rect('', 1), { line({ 2, 0, 0 }, { 4, 0, 10 }) }, '{"guide_points": ["p1"]}', 1e-6)
+      t.near(guided:mass().volume, 30, 30e-6, "guided volume")
+      local circle = '{"entities": [{"id": "p0", "point": [0, 0]}, {"id": "c1", "circle": ["p0", 1]}], "constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "radius", "circle": "c1", "value": "=1 - 2 * s"}]}'
+      t.raises(function() bs.Solid.varsweep(path, circle) end, "^varsweep: at s = ")
+    end)
+
     t.test("sheets from curves: a curve trims a hole and an island and they join back", function()
       local sheet = rect_sheet({ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, 20, 20)
       local ring = exact_circle({ 1, -2, 0 }, 5)
@@ -6536,12 +7717,12 @@ return function(t)
       local island = sheet:trim_by_curve(ring, "inside", nil, 0.01)
       t.ok(math.abs(island:mass().area - 25 * pi) < 1e-6, "island area")
       t.ok(math.abs(holed:mass().area - (400 - 25 * pi)) < 1e-6, "holed area")
-      t.eq(sheet:split_by_curve(ring, nil, 0.01).faces, 2)
+      t.eq(sheet:split_by_curve(ring, nil, 0.01).face_count, 2)
       local back, report = bs.Solid.join_sheets({ holed, island })
       t.ok(report.sewn >= 1, "sewn")
       t.eq(report.naked_after, report.naked_before - 2 * report.sewn)
       t.eq(report.closed, false)
-      t.eq(back.faces, 2)
+      t.eq(back.face_count, 2)
       t.ok(tostring(report):find("JoinReport(sewn=", 1, true) ~= nil, tostring(report))
       t.eq(getmetatable(report), bs.JoinReport)
     end)
@@ -6591,7 +7772,126 @@ return function(t)
       t.eq(report.naked_before, 13)
       t.eq(report.naked_after, 7)
       t.eq(report.closed, false)
-      t.eq(shell.faces, 3)
+      t.eq(shell.face_count, 3)
+    end)
+
+    t.test("fill_cells: six crossing sheets bound one cube", function()
+      local square, sheets = bs.Profile.rect(4, 4), {}
+      for _, s in ipairs({ -1, 1 }) do
+        sheets[#sheets + 1] = bs.Solid.face(square, bs.Frame.yz({ s, 0, 0 }))
+        sheets[#sheets + 1] = bs.Solid.face(square, bs.Frame.xz({ 0, s, 0 }))
+        sheets[#sheets + 1] = bs.Solid.face(square, bs.Frame.xy({ 0, 0, s }))
+      end
+      local cube = bs.Solid.fill_cells(sheets)
+      t.eq(#cube:lumps(), 1)
+      t.near(cube:mass().volume, 8, 8e-6, "volume")
+      t.raises(function() bs.Solid.fill_cells({}) end, "^fill_cells: no bodies")
+      t.raises(function() bs.Solid.fill_cells(sheets, { { 5, 0, 0 } }) end, "^fill_cells: ")
+    end)
+
+    t.test("sheet_tool: a curved sheet splits, trims and imprints", function()
+      -- the open wall of a cylinder of radius 1.2 about x = 1, z from -2 to 2: through the box
+      -- [-1, 1]^3 by its faces y = -1 and y = 1
+      local r = 1.2
+      local function rel(got, want, tol, what) t.near(got, want, tol * math.abs(want), what) end
+      local tube = bs.Solid.cylinder(r, 4):translate(1, 0, -2)
+      local face = 0
+      while math.abs(tube:face_frame(face)[12]) >= 0.5 do face = face + 1 end
+      local wall = tube:face_sheet(face)
+      local box = bs.Solid.cuboid(2, 2, 2)
+      local pieces = box:split_by_sheet(wall)
+      t.eq(#pieces, 2)
+      local v1, v2 = pieces[1]:mass().volume, pieces[2]:mass().volume
+      local inside = 2 * (math.sqrt(0.44) + r * r * math.asin(1 / r))
+      rel(v1 + v2, 8, 1e-6, "volumes")
+      t.ok(math.abs(v1 - inside) <= 1e-5 * inside or math.abs(v2 - inside) <= 1e-5 * inside, ("%s, %s holds %s"):format(v1, v2, inside))
+      t.raises(function() box:split_by_sheet(wall:translate(10, 0, 0)) end, "^split_by_sheet: .*extend")
+      local split = box:split_faces_by_sheet(wall)
+      t.eq(#split:lumps(), 1)
+      t.ok(split.face_count > 6, "faces " .. split.face_count)
+      rel(split:mass().volume, 8, 1e-9, "split volume")
+      t.eq(box:split_faces_by_plane(bs.Frame.xy({ 0, 0, 0.25 })).face_count, 10)
+      local a, b = box:imprint_bodies(box:translate(1, 0.5, 0.25))
+      t.ok(a.face_count > 6 and b.face_count > 6, ("faces %d, %d"):format(a.face_count, b.face_count))
+      rel(a:mass().volume, 8, 1e-9, "imprinted volume")
+      -- a square 6 across at z = 0 trimmed by the wall: the disc inside, or the rest
+      local square = bs.Solid.face(bs.Profile.rect(6, 6), bs.Frame.xy({ 0, 0, 0 }))
+      local disc = square:trim_by_sheet(wall, nil, { 1, 0, 0 })
+      rel(disc:mass().area, math.pi * r * r, 1e-5, "disc")
+      rel(square:trim_by_sheet(wall, "front"):mass().area + square:trim_by_sheet(wall, "back"):mass().area, 36, 1e-6, "front + back")
+      t.raises(function() square:trim_by_sheet(wall, "up") end, "^trim_by_sheet: keep must be 'front' or 'back'")
+      local ta, tb = square:mutual_trim(wall, nil, { 1, 0, 0 }, nil, { 1, 1, 1.5 })
+      rel(ta:mass().area, math.pi * r * r, 1e-5, "trimmed square")
+      rel(tb:mass().area, 4 * math.pi * r, 1e-5, "trimmed wall")
+    end)
+
+    -- topology ops: the gluer, compsolids, curves against a solid, periodic shapes, mixed solid x
+    -- sheet booleans and the fuzzy value (Python's TestTopologyOps, trimmed)
+    t.test("topology_ops: glue drops the shared face, compsolid keeps it as a wall", function()
+      local function box(x0, x1) return bs.Solid.cuboid(x1 - x0, 1, 1):translate((x0 + x1) / 2, 0.5, 0.5) end
+      local a, b = box(0, 1), box(1, 3)
+      local glued = bs.Solid.glue({ a, b }, 1e-7)
+      t.eq(glued.face_count, 10)
+      t.near(glued:mass().volume, 3, 1e-9, "glued volume")
+      t.eq(glued:cell_count(), 1)
+      local cs = bs.Solid.compsolid({ a, b }, 1e-7)
+      t.eq(cs.face_count, 11)
+      t.eq(cs:cell_count(), 2)
+      local volumes = {}
+      for i, c in ipairs(cs:cells()) do volumes[i] = c:mass().volume end
+      table.sort(volumes)
+      t.eq(#volumes, 2)
+      t.near(volumes[1], 1, 1e-9, "cell 1")
+      t.near(volumes[2], 2, 1e-9, "cell 2")
+      t.raises(function() cs:cell(2) end, "^cell: ")
+      t.raises(function() bs.Solid.glue({ a, box(5, 6) }, 1e-7) end, "share no whole face")
+      local whole = bs.Solid.compound({ a, b, box(10, 11) })
+      t.eq(whole.face_count, 18)
+      t.eq(#whole:lumps(), 3, "the touching pair stays two bodies")
+      t.near(whole:mass().volume, 4, 1e-9, "compound volume")
+      t.raises(function() bs.Solid.compound({}) end, "^compound: no solids")
+    end)
+
+    t.test("topology_ops: curves_boolean keeps a line inside or outside a cube", function()
+      local box = bs.Solid.cuboid(2, 2, 2)
+      local line = bs.NurbsCurve({ { -3, 0, 0 }, { 3, 0, 0 } }, 1)
+      local inner = box:curves_boolean({ line }, "common", 1e-7)
+      t.eq(#inner, 1)
+      t.near(inner[1]:length().length, 2, 1e-6, "inner length")
+      local total = 0
+      for _, c in ipairs(box:curves_boolean({ line }, "cut", 1e-7)) do total = total + c:length().length end
+      t.near(total, 4, 1e-6, "outer length")
+      t.raises(function() box:curves_boolean({ line }, "xor") end, "^curves_boolean: op must be")
+      t.raises(function() box:curves_boolean({ bs.NurbsCurve({ { -3, 5, 0 }, { 3, 5, 0 } }, 1) }, "common") end, "^curves_boolean: ")
+    end)
+
+    t.test("topology_ops: make_periodic trims a bar to one period, repeat lays it out again", function()
+      local bar = bs.Solid.cuboid(6, 1, 1)
+      local cell = bar:make_periodic({ 2, 0, 0 }, { 0, 0, 0 }, 1e-6)
+      t.near(cell:mass().volume, 2, 1e-9, "cell volume")
+      local row = cell:repeat_({ 2, 0, 0 }, { 3, 1, 1 }, 1e-6)
+      t.eq(row.face_count, 14)
+      t.near(row:mass().volume, 6, 1e-9, "row volume")
+      t.eq(cell["repeat"](cell, { 2, 0, 0 }, { 3, 1, 1 }, 1e-6).face_count, 14)
+      t.raises(function() bar:make_periodic({ 0, 0, 0 }) end, "^make_periodic: ")
+      t.raises(function() cell:repeat_({ 2, 0, 0 }, { 0, 1, 1 }) end, "^repeat: ")
+    end)
+
+    t.test("topology_ops: a solid against a sheet, and the fuzzy value", function()
+      local box = bs.Solid.cuboid(2, 2, 2)
+      local sheet = bs.Solid.face(bs.Profile.rect(4, 4), bs.Frame.xy())
+      t.near(box:common(sheet, 1e-6):mass().area, 4, 1e-6, "common area")
+      local halves = box:cut(sheet, 1e-6):lumps()
+      t.eq(#halves, 2)
+      for i, h in ipairs(halves) do t.near(h:mass().volume, 4, 1e-6, "half " .. i) end
+      local a = bs.Solid.cuboid(1, 1, 1):translate(0.5, 0.5, 0.5)
+      local b = bs.Solid.cuboid(1 - 1e-4, 1, 1):translate((3 + 1e-4) / 2, 0.5, 0.5)
+      bs.set_option("boolean.fuzzy_value", 1e-3)
+      local ok, err = pcall(function() return #a:join(b, 1e-6):lumps() end)
+      bs.set_option("boolean.fuzzy_value", 0)
+      if not ok then error(err, 0) end
+      t.eq(err, 1)
+      t.eq(#a:join(b, 1e-6):lumps(), 2)
     end)
 
     t.test("sheets from curves: recess sets a square window into a flat sheet", function()
@@ -6599,7 +7899,7 @@ return function(t)
       local square = bs.NurbsCurve.through({ { -5, -5, 0 }, { 5, -5, 0 }, { 5, 5, 0 }, { -5, 5, 0 }, { -5, -5, 0 } }, 1)
       local window, faces = sheet:recess(square, 3, 0, 0, true, 0.01)
       t.eq(table.concat(faces, ","), "1,0,4,1")
-      t.eq(window.faces, 6)
+      t.eq(window.face_count, 6)
     end)
 
     t.test("sheets from curves: mirror_join squares a half roof to its mirror", function()
@@ -6616,10 +7916,10 @@ return function(t)
       local half = bs.Solid.loft_curves(sections)
       local plane = { 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 1, 0 }
       local creased, r = half:mirror_join(plane, 0, 0.01)
-      t.eq(("%d %d %d %g"):format(creased.faces, r.seams, r.squared, r.moved), "2 1 0 0")
+      t.eq(("%d %d %d %g"):format(creased.face_count, r.seams, r.squared, r.moved), "2 1 0 0")
       t.ok(r.gap < 1e-9 and r.angle > math.rad(5) and r.curvature > 1e-4, tostring(r))
       local smooth, s = half:mirror_join(plane, 0.5, 0.01)
-      t.eq(("%d %d %d %d"):format(smooth.faces, s.seams, s.squared, s.naked), "2 1 1 6")
+      t.eq(("%d %d %d %d"):format(smooth.face_count, s.seams, s.squared, s.naked), "2 1 1 6")
       t.ok(s.moved > 0 and s.gap < 1e-9 and s.angle < 1e-9 and s.curvature < 1e-9, tostring(s))
       -- Only the first two rows moved: the body is near twice the half.
       local body, one = smooth:mass().area, half:mass().area
@@ -6637,7 +7937,7 @@ return function(t)
       local blk = bs.Solid.cuboid(40, 30, 20):translate(20, 15, 10)
       local holed, hr = blk:hole({ 10, 15, 20 }, 4)
       t.near(holed:mass().volume, 24000 - 80 * pi, 1e-6 * 24000, "hole volume")
-      t.eq(holed.faces, 7)
+      t.eq(holed.face_count, 7)
       t.eq(("%d %d %d"):format(hr.holes, hr.faces_added, #hr.bottoms), "1 1 1")
       t.near(hr.bottoms[1], 20, 1e-9, "hole bottom")
       t.ok(getmetatable(hr) == bs.HoleReport, tostring(hr))
@@ -6712,10 +8012,14 @@ return function(t)
     t.test("threads: the size table, an M10 on a rod, a tapped M8 and a cosmetic round trip pinned to literals", function()
       -- The size table.
       local sizes = bs.thread_sizes()
-      t.eq(#sizes, 108)
+      t.eq(#sizes, 128)
+      local unf = sizes[108]
+      t.eq(("%s|%s|%s|%s"):format(sizes[1].designation, unf.designation, unf.size, unf.family), "M1|1-1/2-12 UNF|1-1/2|unf")
+      t.near(unf.clearance.medium, 1.5312 * 25.4, 1e-9, "1-1/2-12 UNF medium clearance")
       local last = sizes[#sizes]
-      t.eq(("%s|%s|%s|%s"):format(sizes[1].designation, last.designation, last.size, last.family), "M1|1-1/2-12 UNF|1-1/2|unf")
+      t.eq(("%s|%s"):format(last.designation, last.family), "R2|bspt")
       t.eq(next(last.clearance), nil)
+      t.eq(bs.thread_size("1/2 NPT").family, "npt")
       local m10 = bs.thread_size("M10")
       t.ok(getmetatable(m10) == bs.ThreadSize, tostring(m10))
       t.eq(("%s|%s|%s"):format(m10.family, m10.designation, m10.size), "iso_metric_coarse|M10|M10")
@@ -6761,7 +8065,7 @@ return function(t)
         "^hole_threaded: the diameter 9 is not in the thread's band %[6%.491, 7%.188%]$")
       -- A cosmetic thread round-trips through the face's attributes.
       local marked = rod:cosmetic_thread(cyl, "m10", { length = 8, offset = 1, reverse = true, left_handed = true })
-      t.eq(marked.faces, rod.faces)
+      t.eq(marked.face_count, rod.face_count)
       local rec = marked:thread_record(cyl)
       t.ok(getmetatable(rec) == bs.ThreadRecord, tostring(rec))
       t.eq(("%s %.6g %.6g %.6g %.6g %s %s %s"):format(rec.designation, rec.major, rec.pitch, rec.length, rec.offset, tostring(rec.internal),
@@ -6776,6 +8080,91 @@ return function(t)
         "^thread_tool: offset 8 and length 6 run past the face's length 12$")
     end)
 
+    t.test("threads: a two-start M10 and its record", function()
+      local rod = bs.Solid.cylinder(5, 12)
+      local cyl = 0
+      while rod:face_kind(cyl) ~= "cylinder" do cyl = cyl + 1 end
+      local out = rod:thread(cyl, "M10", { starts = 2 })
+      local removed = pi * 25 * 12 - out:mass(1e-4).volume
+      t.near(removed, 160.78, 0.02 * 160.78, "two-start removed")
+      local rec = rod:cosmetic_thread(cyl, "M10", { starts = 3 }):thread_record(cyl)
+      t.eq(rec.starts, 3)
+      t.eq(rec.taper, 0)
+      t.eq(rod:cosmetic_thread(cyl, "M10"):thread_record(cyl).starts, 1)
+      t.raises(function() rod:thread(cyl, "M10", { starts = 0 }) end, "^thread: starts 0 is not a whole number from 1 to 255$")
+    end)
+
+    t.test("emboss: a square raised and sunk on a can, a line wrapped, a ring scribed", function()
+      local can = bs.Solid.cylinder(10, 30)
+      local f = 0
+      while can:face_kind(f) ~= "cylinder" do f = f + 1 end
+      local square = bs.Profile.rect(12, 8)
+      local base = can:mass().volume
+      local raised, r = can:emboss(f, square, 1.5, { anchor = { 0, 10, 15 } })
+      t.ok(getmetatable(r) == bs.EmbossReport, tostring(r))
+      t.eq(r.kind, "exact")
+      t.eq(("%.9g %.9g %.9g"):format(r.stretch[1], r.stretch[2], r.stretch[3]), "1 1 1")
+      t.ok(r.faces_added >= 5, tostring(r))
+      local gain = 12 * 8 * (1.5 + 1.5 ^ 2 / 20)
+      t.near(raised:mass().volume - base, gain, 2e-3 * gain, "emboss gain")
+      local sunk = can:emboss(f, square, -1.5, { anchor = { 0, 10, 15 } })
+      local loss = 12 * 8 * (1.5 - 1.5 ^ 2 / 20)
+      t.near(base - sunk:mass().volume, loss, 2e-3 * loss, "emboss loss")
+      local line = bs.NurbsCurve.through({ { -12, -6, 0 }, { 14, 9, 0 } }, 1)
+      local wrapped, w = can:wrap_curve(f, line, { anchor = { 0, 10, 15 } })
+      t.ok(getmetatable(w) == bs.WrapReport, tostring(w))
+      t.eq(w.kind, "exact")
+      t.near(wrapped:length().length, math.sqrt(26 ^ 2 + 15 ^ 2), 1e-4 * math.sqrt(26 ^ 2 + 15 ^ 2), "wrapped length")
+      local ring = bs.NurbsCurve.through({ { -5, -3, 0 }, { 5, -3, 0 }, { 5, 3, 0 }, { -5, 3, 0 }, { -5, -3, 0 } }, 1)
+      local scribed = can:scribe(f, ring, { anchor = { 0, 10, 15 } })
+      t.eq(scribed.face_count, can.face_count + 1)
+      local sheet, sr = can:wrap_profiles(f, square, { anchor = { 0, 10, 15 } })
+      t.eq(sheet.face_count, 1)
+      t.eq(sr.kind, "exact")
+      local plane = { { 30, 0, 15 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } }
+      local _, p = can:emboss_tool(f, square, 1.0, { plane = plane, direction = { -1, 0, 0 } })
+      t.eq(p.kind, "projected")
+      t.raises(function() can:emboss(f, square, 1.0, { anchor = { 0, 10, 15 }, plane = plane }) end, "^emboss: an anchor is")
+      t.raises(function() can:emboss(f, square, 0.0) end, "^emboss: height 0 is not a length")
+    end)
+
+    t.test("indent: a ball presses a plate", function()
+      local plate = bs.Solid.cuboid(40, 40, 2):translate(0, 0, 1)
+      local ball = bs.Solid.sphere(5):translate(0, 0, 4)
+      local out, r = plate:indent(ball, 0.5, 1.0, { direction = { 0, 0, -1 } })
+      t.ok(getmetatable(r) == bs.IndentReport, tostring(r))
+      t.eq(r.bulges, 1)
+      t.eq(r.dropped, 1)
+      t.near(r.direction[3], -1, 1e-12, "press direction")
+      local function cap(rr, h) return pi * h * h * (3 * rr - h) / 3 end
+      local want = 3200 - (cap(5.5, 3.5) - cap(5.5, 1.5)) + (cap(6.5, 2.5) - cap(5.5, 1.5))
+      t.near(out:mass().volume, want, 2e-3 * want, "indented volume")
+    end)
+
+    t.test("hole_stack: an advanced hole with a far-side counterbore, a tapped stack", function()
+      local plate = bs.Solid.cuboid(40, 40, 20):translate(0, 0, -10)
+      local E = bs.HoleElement
+      local near = { E.bore(12, 5), E.bore(6.6) }
+      local far = { E.bore(10, 3) }
+      local out, r = plate:hole_stack({ 0, 0, 0 }, near, far, { direction = { 0, 0, -1 } })
+      t.ok(getmetatable(r) == bs.StackReport, tostring(r))
+      t.eq(r.holes, 1)
+      t.eq(#r.exits, 1)
+      t.near(r.exits[1], 20, 1e-9, "exit")
+      local removed = pi * (36 * 5 + 3.3 ^ 2 * 12 + 25 * 3)
+      t.near(plate:mass().volume - out:mass().volume, removed, 1e-6 * removed, "stack removed")
+      t.ok(plate:hole_stack_tool({ 0, 0, 0 }, near, far, { direction = { 0, 0, -1 } }):mass().volume > 0)
+      local tapped = plate:hole_stack({ 0, 0, 0 }, { E.tapped("M8", 8), E.bore(6) }, { E.tapped("1/8-27 NPT", 6) },
+        { direction = { 0, 0, -1 } })
+      t.ok(tapped:mass().volume < plate:mass().volume)
+      t.eq(E.countersink(10).numbers[4], pi / 2)
+      t.eq(E.taper(8, 0.1, 4).numbers[1], 2)
+      t.eq(E.tapped("M8", nil, { starts = 2, left_handed = true }).numbers[7], 2 * 256 + 1)
+      t.raises(function() plate:hole_stack({ 0, 0, 0 }, { E.bore(6) }, far, { direction = { 0, 0, -1 }, extent = "blind", depth = 5 }) end,
+        "^hole_stack: a blind hole has no far side")
+      t.raises(function() plate:hole_stack({ 0, 0, 0 }, { 6 }) end, "^hole_stack: a stack element is a HoleElement")
+    end)
+
     t.test("sheets from curves: a ring on a square offsets, splits and parts with a panel gap", function()
       local sq = rect_sheet({ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, 40, 40)
       local pts = {}
@@ -6787,10 +8176,10 @@ return function(t)
       local inner = ring:offset_on_sheet(sq, 2, 1e-3)
       local p0 = inner:point(inner.domain[1])
       t.ok(inner.fit_error <= 1e-3 and math.abs(math.sqrt(p0[1] ^ 2 + p0[2] ^ 2) - 6) < 1e-3)
-      t.eq(sq:split_along_curve(ring, 1e-3).faces, 2)
+      t.eq(sq:split_along_curve(ring, 1e-3).face_count, 2)
       local island, rest = sq:panel_gap(ring, 4, -10, 1e-3)
-      t.eq(island.faces, 3)
-      t.eq(rest.faces, 3)
+      t.eq(island.face_count, 3)
+      t.eq(rest.face_count, 3)
     end)
 
     t.test("curves on a surface: a uv curve pushed up onto a sphere and pulled back, the short path a great-circle arc", function()
@@ -6817,6 +8206,88 @@ return function(t)
       t.ok(dist(at(0), on(0, 0.3)) <= 1e-4 and dist(at(2000), on(1.2, -0.4)) <= 1e-4, "the short path's ends")
       t.ok(math.abs(length - 3 * angle) <= 1e-4, ("the short path is %.9f long, not %.9f"):format(length, 3 * angle))
       t.raises(function() bs.NurbsCurve.short_path(sphere, 0, { 0, 0.3 }, { 0, 0.3 }, 1e-4) end, "^nurbs_curve_short_path_on_face: ")
+    end)
+
+    t.test("composite curve: a chain of three lines walked as one curve", function()
+      local function dist(a, b) return math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2) end
+      local a = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 0, 0 } }, 1)
+      local b = bs.NurbsCurve.new({ { 1, 0, 0 }, { 1, 2, 0 } }, 1)
+      local c = bs.NurbsCurve.new({ { 0, 2, 0 }, { 1, 2, 0 } }, 1)   -- runs into b's end: walked reversed
+      local chain = bs.CompositeCurve.new({ b, c, a }, 1e-9)
+      t.eq(chain.count, 3)
+      t.eq(chain.domain[1], 0)
+      t.eq(chain.domain[2], 3)
+      local r = chain:piece_range(1)
+      t.eq(r[1], 1)
+      t.eq(r[2], 2)
+      t.ok(dist(chain:point(0), { 0, 0, 0 }) < 1e-12, "point(0)")
+      t.ok(dist(chain:point(1.5), { 1, 1, 0 }) < 1e-12, "point(1.5)")
+      t.ok(dist(chain:point(3), { 0, 2, 0 }) < 1e-12, "point(3)")
+      t.eq(chain.is_closed, false)
+      t.near(chain:length().length, 4, 1e-9, "length")
+      local foot = chain:closest_point({ 1.5, 1.2, 3 })
+      t.eq(getmetatable(foot), bs.CompositeFoot)
+      t.eq(foot.piece, 1)
+      t.near(foot.t, 1.6, 1e-9, "foot t")
+      t.near(foot.distance, math.sqrt(0.25 + 9), 1e-9, "foot distance")
+      t.ok(dist(chain:derivatives(2.5, 1)[2], { -1, 0, 0 }) < 1e-12, "derivative at 2.5")
+      local joined = chain:to_nurbs()
+      t.ok(dist(joined:point(joined.domain[2]), { 0, 2, 0 }) < 1e-12, "the joined curve's end")
+      local pieces = chain.pieces
+      t.eq(#pieces, 3)
+      for _, p in ipairs(pieces) do t.eq(p.degree, 1) end
+      local far = bs.NurbsCurve.new({ { 5, 5, 5 }, { 6, 5, 5 } }, 1)
+      t.raises(function() bs.CompositeCurve.new({ a, far }, 1e-6) end, "composite_curve_new: .*curve 1 is")
+      chain:close()
+      chain:close()
+      t.raises(function() return chain.domain end, "composite_curve: closed")
+    end)
+
+    t.test("composite curve: a cylinder rim as a closed chain pipes round it", function()
+      local cyl = bs.Solid.cylinder(3, 5)
+      local rim
+      for _, e in ipairs(cyl.edge_rows) do if e.kind == "circle" then rim = e break end end
+      t.ok(rim ~= nil, "the cylinder has no rim")
+      local ring = bs.CompositeCurve.from_edges(cyl, { rim })
+      t.eq(ring.is_closed, true)
+      t.near(ring:length().length, 6 * math.pi, 1e-9, "the rim's length")
+      local path = bs.SweepPath.along_composite(ring, 1e-6)
+      local volume = bs.Solid.pipe(path, 0.5):mass().volume
+      t.ok(math.abs(volume - math.pi * 0.25 * 6 * math.pi) < 1e-3 * volume, "the tube's volume " .. volume)
+    end)
+
+    t.test("composite curve: a wire projected onto a solid's faces", function()
+      local box = bs.Solid.cuboid(10, 10, 10)
+      local line = bs.CompositeCurve.new({ bs.NurbsCurve.new({ { -10, -2, 20 }, { 10, 2, 20 } }, 1) })
+      local down = line:projected(box, { along = { 0, 0, -1 }, tolerance = 1e-6 })
+      -- onto the top and the bottom face, cut at their edges, exact
+      t.eq(#down, 2)
+      for _, r in ipairs(down) do
+        t.eq(getmetatable(r), bs.ProjectedCurve)
+        t.ok(r.exact and r.error == 0, "down: exact " .. tostring(r.exact) .. ", error " .. r.error)
+        local d = r.curve.domain
+        local p, q = r.curve:point(d[1]), r.curve:point(d[2])
+        t.ok(math.sqrt((p[1] + 5) ^ 2 + (p[2] + 1) ^ 2) < 1e-9 and math.sqrt((q[1] - 5) ^ 2 + (q[2] - 1) ^ 2) < 1e-9, "down: its ends")
+      end
+      local normal = line:projected(box, { max_distance = 16, tolerance = 1e-6 })
+      t.eq(#normal, 1)
+      t.near(normal[1].curve:point(normal[1].curve.domain[1])[3], 5, 1e-9, "along the normals: at z 5")
+      t.ok(#line:projected(box, { faces = { down[1].face }, eye = { 0, 0, 35 }, tolerance = 1e-6 }) <= 1, "from the eye")
+      local cyl = bs.Solid.cylinder(3, 5)
+      local wall = count_faces(cyl, "cylinder")[1]
+      local across = bs.CompositeCurve.new({ bs.NurbsCurve.new({ { -10, 1, 1 }, { -10, -1, 4 } }, 1) })
+      local hits = across:projected(cyl, { faces = { wall }, along = { 1, 0, 0 }, tolerance = 1e-6 })
+      t.eq(#hits, 2)
+      for _, r in ipairs(hits) do
+        t.ok(not r.exact and r.error <= 1e-6 and r.face == wall, "wall: exact " .. tostring(r.exact) .. ", error " .. r.error .. ", face " .. r.face)
+        local d = r.curve.domain
+        for k = 0, 10 do
+          local p = r.curve:point(d[1] + (d[2] - d[1]) * k / 10)
+          t.ok(math.abs(math.sqrt(p[1] ^ 2 + p[2] ^ 2) - 3) < 2e-6, "wall: off radius 3 at " .. k)
+        end
+      end
+      t.raises(function() line:projected(box, { along = { 0, 0, 1 }, eye = { 0, 0, 1 } }) end, "give `along` or `eye`")
+      t.raises(function() line:projected(box, { faces = { 99 }, along = { 0, 0, -1 } }) end, "composite_curve_projected: .*face 99 of 6")
     end)
 
     t.test("fit to face: a slanted line projected across a cylinder is parametrised by the side's height", function()
@@ -6891,7 +8362,7 @@ return function(t)
       t.near(cube:offset(1, 1e-6):mass().volume, 1728, 1e-6, "the grown cube")
       t.near(cube:offset(-1, 1e-6):mass().volume, 512, 1e-6, "the shrunk cube")
       local top = cube:offset_face(1, 1, 1e-6)
-      t.eq(top.faces, 1)
+      t.eq(top.face_count, 1)
       t.near(top:mass().area, 100, 1e-6, "the top's area")
       local box = top:bounds_at64(0.05)
       t.near(box[1][3], 6, 1e-9, "the top's lowest z")
@@ -6905,13 +8376,13 @@ return function(t)
       local across = bs.NurbsCurve.new({ { -8, -2, 5 }, { 8, 3, 5 } }, 1)
       for _, faces in ipairs({ { nil }, { { 1 } }, { { false } } }) do
         local out = cube:split_faces({ across }, faces[1])
-        t.eq(out.faces, 7)
+        t.eq(out.face_count, 7)
         local m = out:mass()
         t.ok(m.closed, "split_faces: closed")
         t.near(m.volume, 1000, 1e-6, "split_faces: volume")
         t.near(m.area, 600, 1e-6, "split_faces: area")
         local tops = 0
-        for f = 0, out.faces - 1 do
+        for f = 0, out.face_count - 1 do
           if math.abs(out:face_inner_point(f).point[3] - 5) < 1e-9 then tops = tops + 1 end
         end
         t.eq(tops, 2)
@@ -6920,7 +8391,7 @@ return function(t)
       t.raises(function() cube:split_faces({ across }, { 1, 2 }) end, "^split_faces: ")
       local r = 5
       local halves = bs.Solid.sphere(r):split_along_silhouette({ 0, 0, 1 })
-      t.eq(halves.faces, 2)
+      t.eq(halves.face_count, 2)
       local m = halves:mass()
       t.ok(m.closed, "split_along_silhouette: closed")
       t.near(m.area, 4 * math.pi * r * r, 1e-6 * m.area, "split_along_silhouette: area")
@@ -6938,7 +8409,7 @@ return function(t)
       for f = 0, 5 do ids[f + 1] = cube:face_id(f) end
       for _, which in ipairs({ "holes", "outer", "all" }) do
         local out = cube:untrim(1, which)
-        t.eq(out.faces, 6)
+        t.eq(out.face_count, 6)
         local m = out:mass()
         t.ok(m.closed, "untrim: closed")
         t.near(m.volume, 1000, 1e-6, "untrim: volume")
@@ -6949,24 +8420,24 @@ return function(t)
       t.eq(#sheets, 6)
       local reds = 0
       for _, s in ipairs(sheets) do
-        t.eq(s.faces, 1)
+        t.eq(s.face_count, 1)
         t.near(s:mass().area, 100, 1e-6, "unstitch: area")
         if same(s:face_colour(0), RED) then reds = reds + 1 end
       end
       t.eq(reds, 1)
       local alone = cube:unstitch({ 1 })
       t.eq(#alone, 2)
-      t.eq(alone[1].faces, 1)
-      t.eq(alone[2].faces, 5)
+      t.eq(alone[1].face_count, 1)
+      t.eq(alone[2].face_count, 5)
       t.ok(same(alone[1]:face_colour(0), RED), "unstitch: the listed face first")
       local edge
-      for _, e in ipairs(cube.edges) do
+      for _, e in ipairs(cube.edge_rows) do
         for _, f in ipairs(e.faces) do if f == 1 then edge = edge or e end end
       end
       local colours = {}
       for _, alternate in ipairs({ false, true }) do
         local ruled = cube:ruled_from_edges({ edge }, "normal", 2, 0, nil, alternate)
-        t.eq(ruled.faces, 1)
+        t.eq(ruled.face_count, 1)
         t.near(ruled:mass().area, 20, 1e-6, "ruled_from_edges: area")
         colours[#colours + 1] = ruled:face_colour(0)
       end
@@ -6977,12 +8448,12 @@ return function(t)
       local r, h = 2, 5
       local can = bs.Solid.cylinder(r, h)
       local wall
-      for f = 0, can.faces - 1 do
+      for f = 0, can.face_count - 1 do
         local p = can:face_inner_point(f).point
         if math.abs(math.sqrt(p[1] * p[1] + p[2] * p[2]) - r) < 1e-9 and p[3] > 0 and p[3] < h then wall = f end
       end
       local moved = can:coloured(RED, wall):change_seam(wall, 1.0)
-      t.eq(moved.faces, can.faces)
+      t.eq(moved.face_count, can.face_count)
       t.near(moved:mass().volume, math.pi * r * r * h, 1e-9 * math.pi * r * r * h, "change_seam: volume")
       t.ok(same(moved:face_colour(wall), RED), "change_seam: the wall stays red")
       local left, right = patch(0, 1), patch(1, 2)
@@ -6992,7 +8463,7 @@ return function(t)
       t.near(far[1], 2, 1e-12, "merge: far x")
       t.near(far[2], 1, 1e-12, "merge: far y")
       local sheet = left:to_sheet():coloured(RED):merge_surfaces(right:to_sheet():coloured(BLUE))
-      t.eq(sheet.faces, 1)
+      t.eq(sheet.face_count, 1)
       t.near(sheet:mass().area, 2, 1e-9, "merge_surfaces: area")
       t.ok(same(sheet:face_colour(0), RED), "merge_surfaces: the first sheet's colour")
       local tweens = left:tween(patch(0, 1, 4), 3)
@@ -7016,6 +8487,136 @@ return function(t)
       t.raises(function() plain:merge_surfaces(patch(0, 1):to_sheet()) end, "^merge_surfaces: ")
       t.raises(function() patch(0, 1):merge(patch(5, 6)) end, "^nurbs_surface_merge: ")
       t.raises(function() patch(0, 1):tween(patch(5, 6), 0) end, "^nurbs_surface_tween: ")
+    end)
+
+    t.test("face divide, small solids, reshape: walls in pieces, a crumb removed or kept, a top put back; refusals", function()
+      local RED = { 1, 0, 0 }
+      local r, h = 2, 5
+      local v = math.pi * r * r * h
+      local can = bs.Solid.cylinder(r, h)
+      for _, c in ipairs({ { "closed", nil, 4 }, { "closed", 3, 5 }, { "angle", math.pi / 2, 6 } }) do
+        local out = can:divide_faces(c[1], c[2])
+        t.eq(out.face_count, c[3])
+        local m = out:mass()
+        t.ok(m.closed, "divide_faces: closed")
+        t.near(m.volume, v, 1e-9 * v, "divide_faces: volume")
+      end
+      t.eq(bs.Solid.cuboid(10, 4, 2):divide_faces("area", 10).face_count, 14)
+      t.eq(can:divide_faces("continuity").face_count, 3)
+      local cube = bs.Solid.cuboid(10, 10, 10)
+      local crumb = bs.Solid.cuboid(0.1, 0.1, 0.1):translate(20, 0, 0)
+      local body = cube:join(crumb, 1e-6)
+      t.eq(#body:lumps(), 2)
+      local healed = body:heal_small_solids(1)
+      t.eq(healed.removed, 1)
+      t.eq(healed.merged, 0)
+      t.eq(healed.kept, 0)
+      t.eq(healed.solid.face_count, 6)
+      t.near(healed.solid:mass().volume, 1000, 1e-6, "heal_small_solids: volume")
+      local kept = body:heal_small_solids(1, nil, "merge")
+      t.eq(kept.kept, 1)
+      t.eq(kept.removed + kept.merged, 0)
+      t.eq(kept.solid.face_count, 12)
+      local thin = body:heal_small_solids(nil, 0.5, "remove")
+      t.eq(thin.removed, 1)
+      local none = body:heal_small_solids(1e-6, nil, "remove")
+      t.eq(none.removed + none.merged + none.kept, 0)
+      t.eq(none.solid.face_count, 12)
+      local top
+      for f = 0, 5 do
+        if math.abs(cube:face_inner_point(f).point[3] - 5) < 1e-9 then top = f end
+      end
+      local painted = cube:coloured(RED, top)
+      local open = painted:reshape({ remove_faces = { top } })
+      t.eq(open.face_count, 5)
+      t.ok(not open:mass().closed, "reshape: open without its top")
+      local back = painted:reshape({ replace_faces = { { top, bs.Solid.cuboid(10, 10, 10):face_sheet(top) } } })
+      t.eq(back.face_count, 6)
+      local m = back:mass()
+      t.ok(m.closed, "reshape: closed again")
+      t.near(m.volume, 1000, 1e-6, "reshape: volume")
+      local reds = 0
+      for f = 0, 5 do
+        local c = back:face_colour(f)
+        if c and same(c, RED) then reds = reds + 1 end
+      end
+      t.eq(reds, 1)
+      t.raises(function() can:divide_faces("closed", 1) end, "^divide_faces: ")
+      t.raises(function() can:divide_faces("closed", 65) end, "^divide_faces: ")
+      t.raises(function() can:divide_faces("angle") end, "^divide_faces: ")
+      t.raises(function() can:divide_faces("spiral") end, "^divide_faces: ")
+      t.raises(function() cube:heal_small_solids() end, "^heal_small_solids: ")
+      t.raises(function() cube:heal_small_solids(1, nil, "drop") end, "^heal_small_solids: ")
+      t.raises(function() crumb:heal_small_solids(1, nil, "remove") end, "^heal_small_solids: ")
+      t.raises(function() cube:reshape() end, "^reshape: ")
+      t.raises(function() cube:reshape({ remove_faces = { 9 } }) end, "^reshape: ")
+      t.raises(function() cube:reshape({ remove_faces = { 1, 1 } }) end, "^reshape: ")
+      t.raises(function() cube:reshape({ remove_edges = { cube.edge_rows[1] } }) end, "^reshape: ")
+      t.raises(function() cube:reshape({ replace_vertices = { { 0, { 100, 100, 100 } } } }) end, "^reshape: ")
+      t.raises(function() cube:reshape({ replace_faces = { 1 } }) end, "^reshape: ")
+    end)
+
+    t.test("replace faces: a cube top replaced by a raised face, the new face last in its paint; refusals", function()
+      local RED, BLUE = { 1, 0, 0 }, { 0, 0, 1 }
+      local cube = bs.Solid.cuboid(10, 10, 10):coloured(BLUE):coloured(RED, 1)
+      local block = bs.Solid.cuboid(2, 2, 2):translate(0, 0, 7)
+      local out = cube:replace_faces({ 1 }, block, 1)
+      t.eq(out.face_count, 6)
+      local m = out:mass()
+      t.ok(m.closed, "replace_faces: closed")
+      t.near(m.volume, 1300, 1e-6 * 1300, "replace_faces: volume")
+      local c = out:face_colour(5)
+      t.ok(c[1] == 1 and c[2] == 0 and c[3] == 0, "replace_faces: the new face last, red")
+      local plain = bs.Solid.cuboid(10, 10, 10)
+      t.raises(function() plain:replace_faces({}, block, 1) end, "^replace_faces: ")
+      t.raises(function() plain:replace_faces({ 99 }, block, 1) end, "^replace_faces: ")
+      t.raises(function() plain:replace_faces({ 1 }, block, 99) end, "^replace_faces: ")
+      t.raises(function() plain:extend_faces_to_connect(0, 0) end, "^extend_faces_to_connect: ")
+      t.raises(function() plain:extend_faces_to_connect(0, 99) end, "^extend_faces_to_connect: ")
+    end)
+
+    t.test("face edits: delete, move, resize, offset, detect, remove and pattern faces; refusals by name", function()
+      local pi = math.pi
+      local block = bs.Solid.cuboid(20, 20, 10)
+      local drilled = block:cut(bs.Solid.cylinder(2, 20):translate(-4, 5, -10))
+      local hole = count_faces(drilled, "cylinder")
+      t.ok(#hole > 0, "a hole")
+      t.near(drilled:mass().volume, 4000 - 40 * pi, 1e-6, "drilled volume")
+
+      local healed = drilled:delete_faces(hole)
+      t.eq(healed.face_count, 6)
+      t.near(healed:mass().volume, 4000, 1e-9 * 4000, "heal volume")
+      t.near(drilled:delete_faces(hole, "patch"):mass().volume, 4000, 1e-9 * 4000, "patch volume")
+      t.ok(not drilled:delete_faces(hole, "open"):mass().closed, "open is not closed")
+      t.raises(function() drilled:delete_faces(hole, "fill") end, "^delete_faces: ")
+
+      local moved = drilled:move_faces(hole, bs.Transform.translation({ 7, -3, 0 }))
+      t.near(moved:mass().volume, 4000 - 40 * pi, 1e-9 * 4000, "move volume")
+      t.near(drilled:resize_faces(hole, 3):mass().volume, 4000 - 90 * pi, 1e-9 * 4000, "resize volume")
+      t.near(drilled:offset_faces(hole, 0.5):mass().volume, 4000 - 22.5 * pi, 1e-9 * 4000, "offset volume")
+
+      local found = drilled:detect_features()
+      t.eq(#found, 1)
+      t.eq(found[1].kind, "hole")
+      t.near(found[1].size, 4, 1e-9, "hole size")
+      t.eq(#found[1].faces, #hole)
+      t.eq(found[1].faces[1], hole[1])
+      t.eq(#drilled:detect_features({ "hole" }, 3), 0)
+      t.eq(#drilled:detect_features({ "hole" }, 5), 1)
+      t.near(drilled:remove_features({ "hole" }):mass().volume, 4000, 1e-9 * 4000, "remove volume")
+      t.raises(function() drilled:detect_features({ "nut" }) end, "^detect_features: ")
+
+      local patterned = drilled:pattern_faces(hole, {
+        bs.Transform.translation({ 8, 0, 0 }), bs.Transform.translation({ 8, -10, 0 }) })
+      t.near(patterned:mass().volume, 4000 - 120 * pi, 1e-9 * 4000, "pattern volume")
+
+      local plain = bs.Solid.cuboid(20, 20, 10)
+      t.raises(function() plain:delete_faces({ 1 }) end, "^delete_faces: ")
+      t.raises(function() plain:delete_faces({ 99 }) end, "^delete_faces: ")
+      t.raises(function() plain:move_faces({ 99 }, bs.Transform.translation({ 1, 0, 0 })) end, "^move_faces: ")
+      t.raises(function() plain:offset_faces({ 99 }, 1) end, "^offset_faces: ")
+      t.raises(function() plain:resize_faces({ 99 }, 1) end, "^resize_faces: ")
+      t.raises(function() plain:pattern_faces({ 99 }, { bs.Transform.translation({ 1, 0, 0 }) }) end, "^pattern_faces: ")
     end)
 
     t.test("gear profiles: an involute gear's report, centre distances, a cycloidal pinion's leaf, refusals by name", function()
@@ -7225,7 +8826,7 @@ return function(t)
       t.eq(r.samples, 17)
       local rounded = block:fillet({ 0 }, 4.0)
       local seams = {}
-      for _, e in ipairs(rounded.edges) do
+      for _, e in ipairs(rounded.edge_rows) do
         local ok, k = pcall(function() return rounded:edge_continuity(e) end)
         if ok then
           if k.angle < 1e-6 then seams[#seams + 1] = k end
@@ -7287,7 +8888,7 @@ return function(t)
       t.eq(#k.at, 3)
       local rounded = block:fillet({ 0 }, 0.5)
       local worst
-      for _, e in ipairs(rounded.edges) do
+      for _, e in ipairs(rounded.edge_rows) do
         local ok, kk = pcall(function() return rounded:highlight_kink(e) end)
         if ok then
           if worst == nil or kk.angle > worst.angle then worst = kk end
@@ -7307,7 +8908,7 @@ return function(t)
     -- bottom loses a wedge of h^2 w tan(5)/2; the box's analysis reads its six kinds.
     local function draft_plane(z) return { 0, 0, z, 1, 0, 0, 0, 1, 0, 0, 0, 1 } end
     local function draft_facing(s, n)
-      for f = 0, s.faces - 1 do
+      for f = 0, s.face_count - 1 do
         local fr = s:face_frame(f)
         local z = fr._v and { fr._v[10], fr._v[11], fr._v[12] } or { fr[10], fr[11], fr[12] }
         if math.abs(z[1] - n[1]) < 1e-9 and math.abs(z[2] - n[2]) < 1e-9 and math.abs(z[3] - n[3]) < 1e-9 then return f end
@@ -7320,7 +8921,7 @@ return function(t)
       local block = bs.Solid.cuboid(2, 3, 4)
       local side = draft_facing(block, { 1, 0, 0 })
       local out = block:draft({ side }, draft_plane(-2), a)
-      t.eq(out.faces, 6)
+      t.eq(out.face_count, 6)
       local want = 24 - 16 * 3 * math.tan(a) / 2
       t.ok(math.abs(out:mass().volume - want) <= 1e-9 * want, "volume " .. out:mass().volume)
       local at = out:draft_angle_at(side, { 5, 0, 0 }, { 0, 0, 2 })
@@ -7367,10 +8968,207 @@ return function(t)
     end
 
     do
+    -- The Python reference's parting-line tools: a face's exact area, curvature rates, split
+    -- edges, isoclines and the body draft, to the same numbers.
+    local function parting_edges_at_z(solid, z)
+      local out = {}
+      for _, e in ipairs(solid.edge_rows) do
+        local all = true
+        for _, seg in ipairs(e.segments) do
+          for _, p in ipairs(seg) do
+            if math.abs(p[3] - z) >= 1e-9 then all = false end
+          end
+        end
+        if all then out[#out + 1] = e.index end
+      end
+      return out
+    end
+
+    t.test("face area: a box and a can read each face exactly, a face past the end is refused", function()
+      local block = bs.Solid.cuboid(40, 30, 20)
+      local areas = {}
+      for f = 0, block.face_count - 1 do
+        local r = block:face_area(f)
+        t.eq(getmetatable(r), bs.FaceArea)
+        t.ok(r.accuracy_met == true and r.from_mesh == false, tostring(r))
+        areas[#areas + 1] = r.area
+      end
+      table.sort(areas)
+      local want = { 600, 600, 800, 800, 1200, 1200 }
+      t.eq(#areas, 6)
+      for i = 1, 6 do t.near(areas[i], want[i], 1e-9, "box face " .. i) end
+      local can = bs.Solid.cylinder(5, 8)
+      local can_areas, sum = {}, 0
+      for f = 0, can.face_count - 1 do
+        can_areas[#can_areas + 1] = can:face_area(f, 1e-12).area
+        sum = sum + can_areas[#can_areas]
+      end
+      table.sort(can_areas)
+      local can_want = { 25 * math.pi, 25 * math.pi, 80 * math.pi }
+      t.eq(#can_areas, 3)
+      for i = 1, 3 do t.near(can_areas[i], can_want[i], 1e-10 * can_want[i], "can face " .. i) end
+      t.near(sum, can:mass().area, 1e-9 * sum, "the faces add up to the body")
+      t.raises(function() block:face_area(6) end, "^face_area: face 6 of 6")
+      t.raises(function() block:face_area(0, 0 / 0) end, "^face_area: ")
+    end)
+
+    t.test("faces_mass: a can's wall measures as a shell, its rims as a wire, bad sets are refused", function()
+      -- test_cadaclysm_blacksmith.py's figures: a can of radius 5, height 8.
+      local can = bs.Solid.cylinder(5, 8)
+      local function rel(got, want, r, what) t.near(got, want, r * math.abs(want), what) end
+      local wall = {}
+      for f = 0, can.face_count - 1 do
+        if math.abs(can:face_area(f).area - 80 * math.pi) <= 1e-6 then wall[#wall + 1] = f end
+      end
+      t.eq(#wall, 1)
+      local shell = can:faces_mass(wall, 1e-9)
+      t.eq(getmetatable(shell), bs.AreaMass)
+      t.eq(shell.accuracy_met, true)
+      t.eq(shell.from_polyline, nil)
+      rel(shell.area, 80 * math.pi, 1e-9, "wall area")
+      local across = 80 * math.pi * (12.5 + 64 / 12)
+      local moments = { across, across, 80 * math.pi * 25 }
+      for i = 1, 3 do rel(shell.principal_moments[i], moments[i], 1e-8, "wall moment " .. i) end
+      rel(shell.radii[3], 5, 1e-8, "wall radius of gyration")
+      local rims = {}
+      for _, e in ipairs(can.edge_rows) do
+        if math.abs(can:edge_length(e.index).length - 10 * math.pi) <= 1e-6 then rims[#rims + 1] = e end
+      end
+      t.eq(#rims, 2)
+      local wire = can:edges_mass(rims, 1e-9)
+      t.eq(getmetatable(wire), bs.LengthMass)
+      rel(wire.length, 20 * math.pi, 1e-9, "rims length")
+      local wire_moments = { 20 * math.pi * 25, 20 * math.pi * 28.5, 20 * math.pi * 28.5 }
+      for i = 1, 3 do rel(wire.principal_moments[i], wire_moments[i], 1e-9, "rims moment " .. i) end
+      rel(can:edges_mass({ rims[1].index, rims[2].index }, 1e-9).length, 20 * math.pi, 1e-9, "rims by index")
+      t.raises(function() can:faces_mass({}) end, "^faces_mass: no faces to measure")
+      t.raises(function() can:faces_mass({ 0, 0 }) end, "^faces_mass: face 0 named twice")
+      t.raises(function() can:edges_mass({ 99 }) end, "^edges_mass: edge 99 of ")
+      t.raises(function() can:faces_mass(0) end, "^faces_mass: faces must be a list")
+    end)
+
+    t.test("curvature rates: a torus surface's third derivatives and rates match differences", function()
+      local s = bs.Solid.torus(10, 3):face_surface(0)
+      local dom = s.domain
+      local u0, u1, v0, v1 = dom[1][1], dom[1][2], dom[2][1], dom[2][2]
+      local u, v = u0 + 0.37 * (u1 - u0), v0 + 0.21 * (v1 - v0)
+      local d3 = { s:third_derivatives(u, v) }
+      t.eq(#d3, 10)
+      local d2 = { s:second_derivatives(u, v) }
+      for i = 1, 6 do
+        for j = 1, 3 do t.near(d3[i][j], d2[i][j], 1e-9, ("derivative %d.%d"):format(i, j)) end
+      end
+      local most = 0
+      local steps = { { 1e-5 * (u1 - u0), 0 }, { 0, 1e-5 * (v1 - v0) } }
+      for k = 1, 2 do
+        local du, dv = steps[k][1], steps[k][2]
+        local along = d3[1 + k]
+        local n = math.sqrt(along[1] ^ 2 + along[2] ^ 2 + along[3] ^ 2)
+        local c = s:curvature_derivative(u, v, along)
+        t.eq(getmetatable(c), bs.CurvatureDerivative)
+        t.eq(c.umbilic, false)
+        for j = 1, 3 do t.near(c.direction[j], along[j] / n, 1e-12, "direction " .. j) end
+        local h = du + dv
+        local lo, hi = s:curvature(u - du, v - dv), s:curvature(u + du, v + dv)
+        local fd_g = (hi.gaussian - lo.gaussian) / (2 * h * n)
+        local fd_m = (hi.mean - lo.mean) / (2 * h * n)
+        t.near(c.d_gaussian, fd_g, 1e-5 * (1e-3 + math.abs(fd_g)), "d_gaussian along " .. k)
+        t.near(c.d_mean, fd_m, 1e-5 * (1e-3 + math.abs(fd_m)), "d_mean along " .. k)
+        local gd, md = 0, 0
+        for j = 1, 3 do
+          gd = gd + c.grad_gaussian[j] * c.direction[j]
+          md = md + c.grad_mean[j] * c.direction[j]
+        end
+        t.near(gd, c.d_gaussian, 1e-9 * (1 + math.abs(c.d_gaussian)), "grad_gaussian . direction")
+        t.near(md, c.d_mean, 1e-9 * (1 + math.abs(c.d_mean)), "grad_mean . direction")
+        most = math.max(most, math.abs(c.d_gaussian))
+      end
+      t.ok(most > 1e-4, "the Gaussian curvature changes along one of the two: " .. most)
+      t.raises(function() s:curvature_derivative(u, v, s:normal_at(u, v)) end, "^nurbs_surface_curvature_derivative: ")
+      t.raises(function() s:third_derivatives(u1 + 1, v) end, "^nurbs_surface_third_derivatives: ")
+    end)
+
+    t.test("curvature rates: a sphere is umbilic everywhere, its rates zero", function()
+      local s = bs.Solid.sphere(4):face_surface(0)
+      local dom = s.domain
+      local c = s:curvature_derivative((dom[1][1] + dom[1][2]) / 2, dom[2][1] + 0.3 * (dom[2][2] - dom[2][1]), { 1, 1, 1 })
+      t.eq(c.umbilic, true)
+      t.near(math.abs(c.k1), 0.25, 1e-12, "k1")
+      t.near(c.k1, c.k2, 1e-12, "k1 == k2")
+      for _, x in ipairs({ c.d_k1, c.d_k2, c.d_gaussian, c.d_mean }) do t.ok(math.abs(x) < 1e-9, tostring(c)) end
+    end)
+
+    t.test("split edge: a box edge cut into three, refusals named", function()
+      local block = bs.Solid.cuboid(40, 30, 20)
+      local long
+      for _, e in ipairs(block.edge_rows) do
+        if math.abs(block:edge_length(e.index).length - 40) < 1e-9 then long = e break end
+      end
+      t.ok(long ~= nil, "a 40 long edge")
+      local out = block:split_edge(long, { 0.75, 0.25 })
+      t.eq(#out.edge_rows, 14)
+      t.eq(out.face_count, 6)
+      t.near(out:mass().volume, 24000, 24000 * 1e-12, "volume")
+      local tens = 0
+      for e = 0, 13 do
+        if math.abs(out:edge_length(e).length - 10) < 1e-9 then tens = tens + 1 end
+      end
+      t.eq(tens, 2)
+      t.eq(#block:split_edge(long.index, 0.5).edge_rows, 13)
+      t.raises(function() block:split_edge(12, { 0.5 }) end, "^split_edge: edge 12 of 12")
+      t.raises(function() block:split_edge(0, {}) end, "^split_edge: no fractions")
+      t.raises(function() block:split_edge(0, { 0.5, 0.5 }) end, "^split_edge: the fraction 0%.5 is given twice")
+    end)
+
+    t.test("isoclines: a ball's 30 degree isocline is the circle at z = 5, the split along it", function()
+      local ball = bs.Solid.sphere(10)
+      local curves = ball:isoclines({ 0, 0, 1 }, math.rad(30))
+      t.ok(#curves >= 1, "at least one curve")
+      for _, c in ipairs(curves) do
+        t.eq(getmetatable(c), bs.Isocline)
+        t.ok(c.exact == true and c.error == 0, tostring(c))
+        t.ok(c.face >= 0 and c.face < ball.face_count, tostring(c))
+        local d = c.curve.domain
+        for k = 0, 8 do
+          local p = c.curve:point(d[1] + (d[2] - d[1]) * k / 8)
+          t.near(math.sqrt(p[1] ^ 2 + p[2] ^ 2 + p[3] ^ 2), 10, 1e-9, "on the ball")
+          t.near(p[3], 5, 1e-9, "at z = 5")
+        end
+      end
+      local split = ball:split_along_isocline({ 0, 0, 1 }, math.rad(30))
+      t.ok(split.face_count > ball.face_count, "more faces: " .. split.face_count)
+      local vol = ball:mass().volume
+      t.near(split:mass().volume, vol, 1e-8 * vol, "volume kept")
+      t.raises(function() ball:isoclines({ 0, 0, 0 }, 0.1) end, "^isoclines: ")
+      t.raises(function() ball:isoclines({ 0, 0, 1 }, math.pi / 2) end, "^isoclines: ")
+      t.raises(function() ball:split_along_isocline({ 0, 0, 1 }, 0 / 0) end, "^split_along_isocline: ")
+    end)
+
+    t.test("body draft: a box drafted about its bottom is the frustum, refusals named", function()
+      local block = bs.Solid.cuboid(40, 30, 20)
+      local bottom = parting_edges_at_z(block, -10)
+      t.eq(#bottom, 4)
+      local a = math.rad(5)
+      local out = block:body_draft(bottom, { 0, 0, 1 }, a, a)
+      local tt = 20 * math.tan(a)
+      local want = 20 / 6 * (40 * 30 + 4 * (40 - tt) * (30 - tt) + (40 - 2 * tt) * (30 - 2 * tt))
+      t.eq(out.face_count, 6)
+      t.near(out:mass().volume, want, 1e-8 * want, "frustum volume")
+      local edges, as_edges = block.edge_rows, {}
+      for i, e in ipairs(bottom) do as_edges[i] = edges[e + 1] end
+      t.near(block:body_draft(as_edges, { 0, 0, 1 }, a, a):mass().volume, want, 1e-8 * want, "Edge objects")
+      t.raises(function() block:body_draft({}, { 0, 0, 1 }, a, a) end, "^body_draft: no parting edges")
+      t.raises(function() block:body_draft({ bottom[1], parting_edges_at_z(block, 10)[1] }, { 0, 0, 1 }, a, a) end,
+        "^body_draft: the parting edges do not lie in one plane")
+      t.raises(function() block:body_draft(0, { 0, 0, 1 }, a, a) end, "^body_draft: edges must be a list")
+    end)
+    end
+
+    do
     -- The Python reference's sheet-metal and unroll tests: a 60 x 40 plate of 1 flanged 15 up all
     -- round reads its four bends, unfolds to the closed form and folds back; a can unrolls.
     local function sheet_face_at(s, n, z)
-      for f = 0, s.faces - 1 do
+      for f = 0, s.face_count - 1 do
         local fr = s:face_frame(f)
         if math.abs(fr[10] - n[1]) < 1e-9 and math.abs(fr[11] - n[2]) < 1e-9 and math.abs(fr[12] - n[3]) < 1e-9
             and math.abs(fr[3] - z) < 1e-9 then
@@ -7384,7 +9182,7 @@ return function(t)
       local plate = bs.Solid.sheet_base(bs.Profile.rect(60, 40), rule)
       local top = sheet_face_at(plate, { 0, 0, 1 }, 0)
       local edges = {}
-      for _, e in ipairs(plate.edges) do
+      for _, e in ipairs(plate.edge_rows) do
         if e.faces[1] == top or e.faces[2] == top then edges[#edges + 1] = e end
       end
       t.eq(#edges, 4)
@@ -7445,12 +9243,119 @@ return function(t)
       t.raises(function() return flat.body end, "flat_pattern: closed")
     end)
 
+    t.test("drawing_views: sections, details, breaks, dimensions and the hole table", function()
+      local block = bs.Solid.cuboid(40, 20, 10)
+      for _, x in ipairs({ -10, 10 }) do block = block:cut(bs.Solid.cylinder(3, 20):translate(x, 0, -10), 1e-3) end
+      local page = bs.Page("mm")
+      local top = page:add_model_view({ block }, { view = "top", at = { 100, 150 }, tolerance = 1e-4 })
+      t.eq(top, 0)
+      local a = page:add_derived_view(top, "section", { line = { { -30, 0 }, { 30, 0 } }, letter = "A" })
+      -- The page's info is JSON text: the n-th view object's field, read by position.
+      local function views(p)
+        local text = p:info():match('"views":(%b[])')
+        local out = {}
+        for v in text:sub(2, -2):gmatch("%b{}") do out[#out + 1] = v end
+        return out
+      end
+      local vs = views(page)
+      t.near(tonumber(vs[a + 1]:match('"hatch_area":([%d%.eE+-]+)')), 280, 280e-6)
+      t.ok(vs[a + 1]:find('"label":"SECTION A-A"', 1, true) ~= nil, "section label")
+      local front = page:add_model_view({ block }, { at = { 300, 100 }, tolerance = 1e-4 })
+      local above = page:add_derived_view(front, "projected", { side = "above" })
+      local d = page:add_derived_view(above, "detail", { centre = { -10, 0 }, radius = 4, letter = "B" })
+      t.eq(page:add_view_break(front, -10, 10), 0)
+      vs = views(page)
+      t.ok(vs[d + 1]:find('"label":"DETAIL B SCALE 2:1"', 1, true) ~= nil, "detail label")
+      local x0, _, x1 = vs[front + 1]:match('"paper":%[([%d%.eE+-]+),([%d%.eE+-]+),([%d%.eE+-]+)')
+      t.near(tonumber(x1) - tonumber(x0), 26, 1e-6)
+      t.ok(page:svg():find("SECTION A-A", 1, true) ~= nil, "svg")
+      t.ok(page:dxf():find("SECTION A-A", 1, true) ~= nil, "dxf")
+      t.raises(function() page:add_derived_view(top, "section", { line = { { -30, 0 }, { 30, 0 } }, letter = "A" }) end, "already used")
+      t.raises(function() page:add_derived_view(top, "projected", { sid = "above" }) end, "unknown option")
+
+      local p2 = bs.Page("mm")
+      local f2 = p2:add_model_view({ block }, { at = { 100, 100 }, tolerance = 1e-4 })
+      local t2 = p2:add_derived_view(f2, "projected", { side = "above" })
+      t.eq(p2:add_dimension(f2, "horizontal", { a = { -20, -10, -5 }, b = { point = { 20, -10, -5 } } }), 1)
+      t.eq(p2:add_dimension(f2, "angular", { vertex = { -20, -10, -5 }, a = { 20, -10, -5 }, b = { -20, -10, 5 } }), 1)
+      local texts = {}
+      for text in p2:info():match('"dimensions":(%b[])'):gmatch('"text":"(.-)"') do texts[#texts + 1] = text end
+      t.eq(table.concat(texts, "|"), "40|90\xC2\xB0")
+      t.eq(p2:add_dimension(t2, "auto"), 7)
+      t.eq(p2:add_hole_table(t2), 2)
+      local info = p2:info()
+      t.ok(info:find("\xC3\x986 THRU", 1, true) ~= nil, "table text")
+      t.ok(info:find('"A1"', 1, true) ~= nil and info:find('"A2"', 1, true) ~= nil, "table rows")
+
+      local s = bs.Sketch.new()
+      local p0, p1, pp = s:add_point(-20, -10), s:add_point(20, -10), s:add_point(20, 10)
+      local line = s:add_line(p0, p1)
+      s:length(line, 40)
+      s:vertical_distance(p1, pp, 20)
+      s:distance(p0, pp, 44.72135955, false)
+      local sk = bs.Page("mm")
+      local view = sk:add_model_view({ block }, { view = "top", tolerance = 1e-4 })
+      t.eq(sk:add_sketch_dimensions(view, s), 2)
+      t.eq(sk:add_sketch_dimensions(view, s, { driven = true }), 3)
+    end)
+
+    t.test("drawing_completion: paper, layers, annotations, tables, parts list and PDF", function()
+      local block = bs.Solid.cuboid(40, 20, 10)
+      for _, x in ipairs({ -10, 10 }) do block = block:cut(bs.Solid.cylinder(3, 20):translate(x, 0, -10), 1e-3) end
+      block = block:with_property("name", "Bracket"):with_property("part_number", "BR-7")
+      local page = bs.Page("mm")
+      t.eq(page:set_paper({ size = "iso-a4", title_block = { fields = { revision = "B" } } }), page)
+      t.eq(page:set_layer("visible", { colour = { 0, 0, 1 }, weight = 0.35 }), page)
+      local v = page:add_model_view({ block }, { view = "top", at = { 120, 140 }, scale = 2, tolerance = 1e-4, centre_marks = true })
+      t.eq(v, 0)
+      t.eq(page:add_annotation(v, "note", { text = "2 HOLES THRU", leader = { point = { 10, 3, 5 } } }), 1)
+      t.eq(page:add_annotation(v, "gdt", { characteristic = "position", tolerance = 0.1, diameter = true, datums = { "A" },
+        leader = { point = { -10, 3, 5 } } }), 1)
+      t.eq(page:add_table("revision", { { rev = "B", description = "Holes moved", date = "2026-11-30", by = "RD" } }), 1)
+      -- The page's info is JSON text: the paper's fields and the annotations' kinds, read by pattern.
+      local info = page:info()
+      local fields = info:match('"paper":%b{}'):match('"fields":(%b{})')
+      for key, want in pairs({ title = "Bracket", number = "BR-7", revision = "B", scale = "2:1" }) do
+        t.eq(fields:match('"' .. key .. '":"(.-)"'), want, key)
+      end
+      local kinds = {}
+      for kind in info:match('"annotations":(%b[])'):gmatch('"kind":"(.-)"') do kinds[#kinds + 1] = kind end
+      t.eq(table.concat(kinds, "|"), "centre_mark|centre_mark|note|gdt")
+
+      local asm = bs.Assembly("top")
+      asm:place(block, { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } })
+      t.eq(page:add_parts_list(asm, { balloons = 0, columns = { "part_number", "name" } }), 1)
+      info = page:info()
+      t.eq(info:match('"balloons":(%b[])'):match('"item":"(.-)"'), "1")
+      local tables = {}
+      for tbl in info:match('"tables":(%b[])'):sub(2, -2):gmatch("%b{}") do tables[#tables + 1] = tbl end
+      local rows = {}
+      for row in tables[2]:match('"rows":(%b[])'):sub(2, -2):gmatch("%b[]") do rows[#rows + 1] = row end
+      t.eq(rows[2], '["1","1","BR-7","Bracket"]')
+
+      local svg = page:svg()
+      t.ok(svg:find('viewBox="0 0 297 210"', 1, true) ~= nil, "the A4 sheet")
+      t.ok(svg:find("2 HOLES THRU", 1, true) ~= nil, "the note")
+      local pdf = page:pdf()
+      t.eq(pdf:sub(1, 8), "%PDF-1.7")
+      t.ok(pdf:find("/MediaBox [0 0 841.8898 595.2756]", 1, true) ~= nil, "the A4 media box")
+
+      local second = bs.Page("mm"):set_paper({ size = "ansi-b" })
+      local both = bs.pages_pdf({ page, second })
+      t.ok(both:find("/Count 2", 1, true) ~= nil, "two pages")
+      t.ok(both:find("/MediaBox [0 0 1224 792]", 1, true) ~= nil, "the ANSI B media box")
+
+      t.raises(function() page:set_paper({ size = "A9" }) end, "^page_set_paper: size")
+      t.raises(function() page:add_annotation(5, "note", { text = "x" }) end, "no view 5")
+      t.raises(function() bs.pages_pdf({}) end, "no pages")
+    end)
+
     t.test("sheet metal: a hem, a fold, a contour and the library's default rule", function()
       local rule = bs.SheetRule(1.0)
       local plate = bs.Solid.sheet_base(bs.Profile.rect(60, 40), rule)
       local top = sheet_face_at(plate, { 0, 0, 1 }, 0)
       local edge
-      for _, e in ipairs(plate.edges) do
+      for _, e in ipairs(plate.edge_rows) do
         if e.faces[1] == top or e.faces[2] == top then edge = e break end
       end
       local hemmed = plate:sheet_hem({ edge }, "open", 8, rule)
@@ -7491,7 +9396,7 @@ return function(t)
       rel(plate:sheet_rip_points(top, { 0, -20, 0 }, { 0, 20, 0 }, 0.5):mass().volume, 2400 - 40 * 0.5, 1e-6, "ripped")
       t.raises(function() bs.Solid.cuboid(10, 10, 10):sheet_rip_face(0) end, "^sheet_rip_face: ")
       local across, rims = {}, {}
-      for _, e in ipairs(plate.edges) do
+      for _, e in ipairs(plate.edge_rows) do
         local on_top = e.faces[1] == top or e.faces[2] == top
         local on_bottom = e.faces[1] == bottom or e.faces[2] == bottom
         if on_top then rims[#rims + 1] = e end
@@ -7503,6 +9408,155 @@ return function(t)
       rel(round:mass().volume, 2400 - (4 - pi) * 9, 1e-6, "rounded")
       rel(plate:sheet_chamfer({ across[1], across[2] }, 2, rule):mass().volume, 2400 - 4, 1e-6, "chamfered")
       t.raises(function() plate:sheet_join(rims[1], rims[1], rule) end, "^sheet_join: ")
+    end)
+
+    t.test("sheet metal: jogs, closed corners, trims and forms", function()
+      local rule, plate, tray = sheet_tray()
+      local top = sheet_face_at(plate, { 0, 0, 1 }, 0)
+      local line = { { 10, -20, 0 }, { 10, 20, 0 } }
+      local function flat_volume(s) return s:flat_pattern(s:sheet_info().fixed_face, rule).body:mass().volume end
+      -- A jog of 5 at right angles: two bends; the flat keeps its length, or grows by what the jog
+      -- takes over its projected advance (2 allowances and a run of 2, against 3).
+      local jog = plate:sheet_jog(top, line, 5, rule)
+      t.ok(jog:is_sheet_metal(), "a jog is sheet metal")
+      t.eq(#jog:sheet_info().bends, 2)
+      rel(flat_volume(jog), 2400, 1e-9, "jog flat")
+      local kept = plate:sheet_jog(top, line, 5, rule, 0, "faces", true)
+      rel(flat_volume(kept), 2400 + 40 * (pi * 1.44 + 2 - 3), 1e-9, "fixed length flat")
+      t.raises(function() plate:sheet_jog(top, line, 5, rule, 0, "sideways") end, "^sheet_jog: dimension")
+      t.raises(function() plate:sheet_jog(top, line, 1, rule) end, "^sheet_jog: ")
+      -- Closed corners, butt: each wall runs on the set-back and R, less the gap (1.9), 13 high.
+      local open_flat = tray:flat_pattern(tray:sheet_info().fixed_face, rule)
+      local open_v = open_flat.body:mass().volume
+      rel(flat_volume(tray:sheet_close_corners(rule)) - open_v, 4 * 2 * 1.9 * 13, 1e-6, "closed corners")
+      t.raises(function() plate:sheet_close_corners(rule) end, "^sheet_close_corners: ")
+      t.raises(function() tray:sheet_close_corners(rule, "glued") end, "^sheet_close_corners: closure")
+      -- The blank trimmed: the eight flange tips chamfered 2, the bends kept.
+      local trimmed = open_flat:trim("none", 0, "chamfer", 2)
+      rel(trimmed.body:mass().volume, open_v - 16, 1e-9, "trimmed")
+      t.eq(#trimmed.bends, 4)
+      for i, b in ipairs(trimmed.bends) do
+        t.eq(b.allowance, open_flat.bends[i].allowance)
+        t.eq(b.centre[1][1], open_flat.bends[i].centre[1][1])
+      end
+      t.raises(function() open_flat:trim("none", 0, "rounded", 2) end, "^flat_pattern_trim: corner_break")
+      -- A dimple: the blank keeps the material, the flat lists the footprint.
+      local dimpled = plate:sheet_form(top, { -15, 0, 0 }, { 1, 0, 0 }, "dimple", rule, 12, 3)
+      t.ok(dimpled:mass().volume > 2400, "a dimple adds material")
+      local fp = dimpled:flat_pattern(sheet_face_at(dimpled, { 0, 0, 1 }, 0), rule)
+      rel(fp.body:mass().volume, 2400, 1e-9, "dimpled flat")
+      t.eq(#fp.forms, 1)
+      local g = fp.forms[1]
+      t.eq(g.kind, "dimple")
+      t.eq(g.lanced, false)
+      t.ok(math.abs(g.centre[1] + 15) < 1e-6 and math.abs(g.centre[2]) < 1e-6, "dimple centre")
+      t.ok(#g.outline > 0, "dimple outline")
+      for _, q in ipairs(g.outline) do
+        t.ok(math.abs(math.sqrt((q[1] + 15) ^ 2 + q[2] ^ 2) - 6) < 1e-6, "outline point 6 from the centre")
+      end
+      local dxf = fp:dxf("mm", true, true, true)
+      t.ok(dxf:find("FORM", 1, true) ~= nil and dxf:find("F1 DIMPLE", 1, true) ~= nil, "dxf draws the form")
+      t.raises(function() plate:sheet_form(top, { 0, 0, 0 }, { 1, 0, 0 }, "bead", rule, 8, 2) end, "^sheet_form: kind")
+      t.raises(function() plate:sheet_form(top, { 29, 0, 0 }, { 1, 0, 0 }, "dimple", rule, 12, 3) end, "^sheet_form: ")
+    end)
+
+    t.test("sheet metal: gussets, punches and standing forms", function()
+      local rule = bs.SheetRule(1.0)
+      local plate = bs.Solid.sheet_base(bs.Profile.rect(60, 40), rule)
+      local top = sheet_face_at(plate, { 0, 0, 1 }, 0)
+      local edge
+      for _, e in ipairs(plate.edge_rows) do
+        if e.faces[1] == top or e.faces[2] == top then edge = e break end
+      end
+      local bracket = plate:sheet_flange({ edge }, pi / 2, 20, rule)
+      local bend = bracket:sheet_info().bends[1]
+      local a, b = bend.line[1], bend.line[2]
+      local len = math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2 + (b[3] - a[3]) ^ 2)
+      -- Two gussets 6 wide and 3 deep, 10 apart: the blank stays the plain bracket's, the flat
+      -- outlines both, and they cannot stand on the flat.
+      local g = bracket:sheet_gusset(bend.a_face, len / 2 - 5, rule, 6, 3, 0, false, 2, 10)
+      t.ok(g:is_sheet_metal() and g:mass().volume > bracket:mass().volume, "gussets add material")
+      local flat = g:flat_pattern(sheet_face_at(g, { 0, 0, 1 }, 0), rule)
+      local plain = bracket:flat_pattern(sheet_face_at(bracket, { 0, 0, 1 }, 0), rule)
+      rel(flat.body:mass().volume, plain.body:mass().volume, 1e-9, "gusset flat")
+      t.eq(#flat.forms, 2)
+      t.eq(flat.forms[1].kind, "gusset")
+      t.eq(flat.forms[2].kind, "gusset")
+      t.raises(function() flat:formed_body({ 0 }) end, "^flat_pattern_formed_body: ")
+      t.raises(function() bracket:sheet_gusset(bend.a_face, len / 2, rule, 6, 0.5) end, "^sheet_gusset: ")
+      t.raises(function() plate:sheet_form(top, { 0, 0, 0 }, { 1, 0, 0 }, "gusset", rule, 6, 3) end, "^sheet_form: kind")
+      -- A frustum standing on the top (radius 8 to 5, 4 high) punches its form: the blank keeps
+      -- the material, the flat lists a punch, and it stands on the flat when asked.
+      local tool = bs.Solid.extrude_tapered(bs.Profile.circle(8), XY, 4, -math.atan(0.75))
+      local p = plate:sheet_punch(top, tool, rule)
+      t.ok(p:is_sheet_metal() and p:mass().volume > 2400, "a punch adds material")
+      local fp = p:flat_pattern(sheet_face_at(p, { 0, 0, 1 }, 0), rule)
+      rel(fp.body:mass().volume, 2400, 1e-9, "punched flat")
+      t.eq(#fp.forms, 1)
+      t.eq(fp.forms[1].kind, "punch")
+      rel(fp:formed_body():mass().volume, p:mass().volume, 1e-6, "standing punch")
+      rel(fp:formed_body({ 0 }):mass().volume, p:mass().volume, 1e-6, "standing punch {0}")
+      t.raises(function() fp:formed_body({ 3 }) end, "^flat_pattern_formed_body: ")
+      t.raises(function() plate:sheet_punch(top, tool, rule, { 99 }) end, "^sheet_punch: ")
+    end)
+
+    t.test("sheet metal: bend tables, overrides and gauges", function()
+      local rule, _, tray = sheet_tray()
+      local inside = sheet_face_at(tray, { 0, 0, 1 }, 0)
+      local k_allowance = pi / 2 * 1.44
+      local v0 = tray:flat_pattern(inside, rule).body:mass().volume
+      -- A deduction of 1.9 at T 1, R 1, 90 degrees: every zone 4 - 1.9 = 2.1 wide.
+      local tbl = bs.BendTable("# kind: deduction\nthickness,radius,angle_deg,deduction\n1,1,90,1.9\n")
+      t.eq(tbl.kind, "deduction")
+      local ba, bd, k = tbl:lookup(1, 1, pi / 2)
+      t.near(ba, 2.1, 1e-12, "allowance")
+      t.near(bd, 1.9, 1e-12, "deduction")
+      t.near(k, 2.1 / (pi / 2) - 1, 1e-12, "k_factor")
+      t.near((tbl:lookup(1, 1, pi / 4)), 1.05, 1e-12, "half the allowance at 45")
+      local tabled = tray:flat_pattern(inside, bs.SheetRule(1.0, { bend_table = tbl }))
+      t.eq(#tabled.bends, 4)
+      for _, b in ipairs(tabled.bends) do
+        t.near(b.deduction, 1.9, 1e-9, "zone deduction")
+        t.near(b.allowance, 2.1, 1e-9, "zone allowance")
+      end
+      local vt = tabled.body:mass().volume
+      rel(vt, v0 + 2 * (58 + 38) * (2.1 - k_allowance), 1e-6, "tabled flat")
+      t.eq(tray:flat_pattern(inside, rule, nil, tbl).body:mass().volume, vt)
+      local rows = bs.BendTable.from_rows("allowance", { { 1, 1, pi / 2, 2.1 } })
+      t.eq(rows.kind, "allowance")
+      rel(tray:flat_pattern(inside, rule, nil, rows).body:mass().volume, vt, 1e-12, "rows flat")
+      -- One bend's own allowance wins; the other three keep the K-factor.
+      local bend = tray:sheet_info(inside).bends[1]
+      local over = tray:flat_pattern(inside, rule, nil, nil, { { bend.a_face, "allowance", 3.0 } })
+      local widths = {}
+      for _, b in ipairs(over.bends) do widths[#widths + 1] = b.allowance end
+      table.sort(widths)
+      t.eq(#widths, 4)
+      for i, want in ipairs({ k_allowance, k_allowance, k_allowance, 3.0 }) do t.near(widths[i], want, 1e-9, "override " .. i) end
+      -- Refusals.
+      t.raises(function() bs.BendTable("thickness,radius,angle\n1,1,1\n") end, "^bend_table_kind: ")
+      t.raises(function() tbl:lookup(2, 1, pi / 2) end, "^bend_table_lookup: ")
+      t.raises(function() tray:flat_pattern(inside, rule, nil, nil, { { bend.a_face, "allowance", 0.5 } }) end, "^flat_pattern_with: ")
+      t.raises(function() tray:flat_pattern(inside, rule, nil, nil, { { bend.a_face, "sideways", 1.0 } }) end, "^flat_pattern: override kind")
+      -- Gauges: built in, and from CSV.
+      local steel = bs.GaugeTable("steel")
+      t.eq(#steel.names, 28)
+      t.eq(steel.names[14], "16")
+      local sixteen = steel:rule("16ga")
+      t.eq(sixteen.thickness, 0.0598 * 25.4)
+      t.eq(sixteen.bend_radius, 0.0598 * 25.4)
+      t.eq(sixteen.k_factor, 0.44)
+      local brass = bs.GaugeTable("gauge,thickness,k_factor\nA,2,0.4\n")
+      t.eq(#brass.names, 1)
+      t.eq(brass.names[1], "A")
+      local a = brass:rule("A")
+      t.eq(a.thickness, 2)
+      t.eq(a.bend_radius, 2)
+      t.eq(a.k_factor, 0.4)
+      t.raises(function() steel:rule("99") end, "^gauge_rule: ")
+      t.raises(function() bs.GaugeTable("unobtainium") end, "^gauge_count: ")
+      t.eq(bs.SheetRule.gauge("aluminium", "10").thickness, 0.1019 * 25.4)
+      t.eq(bs.SheetRule.gauge("aluminium", "10", { corner = "square" }).corner, "square")
     end)
 
     t.test("sheet metal: refusals are named", function()
@@ -7553,13 +9607,13 @@ return function(t)
 
     t.test("squish: a half ball with its distortion and a point", function()
       local half = half_ball()
-      t.eq(half.faces, 2)
+      t.eq(half.face_count, 2)
       local q = half:squish(nil, nil, nil, true)
       t.eq(getmetatable(q), bs.Squished)
       t.eq(#q.faces, 2)
       t.eq(#q.distortion, 2)
       t.eq(#q.exact, 1, "the disk alone is developable")
-      t.eq(q.sheet.faces, 2)
+      t.eq(q.sheet.face_count, 2)
       local disk = q.faces[1] == q.exact[1] and 1 or 2
       local dome = 3 - disk
       t.near(q.distortion[disk].area[3], 1, 1e-6, "the disk's area kept")
@@ -7604,8 +9658,8 @@ return function(t)
       t.eq(r.holes + r.boundary_edges + r.non_manifold_edges + r.flipped + r.dropped, 0, tostring(r))
       t.eq(r.planes, 6, "prismatic by default: " .. tostring(r))
       t.eq(r.cylinders + r.cones + r.spheres + r.tori, 0, "no curved faces: " .. tostring(r))
-      t.eq(cube.faces, 6)
-      t.eq(#cube.edges, 12)
+      t.eq(cube.face_count, 6)
+      t.eq(#cube.edge_rows, 12)
       t.near(cube:mass().volume, 1, 1e-9, "volume")
       local _, p = bs.Solid.from_mesh(CUBE_POSITIONS, cube_triangles(), { mode = "planes" })
       t.eq(p.closed, true)
@@ -7618,7 +9672,7 @@ return function(t)
       t.eq(f.edges, 18)
       t.eq(f.vertices, 8)
       t.eq(f.planes, 0)
-      t.eq(faceted.faces, 12)
+      t.eq(faceted.face_count, 12)
       t.near(faceted:mass().volume, 1, 1e-9, "faceted volume")
     end)
 
@@ -7630,7 +9684,7 @@ return function(t)
       t.eq(r.holes, 1)
       t.eq(r.boundary_edges, 3)
       t.eq(r.non_manifold_edges, 0)
-      t.eq(sheet.faces, 6, "the open bottom is still one plane's face, less a triangle")
+      t.eq(sheet.face_count, 6, "the open bottom is still one plane's face, less a triangle")
     end)
 
     t.test("from_mesh: refusals are named", function()
@@ -7709,7 +9763,7 @@ return function(t)
         edge, { sheet = strips[5], side = "v0", level = 2, face = 0 } }
       local fill = bs.Solid.n_sided_patch(boundaries, nil, 1e-6)
       local r = fill.patch_report
-      t.eq(fill.faces, 5)
+      t.eq(fill.face_count, 5)
       t.eq(r.faces, 5)
       t.eq(getmetatable(r), bs.PatchReport)
       t.ok(r.boundary.gap <= 1e-9 and r.boundary.angle <= 1e-6 and r.internal.angle <= 1e-6 and r.corner_angle <= 1e-9,
@@ -7728,7 +9782,7 @@ return function(t)
       -- Every boundary a sheet's side: the curve's place taken by strip 4.
       local whole = {}
       for i = 1, 5 do whole[i] = { strips[i], "v0" } end
-      t.eq(bs.Solid.n_sided_patch(whole, nil, 1e-6).faces, 5)
+      t.eq(bs.Solid.n_sided_patch(whole, nil, 1e-6).face_count, 5)
       t.raises(function() bs.Solid.n_sided_patch({ boundaries[1], boundaries[2] }) end, "^n_sided_patch: ")
       t.raises(function() bs.Solid.n_sided_patch({ { strips[1], "v0", 3 }, { strips[1], "v0", 3 }, { strips[1], "v0", 3 } }) end,
         "^n_sided_patch: ")
@@ -7771,6 +9825,170 @@ return function(t)
       t.ok(at(2, "dict").boundary.curvature > 1, "G2 spelled out")
     end)
 
+    -- ---- Surface continuity (the Python reference's test_n_sided_patch_guided_passes_through_a_point_and_a_curve,
+    -- test_a_loft_matched_to_a_sphere_meets_it_at_g2, test_a_network_matched_to_a_cylinder_meets_it,
+    -- test_face_curvature_is_exact_on_a_torus, test_face_slope_deviation_and_tangent_plane_on_a_cylinder,
+    -- test_curvature_rate_and_a_g3_blend).
+    do
+      local function face_of_kind(solid, kind)
+        for f = 0, solid.face_count - 1 do
+          if solid:face_kind(f) == kind then return f end
+        end
+      end
+
+      t.test("surface continuity: a guided n-sided patch passes through a point and a curve", function()
+        local corners = {}
+        for k = 0, 4 do
+          local a = 2 * pi * k / 5 + 0.1 * math.sin(3 * k)
+          corners[k + 1] = { math.cos(a), math.sin(a), 0.0 }
+        end
+        local function out(p) return { 1.6 * p[1], 1.6 * p[2], 0.0 } end
+        local boundaries = {}
+        for i = 1, 5 do
+          local j = i % 5 + 1
+          boundaries[i] = { bs.Solid.loft_curves({ line(corners[i], corners[j]), line(out(corners[i]), out(corners[j])) }, 1), "v0", 1 }
+        end
+        local top = { 0.0, 0.0, 0.2 }
+        local fill = bs.Solid.n_sided_patch_guided(boundaries, nil, { top }, nil, 1e-6)
+        local r = fill.patch_report
+        t.eq(fill.face_count, 5)
+        t.eq(r.faces, 5)
+        t.ok(r.guides < 1e-3 and r.boundary.angle < math.rad(0.1), tostring(r))
+        local nearest = math.huge
+        for f = 0, 4 do nearest = math.min(nearest, fill:points_deviation(f, { top }, 1e-3).max) end
+        t.ok(nearest < 1e-3, "through the point: " .. nearest)
+        local guide = bs.NurbsCurve.through({ { -0.5, -0.1, 0.05 }, { 0.0, 0.0, 0.2 }, { 0.5, 0.1, 0.05 } }, 2)
+        local fill2 = bs.Solid.n_sided_patch_guided(boundaries, { guide }, nil, nil, 1e-6)
+        t.ok(fill2.patch_report.guides < 1e-3, tostring(fill2.patch_report))
+        -- No guides: the plain patch, its report's `guides` 0.
+        t.eq(bs.Solid.n_sided_patch_guided(boundaries, nil, nil, nil, 1e-6).patch_report.guides, 0.0)
+        t.eq(bs.Solid.n_sided_patch(boundaries, nil, 1e-6).patch_report.guides, 0.0)
+        t.raises(function() bs.Solid.n_sided_patch_guided(boundaries, nil, { { 0 / 0, 0, 0 } }, nil, 1e-6) end,
+          "^n_sided_patch_guided: ")
+      end)
+
+      t.test("surface continuity: a loft and a network matched to faces meet them", function()
+        local function arc(r, z, sweep)
+          local pts = {}
+          for i = 0, 24 do
+            local a = sweep * i / 24
+            pts[i + 1] = { r * math.cos(a), r * math.sin(a), z }
+          end
+          return bs.NurbsCurve.through(pts)
+        end
+        local ball = bs.Solid.sphere(50)
+        local face = face_of_kind(ball, "sphere")
+        local lat, sweep = math.rad(30), math.rad(120)
+        local sections = { arc(50 * math.cos(lat), 50 * math.sin(lat), sweep), arc(28, 62, sweep), arc(16, 85, sweep) }
+        for _, level in ipairs({ 1, 2 }) do
+          local sheet = bs.Solid.loft_matched(sections, { solid = ball, face = face, level = level })
+          local start, finish = sheet.match_report[1], sheet.match_report[2]
+          t.eq(getmetatable(start), bs.Continuity)
+          t.ok(start.gap < 0.01 and start.angle < math.rad(0.1), tostring(start))
+          if level == 2 then t.ok(start.curvature < 0.1 / 50, tostring(start)) end
+          t.eq(finish.samples, 0)
+          t.eq(finish.gap, 0.0)
+        end
+        t.ok(bs.Solid.loft_matched(sections, { ball, face, 2 }).match_report[1].gap < 0.01, "positional match")
+        local free = bs.Solid.loft_matched(sections)
+        t.ok(free.match_report[1].samples == 0 and free.match_report[2].samples == 0, "free ends")
+        t.eq(bs.Solid.cuboid(1, 1, 1).match_report, nil)
+        t.raises(function() bs.Solid.loft_matched(sections, { ball, 99 }) end, "^loft_matched: ")
+        t.raises(function() bs.Solid.loft_matched(sections, { solid = ball, face = face, g = 2 }) end, "unknown keys {g}")
+
+        local r = 40.0
+        local can = bs.Solid.cylinder(r, 100)
+        local wall = face_of_kind(can, "cylinder")
+        local function x(y) return math.sqrt(r * r - y * y) end
+        local heights = { 10.0, 50.0, 90.0 }
+        local us, vs = {}, {}
+        for i, h in ipairs(heights) do
+          local pts = {}
+          for k = 0, 8 do pts[k + 1] = { x(25 * k / 8), 25 * k / 8, h } end
+          vs[i] = bs.NurbsCurve.through(pts)
+        end
+        for i, y in ipairs({ 0.0, 12.5, 25.0 }) do
+          local pts = {}
+          for k, h in ipairs(heights) do pts[k] = { x(y), y, h } end
+          us[i] = bs.NurbsCurve.through(pts, 2)
+        end
+        local sheet = bs.Solid.network_surface_matched(us, vs, { { can, wall, 2 } }, 1e-6)
+        local side = sheet.match_report[1]
+        t.ok(side.gap < 0.01 and side.angle < math.rad(0.1) and side.curvature < 0.1 / r, tostring(side))
+        for k = 2, 4 do t.eq(sheet.match_report[k].samples, 0) end
+        t.ok(sheet.sheet_error < 0.01, "sheet_error " .. sheet.sheet_error)
+        t.raises(function() bs.Solid.network_surface_matched(us, vs, { false, false, false, false, false }) end, "at most four")
+      end)
+
+      t.test("surface continuity: face curvature is exact on a torus and a cylinder", function()
+        local ring = bs.Solid.torus(40, 10)
+        local face = face_of_kind(ring, "torus")
+        local outer = ring:face_curvature_at(face, { 60, 0, 0 })
+        t.eq(getmetatable(outer), bs.FaceCurvature)
+        t.near(outer.max, 1 / 10, 1e-9, "torus max")
+        t.near(outer.min, 1 / 50, 1e-9, "torus min")
+        t.near(outer.gaussian, 1 / 500, 1e-12, "torus gaussian")
+        t.near(outer.normal[1], 1, 1e-9, "torus normal")
+        local inner = ring:face_curvature_at(face, { 0, 25, 0 })
+        t.ok(math.abs(inner.min + 1 / 30) < 1e-9 and inner.gaussian < 0, tostring(inner))
+        local m = ring:face_curvature_map(face, 48)
+        t.eq(getmetatable(m), bs.FaceCurvatureMap)
+        t.eq(getmetatable(m.max), bs.ValueRange)
+        t.ok(m.samples > 1000, tostring(m))
+        t.ok(math.abs(m.max.min - 0.1) < 1e-9 and math.abs(m.max.max - 0.1) < 1e-9 and math.abs(m.radius - 10) < 1e-9, tostring(m))
+        t.ok(m.gaussian.min < 0 and m.gaussian.max > 0, tostring(m))
+        t.raises(function() ring:face_curvature_at(99, { 0, 0, 0 }) end, "^face_curvature_at: ")
+
+        local can = bs.Solid.cylinder(10, 30)
+        local wall = face_of_kind(can, "cylinder")
+        local k = can:face_curvature_at(wall, { 20, 0, 12 })
+        t.ok(math.abs(k.max - 0.1) < 1e-9 and math.abs(k.min) < 1e-9 and math.abs(k.mean - 0.05) < 1e-9, tostring(k))
+        t.near(k.point[1], 10, 1e-9, "the nearest point")
+        local cm = can:face_curvature_map(wall, 0)
+        t.ok(math.abs(cm.max.min - 0.1) < 1e-9 and math.abs(cm.max.max - 0.1) < 1e-9 and math.abs(cm.radius - 10) < 1e-9, tostring(cm))
+      end)
+
+      t.test("surface continuity: slope, deviation and the tangent plane at an edge on a cylinder", function()
+        local r = 10.0
+        local can = bs.Solid.cylinder(r, 30)
+        local wall = face_of_kind(can, "cylinder")
+        local s = can:face_slope(wall, { 0, 0, 1 }, 8)
+        t.eq(getmetatable(s), bs.FaceSlope)
+        t.ok(math.abs(s.angle.min - pi / 2) < 1e-9 and math.abs(s.angle.max - pi / 2) < 1e-9 and s.samples > 0, tostring(s))
+        local d = can:points_deviation(wall, { { r + 0.5, 0, 5 }, { 0, r - 0.5, 10 } }, 0.1)
+        t.eq(getmetatable(d), bs.FaceDeviation)
+        t.eq(d.count, 2)
+        t.eq(d.within, 0)
+        t.ok(math.abs(d.high - 0.5) < 1e-9 and math.abs(d.low + 0.5) < 1e-9, tostring(d))
+        local wider = bs.Solid.cylinder(r + 0.25, 30)
+        local g = can:faces_deviation(wall, wider, face_of_kind(wider, "cylinder"), 8)
+        t.ok(math.abs(g.max - 0.25) < 1e-9 and math.abs(g.high + 0.25) < 1e-9 and g.angle < 1e-9, tostring(g))
+        local plane
+        for _, e in ipairs(can.edge_rows) do
+          local ok, p = pcall(can.face_tangent_plane_at_edge, can, wall, e, 0.5)
+          if ok then plane = p break end
+        end
+        t.ok(plane ~= nil, "a rim of the wall")
+        t.eq(getmetatable(plane), bs.EdgeTangentPlane)
+        t.ok(math.abs(plane.normal[3]) < 1e-9 and math.abs(plane.tangent[3]) < 1e-9 and math.abs(math.abs(plane.inward[3]) - 1) < 1e-9,
+          tostring(plane))
+        t.raises(function() can:face_slope(wall, { 0, 0, 0 }) end, "^face_slope: ")
+        t.raises(function() can:points_deviation(wall, {}) end, "^points_deviation: ")
+      end)
+
+      t.test("surface continuity: the curvature's rate and a G3 blend", function()
+        local parabola = bs.NurbsCurve({ { -1, 1, 0 }, { 0, -1, 0 }, { 1, 1, 0 } }, 2)
+        t.near(parabola:curvature_derivative(0.75), -1.5, 1e-9, "dk/ds of y = x^2 at x = 0.5")
+        local a = bs.NurbsCurve.through({ { 0, 0, 0 }, { 2, 0.5, 0.2 }, { 4, 1.5, 1.0 }, { 5, 3, 2 } })
+        local b = bs.NurbsCurve.through({ { 9, 6, 1 }, { 9.5, 8, 0 }, { 11, 9, -1.5 }, { 13, 9.5, -1 } })
+        local g = bs.NurbsCurve.blend(a, true, b, false, 3)
+        t.eq(g.degree, 7)
+        local da, dg = a:curvature_derivative(a.domain[2]), g:curvature_derivative(g.domain[1])
+        t.ok(math.abs(da - dg) < 1e-9 * math.max(math.abs(da), 1e-6), da .. " vs " .. dg)
+        t.raises(function() a:curvature_derivative(99) end, "^nurbs_curve_curvature_derivative: ")
+      end)
+    end
+
     t.test("sheets from curves: fillet_surfaces rolls a ball between two sheets", function()
       local floor = bs.Solid.loft_curves({ line({ 0, 0, 0 }, { 4, 0, 0 }), line({ 0, 3, 0 }, { 4, 3, 0 }) }, 1)
       local wall = bs.Solid.loft_curves({ line({ 0, 0, 0 }, { 0, 3, 0 }), line({ 0, 0, 4 }, { 0, 3, 4 }) }, 1)
@@ -7787,7 +10005,7 @@ return function(t)
       end
       t.ok(found ~= nil, "a side with the ball in the corner")
       local sheet, ra, rb = found[1], found[2], found[3]
-      t.eq(sheet.faces, 1)
+      t.eq(sheet.face_count, 1)
       t.ok(sheet.sheet_error ~= nil and sheet.sheet_error >= 0 and sheet.sheet_error <= 1e-4, "error")
       t.ok(math.abs(ra:point(ra.domain[1])[1] - 1.0) <= 1e-4, "contact on the floor")
       t.ok(math.abs(rb:point(rb.domain[1])[3] - 1.0) <= 1e-4, "contact on the wall")
@@ -7828,38 +10046,40 @@ return function(t)
       local shell, report = bs.Solid.join_sheets({ a, b }, 1e-6)
       t.eq(report.sewn, 1)
       local crease = {}
-      for _, e in ipairs(shell.edges) do
+      for _, e in ipairs(shell.edge_rows) do
         if #e.faces == 2 then crease[#crease + 1] = e end
       end
       t.eq(#crease, 1)
       t.eq(crease[1].kind, "nurbs")
       local constant = shell:fillet(crease, 12.0, 1e-3)
       local varying = shell:fillet(crease, 8.0, 1e-3, nil, 20.0)
-      t.eq(constant.faces, 3)
-      t.eq(varying.faces, 3)
+      t.eq(constant.face_count, 3)
+      t.eq(varying.face_count, 3)
       local function area(s) return s:mass(1e-6).area end
       t.ok(area(varying) < area(constant) and area(constant) < area(shell), "the larger ball takes more")
       -- A radius_end equal to the radius is the constant fillet.
-      t.eq(shell:fillet(crease, 12.0, 1e-3, nil, 12.0).faces, 3)
-      t.raises(function() bs.Solid.cuboid(10, 10, 10):fillet({ 0 }, 1.0, nil, nil, 2.0) end,
-        "a varying radius rounds only spline edges")
+      t.eq(shell:fillet(crease, 12.0, 1e-3, nil, 12.0).face_count, 3)
+      -- A straight edge takes a varying radius too, on the general rolling ball.
+      t.ok(bs.Solid.cuboid(10, 10, 10):fillet({ 0 }, 1.0, nil, nil, 2.0):mass(1e-6).volume < 1000,
+        "a varying radius on a box takes material")
       -- A chain of one with two stations at its ends is the varying fillet (fillet_law).
       local lawed = shell:fillet_law(crease, { { 0, 8 }, { 1, 20 } }, 1e-3)
-      t.eq(lawed.faces, 3)
+      t.eq(lawed.face_count, 3)
       t.ok(math.abs(area(lawed) - area(varying)) < 1e-3, "fillet_law matches the varying fillet")
       -- A swell in the middle takes more than 8 all along and less than 20 all along.
       local swell = area(shell:fillet_law({ crease[1].index }, { { 0, 8 }, { 0.5, 20 }, { 1, 8 } }, 1e-3))
       t.ok(swell < area(shell:fillet(crease, 8.0, 1e-3)) and swell > area(shell:fillet(crease, 20.0, 1e-3)),
         "the swell lies between 8 and 20")
       t.raises(function() shell:fillet_law(crease, {}, 1e-3) end, "at least one station")
-      t.raises(function() bs.Solid.cuboid(10, 10, 10):fillet_law({ 0 }, { { 0, 1 }, { 1, 2 } }) end,
-        "a radius law rounds only spline edges")
+      -- A straight edge takes a law on the general rolling ball.
+      t.ok(bs.Solid.cuboid(10, 10, 10):fillet_law({ 0 }, { { 0, 1 }, { 1, 2 } }):mass(1e-6).volume < 1000,
+        "a radius law on a box takes material")
     end)
 
     t.test("fillet_chord and fillet_asymmetric round a box edge to their closed forms", function()
       local box = bs.Solid.cuboid(40, 30, 20)
       local edge
-      for _, e in ipairs(box.edges) do
+      for _, e in ipairs(box.edge_rows) do
         if e.kind == "line" and #e.faces == 2 then
           edge = e
           break
@@ -7875,19 +10095,24 @@ return function(t)
         "fillet_asymmetric's volume")
       t.raises(function() box:fillet_chord({ edge }, 0.0) end, "the chord must be positive")
       t.raises(function() box:fillet_asymmetric({ edge }, edge.faces[1], 6.0, 0.0) end, "distances must be positive")
+      -- A conic of the quarter circle's rho is the round itself.
+      local round = box:fillet({ edge }, 4.0):mass(1e-6).volume
+      local rho = math.sqrt(0.5) / (1 + math.sqrt(0.5))
+      t.near(box:fillet_shaped({ edge }, 4.0, "conic", rho, 1e-5):mass(1e-6).volume, round, 1e-6 * round, "fillet_shaped's conic volume")
+      t.raises(function() box:fillet_shaped({ edge }, 4.0, "conic", 1.5) end, "rho")
     end)
 
     t.test("fillet_full_round rounds a box top; fillet_rule rounds a plate and boss's ridges", function()
       local rib = bs.Solid.cuboid(40, 6, 12)
-      local top = rib:select_face(bs.Selector.normal({ 0, 0, 1 }))
-      local front = rib:select_face(bs.Selector.normal({ 0, -1, 0 }))
-      local back = rib:select_face(bs.Selector.normal({ 0, 1, 0 }))
+      local top = rib:faces():planar():facing(bs.Z):one()
+      local front = rib:faces():planar():facing(-bs.Y):one()
+      local back = rib:faces():planar():facing(bs.Y):one()
       local want = 40 * 6 * 12 - 40 * 9 * (2 - math.pi / 2)
       t.near(rib:fillet_full_round(front, top, back):mass(1e-6).volume, want, 1e-3 * want, "fillet_full_round's volume")
-      t.raises(function() rib:fillet_full_round(front, rib.faces + 3, back) end, "no such face")
+      t.raises(function() rib:fillet_full_round(front, rib.face_count + 3, back) end, "no such face")
       local body = bs.Solid.cuboid(40, 30, 5):join(bs.Solid.cylinder(6, 8):translate(0, 0, 2.5))
       local every = {}
-      for f = 0, body.faces - 1 do every[#every + 1] = f end
+      for f = 0, body.face_count - 1 do every[#every + 1] = f end
       local before = body:mass(1e-6).volume
       local ridged = body:fillet_rule(every, 1.0, nil, "convex", 0.05):mass(1e-6).volume
       t.ok(ridged < before, ("fillet_rule convex left volume %s from %s"):format(ridged, before))
@@ -7916,7 +10141,7 @@ return function(t)
       local sheet = rect_sheet({ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, 20, 20)
       local holed = sheet:trim_by_curve(exact_circle({ 1, -2, 0 }, 5), "outside", { 0, 0, -1 }, 0.01)
       local rim = {}
-      for _, e in ipairs(holed.edges) do
+      for _, e in ipairs(holed.edge_rows) do
         if #e.faces == 1 and on_hole(e, 1e-6) then rim[#rim + 1] = e end
       end
       t.ok(#rim > 0, "the hole has a rim")
@@ -7928,7 +10153,7 @@ return function(t)
       local under = bs.NurbsCurve({ { 0, 0, 0 }, { 0, -3, 0 } }, 1)
       -- Turned under 3 along the face's normal (+z): the hole's own cylinder, 3 deep, below the sheet.
       local wall = holed:flange(rim, under, 1e-3, false)
-      t.eq(wall.faces, #rim)
+      t.eq(wall.face_count, #rim)
       t.ok(wall.sheet_error <= 1e-3, "flange error " .. tostring(wall.sheet_error))
       t.ok(math.abs(wall:mass().area - 2 * pi * 5 * 3) < 0.05, "wall area " .. wall:mass().area)
       local lo, hi = wall.bounds[1], wall.bounds[2]
@@ -7941,11 +10166,11 @@ return function(t)
       t.ok(math.abs(ring:mass().area - pi * (25 - 9)) < 0.05, "annulus area " .. ring:mass().area)
       -- Joined, the sheet's faces come first and the flange is sewn on.
       local joined = holed:flange(rim, under)
-      t.eq(joined.faces, holed.faces + #rim)
+      t.eq(joined.face_count, holed.face_count + #rim)
       t.ok(math.abs(joined:mass().area - (holed:mass().area + 2 * pi * 5 * 3)) < 0.05, "joined area")
       -- The rim is sewn all the way round: every edge on the hole's circle borders the sheet and the flange.
       local on_rim = 0
-      for _, e in ipairs(joined.edges) do
+      for _, e in ipairs(joined.edge_rows) do
         if on_hole(e, 1e-3, 1e-6) then
           on_rim = on_rim + 1
           local f = { e.faces[1], e.faces[2] }
@@ -7963,13 +10188,13 @@ return function(t)
       local floor = bs.Solid.edge_surface({ line({ -20, -20, -9 }, { 20, -20, -5 }), line({ 20, -20, -5 }, { 20, 20, -5 }),
         line({ 20, 20, -5 }, { -20, 20, -9 }), line({ -20, 20, -9 }, { -20, -20, -9 }) })
       local wall = holed:extrude_to(rim, { 0, 0, -1 }, floor, 1e-3, false)
-      t.eq(wall.faces, #rim)
+      t.eq(wall.face_count, #rim)
       t.ok(wall.sheet_error <= 1e-3, "liner error " .. tostring(wall.sheet_error))
       t.ok(math.abs(wall:mass().area - 2 * pi * 5 * 6.9) < 0.05, "liner area " .. wall:mass().area)
       local lo, hi = wall.bounds[1], wall.bounds[2]
       t.ok(math.abs(lo[3] - (-7 + 0.1 * (1 - 5))) < 1e-2 and math.abs(hi[3]) < 1e-6, "liner depth")
       local joined = holed:extrude_to(rim, { 0, 0, -1 }, floor)
-      t.eq(joined.faces, holed.faces + #rim)
+      t.eq(joined.face_count, holed.face_count + #rim)
       t.ok(joined:step_text():find("SURFACE_OF_LINEAR_EXTRUSION", 1, true) ~= nil, "a linear extrusion in the STEP")
     end)
 
@@ -8426,7 +10651,7 @@ return function(t)
     local m = a:merge(b, MERGE_TOL, function(phase) phases[phase] = true end)
     t.eq(getmetatable(m), bs.Solid)
     t.ok(phases.imprint and phases.select and phases.check, "the merge's phases reach progress")
-    t.eq(m.faces, 18)
+    t.eq(m.face_count, 18)
     local regions = m:regions()
     t.eq(#regions, 4)
     local total, finite_faces = 0, {}
@@ -8447,8 +10672,8 @@ return function(t)
       end
       total = total + #r.sides
     end
-    t.eq(total, 2 * m.faces, "each face's two sides")
-    for f = 0, m.faces - 1 do t.ok(finite_faces[f], "face " .. f .. " bounds a cell") end
+    t.eq(total, 2 * m.face_count, "each face's two sides")
+    for f = 0, m.face_count - 1 do t.ok(finite_faces[f], "face " .. f .. " bounds a cell") end
     local volumes, small = {}, nil
     for i = 2, 4 do
       local v = m:region_solid(i - 1):mass().volume
@@ -8502,7 +10727,7 @@ return function(t)
     fails(function() m:region_solid(2 ^ 32 + 1) end, "^region_solid: region is out of range: 4294967297$")
     fails(function() m:region_solid(1.5) end, "^region_solid: region must be a whole number, got 1.5$")
     -- a cell is an ordinary solid again
-    t.ok(m:region_solid(1):join(a, MERGE_TOL).faces > 0)
+    t.ok(m:region_solid(1):join(a, MERGE_TOL).face_count > 0)
     -- an ordinary solid has two regions: outside in front of every face, inside behind
     local regions = a:regions()
     t.eq(#regions, 2)
@@ -8723,7 +10948,7 @@ return function(t)
       t.eq(report.nonmanifold_after, 0)
       rel(report.tolerance, box:health().tolerance, 1e-12, "tolerance")
       t.eq(report.moved, 0)
-      t.eq(healed.faces, 6)
+      t.eq(healed.face_count, 6)
       t.near(healed:mass().volume, 1000, 1e-6)
       local _, half = box:heal(0.5)
       t.eq(half.tolerance, 0.5)
@@ -8859,7 +11084,7 @@ return function(t)
       t.eq(getmetatable(back), bs.Solid)
       t.eq(getmetatable(report), bs.RecognizeReport)
       t.ok(back ~= nurbs and back:_h() ~= nurbs:_h(), "a new solid")
-      t.eq(back.faces, 3)
+      t.eq(back.face_count, 3)
       local kinds, faces = {}, {}
       for i, f in ipairs(report.faces) do
         t.eq(getmetatable(f), bs.RecognizedFace)
@@ -9306,7 +11531,7 @@ return function(t)
         return table.concat(parts, " ")
       end
       local rims = 0
-      for _, rim in ipairs(bs.Solid.cylinder(5, 3).edges) do
+      for _, rim in ipairs(bs.Solid.cylinder(5, 3).edge_rows) do
         if rim.kind == "circle" then
           rims = rims + 1
           local v = rim.curve.value
@@ -9317,7 +11542,7 @@ return function(t)
         end
       end
       t.eq(rims, 2)
-      for _, e in ipairs(bs.Solid.cuboid(2, 4, 6).edges) do
+      for _, e in ipairs(bs.Solid.cuboid(2, 4, 6).edge_rows) do
         local v = e.curve.value
         t.ok(is(v, bs.Line), "a box edge is a Line")
         local ends = {}
@@ -9328,13 +11553,13 @@ return function(t)
       end
       local cube = bs.Solid.cuboid(10, 10, 10)
       local upright = {}
-      for _, e in ipairs(cube.edges) do
+      for _, e in ipairs(cube.edge_rows) do
         local d = e.direction
         if d and math.abs(math.abs(d[3]) - 1) < 1e-9 then upright[#upright + 1] = e end
       end
       local rounded = cube:fillet({ upright[1] }, 2.0)
       local arcs = {}
-      for _, e in ipairs(rounded.edges) do
+      for _, e in ipairs(rounded.edge_rows) do
         if e.kind == "circle" then arcs[#arcs + 1] = e end
       end
       t.eq(#arcs, 2)
@@ -9350,7 +11575,7 @@ return function(t)
       local spline = bs.Solid.extrude(bs.Profile.spline({ { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } }, 3, nil, true),
         bs.Frame.xy(), 2)
       local nurbs = 0
-      for _, e in ipairs(spline.edges) do
+      for _, e in ipairs(spline.edge_rows) do
         if e.kind == "nurbs" then
           nurbs = nurbs + 1
           t.eq(e.curve.value, nil)
@@ -9396,7 +11621,7 @@ return function(t)
       t.ok(sphere:transform(bs.Transform.translation({ 1, 0, 0 })) == bs.Sphere(bs.Frame.xy({ 1, 0, 0 }), 2))
       local sheet = cyl:to_nurbs_sheet()
       t.ok(is(sheet, bs.Solid))
-      t.eq(sheet.faces, 1)
+      t.eq(sheet.face_count, 1)
     end)
 
     t.test("each shape becomes a solid of its volume", function()
@@ -9525,7 +11750,7 @@ return function(t)
         "value_transform: a rectangle takes only a map that keeps its sides square (no shear in its plane)")
       t.ok(r:transform(bs.Transform.scale_xyz(V_XY, 2, 3, 1)) == bs.Rectangle(V_XY, { 2, 8 }, { 0, 12 }), "scaled")
       local sheet = r:to_sheet()
-      t.eq(sheet.faces, 1)
+      t.eq(sheet.face_count, 1)
       t.ok(math.abs(sheet:mass(1e-9).area - 12) <= 1e-9 * 12, "the sheet's area")
       local ring = r:to_nurbs()
       local rd = ring.domain
@@ -9784,13 +12009,113 @@ return function(t)
     end)
   end
 
+  -- ---- mesh repair (2026-11-26): the unit cube missing its top checked, filled, repaired,
+  -- shelled and smoothed, two crossing triangles, and the refusals -- the other wrappers' figures.
+  do
+    local CUBE = { { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } }
+    local OPEN_CUBE = { { 0, 2, 1 }, { 0, 3, 2 }, { 0, 1, 5 }, { 0, 5, 4 }, { 3, 7, 6 }, { 3, 6, 2 }, { 0, 4, 7 }, { 0, 7, 3 },
+      { 1, 2, 6 }, { 1, 6, 5 } }
+    -- The signed volume the triangles enclose (the divergence theorem), read back through
+    -- `positions` and `indices`.
+    local function volume(mesh)
+      local p, v = mesh.positions, 0
+      for _, tri in ipairs(mesh.indices) do
+        local a, b, c = p[tri[1] + 1], p[tri[2] + 1], p[tri[3] + 1]
+        v = v + a[1] * (b[2] * c[3] - b[3] * c[2]) - a[2] * (b[1] * c[3] - b[3] * c[1]) + a[3] * (b[1] * c[2] - b[2] * c[1])
+      end
+      return v / 6
+    end
+    local function same_rows(a, b)
+      if #a ~= #b then return false end
+      for i = 1, #a do
+        for k = 1, 3 do
+          if a[i][k] ~= b[i][k] then return false end
+        end
+      end
+      return true
+    end
+
+    t.test("mesh repair: the open cube checks one hole and reads its arrays back", function()
+      local mesh = bs.TriangleMesh(CUBE, OPEN_CUBE)
+      local c = mesh:check()
+      t.eq(getmetatable(c), bs.MeshCheck)
+      t.ok(c.vertices == 8 and c.triangles == 10, tostring(c))
+      t.ok(c.unused_vertices == 0 and c.degenerate_triangles == 0 and c.duplicate_triangles == 0, tostring(c))
+      t.eq(c.boundary_edges, 4)
+      t.eq(c.boundary_loops, 1)
+      t.ok(c.non_manifold_edges == 0 and c.disoriented_edges == 0 and c.components == 1, tostring(c))
+      t.eq(c.closed, false)
+      t.eq(c.oriented, true)
+      t.ok(same_rows(mesh.positions, CUBE), "positions read back")
+      t.ok(same_rows(mesh.indices, OPEN_CUBE), "indices read back")
+    end)
+
+    t.test("mesh repair: the hole filled closes the cube, and repairing it changes nothing", function()
+      local mesh = bs.TriangleMesh(CUBE, OPEN_CUBE)
+      local filled, n = mesh:holes_filled()
+      t.eq(n, 1)
+      local c = filled:check()
+      t.ok(c.closed and c.oriented and c.boundary_edges == 0, tostring(c))
+      t.near(volume(filled), 1, 1e-9)
+      local repaired, report = filled:repaired()
+      t.eq(getmetatable(report), bs.MeshRepairReport)
+      t.ok(report.welded_vertices == 0 and report.unused_vertices == 0 and report.degenerate_triangles == 0
+        and report.duplicate_triangles == 0 and report.flipped_triangles == 0, tostring(report))
+      t.eq(filled.triangle_count, 12)
+      t.eq(repaired.triangle_count, 12)
+      t.eq(mesh.triangle_count, 10, "the input is unchanged")
+    end)
+
+    t.test("mesh repair: the closed cube shelled inward and smoothed", function()
+      local cube = bs.TriangleMesh(CUBE, OPEN_CUBE):holes_filled(0)
+      local shell = cube:shelled(0.1, "inside")
+      local c = shell:check()
+      t.ok(c.closed, tostring(c))
+      t.eq(c.components, 2)
+      t.near(volume(shell), 1 - 0.8 ^ 3, 1e-9)
+      t.eq(#shell:self_intersections(), 0)
+      local smooth = cube:smoothed(2, 0.5, "taubin", false)
+      t.eq(smooth.vertex_count, cube.vertex_count)
+    end)
+
+    t.test("mesh repair: two crossing triangles cross once", function()
+      local mesh = bs.TriangleMesh({ { 0, 0, 0 }, { 2, 0, 0 }, { 0, 2, 0 }, { 0.5, 0.5, -1 }, { 0.5, 0.5, 1 }, { 1.5, 1.5, 0 } },
+        { { 0, 1, 2 }, { 3, 4, 5 } })
+      local x = mesh:self_intersections()
+      t.eq(#x, 1)
+      t.eq(getmetatable(x[1]), bs.MeshCrossing)
+      t.ok(x[1].a == 0 and x[1].b == 1 and x[1].overlap == false, tostring(x[1]))
+      local function at(p, q)
+        for k = 1, 3 do
+          if math.abs(p[k] - q[k]) > 1e-9 then return false end
+        end
+        return true
+      end
+      local lo, hi = { 0.5, 0.5, 0 }, { 1, 1, 0 }
+      t.ok((at(x[1].p, lo) and at(x[1].q, hi)) or (at(x[1].p, hi) and at(x[1].q, lo)), "the crossing segment")
+    end)
+
+    t.test("mesh repair: the refusals", function()
+      local mesh = bs.TriangleMesh(CUBE, OPEN_CUBE)
+      t.raises(function() mesh:shelled(0, "inside") end, "^triangle_mesh_shell: thickness is not positive and finite$")
+      t.raises(function() mesh:repaired(-1) end, "^triangle_mesh_repair: weld_tolerance is negative or infinite$")
+      t.raises(function() mesh:smoothed(1, 0.5, "jacobi") end,
+        "^triangle_mesh_smooth: method must be one of laplacian, taubin, not 'jacobi'$")
+      t.raises(function() mesh:shelled(0.1, "sideways") end,
+        "^triangle_mesh_shell: direction must be one of inside, outside, both, not 'sideways'$")
+      mesh:close()
+      t.raises(function() mesh:check() end, "^triangle_mesh: closed$")
+      t.raises(function() return mesh.positions end, "^triangle_mesh: closed$")
+    end)
+  end
+
   -- ---- point, edge and face queries (2026-11-12): the Python reference's tests, their closed
   -- forms as literals -- a 2 x 2 x 2 cube about the origin, the same with a bore of radius 0.5
   -- along z, its fillet, a cylinder, a sphere, a 6 x 2 plate with and without a hole.
   do
     local function top_face(solid)
       local best, z = nil, -math.huge
-      for f = 0, solid.faces - 1 do
+      for f = 0, solid.face_count - 1 do
         local h = solid:face_inner_point(f).point[3]
         if h > z then best, z = f, h end
       end
@@ -9833,7 +12158,7 @@ return function(t)
 
     t.test("inspect: a point on an edge and its parameter", function()
       local cube = bs.Solid.cuboid(2, 2, 2)
-      local edge = cube.edges[1]
+      local edge = cube.edge_rows[1]
       local mid = cube:edge_inner_point(edge)
       t.ok(getmetatable(mid) == bs.EdgePoint and mid.on == true and mid.distance == 0, tostring(mid))
       t.ok(cube:edge_point(0, mid.point).on, "the middle is on the edge")
@@ -9851,15 +12176,15 @@ return function(t)
       local kinds = cube:edges_convexity()
       t.eq(#kinds, 12)
       for i = 1, 12 do t.eq(kinds[i], "convex") end
-      t.ok(same(cube:convex_edges(), range(12)) and #cube:concave_edges() == 0, "every edge convex")
-      local c = cube:edge_convexity(cube.edges[4], 0.0)
+      t.ok(same(cube:edges():convex():all(), range(12)) and #cube:edges():concave():all() == 0, "every edge convex")
+      local c = cube:edge_convexity(cube.edge_rows[4], 0.0)
       t.ok(getmetatable(c) == bs.EdgeConvexity and c.kind == "convex" and c.samples == 16, tostring(c))
       t.ok(math.abs(c.angle_min - pi / 2) < 1e-12 and math.abs(c.angle_max - pi / 2) < 1e-12, tostring(c))
       t.ok(#c.at_min == 3 and #c.at_max == 3, tostring(c))
       -- A pocket's floor edges and its inside corners are concave: four and four.
       local block = bs.Solid.cuboid(40, 30, 10):translate(0, 0, 5)
       local pocketed = block:cut(bs.Solid.cuboid(20, 10, 8):translate(0, 0, 6))
-      t.eq(#pocketed:concave_edges(), 8)
+      t.eq(#pocketed:edges():concave():all(), 8)
       t.raises(function() cube:edges_convexity(-0.1) end, "^edges_convexity: the angular tolerance %-0.1 is not in %[0, pi/2%)")
       t.raises(function() cube:edge_convexity(12) end, "^edge_convexity: edge 12 of 12")
     end)
@@ -9870,13 +12195,13 @@ return function(t)
       t.eq(#groups, 6)
       for f = 1, 6 do t.ok(#groups[f] == 1 and groups[f][1] == f - 1, "a face to a group") end
       t.ok(same(cube:tangent_faces(2), { 2 }), "a box face alone")
-      t.ok(same(cube:tangent_edges(cube.edges[5]), { 4 }), "a box edge alone")
+      t.ok(same(cube:tangent_edges(cube.edge_rows[5]), { 4 }), "a box edge alone")
       local rounded = cube:fillet(range(12), 0.3)
       local all = rounded:tangent_face_groups()
-      t.ok(#all == 1 and same(all[1], range(rounded.faces)), "one group of " .. rounded.faces)
+      t.ok(#all == 1 and same(all[1], range(rounded.face_count)), "one group of " .. rounded.face_count)
       local reached = rounded:tangent_faces(0)
       table.sort(reached)
-      t.ok(same(reached, range(rounded.faces)), "every face reached")
+      t.ok(same(reached, range(rounded.face_count)), "every face reached")
       t.raises(function() cube:tangent_faces(6) end, "^tangent_faces: face 6 of 6")
       t.raises(function() cube:tangent_face_groups(2) end, "^tangent_face_groups: the angular tolerance 2 is not in %[0, pi/2%)")
     end)
@@ -9887,15 +12212,15 @@ return function(t)
       for f = 0, 5 do angles[#angles + 1] = cube:angle_to("face", 0, cube, "face", f).angle end
       table.sort(angles)
       t.ok(all_near(angles, { 0, pi / 2, pi / 2, pi / 2, pi / 2, pi }, 1e-12), table.concat(angles, ", "))
-      local a = cube:angle_to("edge", cube.edges[1], cube, "face", 0)
+      local a = cube:angle_to("edge", cube.edge_rows[1], cube, "face", 0)
       t.ok(getmetatable(a) == bs.Angle and a.kind == "line_plane", tostring(a))
       -- A cylinder's axis to its cap: square.
       local rod = bs.Solid.cylinder(1, 3)
       local side, cap
-      for f = 0, rod.faces - 1 do
+      for f = 0, rod.face_count - 1 do
         if side == nil and rod:face_minimum_radius(f).radius < math.huge then side = f end
       end
-      for f = 0, rod.faces - 1 do
+      for f = 0, rod.face_count - 1 do
         if cap == nil and f ~= side then cap = f end
       end
       local sq = rod:angle_to("face", side, rod, "face", cap)
@@ -9911,7 +12236,7 @@ return function(t)
     t.test("inspect: minimum radius of a bore and a plane", function()
       local bored = bored_cube()
       local wall
-      for f = 0, bored.faces - 1 do
+      for f = 0, bored.face_count - 1 do
         if wall == nil and bored:face_minimum_radius(f).radius < math.huge then wall = f end
       end
       local r = bored:face_minimum_radius(wall)
@@ -10080,7 +12405,7 @@ return function(t)
       local d = wide.domain
       t.ok(d[1][1] == 5 and d[1][2] == 9 and d[2][1] == -1 and d[2][2] == 1, "the wide surface's domain")
       local sheet = wide:to_sheet()
-      t.eq(sheet.faces, 1)
+      t.eq(sheet.face_count, 1)
       local own = sheet:face_surface(0).domain
       t.ok(own[1][1] == 0 and own[1][2] == 1 and own[2][1] == 0 and own[2][2] == 1, "the sheet is over [0, 1]^2")
     end)
@@ -10197,22 +12522,62 @@ return function(t)
     t.near(bs.Solid.extrude(profiles[1], XY, 1):mass().volume, 40 * 30 - pi * 25, 0.5)
   end)
 
+  t.test("rail revolve scales a tube round an elliptic rail", function()
+    -- The full circle as nine rational quadratic points.
+    local function circle(centre, x, y, r)
+      local h = math.sqrt(0.5)
+      local rows = { { 1, 0, 1 }, { 1, 1, h }, { 0, 1, 1 }, { -1, 1, h }, { -1, 0, 1 }, { -1, -1, h }, { 0, -1, 1 }, { 1, -1, h }, { 1, 0, 1 } }
+      local pts, weights = {}, {}
+      for i, row in ipairs(rows) do
+        pts[i] = { centre[1] + r * (row[1] * x[1] + row[2] * y[1]), centre[2] + r * (row[1] * x[2] + row[2] * y[2]),
+          centre[3] + r * (row[1] * x[3] + row[2] * y[3]) }
+        weights[i] = row[3]
+      end
+      return bs.NurbsCurve.new(pts, 2, weights, { 0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1 })
+    end
+    local tube = circle({ 3, 0, 0 }, { 1, 0, 0 }, { 0, 0, 1 }, 1)
+    local rail = circle({ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, 6)
+    local surface = bs.NurbsSurface.rail_revolve(tube, rail, { 0, 0, 0, 0, 0, 1 })
+    t.eq(surface.fit_error, nil)
+    local sheet = bs.Solid.rail_revolve(tube, rail, { { 0, 0, 0 }, { 0, 0, 1 } })
+    local body = bs.Solid.rail_revolve(tube, rail, { 0, 0, 0, 0, 0, 1 }, false, true)
+    -- The torus 3 / 1 scaled 1.5 across the axis: 1.5^2 of 2 pi^2 R r^2.
+    local want = 2 * pi ^ 2 * 3 * 2.25
+    t.near(body:mass().volume, want, 1e-6 * want, "the body's volume")
+    t.eq(sheet.face_count, 1)
+    t.raises(function()
+      bs.Solid.rail_revolve(bs.NurbsCurve.new({ { 4, 0, -1 }, { 4, 0, 1 } }, 1), rail, { 0, 0, 0, 0, 0, 1 }, false, true)
+    end, "^rail_revolve: a solid wants a closed profile")
+    t.raises(function() bs.NurbsSurface.rail_revolve(tube, rail, { 0, 0, 0, 0, 0, 0 }) end, "^nurbs_surface_rail_revolve: ")
+  end)
+
+  t.test("a box spins to a rectangle exactly", function()
+    local box = bs.Solid.cuboid(1, 1, 1):translate(1.5, 0, 0.5)
+    local spun = bs.spun_profile({ box }, { 0, 0, 0, 0, 0, 1 }, { 1, 0, 0 })
+    t.eq(#spun.profiles, 1)
+    t.eq(spun.fitted, 0)
+    t.eq(spun.deviation, 0)
+    t.near(spun.profiles[1]:area_properties().area, math.sqrt(4.25) - 1, 1e-10, "the rectangle's area")
+    t.raises(function() bs.spun_profile({ box }, { 0, 0, 0, 0, 0, 1 }, { 0, 0, 3 }) end, "^spun_profile: the direction runs along the axis")
+    t.raises(function() bs.spun_profile({}, { 0, 0, 0, 0, 0, 1 }, { 1, 0, 0 }) end, "^spun_profile: no solids")
+  end)
+
   t.test("svg draws hidden lines removed or dashed", function()
     local cube = bs.Solid.cuboid(10, 10, 10)
-    local el = math.deg(math.atan(1 / math.sqrt(2)))
+    local el = math.atan(1 / math.sqrt(2))
     local function group(svg, id)
       local start = svg:find('<g id="' .. id .. '"', 1, true)
       if not start then return nil end
       local stop = svg:find("</g>", start, true)
       return svg:sub(start, stop)
     end
-    local removed = bs.write_svg_text({ cube }, { az = 45, el = el, hidden = "removed" })
-    local drawn = bs.write_svg_text({ cube }, { az = 45, el = el })
+    local removed = bs.write_svg_text({ cube }, { az = math.pi / 4, el = el, hidden = "removed" })
+    local drawn = bs.write_svg_text({ cube }, { az = math.pi / 4, el = el })
     t.ok(group(removed, "solid-0") ~= nil)
     t.eq(group(removed, "solid-0-hidden"), nil)
     -- Removed leaves the three hidden edges out of the solid's own group.
     t.ok(group(removed, "solid-0") ~= group(drawn, "solid-0"))
-    local dashed = bs.write_svg_text({ cube }, { az = 45, el = el, hidden = "dashed" })
+    local dashed = bs.write_svg_text({ cube }, { az = math.pi / 4, el = el, hidden = "dashed" })
     local hidden = group(dashed, "solid-0-hidden")
     t.ok(hidden ~= nil and hidden:find("stroke-dasharray", 1, true) ~= nil)
     local _, moves = hidden:gsub("M", "")
@@ -10290,7 +12655,7 @@ return function(t)
       t.eq(a.duration, 0)
       t.eq(#a.targets, 0)
       t.eq(#a:values_at(1.0), 0)
-      local k = a:rotate("nut", { { 0, 0 }, { 4, 360 } }, { pivot = { 1, 2, 0 } })
+      local k = a:rotate("nut", { { 0, 0 }, { 4, 2 * math.pi } }, { pivot = { 1, 2, 0 } })
       t.eq(k, 0)
       t.eq(a:count(), 1)
       t.eq(a.targets[1], "nut")
@@ -10301,7 +12666,7 @@ return function(t)
       t.ok(all_near(moved(m, { 2, 2, 0 }), { 1, 3, 0 }, 1e-12), "a quarter turn about the pivot")
       t.ok(all_near(flat(a:placement_at(0, 1.0)), flat(m), 0), "by name or by index")
       t.ok(all_near(flat(a:placement_at("nut", 4.0)), flat(IDENTITY), 1e-12), "a full turn is the identity")
-      t.near(a:value_at(0, 1.0), 90, 1e-9)
+      t.near(a:value_at(0, 1.0), math.pi / 2, 1e-9)
       t.eq(type(a:value_at(0, 1.0)), "number")
       local tr = a:track(0)
       t.eq(tr.channel, "rotate")
@@ -10316,7 +12681,7 @@ return function(t)
       a:scale("box", { { 0, { 2, 2, 2 } } }, { pivot = { 1, 0, 0 } })
       t.ok(all_near(moved(a:placement_at("box", 1.0), { 2, 0, 0 }), { 8, 0, 0 }, 1e-12), "T * S")
       -- a tracks's axis: a quarter turn about x takes y to z
-      a:rotate("arm", { { 0, 0 }, { 1, 90 } }, { axis = { 2, 0, 0 } })
+      a:rotate("arm", { { 0, 0 }, { 1, math.pi / 2 } }, { axis = { 2, 0, 0 } })
       t.ok(all_near(moved(a:placement_at("arm", 1.0), { 0, 1, 0 }), { 0, 0, 1 }, 1e-12), "the axis is normalised")
       a:close()
     end)
@@ -10402,7 +12767,7 @@ return function(t)
     t.test("animation: refusals, and a refused call leaves the animation as it was", function()
       local a = bs.Animation()
       fails(function() a:add_track("x", "spin", { { 0, 1 } }) end,
-        "^animation: channel spin is not one of translate, rotate, scale, visible, colour, ghost, value$")
+        "^animation: channel spin is not one of translate, rotate, scale, visible, colour, ghost, value, eye, look$")
       fails(function() a:add_track("x", "value", { { 0, 1 } }, "x") end,
         "^animation: mode x is not one of nearest, linear, cosine, cubic, catmull_rom$")
       fails(function() a:value("x", { { 0, { 1, 2 } }, { 1, { 1, 2, 3 } } }) end, "^animation: key values differ in length$")
@@ -10423,6 +12788,41 @@ return function(t)
       fails(function() a:scale("s", { { 0, { 1, 1, 1 } } }, { pivot = { 1, 2 } }) end, "^animation: pivot is 2 numbers, not 3$")
       t.eq(a:count(), 2)
       t.ok(same(a.targets, { "x", "y" }), "a refused pivot leaves no stray track")
+      a:close()
+    end)
+
+    t.test("animation: a camera from eye and look tracks", function()
+      local a = bs.Animation()
+      t.eq(a:camera_at(0.0), nil)
+      t.eq(a:eye("camera", { { 0, { 0, -10, 2 } }, { 2, { 4, -10, 2 } } }), 0)
+      t.eq(a:camera_at(0.5), nil)
+      t.eq(a:look("camera", { { 0, { 0, 0, 1 } } }, "nearest"), 1)
+      local eye, look = a:camera_at(0.5)
+      t.ok(same(eye, { 1, -10, 2 }) and same(look, { 0, 0, 1 }), "exact at t 0.5")
+      t.eq((a:camera_at(1.5))[1], 3)
+      t.eq(a:track(0).channel, "eye")
+      t.eq(a:track(0).dimension, 3)
+      t.eq(a:track(1).channel, "look")
+      fails(function() a:camera_at(0 / 0) end, "^animation_camera_at: t NaN is not finite")
+      a:close()
+    end)
+
+    t.test("animation: a camera path along a curve", function()
+      local line = bs.NurbsCurve({ { 0, 0, 1 }, { 10, 0, 1 } }, 1, nil, { 0, 0, 1, 1 })
+      local a = bs.Animation()
+      t.eq(a:camera_path("camera", line, 1, 5, 5, 0.2), 0)
+      t.eq(a:count(), 2)
+      t.eq(a:track(0).channel, "eye")
+      t.eq(a:track(1).channel, "look")
+      local eye, look = a:camera_at(2)
+      t.ok(all_near(eye, { 2.5, 0, 1 }, 1e-9) and all_near(look, { 4.5, 0, 1 }, 1e-9), "a quarter of the way")
+      eye, look = a:camera_at(5)
+      t.ok(all_near(eye, { 10, 0, 1 }, 1e-9) and all_near(look, { 12, 0, 1 }, 1e-9), "past the end along the tangent")
+      fails(function() a:camera_path("other", line, 2, 1, 5) end, "the end 1 is not after the start 2")
+      fails(function() a:camera_path("other", line, 0, 1, 5, 0, "x") end, "^animation: mode x is not one of")
+      t.eq(a:count(), 2)
+      t.eq(a:camera_path("eye_only", line, 0, 1, 3), 2)
+      t.eq(a:count(), 3)
       a:close()
     end)
 
@@ -10817,6 +13217,17 @@ return function(t)
       local volume = bs.Solid.extrude(rings[1], XY, 2.5):mass().volume
       t.near(volume, walls.area * 2.5, 1e-6 * walls.area * 2.5, "extruded walls")
       t.eq(#bs.PolygonSet():to_profiles(), 0)
+      -- A stadium (a polyline buffered with round ends) has its arcs found again: one cylinder face
+      -- per end instead of a wall a side. nil or 0 is straight sides, a negative tolerance is refused.
+      local stadium = bs.PolygonSet.buffer_polyline({ { 0, 0 }, { 10, 0 } }, 0.5, 8)
+      local function stadium_faces(tol)
+        return bs.Solid.extrude(stadium:to_profiles(tol)[1], XY, 1).face_count
+      end
+      local straight_faces = stadium_faces()
+      t.eq(stadium_faces(1e-6), 6)
+      t.ok(stadium_faces(1e-6) < straight_faces, "fewer faces with arcs")
+      t.eq(stadium_faces(0), straight_faces)
+      t.raises(function() stadium:to_profiles(-1) end, "polygon_set_profiles_arcs: ")
       t.raises(function() bs.PolygonSet.from_profile(washer, -1) end, "profile_polygon_set: tolerance")
       t.ok(bs.PolygonSet.from_profile(washer).area > 0, "nil: the profile's own tolerance")
     end)
@@ -10856,6 +13267,1825 @@ return function(t)
       t.eq(s.closed, true)
       t.raises(function() return s.area end, "^PolygonSet: used after close%(%)$")
       t.raises(function() box(0, 0, 1, 1):union(s) end, "^PolygonSet: used after close%(%)$")
+    end)
+  end
+
+  -- ---- space morphs, at parity with the Python reference's test_morph_*, trimmed to what
+  -- proves the marshalling.
+  do
+    local function near3(a, b, tolerance, what)
+      for i = 1, 3 do t.near(a[i], b[i], tolerance, what .. " [" .. i .. "]") end
+    end
+
+    t.test("morph: a twist turns points by the closed form", function()
+      local m = bs.Morph.twist({ 0, 0, 0 }, { 0, 0, 10 }, pi / 2)
+      t.eq(getmetatable(m), bs.Morph)
+      t.eq(m.kind, "twist")
+      local a = pi / 4
+      near3(m:point({ 1, 0, 5 }), { math.cos(a), math.sin(a), 5 }, 1e-14, "(1, 0, 5)")
+      near3(m:point({ 1, 1, 10 }), { -1, 1, 10 }, 1e-14, "(1, 1, 10)")
+      local below = m:points({ { 2, 0, -1 } })
+      t.eq(#below, 1)
+      t.ok(same(below[1], { 2, 0, -1 }), "below the start stays")
+      near3(bs.Morph.twist({ 0, 0, 0 }, { 0, 0, 1 }, 0.5, true):point({ 1, 0, 3 }), { math.cos(1.5), math.sin(1.5), 3 }, 1e-12, "infinite")
+    end)
+
+    t.test("morph: every kind", function()
+      local line = bs.NurbsCurve({ { 0, 0, 0 }, { 1, 0, 0 } }, 1)
+      local other = bs.NurbsCurve({ { 0, 0, 0 }, { 0, 2, 0 } }, 1)
+      local s0 = bs.NurbsSurface({ { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 1, 1, 0 } }, { 2, 2 }, 1, 1)
+      local s1 = bs.NurbsSurface({ { 0, 0, 1 }, { 0, 1, 1 }, { 1, 0, 1 }, { 1, 1, 1 } }, { 2, 2 }, 1, 1)
+      local made = {
+        { "bend", bs.Morph.bend({ 0, 0, 0 }, { 0, 0, 1 }, { 1, 0, 0 }, 0.5) },
+        { "taper", bs.Morph.taper({ 0, 0, 0 }, { 0, 0, 1 }, 1, 2) },
+        { "stretch", bs.Morph.stretch({ 0, 0, 0 }, { 0, 0, 1 }, 2) },
+        { "flow", bs.Morph.flow(line, other) },
+        { "splop", bs.Morph.splop(XY, s1, 0.5, 0.5) },
+        { "sporph", bs.Morph.sporph(s0, s1) },
+        { "maelstrom", bs.Morph.maelstrom(XY, 1, 2, 1) },
+      }
+      for _, row in ipairs(made) do
+        t.eq(row[2].kind, row[1])
+        t.eq(row[2]:with_options(1e-3, true).kind, row[1])
+      end
+      near3(made[6][2]:point({ 0.25, 0.5, 0.1 }), { 0.25, 0.5, 1.1 }, 1e-9, "sporph")
+    end)
+
+    t.test("morph: a bent rod keeps its length", function()
+      local bend = bs.Morph.bend({ 0, 0, 0 }, { 10, 0, 0 }, { 0, 1, 0 }, pi / 2):with_options(1e-6)
+      local rod = bend:curve(bs.NurbsCurve({ { 0, 0, 0 }, { 10, 0, 0 } }, 1))
+      t.ok(rod.fit_error > 0 and rod.fit_error <= 1e-6, "fit_error in (0, 1e-6]: " .. tostring(rod.fit_error))
+      local r = 10 / (pi / 2)
+      near3(rod:point(1.0), { r, r, 0 }, 1e-12, "the rod's end")
+    end)
+
+    t.test("morph: a stretched box is exact", function()
+      local box = bs.Morph.stretch({ 0, 0, -5 }, { 0, 0, 5 }, 20):solid(bs.Solid.cuboid(2, 2, 2))
+      t.eq(box.fit_error, 0)
+      t.near(box:mass().volume, 16, 1e-9, "volume")
+      t.eq(bs.Solid.cuboid(1, 1, 1).fit_error, nil)
+    end)
+
+    t.test("morph: a mesh is refined unless quick", function()
+      local positions = { { -1, 0, 0 }, { 1, 0, 0 }, { 1, 0, 10 }, { -1, 0, 10 } }
+      local triangles = { { 0, 1, 2 }, { 0, 2, 3 } }
+      local twist = bs.Morph.twist({ 0, 0, 0 }, { 0, 0, 10 }, pi)
+      local p, tri = twist:with_options(0.01, true):mesh(positions, triangles)
+      t.eq(#tri, 2)
+      t.ok(same(tri[1], triangles[1]) and same(tri[2], triangles[2]), "the quick mesh keeps its triangles")
+      near3(p[3], { -1, 0, 10 }, 1e-12, "quick vertex 2")
+      p, tri = twist:with_options(0.01):mesh(positions, triangles)
+      t.ok(#tri > 100, "refined to " .. #tri .. " triangles")
+      for _, f in ipairs(tri) do
+        for k = 1, 3 do t.ok(f[k] < #p, "an index inside the vertices") end
+      end
+    end)
+
+    t.test("morph: refusals name the call", function()
+      local function refused(fn, words)
+        local e = t.raises(fn, words)
+        t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+      end
+      refused(function() bs.Morph.twist({ 0, 0, 0 }, { 0, 0, 0 }, 1) end, "morph_twist: the axis start and end are the same point")
+      refused(function() bs.Morph.stretch({ 0, 0, 0 }, { 1, 0, 0 }, -1) end, "morph_stretch: the new length must be positive")
+      local m = bs.Morph.twist({ 0, 0, 0 }, { 0, 0, 1 }, 1)
+      refused(function() m:with_options(-1) end, "morph_with_options: the tolerance must be 0")
+      refused(function() m:mesh({ { 0, 0, 0 } }, { { 0, 1, 2 } }) end, "morph_mesh: a triangle index is past")
+      m:close()
+      m:close()
+      t.eq(m.closed, true)
+      refused(function() return m.kind end, "morph: closed")
+    end)
+  end
+  do
+    -- The Python reference's frames-and-weldments tests: the section table, an 800 x 500 table
+    -- top of SHS 40x40x3 mitred with an RHS 40x20x2 stretcher, its cut list, joints, caps,
+    -- gussets and welds, every figure computed by hand.
+    -- EN 10219's hollow section area: outer corner radius 2t, inner t.
+    local function hollow(h, b, th)
+      local ro, ri = 2 * th, th
+      return 2 * th * (h + b - 2 * th) - (4 - pi) * (ro * ro - ri * ri)
+    end
+    local function rel(a, b, r, message) t.ok(math.abs(a - b) <= r * math.abs(b), (message or "") .. ": " .. a .. " vs " .. b) end
+    local function top_frame()
+      local c = { { 0, 0, 0 }, { 800, 0, 0 }, { 800, 500, 0 }, { 0, 500, 0 } }
+      local lines = {}
+      for i = 1, 4 do lines[i] = { c[i], c[i % 4 + 1] } end
+      local w = bs.Weldment()
+      t.eq(w:add(bs.Profile.section("SHS 40x40x3"), lines), 0)
+      t.eq(w:add(bs.Profile.section("rhs 40 x 20 x 2"), { { { 400, 0, 0 }, { 400, 500, 0 } } }), 4)
+      return w
+    end
+    local function refused(fn, words)
+      local e = t.raises(fn, words)
+      t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+    end
+
+    t.test("weldment: the section table draws its sections", function()
+      local names = bs.section_names()
+      local has = {}
+      for _, n in ipairs(names) do has[n] = true end
+      t.ok(#names > 40 and has["SHS 40x40x3"] and has["IPE 100"], #names .. " sections")
+      local s = bs.section("shs40x40x3")
+      t.eq(getmetatable(s), bs.Section)
+      t.eq(s.kind, "square_tube")
+      t.eq(s.h, 40)
+      t.eq(s.b, 40)
+      t.eq(s.t, 3)
+      t.eq(s.r1, 6)
+      local area = bs.Profile.section("SHS 40x40x3"):area_properties().area
+      rel(area, hollow(40, 40, 3), 1e-9, "SHS 40x40x3 area")
+      t.near(bs.Profile.section("IPE 100"):area_properties().area, 1032.3, 0.5, "IPE 100's tabulated area")
+      rel(bs.Profile.section_custom("square_tube", 40, 40, 3, 0, 6, 3):area_properties().area, area, 1e-9, "custom")
+      refused(function() bs.section("SHS 1x1x1") end, "^section_dimensions: ")
+      refused(function() bs.Profile.section("nothing") end, "^section_profile: ")
+      refused(function() bs.Profile.section_custom("tube", 1, 1, 0.1) end, "kind")
+    end)
+
+    t.test("weldment: a table top frame matches a hand calculation", function()
+      local w = top_frame()
+      local m = w:members()
+      t.eq(w:member_count(), 5)
+      t.eq(#m, 5)
+      for i, span in ipairs({ 800, 500, 800, 500 }) do
+        t.eq(getmetatable(m[i]), bs.Member)
+        t.near(m[i].length, span + 40, 1e-9, "length " .. i)
+        t.near(m[i].angles[1], pi / 4, 1e-12, "start angle " .. i)
+        t.near(m[i].angles[2], pi / 4, 1e-12, "end angle " .. i)
+        t.ok(m[i].rests_on[1] == nil and m[i].rests_on[2] == nil, "rests on nothing")
+        t.eq(m[i].group, 0)
+        rel(w:member(i - 1):mass().volume, hollow(40, 40, 3) * span, 1e-7, "volume " .. i)
+      end
+      local s = m[5]
+      t.near(s.length, 460, 1e-9, "stretcher length")
+      t.ok(s.angles[1] == 0 and s.angles[2] == 0, "square ends")
+      t.ok(s.rests_on[1] == 0 and s.rests_on[2] == 2, "rests on 0 and 2")
+      t.eq(s.group, 1)
+      t.ok(same(s.start, { 400, 0, 0 }) and same(s["end"], { 400, 500, 0 }), "its line")
+      t.eq(getmetatable(s.frame), bs.Frame)
+      t.ok(all_near({ s.frame[10], s.frame[11], s.frame[12] }, { 0, 1, 0 }, 1e-12), "z along the member")
+      t.ok(all_near({ s.frame[7], s.frame[8], s.frame[9] }, { 0, 0, 1 }, 1e-12), "y up")
+      rel(w:member(4):mass().volume, hollow(40, 20, 2) * 460, 1e-7, "stretcher volume")
+
+      -- The cut list: two long rails, two short ones, the stretcher.
+      local solids = w:solids()
+      local cl = bs.cut_list(solids, { "rail", "rail", "rail", "rail", "stretcher" })
+      t.eq(getmetatable(cl), bs.CutList)
+      t.eq(#cl.groups, 3)
+      local by = {}
+      for _, g in ipairs(cl.groups) do
+        t.eq(getmetatable(g), bs.CutGroup)
+        by[table.concat(g.bodies, ",")] = g
+      end
+      t.ok(by["0,2"] and by["1,3"] and by["4"], "groups {0,2}, {1,3}, {4}")
+      t.near(by["0,2"].length, 840, 1e-6)
+      t.near(by["1,3"].length, 540, 1e-6)
+      t.near(by["0,2"].angles[1], pi / 4, 1e-9)
+      t.near(by["0,2"].angles[2], pi / 4, 1e-9)
+      t.near(by["4"].length, 460, 1e-6)
+      t.near(by["4"].angles[1], 0, 1e-9)
+      t.near(by["4"].angles[2], 0, 1e-9)
+      t.eq(by["4"].tag, "stretcher")
+      t.eq(by["1,3"].tag, "rail")
+      local csv = {}
+      for line in cl.csv:gmatch("[^\r\n]+") do csv[#csv + 1] = line end
+      t.eq(csv[1], "item,quantity,tag,length,angle1,angle2,volume,bodies")
+      t.eq(#csv, 4)
+      refused(function() bs.cut_list(solids, { "a" }) end, "tags")
+
+      -- Body matching: the far long rail is the near one turned half round.
+      local f = solids[1]:coincidence_transform(solids[3])
+      t.eq(getmetatable(f), bs.Frame)
+      local c, want = solids[1]:mass().centroid, solids[3]:mass().centroid
+      local moved = {}
+      for k = 1, 3 do moved[k] = f[k] + f[3 + k] * c[1] + f[6 + k] * c[2] + f[9 + k] * c[3] end
+      t.ok(want[2] > 500 and all_near(moved, want, 1e-6), "the centroid lands on the far rail's")
+      t.eq(solids[1]:coincidence_transform(solids[2]), nil)
+      w:close()
+      w:close()
+      refused(function() w:member_count() end, "^weldment: closed")
+    end)
+
+    t.test("weldment: joints, caps, gussets and welds", function()
+      local w = top_frame()
+      -- The stretcher's end weld on rail 0: round the RHS 40x20x2 outline (corner radius 4).
+      local straight = 2 * (40 - 8) + 2 * (20 - 8)
+      local bead, length = w:weld(0, 4, 3)
+      rel(length, straight + 2 * pi * 4, 1e-9, "weld length")
+      rel(bead:mass().volume, 4.5 * (straight + 2 * pi * 5), 1e-6, "weld volume")
+      refused(function() w:weld(1, 4, 3) end, "^weldment_weld: ")
+      local g = w:gusset(0, 4, 100, 100, 4, 10)
+      rel(g:mass().volume, (100 * 100 / 2 - 10 * 10 / 2) * 4, 1e-9, "gusset volume")
+      -- Butt the first corner: rail 0 runs through to rail 3's far face, rail 3 stops on it.
+      t.eq(w:trim(0, 3, "butt"), w)
+      local m = w:members()
+      t.near(m[1].length, 840, 1e-9)
+      t.eq(m[1].angles[1], 0)
+      t.eq(m[4].rests_on[2], 0)
+      t.near(m[4].length, 500, 1e-9)
+      -- A square end takes an end cap; a mitred one does not.
+      w:trim(1, 2, "square")
+      rel(w:end_cap(1, 1, 5):mass().volume, 5 * (40 * 40 - (4 - pi) * 36), 1e-7, "end cap volume")
+      refused(function() w:end_cap(2, 1, 5) end, "^weldment_end_cap: ")
+      refused(function() w:trim(0, 0, "butt") end, "^weldment_trim: ")
+      refused(function() w:trim(0, 1, "weld") end, "kind")
+      refused(function() w:member(9) end, "^weldment_member: ")
+      refused(function() w:add(bs.Profile.section("SHS 20x20x2"), { { { 0, 0, 0 }, { 0, 0, 0 } } }) end, "^weldment_add: ")
+      refused(function() w:add(bs.Profile.section("SHS 20x20x2"), { { { 0, 0, 0 }, { 0, 0, 100 } } }, { anchor = "middle" }) end,
+        "anchor")
+    end)
+
+    t.test("weldment: a weld bead runs along a concave edge", function()
+      local plate = bs.Solid.extrude(bs.Profile.rect(100, 100), XY, 10)
+      local block = bs.Solid.extrude(bs.Profile.rect(20, 20), { 0, 0, 10, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 20)
+      local body = plate:join(block)
+      local edges = {}
+      for e, kind in ipairs(body:edges_convexity()) do
+        if kind == "concave" then edges[#edges + 1] = e - 1 end
+      end
+      t.eq(#edges, 4)
+      local bead, length = body:weld_bead(edges[1], 4)
+      rel(length, 20, 1e-9, "bead length")
+      rel(bead:mass().volume, 8 * 20, 1e-6, "bead volume")
+      refused(function() plate:weld_bead(0, 4) end, "^weld_bead: ")
+    end)
+  end
+  do
+    -- The Python reference's mechanisms-plus tests: a pin-slot pair, joint inference on a
+    -- shaft in a holed plate, and an exploded box, every figure computed by hand.
+    local function at(x, y, z) return { x, y, z, 1, 0, 0, 0, 1, 0, 0, 0, 1 } end
+    local function close_to(got, want, tolerance, message)
+      t.eq(#got, #want, (message or "") .. ": length")
+      for i = 1, #want do t.near(got[i], want[i], tolerance, (message or "") .. "[" .. i .. "]") end
+    end
+    local function refused(fn, words)
+      local e = t.raises(fn, words)
+      t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+      t.eq(tostring(e.message or e):match(words) ~= nil, true)
+    end
+    local function exactly(text) return "^" .. text:gsub("[%^%$%(%)%%%.%[%]%*%+%-%?]", "%%%0") .. "$" end
+
+    t.test("mechanisms plus: a pin-slot pair slides along x then turns about z", function()
+      local cube = bs.Solid.cuboid(1, 1, 1)
+      local arm = bs.Assembly("arm")
+      arm:place(cube, at(0, 0, 0), "g")
+      arm:place(cube, at(2, 0, 0), "m")
+      arm:link("ground", { "g" })
+      arm:link("moving", { "m" })
+      arm:joint("j", "ground", "moving")
+      arm:pair("j", "pin_slot", at(0, 0, 0), { ranges = { { -10, 10 }, {} } })
+      t.eq(getmetatable(arm:pose({ j = { 5, pi / 2 } })), bs.Assembly)
+      refused(function() arm:pose({ j = { 11, 0 } }) end, exactly("posed: value 0 of joint 'j' is 11, outside its range"))
+    end)
+
+    t.test("mechanisms plus: a shaft in a plate infers a cylindrical joint and applies it", function()
+      local plate = bs.Solid.cuboid(40, 40, 10):translate(0, 0, 5)
+      local holed = plate:cut(bs.Solid.cylinder(5, 30):translate(0, 0, -10))
+      local shaft = bs.Solid.cylinder(5, 30)
+      local found = bs.infer_joints(shaft, holed, at(0, 0, -10))
+      local want = { { "cylindrical", 0.9 }, { "revolute", 0.9 }, { "revolute", 0.9 }, { "revolute", 0.8 },
+        { "cylindrical", 0.7 }, { "cylindrical", 0.7 } }
+      t.eq(#found, 6)
+      for i, w in ipairs(want) do
+        t.eq(getmetatable(found[i]), bs.JointCandidate)
+        t.eq(found[i].kind, w[1])
+        t.eq(found[i].score, w[2])
+      end
+      for i, z in ipairs({ 5, 0, 10, 5, 0, 10 }) do t.near(found[i].frame[3], z, 1e-9, "origin z " .. i) end
+      for _, i in ipairs({ 2, 3, 5, 6 }) do t.ok(found[i].edge_b ~= nil and found[i].face_b == nil, "candidate " .. i .. " on a rim edge") end
+      t.ok(found[4].reason:sub(-#"held from sliding") == "held from sliding", found[4].reason)
+      local best = found[1]
+      t.ok(best.reason:sub(1, #"concentric cylinders") == "concentric cylinders", best.reason)
+      close_to({ best.frame[1], best.frame[2], best.frame[3] }, { 0, 0, 5 }, 1e-9, "best origin")
+      t.near(math.abs(best.frame[12]), 1, 1e-12, "|frame[12]|")
+      t.ok(best.face_a ~= nil and best.face_b ~= nil and best.edge_a == nil and best.edge_b == nil, "faces, no edges")
+      local picked = bs.infer_joints(shaft, holed, at(0, 0, -10), nil, best.face_a)
+      t.eq(#picked, 6)
+      for i, w in ipairs(want) do t.ok(picked[i].kind == w[1] and picked[i].score == w[2], "picked " .. i) end
+      local on_b = bs.infer_joints(shaft, holed, at(0, 0, -10), nil, nil, { "face", best.face_b })
+      t.eq(#on_b, 2)
+      t.ok(on_b[1].kind == "cylindrical" and on_b[2].kind == "revolute", "kinds on b's face")
+      local rig = bs.Assembly("rig")
+      rig:place(holed, at(0, 0, 0), "plate")
+      rig:place(shaft, at(0, 0, -10), "shaft")
+      rig:link("ground", { "plate" })
+      rig:link("moving", { "shaft" })
+      rig:joint("j", "ground", "moving")
+      rig:pair_candidate("j", best)
+      t.eq(getmetatable(rig:pose({ j = { 3, 0 } })), bs.Assembly)
+      refused(function() bs.infer_joints(shaft, holed, nil, nil, 50) end, exactly("infer_joints: face 50 of 3 on a"))
+    end)
+
+    t.test("mechanisms plus: an explode lifts then turns the lid and plays as an animation", function()
+      local cube = bs.Solid.cuboid(2, 2, 2)
+      local box = bs.Assembly("box")
+      box:place(cube, at(0, 0, 0), "base")
+      box:place(cube, at(0, 0, 2), "lid")
+      t.eq(box:explode_step("e", { "lid" }, "translate", { 0, 0, 1 }, 10), 0)
+      t.eq(box:explode_step("e", "lid", "rotate", { 0, 0, 1 }, pi / 2, { -1, 0, 3 }), 1)
+      t.eq(box:explode_step_count("e"), 2)
+      local half = box:exploded_placements("e", 0.5)
+      close_to({ half[2][1], half[2][2], half[2][3] }, { 0, 0, 7 }, 1e-12, "half way")
+      local done = box:exploded_placements("e", 2)
+      t.eq(#done, 2)
+      close_to(done[1], at(0, 0, 0), 1e-12, "part 0")
+      close_to(done[2], { -1, 1, 12, 0, 1, 0, -1, 0, 0, 0, 0, 1 }, 1e-12, "part 1")
+      local trails = box:explode_trails("e")
+      t.eq(#trails[1], 1)
+      t.eq(#trails[2], 20)
+      close_to(trails[2][1], { 0, 0, 2 }, 1e-12, "first")
+      close_to(trails[2][2], { 0, 0, 12 }, 1e-12, "second")
+      close_to(trails[2][20], { -1, 1, 12 }, 1e-12, "last")
+      close_to(box:explode_trail("e", 1)[20], { -1, 1, 12 }, 1e-12, "explode_trail")
+      local anim = box:explode_animation("e", 2)
+      t.eq(getmetatable(anim), bs.Animation)
+      t.eq(#anim.targets, 1)
+      t.eq(anim.targets[1], "lid")
+      t.eq(anim:count(), 2)
+      local m = anim:placement_at("lid", 4)
+      close_to({ m[3][1] * 2 + m[4][1], m[3][2] * 2 + m[4][2], m[3][3] * 2 + m[4][3] }, { -1, 1, 12 }, 1e-12, "lid at t=4")
+      anim:close()
+      box:place(cube, at(6, 0, 0), "side")
+      box:explode_step("r", { "base", "side" }, "radial", { 0, 0, 1 }, 4, { 0, 0, 0 })
+      local radial = box:exploded_placements("r", 1)
+      close_to({ radial[1][1], radial[1][2], radial[1][3] }, { 0, 0, 0 }, 1e-12, "base")
+      close_to({ radial[3][1], radial[3][2], radial[3][3] }, { 10, 0, 0 }, 1e-12, "side")
+    end)
+
+    t.test("mechanisms plus: explodes refuse in their own words", function()
+      local cube = bs.Solid.cuboid(2, 2, 2)
+      local box = bs.Assembly("box")
+      box:place(cube, at(0, 0, 0), "base")
+      box:place(cube, at(0, 0, 2), "lid")
+      refused(function() box:explode_step("r", { "lid" }, "radial", { 0, 0, 1 }, 1) end, exactly("explode_step: a radial step needs a pivot"))
+      refused(function() box:explode_step_count("e") end, exactly("explode_step_count: assembly 'box' has no explode named 'e'"))
+      refused(function() box:explode_step("e", { "lid" }, "sideways", { 0, 0, 1 }, 1) end, "^explode_step: 'sideways' is not an explode kind")
+      box:explode_step("e", { "lid" }, "translate", { 0, 0, 1 }, 10)
+      refused(function() box:exploded_placements("e", 1.5) end, exactly("exploded_placements: t is 1.5, outside [0, 1]"))
+      refused(function() box:explode_animation("e", 0) end, exactly("explode_animation: seconds_per_step must be positive and finite"))
+    end)
+  end
+  do
+    -- Dome, fill pattern, hole series, half-space, point cloud and edge rows: the Python
+    -- reference's test (test_dome_fill_series_half_space_cloud_and_edge_rows), figure for figure.
+    local function rel(a, b, r, message) t.ok(math.abs(a - b) <= r * math.abs(b), (message or "") .. ": " .. a .. " vs " .. b) end
+    local function top_of(solid)
+      local best, z = 0, -math.huge
+      for f = 0, solid.face_count - 1 do
+        local h = solid:face_inner_point(f).point[3]
+        if h > z then best, z = f, h end
+      end
+      return best
+    end
+
+    t.test("dome: a spherical cap and an elliptical dish on a disc", function()
+      local puck = bs.Solid.cylinder(10, 5)
+      local top = top_of(puck)
+      local rho = (100 + 16) / 8
+      local cap = pi * 16 * (3 * rho - 4) / 3
+      rel(puck:dome(top, 4, { tolerance = 1e-3 }):mass().volume, pi * 500 + cap, 1e-6, "spherical dome")
+      rel(puck:dome(top, 3, { shape = "elliptical", inward = true, tolerance = 1e-3 }):mass().volume, pi * 500 - 2 / 3 * pi * 300, 1e-6,
+        "elliptical dish")
+      t.raises(function() puck:dome(top, 4, { shape = "flat" }) end, "^dome: shape 'flat' is not one of")
+    end)
+
+    t.test("fill_pattern: eight pegs cut through a plate", function()
+      local plate = bs.Solid.cuboid(40, 20, 5)
+      local peg = bs.Solid.cylinder(2, 10):translate(-15, -5, -5)
+      local out, r = plate:fill_pattern(top_of(plate), peg, "cut", 10, { margin = 1, origin = { -15, -5, 2.5 }, tolerance = 1e-3 })
+      t.eq(r.instances, 8)
+      t.eq(r.skipped, 0)
+      t.eq(r.missed, 0)
+      t.ok(r.booleans >= 1, tostring(r))
+      rel(out:mass().volume, 4000 - 8 * pi * 4 * 5, 1e-6, "filled plate")
+      t.raises(function() plate:fill_pattern(top_of(plate), peg, "cut", 10, { layout = "spiral" }) end, "^fill_pattern: layout 'spiral'")
+    end)
+
+    t.test("hole_series: start, middle and end, a body aside missed", function()
+      local function slab(z) return bs.Solid.cuboid(20, 20, 5):translate(0, 0, z) end
+      local aside = bs.Solid.cuboid(4, 4, 4):translate(40, 0, 0)
+      local res = bs.hole_series({ slab(2.5), aside, slab(12.5), slab(7.5) }, { 0, 0, 15 }, { 0, 0, -1 }, 6, 6, 4,
+        { end_depth = 3, tip_angle = pi, tolerance = 1e-3 })
+      t.ok(same(res.roles, { "end", "missed", "start", "middle" }), table.concat(res.roles, ", "))
+      t.ok(res.entries[2] ~= res.entries[2], "a missed body's entry is NaN")
+      t.near(res.entries[1], 10, 1e-9)
+      rel(res.bodies[1]:mass().volume, 2000 - pi * 4 * 3, 1e-6, "blind end")
+      rel(res.bodies[4]:mass().volume, 2000 - pi * 9 * 5, 1e-6, "middle")
+      t.raises(function() bs.hole_series({ slab(2.5), aside }, { 0, 0, 15 }, { 0, 0, -1 }, 6, 6, 4) end, "enters 1 of the 2 bodies")
+    end)
+
+    t.test("half_space: a plane's upper half cuts the reach at the plane", function()
+      local reach, small = bs.Solid.cuboid(10, 10, 10), bs.Solid.cuboid(2, 2, 2)
+      local above = small:half_space(top_of(small), { 0, 0, 5 }, reach, 1e-3)
+      rel(reach:cut(above, 1e-3):mass().volume, 600, 1e-9, "cut by the upper half")
+      t.raises(function() small:half_space(top_of(small), { 7, 7, 1 }, reach) end, "names no side")
+    end)
+
+    t.test("point_cloud and edge_deviations: points on a box, its edges exact", function()
+      local small = bs.Solid.cuboid(2, 2, 2)
+      local cloud = small:point_cloud({ count = 600, seed = 7, tolerance = 1e-5 })
+      local again = small:point_cloud({ count = 600, seed = 7, tolerance = 1e-5 })
+      t.eq(#cloud, 600)
+      for i, c in ipairs(cloud) do
+        t.ok(same(c.point, again[i].point), "a seed repeats")
+        local m = math.max(math.abs(c.point[1]), math.abs(c.point[2]), math.abs(c.point[3]))
+        t.ok(math.abs(m - 1) < 1e-12, "on the box")
+        t.ok(math.abs(c.point[1] * c.normal[1] + c.point[2] * c.normal[2] + c.point[3] * c.normal[3] - 1) < 1e-12, "outward normal")
+        t.ok(c.face >= 0 and c.face < small.face_count, "a face of the box")
+      end
+      t.eq(#small:point_cloud({ density = 10, seed = 1, tolerance = 1e-5 }), 240)
+      t.raises(function() small:point_cloud({ count = 10, density = 1 }) end, "^point_cloud: give a count or a density")
+      local rows = small:edge_deviations()
+      t.eq(#rows, 24)
+      for _, r in ipairs(rows) do t.ok(r.deviation < 1e-9, "edge " .. r.edge .. " on face " .. r.face) end
+    end)
+  end
+  do
+    -- The Python reference's structure-system, nesting and mesh-silhouette tests: a portal frame
+    -- of SHS 40x40x3 with each member given a different way, rectangles packed by hand count, a
+    -- cube's outline, every figure computed by hand.
+    local function rel(a, b, r, message) t.ok(math.abs(a - b) <= r * math.abs(b), (message or "") .. ": " .. a .. " vs " .. b) end
+    local function refused(fn, words)
+      local e = t.raises(fn, words)
+      t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+    end
+    -- The left column by two points, the beam by a sketch line laid in the XZ plane, the right
+    -- column along a block's vertical edge at (1500, 0).
+    local function portal()
+      local shs = bs.Profile.section("SHS 40x40x3")
+      local s = bs.StructureSystem()
+      t.eq(s:add_points(shs, { 0, 0, 0 }, { 0, 0, 800 }, { tag = "column", up = { 0, 1, 0 } }), 0)
+      local sk = bs.Sketch()
+      local line = sk:add_line(sk:add_point(0, 800), sk:add_point(1500, 800))
+      local xz = { 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0 }   -- the sketch point (u, v) at (u, 0, v)
+      t.eq(s:add_sketch_line(shs, sk, line, xz, { tag = "beam" }), 1)
+      local block = bs.Solid.extrude(bs.Profile.rect(10, 10), { 1495, 5, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 800)
+      local edge
+      for _, e in ipairs(block.edge_rows) do
+        local a, b = e.segments[1][1], e.segments[1][2]
+        if e.is_line and math.abs(a[1] - 1500) < 1e-9 and math.abs(a[2]) < 1e-9 and math.abs(b[1] - 1500) < 1e-9
+            and math.abs(b[2]) < 1e-9 and math.abs(math.abs(a[3] - b[3]) - 800) < 1e-9 then
+          edge = e.index
+        end
+      end
+      t.ok(edge ~= nil, "the block's edge at (1500, 0)")
+      t.eq(s:add_edge(shs, block, edge, { tag = "column", up = { 0, 1, 0 } }), 2)
+      return s
+    end
+    local function corner_at(s, point)
+      for i, c in ipairs(s:corners()) do
+        if all_near(c.point, point, 1e-9) then return i - 1 end
+      end
+      error("no corner at " .. table.concat(point, ", "))
+    end
+
+    t.test("structure: a portal frame's corner table matches a hand calculation", function()
+      local s = portal()
+      t.eq(s:member_count(), 3)
+      t.eq(s:source(0), "points")
+      t.eq(s:source(1), "sketch_line")
+      t.eq(s:source(2), "edge")
+      t.eq(s:tag(0), "column")
+      t.eq(s:tag(1), "beam")
+      t.eq(s:tag(2), "column")
+      local corners = s:corners()
+      t.eq(#corners, 4)
+      local rules = {}
+      for i, c in ipairs(corners) do
+        t.eq(getmetatable(c), bs.StructureCorner)
+        rules[i] = c.rule
+      end
+      table.sort(rules)
+      t.eq(table.concat(rules, ","), "miter,miter,open,open")
+      local knee = corners[corner_at(s, { 0, 0, 800 }) + 1]
+      local ms = {}
+      for i, m in ipairs(knee.members) do ms[i] = m[1] .. ":" .. m[2] end
+      table.sort(ms)
+      t.eq(table.concat(ms, ","), "0:end,1:start")
+      t.ok(knee.top == nil and knee.cap == nil, "no top, no cap")
+      local m = s:members()
+      t.eq(getmetatable(m[1]), bs.Member)
+      t.near(m[1].length, 820, 1e-9, "left column")
+      t.near(m[2].length, 1540, 1e-9, "beam")
+      t.near(m[3].length, 820, 1e-9, "right column")
+      t.near(m[2].angles[1], pi / 4, 1e-12)
+      t.near(m[2].angles[2], pi / 4, 1e-12)
+      local cl = s:cut_list()
+      t.eq(getmetatable(cl), bs.CutList)
+      t.eq(#cl.groups, 2)
+      local by = {}
+      for _, g in ipairs(cl.groups) do by[table.concat(g.bodies, ",")] = g.tag end
+      t.eq(by["0,2"], "column")
+      t.eq(by["1"], "beam")
+      s:close()
+      s:close()
+      refused(function() s:member_count() end, "^structure: closed")
+    end)
+
+    t.test("structure: butt, end cap and refused rules", function()
+      local s = portal()
+      local knee, foot = corner_at(s, { 0, 0, 800 }), corner_at(s, { 0, 0, 0 })
+      -- The beam on top: the column stops under it.
+      t.eq(s:set_corner(knee, "butt", { top = 1 }), s)
+      local m = s:members()
+      t.near(m[1].length, 780, 1e-9, "column under the beam")
+      t.eq(m[1].rests_on[2], 1)
+      t.eq(s:corner(knee).rule, "butt")
+      t.eq(s:corner(knee).top, 1)
+      -- A 6-thick cap under the left foot: the section's outline (outer radius 6) times 6.
+      s:set_corner(foot, "end_cap", { thickness = 6 })
+      local cap = s:corner(foot).cap
+      t.ok(cap.thickness == 6 and cap.offset == 0 and cap.inward == false, "the cap's record")
+      local bodies = s:bodies()
+      t.eq(#bodies, 4)
+      rel(bodies[4]:mass().volume, 6 * (1600 - (4 - pi) * 36), 1e-7, "end cap volume")
+      local capped = false
+      for _, g in ipairs(s:cut_list().groups) do
+        if g.tag == "end cap" and table.concat(g.bodies, ",") == "3" then capped = true end
+      end
+      t.ok(capped, "the cap's cut-list group")
+      refused(function() s:set_corner(foot, "miter") end, "^structure_set_corner: ")
+      refused(function() s:set_corner(knee, "end_cap", { thickness = 6 }) end, "^structure_set_corner: ")
+      refused(function() s:set_corner(foot, "weld") end, "rule")
+      refused(function() s:add_points(bs.Profile.section("SHS 40x40x3"), { 5, 5, 5 }, { 5, 5, 5 }) end, "^structure_add_points: ")
+      local z = { { 0, 0, 0 }, { 0, 0, 1 } }
+      refused(function() s:add_planes(bs.Profile.section("SHS 40x40x3"), z, { { 0, 0, 9 }, { 0, 0, -1 } }, z, z) end,
+        "^structure_add_planes: ")
+      t.eq(s:member_count(), 3)
+      t.eq(#s:bodies(), 4)
+      refused(function() s:member(7) end, "^structure_member: ")
+    end)
+
+    -- Each placed w x h rectangle (centred on its own origin) as its sheet box.
+    local function boxes(placements, w, h)
+      local out = {}
+      for i, p in ipairs(placements) do
+        local a, b, c, d, e, f = unpack(p.transform)
+        local x0, y0, x1, y1 = math.huge, math.huge, -math.huge, -math.huge
+        for _, x in ipairs({ -w / 2, w / 2 }) do
+          for _, y in ipairs({ -h / 2, h / 2 }) do
+            local px, py = a * x + b * y + c, d * x + e * y + f
+            x0, y0, x1, y1 = math.min(x0, px), math.min(y0, py), math.max(x1, px), math.max(y1, py)
+          end
+        end
+        out[i] = { p.sheet, x0, y0, x1, y1 }
+      end
+      return out
+    end
+    local function apart(a, b)
+      return a[1] ~= b[1] or a[4] <= b[2] + 1e-9 or b[4] <= a[2] + 1e-9 or a[5] <= b[3] + 1e-9 or b[5] <= a[3] + 1e-9
+    end
+
+    t.test("nest: rectangles pack by hand count", function()
+      local rect = bs.Profile.rect(100, 50)
+      local options = { quantities = { 20 }, max_sheets = 1, rotations = 1, resolution = 1 }
+      -- On a grid of 1, a 100 x 50 part takes 101 x 51 cells: four across 420, four up 220.
+      local n = bs.nest({ rect }, 420, 220, options)
+      t.eq(getmetatable(n), bs.Nest)
+      t.eq(#n.placements, 16)
+      t.eq(n.sheets, 1)
+      t.eq(#n.unplaced, 4)
+      for i, u in ipairs(n.unplaced) do
+        t.eq(u[1], 0)
+        t.eq(u[2], 15 + i)
+      end
+      rel(n.utilisation, 16 * 5000 / (420 * 220), 1e-9, "utilisation")
+      t.eq(#n.sheet_utilisation, 1)
+      rel(n.sheet_utilisation[1], n.utilisation, 1e-12, "sheet utilisation")
+      t.eq(getmetatable(n.placements[1]), bs.NestPlacement)
+      local b = boxes(n.placements, 100, 50)
+      for i, box in ipairs(b) do
+        t.ok(box[1] == 0 and box[2] >= -1e-9 and box[3] >= -1e-9 and box[4] <= 420 + 1e-9 and box[5] <= 220 + 1e-9,
+          "box " .. i .. " inside the sheet")
+        for j = 1, i - 1 do t.ok(apart(box, b[j]), ("boxes %d and %d apart"):format(i, j)) end
+      end
+      -- The same answer every run.
+      local again = bs.nest({ rect }, 420, 220, options)
+      for i, p in ipairs(n.placements) do
+        local q = again.placements[i]
+        t.ok(p.part == q.part and p.copy == q.copy and p.sheet == q.sheet and p.angle == q.angle and same(p.transform, q.transform),
+          "placement " .. i .. " again")
+      end
+      -- No sheet limit: the rest open a second sheet.
+      local two = bs.nest({ rect }, 420, 220, { quantities = { 20 }, rotations = 1, resolution = 1 })
+      t.eq(two.sheets, 2)
+      t.eq(#two.unplaced, 0)
+      t.eq(#two.placements, 20)
+      refused(function() bs.nest({ rect }, 100, 100, { rotations = 0 }) end, "^nest: ")
+      refused(function() bs.nest({ rect }, 100, 100, { quantities = { 1, 2 } }) end, "quantities")
+    end)
+
+    t.test("nest: a small part drops into a hole", function()
+      local ring = bs.Profile.rect(200, 200):with_hole(bs.Profile.rect(150, 150))
+      local square = bs.Profile.rect(40, 40)
+      local n = bs.nest({ square, ring }, 205, 205, { max_sheets = 1, rotations = 1, resolution = 1 })
+      t.eq(#n.placements, 2)
+      t.eq(#n.unplaced, 0)
+      t.eq(n.placements[1].part, 1)   -- larger area first
+      local r, q = n.placements[1].transform, n.placements[2].transform
+      t.ok(math.abs(q[3] - r[3]) <= 55 + 1e-9 and math.abs(q[6] - r[6]) <= 55 + 1e-9, "the square inside the hole")
+      local first = bs.nest({ square, ring }, 205, 205, { priorities = { 1, 0 }, max_sheets = 1, rotations = 1, resolution = 1 })
+      t.eq(first.placements[1].part, 0)
+      t.ok(#first.unplaced == 1 and first.unplaced[1][1] == 1 and first.unplaced[1][2] == 0, "the ring unplaced")
+    end)
+
+    t.test("silhouette: a cube's outline and an open sheet's rim", function()
+      local corners = {}
+      for _, x in ipairs({ 0, 1 }) do
+        for _, y in ipairs({ 0, 1 }) do
+          for _, z in ipairs({ 0, 1 }) do corners[#corners + 1] = { x, y, z } end
+        end
+      end
+      local cube = bs.TriangleMesh.new(corners, { { 0, 1, 3 }, { 0, 3, 2 }, { 4, 6, 7 }, { 4, 7, 5 }, { 0, 4, 5 }, { 0, 5, 1 },
+        { 2, 3, 7 }, { 2, 7, 6 }, { 0, 2, 6 }, { 0, 6, 4 }, { 1, 5, 7 }, { 1, 7, 3 } })
+      -- Along the long diagonal: the hexagon through the six corners off the diagonal.
+      local rings = cube:silhouette({ 1, 1, 1 })
+      t.eq(#rings, 1)
+      t.eq(getmetatable(rings[1]), bs.Silhouette)
+      t.ok(rings[1].closed, "closed")
+      local pts = rings[1].points
+      t.eq(#pts, 7)
+      t.ok(same(pts[1], pts[7]), "the first point repeated last")
+      local seen = {}
+      for i = 1, 6 do seen[table.concat(pts[i], ",")] = true end
+      local want = { "0,0,1", "0,1,0", "0,1,1", "1,0,0", "1,0,1", "1,1,0" }
+      for _, k in ipairs(want) do t.ok(seen[k], "corner " .. k) end
+      t.ok(not seen["0,0,0"] and not seen["1,1,1"], "not the diagonal's ends")
+      t.eq(#rings[1].curve.control_points, 7)
+      -- Projected onto the plane through the origin square to the view: a regular hexagon of
+      -- circumradius sqrt(2/3).
+      for _, p in ipairs(cube:silhouette({ 1, 1, 1 }, true, { { 0, 0, 0 }, { 1, 1, 1 } })[1].points) do
+        t.near(p[1] + p[2] + p[3], 0, 1e-12)
+        t.near(math.sqrt(p[1] * p[1] + p[2] * p[2] + p[3] * p[3]), math.sqrt(2 / 3), 1e-12)
+      end
+      -- From an eye above the top face: the top square (the sides lean away).
+      local top = cube:silhouette_from({ 0.5, 0.5, 10 })
+      t.eq(#top, 1)
+      for _, p in ipairs(top[1].points) do t.eq(p[3], 1) end
+      -- An open sheet seen face on: its rim, or nothing without it.
+      local sheet = bs.TriangleMesh.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 } }, { { 0, 1, 2 }, { 0, 2, 3 } })
+      local rim = sheet:silhouette({ 0, 0, -1 })
+      t.eq(#rim, 1)
+      t.ok(rim[1].closed, "the rim is closed")
+      t.eq(#rim[1].points, 5)
+      t.eq(#sheet:silhouette({ 0, 0, -1 }, false), 0)
+      refused(function() cube:silhouette({ 0, 0, 0 }) end, "^mesh_silhouette: ")
+      refused(function() cube:silhouette({ 1, 0, 0 }, true, { { 0, 0, 0 }, { 0, 0, 1 } }) end, "^mesh_silhouette: ")
+    end)
+  end
+  do
+    -- Mid-surface, middle path and contiguous edges: the Python reference's figures.
+    local function extreme_face(solid, sign)
+      local best, z = 0, -math.huge
+      for f = 0, solid.face_count - 1 do
+        local h = sign * solid:face_inner_point(f).point[3]
+        if h > z then best, z = f, h end
+      end
+      return best
+    end
+
+    t.test("mid_surface: an open tray's five walls at their mid-planes", function()
+      local block = bs.Solid.cuboid(100, 60, 40)
+      local tray = block:shell(2, { extreme_face(block, 1) }, 1e-3)
+      local m = tray:mid_surface(nil, 1e-3)
+      t.eq(#m.patches, 5)
+      t.eq(#m.unmatched, 0)
+      local area = 0
+      for _, p in ipairs(m.patches) do
+        t.near(p.thickness, 2, 1e-9)
+        area = area + p.area
+      end
+      local want = 98 * 58 + 2 * (98 + 58) * 39
+      t.ok(math.abs(area - want) <= 1e-9 * want, "area " .. area .. " vs " .. want)
+      t.eq(m.sheet.face_count, 5)
+      refused(function() bs.Solid.cuboid(10, 10, 10):mid_surface(2) end, "^mid_surface: ")
+    end)
+
+    t.test("middle_path: a prism's spine joins its end faces' centroids", function()
+      local prism = bs.Solid.cuboid(10, 6, 80)
+      local bottom, top = extreme_face(prism, -1), extreme_face(prism, 1)
+      local c = prism:middle_path(bottom, top, 1e-3)
+      local d = c.domain
+      local a, b = c:point(d[1]), c:point(d[2])
+      for k = 1, 3 do
+        t.near(a[k], ({ 0, 0, -40 })[k], 1e-9)
+        t.near(b[k], ({ 0, 0, 40 })[k], 1e-9)
+      end
+      t.ok(c.fit_error < 1e-9, "fit error " .. c.fit_error)
+      refused(function() prism:middle_path(bottom, bottom) end, "^middle_path: ")
+    end)
+
+    t.test("contiguous_edges: a box's six loose faces meet along twelve edges", function()
+      local faces = bs.Solid.cuboid(2, 2, 2):unstitch()
+      t.eq(#faces, 6)
+      local pairs_ = bs.contiguous_edges(faces, 1e-6)
+      t.eq(#pairs_, 12)
+      for _, p in ipairs(pairs_) do
+        t.ok(p.full, "a whole pair")
+        t.ok(p.gap < 1e-12, "gap " .. p.gap)
+        t.near(p.overlap, 2, 1e-9)
+      end
+      t.eq(#bs.contiguous_edges({ bs.Solid.cuboid(2, 2, 2) }, 1e-6), 0)
+    end)
+  end
+  do
+    -- Planar constructions: the Python reference's test_profile_through_and_fit,
+    -- test_profile_medial_axis and test_draft_sheet_and_evolved, figure for figure.
+    local function rel(a, b, r, message) t.ok(math.abs(a - b) <= r * math.abs(b), (message or "") .. ": " .. a .. " vs " .. b) end
+    local function refused(fn, words)
+      local e = t.raises(fn, words)
+      t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+    end
+
+    t.test("planar constructions: a 2D spline through points and one fitted to them", function()
+      local p = bs.Profile.through({ { 0, 0 }, { 1, 2 }, { 3, 3 }, { 5, 1 }, { 6, 4 } }, 3, false, { 1, 0 }, { 0, 1 })
+      local start = p:point_at_length(0).point
+      t.near(start[1], 0, 1e-12, "start x")
+      t.near(start[2], 0, 1e-12, "start y")
+      local ring = bs.Profile.through({ { 0, 0 }, { 4, 0 }, { 4, 3 }, { 0, 3 } }, 3, true)
+      t.ok(ring:area_properties().area > 10, "the closed spline's area")
+      refused(function() bs.Profile.through({ { 0, 0 }, { 4, 0 }, { 4, 3 } }, 3, true, { 1, 0 }) end, "^profile_through: ")
+      local wave = {}
+      for i = 0, 60 do wave[i + 1] = { i * 0.1, math.sin(i * 0.1) + 0.002 * math.sin(i * 1.7) } end
+      local fitted, err = bs.Profile.fit(wave, 3, 0.01)
+      t.ok(getmetatable(fitted) == bs.Profile, "fit gives a Profile")
+      t.ok(err > 0 and err <= 0.01, "fit error " .. tostring(err))
+      refused(function() bs.Profile.fit(wave, 3, 0) end, "^profile_fit: ")
+    end)
+
+    t.test("planar constructions: the medial axis of a rectangle and of a ring", function()
+      local axis = bs.Profile.rect(10, 4):medial_axis(1e-4)
+      t.eq(#axis, 5)
+      local function has(x, y, r)
+        for _, b in ipairs(axis) do
+          for _, i in ipairs({ 1, #b.points }) do
+            local q = b.points[i]
+            if math.sqrt((q[1] - x) ^ 2 + (q[2] - y) ^ 2) < 1e-9 and math.abs(b.radii[i] - r) < 1e-9 then return true end
+          end
+        end
+        return false
+      end
+      t.ok(has(-3, 0, 2) and has(3, 0, 2), "the spine's ends at (+-3, 0), radius 2")
+      for _, c in ipairs({ { -5, -2 }, { 5, -2 }, { 5, 2 }, { -5, 2 } }) do t.ok(has(c[1], c[2], 0), "an end at a corner") end
+      for _, b in ipairs(axis) do
+        t.ok(b.error <= 1e-4 and not b.closed, "branch error " .. b.error)
+        t.eq(#b.radii, #b.points)
+        t.ok(getmetatable(b.curve) == bs.Profile, "the branch's curve is a Profile")
+      end
+      local ring = bs.Profile.from_loops({ bs.Profile.circle(10), bs.Profile.circle(4) }):medial_axis(1e-4)
+      t.eq(#ring, 1)
+      t.ok(ring[1].closed, "the ring's axis closes")
+      for i, q in ipairs(ring[1].points) do
+        t.near(math.sqrt(q[1] * q[1] + q[2] * q[2]), 7, 1e-9)
+        t.near(ring[1].radii[i], 3, 1e-9)
+      end
+      refused(function() bs.Profile.rect(1, 1):medial_axis(-1) end, "^profile_medial_axis: ")
+    end)
+
+    t.test("planar constructions: a draft sheet and evolved solids", function()
+      local sq = bs.Profile.rect(10, 10)
+      local a = math.rad(10)
+      local sheet = bs.Solid.draft_sheet(sq, XY, a, 5)
+      rel(sheet:mass().area, 4 * 0.5 * (10 + 10 + 10 * math.tan(a)) * 5 / math.cos(a), 1e-6, "draft sheet area")
+      local slab = bs.Solid.cuboid(100, 100, 1):translate(0, 0, 3.5)
+      local stopped = bs.Solid.draft_sheet(sq, XY, a, 1, slab)
+      rel(stopped:mass().area, 4 * 0.5 * (10 + 10 + 6 * math.tan(a)) * 3 / math.cos(a), 1e-4, "stopped draft sheet area")
+      refused(function() bs.Solid.draft_sheet(sq, XY, a, 0) end, "^draft_sheet: ")
+      local band = bs.Profile.polyline({ { 0, 0 }, { 1, 0 }, { 1, 2 }, { 0, 2 } }, true)
+      rel(bs.Solid.evolved(sq, XY, band):mass().volume, 88, 1e-6, "evolved band volume")
+      local chamfer = bs.Profile.polyline({ { 0, 0 }, { 1, 0 }, { 0, 1 } }, true)
+      rel(bs.Solid.evolved(sq, XY, chamfer, true):mass().volume, 20 + 4 / 3, 1e-6, "evolved chamfer volume")
+      local outside = bs.Profile.polyline({ { 1, 0 }, { 2, 0 }, { 2, 3 }, { 1, 3 } }, true)
+      rel(bs.Solid.evolved(sq, XY, outside, true, "round"):mass().volume, (40 + 3 * pi) * 3, 1e-4, "evolved round volume")
+      refused(function() bs.Solid.evolved(sq, XY, chamfer, true, "mitre") end, "^evolved: unknown join 'mitre' %(sharp or round%)")
+      refused(function() bs.Solid.evolved(sq, XY, chamfer, true, "round") end, "^evolved: round joins")
+    end)
+  end
+  do
+    -- The mesh toolbox: the Python reference's figures exactly.
+    local function refused(fn, words)
+      local e = t.raises(fn, words)
+      t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+    end
+    local function cross(u, v) return { u[2] * v[3] - u[3] * v[2], u[3] * v[1] - u[1] * v[3], u[1] * v[2] - u[2] * v[1] } end
+    local function sub(u, v) return { u[1] - v[1], u[2] - v[2], u[3] - v[3] } end
+    local function dot(u, v) return u[1] * v[1] + u[2] * v[2] + u[3] * v[3] end
+    local function volume(m)
+      local p, sum = m.positions, 0
+      for _, tri in ipairs(m.indices) do
+        sum = sum + dot(p[tri[1] + 1], cross(p[tri[2] + 1], p[tri[3] + 1])) / 6
+      end
+      return sum
+    end
+    local function area(m)
+      local p, sum = m.positions, 0
+      for _, tri in ipairs(m.indices) do
+        local a = p[tri[1] + 1]
+        local c = cross(sub(p[tri[2] + 1], a), sub(p[tri[3] + 1], a))
+        sum = sum + math.sqrt(dot(c, c)) / 2
+      end
+      return sum
+    end
+    local M = bs.TriangleMesh
+
+    t.test("mesh_toolbox: booleans, split and contains on two boxes", function()
+      local a = M.box({ 0, 0, 0 }, { 1, 1, 1 })
+      local b = M.box({ 0.5, 0.5, 0.5 }, { 1.5, 1.5, 1.5 })
+      t.near(volume(a:union(b)), 1.875, 1e-9, "union")
+      t.near(volume(a:difference(b)), 0.875, 1e-9, "difference")
+      t.near(volume(a:intersection(b)), 0.125, 1e-9, "intersection")
+      local outside, inside = a:split(b)
+      t.near(volume(outside), 0.875, 1e-9, "split outside")
+      t.near(volume(inside), 0.125, 1e-9, "split inside")
+      local far = M.box({ 5, 5, 5 }, { 6, 6, 6 })
+      local o, i = a:split(far)
+      t.near(volume(o), 1.0, 1e-9, "split far outside")
+      t.eq(i, nil)
+      refused(function() a:intersection(far) end, "^triangle_mesh_boolean: the result is empty")
+      t.eq(a:contains({ 0.5, 0.5, 0.5 }), "inside")
+      t.eq(a:contains({ 1.5, 0.5, 0.5 }), "outside")
+    end)
+
+    t.test("mesh_toolbox: primitives, polylines and a pipe", function()
+      t.eq(M.ico_sphere({ 0, 0, 0 }, 1, 2).triangle_count, 320)
+      t.eq(M.quad_sphere({ 0, 0, 0 }, 1, 3).triangle_count, 108)
+      t.near(volume(M.cylinder({ 0, 0, 0 }, { 0, 0, 2 }, 1, 8)), 8 * math.sqrt(0.5), 1e-9, "cylinder")
+      local holed = M.from_polylines({ { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 } },
+        { { { 0.25, 0.25, 0 }, { 0.25, 0.75, 0 }, { 0.75, 0.75, 0 }, { 0.75, 0.25, 0 } } })
+      t.eq(holed.vertex_count, 8)
+      t.eq(holed.triangle_count, 8)
+      t.near(area(holed), 0.75, 1e-12, "from_polylines area")
+      local axis = bs.NurbsCurve({ { 0, 0, 0 }, { 0, 0, 4 } }, 1)
+      t.near(volume(M.pipe(axis, 1, 8)), 16 * math.sqrt(0.5), 1e-9, "pipe")
+    end)
+
+    t.test("mesh_toolbox: editing, evaluation and unwrap on a cube", function()
+      local cube = M.box({ 0, 0, 0 }, { 2, 2, 2 })
+      local fine = cube:subdivided(1, false)
+      t.eq(fine.triangle_count, 48)
+      t.near(volume(fine), 8, 1e-9, "subdivided volume")
+      t.eq(cube:unwelded().vertex_count, 36)
+      local _, collapsed = cube:collapsed_short_edges(0.1)
+      t.eq(collapsed, 0)
+      local _, healed = cube:naked_edges_healed(0.1)
+      t.eq(healed, 0)
+      local p = cube:point_at(0, { 1, 0, 0 })
+      local first = cube.positions[cube.indices[1][1] + 1]
+      for k = 1, 3 do t.eq(p[k], first[k]) end
+      local n = cube:normal_at(0, { 1, 1, 1 })
+      t.near(math.sqrt(dot(n, n)), 1, 1e-12, "normal length")
+      local u = cube:unwrapped()
+      t.eq(u.chart_count, 6)
+      t.eq(#u.charts, 12)
+      for _, c in ipairs(u.charts) do t.ok(c >= 0 and c < 6, "chart " .. c) end
+      t.eq(#u.uvs, 12)
+      for _, tri in ipairs(u.uvs) do
+        for _, uv in ipairs(tri) do
+          t.ok(uv[1] >= 0 and uv[1] <= 1 and uv[2] >= 0 and uv[2] <= 1, ("uv %s %s"):format(uv[1], uv[2]))
+        end
+      end
+      refused(function() cube:offset(0) end, "^triangle_mesh_offset: ")
+    end)
+
+  end
+  do
+    -- Feature extents: the Python reference's test (test_feature_extents), figure for figure.
+    local function rel(a, b, r, message) t.ok(math.abs(a - b) <= r * math.abs(b), (message or "") .. ": " .. a .. " vs " .. b) end
+    local function refused(fn, words)
+      local e = t.raises(fn, words)
+      t.ok(is_build_error(e), "a BuildError: " .. tostring(e))
+    end
+
+    t.test("feature_extents: up to next, thin walls, up to a face, to a vertex, to a plane", function()
+      local B, S = bs.FeatureBound, bs.FeatureSpec
+      -- A plate z in [0, 10]: a 10 x 10 pocket cut down from its top up to next goes through it.
+      local rect = bs.Profile.rect(10, 10)
+      local plate = bs.Solid.cuboid(40, 40, 10):translate(0, 0, 5)
+      local down = { 0, 0, 10, 1, 0, 0, 0, -1, 0, 0, 0, -1 }
+      local cut = bs.Solid.extrude_feature(rect, down, S.new(B.to_next(), { operation = "cut" }), plate, nil, 1e-3)
+      rel(cut:mass().volume, 16000 - 1000, 1e-9, "up to next")
+      -- Thin mid-plane walls, 1 in and 2 out, 3 each side of the sketch.
+      local thin = bs.Solid.extrude_feature(rect, XY, S.symmetric(6, { thin_inside = 1, thin_outside = 2 }))
+      rel(thin:mass().volume, (196 - 64) * 6, 1e-9, "thin walls")
+      -- Up to the underside of a lid z in [12, 20], 2 short of it.
+      local lid = bs.Solid.cuboid(60, 60, 8):translate(0, 0, 16)
+      local under, low = 0, math.huge
+      for f = 0, lid.face_count - 1 do
+        local z = lid:face_inner_point(f).point[3]
+        if z < low then under, low = f, z end
+      end
+      local boss = bs.Solid.extrude_feature(rect, XY, S(B.to_face(under, -2)), nil, lid, 1e-3)
+      rel(boss:mass().volume, 1000, 1e-9, "up to a face")
+      -- A quarter revolution to a vertex: +x turns toward -z about +y.
+      local square = bs.Profile.rect(2, 2)
+      local quarter = bs.Solid.revolve_feature(square, XY, { -6, 0 }, { -6, 1 }, S.new(B.to_point({ -6, 5, -3 })))
+      rel(quarter:mass().volume, 12 * math.pi, 1e-6, "to a vertex")
+      -- A sweep up a line to the plane z = 7.
+      local path = bs.SweepPath.at({ 0, 0, 0 }):line_to({ 0, 0, 20 })
+      local swept = bs.Solid.sweep_feature(square, XY, path, S.new(B.to_plane({ 0, 0, 7 }, { 0, 0, 1 })))
+      rel(swept:mass().volume, 28, 1e-9, "to a plane")
+      t.eq(B.new().kind, "none")
+      t.eq(getmetatable(B()), B)
+      refused(function() bs.Solid.extrude_feature(rect, XY, S.new(B.distance(1), { operation = "join" })) end,
+        "^extrude_feature: a join, cut or intersect needs a target body")
+      refused(function() bs.Solid.extrude_feature(rect, XY, S.new(B.new("sideways"))) end, "^feature: bound ")
+    end)
+  end
+  do
+    -- Curve-curve hits and deviation, curve and ray against a body's faces, ray shoot, surface
+    -- intersection and mesh line/plane/inside: the Python reference's figures.
+    local TOL = 1e-6
+    local function line(a, b) return bs.NurbsCurve.new({ a, b }, 1) end
+    local function polyline_length(points)
+      local s = 0
+      for i = 2, #points do
+        local a, b = points[i - 1], points[i]
+        s = s + math.sqrt((a[1] - b[1]) ^ 2 + (a[2] - b[2]) ^ 2 + (a[3] - b[3]) ^ 2)
+      end
+      return s
+    end
+
+    t.test("intersection_queries: curve hits and deviation", function()
+      local a = line({ 0, 0, 0 }, { 4, 0, 0 })
+      local hits = a:curve_hits(line({ 1, 0, 0 }, { 3, 0, 0 }), TOL)
+      t.eq(#hits, 1)
+      t.eq(hits[1].overlap, true)
+      t.near(hits[1].a0, 0.25, 1e-8)
+      t.near(hits[1].a1, 0.75, 1e-8)
+      t.near(hits[1].b0, 0, 1e-8)
+      t.near(hits[1].b1, 1, 1e-8)
+      hits = a:curve_hits(line({ 1, -1, 0 }, { 1, 1, 0 }), TOL)
+      t.eq(#hits, 1)
+      t.eq(hits[1].overlap, false)
+      t.near(hits[1].a0, 0.25, 1e-9)
+      t.near(hits[1].b0, 0.5, 1e-9)
+      t.ok(all_near(hits[1].point_a0, { 1, 0, 0 }, 1e-9), "point_a0")
+      t.eq(#a:curve_hits(line({ 1, -1, 1 }, { 1, 1, 1 }), TOL), 0)
+      t.raises(function() a:curve_hits(line({ 1, -1, 0 }, { 1, 1, 0 }), -1) end, "^nurbs_curve_curve_hits: ")
+      local d = line({ 0, 0, 0 }, { 1, 0, 0 }):deviation(line({ 0, 1, 0 }, { 1, 2, 0 }), 1e-9)
+      t.near(d.max_distance, 2, 1e-9)
+      t.near(d.max_t_a, 1, 1e-6)
+      t.near(d.max_t_b, 1, 1e-6)
+      t.near(d.min_distance, 1, 1e-9)
+      t.near(d.min_t_a, 0, 1e-6)
+      t.near(d.min_t_b, 0, 1e-6)
+    end)
+
+    t.test("intersection_queries: curve and ray hits, ray shoot, a point inside", function()
+      local cube = bs.Solid.cuboid(2, 2, 2)
+      local hits = cube:curve_hits(line({ -3, 0.3, 0.2 }, { 3, 0.3, 0.2 }), TOL)
+      t.eq(#hits, 2)
+      t.eq(hits[1].kind, "cross")
+      t.eq(hits[2].kind, "cross")
+      t.near(hits[1].t0, 1 / 3, 1e-9)
+      t.near(hits[2].t0, 2 / 3, 1e-9)
+      t.ok(all_near(hits[1].normal, { -1, 0, 0 }, 1e-9), "first normal")
+      t.eq(#cube:curve_hits(line({ -3, 0.3, 0.2 }, { 3, 0.3, 0.2 }), TOL, hits[1].face), 1)
+      t.raises(function() cube:curve_hits(line({ -3, 0.3, 0.2 }, { 3, 0.3, 0.2 }), TOL, 99) end, "^solid_curve_hits: ")
+      local rays = cube:ray_hits({ 0.3, 0.2, 5 }, { 0, 0, -1 }, TOL)
+      t.eq(#rays, 2)
+      t.near(rays[1].t0, 4, 1e-9)
+      t.near(rays[2].t0, 6, 1e-9)
+      t.eq(#cube:ray_hits({ 0.3, 0.2, 5 }, { 0, 0, 1 }, TOL), 0)
+      local bounces = bs.ray_shoot({ cube, cube:translate(-10, 0, 0) }, { -5, 0, 0 }, { 1, 0, 0 }, 3, TOL)
+      t.eq(#bounces, 3)
+      local xs, bodies = { -1, -9, -1 }, { 0, 1, 0 }
+      for i = 1, 3 do
+        t.near(bounces[i].point[1], xs[i], 1e-8)
+        t.eq(bounces[i].body, bodies[i])
+      end
+      t.raises(function() bs.ray_shoot({ cube }, { -5, 0, 0 }, { 0, 0, 0 }, 3, TOL) end, "^ray_shoot: ")
+      t.eq(cube:contains(cube:point_inside()), "inside")
+    end)
+
+    t.test("intersection_queries: two flat surfaces meet on a line", function()
+      local flat = bs.NurbsSurface.new({ { -1, -1, 0 }, { 1, -1, 0 }, { -1, 1, 0 }, { 1, 1, 0 } }, { 2, 2 }, 1, 1)
+      local wall = bs.NurbsSurface.new({ { 0, -1, -1 }, { 0, 1, -1 }, { 0, -1, 1 }, { 0, 1, 1 } }, { 2, 2 }, 1, 1)
+      local x = flat:intersect(wall, TOL)
+      t.ok(#x.chains > 0, "chains")
+      t.eq(#x.overlaps, 0)
+      local total = 0
+      for _, c in ipairs(x.chains) do total = total + polyline_length(c.points) end
+      t.near(total, 2, 1e-6)
+    end)
+
+    t.test("modelling_extras: flip, two-distance and angle chamfers, tolerances, booleans over lists, minimal box", function()
+      local cube = bs.Solid.cuboid(2, 2, 2)
+      t.eq(cube:flip():mass().inverted, true)
+      local back = cube:flip():flip()
+      t.near(back:mass().volume, 8, 1e-9, "volume")
+      t.eq(back:mass().inverted, false)
+      t.raises(function() cube:flip({ 9 }) end, "^flip: face 9 of 6")
+
+      local c = bs.Solid.cuboid(10, 10, 10)
+      local face = c.edge_rows[1].faces[1]
+      local two = c:chamfer_two_distances({ 0 }, face, 1, 2)
+      t.eq(two.face_count, 7)
+      t.near(two:mass().volume, 990, 1e-6, "two distances")
+      t.near(c:chamfer_two_distances({ 0 }, face, 2, 1):mass().volume, 990, 1e-6, "swapped")
+      t.near(c:chamfer_angle({ 0 }, face, 1, math.atan(2)):mass().volume, 990, 1e-6, "angle")
+      t.raises(function() c:chamfer_angle({ 0 }, face, 1, 3.0) end, "^chamfer: ")
+
+      t.eq(cube:is_tolerant(0), false)
+      t.eq(cube:reset_tolerances():is_tolerant(0), false)
+      t.raises(function() cube:is_tolerant(99) end, "^edge_is_tolerant: edge 99 of ")
+
+      local plate = bs.Solid.cuboid(10, 10, 1)
+      local pegs = {}
+      for _, x in ipairs({ -2.5, 2.5 }) do
+        for _, y in ipairs({ -2.5, 2.5 }) do pegs[#pegs + 1] = bs.Solid.cylinder(1, 3):translate(x, y, -1.5) end
+      end
+      local cut = bs.Solid.boolean_many({ plate }, pegs, "cut", 1e-5)
+      t.eq(#cut, 1)
+      t.near(cut[1]:mass().volume, 100 - 4 * math.pi, 1e-6, "plate")
+      local cubes = {}
+      for i = 0, 3 do cubes[#cubes + 1] = bs.Solid.cuboid(1, 1, 1):translate(i, 0, 0) end
+      local joined = bs.Solid.boolean_many(cubes, {}, "join", 1e-5)
+      t.eq(#joined, 1)
+      t.near(joined[1]:mass().volume, 4, 1e-9, "join")
+      local far = bs.Solid.cuboid(1, 1, 1):translate(50, 50, 50)
+      t.raises(function() bs.Solid.boolean_many({ cubes[1], far }, { cubes[1] }, "common", 1e-5) end, "^boolean_many: target 1: ")
+      t.raises(function() bs.Solid.boolean_many({}, cubes, "cut") end, "^boolean_many: no targets")
+      t.raises(function() bs.Solid.boolean_many({ plate }, pegs, "xor") end, "^boolean_many: op ")
+
+      local n = math.sqrt(14)
+      local block = bs.Solid.cuboid(6, 4, 2):rotate({ { 0, 0, 0 }, { 1 / n, 2 / n, 3 / n } }, 0.7)
+      local m = block:minimal_box(1e-6)
+      t.eq(getmetatable(m), bs.OrientedBox)
+      local h = m.half
+      t.near(8 * h[1] * h[2] * h[3] / 48, 1, 1e-3, "minimal box volume")
+      t.ok(h[1] >= h[2] and h[2] >= h[3], "half " .. table.concat(h, ", "))
+      t.raises(function() block:minimal_box(0 / 0) end, "^minimal_box: ")
+    end)
+
+    t.test("curve_mesh_extras: ellipsoid, Hermite spline, torsion, perpendicular frames, mesh measure", function()
+      local e = bs.Solid.ellipsoid(1, 2, 3)
+      t.eq(e.face_count, 1)
+      t.near(e:mass().volume, 8 * math.pi, 1e-6, "ellipsoid volume")
+      t.raises(function() bs.Solid.ellipsoid(1, 0, 1) end, "^ellipsoid: ")
+
+      -- the twisted cubic (t, t^2, t^3): torsion 3 at t = 0 and 3/19 at t = 1
+      local c = bs.NurbsCurve.hermite({ { 0, 0, 0 }, { 1, 1, 1 } }, { { 1, 0, 0 }, { 1, 2, 3 } })
+      local p = c:point(0.5)
+      t.near(p[1], 0.5, 1e-12, "x")
+      t.near(p[2], 0.25, 1e-12, "y")
+      t.near(p[3], 0.125, 1e-12, "z")
+      t.near(c:torsion(0), 3, 1e-12, "torsion at 0")
+      t.near(c:torsion(1), 3 / 19, 1e-12, "torsion at 1")
+      t.raises(function() c:torsion(2) end, "^nurbs_curve_torsion: ")
+      t.raises(function() bs.NurbsCurve.hermite({ { 0, 0, 0 } }, { { 1, 0, 0 } }) end, "^nurbs_curve_hermite: ")
+      t.raises(function() bs.NurbsCurve.hermite({ { 0, 0, 0 }, { 1, 1, 1 } }, { { 1, 0, 0 } }) end,
+        "^nurbs_curve_hermite: 2 points need 2 tangents, got 1")
+
+      local frames = c:perpendicular_frames({ 0, 0.3, 0.9 })
+      t.eq(#frames, 3)
+      t.eq(getmetatable(frames[1]), bs.Frame)
+      local at = c:point(0.3)
+      for i = 1, 3 do t.near(frames[2].origin[i], at[i], 1e-12, "frame 2 origin") end
+      local alone = c:perpendicular_frames({ 0.9 })[1]
+      for i = 1, 3 do t.near(frames[3].y[i], alone.y[i], 1e-9, "frame 3 y") end
+      t.raises(function() c:perpendicular_frames({ 1.5 }) end, "^nurbs_curve_perpendicular_frames: ")
+      t.eq(#c:perpendicular_frames({}), 0)
+
+      local positions = {}
+      for k = 0, 7 do
+        positions[k + 1] = { 10 + bit.band(k, 1), 20 + bit.band(bit.rshift(k, 1), 1), 30 + bit.band(bit.rshift(k, 2), 1) }
+      end
+      local triangles = {}
+      for _, q in ipairs({ { 0, 2, 3, 1 }, { 4, 5, 7, 6 }, { 0, 1, 5, 4 }, { 2, 6, 7, 3 }, { 0, 4, 6, 2 }, { 1, 3, 7, 5 } }) do
+        triangles[#triangles + 1] = { q[1], q[2], q[3] }
+        triangles[#triangles + 1] = { q[1], q[3], q[4] }
+      end
+      local m = bs.TriangleMesh.new(positions, triangles):measure()
+      t.near(m.area, 6, 1e-12, "cube area")
+      t.near(m.volume, 1, 1e-12, "cube volume")
+      local want = { 10.5, 20.5, 30.5 }
+      for i = 1, 3 do t.near(m.centroid[i], want[i], 1e-12, "cube centroid") end
+      local flat = bs.TriangleMesh.new({ { 0, 0, 0 }, { 3, 0, 0 }, { 0, 3, 0 } }, { { 0, 1, 2 } }):measure()
+      t.near(flat.area, 4.5, 1e-12, "flat area")
+      t.near(flat.volume, 0, 1e-12, "flat volume")
+      local fc = { 1, 1, 0 }
+      for i = 1, 3 do t.near(flat.centroid[i], fc[i], 1e-12, "flat centroid") end
+    end)
+
+    t.test("intersection_queries: mesh line, polyline, plane and inside", function()
+      local mesh = bs.TriangleMesh.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 1, 1 }, { 0, 1, 1 } },
+        { { 0, 2, 1 }, { 0, 3, 2 }, { 4, 5, 6 }, { 4, 6, 7 }, { 0, 1, 5 }, { 0, 5, 4 }, { 1, 2, 6 }, { 1, 6, 5 }, { 2, 3, 7 }, { 2, 7, 6 },
+          { 3, 0, 4 }, { 3, 4, 7 } })
+      local hits = mesh:line_hits({ 0.25, 0.6, 5 }, { 0, 0, -1 })
+      t.eq(#hits, 2)
+      t.near(hits[1].t, 4, 1e-12)
+      t.near(hits[2].t, 5, 1e-12)
+      hits = mesh:polyline_hits({ { 0.25, 0.6, 2 }, { 0.25, 0.6, 0.5 }, { 2, 0.6, 0.5 } })
+      t.eq(#hits, 2)
+      t.near(hits[1].t, 1 / 1.5, 1e-12)
+      t.near(hits[2].t, 1 + 0.75 / 1.75, 1e-12)
+      local sections = mesh:plane_section({ 0, 0, 0.5 }, { 0, 0, 1 })
+      t.eq(#sections, 1)
+      t.eq(sections[1].closed, true)
+      t.near(polyline_length(sections[1].points), 4, 1e-9)
+      t.eq(#mesh:plane_section({ 0, 0, 2 }, { 0, 0, 1 }), 0)
+      t.raises(function() mesh:plane_section({ 0, 0, 0.5 }, { 0, 0, 0 }) end, "^triangle_mesh_plane_section: ")
+      t.eq(mesh:contains({ 0.5, 0.4, 0.3 }), "inside")
+      t.eq(mesh:contains({ 1.5, 0.4, 0.3 }), "outside")
+      t.eq(mesh:contains({ 1, 0.4, 0.3 }, 1e-9), "on")
+    end)
+  end
+
+  -- ---- assembly mass, units (the mass report and the unit list are JSON text) ----
+
+  -- A top-level number of the mass report (the parts' rows taken out first).
+  local function mass_figure(report, key)
+    local top = report:gsub('"parts":%s*%b[]', "")
+    return tonumber(top:match('"' .. key .. '":%s*([-%deE.+]+)'))
+  end
+
+  t.test("assembly mass properties by the parallel-axis theorem", function()
+    local cube = bs.Solid.cuboid(2, 2, 2):named("brick")
+    local pair = bs.Assembly("pair")
+    pair:place(cube, XY, "a")
+    pair:place(cube, { 10, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "b")
+    local m = pair:mass_properties(2.7, { a = 7.85 })
+    local mass = mass_figure(m, "mass")
+    t.near(mass, 8 * (7.85 + 2.7), 1e-9 * 84.4)
+    local cx = tonumber(m:gsub('"parts":%s*%b[]', ""):match('"centroid":%s*%[%s*([-%deE.+]+)'))
+    t.near(cx, 10 * 2.7 / 10.55, 1e-9 * cx)
+    local parts = m:match('"parts":%s*(%b[])')
+    local paths = {}
+    for p in parts:gmatch('"path":%s*"([^"]*)"') do paths[#paths + 1] = p end
+    t.eq(table.concat(paths, ","), "a,b")
+    t.near(tonumber(parts:match('"density":%s*([-%deE.+]+)')), 7.85, 1e-12)
+    t.ok(parts:find('"name":%s*"brick"') ~= nil, parts)
+    t.ok(m:find('"accuracy_met":%s*true') ~= nil, m)
+    t.near(mass_figure(pair:mass_properties(nil, { brick = 1 }), "mass"), 16, 1e-9 * 16)
+    t.raises(function() pair:mass_properties(1, { c = 1 }) end, "assembly_mass: 'c' names no placement or part")
+    t.raises(function() bs.Assembly("empty"):mass_properties() end, "assembly_mass: the assembly has no parts")
+  end)
+
+  t.test("units convert, evaluate, format and list", function()
+    t.near(bs.Units.convert(1, "in", "mm"), 25.4, 1e-12)
+    t.near(bs.Units.convert(1, "cm^2", "mm^2"), 100, 1e-12)
+    t.near(bs.Units.convert(180, "deg", "rad"), pi, 1e-12)
+    t.raises(function() bs.Units.convert(1, "mm^2", "in") end, "convert: `mm%^2` is an area, `in` a length")
+    t.near(bs.Units.evaluate("1 in + 3 mm", "mm"), 28.4, 1e-12)
+    t.near(bs.Units.evaluate("2 + 1 in", "in"), 3, 1e-12)
+    t.raises(function() bs.Units.evaluate("w + 1", "mm") end, "evaluate: unknown name `w`")
+    t.eq(bs.Units.format(12.7, "mm", 2), "12.70 mm")
+    t.eq(bs.Units.format(12.7, "mm"), "12.700 mm")
+    t.eq(bs.Units.format(0.1, "in", -1), "0.1 in")
+    local names = {}
+    for n in bs.Units.list():gmatch('"name":%s*"([^"]*)"') do names[#names + 1] = n end
+    t.ok(#names >= 7, tostring(#names))
+    t.eq(table.concat(names, ",", 1, 7), "mm,cm,m,in,ft,deg,rad")
+    local all = "," .. table.concat(names, ",") .. ","
+    for _, n in ipairs({ "kg", "s", "N" }) do t.ok(all:find("," .. n .. ",", 1, true) ~= nil, n .. " is listed") end
+  end)
+
+  t.test("units mass, time and quantities", function()
+    t.near(bs.Units.convert(1, "kg", "g"), 1000, 1e-9)
+    t.near(bs.Units.convert(1, "h", "s"), 3600, 1e-9)
+    t.eq(bs.Units.simplify("mm*mm/s"), "mm^2/s")
+    t.eq(bs.Units.simplify("(N*m)/(N)"), "m")
+    local q = bs.Units.parse("3 N*m/m")
+    t.eq(q.value, 3)
+    t.eq(q.unit, "N")
+    q = bs.Units.parse("1 in + 3 mm")
+    t.near(q.value, 28.4, 1e-9)
+    t.eq(q.unit, "mm")
+    t.raises(function() bs.Units.parse("w + 1") end, "parse")
+  end)
+
+  t.test("nurbs curve recognize and reduce degree", function()
+    local h = math.sqrt(0.5)
+    local arc = bs.NurbsCurve.new({ { 2, 0, 0 }, { 2, 2, 0 }, { 0, 2, 0 } }, 2, { 1, h, 1 })
+    local r = arc:recognize(1e-9)
+    t.eq(r.kind, "arc")
+    t.near(r.radius, 2, 1e-9)
+    t.near(r.normal[3], 1, 1e-9)
+    t.near(r.angles[2] - r.angles[1], pi / 2, 1e-9)
+    t.ok(r.plane ~= nil)
+    local line = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 2, 0, 0 }, { 3, 0, 0 } }, 3)
+    r = line:recognize(1e-9)
+    t.eq(r.kind, "line")
+    t.near(r.radius, 3, 1e-9)
+    local free = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 2, 0 }, { 2, -1, 1 }, { 3, 0, 0 } }, 3)
+    r = free:recognize(1e-6)
+    t.eq(r.kind, "none")
+    t.eq(r.deviation, nil)
+    t.eq(r.plane, nil)
+    local cubic = bs.NurbsCurve.new({ { 0, 0, 0 }, { 2 / 3, 4 / 3, 0 }, { 5 / 3, 4 / 3, 1 / 3 }, { 3, 0, 1 } }, 3)
+    local q = cubic:reduce_degree(2, 1e-9)
+    t.eq(q.degree, 2)
+    t.ok(q.fit_error ~= nil and q.fit_error < 1e-9, tostring(q.fit_error))
+    t.raises(function() cubic:reduce_degree(3, 1e-9) end, "nurbs_curve_reduce_degree")
+  end)
+
+  t.test("points projected onto solids and meshes", function()
+    local cube = bs.Solid.cuboid(2, 2, 2)
+    local hits = bs.project_points_to_solids({ cube }, { { 0, 0, 10 }, { 5, 5, 10 } }, { 0, 0, -1 })
+    t.eq(#hits, 2)
+    t.eq(hits[1].index, 0)
+    t.eq(hits[2].index, 0)
+    t.near(hits[1].t, 9, 1e-9)
+    t.near(hits[1].point[3], 1, 1e-9)
+    t.near(hits[2].t, 11, 1e-9)
+    t.near(hits[2].point[3], -1, 1e-9)
+    t.raises(function() bs.project_points_to_solids({ cube }, { { 0, 0, 10 } }, { 0, 0, 0 }) end, "project_points_to_solids")
+    local square = bs.TriangleMesh.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 } }, { { 0, 1, 2 }, { 0, 2, 3 } })
+    hits = bs.project_points_to_meshes({ square }, { { 0.25, 0.5, 5 } }, { 0, 0, 1 })
+    t.eq(#hits, 1)
+    t.eq(hits[1].target, 0)
+    t.near(hits[1].t, -5, 1e-9)
+  end)
+
+  t.test("mesh sample points and profile hatch lines", function()
+    local square = bs.TriangleMesh.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 } }, { { 0, 1, 2 }, { 0, 2, 3 } })
+    local a, b = square:sample_points(50, 7), square:sample_points(50, 7)
+    t.eq(#a, 50)
+    for i = 1, 50 do
+      local p = a[i]
+      t.ok(p.point[1] >= 0 and p.point[1] <= 1 and p.point[2] >= 0 and p.point[2] <= 1, "inside the square")
+      t.ok(p.triangle == 0 or p.triangle == 1, "triangle 0 or 1")
+      t.ok(all_near(p.point, b[i].point, 0) and p.triangle == b[i].triangle, "the same seed, the same points")
+    end
+    local lines = bs.Profile.rect(10, 10):hatch_lines("ANSI31")
+    t.ok(#lines > 3, tostring(#lines))
+    t.raises(function() bs.Profile.rect(10, 10):hatch_lines("NOPE") end, "profile_hatch_lines")
+  end)
+
+  -- ---- part properties, the bill of materials, materials (JSON text) ----
+
+  t.test("part properties are typed, carried and refused by name", function()
+    local box = bs.Solid.cuboid(10, 10, 10)
+    t.eq(box:properties(), "{}")
+    local part = box:with_property("part_number", "BRKT-001"):with_property("qty", 2)
+    local props = part:properties()
+    t.eq(props:match('"part_number":%s*"([^"]*)"'), "BRKT-001")
+    t.eq(tonumber(props:match('"qty":%s*([-%deE.+]+)')), 2)
+    t.eq(select(2, props:gsub('":', "")), 2, props)
+    t.eq(part:without_property("qty"):properties(), '{"part_number":"BRKT-001"}')
+    local dated = part:with_property("released", { date = "2026-11-29" }):properties()
+    t.ok(dated:find('"released":%s*{%s*"date":%s*"2026%-11%-29"%s*}') ~= nil, dated)
+    t.ok(part:with_property_json("due", '{"date": "2026-12-01"}'):properties():find('"2026%-12%-01"') ~= nil)
+    -- a boolean keeps its first operand's
+    t.ok(part:cut(bs.Solid.cylinder(2, 30)):properties():find('"BRKT%-001"') ~= nil)
+    t.eq(box:with_file_properties({ { "part:vendor", "Acme" }, { "colour", "red" } }):properties(), '{"vendor":"Acme"}')
+    t.raises(function() box:with_property("d", { date = "2026-02-30" }) end, "^with_property")
+    t.raises(function() box:with_property("flag", true) end, "^with_property: a property value is text")
+  end)
+
+  t.test("assembly properties and the bill of materials", function()
+    local steel = bs.Solid.cuboid(10, 10, 10):with_property("part_number", "P-1"):with_property("material", "Steel S235")
+    local top = bs.Assembly("top")
+    top:place(steel, XY)
+    top:place(steel, { 20, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 })
+    top:set_property("part_number", "ASM-1")
+    t.eq(top:properties(), '{"part_number":"ASM-1"}')
+    top:set_property("revision", "A")
+    top:remove_property("revision")
+    t.eq(top:properties(), '{"part_number":"ASM-1"}')
+    local flat = top:bom("parts")
+    local rows = flat:match('"rows":%s*(%b[])')
+    t.eq(select(2, rows:gsub('"item":', "")), 1, rows)
+    t.eq(tonumber(rows:match('"quantity":%s*([-%deE.+]+)')), 2)
+    -- 1000 mm^3 x 7.85e-6 kg/mm^3
+    t.near(tonumber(rows:match('"unit_mass":%s*([-%deE.+]+)')), 7.85e-3, 1e-6 * 7.85e-3)
+    local csv = top:bom_csv("top", nil, { "part_number" })
+    t.eq(csv:match("^([^\r\n]*)\r\n"), "item,quantity,part_number,unit_mass,total_mass")
+    t.eq(csv:sub(-2), "\r\n")
+    t.raises(function() top:bom("sideways") end, "bom")
+    t.raises(function() top:set_property("", "x") end, "^assembly_set_property")
+  end)
+
+  t.test("the materials table and user materials", function()
+    local table_ = bs.materials()
+    local names = {}
+    for n in table_:gmatch('"name":%s*"([^"]*)"') do names[#names + 1] = n end
+    t.eq(names[1], "Steel S235")
+    t.ok(#names >= 20, #names)
+    t.eq(tonumber(bs.material("steel"):match('"density":%s*([-%deE.+]+)')), 7850)
+    bs.define_material("Test alloy luajit", 5000, 1e11)
+    local ok, err = pcall(function()
+      local m = bs.material("test alloy luajit")
+      t.eq(tonumber(m:match('"density":%s*([-%deE.+]+)')), 5000)
+      t.eq(tonumber(m:match('"youngs_modulus":%s*([-%deE.+]+)')), 1e11)
+    end)
+    t.eq(bs.forget_material("Test alloy luajit"), true)
+    if not ok then error(err, 0) end
+    t.eq(bs.forget_material("Test alloy luajit"), false)
+    t.raises(function() bs.material("Test alloy luajit") end, "^material: no material")
+    t.raises(function() bs.define_material("Bad", -1) end, "define_material")
+  end)
+  do
+    -- A face's surface as data, exact surface pairs, distance between chosen sub-entities and
+    -- reference planes, axes and points: the Python reference's figures.
+    local nan = 0 / 0
+    local function close(a, b, tolerance)
+      for i = 1, #b do
+        if not (math.abs(a[i] - b[i]) <= tolerance) then return false end
+      end
+      return true
+    end
+    -- The face whose outward normal (by `face_frame`) leans furthest along `direction`.
+    local function face_toward(solid, direction)
+      local best, lean = 0, -math.huge
+      for f = 0, solid.face_count - 1 do
+        local fr = solid:face_frame(f)
+        local l = fr[10] * direction[1] + fr[11] * direction[2] + fr[12] * direction[3]
+        if l > lean then best, lean = f, l end
+      end
+      return best
+    end
+    -- The straight edge whose `axis_of_edge` starts on the line through `position` (NaN: any) and
+    -- runs along `direction` (either way).
+    local function line_edge(solid, position, direction)
+      for e = 0, #solid.edge_rows - 1 do
+        local ok, ax = pcall(solid.axis_of_edge, solid, e)
+        if ok then
+          local p, d, on = ax.position, ax.direction, true
+          for i = 1, 3 do
+            if position[i] == position[i] and math.abs(p[i] - position[i]) >= 1e-9 then on = false end
+          end
+          if on and math.abs(math.abs(d[1] * direction[1] + d[2] * direction[2] + d[3] * direction[3]) - 1) < 1e-9 then return e end
+        end
+      end
+      error("no such edge")
+    end
+    local function kinds_of(solid)
+      local kinds = {}
+      for f = 0, solid.face_count - 1 do kinds[f + 1] = solid:face_geometry(f).kind end
+      return kinds
+    end
+    local function index_of(list, value)
+      for i, v in ipairs(list) do
+        if v == value then return i - 1 end
+      end
+    end
+
+    t.test("face_geometry_references: a face's surface as data", function()
+      local cyl = bs.Solid.cylinder(2.5, 4)
+      local kinds = kinds_of(cyl)
+      local sorted = { unpack(kinds) }
+      table.sort(sorted)
+      t.eq(table.concat(sorted, ","), "cylinder,plane,plane")
+      local wall, plane = index_of(kinds, "cylinder"), index_of(kinds, "plane")
+      local g = cyl:face_geometry(wall)
+      t.near(g.radius, 2.5, 1e-12)
+      t.near(math.abs(g.frame.z[3]), 1, 1e-12)
+      t.eq(g.half_angle, nil)
+      local ax = cyl:axis_of_face(wall)
+      t.ok(close(ax.position, { 0, 0 }, 1e-12), "axis through the origin")
+      t.near(math.abs(ax.direction[3]), 1, 1e-12)
+      t.ok(g.axis ~= nil, "a cylinder has an axis")
+      t.eq(cyl:face_geometry(plane).axis, nil)
+      t.raises(function() cyl:face_geometry(99) end, "^face_geometry: ")
+      t.raises(function() cyl:axis_of_face(plane) end, "^axis_of_face: ")
+    end)
+
+    t.test("face_geometry_references: exact surface pairs", function()
+      local xy, c45 = bs.Frame.xy(), math.cos(math.pi / 4)
+      local hits = bs.Surface.plane(xy):intersect(bs.Surface.plane(bs.Frame.xz()), 1e-9)
+      t.eq(#hits, 1)
+      t.eq(hits[1].kind, "line")
+      t.near(math.abs(hits[1].direction[1]), 1, 1e-12)
+      t.ok(close(hits[1].point, { 0, 0, 0 }, 1e-9), "line through the origin")
+      t.ok(hits[1].curve ~= nil, "the line's curve")
+      local tilted = bs.Frame.new({ 0, 0, 0 }, { 1, 0, 0 }, { 0, c45, c45 }, { 0, -c45, c45 })
+      hits = bs.Surface.plane(tilted):intersect(bs.Surface.cylinder(xy, 2), 1e-9)
+      t.eq(#hits, 1)
+      t.eq(hits[1].kind, "ellipse")
+      t.near(math.max(hits[1].r1, hits[1].r2), 2 / c45, 1e-9)
+      t.near(math.min(hits[1].r1, hits[1].r2), 2, 1e-9)
+      local ball = bs.Surface.sphere(xy, 5)
+      hits = bs.Surface.plane(bs.Frame.xy({ 0, 0, 3 })):intersect(ball, 1e-9)
+      t.eq(#hits, 1)
+      t.eq(hits[1].kind, "circle")
+      t.near(hits[1].radius, 4, 1e-9)
+      t.near(hits[1].frame.origin[3], 3, 1e-9)
+      hits = bs.Surface.plane(bs.Frame.xy({ 0, 0, 5 })):intersect(ball, 1e-9)
+      t.eq(#hits, 1)
+      t.eq(hits[1].kind, "point")
+      t.ok(close(hits[1].point, { 0, 0, 5 }, 1e-6), "the tangent point")
+      t.eq(hits[1].tangent, true)
+      t.eq(#bs.Surface.plane(bs.Frame.xy({ 0, 0, 6 })):intersect(ball, 1e-9), 0)
+      hits = ball:intersect(bs.Surface.sphere(bs.Frame.xy({ 0, 0, 6 }), 5), 1e-9)
+      t.eq(#hits, 1)
+      t.eq(hits[1].kind, "circle")
+      t.near(hits[1].radius, 4, 1e-9)
+      hits = bs.Surface.plane(xy):intersect(bs.Surface.plane(xy), 1e-9)
+      t.eq(#hits, 1)
+      t.eq(hits[1].kind, "coincident")
+      t.raises(function() bs.Surface.sphere(xy, -1):intersect(ball, 1e-9) end, "^surface_intersect: ")
+    end)
+
+    t.test("face_geometry_references: distance between chosen faces, edges and vertices", function()
+      local a = bs.Solid.cuboid(2, 2, 2)
+      local b = a:translate(5, 0, 0)
+      local fa, fb = face_toward(a, { 1, 0, 0 }), face_toward(b, { -1, 0, 0 })
+      local d = a:entity_distance("face", fa, b, "face", fb, 1e-6)
+      t.near(d.distance, 3, 1e-6)
+      t.near(d.point_a[1], 1, 1e-9)
+      t.near(d.point_b[1], 4, 1e-9)
+      t.ok(d.parameters_a[1] == d.parameters_a[1], "face parameters")
+      t.eq(d.refined, true)
+      t.near(a:entity_distance("face", fa, a, "face", face_toward(a, { -1, 0, 0 }), 1e-6).distance, 2, 1e-6)
+      local side = line_edge(a, { 1, nan, nan }, { 0, 0, 1 })
+      d = a:entity_distance("edge", side, b, "face", fb, 1e-6)
+      t.near(d.distance, 3, 1e-9)
+      t.ok(d.parameters_a[1] == d.parameters_a[1], "edge parameter")
+      t.near(a:entity_distance("body", 0, b, "body", 0, 1e-6).distance, 3, 1e-6)
+      t.raises(function() a:entity_distance("face", 99, b, "body", 0) end, "^entity_distance: ")
+    end)
+
+    t.test("face_geometry_references: reference planes, axes and points", function()
+      local cube = bs.Solid.cuboid(2, 2, 2)
+      local top = face_toward(cube, { 0, 0, 1 })
+      local e = line_edge(cube, { nan, 1, 1 }, { 1, 0, 0 })
+      local f = cube:frame_at_angle(e, 0, top)
+      t.ok(close(f.z, { 0, 0, 1 }, 1e-12), "frame_at_angle 0")
+      f = cube:frame_at_angle(e, math.pi / 2, top)
+      t.near(math.abs(f.z[2]), 1, 1e-12)
+      t.near(f.origin[2], 1, 1e-12)
+      local tf = cube:frame_tangent(top, { 0.3, 0.2, 5 })
+      t.near(tf.origin[3], 1, 1e-12)
+      t.ok(close(tf.z, { 0, 0, 1 }, 1e-12), "frame_tangent top")
+      local other = line_edge(cube, { nan, -1, 1 }, { 1, 0, 0 })
+      f = cube:frame_through_edges(e, other)
+      t.near(math.abs(f.z[3]), 1, 1e-12)
+      t.near(f.origin[3], 1, 1e-12)
+      t.near(math.abs(cube:frame_normal_to_edge(e, 0.5).z[1]), 1, 1e-12)
+      local ax = bs.Frame.axis_of_planes(bs.Frame.xy({ 0, 0, 1 }), bs.Frame.xz({ 0, 2, 0 }))
+      t.near(ax.position[2], 2, 1e-12)
+      t.near(ax.position[3], 1, 1e-12)
+      t.near(math.abs(ax.direction[1]), 1, 1e-12)
+      t.raises(function() bs.Frame.axis_of_planes(bs.Frame.xy(), bs.Frame.xy({ 0, 0, 1 })) end, "^axis_of_planes: ")
+      t.near(cube:axis_normal(top, { 0.1, 0.1, 9 }).direction[3], 1, 1e-12)
+      local p = bs.Frame.point_three_planes(bs.Frame.xy({ 0, 0, 1 }), bs.Frame.yz({ 2, 0, 0 }), bs.Frame.xz({ 0, 3, 0 }))
+      t.ok(close(p, { 2, 3, 1 }, 1e-12), "point_three_planes")
+      t.ok(close(cube:point_edge_plane(e, bs.Frame.yz({ 0.25, 0, 0 })), { 0.25, 1, 1 }, 1e-12), "point_edge_plane")
+      local across = line_edge(cube, { 1, nan, 1 }, { 0, 1, 0 })
+      t.ok(close(cube:point_edge_edge(e, across, 1e-9), { 1, 1, 1 }, 1e-12), "point_edge_edge")
+      t.raises(function() cube:point_edge_edge(e, other, 1e-9) end, "parallel")
+      local tube = bs.Solid.cylinder(2, 3)
+      local circle
+      for _, edge in ipairs(tube.edge_rows) do
+        if circle == nil and edge.kind == "circle" then circle = edge.index end
+      end
+      t.ok(close(tube:point_centre(circle), { 0, 0 }, 1e-12), "point_centre")
+      t.near(math.abs(tube:axis_of_edge(circle).direction[3]), 1, 1e-12)
+      local tw = index_of(kinds_of(tube), "cylinder")
+      tf = tube:frame_tangent(tw, { 5, 0, 1 })
+      t.near(tf.origin[1], 2, 1e-9)
+      t.ok(close(tf.z, { 1, 0, 0 }, 1e-9), "frame_tangent wall")
+    end)
+  end
+  do
+    -- wrap, Solid:wrapped and mesh_clash: the Python reference's figures.
+    t.test("wrap_mesh_clash: wrap hulls bodies, offset and split", function()
+      local a = bs.Solid.cuboid(1, 1, 1)
+      local b = a:translate(3, 0, 0)
+      t.near(bs.wrap({ a, b }):mass().volume, 4, 1e-9)
+      t.near(bs.wrap({ a, b }, 0.5):mass().volume, 20, 1e-9)
+      t.near(a:wrapped(0.5):mass().volume, 8, 1e-9)
+      local bar_x = bs.Solid.cuboid(3, 1, 1):translate(1.5, 0.5, 0.5)
+      local bar_y = bs.Solid.cuboid(1, 2, 1):translate(0.5, 2, 0.5)
+      t.near(bs.wrap({ bar_x, bar_y }):mass().volume, 7, 1e-9)
+      t.near(bs.wrap({ bar_x, bar_y }, 0, nil, { { { 0, 1, 0 }, { 0, 1, 0 } } }):mass().volume, 5, 1e-9)
+      t.raises(function() bs.wrap({}) end, "^wrap: no bodies")
+      t.raises(function() bs.wrap({ a }, -1) end, "^wrap: offset %-1")
+    end)
+
+    t.test("wrap_mesh_clash: mesh clash reads every field", function()
+      local function box(lo, hi)
+        local points = {}
+        for i = 0, 7 do
+          points[i + 1] = { bit.band(i, 1) ~= 0 and hi[1] or lo[1], bit.band(i, 2) ~= 0 and hi[2] or lo[2], bit.band(i, 4) ~= 0 and hi[3] or lo[3] }
+        end
+        return bs.TriangleMesh.new(points, { { 0, 2, 1 }, { 1, 2, 3 }, { 4, 5, 6 }, { 5, 7, 6 }, { 0, 1, 4 }, { 1, 5, 4 }, { 2, 6, 3 },
+          { 3, 6, 7 }, { 0, 4, 2 }, { 2, 4, 6 }, { 1, 3, 5 }, { 3, 7, 5 } })
+      end
+      local m0, m1 = box({ 0, 0, 0 }, { 1, 1, 1 }), box({ 0.5, 0.5, 0.5 }, { 1.5, 1.5, 1.5 })
+      local rows = bs.mesh_clash({ m0, m1 })
+      t.eq(#rows, 1)
+      t.eq(rows[1].a, 0)
+      t.eq(rows[1].b, 1)
+      t.eq(rows[1].kind, "penetrating")
+      t.near(rows[1].depth, 0.5, 1e-12)
+      t.ok(rows[1].crossings > 0, "crossings")
+      local near = box({ 1.2, 0, 0 }, { 2.2, 1, 1 })
+      rows = bs.mesh_clash({ m0 }, { near }, 0.5)
+      t.eq(#rows, 1)
+      t.eq(rows[1].a, 0)
+      t.eq(rows[1].b, 0)
+      t.eq(rows[1].kind, "too_close")
+      t.near(rows[1].distance, 0.2, 1e-12)
+      t.near(rows[1].on_a[1], 1, 1e-12)
+      t.near(rows[1].on_b[1], 1.2, 1e-12)
+      t.ok(rows[1].triangle_a ~= nil, "triangle_a")
+      t.eq(#bs.mesh_clash({ m0 }, { near }, 0.1), 0)
+      t.eq(#bs.mesh_clash({ m0, m1 }, nil, 0, nil, { { 0, 1 } }), 0)
+      rows = bs.mesh_clash({ box({ 0, 0, 0 }, { 4, 4, 4 }), box({ 1, 1, 1 }, { 2, 2, 2 }) })
+      t.eq(#rows, 1)
+      t.eq(rows[1].kind, "penetrating")
+      t.eq(rows[1].crossings, 0)
+      t.near(rows[1].depth, 2, 1e-12)
+      t.raises(function() bs.mesh_clash({}) end, "^triangle_mesh_clash: an empty set")
+      t.raises(function() bs.mesh_clash({ m0, m1 }, nil, -1) end, "^triangle_mesh_clash: clearance %-1")
+    end)
+  end
+  do
+    -- Topology (shells, loops, coedges, flags) and the B-rep builder (faces, edges, wires, solids
+    -- from faces): the Python reference's figures.
+    local function sorted(list)
+      local out = { unpack(list) }
+      table.sort(out)
+      return out
+    end
+    local function line(a, b) return bs.NurbsCurve.new({ a, b }, 1) end
+    local function contains(list, v)
+      for _, x in ipairs(list) do
+        if x == v then return true end
+      end
+      return false
+    end
+    local function refusal(fn)
+      local ok, err = pcall(fn)
+      t.ok(not ok, "expected a refusal")
+      return tostring(err)
+    end
+
+    t.test("topology_builder", function()
+      -- 1. a plate with a hole
+      local plate = bs.Solid.extrude(bs.Profile.rect(10, 6):with_hole(bs.Profile.circle(1)), XY, 2)
+      local shells = plate.shells
+      t.eq(#shells, 1)
+      t.eq(shells[1].kind, "outer")
+      t.eq(#shells[1].faces, plate.face_count)
+      local top = plate:faces():planar():max(bs.Z):one()
+      local loops = plate:face_loops(top)
+      t.eq(#loops, 2)
+      local kinds, inner, outer = {}, nil, nil
+      for i, l in ipairs(loops) do
+        kinds[i] = l.kind
+        if l.kind == "inner" then inner = l else outer = l end
+      end
+      table.sort(kinds)
+      t.eq(table.concat(kinds, ","), "inner,outer")
+      local holes = plate:edges():inner_loops(bs.Query.faces():planar():max(bs.Z)):all()
+      t.eq(table.concat(sorted(inner.edges), ","), table.concat(holes, ","))
+      t.eq(plate:face_flags(top).cap, "end")
+      t.eq(plate:face_flags(plate:faces():planar():min(bs.Z):one()).cap, "start")
+      t.eq(#plate:faces():cap("any"):all(), 2)
+      t.eq(plate:face_shell(top), 0)
+      local n = #outer.coedges
+      for k, c in ipairs(outer.coedges) do
+        t.ok(c.edge ~= nil, "coedge has an edge")
+        t.eq(c.trim_type, "mated")
+        t.eq(c.end_, outer.coedges[k % n + 1].start)
+      end
+      local e = outer.coedges[1].edge
+      local vs = plate:edge_vertices(e)
+      t.eq(#vs, 2)
+      for _, v in ipairs(vs) do t.ok(contains(plate:vertex_edges(v), e), "vertex_edges holds the edge") end
+      t.eq(plate:edge_flags(e).faces, 2)
+
+      -- 2. a cylinder's side
+      local cyl = bs.Solid.cylinder(1, 2)
+      local side = cyl:faces():cylindrical():one()
+      local f = cyl:face_flags(side)
+      t.eq(f.periodic_u, true)
+      t.near(f.period_u, 2 * pi, 1e-12)
+      t.eq(f.periodic_v, false)
+      t.eq(f.period_v, nil)
+      local seam = false
+      for _, l in ipairs(cyl:face_loops(side)) do
+        for _, c in ipairs(l.coedges) do
+          if c.trim_type == "seam" then seam = true end
+        end
+      end
+      t.ok(seam, "a seam coedge")
+
+      -- 3. a cone's apex
+      local cone = bs.Solid.cone(1, 2)
+      local apex = false
+      for face = 0, cone.face_count - 1 do
+        for _, l in ipairs(cone:face_loops(face)) do
+          for _, c in ipairs(l.coedges) do
+            if c.degenerate and c.trim_type == "singular" and c.edge == nil then apex = true end
+          end
+        end
+      end
+      t.ok(apex, "a singular coedge")
+
+      -- 4. a plane face with a hole, from curves
+      local s2 = math.sqrt(2) / 2
+      local r = 0.5
+      local circle = bs.NurbsCurve.new({ { r, 0, 0 }, { r, r, 0 }, { 0, r, 0 }, { -r, r, 0 }, { -r, 0, 0 }, { -r, -r, 0 },
+        { 0, -r, 0 }, { r, -r, 0 }, { r, 0, 0 } }, 2, { 1, s2, 1, s2, 1, s2, 1, s2, 1 },
+        { 0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1 })
+      local nan = 0 / 0
+      local rect = { line({ -2, -1, 0 }, { 2, -1, 0 }), line({ 2, -1, 0 }, { 2, 1, 0 }), line({ 2, 1, 0 }, { -2, 1, 0 }),
+        line({ -2, 1, 0 }, { -2, -1, 0 }) }
+      local face = bs.Solid.face_from_surface(0, { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, nan, nan }, { rect, { circle } })
+      t.eq(face.face_count, 1)
+      t.near(face:face_area(0).area, 8 - pi / 4, 1e-9 * 8)
+      t.eq(bs.Solid.face_from_surface("plane", { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, nan, nan }, { rect }).face_count, 1)
+
+      -- 5. a cube taken apart and sewn together
+      local box = bs.Solid.cuboid(2, 2, 2)
+      local sheets = {}
+      for fc = 0, box.face_count - 1 do
+        local cs = {}
+        for li, l in ipairs(box:face_loops(fc)) do
+          cs[li] = {}
+          for ci, c in ipairs(l.coedges) do cs[li][ci] = c:curve() end
+        end
+        sheets[fc + 1] = bs.Solid.face_from_face(box, fc, cs)
+      end
+      local rebuilt = bs.Solid.solid_from_faces(sheets)
+      t.eq(rebuilt.face_count, 6)
+      t.eq(#rebuilt:edges():all(), 12)
+      t.eq(rebuilt.vertex_count, 8)
+      t.eq(#rebuilt.shells, 1)
+      t.eq(rebuilt.shells[1].kind, "outer")
+      t.near(rebuilt:mass().volume, 8, 8e-9)
+      t.eq(bs.Solid.shell_from_faces(sheets).face_count, 6)
+
+      -- 6. one face short
+      local short = { unpack(sheets, 1, 5) }
+      t.ok(refusal(function() bs.Solid.solid_from_faces(short) end):find("solid_from_faces: 4 edges are unpaired", 1, true) ~= nil)
+
+      -- 7. wire bodies
+      local wire = bs.Solid.wire_from({ line({ -1, 0, 0 }, { 0, 0, 0 }), line({ 0, 0, 0 }, { 1, 0, 0 }), line({ 0, 0, 0 }, { 0, 1, 0 }) })
+      t.eq(#wire:edges():all(), 3)
+      t.eq(wire.vertex_count, 4)
+      t.eq(#wire.shells, 0)
+      t.eq(wire:edge_flags(0).faces, 0)
+      t.ok(refusal(function() wire:join(box) end):find("a wire body (edges, no faces) cannot take part in a boolean", 1, true) ~= nil)
+      local piece = bs.Solid.edge_from(line({ 0, 0, 0 }, { 4, 0, 0 }), 0.25, 0.75)
+      t.eq(#piece:edges():all(), 1)
+      t.eq(piece.vertex_count, 2)
+
+      -- 8. the query steps, as the kernel writes them
+      local Q = bs.Query
+      local cases = {
+        { Q.edges():inner_loops(Q.faces():planar()), '{"edges":[{"inner_loops":{"faces":[{"kind":"plane"}]}}]}' },
+        { Q.vertices():outer_loop(Q.faces():planar()), '{"vertices":[{"outer_loop":{"faces":[{"kind":"plane"}]}}]}' },
+        { Q.faces():shell("void"), '{"faces":[{"shell":"void"}]}' },
+        { Q.faces():cap("end"), '{"faces":[{"cap":"end"}]}' },
+        { Q.vertices():shell(0), '{"vertices":[{"shell":0}]}' },
+      }
+      for _, case in ipairs(cases) do
+        t.eq(case[1]:to_json(), case[2])
+        t.eq(Q.from_json(case[2]):to_json(), case[2])
+      end
+    end)
+  end
+  do
+    -- Typed attributes on every holder, topology walks and collections, concavity at a parameter,
+    -- face coincidence and mesh topology: the C ABI test's figures (topology_walk_abi.rs).
+    local AV = bs.AttributeValue
+    local function top_of(s) return s:faces():planar():max(bs.Z):one() end
+
+    t.test("typed attributes on every holder", function()
+      local b = bs.Solid.cuboid(1, 2, 3)
+      local s1 = b:with_attribute("mass", AV.number(2.5))
+      t.eq(s1:attribute("mass"), "2.5", "the string reader reads the text form")
+      local v = s1:attribute_value("mass")
+      t.eq(v.kind, "number")
+      t.eq(v.value, 2.5)
+      t.ok(v == AV.number(2.5))
+      local s4 = s1:with_edge_attribute(11, "role", "datum")
+        :with_vertex_attribute(7, "at", AV.point({ 1, 2, 3 }))
+        :with_face_attribute(2, "normal", AV.vector({ 0, 0, 1 }))
+      t.eq(s4:edge_attribute(11, "role"), AV.text("datum"))
+      local at = s4:vertex_attribute(7, "at")
+      t.eq(at.kind, "point")
+      t.eq(at.text, "[1,2,3]")
+      t.ok(at ~= AV.vector({ 1, 2, 3 }), "a point is not a vector")
+      t.eq(s4:face_attribute_value(2, "normal"), AV.vector({ 0, 0, 1 }))
+      t.eq(s4:face_attribute(2, "normal"), "[0,0,1]")
+      t.eq(s4:edge_attribute(0, "role"), nil)
+      local all = s4:edge_attributes(11)
+      t.eq(all.role, AV.text("datum"))
+      t.eq(s4:vertex_attributes(7).at, AV.point({ 1, 2, 3 }))
+      local n = 0
+      for _ in pairs(s4:edge_attributes(0)) do n = n + 1 end
+      t.eq(n, 0)
+      -- the face query reads a text value through the old call too
+      t.eq(b:with_face_attribute(3, "tag", AV.text("x")):face_attribute(3, "tag"), "x")
+      -- the queries read them
+      t.eq(table.concat(s4:edges():has_attribute("role"):all(), ","), "11")
+      t.eq(table.concat(s4:edges():has_attribute("role", "datum"):all(), ","), "11")
+      t.eq(#s4:edges():has_attribute("role", "other"):all(), 0)
+      t.eq(table.concat(s4:edges():has_attribute_matching("role", "da*"):all(), ","), "11")
+      t.eq(table.concat(s4:vertices():has_attribute("at", { 1, 2, 3 }):all(), ","), "7")
+      -- removed
+      local s5 = s4:without_edge_attribute(11, "role"):without_vertex_attribute(7, "at")
+      t.eq(s5:edge_attribute(11, "role"), nil)
+      t.eq(s5:vertex_attribute(7, "at"), nil)
+      -- refusals by name
+      t.raises(function() b:with_edge_attribute(12, "role", "datum") end, "^with_entity_attribute: edge 12 is not one of the solid's 12")
+      t.raises(function() b:with_attribute("m", AV.number(0 / 0)) end, "^AttributeValue.number: ")
+      t.raises(function() b:edge_attribute(0, 3) end, "^edge_attribute: key must be text")
+    end)
+
+    t.test("walks and collections round a box", function()
+      local b = bs.Solid.cuboid(2, 3, 4)
+      local top = top_of(b)
+      t.eq(#b:face_adjacent_faces(top), 4)
+      t.eq(#b:face_edges(top), 4)
+      t.eq(#b:vertex_faces(0), 3)
+      local partners = b:coedge_partners(top, 0, 0)
+      t.eq(#partners, 1)
+      t.ok(partners[1].face ~= top)
+      local back = b:coedge_partners(partners[1].face, partners[1].loop, partners[1].coedge)
+      t.eq(#back, 1)
+      t.eq(back[1].face, top)
+      t.eq(back[1].loop, 0)
+      t.eq(back[1].coedge, 0)
+      t.eq(#b:topology_collect("edge", "solid"), 12, "the solid's edges")
+      t.eq(#b:topology_collect(7, 3, top), 4, "the top's vertices")
+      local coedges = b:topology_collect("coedge", "shell", 0)
+      t.eq(#coedges, 24, "the shell's coedges")
+      t.ok(coedges[1].coedge ~= nil)
+      local loops = b:topology_collect("loop", "lump", 0)
+      t.eq(#loops, 6)
+      for i, l in ipairs(loops) do
+        t.eq(l.face, i - 1)
+        t.eq(l.loop, 0)
+      end
+      t.raises(function() b:topology_collect("face", "edge") end, "^topology_collect: topology: an edge holds no faces")
+      t.raises(function() b:topology_collect(9, 0) end, "^topology_collect: 9 is not a topology kind")
+      t.raises(function() b:topology_collect("ring", 0) end, "ring.* is not a topology kind")
+      t.raises(function() b:face_edges(6) end, "^face_edges: topology: no face 6")
+      -- coincidence
+      local half, far, up = b:translate(1, 0, 0), b:translate(10, 0, 0), b:translate(0, 0, 1)
+      t.eq(b:faces_coincident(top, half, top_of(half)), true)
+      t.eq(b:faces_same_surface(top, far, top_of(far)), true)
+      t.eq(b:faces_coincident(top, far, top_of(far)), false)
+      t.eq(b:faces_same_surface(top, up, top_of(up)), false)
+      t.raises(function() b:faces_coincident(6, half, 0) end, "^faces_coincident: the first face 6 is not one of the solid's 6")
+      -- concavity at a parameter: every box edge is convex, a right angle
+      local c = b.edge_rows[1].curve
+      local kind, angle = b:edge_convexity_at(0, 0.5 * (c.t0 + c.t1))
+      t.eq(kind, "convex")
+      t.near(angle, pi / 2, 1e-6)
+      t.eq(b:edge_is_smooth_manifold(0), false)
+      t.raises(function() b:edge_is_smooth_manifold(12) end, "^edge_is_smooth_manifold: edge 12 of 12")
+    end)
+
+    t.test("mesh topology of an unwelded square and a lone triangle", function()
+      local m = bs.TriangleMesh.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 1, 1, 0 }, { 1, 1, 0 }, { 0, 1, 0 }, { 0, 0, 0 },
+        { 5, 0, 0 }, { 6, 0, 0 }, { 5, 1, 0 } }, { { 0, 1, 2 }, { 3, 4, 5 }, { 6, 7, 8 } })
+      t.eq(#m:topology_vertices(), 7)
+      local of = m:topology_vertex_of()
+      t.eq(#of, 9)
+      t.eq(of[3], of[4])
+      t.eq(of[6], of[1])
+      local edges = m:topology_edges()
+      t.eq(#edges, 8)
+      local diagonal
+      for i, e in ipairs(edges) do
+        if e.count == 2 then diagonal = i - 1 end
+      end
+      t.eq(table.concat(m:edge_triangles(diagonal), ","), "0,1")
+      t.eq(#m:naked_edges(), 7)
+      t.eq(m:disjoint_count(), 2)
+      t.raises(function() m:edge_triangles(8) end, "^triangle_mesh_edge_triangles: edge 8 of 8")
+    end)
+
+    t.test("query steps: within, lines, planes, matching, has_attribute", function()
+      local Q = bs.Query
+      local cases = {
+        { Q.faces():within({ 1, 2, 3 }, 0.5), '{"faces":[{"within":{"to":[1,2,3],"radius":0.5}}]}' },
+        { Q.vertices():contains_point({ 0, 0, 0 }), '{"vertices":[{"within":{"to":[0,0,0],"radius":0}}]}' },
+        { Q.edges():intersects_line({ 0, 0, 0 }, { 0, 0, 1 }), '{"edges":[{"intersects_line":{"origin":[0,0,0],"dir":[0,0,1]}}]}' },
+        { Q.faces():on_axis({ 0, 0, 0 }, { 0, 0, 1 }, 0.01), '{"faces":[{"on_axis":{"origin":[0,0,0],"dir":[0,0,1],"tol":0.01}}]}' },
+        { Q.faces():intersects_plane({ 0, 0, 1 }, { 0, 0, 1 }), '{"faces":[{"intersects_plane":{"origin":[0,0,1],"normal":[0,0,1]}}]}' },
+        { Q.edges():on_plane({ 0, 0, 0 }, { 1, 0, 0 }, 0.5), '{"edges":[{"on_plane":{"origin":[0,0,0],"normal":[1,0,0],"tol":0.5}}]}' },
+        { Q.vertices():in_front_of({ 0, 0, 0 }, { 0, 1, 0 }), '{"vertices":[{"in_front_of":{"origin":[0,0,0],"normal":[0,1,0]}}]}' },
+        { Q.faces():matching(Q.faces():planar()), '{"faces":[{"matching":{"faces":[{"kind":"plane"}]}}]}' },
+        { Q.edges():has_attribute("role"), '{"edges":[{"has_attribute":{"key":"role"}}]}' },
+        { Q.edges():has_attribute("role", "datum"), '{"edges":[{"has_attribute":{"key":"role","value":"datum"}}]}' },
+        { Q.faces():has_attribute("mass", 2.5), '{"faces":[{"has_attribute":{"key":"mass","value":2.5}}]}' },
+        { Q.vertices():has_attribute("at", AV.point({ 1, 2, 3 })), '{"vertices":[{"has_attribute":{"key":"at","value":[1,2,3]}}]}' },
+        { Q.edges():has_attribute_matching("role", "d*"), '{"edges":[{"has_attribute":{"key":"role","pattern":"d*"}}]}' },
+      }
+      for _, case in ipairs(cases) do
+        t.eq(case[1]:to_json(), case[2])
+        t.eq(Q.from_json(case[2]):to_json(), case[2])
+      end
+      t.raises(function() Q.faces():within({ 0, 0, 0 }, -1):to_json() end, "radius must not be negative")
+      t.raises(function() Q.faces():on_plane({ 0, 0, 0 }, { 0, 0, 0 }):to_json() end, "normal must not be zero")
+      t.raises(function() Q.faces():matching(Q.edges()):to_json() end, "needs a query of faces, not edges")
+      t.raises(function() Q.from_json('{"faces":[{"matching":{"edges":[]}}]}') end, "needs a query of faces, not edges")
+      t.raises(function() Q.from_json('{"edges":[{"has_attribute":{"key":"a","value":"x","pattern":"y"}}]}') end, "not both")
+      t.raises(function() Q.from_json('{"edges":[{"intersects_line":{"origin":[0,0,0],"dir":[0,0,0]}}]}') end, '"dir" must not be zero')
+      -- the steps run: the box's top through its centre, the faces round the z axis line
+      local b = bs.Solid.cuboid(2, 2, 2)
+      t.eq(#b:faces():intersects_line({ 0.5, 0.5, 0 }, { 0, 0, 1 }):all(), 2)
+      t.eq(#b:faces():matching(Q.faces():planar():max(bs.Z)):all(), 1)
     end)
   end
 end

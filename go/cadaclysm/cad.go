@@ -20,7 +20,7 @@
 //
 //   - no tag: the single library's full flavour, cadaclysm — what this package and the
 //     kernel's link by default, one library for both;
-//   - cadaclysm_reader: the reader flavour, cadaclysm_reader, for a program that imports
+//   - cadaclysm_formats: the formats flavour, cadaclysm_formats, for a program that imports
 //     this package alone (the kernel package refuses to build under it);
 //   - cadaclysm_separate: the separate cadaclysm_capi of earlier releases (and
 //     cadaclysm_blacksmith for the kernel).
@@ -79,7 +79,7 @@
 // properties to give them.
 package cadaclysm
 
-// The #cgo LDFLAGS lines are in link.go, link_reader.go and link_separate.go, one per
+// The #cgo LDFLAGS lines are in link.go, link_formats.go and link_separate.go, one per
 // build tag (see the package comment). The first -I/-L pair is the SDK checkout's own layout: go/cadaclysm/ sits beside
 // include/ and lib/ at the checkout root, two levels up from this file. The second is
 // this repository's: crates/cadaclysm-capi/examples/go/cadaclysm/ under the crate's own
@@ -480,6 +480,7 @@ type openConfig struct {
 	sourceMetresPerUnit float64
 	lightmapResolution  uint32
 	recognizeTolerance  float64
+	heal                string
 }
 
 // WithLightmapResolution asks for a lightmap atlas that many texels on a side: one chart per
@@ -494,6 +495,17 @@ func WithLightmapResolution(texels uint32) Option {
 // is the usual ask. Meshes are unchanged. A negative, NaN or infinite tolerance makes Open fail.
 func WithRecognizeTolerance(tolerance float64) Option {
 	return func(cfg *openConfig) { cfg.recognizeTolerance = tolerance }
+}
+
+// WithHeal heals every B-rep body the scene hands out (Node.Brep) through this pipeline
+// (OCCT's DE_ShapeFixParameters): JSON, a list of steps or {"name": ..., "steps": [...]},
+// each {"op": ..., parameters} with op one of sew, heal, recognize, convert_to_nurbs,
+// convert_to_revolution and restrict_bsplines -- the same records as the kernel's
+// Solid.Process. Done after WithRecognizeTolerance's recognition where both are set; meshes
+// are unchanged. A body a step refuses is handed out as read. "" (the default) is off; text
+// that does not parse, an unknown operator or parameter makes Open fail.
+func WithHeal(steps string) Option {
+	return func(cfg *openConfig) { cfg.heal = steps }
 }
 
 // WithFormat names the kind of the bytes OpenMemory is given, as an extension would —
@@ -522,7 +534,7 @@ func WithSourceMetresPerUnit(v float64) Option {
 	return func(cfg *openConfig) { cfg.sourceMetresPerUnit = v }
 }
 
-// buildOptions is a CadaclysmOpenOptions built from cfg, minus its schema fields: Open
+// buildOptions is a CadaclysmOpenOptions built from cfg, minus its schema and heal fields: Open
 // and OpenMemory each set those themselves, immediately before the call that reads them,
 // so the C strings backing them stay alive exactly as long as they must.
 func buildOptions(cfg openConfig) C.CadaclysmOpenOptions {
@@ -566,14 +578,26 @@ func schemaList(schema string, opts *C.CadaclysmOpenOptions) (free func()) {
 	}
 }
 
-// openNative calls cadaclysm_open with schema (a file, a directory, or "" for none)
-// wired into opts for the duration of the call. The error carries the library's reason,
+// healSteps wires heal (JSON steps, or "" for none) into opts as a C string, and returns
+// what frees it once the call that reads opts has returned. C memory, as schemaList's list.
+func healSteps(heal string, opts *C.CadaclysmOpenOptions) (free func()) {
+	if heal == "" {
+		return func() {}
+	}
+	cs := C.CString(heal)
+	opts.heal = cs
+	return func() { C.free(unsafe.Pointer(cs)) }
+}
+
+// openNative calls cadaclysm_open with schema (a file, a directory, or "" for none) and
+// heal (JSON steps, or "" for none) wired into opts for the duration of the call. The error carries the library's reason,
 // read here on the thread the call ran on; Open reports it rather than reading again.
-func openNative(path, schema string, opts C.CadaclysmOpenOptions) (*C.CadaclysmScene, error) {
+func openNative(path, schema, heal string, opts C.CadaclysmOpenOptions) (*C.CadaclysmScene, error) {
 	defer pin()()
 	cp := C.CString(path)
 	defer C.free(unsafe.Pointer(cp))
 	defer schemaList(schema, &opts)()
+	defer healSteps(heal, &opts)()
 	p := C.cadaclysm_open(cp, &opts)
 	if p == nil {
 		// The library's own message alone, as Python's f"{path.name}: {_last_error()}";
@@ -607,7 +631,7 @@ func Open(path string, opts ...Option) (*Scene, error) {
 	// declares, which is the only authority on the matter.
 	if cfg.schema != "" {
 		if info, err := os.Stat(cfg.schema); err == nil && info.IsDir() {
-			handle, oerr := openNative(path, cfg.schema, buildOptions(cfg))
+			handle, oerr := openNative(path, cfg.schema, cfg.heal, buildOptions(cfg))
 			if oerr != nil {
 				return nil, &CadaclysmError{Message: fmt.Sprintf("%s: %s", label, oerr)}
 			}
@@ -625,7 +649,7 @@ func Open(path string, opts ...Option) (*Scene, error) {
 	}
 	var last error
 	for _, candidate := range candidates {
-		handle, oerr := openNative(path, candidate, buildOptions(cfg))
+		handle, oerr := openNative(path, candidate, cfg.heal, buildOptions(cfg))
 		if oerr == nil {
 			return &Scene{handle: handle, label: label, path: path, schemaPath: candidate, convention: cfg.convention}, nil
 		}
@@ -655,6 +679,7 @@ func OpenMemory(data []byte, name string, opts ...Option) (*Scene, error) {
 	format = strings.TrimPrefix(format, ".")
 	options := buildOptions(cfg)
 	defer schemaList(cfg.schema, &options)()
+	defer healSteps(cfg.heal, &options)()
 	cf := C.CString(format)
 	defer C.free(unsafe.Pointer(cf))
 	var dataPtr *C.uint8_t
@@ -2282,6 +2307,228 @@ func (s *Scene) copyPose(ptr *C.CadaclysmPose) *Pose {
 	}
 }
 
+// ---- PMI ---------------------------------------------------------------------------------
+
+// Pmi is one item of the file's PMI: a datum, datum target, dimension, geometric
+// tolerance, note or surface finish, or drawn presentation that presents none of them.
+// From Scene.Pmi; copied out of the scene when that is read, so it outlives the scene.
+type Pmi struct {
+	// Index is its position in Scene.Pmi.
+	Index uint32
+	// Kind is "datum", "datum_target", "dimension", "tolerance", "note", "surface_finish"
+	// or "graphical".
+	Kind string
+	// Type is a tolerance's class ("flatness", "position", ...) or a dimension's
+	// ("diameter", "linear_distance", ...); "" where the kind has no subtype.
+	Type string
+	// Name is the file's own name for it, "" where it gives none.
+	Name string
+	// Label is a datum's letter ("A") or a datum target's id ("A1"); "" otherwise.
+	Label string
+	// Text is a note's text, or anything else the file says about the item in words.
+	Text string
+	// Callout is the item as a drawing writes it, with the standard symbols.
+	Callout string
+	// Value is a dimension's nominal or a tolerance's zone, in document length units
+	// (radians for an angular dimension), or nil where the file gives none.
+	Value *float64
+	// Lower and Upper are a dimension's signed deviations from the nominal, or nil.
+	Lower, Upper *float64
+	// Fit is a limits-and-fits class ("H7", "g6"), "" where there is none.
+	Fit string
+	// Modifiers are its modifiers: "M", "L", "P", ... and words for the rest
+	// ("all_around", "basic", "diameter_zone", ...).
+	Modifiers []string
+	// Datums is a tolerance's datum reference frame, in compartment order.
+	Datums []PmiDatum
+	// Targets is what it annotates, sorted and without repeats.
+	Targets []PmiTarget
+	// Polylines is its drawn presentation, points in the document's coordinates.
+	Polylines [][][3]float64
+	// UnitSize is a per-unit tolerance's unit, in document length units: the length its zone
+	// holds over, or, per unit area, a square's side, a rectangle's first side, a circle's
+	// diameter; nil for a zone over the whole feature. The callout writes it after the zone
+	// ("⏥ 0.05/25×25").
+	UnitSize *float64
+	// UnitSecondSize is a rectangular unit area's second side, or nil.
+	UnitSecondSize *float64
+	// UnitArea is the unit area: "square", "rectangular" or "circular"; "" for a unit length
+	// or no unit.
+	UnitArea string
+}
+
+// PmiView is one saved view of the file: a named camera and the PMI items it shows. From
+// Scene.PmiViews; copied out of the scene when that is read, so it outlives the scene.
+type PmiView struct {
+	// Index is its position in Scene.PmiViews.
+	Index uint32
+	// Name is the file's name for it ("MBD_A"), "" where it gives none.
+	Name string
+	// Eye is where the camera stands, in document coordinates.
+	Eye [3]float64
+	// Direction is the unit vector it looks along; Up the unit vector up on the screen.
+	Direction, Up [3]float64
+	// Perspective is true for a central projection, false for a parallel one.
+	Perspective bool
+	// ViewPlaneDistance runs from the eye to the view plane, where the view window is
+	// WindowWidth by WindowHeight -- all in document length units.
+	ViewPlaneDistance, WindowWidth, WindowHeight float64
+	// FrontClip and BackClip are the clipping planes' distances from the eye, nil where the
+	// view does not clip.
+	FrontClip, BackClip *float64
+	// ClipPlanes are the view's section planes: the model is shown only behind every one.
+	// Empty for a view that does not cut.
+	ClipPlanes []PmiClipPlane
+	// Items are the indices into Scene.Pmi of the items the view shows, ascending.
+	Items []uint32
+}
+
+// PmiClipPlane is a saved view's section plane: a point on it and its unit normal, in
+// document coordinates. The view keeps the model on the side the normal points away from.
+type PmiClipPlane struct {
+	Point, Normal [3]float64
+}
+
+// PmiDatum is one compartment of a tolerance's datum reference frame: a letter ("A") or a
+// common datum ("A-B"), with its modifiers.
+type PmiDatum struct {
+	Label     string
+	Modifiers []string
+}
+
+// PmiTarget is one element a Pmi annotates: the node's index (scene.Nodes()), Element
+// "face", "edge" or "body", Index the face's position among the node's B-rep faces or the
+// B-rep's id for the edge (0 for the body), and Side 0, or 1 for the second side of a
+// location dimension, which runs from side 0 to side 1.
+type PmiTarget struct {
+	Node    uint32
+	Element string
+	Index   uint32
+	Side    uint32
+}
+
+var pmiElements = [...]string{"face", "edge", "body"}
+
+func pmiNumber(v C.double) *float64 {
+	if math.IsNaN(float64(v)) {
+		return nil
+	}
+	f := float64(v)
+	return &f
+}
+
+func (s *Scene) pmiItem(i uint32) Pmi {
+	h, at := s.h(), C.uint32_t(i)
+	p := Pmi{
+		Index:   i,
+		Kind:    C.GoString(C.cadaclysm_pmi_kind_name(h, at)),
+		Type:    C.GoString(C.cadaclysm_pmi_type(h, at)),
+		Name:    C.GoString(C.cadaclysm_pmi_name(h, at)),
+		Label:   C.GoString(C.cadaclysm_pmi_label(h, at)),
+		Text:    C.GoString(C.cadaclysm_pmi_text(h, at)),
+		Callout: C.GoString(C.cadaclysm_pmi_callout(h, at)),
+		Value:   pmiNumber(C.cadaclysm_pmi_value(h, at)),
+		Lower:   pmiNumber(C.cadaclysm_pmi_lower(h, at)),
+		Upper:   pmiNumber(C.cadaclysm_pmi_upper(h, at)),
+		Fit:     C.GoString(C.cadaclysm_pmi_fit(h, at)),
+	}
+	p.Modifiers = []string{}
+	for m := C.uint32_t(0); m < C.cadaclysm_pmi_modifier_count(h, at); m++ {
+		p.Modifiers = append(p.Modifiers, C.GoString(C.cadaclysm_pmi_modifier(h, at, m)))
+	}
+	p.Datums = []PmiDatum{}
+	for d := C.uint32_t(0); d < C.cadaclysm_pmi_datum_count(h, at); d++ {
+		modifiers := []string{}
+		if joined := C.GoString(C.cadaclysm_pmi_datum_modifiers(h, at, d)); joined != "" {
+			modifiers = strings.Split(joined, ",")
+		}
+		p.Datums = append(p.Datums, PmiDatum{Label: C.GoString(C.cadaclysm_pmi_datum_label(h, at, d)), Modifiers: modifiers})
+	}
+	p.Targets = []PmiTarget{}
+	for k := C.uint32_t(0); k < C.cadaclysm_pmi_target_count(h, at); k++ {
+		var node, element, index, side C.uint32_t
+		if !bool(C.cadaclysm_pmi_target(h, at, k, &node, &element, &index, &side)) || int(element) >= len(pmiElements) {
+			continue
+		}
+		p.Targets = append(p.Targets, PmiTarget{Node: uint32(node), Element: pmiElements[element], Index: uint32(index), Side: uint32(side)})
+	}
+	p.Polylines = [][][3]float64{}
+	for k := C.uint32_t(0); k < C.cadaclysm_pmi_polyline_count(h, at); k++ {
+		n := C.cadaclysm_pmi_polyline(h, at, k, nil, 0)
+		points := make([][3]float64, n)
+		if n > 0 {
+			C.cadaclysm_pmi_polyline(h, at, k, (*C.double)(unsafe.Pointer(&points[0][0])), n)
+		}
+		p.Polylines = append(p.Polylines, points)
+	}
+	p.UnitSize = pmiNumber(C.cadaclysm_pmi_unit_size(h, at))
+	p.UnitSecondSize = pmiNumber(C.cadaclysm_pmi_unit_second_size(h, at))
+	p.UnitArea = C.GoString(C.cadaclysm_pmi_unit_area(h, at))
+	return p
+}
+
+// Pmi is the file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+// presentation -- in the reader's order; empty for a file that carries none.
+func (s *Scene) Pmi() []Pmi {
+	h := s.h()
+	n := uint32(C.cadaclysm_pmi_count(h))
+	out := make([]Pmi, 0, n)
+	// The kind code is -1 past the end: an item the count promised and the scene does not
+	// answer ends the list rather than reading as empty strings.
+	for i := uint32(0); i < n && C.cadaclysm_pmi_kind(h, C.uint32_t(i)) >= 0; i++ {
+		out = append(out, s.pmiItem(i))
+	}
+	return out
+}
+
+// PmiViews is the file's saved views -- named cameras, each showing some of Pmi -- in the
+// file's order; empty for a file that carries none.
+func (s *Scene) PmiViews() []PmiView {
+	h := s.h()
+	n := uint32(C.cadaclysm_pmi_view_count(h))
+	out := make([]PmiView, 0, n)
+	for i := uint32(0); i < n; i++ {
+		at := C.uint32_t(i)
+		var camera [14]C.double
+		// false past the end: a view the count promised and the scene does not answer ends
+		// the list.
+		if !bool(C.cadaclysm_pmi_view_camera(h, at, &camera[0])) {
+			break
+		}
+		v := PmiView{
+			Index:             i,
+			Name:              C.GoString(C.cadaclysm_pmi_view_name(h, at)),
+			Eye:               [3]float64{float64(camera[0]), float64(camera[1]), float64(camera[2])},
+			Direction:         [3]float64{float64(camera[3]), float64(camera[4]), float64(camera[5])},
+			Up:                [3]float64{float64(camera[6]), float64(camera[7]), float64(camera[8])},
+			Perspective:       C.cadaclysm_pmi_view_perspective(h, at) == 1,
+			ViewPlaneDistance: float64(camera[9]),
+			WindowWidth:       float64(camera[10]),
+			WindowHeight:      float64(camera[11]),
+			FrontClip:         pmiNumber(camera[12]),
+			BackClip:          pmiNumber(camera[13]),
+			ClipPlanes:        []PmiClipPlane{},
+			Items:             []uint32{},
+		}
+		for k := C.uint32_t(0); k < C.cadaclysm_pmi_view_clip_plane_count(h, at); k++ {
+			var plane [6]C.double
+			if !bool(C.cadaclysm_pmi_view_clip_plane(h, at, k, &plane[0])) {
+				break
+			}
+			v.ClipPlanes = append(v.ClipPlanes, PmiClipPlane{
+				Point:  [3]float64{float64(plane[0]), float64(plane[1]), float64(plane[2])},
+				Normal: [3]float64{float64(plane[3]), float64(plane[4]), float64(plane[5])},
+			})
+		}
+		for k := C.uint32_t(0); k < C.cadaclysm_pmi_view_item_count(h, at); k++ {
+			v.Items = append(v.Items, uint32(C.cadaclysm_pmi_view_item(h, at, k)))
+		}
+		out = append(out, v)
+	}
+	runtime.KeepAlive(s)
+	return out
+}
+
 // ---- breps -------------------------------------------------------------------------------
 
 // Brep is a body's exact B-rep -- the trimmed surfaces its mesh is cut from -- shared with
@@ -3118,7 +3365,7 @@ type FemMesh struct {
 	//
 	// **And it is which contract the census is reporting under**: see OpenEdges.
 	FromMesh bool
-	// MinAngle is the smallest interior angle of any triangle, in degrees. There is always
+	// MinAngle is the smallest interior angle of any triangle, in radians. There is always
 	// one: a body that meshed to no triangles is a refusal, not a mesh.
 	MinAngle float64
 	// WorstTriangle is the triangle with that angle, as an index into Triangles.
@@ -4689,15 +4936,15 @@ const (
 	SvgIso
 )
 
-// svgViewAngles is (azimuth, elevation) degrees for each SvgView.
+// svgViewAngles is (azimuth, elevation) radians for each SvgView (iso: -50° and 28°).
 var svgViewAngles = map[SvgView][2]float64{
-	SvgFront:  {-90, 0},
-	SvgBack:   {90, 0},
-	SvgLeft:   {180, 0},
+	SvgFront:  {-math.Pi / 2, 0},
+	SvgBack:   {math.Pi / 2, 0},
+	SvgLeft:   {math.Pi, 0},
 	SvgRight:  {0, 0},
-	SvgTop:    {-90, 90},
-	SvgBottom: {-90, -90},
-	SvgIso:    {-50, 28},
+	SvgTop:    {-math.Pi / 2, math.Pi / 2},
+	SvgBottom: {-math.Pi / 2, -math.Pi / 2},
+	SvgIso:    {-50 * math.Pi / 180, 28 * math.Pi / 180},
 }
 
 // SvgOptions is how an SVG drawing is made — the camera in the viewer's words, the
@@ -4711,15 +4958,16 @@ var svgViewAngles = map[SvgView][2]float64{
 type SvgOptions struct {
 	// View fills Azimuth/Elevation unless they are set directly. Default SvgIso.
 	View SvgView
-	// Azimuth overrides View's, degrees about the up axis from +X: -90 looks from -Y,
+	// Azimuth overrides View's, radians about the up axis from +X: -π/2 looks from -Y,
 	// the front. nil keeps View's own.
 	Azimuth *float64
-	// Elevation overrides View's, degrees above the horizon. nil keeps View's own.
+	// Elevation overrides View's, radians above the horizon. nil keeps View's own.
 	Elevation *float64
 	// Up is "y" or "z"; "" keeps the scene's own convention — Unity and YUp default to
 	// "y", every other convention to "z".
 	Up string
-	// Fov is the vertical field of view in degrees; 0 (the default) is orthographic.
+	// Fov is the vertical field of view in radians (1° to 179°); 0 (the default) is
+	// orthographic.
 	Fov float64
 	// Width, Height are the page's viewBox, page units; 0 is 1000.
 	Width, Height float64

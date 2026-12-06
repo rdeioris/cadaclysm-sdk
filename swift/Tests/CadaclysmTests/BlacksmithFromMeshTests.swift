@@ -29,8 +29,8 @@ final class BlacksmithFromMeshTests: XCTestCase {
         XCTAssertEqual(r, FromMeshReport(closed: true, faces: 6, edges: 12, vertices: 8, holes: 0, boundaryEdges: 0,
                                          nonManifoldEdges: 0, flipped: 0, dropped: 0, planes: 6, cylinders: 0, cones: 0,
                                          spheres: 0, tori: 0), "prismatic by default: no curved faces")
-        XCTAssertEqual(try cube.faces, 6)
-        XCTAssertEqual(try cube.edges.count, 12)
+        XCTAssertEqual(try cube.faceCount, 6)
+        XCTAssertEqual(try cube.edgeRows.count, 12)
         let cubeMass: Mass = try cube.mass()
         XCTAssertEqual(cubeMass.volume, 1, accuracy: 1e-9)
         let (_, p) = try Solid.fromMesh(cubePositions, cubeTriangles, mode: .planes)
@@ -39,7 +39,7 @@ final class BlacksmithFromMeshTests: XCTestCase {
         let (faceted, f) = try Solid.fromMesh(cubePositions, cubeTriangles, angleTolerance: .nan, mode: .faceted)
         XCTAssertTrue(f.closed)
         XCTAssertEqual([f.faces, f.edges, f.vertices, f.planes], [12, 18, 8, 0])
-        XCTAssertEqual(try faceted.faces, 12)
+        XCTAssertEqual(try faceted.faceCount, 12)
         let facetedMass: Mass = try faceted.mass()
         XCTAssertEqual(facetedMass.volume, 1, accuracy: 1e-9)
     }
@@ -48,7 +48,7 @@ final class BlacksmithFromMeshTests: XCTestCase {
         let (sheet, r) = try Solid.fromMesh(cubePositions, Array(cubeTriangles.dropFirst()))
         XCTAssertFalse(r.closed)
         XCTAssertEqual([r.holes, r.boundaryEdges, r.nonManifoldEdges], [1, 3, 0])
-        XCTAssertEqual(try sheet.faces, 6, "the open bottom is still one plane's face, less a triangle")
+        XCTAssertEqual(try sheet.faceCount, 6, "the open bottom is still one plane's face, less a triangle")
     }
 
     func testBadMeshesAreRefusedByName() throws {

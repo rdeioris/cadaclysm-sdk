@@ -58,18 +58,18 @@ final class KernelFileTests: XCTestCase {
         let scene = try Cadaclysm.open(path)
         let node = try XCTUnwrap(scene.placements.map { $0.geometry }.first { $0.brep != nil })
         let part = try Solid.fromNode(scene, node)
-        XCTAssertEqual(try part.faces, try original.faces)
+        XCTAssertEqual(try part.faceCount, try original.faceCount)
         try assertSameBounds(part, original)
-        XCTAssertEqual(try Solid.fromNode(scene, node, placed: false).faces, try original.faces)
+        XCTAssertEqual(try Solid.fromNode(scene, node, placed: false).faceCount, try original.faceCount)
         // The same body by index, and the scene can go first: the brep lives on.
         let again = try Solid.fromNode(scene, node.index)
         scene.close()
-        XCTAssertEqual(try again.faces, try original.faces)
+        XCTAssertEqual(try again.faceCount, try original.faceCount)
         try assertSameBounds(again, original)
         XCTAssertTrue(try again.isWatertight() && again.manifold.isClosed)
         // A solid like any other: cut it, and write it back out.
         let cut = try part.cut(try Solid.cylinder(2, 20).translate(-30, 0, -5))
-        XCTAssertGreaterThan(try cut.faces, try part.faces)
+        XCTAssertGreaterThan(try cut.faceCount, try part.faceCount)
         XCTAssertTrue(try cut.stepText().hasPrefix("ISO-10303-21;"))
     }
 
@@ -103,9 +103,9 @@ final class KernelFileTests: XCTestCase {
     func testOpenReadsAPartFileAsItsSolid() throws {
         let (original, path) = try writtenPlate()
         let part = try Solid.open(path)
-        XCTAssertEqual(try part.faces, try original.faces)
+        XCTAssertEqual(try part.faceCount, try original.faceCount)
         try assertSameBounds(part, original)
-        XCTAssertEqual(try Solid.openAll(path).map { try $0.faces }, [try original.faces])
+        XCTAssertEqual(try Solid.openAll(path).map { try $0.faceCount }, [try original.faceCount])
         let missing = directory.appendingPathComponent("missing.stp").path
         XCTAssertTrue(refusal { _ = try Solid.open(missing) }?.hasPrefix("open: ") ?? false)
         // A flat OpenSCAD sheet draws no solid; a cube is one exact solid of volume 1000.
@@ -134,12 +134,13 @@ final class KernelFileTests: XCTestCase {
         try Blacksmith.writeStep(path, [one, two])
         let solids = try Solid.openAll(path)
         XCTAssertEqual(solids.count, 2)
-        XCTAssertEqual(refusal { _ = try Solid.open(path) },
-                       "open: two.stp holds 2 bodies: pass body: (0 to 1), or use Solid.openAll")
+        let whole = try Solid.open(path)
+        XCTAssertEqual(try whole.lumps().count, 2, "several bodies open as their compound")
+        XCTAssertEqual(try whole.faceCount, try one.faceCount + 6)
         XCTAssertEqual(refusal { _ = try Solid.open(path, body: 99) }, "open: two.stp has no body 99: it holds 2")
         let second = try Solid.open(path, body: 1)
         try assertSameBounds(second, two)
-        XCTAssertEqual(try second.faces, 6)
+        XCTAssertEqual(try second.faceCount, 6)
         // By index is the same node as by `Node`, body for body.
         let scene = try Cadaclysm.open(path)
         defer { scene.close() }
@@ -149,15 +150,14 @@ final class KernelFileTests: XCTestCase {
         for node in bodies {
             let byIndex = try Solid.fromNode(scene, node.index)
             try assertSameBounds(byIndex, try Solid.fromNode(scene, node))
-            faces.insert(try byIndex.faces)
+            faces.insert(try byIndex.faceCount)
         }
-        XCTAssertEqual(faces, [try one.faces, 6])
+        XCTAssertEqual(faces, [try one.faceCount, 6])
     }
 
     func testEveryBodyIsWhereTheFileDrawsIt() throws {
         // One block placed four times -- as defined, rotated, scaled, mirrored -- which Rhino's
-        // SAT export bakes into four bodies; the .3dm keeps the placements, and the scale is
-        // one a brep cannot follow.
+        // SAT export bakes into four bodies; the .3dm keeps the placements.
         let sat = fixtures.appendingPathComponent("block-instances.sat").path
         let rhino = fixtures.appendingPathComponent("block-instances.3dm").path
         guard FileManager.default.fileExists(atPath: sat), FileManager.default.fileExists(atPath: rhino) else {
@@ -171,10 +171,23 @@ final class KernelFileTests: XCTestCase {
             return sums.map { (v: Double) -> Double in (v / 2 * 1e6).rounded() / 1e6 }
         })
         XCTAssertEqual(centres.count, 4, "each body where it is drawn")
-        XCTAssertEqual(refusal { _ = try Solid.open(sat) }?.hasPrefix("open: block-instances.sat holds 4 bodies"), true)
+        XCTAssertEqual(try Solid.open(sat).lumps().count, 4, "several bodies open as their compound")
         try assertSameBounds(try Solid.open(sat, body: 1), solids[1])
-        let scaled = refusal { _ = try Solid.openAll(rhino) } ?? ""
-        XCTAssertTrue(scaled.hasPrefix("open: ") && scaled.contains("scales or shears"), scaled)
+        // The scale is baked into the body (`BRepTools_PurgeLocations`): each of the .3dm's four
+        // bodies comes out where Rhino's SAT export baked it, with its volume.
+        let rounded = { (s: Solid) throws -> Double in ((try s.mass() as Mass).volume * 1e3).rounded() / 1e3 }
+        let placed = try Solid.openAll(rhino)
+        XCTAssertEqual(placed.count, 4)
+        XCTAssertEqual(try placed.map(rounded).sorted(), try solids.map(rounded).sorted())
+        let satBounds = try solids.map { s -> [Double] in
+            let (lo, hi) = try s.bounds
+            return [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+        }
+        for s in placed {
+            let (lo, hi) = try s.bounds
+            let b = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z]
+            XCTAssertTrue(satBounds.contains { sb in zip(sb, b).allSatisfy { abs($0 - $1) <= 1e-3 } }, "\(b)")
+        }
         // Opened in another convention, a moved node's transform is not in the brep's axes.
         let step = fixtures.appendingPathComponent("block-instances.stp").path
         guard FileManager.default.fileExists(atPath: step) else { throw XCTSkip("block-instances.stp is not to hand") }
@@ -184,7 +197,7 @@ final class KernelFileTests: XCTestCase {
             node.brep != nil && node.transform != (0..<4).map { i in (0..<4).map { j in i == j ? 1.0 : 0.0 } }
         })
         XCTAssertEqual(refusal { _ = try Solid.fromNode(scene, moved) }?.hasPrefix("from_node: placed=True needs"), true)
-        XCTAssertGreaterThan(try Solid.fromNode(scene, moved, placed: false).faces, 0)
+        XCTAssertGreaterThan(try Solid.fromNode(scene, moved, placed: false).faceCount, 0)
     }
 
     /// Crossings through the kernel's own open of a file: `samples/dented-box.stp` is a closed
@@ -211,7 +224,7 @@ final class KernelFileTests: XCTestCase {
         let node = try XCTUnwrap(scene.nodes.first { $0.brep != nil })
         XCTAssertTrue(node.canMesh)
         let back = try Solid.fromNode(scene, node)
-        XCTAssertEqual(try back.faces, try original.faces)
+        XCTAssertEqual(try back.faceCount, try original.faceCount)
         try assertSameBounds(back, original)
         let named = try original.toScene(schema: try Blacksmith.defaultSchema())
         defer { named.close() }

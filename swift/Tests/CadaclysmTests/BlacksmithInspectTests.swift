@@ -25,7 +25,7 @@ private let half: Double = 0.5
 private func topFace(_ solid: Solid) throws -> Int {
     var best = 0
     var z = -Double.infinity
-    for f in 0..<(try solid.faces) {
+    for f in 0..<(try solid.faceCount) {
         let h = try solid.faceInnerPoint(f).point.z
         if h > z { best = f; z = h }
     }
@@ -41,7 +41,7 @@ private func boredCube() throws -> Solid {
 
 /// The first face of `solid` with a finite smallest radius.
 private func curvedFace(_ solid: Solid) throws -> Int {
-    for f in 0..<(try solid.faces) {
+    for f in 0..<(try solid.faceCount) {
         let r = try solid.faceMinimumRadius(f).radius
         if r < Double.infinity { return f }
     }
@@ -83,7 +83,7 @@ final class BlacksmithInspectTests: XCTestCase {
 
     func testAPointOnAnEdgeAndItsParameter() throws {
         let cube = try Solid.cuboid(two, two, two)
-        let edge = try cube.edges[0]
+        let edge = try cube.edgeRows[0]
         let mid = try cube.edgeInnerPoint(edge)
         XCTAssertTrue(mid.on)
         XCTAssertEqual(mid.distance, 0)
@@ -104,9 +104,9 @@ final class BlacksmithInspectTests: XCTestCase {
     func testEdgeConvexityOnABoxAndAPocket() throws {
         let cube = try Solid.cuboid(two, two, two)
         XCTAssertEqual(try cube.edgesConvexity(), Array(repeating: "convex", count: 12))
-        XCTAssertEqual(try cube.convexEdges(), Array(0..<12))
-        XCTAssertEqual(try cube.concaveEdges(), [])
-        let c = try cube.edgeConvexity(try cube.edges[3], angularTolerance: 0)
+        XCTAssertEqual(try cube.edges().convex().all(), Array(0..<12))
+        XCTAssertEqual(try cube.edges().concave().all(), [])
+        let c = try cube.edgeConvexity(try cube.edgeRows[3], angularTolerance: 0)
         XCTAssertEqual(c.kind, "convex")
         XCTAssertEqual(c.samples, 16)
         XCTAssertEqual(c.angleMin, halfPi, accuracy: 1e-12)
@@ -116,7 +116,7 @@ final class BlacksmithInspectTests: XCTestCase {
         let pw: Double = 20, pd: Double = 10, ph: Double = 8, plift: Double = 6
         let block = try Solid.cuboid(w, d, h).translate(0, 0, lift)
         let pocketed = try block.cut(try Solid.cuboid(pw, pd, ph).translate(0, 0, plift))
-        XCTAssertEqual(try pocketed.concaveEdges().count, 8)
+        XCTAssertEqual(try pocketed.edges().concave().all().count, 8)
         XCTAssertTrue(refusal { _ = try cube.edgesConvexity(angularTolerance: -0.1) }?
             .hasPrefix("edges_convexity: the angular tolerance -0.1 is not in [0, pi/2)") ?? false)
         XCTAssertTrue(refusal { _ = try cube.edgeConvexity(12) }?.hasPrefix("edge_convexity: edge 12 of 12") ?? false)
@@ -126,10 +126,10 @@ final class BlacksmithInspectTests: XCTestCase {
         let cube = try Solid.cuboid(two, two, two)
         XCTAssertEqual(try cube.tangentFaceGroups(), (0..<6).map { [$0] })
         XCTAssertEqual(try cube.tangentFaces(2), [2])
-        XCTAssertEqual(try cube.tangentEdges(try cube.edges[4]), [4])
+        XCTAssertEqual(try cube.tangentEdges(try cube.edgeRows[4]), [4])
         let radius: Double = 0.3
         let rounded = try cube.fillet(Array(0..<12), radius)
-        let n = try rounded.faces
+        let n = try rounded.faceCount
         XCTAssertEqual(try rounded.tangentFaceGroups(), [Array(0..<n)])
         XCTAssertEqual(try rounded.tangentFaces(0).sorted(), Array(0..<n))
         XCTAssertTrue(refusal { _ = try cube.tangentFaces(6) }?.hasPrefix("tangent_faces: face 6 of 6") ?? false)
@@ -142,7 +142,7 @@ final class BlacksmithInspectTests: XCTestCase {
         let angles = try (0..<6).map { try cube.angleTo("face", 0, cube, "face", $0).angle }.sorted()
         let want: [Double] = [0, halfPi, halfPi, halfPi, halfPi, Double.pi]
         for (a, b) in zip(angles, want) { XCTAssertEqual(a, b, accuracy: 1e-12) }
-        let a = try cube.angleTo("edge", try cube.edges[0], cube, "face", 0)
+        let a = try cube.angleTo("edge", try cube.edgeRows[0], cube, "face", 0)
         XCTAssertEqual(a.kind, "line_plane")
         // A cylinder's axis to its cap: square.
         let one: Double = 1, three: Double = 3

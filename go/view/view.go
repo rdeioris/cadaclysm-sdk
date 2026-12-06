@@ -1,6 +1,8 @@
 // Package view draws through a view library -- one that implements cadaclysm_view.h --
-// opened at run time: the terminal (cadaclysm_terminal) by default, the GPU window
-// (cadaclysm_view, on wgpu) after UseWgpu, any other with Use(path) or CADACLYSM_VIEW.
+// opened at run time: by default the GPU window (cadaclysm_view, on wgpu) on Windows where it
+// is found, else the terminal (cadaclysm_terminal), and elsewhere the terminal, else the GPU
+// window; the GPU window after UseWgpu, the terminal after UseTerminal, any other with
+// Use(path) or CADACLYSM_VIEW.
 // Nothing of it is linked; a program that draws only meshes, lines, curves or images loads
 // neither the reader nor the kernel. Python's cadaclysm.view, in Go.
 //
@@ -122,6 +124,9 @@ static bool cv_size(const CvlTable *t, CadaclysmView *v, uint32_t *w, uint32_t *
 static bool cv_image(const CvlTable *t, CadaclysmView *v, uint8_t *rgba, size_t n) { return t->image(v, rgba, n); }
 static uint32_t cv_show(const CvlTable *t, CadaclysmView *v, void *scene) { return t->show(v, (const CadaclysmScene *)scene); }
 static bool cv_remove(const CvlTable *t, CadaclysmView *v, uint32_t item) { return t->remove(v, item); }
+static uint32_t cv_item_count(const CvlTable *t, CadaclysmView *v) { return t->item_count(v); }
+static uint32_t cv_items(const CvlTable *t, CadaclysmView *v, uint32_t *out, uint32_t capacity) { return t->items(v, out, capacity); }
+static bool cv_set_grid_style(const CvlTable *t, CadaclysmView *v, uint32_t axes, double step, double extent, uint32_t fit) { return t->set_grid_style(v, axes, step, extent, fit); }
 static bool cv_set_surfaces(const CvlTable *t, CadaclysmView *v, uint32_t s) { return t->set_surfaces(v, s); }
 static void cv_orbit(const CvlTable *t, CadaclysmView *v, float dx, float dy) { t->orbit(v, dx, dy); }
 static void cv_pan(const CvlTable *t, CadaclysmView *v, float dx, float dy) { t->pan(v, dx, dy); }
@@ -147,6 +152,20 @@ static bool cv_set_viewport_clip_mode(const CvlTable *t, CadaclysmView *v, uint3
 static uint32_t cv_viewport_clip_mode(const CvlTable *t, CadaclysmView *v, uint32_t vp) { return t->viewport_clip_mode(v, vp); }
 static bool cv_set_textures(const CvlTable *t, CadaclysmView *v, bool on) { return t->set_textures(v, on); }
 static bool cv_textures(const CvlTable *t, CadaclysmView *v) { return t->textures(v); }
+static uint32_t cv_show_pmi(const CvlTable *t, CadaclysmView *v, uint32_t i, const float *rgb) { return t->show_pmi(v, i, rgb); }
+static bool cv_hide_pmi(const CvlTable *t, CadaclysmView *v, uint32_t i) { return t->hide_pmi(v, i); }
+static uint32_t cv_pmi_at(const CvlTable *t, CadaclysmView *v, uint32_t picked, uint32_t segment, uint32_t *scene) { return t->pmi_at(v, picked, segment, scene); }
+static bool cv_set_pmi_highlight(const CvlTable *t, CadaclysmView *v, uint32_t i, uint32_t pmi, const float *rgb) { return t->set_pmi_highlight(v, i, pmi, rgb); }
+static uint32_t cv_show_instances(const CvlTable *t, CadaclysmView *v, uint32_t source, const double *m, uint32_t n, const float *rgb) { return t->show_instances(v, source, m, n, rgb); }
+static bool cv_set_instances(const CvlTable *t, CadaclysmView *v, uint32_t i, const double *m, uint32_t n, const float *rgb) { return t->set_instances(v, i, m, n, rgb); }
+static int64_t cv_instance_count(const CvlTable *t, CadaclysmView *v, uint32_t i) { return t->instance_count(v, i); }
+static bool cv_set_look(const CvlTable *t, CadaclysmView *v, uint32_t i, uint32_t material, float opacity) { return t->set_look(v, i, material, opacity); }
+static uint32_t cv_show_decal(const CvlTable *t, CadaclysmView *v, uint32_t target, const CadaclysmViewDecal *d) { return t->show_decal(v, target, d); }
+static bool cv_set_material(const CvlTable *t, CadaclysmView *v, uint32_t i, const char *wgsl, const char *reflection, const char *values) { return t->set_material(v, i, wgsl, reflection, values); }
+static bool cv_set_material_value(const CvlTable *t, CadaclysmView *v, uint32_t i, const char *name, const float *value, uint32_t n) { return t->set_material_value(v, i, name, value, n); }
+static bool cv_set_material_texture(const CvlTable *t, CadaclysmView *v, uint32_t i, const char *name, const uint8_t *bytes, size_t len) { return t->set_material_texture(v, i, name, bytes, len); }
+static bool cv_set_samples(const CvlTable *t, CadaclysmView *v, uint32_t n) { return t->set_samples(v, n); }
+static uint32_t cv_samples(const CvlTable *t, CadaclysmView *v) { return t->samples(v); }
 static bool cv_set_lod(const CvlTable *t, CadaclysmView *v, const CadaclysmViewLod *l) { return t->set_lod(v, l); }
 static uint32_t cv_wake_ms(const CvlTable *t, CadaclysmView *v) { return t->wake_ms(v); }
 static bool cv_set_node_visible(const CvlTable *t, CadaclysmView *v, uint32_t i, uint32_t n, bool on) { return t->set_node_visible(v, i, n, on); }
@@ -156,6 +175,8 @@ static bool cv_set_viewports(const CvlTable *t, CadaclysmView *v, const Cadaclys
 static bool cv_frame_node(const CvlTable *t, CadaclysmView *v, uint32_t i, uint32_t n) { return t->frame_node(v, i, n); }
 static void cv_set_double_click_frames(const CvlTable *t, CadaclysmView *v, bool on) { t->set_double_click_frames(v, on); }
 static bool cv_focus(const CvlTable *t, CadaclysmView *v, const float *p) { return t->focus(v, p); }
+static bool cv_look_at(const CvlTable *t, CadaclysmView *v, uint32_t vp, const double *eye, const double *target, const float *up) { return t->look_at(v, vp, eye, target, up); }
+static bool cv_looking_at(const CvlTable *t, CadaclysmView *v, uint32_t vp, double *eye, double *target, float *up) { return t->looking_at(v, vp, eye, target, up); }
 static uint32_t cv_navigation(const CvlTable *t, CadaclysmView *v) { return t->navigation(v); }
 static bool cv_pick_result(const CvlTable *t, CadaclysmView *v, CadaclysmViewPick *p) { return t->pick_result(v, p); }
 static void cv_look(const CvlTable *t, CadaclysmView *v, float dx, float dy) { t->look(v, dx, dy); }
@@ -183,6 +204,14 @@ static double cv_timeline_duration(const CvlTable *t, CadaclysmView *v) { return
 static bool cv_timeline_playing(const CvlTable *t, CadaclysmView *v) { return t->timeline_playing(v); }
 static size_t cv_timeline_status(const CvlTable *t, CadaclysmView *v, char *s, size_t n) { return t->timeline_status(v, s, n); }
 static uint32_t cv_show_curves(const CvlTable *t, CadaclysmView *v, const float *b, uint32_t n, const float *rgb) { return t->show_curves(v, b, n, rgb); }
+static uint32_t cv_show_nurbs(const CvlTable *t, CadaclysmView *v, const uint32_t *degrees, const uint32_t *counts, uint32_t n,
+                              const double *controls, const double *knots, const float *rgb) {
+    return t->show_nurbs(v, degrees, counts, n, controls, knots, rgb);
+}
+static uint32_t cv_show_profiles(const CvlTable *t, CadaclysmView *v, const double *beziers, uint32_t n, const uint32_t *segments,
+                                 const uint32_t *counts, uint32_t profiles, const float *rgb) {
+    return t->show_profiles(v, beziers, n, segments, counts, profiles, rgb);
+}
 static uint32_t cv_show_image(const CvlTable *t, CadaclysmView *v, const CadaclysmViewImage *i) { return t->show_image(v, i); }
 static uint32_t cv_show_overlay(const CvlTable *t, CadaclysmView *v, const CadaclysmViewOverlay *o) { return t->show_overlay(v, o); }
 static uint32_t cv_show_overlay_image(const CvlTable *t, CadaclysmView *v, const CadaclysmViewOverlayImage *o) { return t->show_overlay_image(v, o); }
@@ -251,6 +280,7 @@ static int cv_rig(CvlTable *t, const char *name, void *fn) {
 import "C"
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"image"
@@ -478,8 +508,30 @@ func find(stem, variable, what string, dirs []string) (string, error) {
 	return C.GoString(&out[0]), nil
 }
 
+// findEither is cvl_find_either, the default's search: with `windows` the wgpu library first,
+// else the terminal first, each falling back to the other where the search did not find it.
+func findEither(windows bool, terminalStem, terminalVariable, wgpuStem, wgpuVariable string, dirs []string) (string, error) {
+	ts, tv, ws, wv := C.CString(terminalStem), C.CString(terminalVariable), C.CString(wgpuStem), C.CString(wgpuVariable)
+	defer C.free(unsafe.Pointer(ts))
+	defer C.free(unsafe.Pointer(tv))
+	defer C.free(unsafe.Pointer(ws))
+	defer C.free(unsafe.Pointer(wv))
+	array, free := cStrings(dirs)
+	defer free()
+	w := C.int(0)
+	if windows {
+		w = 1
+	}
+	var out [C.CVL_PATH]C.char
+	var msg [C.CVL_ERROR]C.char
+	if C.cvl_find_either(w, ts, tv, ws, wv, array, C.size_t(len(dirs)), &out[0], C.CVL_PATH, &msg[0], C.CVL_ERROR) == 0 {
+		return "", refused(C.GoString(&msg[0]))
+	}
+	return C.GoString(&out[0]), nil
+}
+
 // checkABI is cvl_check_abi, which every open runs on the library's answer first: nil for
-// 1.33 or a later 1.x, else the refusal naming `path`.
+// 1.37 or a later 1.x, else the refusal naming `path`.
 func checkABI(version uint32, path string) error {
 	cp := C.CString(path)
 	defer C.free(unsafe.Pointer(cp))
@@ -543,7 +595,8 @@ func Use(which string) (*Library, error) {
 }
 
 // Current is the library in use: the last Use*; else CADACLYSM_VIEW ("terminal", "wgpu" or
-// a file); else the terminal. A failure is not remembered.
+// a file); else on Windows the GPU window where it is found, else the terminal; elsewhere the
+// terminal, else the GPU window. A failure is not remembered.
 func Current() (*Library, error) { return choose("", false) }
 
 // ---- views -----------------------------------------------------------------------------
@@ -607,6 +660,10 @@ type Pick struct {
 	Segment       uint32
 	HasSegment    bool
 	DistancePx    float32
+	// T (1.36): on a show_nurbs curve, the curve parameter at the hit; HasT is false on any
+	// other hit (T is then 0).
+	HasT bool
+	T    float64
 }
 
 // segmentOf is a pick's segment and whether it has one: none for UINT32_MAX.
@@ -628,13 +685,16 @@ func pickOf(p *C.CadaclysmViewPick) Pick {
 	out.ViewportLabel = int32(p.viewport_label)
 	out.Segment, out.HasSegment = segmentOf(p.segment)
 	out.DistancePx = float32(p.distance_px)
+	if p.has_t != 0 {
+		out.HasT, out.T = true, float64(p.t)
+	}
 	return out
 }
 
 // eventPickOf is pickOf for an input event's pick (CadaclysmViewEventPick, the 1.26 layout;
 // the label is the event's own pick_viewport_label, 1.28, and the segment and distance its
 // pick_segment and pick_distance_px, 1.30).
-func eventPickOf(p *C.CadaclysmViewEventPick, label C.int32_t, segment C.uint32_t, distance C.float) Pick {
+func eventPickOf(p *C.CadaclysmViewEventPick, label C.int32_t, segment C.uint32_t, distance C.float, hasT C.uint32_t, t C.double) Pick {
 	out := Pick{Item: uint32(p.item), Node: uint32(p.node), Face: uint32(p.face), Clicks: uint32(p.clicks)}
 	if p.has_point != 0 {
 		out.HasPoint = true
@@ -644,6 +704,9 @@ func eventPickOf(p *C.CadaclysmViewEventPick, label C.int32_t, segment C.uint32_
 	out.ViewportLabel = int32(label)
 	out.Segment, out.HasSegment = segmentOf(segment)
 	out.DistancePx = float32(distance)
+	if hasT != 0 {
+		out.HasT, out.T = true, float64(t)
+	}
 	return out
 }
 
@@ -697,7 +760,7 @@ func (k SnapKind) String() string {
 // edge's unit Tangent there, a circular edge's Axis and Radius (zeros otherwise), DistancePx
 // from the cursor, and Clicks: 0 for View.Snap and a hover, 1 for a click's snap, 2 for a
 // double click's. 1.30: Label is a SnapPoint's label, else the kind's name; when Locked,
-// LockedAngle is the lock's angle in degrees (0..360) where SetSnapBase turned the point (0
+// LockedAngle is the lock's angle in radians (0..2π) where SetSnapBase turned the point (0
 // otherwise); Guides[:GuideCount] are 0 to 2 guides, each its start and end in world
 // coordinates (alignment guides, or the lock's ray), the rest zero. Every field is a value,
 // so two snaps compare with ==.
@@ -828,8 +891,8 @@ func (n Navigation) String() string {
 	return "orbit"
 }
 
-// Camera is where Run or View left the camera (Azimuth and Elevation as ShowOptions takes
-// them), and what was last clicked (nil: nothing).
+// Camera is where Run or View left the camera (Azimuth and Elevation in radians, as
+// ShowOptions takes them), and what was last clicked (nil: nothing).
 type Camera struct {
 	Eye, Target, Up    [3]float32
 	Orthographic       bool
@@ -942,7 +1005,7 @@ func inputEventOf(raw *C.CadaclysmViewInputEvent, yUp bool) (InputEvent, error) 
 		e.Width, e.Height = uint32(raw.width), uint32(raw.height)
 	case InputEventPick:
 		if raw.pick.item != 0 || raw.pick_viewport_label >= 0 {
-			pick := eventPickOf(&raw.pick, raw.pick_viewport_label, raw.pick_segment, raw.pick_distance_px)
+			pick := eventPickOf(&raw.pick, raw.pick_viewport_label, raw.pick_segment, raw.pick_distance_px, raw.pick_has_t, raw.pick_t)
 			e.Pick = &pick
 		}
 	case InputEventSnap:
@@ -1286,6 +1349,13 @@ func floats(s []float32) *C.float {
 	return (*C.float)(unsafe.Pointer(&s[0]))
 }
 
+func doubles(s []float64) *C.double {
+	if len(s) == 0 {
+		return &standInF64[0]
+	}
+	return (*C.double)(unsafe.Pointer(&s[0]))
+}
+
 func uint32s(s []uint32) *C.uint32_t {
 	if len(s) == 0 {
 		return &standInU32[0]
@@ -1320,15 +1390,9 @@ func (v *View) ShowSolid(s Solid, tolerance float64, rgb Colour, options ...Soli
 	if len(options) == 1 {
 		o = options[0]
 	}
-	material := C.uint32_t(C.CADACLYSM_VIEW_MATERIAL_DEFAULT)
-	if o.Material != "" {
-		m, ok := map[string]C.uint32_t{"default": C.CADACLYSM_VIEW_MATERIAL_DEFAULT, "plastic": C.CADACLYSM_VIEW_MATERIAL_PLASTIC,
-			"metal": C.CADACLYSM_VIEW_MATERIAL_METAL, "matte": C.CADACLYSM_VIEW_MATERIAL_MATTE, "paint": C.CADACLYSM_VIEW_MATERIAL_PAINT,
-			"brushed": C.CADACLYSM_VIEW_MATERIAL_BRUSHED, "glass": C.CADACLYSM_VIEW_MATERIAL_GLASS}[o.Material]
-		if !ok {
-			return nil, fmt.Errorf("material: %q is not \"default\", \"plastic\", \"metal\", \"matte\", \"paint\", \"brushed\" or \"glass\"", o.Material)
-		}
-		material = m
+	material, err := materialCode(o.Material)
+	if err != nil {
+		return nil, err
 	}
 	if o.Material == "" && o.Opacity == nil && o.Faces == nil {
 		c, err := v.paintFor("cadaclysm_view_show_solid", rgb, false)
@@ -1357,6 +1421,21 @@ func (v *View) ShowSolid(s Solid, tolerance float64, rgb Colour, options ...Soli
 	}, s)
 }
 
+// materialCode is a material's CADACLYSM_VIEW_MATERIAL_* code: "default" (also ""),
+// "plastic", "metal", "matte", "paint", "brushed" or "glass".
+func materialCode(name string) (C.uint32_t, error) {
+	if name == "" {
+		return C.CADACLYSM_VIEW_MATERIAL_DEFAULT, nil
+	}
+	m, ok := map[string]C.uint32_t{"default": C.CADACLYSM_VIEW_MATERIAL_DEFAULT, "plastic": C.CADACLYSM_VIEW_MATERIAL_PLASTIC,
+		"metal": C.CADACLYSM_VIEW_MATERIAL_METAL, "matte": C.CADACLYSM_VIEW_MATERIAL_MATTE, "paint": C.CADACLYSM_VIEW_MATERIAL_PAINT,
+		"brushed": C.CADACLYSM_VIEW_MATERIAL_BRUSHED, "glass": C.CADACLYSM_VIEW_MATERIAL_GLASS}[name]
+	if !ok {
+		return 0, fmt.Errorf("material: %q is not \"default\", \"plastic\", \"metal\", \"matte\", \"paint\", \"brushed\" or \"glass\"", name)
+	}
+	return m, nil
+}
+
 // ShowScene shows a reader scene by handle. The item keeps the scene reachable;
 // Scene.Close removes it first.
 func (v *View) ShowScene(s Scene) (*Item, error) {
@@ -1373,16 +1452,41 @@ func (v *View) ShowScene(s Scene) (*Item, error) {
 
 // Mesh is plain triangles: Positions three floats a point, Indices three a triangle,
 // Normals (empty: none) one a position, Edges (empty: none) two points a segment, RGB a
-// Colour (nil: the library's default). Copied before ShowMesh returns.
+// Colour (nil: the library's default). Material and Opacity (view ABI 1.40) are its look, as
+// Item.SetLook takes them: "" and nil leave the library's default material, opaque. Copied
+// before ShowMesh returns.
 type Mesh struct {
 	Positions, Normals []float32
 	Indices            []uint32
 	Edges              []float32
 	RGB                Colour
+	Material           string
+	Opacity            *float32
 }
 
-// ShowMesh shows plain triangles.
+// ShowMesh shows plain triangles. A Material or an Opacity is set with SetLook right after the
+// show; where the library refuses it the item is removed and its refusal returned.
 func (v *View) ShowMesh(m Mesh) (*Item, error) {
+	if m.Material != "" || m.Opacity != nil {
+		material, err := materialCode(m.Material)
+		if err != nil {
+			return nil, err
+		}
+		opacity := float32(1)
+		if m.Opacity != nil {
+			opacity = *m.Opacity
+		}
+		m.Material, m.Opacity = "", nil
+		item, err := v.ShowMesh(m)
+		if err != nil {
+			return nil, err
+		}
+		if err := item.setLook(material, opacity); err != nil {
+			_ = item.Remove()
+			return nil, err
+		}
+		return item, nil
+	}
 	if len(m.Positions)%3 != 0 {
 		return nil, refused(fmt.Sprintf("positions is three numbers a point, not %d", len(m.Positions)))
 	}
@@ -1437,6 +1541,182 @@ func (v *View) ShowMesh(m Mesh) (*Item, error) {
 		raw.rgb = rgb
 	}
 	return v.add("cadaclysm_view_show_mesh", func() C.uint32_t { return C.cv_show_mesh(v.lib.t, v.handle, &raw) }, nil)
+}
+
+// instanceColours is ShowInstances' colours as the library takes them: nil for none, else
+// three floats an instance, a nil Colour's first one -1 (none: the item's colour).
+func (v *View) instanceColours(colours []Colour, n int) ([]C.float, error) {
+	if colours == nil {
+		return nil, nil
+	}
+	if len(colours) != n {
+		return nil, refused(fmt.Sprintf("instances: %d colours for %d placements", len(colours), n))
+	}
+	out := make([]C.float, 0, 3*n)
+	for _, c := range colours {
+		p, err := v.lib.paint(c)
+		if err != nil {
+			return nil, err
+		}
+		if p == nil {
+			out = append(out, -1, 0, 0)
+		} else {
+			out = append(out, p[0], p[1], p[2])
+		}
+	}
+	return out, nil
+}
+
+// instances is placements and colours as the C calls take them: the placements' first double,
+// their count and the colours' first float (nil for none), after v's refusal.
+func (v *View) instances(call string, placements [][16]float64, colours []Colour) (*C.double, C.uint32_t, *C.float, error) {
+	if err := v.refusal(call); err != nil {
+		return nil, 0, nil, err
+	}
+	n, err := count(len(placements), "instances")
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	rgb, err := v.instanceColours(colours, len(placements))
+	if err != nil {
+		return nil, 0, nil, err
+	}
+	p := &standInF64[0]
+	if len(placements) > 0 {
+		p = (*C.double)(unsafe.Pointer(&placements[0][0]))
+	}
+	var c *C.float
+	if rgb != nil {
+		c = &standInF32[0]
+		if len(rgb) > 0 {
+			c = &rgb[0]
+		}
+	}
+	return p, n, c, nil
+}
+
+// ShowInstances draws source's triangles at each placement as one new item (view ABI 1.40):
+// one tessellation however many instances draw it. A placement is a column-major 4x4, world
+// from the source's own coordinates (the source's own placement is not applied). Colours is
+// nil for none, else one Colour an instance, a nil one for none (the item's colour, else the
+// source's). The source's material and opacity (SetLook) are the instances'; the source stays
+// shown. The library refuses a source with no triangles, a placement not finite or not
+// invertible, and a view library that draws no instances (the terminal, the render view
+// library), in its own words.
+func (v *View) ShowInstances(source *Item, placements [][16]float64, colours []Colour) (*Item, error) {
+	if source == nil || source.view != v {
+		return nil, refused("ShowInstances: source is nil or not an item of this view")
+	}
+	p, n, c, err := v.instances("cadaclysm_view_show_instances", placements, colours)
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.KeepAlive(placements)
+	return v.add("cadaclysm_view_show_instances", func() C.uint32_t {
+		return C.cv_show_instances(v.lib.t, v.handle, C.uint32_t(source.id), p, n, c)
+	}, nil)
+}
+
+// A decal's projections (view ABI 1.40), DecalOptions.Projection.
+const (
+	DecalPlanar      = "planar"      // straight along the normal of the image's plane
+	DecalCylindrical = "cylindrical" // wrapped around an axis
+)
+
+// A decal's modes (view ABI 1.40), DecalOptions.Mode.
+const (
+	DecalOverlay = "overlay" // printed over the faces, by its alpha
+	DecalReplace = "replace" // in place of the triangles it covers, a texel under half alpha a hole
+)
+
+// DecalOptions is how ShowDecal lays an image (view ABI 1.40), in the target's own
+// coordinates. Projection: "planar" (also "") or "cylindrical". Centre: the image's centre
+// (cylindrical: a point on the axis level with it). Right and Up: planar, the image's x and y
+// (y made square to x); cylindrical, the axis (the image's y along it) and the direction from
+// the axis towards the image's centre -- Axis and Towards name them too, and win when
+// non-zero. Width and Height: the image's size in model units (cylindrical: across is the arc
+// length at the surface). Depth (planar): only surface within Depth/2 of the image's plane
+// takes it; 0, any. Mode: "overlay" (also "") or "replace". Repeat: how often the image
+// repeats across and up its rectangle, 0 read as 1. Faces: the target's face numbers (as a
+// pick answers) that take it, nil for every face.
+type DecalOptions struct {
+	Projection           string
+	Centre, Right, Up    [3]float64
+	Axis, Towards        [3]float64
+	Width, Height, Depth float64
+	Mode                 string
+	Repeat               [2]float32
+	Faces                []uint32
+}
+
+// ShowDecal lays image (encoded PNG, JPEG, WebP or KTX2 bytes) on target's faces as a new
+// item (view ABI 1.40): the image a base-colour texture in the target's material. The decal
+// takes the target's placement, visibility and layer, and goes when the target goes. An
+// unknown Projection or Mode is refused before C; the library refuses an empty or unreadable
+// image, a size or axis that makes no rectangle, a target with no surface or nothing of it
+// under the rectangle, and a view library that draws no decals, in its own words.
+func (v *View) ShowDecal(target *Item, image []byte, o DecalOptions) (*Item, error) {
+	if target == nil || target.view != v {
+		return nil, refused("ShowDecal: target is nil or not an item of this view")
+	}
+	raw := C.CadaclysmViewDecal{}
+	raw.size = C.uint32_t(unsafe.Sizeof(raw))
+	switch o.Projection {
+	case "", DecalPlanar:
+		raw.projection = C.CADACLYSM_VIEW_DECAL_PLANAR
+	case DecalCylindrical:
+		raw.projection = C.CADACLYSM_VIEW_DECAL_CYLINDRICAL
+	default:
+		return nil, refused(fmt.Sprintf("ShowDecal projection '%s': 'planar' or 'cylindrical'", o.Projection))
+	}
+	switch o.Mode {
+	case "", DecalOverlay:
+		raw.mode = C.CADACLYSM_VIEW_DECAL_OVERLAY
+	case DecalReplace:
+		raw.mode = C.CADACLYSM_VIEW_DECAL_REPLACE
+	default:
+		return nil, refused(fmt.Sprintf("ShowDecal mode '%s': 'overlay' or 'replace'", o.Mode))
+	}
+	n, err := count(len(image), "decal image")
+	if err != nil {
+		return nil, err
+	}
+	faces, err := count(len(o.Faces), "decal faces")
+	if err != nil {
+		return nil, err
+	}
+	right, up := o.Right, o.Up
+	if o.Axis != ([3]float64{}) {
+		right = o.Axis
+	}
+	if o.Towards != ([3]float64{}) {
+		up = o.Towards
+	}
+	for k := 0; k < 3; k++ {
+		raw.centre[k], raw.right[k], raw.up[k] = C.double(o.Centre[k]), C.double(right[k]), C.double(up[k])
+	}
+	raw.width, raw.height, raw.depth = C.double(o.Width), C.double(o.Height), C.double(o.Depth)
+	raw.repeat[0], raw.repeat[1] = C.float(o.Repeat[0]), C.float(o.Repeat[1])
+	// The struct is Go memory handed to C: every Go pointer in it is pinned for the call.
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	raw.image = &standInU8[0]
+	if len(image) > 0 {
+		pin.Pin(&image[0])
+		raw.image = (*C.uint8_t)(unsafe.Pointer(&image[0]))
+	}
+	raw.image_len = n
+	if o.Faces != nil {
+		raw.faces = &standInU32[0]
+		if len(o.Faces) > 0 {
+			pin.Pin(&o.Faces[0])
+			raw.faces = (*C.uint32_t)(unsafe.Pointer(&o.Faces[0]))
+		}
+		raw.face_count = faces
+	}
+	return v.add("cadaclysm_view_show_decal", func() C.uint32_t {
+		return C.cv_show_decal(v.lib.t, v.handle, C.uint32_t(target.id), &raw)
+	}, nil)
 }
 
 // ShowLines shows segments, six floats (two points) each; rgb a Colour, nil the default.
@@ -1524,7 +1804,7 @@ func (v *View) ShowPoints(positions []float32, rgb Colour, sizePx float32) (*Ite
 }
 
 // A tool as the machining view takes it: Shape is "flat", "ball", "drill", "vbit" or
-// "bullnose"; Angle is a V-bit's included angle, CornerRadius a bull-nose's; FluteLength 0 is
+// "bullnose"; Angle is a V-bit's included angle in radians, CornerRadius a bull-nose's; FluteLength 0 is
 // not given.
 type MachiningTool struct {
 	Number                                     uint32
@@ -1783,6 +2063,118 @@ func (v *View) ShowCurves(beziers []float32, rgb Colour) (*Item, error) {
 	}, nil)
 }
 
+// ShowProfiles draws profiles exact as their curves in their plane at z = 0: one item in
+// rgb (nil: the curve colour).
+func (v *View) ShowProfiles(profiles []Profile, rgb Colour) (*Item, error) {
+	if len(profiles) == 0 {
+		return nil, refused("show_profiles: no profiles")
+	}
+	var beziers []float64
+	var segments, counts []uint32
+	for _, p := range profiles {
+		if isNilProfile(p) {
+			return nil, refused("show_profiles: a profile, not nil")
+		}
+		b, err := p.ProfileBeziers()
+		if err != nil {
+			return nil, err
+		}
+		seg, err := p.ProfileBezierSegments()
+		if err != nil {
+			return nil, err
+		}
+		if len(seg)*16 != len(b) {
+			return nil, refused(fmt.Sprintf("show_profiles: %d Bezier segment indices for %d Beziers", len(seg), len(b)/16))
+		}
+		beziers = append(beziers, b...)
+		segments = append(segments, seg...)
+		counts = append(counts, uint32(len(seg)))
+	}
+	n, err := count(len(segments), "show_profiles")
+	if err != nil {
+		return nil, err
+	}
+	c, err := v.paintFor("cadaclysm_view_show_profiles", rgb, false)
+	if err != nil {
+		return nil, err
+	}
+	b := doubles(beziers)
+	return v.add("cadaclysm_view_show_profiles", func() C.uint32_t {
+		return C.cv_show_profiles(v.lib.t, v.handle, b, n, uint32s(segments), uint32s(counts), C.uint32_t(len(counts)), c)
+	}, nil)
+}
+
+// NurbsCurve is a NURBS curve ShowNurbs draws: a *blacksmith.NurbsCurve. Degree, ControlPoints
+// (x, y, z), Weights (one a control point) and Knots (the full vector, control points +
+// degree + 1 of them) are read when it is shown.
+type NurbsCurve interface {
+	Degree() (int, error)
+	ControlPoints() ([][3]float64, error)
+	Weights() ([]float64, error)
+	Knots() ([]float64, error)
+}
+
+// isNilCurve is whether c is nil, or a nil pointer in the interface.
+func isNilCurve(c NurbsCurve) bool {
+	return c == nil || reflect.ValueOf(c).Kind() == reflect.Pointer && reflect.ValueOf(c).IsNil()
+}
+
+// ShowNurbs draws NURBS curves exact: one item in rgb (nil: the curve colour). A pick on it
+// answers node (the curve's index in curves), segment (its Bezier piece) and t, the curve's
+// parameter at the hit.
+func (v *View) ShowNurbs(curves []NurbsCurve, rgb Colour) (*Item, error) {
+	if len(curves) == 0 {
+		return nil, refused("ShowNurbs: no curves")
+	}
+	var degrees, counts []uint32
+	var controls, knots []float64
+	for _, c := range curves {
+		if isNilCurve(c) {
+			return nil, refused("ShowNurbs takes NURBS curves")
+		}
+		degree, err := c.Degree()
+		if err != nil {
+			return nil, err
+		}
+		points, err := c.ControlPoints()
+		if err != nil {
+			return nil, err
+		}
+		weights, err := c.Weights()
+		if err != nil {
+			return nil, err
+		}
+		k, err := c.Knots()
+		if err != nil {
+			return nil, err
+		}
+		if degree < 0 || int64(degree) > math.MaxUint32 || len(weights) != len(points) {
+			return nil, refused(fmt.Sprintf("ShowNurbs: degree %d with %d control points and %d weights", degree, len(points), len(weights)))
+		}
+		if len(k) != len(points)+degree+1 {
+			return nil, refused(fmt.Sprintf("ShowNurbs: degree %d with %d control points needs %d knots, not %d", degree, len(points), len(points)+degree+1, len(k)))
+		}
+		degrees = append(degrees, uint32(degree))
+		counts = append(counts, uint32(len(points)))
+		for i, p := range points {
+			controls = append(controls, p[0], p[1], p[2], weights[i])
+		}
+		knots = append(knots, k...)
+	}
+	n, err := count(len(curves), "ShowNurbs")
+	if err != nil {
+		return nil, err
+	}
+	col, err := v.paintFor("cadaclysm_view_show_nurbs", rgb, false)
+	if err != nil {
+		return nil, err
+	}
+	cp, kp := doubles(controls), doubles(knots)
+	return v.add("cadaclysm_view_show_nurbs", func() C.uint32_t {
+		return C.cv_show_nurbs(v.lib.t, v.handle, uint32s(degrees), uint32s(counts), n, cp, kp, col)
+	}, nil)
+}
+
 // ShowImage shows an RGBA8 picture of width x height pixels (exactly width * height * 4
 // bytes, rows from the top) on the quad corners: bottom-left, bottom-right, top-right,
 // top-left.
@@ -1836,7 +2228,13 @@ const (
 // Beziers in its own xy (16 numbers a curve, its holes included), Colour its own colour.
 type Profile interface {
 	ProfileBeziers() ([]float64, error)
+	ProfileBezierSegments() ([]uint32, error)
 	Colour() ([3]float64, bool, error)
+}
+
+// isNilProfile is whether p is nil, or a nil pointer in the interface.
+func isNilProfile(p Profile) bool {
+	return p == nil || reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil()
 }
 
 // OverlayStyle is how ShowOverlay draws a shape. A profile is a sketch, so it draws as its
@@ -1908,7 +2306,7 @@ func (v *View) ShowOverlayProfiles(shapes []Profile, anchor Anchor, x, y float32
 	var beziers []float32
 	var own *[4]C.float
 	for _, p := range shapes {
-		if p == nil || reflect.ValueOf(p).Kind() == reflect.Pointer && reflect.ValueOf(p).IsNil() {
+		if isNilProfile(p) {
 			return nil, refused("show_overlay: a profile, not nil")
 		}
 		b, err := p.ProfileBeziers()
@@ -2612,6 +3010,143 @@ func (i *Item) SetFinish(finish string) error {
 	})
 }
 
+// SetLook shades the item in a material -- "default" (also ""), "plastic", "metal", "matte",
+// "paint", "brushed" or "glass" -- at opacity 0..1 (1 opaque) (view ABI 1.40): any shaded
+// item, a mesh, a scene, a solid or an instanced item. The opacity scales the alphas the item
+// was shown with. Uploads again, as a show does. An unknown material is refused before C; the
+// library refuses an item that is not shaded (an overlay, an image, a text, points), an
+// opacity outside 0..1, and the render view library all but the default material, opaque.
+func (i *Item) SetLook(material string, opacity float32) error {
+	m, err := materialCode(material)
+	if err != nil {
+		return err
+	}
+	return i.setLook(m, opacity)
+}
+
+func (i *Item) setLook(material C.uint32_t, opacity float32) error {
+	return i.ok("cadaclysm_view_set_look", func(v *View) C.bool {
+		return C.cv_set_look(v.lib.t, v.handle, C.uint32_t(i.id), material, C.float(opacity))
+	})
+}
+
+// SetMaterial draws the item through a compiled (shadewire) material (view ABI 1.41), in place
+// of its own colour and finish: wgsl and reflection as shadewire writes them for the WGSL
+// target, values its uniforms by name (a colour3 three numbers, a float one; nil for none),
+// then each of textures (the reflection's file for it, or its index as "0", to an encoded PNG,
+// JPEG, WebP or KTX2; nil for none) given in its own SetMaterialTexture, in name order; until
+// then they sample white. wgsl "" draws the item as before. The library refuses a reflection or
+// a value that does not fit, a contract version it does not read, and (the terminal and render
+// view libraries) every material, in its own words.
+func (i *Item) SetMaterial(wgsl, reflection string, values map[string][]float32, textures map[string][]byte) error {
+	if wgsl == "" {
+		return i.ok("cadaclysm_view_set_material", func(v *View) C.bool {
+			return C.cv_set_material(v.lib.t, v.handle, C.uint32_t(i.id), nil, nil, nil)
+		})
+	}
+	if strings.ContainsRune(wgsl, 0) || strings.ContainsRune(reflection, 0) {
+		return &Error{Message: "material: a NUL character cannot be passed (the C string ends there)"}
+	}
+	var cvalues *C.char
+	if len(values) > 0 {
+		for name, numbers := range values {
+			for _, x := range numbers {
+				if math.IsNaN(float64(x)) || math.IsInf(float64(x), 0) {
+					return &Error{Message: fmt.Sprintf("material value %q: not a finite number", name)}
+				}
+			}
+		}
+		text, err := json.Marshal(values)
+		if err != nil {
+			return &Error{Message: "material values: " + err.Error(), err: err}
+		}
+		cvalues = C.CString(string(text))
+		defer C.free(unsafe.Pointer(cvalues))
+	}
+	cw, cr := C.CString(wgsl), C.CString(reflection)
+	defer C.free(unsafe.Pointer(cw))
+	defer C.free(unsafe.Pointer(cr))
+	if err := i.ok("cadaclysm_view_set_material", func(v *View) C.bool {
+		return C.cv_set_material(v.lib.t, v.handle, C.uint32_t(i.id), cw, cr, cvalues)
+	}); err != nil {
+		return err
+	}
+	names := make([]string, 0, len(textures))
+	for name := range textures {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
+		if err := i.SetMaterialTexture(name, textures[name]); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SetMaterialValue sets one uniform of the item's material (view ABI 1.41): a float one number,
+// a colour3 three -- the pipeline kept, only its block written, what a slider drives. The
+// library refuses an item with no material and a name the material has not (naming those it
+// has).
+func (i *Item) SetMaterialValue(name string, value []float32) error {
+	if strings.ContainsRune(name, 0) {
+		return &Error{Message: fmt.Sprintf("material value %q: a NUL character cannot be passed", name)}
+	}
+	cn := C.CString(name)
+	defer C.free(unsafe.Pointer(cn))
+	defer runtime.KeepAlive(value)
+	return i.ok("cadaclysm_view_set_material_value", func(v *View) C.bool {
+		return C.cv_set_material_value(v.lib.t, v.handle, C.uint32_t(i.id), cn, floats(value), C.uint32_t(len(value)))
+	})
+}
+
+// SetMaterialTexture gives one texture of the item's material an encoded image (PNG, JPEG, WebP
+// or KTX2) (view ABI 1.41), by the reflection's file for it or its index as "0", replacing one
+// given before.
+func (i *Item) SetMaterialTexture(name string, image []byte) error {
+	if strings.ContainsRune(name, 0) {
+		return &Error{Message: fmt.Sprintf("material texture %q: a NUL character cannot be passed", name)}
+	}
+	cn := C.CString(name)
+	defer C.free(unsafe.Pointer(cn))
+	bytes := &standInU8[0]
+	if len(image) > 0 {
+		bytes = (*C.uint8_t)(unsafe.Pointer(&image[0]))
+	}
+	defer runtime.KeepAlive(image)
+	return i.ok("cadaclysm_view_set_material_texture", func(v *View) C.bool {
+		return C.cv_set_material_texture(v.lib.t, v.handle, C.uint32_t(i.id), cn, bytes, C.size_t(len(image)))
+	})
+}
+
+// SetInstances replaces an instanced item's placements and colours (view ABI 1.40), as
+// ShowInstances takes them: the mesh is kept, only the instances written. The library refuses
+// an item that is not instanced and a placement that does not fit.
+func (i *Item) SetInstances(placements [][16]float64, colours []Colour) error {
+	p, n, c, err := i.view.instances("cadaclysm_view_set_instances", placements, colours)
+	if err != nil {
+		return err
+	}
+	defer runtime.KeepAlive(placements)
+	return i.ok("cadaclysm_view_set_instances", func(v *View) C.bool {
+		return C.cv_set_instances(v.lib.t, v.handle, C.uint32_t(i.id), p, n, c)
+	})
+}
+
+// InstanceCount is how many instances the item draws (view ABI 1.40), and false where it is
+// not an instanced item (or not shown).
+func (i *Item) InstanceCount() (int, bool, error) {
+	v := i.view
+	if err := v.refusal("cadaclysm_view_instance_count"); err != nil {
+		return 0, false, err
+	}
+	n := int64(C.cv_instance_count(v.lib.t, v.handle, C.uint32_t(i.id)))
+	if n < 0 {
+		return 0, false, nil
+	}
+	return int(n), true, nil
+}
+
 // SetUserLayer puts the item on user layer `layer`, 0..31 (every item starts on 0): it draws
 // while the layer is on (View.SetUserLayer) and in the viewports whose LayerMask has its bit. A
 // layer past 31 is refused.
@@ -2727,6 +3262,53 @@ func (i *Item) SetNodeTransforms(transforms [][16]float64) error {
 	}
 	return i.ok("cadaclysm_view_set_node_transforms", func(v *View) C.bool {
 		return C.cv_set_node_transforms(v.lib.t, v.handle, C.uint32_t(i.id), p, n)
+	})
+}
+
+// PmiNone is no PMI item (view ABI 1.35, CADACLYSM_VIEW_PMI_NONE): SetPmiHighlight's index
+// that clears.
+const PmiNone uint32 = 0xFFFFFFFF
+
+// ShowPmi draws this scene's PMI (an item Show made of a read scene) over it (view ABI 1.35):
+// every PMI item's presentation polylines as one line item in rgb (a Colour; nil: the
+// library's blue), each callout a label. It answers how many PMI items the scene has (0:
+// none, nothing drawn). Showing it again replaces what was drawn; removing the item removes
+// it. The library refuses an item that is not a shown scene, a colour not finite and a
+// reader older than PMI in its own words.
+func (i *Item) ShowPmi(rgb Colour) (uint32, error) {
+	v := i.view
+	p, err := v.paintFor("cadaclysm_view_show_pmi", rgb, false)
+	if err != nil {
+		return 0, err
+	}
+	n := uint32(C.cv_show_pmi(v.lib.t, v.handle, C.uint32_t(i.id), p))
+	if n == PmiNone {
+		return 0, v.failed()
+	}
+	return n, nil
+}
+
+// HidePmi takes away the PMI ShowPmi drew, and its highlight (view ABI 1.35); false where
+// none was drawn.
+func (i *Item) HidePmi() (bool, error) {
+	v := i.view
+	if err := v.refusal("cadaclysm_view_hide_pmi"); err != nil {
+		return false, err
+	}
+	return bool(C.cv_hide_pmi(v.lib.t, v.handle, C.uint32_t(i.id))), nil
+}
+
+// SetPmiHighlight lights PMI item `index` (as the reader's PMI calls number it; View.PmiAt
+// answers one) in rgb (a Colour; nil: the library's orange) -- the faces and edges it
+// targets, its polylines and label; one at a time (view ABI 1.35). PmiNone clears it. The
+// library refuses an item with no PMI drawn, an index past the last and a colour not finite.
+func (i *Item) SetPmiHighlight(index uint32, rgb Colour) error {
+	p, err := i.view.paintFor("cadaclysm_view_set_pmi_highlight", rgb, false)
+	if err != nil {
+		return err
+	}
+	return i.ok("cadaclysm_view_set_pmi_highlight", func(v *View) C.bool {
+		return C.cv_set_pmi_highlight(v.lib.t, v.handle, C.uint32_t(i.id), C.uint32_t(index), p)
 	})
 }
 
@@ -2982,22 +3564,45 @@ const ClipPlanes = int(C.CADACLYSM_VIEW_CLIP_PLANES)
 
 // ClipPlane is one clip-plane slot (view ABI 1.31), as Python's ClipPlane: what lies on the
 // side Normal points to is hidden. Cap fills the cut of every body (0..1 RGB, nil: none);
-// Hatch draws parallel lines on the cap (needs Cap): HatchAngle in degrees from the plane's
+// Hatch draws parallel lines on the cap (needs Cap): HatchAngle in radians from the plane's
 // first axis, HatchSpacing in the scene's units (0: automatic, a fiftieth of the scene's
 // size), HatchWidth in points. 1.32: Outline draws the cut as a line (0..1 RGB, nil: none),
-// OutlineWidth points wide (0: 1, at most 100). NewClipPlane gives the defaults.
+// OutlineWidth points wide (0: 1, at most 100). 1.40: CapAlpha is the cap's opacity in 0..1,
+// below 1 a screen-door translucent cap, the cut body's inside showing through it (0 reads as
+// 1, opaque; ClipPlane reports 1 for an opaque cap or none). NewClipPlane gives the defaults;
+// View.WithCap sets the cap from any Colour.
 type ClipPlane struct {
 	Point, Normal                        [3]float64
 	Cap, Hatch                           *[3]float32
 	HatchAngle, HatchSpacing, HatchWidth float32
 	Outline                              *[3]float32
 	OutlineWidth                         float32
+	CapAlpha                             float32
 }
 
 // NewClipPlane is a plane through point hiding the side normal points to, with the defaults:
-// no cap, no hatch, angle 45, spacing 0 (automatic), width 1, no outline, outline width 1.
+// no cap, no hatch, angle π/4 (45°), spacing 0 (automatic), width 1, no outline, outline width
+// 1, cap alpha 1.
 func NewClipPlane(point, normal [3]float64) ClipPlane {
-	return ClipPlane{Point: point, Normal: normal, HatchAngle: 45, HatchWidth: 1, OutlineWidth: 1}
+	return ClipPlane{Point: point, Normal: normal, HatchAngle: math.Pi / 4, HatchWidth: 1, OutlineWidth: 1, CapAlpha: 1}
+}
+
+// WithCap is p with the cap `cap` (view ABI 1.40), a Colour as every colour argument takes it:
+// text ("#3366ff", a CSS name) or three numbers, opaque, or four numbers, the fourth the cap's
+// opacity (CapAlpha); nil: no cap, CapAlpha 1. Text the library refuses is refused with its
+// message.
+func (v *View) WithCap(p ClipPlane, cap Colour) (ClipPlane, error) {
+	c, err := v.lib.paint(cap)
+	if err != nil {
+		return p, err
+	}
+	if c == nil {
+		p.Cap, p.CapAlpha = nil, 1
+		return p, nil
+	}
+	rgb := [3]float32{float32(c[0]), float32(c[1]), float32(c[2])}
+	p.Cap, p.CapAlpha = &rgb, float32(c[3])
+	return p, nil
 }
 
 // ClipMode is how a clip set's planes combine (view ABI 1.32): ClipIntersection (the default)
@@ -3028,7 +3633,7 @@ func (m ClipMode) String() string {
 	return fmt.Sprintf("ClipMode(%d)", uint32(m))
 }
 
-// clipRaw is the library's clip plane for p (120 bytes: the loader needs 1.32).
+// clipRaw is the library's clip plane for p (128 bytes: the loader needs 1.40).
 func clipRaw(p ClipPlane) C.CadaclysmViewClipPlane {
 	raw := C.CadaclysmViewClipPlane{}
 	raw.size = C.uint32_t(unsafe.Sizeof(raw))
@@ -3055,6 +3660,7 @@ func clipRaw(p ClipPlane) C.CadaclysmViewClipPlane {
 		}
 	}
 	raw.outline_width = C.float(p.OutlineWidth)
+	raw.cap_alpha = C.float(p.CapAlpha)
 	return raw
 }
 
@@ -3076,6 +3682,7 @@ func clipOf(raw *C.CadaclysmViewClipPlane) *ClipPlane {
 		p.Outline = &o
 		p.OutlineWidth = float32(raw.outline_width)
 	}
+	p.CapAlpha = float32(raw.cap_alpha)
 	return &p
 }
 
@@ -3155,6 +3762,24 @@ func (v *View) Textures() (bool, error) {
 		return true, err
 	}
 	return bool(C.cv_textures(v.lib.t, v.handle)), nil
+}
+
+// SetSamples sets how many frames a resting view and an image average, at most 256 (view ABI
+// 1.41): translucency (a hashed alpha test) converges to the exact blend and the edges are
+// anti-aliased. 0, the default: 16 where something is translucent, one where nothing is. The
+// terminal and render view libraries refuse it.
+func (v *View) SetSamples(samples uint32) error {
+	return v.ok("cadaclysm_view_set_samples", func() C.bool {
+		return C.cv_set_samples(v.lib.t, v.handle, C.uint32_t(samples))
+	})
+}
+
+// Samples is the frames SetSamples set (0: automatic) (view ABI 1.41).
+func (v *View) Samples() (uint32, error) {
+	if err := v.refusal("cadaclysm_view_samples"); err != nil {
+		return 0, err
+	}
+	return uint32(C.cv_samples(v.lib.t, v.handle)), nil
 }
 
 // SetViewportClipPlane sets slot `slot` of viewport `viewport`'s own clip set (view ABI 1.32),
@@ -3556,16 +4181,16 @@ func (v *View) LastSnap() (snap Snap, landed bool, err error) {
 }
 
 // SetSnapBase sets the angle lock (view ABI 1.30): snaps that land on no point kind turn about
-// point (world, three numbers) onto the nearest multiple of stepDeg (0 < step <= 180), in the
+// point (world, three numbers) onto the nearest multiple of step, in radians (0 < step <= π; 15° is 0.2618), in the
 // work plane's directions or the plane facing the eye; the answer is SnapPlane with its
 // LockedAngle and the lock's ray as its guide. A nil point clears it (NULL to the library, the
 // step ignored). Other than three numbers is refused before the call; the library refuses a
 // point that is not finite and a step out of range in its own words. The terminal library
 // refuses it.
-func (v *View) SetSnapBase(point []float64, stepDeg float32) error {
+func (v *View) SetSnapBase(point []float64, step float32) error {
 	if point == nil {
 		return v.ok("cadaclysm_view_set_snap_base", func() C.bool {
-			return C.cv_set_snap_base(v.lib.t, v.handle, nil, C.float(stepDeg))
+			return C.cv_set_snap_base(v.lib.t, v.handle, nil, C.float(step))
 		})
 	}
 	if len(point) != 3 {
@@ -3573,7 +4198,7 @@ func (v *View) SetSnapBase(point []float64, stepDeg float32) error {
 	}
 	xyz := [3]C.float{C.float(point[0]), C.float(point[1]), C.float(point[2])}
 	return v.ok("cadaclysm_view_set_snap_base", func() C.bool {
-		return C.cv_set_snap_base(v.lib.t, v.handle, &xyz[0], C.float(stepDeg))
+		return C.cv_set_snap_base(v.lib.t, v.handle, &xyz[0], C.float(step))
 	})
 }
 
@@ -3623,9 +4248,93 @@ func (v *View) PickRect(x, y, w, h float32, crossing bool, viewport uint32) ([]R
 	return hits, nil
 }
 
+// PmiAt is the PMI item a pick (Pick, LastPick, a pick event) landed on (view ABI 1.35) -- a
+// segment of a scene's PMI lines, its label, or what its highlight lights: that scene's Item
+// and the PMI index, ok true; ok false for anything else.
+func (v *View) PmiAt(p Pick) (item *Item, index uint32, ok bool, err error) {
+	if err := v.refusal("cadaclysm_view_pmi_at"); err != nil {
+		return nil, 0, false, err
+	}
+	segment := uint32(0xFFFFFFFF)
+	if p.HasSegment {
+		segment = p.Segment
+	}
+	var scene C.uint32_t
+	at := uint32(C.cv_pmi_at(v.lib.t, v.handle, C.uint32_t(p.Item), C.uint32_t(segment), &scene))
+	if at == PmiNone {
+		return nil, 0, false, nil
+	}
+	return &Item{view: v, id: uint32(scene)}, at, true, nil
+}
+
 // ClearSnap hides the snap marker and drops any snap asked or answered and not yet read.
 func (v *View) ClearSnap() error {
 	return v.act("cadaclysm_view_clear_snap", func() { C.cv_clear_snap(v.lib.t, v.handle) })
+}
+
+// ItemCount is how many items are shown (view ABI 1.37): meshes, scenes, solids, lines, curves,
+// points, text, images, stocks and overlays, whatever Item.Remove takes. What a scene's PMI
+// draws is not counted.
+func (v *View) ItemCount() (uint32, error) {
+	if err := v.refusal("cadaclysm_view_item_count"); err != nil {
+		return 0, err
+	}
+	return uint32(C.cv_item_count(v.lib.t, v.handle)), nil
+}
+
+// Items are the shown items in drawing order (view ABI 1.37): the scene's items as they were
+// shown, then the overlays. Each is an Item for its id, as Show's answer is. The count is asked
+// first and the list again if an item came between the two calls.
+func (v *View) Items() ([]*Item, error) {
+	if err := v.refusal("cadaclysm_view_items"); err != nil {
+		return nil, err
+	}
+	for {
+		total := int(C.cv_items(v.lib.t, v.handle, nil, 0))
+		ids := make([]C.uint32_t, total+1)
+		got := int(C.cv_items(v.lib.t, v.handle, &ids[0], C.uint32_t(total)))
+		if got > total {
+			continue
+		}
+		items := make([]*Item, got)
+		for k := range items {
+			items[k] = &Item{view: v, id: uint32(ids[k])}
+		}
+		return items, nil
+	}
+}
+
+// GridStyle is the ground grid's look (view ABI 1.37). Axes draws the coloured axis lines; Step
+// is the line spacing and Extent its half-size in world units, 0 for automatic (from the
+// scene); Fit is how automatic values follow the scene: "steady" (also ""), "follow" (laid
+// again as items come and go) or "hold" (kept as first laid).
+type GridStyle struct {
+	Axes         bool
+	Step, Extent float64
+	Fit          string
+}
+
+// SetGrid sets the ground grid's look. An unknown Fit is refused before C; the library refuses
+// a negative or non-finite Step or Extent in its own words, and the render view library refuses
+// the call.
+func (v *View) SetGrid(g GridStyle) error {
+	var fit C.uint32_t
+	switch g.Fit {
+	case "", "steady":
+	case "follow":
+		fit = C.CADACLYSM_VIEW_GRID_FIT_FOLLOW
+	case "hold":
+		fit = C.CADACLYSM_VIEW_GRID_FIT_HOLD
+	default:
+		return refused(fmt.Sprintf("SetGrid fit '%s': 'steady', 'follow' or 'hold'", g.Fit))
+	}
+	axes := C.uint32_t(0)
+	if g.Axes {
+		axes = 1
+	}
+	return v.ok("cadaclysm_view_set_grid_style", func() C.bool {
+		return C.cv_set_grid_style(v.lib.t, v.handle, axes, C.double(g.Step), C.double(g.Extent), fit)
+	})
 }
 
 // SetWorkPlane is the plane SnapGrid and SnapPlane snaps land on, in place of the ground
@@ -3659,6 +4368,49 @@ func (v *View) Focus(point [3]float32) error {
 	return v.ok("cadaclysm_view_focus", func() C.bool {
 		return C.cv_focus(v.lib.t, v.handle, (*C.float)(unsafe.Pointer(&point[0])))
 	})
+}
+
+// CameraLook is a viewport's camera in SetCamera's words (view ABI 1.40): its eye and what it
+// looks at (world) and its screen up (unit).
+type CameraLook struct {
+	Eye, Target [3]float64
+	Up          [3]float32
+}
+
+// SetCamera puts viewport `viewport`'s camera at eye looking at target (view ABI 1.40),
+// keeping its kind and projection: an orbit camera orbits target at the eye's distance, a fly
+// camera stands at eye, an ortho camera turns square to the view, centred on target, up its
+// screen up (nil: +Y for a look along Z, else +Z; read only by an ortho camera). A value not
+// finite, eye on target, a fixed camera and no such viewport are the library's refusal; the
+// render view library refuses it.
+func (v *View) SetCamera(eye, target [3]float64, up *[3]float32, viewport int) error {
+	const call = "cadaclysm_view_look_at"
+	if viewport < 0 {
+		return refused(fmt.Sprintf("%s: viewport %d is negative", call, viewport))
+	}
+	var u *C.float
+	if up != nil {
+		u = (*C.float)(unsafe.Pointer(&up[0]))
+	}
+	return v.ok(call, func() C.bool {
+		return C.cv_look_at(v.lib.t, v.handle, C.uint32_t(viewport), (*C.double)(unsafe.Pointer(&eye[0])),
+			(*C.double)(unsafe.Pointer(&target[0])), u)
+	})
+}
+
+// Camera reports viewport `viewport`'s camera in SetCamera's words (view ABI 1.40): its eye,
+// what it looks at and its screen up. A viewport past the last is the library's refusal.
+func (v *View) Camera(viewport int) (CameraLook, error) {
+	const call = "cadaclysm_view_looking_at"
+	var look CameraLook
+	if viewport < 0 {
+		return look, refused(fmt.Sprintf("%s: viewport %d is negative", call, viewport))
+	}
+	err := v.ok(call, func() C.bool {
+		return C.cv_looking_at(v.lib.t, v.handle, C.uint32_t(viewport), (*C.double)(unsafe.Pointer(&look.Eye[0])),
+			(*C.double)(unsafe.Pointer(&look.Target[0])), (*C.float)(unsafe.Pointer(&look.Up[0])))
+	})
+	return look, err
 }
 
 // Navigation is how a left drag moves the camera. A fly key (W, A, S, D, E, Q) sent through
@@ -4120,7 +4872,7 @@ func Release(owner any) error {
 
 // ShowOptions are Show/View's keywords, as Python's; nil or zero values are the defaults.
 // View is front, back, left, right, top, bottom or iso ("": iso); Azimuth/Elevation
-// override it; Zoom is a multiple of the fit (0: the fit); Up "y" or "z" ("": the scene's
+// (radians) override it; Zoom is a multiple of the fit (0: the fit); Up "y" or "z" ("": the scene's
 // own up axis, "z" for a solid); NoEdges hides the B-rep edges; Width and Height are the
 // window's (0: the library's); Hint is the terminal's graphics protocol for this draw;
 // Title ("": the scene's file name, "Solid" for a solid); Tolerance is a solid's (0: 0.05)

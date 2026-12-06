@@ -75,8 +75,8 @@ static Result<void> a_cube_is_a_closed_solid_merged_or_faceted() {
               r.non_manifold_edges == 0 && r.flipped == 0 && r.dropped == 0 && r.planes == 6 && r.cylinders == 0 &&
               r.cones == 0 && r.spheres == 0 && r.tori == 0,
           "the cube's report (prismatic by default): " + counts(r));
-    check(cube.first.faces() == 6, "the cube has 6 faces, not " + std::to_string(cube.first.faces()));
-    check(must(cube.first.edges(), "edges").size() == 12, "the cube has 12 edges");
+    check(cube.first.face_count() == 6, "the cube has 6 faces, not " + std::to_string(cube.first.face_count()));
+    check(must(cube.first.edge_rows(), "edges").size() == 12, "the cube has 12 edges");
     double volume = must(cube.first.mass(), "mass").volume;
     check(std::fabs(volume - 1) < 1e-9, "the cube's volume is " + std::to_string(volume));
 
@@ -93,7 +93,7 @@ static Result<void> a_cube_is_a_closed_solid_merged_or_faceted() {
     Made faceted = must(bs::Solid::from_mesh(CUBE, CUBE_TRIANGLES, faceted_options), "from_mesh faceted");
     const bs::FromMeshReport& f = faceted.second;
     check(f.closed && f.faces == 12 && f.edges == 18 && f.vertices == 8 && f.planes == 0, "faceted: " + counts(f));
-    check(faceted.first.faces() == 12, "faceted has 12 faces");
+    check(faceted.first.face_count() == 12, "faceted has 12 faces");
     return {};
 }
 
@@ -103,7 +103,7 @@ static Result<void> a_cube_missing_a_triangle_is_an_open_shell() {
     Made sheet = must(bs::Solid::from_mesh(CUBE, less), "from_mesh less a triangle");
     const bs::FromMeshReport& r = sheet.second;
     check(!r.closed && r.holes == 1 && r.boundary_edges == 3 && r.non_manifold_edges == 0, "less a triangle: " + counts(r));
-    check(sheet.first.faces() == 6, "the open bottom is still one plane's face, less a triangle");
+    check(sheet.first.face_count() == 6, "the open bottom is still one plane's face, less a triangle");
     return {};
 }
 

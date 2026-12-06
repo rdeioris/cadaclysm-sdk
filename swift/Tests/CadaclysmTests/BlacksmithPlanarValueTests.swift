@@ -118,7 +118,7 @@ final class BlacksmithPlanarValueTests: XCTestCase {
         }
         XCTAssertEqual(try r.transform(try Transform.scaleXyz(try xy(), 2, 3, 1)), try Rectangle(try xy(), (2, 8), (0, 12)))
         let sheet = try r.toSheet()
-        XCTAssertEqual(try sheet.faces, 1)
+        XCTAssertEqual(try sheet.faceCount, 1)
         let rmass: Mass = try sheet.mass(1e-9)
         XCTAssertLessThanOrEqual(abs(rmass.area - 12), 1e-9 * 12)
         let ring = try r.toNurbs()

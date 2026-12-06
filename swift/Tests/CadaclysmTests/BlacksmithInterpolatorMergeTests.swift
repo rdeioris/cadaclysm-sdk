@@ -146,7 +146,7 @@ final class BlacksmithInterpolatorMergeTests: XCTestCase {
     func testMergeOfTwoCubesAtACornerIsTheOutsideAndThreeCells() throws {
         let a = try Solid.cuboid(1, 1, 1)
         let m = try a.merge(try a.translate(0.5, 0.5, 0.5), tolerance: mergeTolerance)
-        let faces = try m.faces
+        let faces = try m.faceCount
         XCTAssertEqual(faces, 18)
         let regions = try m.regions()
         XCTAssertEqual(regions.map(\.index), [0, 1, 2, 3])
@@ -186,6 +186,64 @@ final class BlacksmithInterpolatorMergeTests: XCTestCase {
         XCTAssertEqual(regions[3 - box].shells, 1)
     }
 
+    func testFillCellsOfSixCrossingSheetsIsTheCubeTheyBound() throws {
+        let square = try Profile.rect(4, 4)
+        var sheets: [Solid] = []
+        for s in [-1.0, 1.0] {
+            sheets.append(try Solid.face(square, try Frame.yz(SIMD3(s, 0, 0))))
+            sheets.append(try Solid.face(square, try Frame.xz(SIMD3(0, s, 0))))
+            sheets.append(try Solid.face(square, try Frame.xy(SIMD3(0, 0, s))))
+        }
+        let cube = try Solid.fillCells(sheets)
+        XCTAssertEqual(try cube.lumps().count, 1)
+        XCTAssertEqual(try volume(cube), 8, accuracy: 8e-6)
+        check("fill_cells: no bodies") { _ = try Solid.fillCells([]) }
+        check("fill_cells: ") { _ = try Solid.fillCells(sheets, points: [SIMD3(5, 0, 0)]) }
+    }
+
+    /// Python's test_a_curved_sheet_splits_trims_and_imprints: the open wall of a cylinder of
+    /// radius 1.2 about x = 1, z from -2 to 2, through the box [-1, 1]^3 by its faces y = +-1.
+    func testACurvedSheetSplitsTrimsAndImprints() throws {
+        let r = 1.2
+        let tube = try Solid.cylinder(r, 4).translate(1, 0, -2)
+        let wallFace = try (0..<tube.faceCount).first { abs(try tube.faceFrame($0)[11]) < 0.5 }
+        let wall = try tube.faceSheet(try XCTUnwrap(wallFace))
+        let box = try Solid.cuboid(2, 2, 2)
+        let area = { (s: Solid) throws -> Double in (try s.mass() as Mass).area }
+        // 1. split_by_sheet
+        let pieces = try box.splitBySheet(wall)
+        XCTAssertEqual(pieces.count, 2)
+        let volumes = try pieces.map { try volume($0) }
+        let inside = 2 * ((0.44 as Double).squareRoot() + r * r * asin(1 / r))
+        XCTAssertEqual(volumes.reduce(0, +), 8, accuracy: 8e-6)
+        XCTAssertTrue(volumes.contains { abs($0 - inside) <= 1e-5 * inside }, "\(volumes) vs \(inside)")
+        let far = refusal { _ = try box.splitBySheet(try wall.translate(10, 0, 0)) } ?? "no error"
+        XCTAssertTrue(far.hasPrefix("split_by_sheet: ") && far.contains("extend"), far)
+        // 2. split_faces_by_sheet / _by_plane
+        let split = try box.splitFacesBySheet(wall)
+        XCTAssertEqual(try split.lumps().count, 1)
+        XCTAssertGreaterThan(try split.faceCount, 6)
+        XCTAssertEqual(try volume(split), 8, accuracy: 8e-9)
+        XCTAssertEqual(try box.splitFacesByPlane(try Frame.xy(SIMD3(0, 0, 0.25))).faceCount, 10)
+        // 3. imprint_bodies
+        let (a, b) = try box.imprintBodies(try box.translate(1, 0.5, 0.25))
+        XCTAssertGreaterThan(try a.faceCount, 6)
+        XCTAssertGreaterThan(try b.faceCount, 6)
+        XCTAssertEqual(try volume(a), 8, accuracy: 8e-9)
+        // 4. trim_by_sheet: a square 6 across at z = 0 -- the disc inside, or front + back
+        let square = try Solid.face(try Profile.rect(6, 6), try Frame.xy())
+        let disc = try square.trimBySheet(wall, point: SIMD3(1, 0, 0))
+        XCTAssertEqual(try area(disc), Double.pi * r * r, accuracy: 1e-5 * Double.pi * r * r)
+        let front = try square.trimBySheet(wall, keep: "front")
+        let back = try square.trimBySheet(wall, keep: "back")
+        XCTAssertEqual(try area(front) + area(back), 36, accuracy: 36e-6)
+        check("trim_by_sheet: keep") { _ = try square.trimBySheet(wall, keep: "up") }
+        // 5. mutual_trim
+        let (ta, tb) = try square.mutualTrim(wall, point: SIMD3(1, 0, 0), otherPoint: SIMD3(1, 1, 1.5))
+        XCTAssertEqual(try area(ta), Double.pi * r * r, accuracy: 1e-5 * Double.pi * r * r)
+        XCTAssertEqual(try area(tb), 4 * Double.pi * r, accuracy: 1e-5 * 4 * Double.pi * r)
+    }
+
     func testAMergedBodyIsRefusedByTheManifoldVerbsAndItsCellsAreNot() throws {
         let a = try Solid.cuboid(1, 1, 1)
         let m = try a.merge(try a.translate(0.5, 0.5, 0.5), tolerance: mergeTolerance)
@@ -199,7 +257,7 @@ final class BlacksmithInterpolatorMergeTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try m.regionSolid(1 << 32) }, "region_solid: region is out of range: 4294967296")
         check("merge: tolerance must be positive and finite") { _ = try a.merge(a, tolerance: -1) }
         // A cell is an ordinary solid again.
-        XCTAssertGreaterThan(try m.regionSolid(1).join(a, tolerance: mergeTolerance).faces, 0)
+        XCTAssertGreaterThan(try m.regionSolid(1).join(a, tolerance: mergeTolerance).faceCount, 0)
         // An ordinary solid has two regions: outside in front of every face, inside behind.
         let plain = try a.regions()
         XCTAssertEqual(plain.count, 2)

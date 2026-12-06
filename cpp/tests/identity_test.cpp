@@ -151,7 +151,7 @@ static void a_cuts_origins_and_history() {
     const Solid& pin = bp.second;
     std::uint32_t wall = bs::NONE;
     std::vector<IdOrigin> caps;
-    for (std::uint32_t f = 0; f < pin.faces(); ++f) {
+    for (std::uint32_t f = 0; f < pin.face_count(); ++f) {
         if (must(pin.face_kind(f), "face_kind") == "cylinder") {
             wall = f;
         } else {
@@ -162,14 +162,14 @@ static void a_cuts_origins_and_history() {
     const std::uint64_t wall_id = id(pin, wall);
     Solid cut = must(block.cut(pin), "cut");
     std::uint32_t bore = bs::NONE;
-    for (std::uint32_t f = 0; f < cut.faces(); ++f) {
+    for (std::uint32_t f = 0; f < cut.face_count(); ++f) {
         if (must(cut.face_kind(f), "face_kind") == "cylinder") bore = f;
     }
     check(bore != bs::NONE, "the cut has a bore");
     std::vector<IdOrigin> bo = must(cut.face_origins(bore), "face_origins");
     check(bo == std::vector<IdOrigin>{IdOrigin(1, wall_id)}, "the bore came from the pin's wall: " + shown(bo));
     check(must(cut.face_id(bore), "face_id") == std::optional<std::uint64_t>(7), "renumbered: the wall's id is the box's");
-    for (std::uint32_t f = 0; f < cut.faces(); ++f) {
+    for (std::uint32_t f = 0; f < cut.face_count(); ++f) {
         if (f == bore) continue;
         std::vector<IdOrigin> o = must(cut.face_origins(f), "face_origins");
         check(o == std::vector<IdOrigin>{IdOrigin(0, id(cut, f))}, "face " + std::to_string(f) + " is the box's own: " + shown(o));
@@ -202,11 +202,11 @@ static void a_union_renumbers_the_second_operands_clashing_ids() {
     Solid a = must(must(Solid::cuboid(10, 10, 10), "cuboid").track(), "tracked");
     Solid b = must(must(must(Solid::cuboid(10, 10, 10), "cuboid").translate(5, 5, 5), "translate").track(), "tracked");
     Solid joined = must(a.join(b), "join");
-    check(joined.faces() == 12, "the union has 12 faces");
+    check(joined.face_count() == 12, "the union has 12 faces");
     std::set<std::uint64_t> firsts;
     std::vector<std::uint64_t> own_seconds;
     std::set<std::uint64_t> named;
-    for (std::uint32_t f = 0; f < joined.faces(); ++f) {
+    for (std::uint32_t f = 0; f < joined.face_count(); ++f) {
         std::vector<IdOrigin> o = must(joined.face_origins(f), "face_origins");
         if (o.empty()) {
             check(false, "face " + std::to_string(f) + " has no origin");
@@ -238,7 +238,7 @@ static void a_split_halves_the_sides() {
     int cut_faces = 0;
     int caps = 0;
     for (const Solid& p : pieces) {
-        for (std::uint32_t f = 0; f < p.faces(); ++f) {
+        for (std::uint32_t f = 0; f < p.face_count(); ++f) {
             std::vector<IdOrigin> o = must(p.face_origins(f), "face_origins");
             const std::uint64_t own = id(p, f);
             if (o.empty()) {
@@ -267,9 +267,9 @@ static void a_split_halves_the_sides() {
 static void a_fillets_round_is_generated() {
     Solid block = must(must(Solid::cuboid(10, 10, 10), "cuboid").track(), "tracked");
     Solid rounded = must(block.fillet({0}, 1.0), "fillet");
-    check(rounded.faces() == 7, "seven faces");
+    check(rounded.face_count() == 7, "seven faces");
     std::uint32_t round = bs::NONE;
-    for (std::uint32_t f = 0; f < rounded.faces(); ++f) {
+    for (std::uint32_t f = 0; f < rounded.face_count(); ++f) {
         if (must(rounded.face_kind(f), "face_kind") != "plane") round = f;
     }
     check(round != bs::NONE, "a round");
@@ -284,9 +284,9 @@ static void a_flush_join_merged_names_one_origin_per_input() {
     Solid a = must(must(Solid::cuboid(10, 10, 10), "cuboid").track(), "tracked");
     Solid b = must(must(must(Solid::cuboid(4, 10, 10), "cuboid").translate(7, 0, 0), "translate").track(), "tracked");
     Solid merged = must(a.join(b, bs::DEFAULT_TOLERANCE, {}, true), "join merged");
-    check(merged.faces() == 6, "six faces");
+    check(merged.face_count() == 6, "six faces");
     int two = 0;
-    for (std::uint32_t f = 0; f < merged.faces(); ++f) {
+    for (std::uint32_t f = 0; f < merged.face_count(); ++f) {
         std::vector<IdOrigin> o = must(merged.face_origins(f), "face_origins");
         if (std::fabs(must(merged.face_ref(f), "face_ref")[4]) < 0.5) {
             const bool both = o.size() == 2 && o[0].first == 0 && o[1].first == 1;
@@ -313,7 +313,7 @@ static void a_flush_join_merged_names_one_origin_per_input() {
 static std::pair<std::vector<std::optional<std::uint64_t>>, std::vector<std::optional<std::uint64_t>>> chain() {
     std::pair<Solid, Solid> bp = block_and_pin();
     Solid cut = must(bp.first.cut(bp.second), "cut");
-    std::vector<bs::Edge> edges = must(cut.edges(), "edges");
+    std::vector<bs::Edge> edges = must(cut.edge_rows(), "edges");
     std::uint32_t line = bs::NONE;
     for (const bs::Edge& e : edges) {
         if (e.is_line()) {
@@ -323,9 +323,9 @@ static std::pair<std::vector<std::optional<std::uint64_t>>, std::vector<std::opt
     }
     Solid r = must(cut.fillet({line}, 1.0), "fillet");
     std::vector<std::optional<std::uint64_t>> faces;
-    for (std::uint32_t f = 0; f < r.faces(); ++f) faces.push_back(must(r.face_id(f), "face_id"));
+    for (std::uint32_t f = 0; f < r.face_count(); ++f) faces.push_back(must(r.face_id(f), "face_id"));
     std::vector<std::optional<std::uint64_t>> edge_ids;
-    const std::uint32_t n = static_cast<std::uint32_t>(must(r.edges(), "edges").size());
+    const std::uint32_t n = static_cast<std::uint32_t>(must(r.edge_rows(), "edges").size());
     for (std::uint32_t e = 0; e < n; ++e) edge_ids.push_back(must(r.edge_id(e), "edge_id"));
     return {faces, edge_ids};
 }
@@ -392,7 +392,7 @@ static void face_attributes() {
     const std::uint64_t side_id = id(s, side);
     std::vector<std::optional<std::string>> found;
     for (const Solid& p : split_xy(s)) {
-        for (std::uint32_t f = 0; f < p.faces(); ++f) {
+        for (std::uint32_t f = 0; f < p.face_count(); ++f) {
             std::vector<IdOrigin> o = must(p.face_origins(f), "face_origins");
             if (std::find(o.begin(), o.end(), IdOrigin(0, side_id)) != o.end()) found.push_back(must(p.face_attribute(f, "finish"), "face_attribute"));
         }
@@ -416,7 +416,7 @@ static void a_solids_attributes_reach_step() {
 static void edge_and_vertex_references() {
     Solid cube = must(Solid::cuboid(10, 10, 10), "cuboid");
     Solid longer = must(Solid::cuboid(11, 10, 10), "cuboid");
-    const std::uint32_t n = static_cast<std::uint32_t>(must(cube.edges(), "edges").size());
+    const std::uint32_t n = static_cast<std::uint32_t>(must(cube.edge_rows(), "edges").size());
     std::vector<std::array<double, 15>> refs;
     std::vector<std::uint32_t> found;
     for (std::uint32_t e = 0; e < n; ++e) {

@@ -1,7 +1,7 @@
-// Sheets from curves -- loft_curves, sweep_rail, sweep_two_rails, edge_surface, network_surface,
+// Sheets from curves -- loft_curves, sweep_rail, sweep_two_rails, sweep_along, pipe_along, loft_along, edge_surface, network_surface,
 // continuity, matched, blend_sides, n_sided_patch, fillet_surfaces, the varying-radius fillet,
 // split_by_curve, trim_by_curve, join_sheets, flange, extrude_to, faired, curvature_turns and
-// highlight_kink, with the Continuity, PatchReport, JoinReport, CurvatureTurns and HighlightKink records -- at parity with the Python reference's tests of the same names in
+// highlight_kink, dome, fill_pattern, hole_series, half_space, point_cloud, edge_deviations, mid_surface, middle_path, contiguous_edges and the intersection queries, with the Continuity, PatchReport, JoinReport, CurvatureTurns and HighlightKink records -- at parity with the Python reference's tests of the same names in
 // test_cadaclysm_blacksmith.py. The kernel's own correctness is the kernel's tests' job. Needs the
 // kernel library and a license; the exit code is the verdict.
 //
@@ -124,9 +124,9 @@ static double first_point(const NurbsCurve& c, int axis) {
 static Result<void> surfaces_from_curves_are_sheets() {
     std::vector<Vec3> c = {{-1, -1, 1}, {1, -1, -1}, {1, 1, 1}, {-1, 1, -1}};
     Solid coons = must(Solid::edge_surface(many(line(c[0], c[1]), line(c[1], c[2]), line(c[2], c[3]), line(c[3], c[0])), 1e-9), "coons");
-    check(coons.faces() == 1 && coons.sheet_error() && *coons.sheet_error() == 0.0, "edge_surface: one face, sheet_error 0");
+    check(coons.face_count() == 1 && coons.sheet_error() && *coons.sheet_error() == 0.0, "edge_surface: one face, sheet_error 0");
     Solid loft = must(Solid::loft_curves(many(line({0, 0, 0}, {2, 0, 0}), line({0, 1, 1}, {2, 1, -1}))), "loft");
-    check(loft.faces() == 1 && !loft.sheet_error(), "loft_curves: one face, no sheet_error");
+    check(loft.face_count() == 1 && !loft.sheet_error(), "loft_curves: one face, no sheet_error");
     check(!loft.patch_report(), "loft_curves: no patch_report");
     std::vector<Vec3> ring;
     for (int i = 0; i < 8; ++i) {
@@ -136,18 +136,18 @@ static Result<void> surfaces_from_curves_are_sheets() {
     NurbsCurve circle = must(NurbsCurve::through(ring, 3, true), "circle");
     NurbsCurve rail = line({0, 0, 0}, {0, 0, 4});
     Solid tube = must(Solid::sweep_rail(rail, many(circle), "rmf", std::nullopt, 1e-5), "sweep_rail");
-    check(tube.faces() == 1 && tube.sheet_error() && *tube.sheet_error() >= 0 && *tube.sheet_error() <= 1e-5,
+    check(tube.face_count() == 1 && tube.sheet_error() && *tube.sheet_error() >= 0 && *tube.sheet_error() <= 1e-5,
           "sweep_rail: one face, sheet_error within the tolerance");
     Solid upright = must(Solid::sweep_rail(rail, many(circle), "fixed", Vec3{0, 1, 0}, 1e-5), "sweep_rail fixed");
-    check(upright.faces() == 1, "sweep_rail fixed: one face");
+    check(upright.face_count() == 1, "sweep_rail fixed: one face");
     Solid band = must(Solid::sweep_two_rails(line({-1, 0, 0}, {-1, 5, 0}), line({1, 0, 0}, {1, 5, 0}), many(line({-1, 0, 0}, {1, 0, 0})), 1e-6),
                       "sweep_two_rails");
-    check(band.faces() == 1 && band.sheet_error().has_value(), "sweep_two_rails: one face, sheet_error set");
+    check(band.face_count() == 1 && band.sheet_error().has_value(), "sweep_two_rails: one face, sheet_error set");
     std::vector<NurbsCurve> us, vs;
     for (double y : {-1.0, 0.2, 1.0}) us.push_back(line({-1, y, -y}, {1, y, y}));
     for (double x : {-1.0, 0.3, 1.0}) vs.push_back(line({x, -1, -x}, {x, 1, x}));
     Solid net = must(Solid::network_surface(us, vs, 1e-9), "network_surface");
-    check(net.faces() == 1 && net.sheet_error() && *net.sheet_error() <= 1e-9, "network_surface: one face, sheet_error within the tolerance");
+    check(net.face_count() == 1 && net.sheet_error() && *net.sheet_error() <= 1e-9, "network_surface: one face, sheet_error within the tolerance");
     // the sheet_error stays through a move
     Solid moved = std::move(net);
     check(moved.sheet_error().has_value(), "sheet_error survives a move");
@@ -174,11 +174,11 @@ static Result<void> a_curve_trims_a_hole_and_an_island_and_they_join_back() {
     check(std::fabs(area_of(island) - 25 * PI) < 1e-6, "island area " + num(area_of(island)));
     check(std::fabs(area_of(holed) - (400 - 25 * PI)) < 1e-6, "holed area " + num(area_of(holed)));
     Solid split = must(sheet.split_by_curve(ring, std::nullopt, 0.01), "split");
-    check(split.faces() == 2, "split_by_curve: two faces");
+    check(split.face_count() == 2, "split_by_curve: two faces");
     JoinedSheets back = must(Solid::join_sheets(Solids{holed, island}), "join back");
     const bs::JoinReport& r = back.report;
     check(r.sewn >= 1 && r.naked_after == r.naked_before - 2 * r.sewn && !r.closed, "join back: report");
-    check(back.solid.faces() == 2, "join back: two faces");
+    check(back.solid.face_count() == 2, "join back: two faces");
     check(!holed.sheet_error() && !holed.patch_report(), "trim_by_curve: no sheet_error, no patch_report");
     return {};
 }
@@ -248,7 +248,7 @@ static Result<void> join_sheets_sews_a_t_junction() {
     check(r.sewn == 3 && r.naked_before == 13 && r.naked_after == 7 && !r.closed,
           "t junction report: sewn " + std::to_string(r.sewn) + ", naked " + std::to_string(r.naked_before) + " -> " +
               std::to_string(r.naked_after));
-    check(shell.solid.faces() == 3, "t junction: three faces");
+    check(shell.solid.face_count() == 3, "t junction: three faces");
     return {};
 }
 
@@ -271,9 +271,9 @@ static Result<void> recess_sets_a_square_window_into_a_flat_sheet() {
     Solid sheet = rect_sheet({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, 20, 20);
     NurbsCurve square = must(NurbsCurve::through({{-5, -5, 0}, {5, -5, 0}, {5, 5, 0}, {-5, 5, 0}, {-5, -5, 0}}, 1), "square");
     Recessed r = must(sheet.recess(square, 3, 0, 0, true, 0.01), "recess");
-    check(r.sheet == 1 && r.fillet == 0 && r.walls == 4 && r.pane == 1 && r.solid.faces() == 6,
+    check(r.sheet == 1 && r.fillet == 0 && r.walls == 4 && r.pane == 1 && r.solid.face_count() == 6,
           "recess: faces " + std::to_string(r.sheet) + "/" + std::to_string(r.fillet) + "/" + std::to_string(r.walls) + "/" +
-              std::to_string(r.pane) + ", " + std::to_string(r.solid.faces()) + " in all");
+              std::to_string(r.pane) + ", " + std::to_string(r.solid.face_count()) + " in all");
     return {};
 }
 
@@ -293,13 +293,13 @@ static Result<void> mirror_join_squares_a_half_roof_to_its_mirror() {
     Frame plane = must(Frame::make({0, 0, 0}, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}), "plane");
     Mirrored creased = must(half.mirror_join(plane, 0, 0.01), "mirror_join as it is");
     SymmetryReport r = creased.report;
-    check(creased.solid.faces() == 2 && r.seams == 1 && r.squared == 0 && r.moved == 0,
+    check(creased.solid.face_count() == 2 && r.seams == 1 && r.squared == 0 && r.moved == 0,
           "mirror_join as it is: seams " + std::to_string(r.seams) + ", squared " + std::to_string(r.squared) + ", moved " + num(r.moved));
     check(r.gap < 1e-9 && r.angle > 5 * PI / 180 && r.curvature > 1e-4,
           "mirror_join crease: gap " + num(r.gap) + ", angle " + num(r.angle) + ", curvature " + num(r.curvature));
     Mirrored smooth = must(half.mirror_join(plane, 0.5, 0.01), "mirror_join squared");
     r = smooth.report;
-    check(smooth.solid.faces() == 2 && r.seams == 1 && r.squared == 1 && r.naked == 6,
+    check(smooth.solid.face_count() == 2 && r.seams == 1 && r.squared == 1 && r.naked == 6,
           "mirror_join squared: seams " + std::to_string(r.seams) + ", squared " + std::to_string(r.squared) + ", naked " + std::to_string(r.naked));
     check(r.moved > 0 && r.gap < 1e-9 && r.angle < 1e-9 && r.curvature < 1e-9,
           "mirror_join smooth: moved " + num(r.moved) + ", gap " + num(r.gap) + ", angle " + num(r.angle) + ", curvature " + num(r.curvature));
@@ -322,8 +322,8 @@ static Solid block(double w, double d, double h, double x, double y, double z) {
 static Result<void> holes_ribs_webs_and_patterns() {
     Solid blk = block(40, 30, 20, 20, 15, 10);
     Drilled drilled = must(blk.hole({{10, 15, 20}}, 4), "hole");
-    check(near(volume_of(drilled.solid), 24000 - 80 * PI, 1e-6) && drilled.solid.faces() == 7,
-          "hole: volume " + num(volume_of(drilled.solid)) + ", faces " + std::to_string(drilled.solid.faces()));
+    check(near(volume_of(drilled.solid), 24000 - 80 * PI, 1e-6) && drilled.solid.face_count() == 7,
+          "hole: volume " + num(volume_of(drilled.solid)) + ", faces " + std::to_string(drilled.solid.face_count()));
     HoleReport hr = drilled.report;
     check(hr.holes == 1 && hr.faces_added == 1 && hr.bottoms.size() == 1 && std::abs(hr.bottoms[0] - 20) < 1e-9,
           "hole report: holes " + std::to_string(hr.holes) + ", faces_added " + std::to_string(hr.faces_added));
@@ -407,10 +407,10 @@ static Result<void> a_ring_on_a_square_offsets_splits_and_parts_with_a_panel_gap
     Vec3 p0 = must(inner.point(domain.first), "point");
     check(inner.fit_error() && *inner.fit_error() <= 1e-3 && std::abs(std::hypot(p0[0], p0[1]) - 6) < 1e-3, "offset_on_sheet");
     Solid halves = must(sq.split_along_curve(ring, 1e-3), "split_along_curve");
-    check(halves.faces() == 2, "split_along_curve: " + std::to_string(halves.faces()) + " faces");
+    check(halves.face_count() == 2, "split_along_curve: " + std::to_string(halves.face_count()) + " faces");
     Panels panels = must(sq.panel_gap(ring, 4.0, -10.0, 1e-3), "panel_gap");
-    check(panels.left.faces() == 3 && panels.right.faces() == 3,
-          "panel_gap: " + std::to_string(panels.left.faces()) + "/" + std::to_string(panels.right.faces()) + " faces");
+    check(panels.left.face_count() == 3 && panels.right.face_count() == 3,
+          "panel_gap: " + std::to_string(panels.left.face_count()) + "/" + std::to_string(panels.right.face_count()) + " faces");
     return {};
 }
 
@@ -558,7 +558,7 @@ static Result<void> offsets_of_curves_surfaces_and_solids() {
     check(std::abs(shrunk - 512) <= 1e-6, "offset: the shrunk cube's volume " + num(shrunk));
     Solid top = must(cube.offset_face(1, 1, 1e-6), "offset_face");
     std::pair<Vec3, Vec3> box = must(top.bounds64(), "bounds64");
-    check(top.faces() == 1 && std::abs(area_of(top) - 100) <= 1e-6, "offset_face: area " + num(area_of(top)));
+    check(top.face_count() == 1 && std::abs(area_of(top) - 100) <= 1e-6, "offset_face: area " + num(area_of(top)));
     check(std::abs(box.first[2] - 6) <= 1e-9 && std::abs(box.second[2] - 6) <= 1e-9, "offset_face: z " + num(box.first[2]) + ".." + num(box.second[2]));
     refused(cube.offset(0), "solid_offset: ", "", "offset by 0");
     refused(cube.offset_face(1, 0), "solid_offset_face: ", "", "offset_face by 0");
@@ -574,11 +574,11 @@ static Result<void> faces_split_along_curves_and_silhouettes() {
          {std::vector<std::optional<std::uint32_t>>{}, std::vector<std::optional<std::uint32_t>>{1u},
           std::vector<std::optional<std::uint32_t>>{std::nullopt}}) {
         Solid out = must(cube.split_faces(across, faces), "split_faces");
-        check(out.faces() == 7, "split_faces: " + num(out.faces()) + " faces");
+        check(out.face_count() == 7, "split_faces: " + num(out.face_count()) + " faces");
         bs::Mass m = must(out.mass(), "mass");
         check(m.closed && std::abs(m.volume - 1000) <= 1e-6 && std::abs(m.area - 600) <= 1e-6, "split_faces: volume " + num(m.volume));
         int tops = 0;
-        for (std::uint32_t f = 0; f < out.faces(); ++f) {
+        for (std::uint32_t f = 0; f < out.face_count(); ++f) {
             if (std::abs(must(out.face_inner_point(f), "face_inner_point").point[2] - 5) <= 1e-9) ++tops;
         }
         check(tops == 2, "split_faces: " + num(tops) + " faces on the top");
@@ -588,9 +588,58 @@ static Result<void> faces_split_along_curves_and_silhouettes() {
     const double r = 5;
     Solid ball = must(must(Solid::sphere(r), "sphere").split_along_silhouette({0, 0, 1}), "split_along_silhouette");
     bs::Mass m = must(ball.mass(), "mass");
-    check(ball.faces() == 2 && m.closed, "split_along_silhouette: " + num(ball.faces()) + " faces");
+    check(ball.face_count() == 2 && m.closed, "split_along_silhouette: " + num(ball.face_count()) + " faces");
     check(std::abs(m.area - 4 * 3.14159265358979323846 * r * r) <= 1e-6 * m.area, "split_along_silhouette: area " + num(m.area));
     refused(cube.split_along_silhouette({0, 0, 1}), "split_along_silhouette: ", "", "a box seen along an axis");
+    return {};
+}
+
+// 6g2: a curved sheet as a tool -- Python's test_a_curved_sheet_splits_trims_and_imprints: the open
+// wall of a cylinder of radius 1.2 about x = 1, z from -2 to 2, through the box [-1, 1]^3 by its
+// faces y = -1 and y = 1
+static Result<void> a_curved_sheet_splits_trims_and_imprints() {
+    const double r = 1.2;
+    Solid tube = must(must(Solid::cylinder(r, 4), "cylinder").translate(1, 0, -2), "translate");
+    std::uint32_t side = tube.face_count();
+    for (std::uint32_t f = 0; f < tube.face_count(); ++f) {
+        if (std::abs(must(tube.face_frame(f), "face_frame").raw()[11]) < 0.5) side = f;
+    }
+    check(side < tube.face_count(), "the tube has no side wall");
+    Solid wall = must(tube.face_sheet(side), "face_sheet");
+    Solid box = must(Solid::cuboid(2, 2, 2), "cuboid");
+    std::vector<Solid> pieces = must(box.split_by_sheet(wall), "split_by_sheet");
+    check(pieces.size() == 2, "split_by_sheet: " + num(static_cast<double>(pieces.size())) + " pieces");
+    const double inside = 2 * (std::sqrt(0.44) + r * r * std::asin(1 / r));
+    double sum = 0;
+    bool found = false;
+    for (const Solid& p : pieces) {
+        double v = volume_of(p);
+        sum += v;
+        found = found || near(v, inside, 1e-5);
+    }
+    check(near(sum, 8, 1e-6), "split_by_sheet: volumes sum to " + num(sum));
+    check(found, "split_by_sheet: no piece of volume " + num(inside));
+    refused(box.split_by_sheet(must(wall.translate(10, 0, 0), "translate")), "split_by_sheet: ", "extend", "split_by_sheet by a sheet that misses");
+    Solid split = must(box.split_faces_by_sheet(wall), "split_faces_by_sheet");
+    check(must(split.lumps(), "lumps").size() == 1 && split.face_count() > 6, "split_faces_by_sheet: " + num(split.face_count()) + " faces");
+    check(near(volume_of(split), 8, 1e-9), "split_faces_by_sheet: volume " + num(volume_of(split)));
+    Solid planed = must(box.split_faces_by_plane(must(Frame::xy({0, 0, 0.25}), "frame")), "split_faces_by_plane");
+    check(planed.face_count() == 10, "split_faces_by_plane: " + num(planed.face_count()) + " faces");
+    std::pair<Solid, Solid> imprinted = must(box.imprint_bodies(must(box.translate(1, 0.5, 0.25), "translate")), "imprint_bodies");
+    check(imprinted.first.face_count() > 6 && imprinted.second.face_count() > 6,
+          "imprint_bodies: " + num(imprinted.first.face_count()) + "/" + num(imprinted.second.face_count()) + " faces");
+    check(near(volume_of(imprinted.first), 8, 1e-9), "imprint_bodies: volume " + num(volume_of(imprinted.first)));
+    // A square 6 across at z = 0 trimmed by the wall: the disc inside, or the rest.
+    Solid square = rect_sheet({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, 6, 6);
+    Solid disc = must(square.trim_by_sheet(wall, "front", Vec3{1, 0, 0}), "trim_by_sheet at a point");
+    check(near(area_of(disc), PI * r * r, 1e-5), "trim_by_sheet: the disc's area is " + num(area_of(disc)));
+    double front = area_of(must(square.trim_by_sheet(wall, "front"), "trim_by_sheet front"));
+    double back = area_of(must(square.trim_by_sheet(wall, "back"), "trim_by_sheet back"));
+    check(near(front + back, 36, 1e-6), "trim_by_sheet: front and back sum to " + num(front + back));
+    refused(square.trim_by_sheet(wall, "up"), "trim_by_sheet: keep", "", "trim_by_sheet keep up");
+    std::pair<Solid, Solid> trimmed = must(square.mutual_trim(wall, "front", Vec3{1, 0, 0}, "front", Vec3{1, 1, 1.5}), "mutual_trim");
+    check(near(area_of(trimmed.first), PI * r * r, 1e-5), "mutual_trim: this one's area is " + num(area_of(trimmed.first)));
+    check(near(area_of(trimmed.second), 4 * PI * r, 1e-5), "mutual_trim: the other's area is " + num(area_of(trimmed.second)));
     return {};
 }
 
@@ -609,37 +658,37 @@ static Result<void> surface_edits_keep_paint_and_ids() {
     for (bs::Untrim which : {bs::Untrim::holes, bs::Untrim::outer, bs::Untrim::all}) {
         Solid out = must(cube.untrim(1, which), "untrim");
         bs::Mass m = must(out.mass(), "mass");
-        check(out.faces() == 6 && m.closed && std::abs(m.volume - 1000) <= 1e-6, "untrim: " + num(out.faces()) + " faces, volume " + num(m.volume));
+        check(out.face_count() == 6 && m.closed && std::abs(m.volume - 1000) <= 1e-6, "untrim: " + num(out.face_count()) + " faces, volume " + num(m.volume));
         check(must(out.face_colour(1), "face_colour") == std::optional<Vec3>(red), "untrim: the top lost its red");
         check(must(out.face_id(1), "face_id") == must(cube.face_id(1), "face_id"), "untrim: the top lost its id");
     }
     Solid bored = must(cube.cut(must(must(Solid::cylinder(2, 20), "cylinder").translate(0, 0, -10), "translate")), "cut");
     std::uint32_t top = 0;
-    for (std::uint32_t f = 0; f < bored.faces(); ++f) {
+    for (std::uint32_t f = 0; f < bored.face_count(); ++f) {
         if (std::abs(must(bored.face_inner_point(f), "face_inner_point").point[2] - 5) < 1e-9) top = f;
     }
     Solid open = must(bored.untrim(top, bs::Untrim::holes), "untrim holes");
-    check(open.faces() == bored.faces() && !must(open.mass(), "mass").closed, "untrim holes: " + num(open.faces()) + " faces");
+    check(open.face_count() == bored.face_count() && !must(open.mass(), "mass").closed, "untrim holes: " + num(open.face_count()) + " faces");
     check(std::abs(area_of(must(open.face_sheet(top), "face_sheet")) - 100) <= 1e-6, "untrim holes: the top is not the whole square");
 
     std::vector<Solid> sheets = must(cube.unstitch(), "unstitch");
     check(sheets.size() == 6, "unstitch: " + num(static_cast<double>(sheets.size())) + " sheets");
-    for (const Solid& s : sheets) check(s.faces() == 1 && std::abs(area_of(s) - 100) <= 1e-6, "unstitch: a sheet not one 10 x 10 face");
+    for (const Solid& s : sheets) check(s.face_count() == 1 && std::abs(area_of(s) - 100) <= 1e-6, "unstitch: a sheet not one 10 x 10 face");
     std::vector<Solid> alone = must(cube.unstitch({1u}), "unstitch top");
-    check(alone.size() == 2 && alone[0].faces() == 1 && alone[1].faces() == 5, "unstitch top: not the top, then the other five");
+    check(alone.size() == 2 && alone[0].face_count() == 1 && alone[1].face_count() == 5, "unstitch top: not the top, then the other five");
     check(must(alone[0].face_colour(0), "face_colour") == std::optional<Vec3>(red), "unstitch top: the top lost its red");
     std::vector<Solid> two = must(cube.unstitch({1u, 2u}, true), "unstitch together");
-    check(two.size() == 2 && two[0].faces() == 2 && two[1].faces() == 4, "unstitch together: not two faces, then four");
+    check(two.size() == 2 && two[0].face_count() == 2 && two[1].face_count() == 4, "unstitch together: not two faces, then four");
 
     std::uint32_t edge = 0;
-    for (const bs::Edge& e : must(cube.edges(), "edges")) {
+    for (const bs::Edge& e : must(cube.edge_rows(), "edges")) {
         if (std::find(e.faces.begin(), e.faces.end(), 1u) != e.faces.end()) {
             edge = e.index;
             break;
         }
     }
     Solid ruled = must(cube.ruled_from_edges({edge}, bs::Ruling::normal, 2), "ruled_from_edges");
-    check(ruled.faces() == 1 && std::abs(area_of(ruled) - 20) <= 1e-6, "ruled_from_edges: area " + num(area_of(ruled)));
+    check(ruled.face_count() == 1 && std::abs(area_of(ruled) - 20) <= 1e-6, "ruled_from_edges: area " + num(area_of(ruled)));
     Solid other = must(cube.ruled_from_edges({edge}, bs::Ruling::normal, 2, 0, std::nullopt, true), "ruled_from_edges alternate");
     check(must(ruled.face_colour(0), "face_colour") != must(other.face_colour(0), "face_colour"),
           "ruled_from_edges: both faces took one colour");
@@ -650,13 +699,13 @@ static Result<void> surface_edits_keep_paint_and_ids() {
     const double h = 5;
     Solid can = must(Solid::cylinder(r, h), "cylinder");
     std::uint32_t wall = 0;
-    for (std::uint32_t f = 0; f < can.faces(); ++f) {
+    for (std::uint32_t f = 0; f < can.face_count(); ++f) {
         Vec3 p = must(can.face_inner_point(f), "face_inner_point").point;
         if (std::abs(std::hypot(p[0], p[1]) - r) < 1e-9 && p[2] > 0 && p[2] < h) wall = f;
     }
     Solid painted = must(must(can.coloured(red, wall), "coloured").track(), "track");
     Solid reseamed = must(painted.change_seam(wall, 1.0), "change_seam");
-    check(reseamed.faces() == can.faces() && std::abs(must(reseamed.mass(), "mass").volume - PI * r * r * h) <= 1e-9 * PI * r * r * h,
+    check(reseamed.face_count() == can.face_count() && std::abs(must(reseamed.mass(), "mass").volume - PI * r * r * h) <= 1e-9 * PI * r * r * h,
           "change_seam: the shape changed");
     check(must(reseamed.face_colour(wall), "face_colour") == std::optional<Vec3>(red), "change_seam: the wall lost its red");
     check(must(reseamed.face_id(wall), "face_id") == must(painted.face_id(wall), "face_id"), "change_seam: the wall lost its id");
@@ -670,7 +719,7 @@ static Result<void> surface_edits_keep_paint_and_ids() {
     Solid sheet = must(must(must(left.to_sheet(), "to_sheet").coloured(red), "coloured")
                            .merge_surfaces(must(must(right.to_sheet(), "to_sheet").coloured(blue), "coloured")),
                        "merge_surfaces");
-    check(sheet.faces() == 1 && std::abs(area_of(sheet) - 2) <= 1e-9, "merge_surfaces: area " + num(area_of(sheet)));
+    check(sheet.face_count() == 1 && std::abs(area_of(sheet) - 2) <= 1e-9, "merge_surfaces: area " + num(area_of(sheet)));
     check(must(sheet.face_colour(0), "face_colour") == std::optional<Vec3>(red), "merge_surfaces: not this sheet's red");
     std::vector<NurbsSurface> tweens = must(left.tween(patch(0, 1, 4), 3), "tween");
     check(tweens.size() == 3, "tween: " + num(static_cast<double>(tweens.size())) + " surfaces");
@@ -694,6 +743,158 @@ static Result<void> surface_edits_keep_paint_and_ids() {
     refused(plain.merge_surfaces(must(patch(0, 1).to_sheet(), "to_sheet")), "merge_surfaces: ", "", "merge_surfaces a box");
     refused(patch(0, 1).merge(patch(5, 6)), "nurbs_surface_merge: ", "", "merge with no side shared");
     refused(patch(0, 1).tween(patch(5, 6), 0), "nurbs_surface_tween: ", "", "tween a count of 0");
+    return {};
+}
+
+// 6i: shape healing (OCCT's ShapeUpgrade_ShapeDivide*, ShapeFix_FixSmallSolid, BRepTools_ReShape)
+// -- faces divided, small solids healed away, sub-shapes reshaped; paint follows each piece's face
+static Result<void> faces_divided_small_solids_healed_and_reshaped() {
+    const Vec3 red{1, 0, 0};
+    const double r = 2;
+    const double h = 5;
+    Solid can = must(Solid::cylinder(r, h), "cylinder");
+    std::uint32_t wall = 0;
+    for (std::uint32_t f = 0; f < can.face_count(); ++f) {
+        Vec3 p = must(can.face_inner_point(f), "face_inner_point").point;
+        if (std::abs(std::hypot(p[0], p[1]) - r) < 1e-9 && p[2] > 0 && p[2] < h) wall = f;
+    }
+    Solid painted = must(can.coloured(red, wall), "coloured");
+    const double want = PI * r * r * h;
+    Solid quarters = must(painted.divide_faces(bs::Divide::closed, 4), "divide_faces closed");
+    bs::Mass qm = must(quarters.mass(), "mass");
+    check(quarters.face_count() == can.face_count() + 3 && qm.closed && std::abs(qm.volume - want) <= 1e-9 * want,
+          "divide_faces closed: " + num(quarters.face_count()) + " faces, volume " + num(qm.volume));
+    std::uint32_t reds = 0;
+    for (std::uint32_t f = 0; f < quarters.face_count(); ++f) {
+        if (must(quarters.face_colour(f), "face_colour") == std::optional<Vec3>(red)) ++reds;
+    }
+    check(reds == 4, "divide_faces closed: " + num(reds) + " red pieces");
+    check(must(painted.divide_faces(bs::Divide::closed), "divide_faces halves").face_count() == can.face_count() + 1, "divide_faces closed: not halves");
+    check(must(can.divide_faces(bs::Divide::angle, PI / 3), "divide_faces angle").face_count() == can.face_count() + 5, "divide_faces angle: not sixths");
+    Solid cube = must(Solid::cuboid(10, 10, 10), "cuboid");
+    Solid halves = must(cube.divide_faces(bs::Divide::area, 50), "divide_faces area");
+    check(halves.face_count() == 12 && std::abs(must(halves.mass(), "mass").volume - 1000) <= 1e-6, "divide_faces area: " + num(halves.face_count()) + " faces");
+    check(must(cube.divide_faces(bs::Divide::continuity), "divide_faces continuity").face_count() == 6, "divide_faces continuity: a box divided");
+
+    Solid crumb = must(must(Solid::cuboid(1, 1, 1), "cuboid").translate(20, 0, 0), "translate");
+    Solid two = must(cube.join(crumb), "join");
+    check(must(two.lumps(), "lumps").size() == 2, "heal_small_solids: the crumb is not a solid of its own");
+    bs::SmallSolidsHealed gone = must(two.heal_small_solids(2.0, std::nullopt, bs::SmallSolidMode::remove), "heal_small_solids remove");
+    check(gone.removed == 1 && gone.merged == 0 && gone.kept == 0, "heal_small_solids remove: counts " + num(gone.removed) + " " + num(gone.merged) + " " + num(gone.kept));
+    check(gone.solid.face_count() == 6 && std::abs(volume_of(gone.solid) - 1000) <= 1e-6, "heal_small_solids remove: volume " + num(volume_of(gone.solid)));
+    bs::SmallSolidsHealed kept = must(two.heal_small_solids(std::nullopt, 0.5, bs::SmallSolidMode::merge), "heal_small_solids merge");
+    check(kept.removed == 0 && kept.merged == 0 && kept.kept == 1 && kept.solid.face_count() == 12, "heal_small_solids merge: the crumb not kept");
+    bs::SmallSolidsHealed either = must(two.heal_small_solids(2.0), "heal_small_solids merge_else_remove");
+    check(either.removed == 1 && either.solid.face_count() == 6, "heal_small_solids merge_else_remove: the crumb not removed");
+
+    bs::Reshape topless;
+    topless.remove_faces = {1u};
+    Solid open = must(cube.reshape(topless), "reshape remove");
+    check(open.face_count() == 5 && !must(open.mass(), "mass").closed, "reshape remove: " + num(open.face_count()) + " faces");
+    Solid lid = must(must(must(Solid::cuboid(10, 10, 10), "cuboid").coloured(red), "coloured").face_sheet(1), "face_sheet");
+    bs::Reshape relid;
+    relid.replace_faces.push_back({1u, std::cref(lid)});
+    Solid closed = must(cube.reshape(relid), "reshape replace");
+    bs::Mass cm = must(closed.mass(), "mass");
+    check(closed.face_count() == 6 && cm.closed && std::abs(cm.volume - 1000) <= 1e-6, "reshape replace: " + num(closed.face_count()) + " faces, volume " + num(cm.volume));
+
+    refused(cube.divide_faces(bs::Divide::closed, 1), "divide_faces: ", "", "divide_faces into one piece");
+    refused(cube.divide_faces(bs::Divide::closed, 65), "divide_faces: ", "", "divide_faces into 65 pieces");
+    refused(cube.divide_faces(bs::Divide::area, -1), "divide_faces: ", "", "divide_faces a negative area");
+    refused(cube.divide_faces(bs::Divide::angle), "divide_faces: ", "", "divide_faces angle with no figure");
+    refused(cube.heal_small_solids(std::nullopt), "heal_small_solids: ", "", "heal_small_solids with no threshold");
+    refused(two.heal_small_solids(1e6), "heal_small_solids: ", "", "heal_small_solids with every solid small");
+    NurbsCurve edge_line = line({-5, -5, 5}, {5, -5, 5});
+    bs::Reshape nothing;
+    bs::Reshape twice;
+    twice.remove_faces = {1u, 1u};
+    bs::Reshape far_face;
+    far_face.remove_faces = {99u};
+    bs::Reshape far_edge;
+    far_edge.remove_edges = {999u};
+    bs::Reshape far_curve;
+    far_curve.replace_edges.push_back({999u, std::cref(edge_line)});
+    bs::Reshape far_vertex;
+    far_vertex.remove_vertices = {999u};
+    bs::Reshape far_point;
+    far_point.replace_vertices.push_back({999u, Vec3{0, 0, 0}});
+    refused(cube.reshape(nothing), "reshape: ", "", "reshape asked nothing");
+    refused(cube.reshape(twice), "reshape: ", "", "reshape a face twice");
+    refused(cube.reshape(far_face), "reshape: ", "", "reshape a face out of range");
+    refused(cube.reshape(far_edge), "reshape: ", "", "reshape an edge out of range");
+    refused(cube.reshape(far_curve), "reshape: ", "", "reshape a curve onto an edge out of range");
+    refused(cube.reshape(far_vertex), "reshape: ", "", "reshape a vertex out of range");
+    refused(cube.reshape(far_point), "reshape: ", "", "reshape a point onto a vertex out of range");
+    return {};
+}
+
+// The full circle of radius `r` about `centre` in the plane of `x`, `y`: nine rational quadratic
+// points.
+static NurbsCurve rational_circle(const Vec3& centre, const Vec3& x, const Vec3& y, double r) {
+    double h = std::sqrt(0.5);
+    const double ab[9][2] = {{1, 0}, {1, 1}, {0, 1}, {-1, 1}, {-1, 0}, {-1, -1}, {0, -1}, {1, -1}, {1, 0}};
+    std::vector<Vec3> points;
+    for (int i = 0; i < 9; ++i) {
+        Vec3 p{};
+        for (int k = 0; k < 3; ++k) p[k] = centre[k] + r * (ab[i][0] * x[k] + ab[i][1] * y[k]);
+        points.push_back(p);
+    }
+    return must(NurbsCurve::make(points, 2, std::vector<double>{1, h, 1, h, 1, h, 1, h, 1},
+                                 std::vector<double>{0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1}),
+                "rational circle");
+}
+
+// 6g: rail_revolve scales a tube round an elliptic rail; a box spins to a rectangle exactly
+static Result<void> rail_revolve_and_spun_profile() {
+    NurbsCurve tube = rational_circle({3, 0, 0}, {1, 0, 0}, {0, 0, 1}, 1);
+    NurbsCurve rail = rational_circle({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, 6);
+    const bs::AxisLine z_axis{Vec3{0, 0, 0}, Vec3{0, 0, 1}};
+    NurbsSurface surface = must(NurbsSurface::rail_revolve(tube, rail, z_axis), "NurbsSurface::rail_revolve");
+    check(!surface.fit_error(), "rail_revolve: an exact surface carries a fit error");
+    Solid sheet = must(Solid::rail_revolve(tube, rail, z_axis), "Solid::rail_revolve sheet");
+    Solid body = must(Solid::rail_revolve(tube, rail, z_axis, false, true), "Solid::rail_revolve solid");
+    // The torus 3 / 1 scaled 1.5 across the axis: 1.5^2 of 2 pi^2 R r^2.
+    double volume = must(body.mass(), "mass").volume;
+    double want = 2 * PI * PI * 3 * 2.25;
+    check(std::abs(volume - want) <= 1e-6 * want, "rail_revolve: the body's volume " + num(volume));
+    check(sheet.face_count() == 1, "rail_revolve: the sheet's faces");
+    refused(Solid::rail_revolve(line({4, 0, -1}, {4, 0, 1}), rail, z_axis, false, true), "rail_revolve: a solid wants a closed profile", "",
+            "rail_revolve of an open profile");
+    refused(NurbsSurface::rail_revolve(tube, rail, bs::AxisLine{Vec3{0, 0, 0}, Vec3{0, 0, 0}}), "nurbs_surface_rail_revolve: ", "",
+            "rail_revolve about no direction");
+
+    Solid box = must(must(Solid::cuboid(1, 1, 1), "cuboid").translate(1.5, 0, 0.5), "translate");
+    Solids one{std::cref(box)};
+    bs::SpunProfile spun = must(bs::spun_profile(one, z_axis, Vec3{1, 0, 0}), "spun_profile");
+    check(spun.profiles.size() == 1 && spun.fitted == 0 && spun.deviation == 0.0,
+          "spun_profile: " + std::to_string(spun.profiles.size()) + " profiles, " + std::to_string(spun.fitted) + " fitted");
+    double area = must(spun.profiles[0].area_properties(), "area_properties").area;
+    check(std::abs(area - (std::sqrt(4.25) - 1)) <= 1e-10, "spun_profile: the rectangle's area " + num(area));
+    refused(bs::spun_profile(one, z_axis, Vec3{0, 0, 3}), "spun_profile: the direction runs along the axis", "", "spun_profile along the axis");
+    refused(bs::spun_profile(Solids{}, z_axis, Vec3{1, 0, 0}), "spun_profile: no solids", "", "spun_profile of nothing");
+    return {};
+}
+
+// 6i: replace faces -- the 10-cube's top replaced by a 2-cube's top raised to z = 8 is a 10 x 10 x
+// 13 box, the new face last in the replaced face's paint; extend faces to connect and replace
+// faces name their refusals
+static Result<void> replace_faces_raises_a_cube_top() {
+    const Vec3 red{1, 0, 0};
+    const Vec3 blue{0, 0, 1};
+    Solid cube = must(must(must(Solid::cuboid(10, 10, 10), "cuboid").coloured(blue), "coloured").coloured(red, 1u), "coloured top");
+    Solid block = must(must(Solid::cuboid(2, 2, 2), "cuboid").translate(0, 0, 7), "translate");
+    Solid out = must(cube.replace_faces({1u}, block, 1), "replace_faces");
+    bs::Mass m = must(out.mass(), "mass");
+    check(out.face_count() == 6 && m.closed && std::abs(m.volume - 1300) <= 1e-6 * 1300,
+          "replace_faces: " + num(out.face_count()) + " faces, volume " + num(m.volume));
+    check(must(out.face_colour(5), "face_colour") == std::optional<Vec3>(red), "replace_faces: the new face is not last in red");
+
+    Solid plain = must(Solid::cuboid(10, 10, 10), "cuboid");
+    refused(plain.replace_faces({}, block, 1), "replace_faces: ", "", "replace_faces with no faces");
+    refused(plain.replace_faces({99u}, block, 1), "replace_faces: ", "", "replace_faces a face out of range");
+    refused(plain.replace_faces({1u}, block, 99), "replace_faces: ", "", "replace_faces a target face out of range");
+    refused(plain.extend_faces_to_connect(0, 0), "extend_faces_to_connect: ", "", "extend_faces_to_connect the same face");
+    refused(plain.extend_faces_to_connect(0, 99), "extend_faces_to_connect: ", "", "extend_faces_to_connect a face out of range");
     return {};
 }
 
@@ -738,7 +939,7 @@ static Result<void> n_sided_patch_fills_a_pentagon_of_strips() {
     check(fill.patch_report().has_value() && !fill.sheet_error(), "the patch has a patch_report and no sheet_error");
     if (!fill.patch_report()) return {};
     const bs::PatchReport& r = *fill.patch_report();
-    check(fill.faces() == 5 && r.faces == 5, "pentagon patch faces " + std::to_string(r.faces));
+    check(fill.face_count() == 5 && r.faces == 5, "pentagon patch faces " + std::to_string(r.faces));
     check(r.boundary.gap <= 1e-9 && r.boundary.angle <= 1e-6 && r.internal.angle <= 1e-6 && r.corner_angle <= 1e-9,
           "patch report: gap " + num(r.boundary.gap) + ", angle " + num(r.boundary.angle) + ", internal " + num(r.internal.angle) +
               ", corner " + num(r.corner_angle));
@@ -756,7 +957,7 @@ static Result<void> n_sided_patch_fills_a_pentagon_of_strips() {
     std::vector<PatchBoundary> whole;
     for (const Solid& s : strips) whole.push_back(PatchBoundary(s, "v0"));
     Solid all = must(Solid::n_sided_patch(whole, 1.0, 1e-6), "whole");
-    check(all.faces() == 5 && all.patch_report() && all.patch_report()->boundary.angle <= 1e-6, "patch of five sheet sides");
+    check(all.face_count() == 5 && all.patch_report() && all.patch_report()->boundary.angle <= 1e-6, "patch of five sheet sides");
     check(r.boundary.samples > 0 && r.internal.samples > 0, "the reports carry their samples");
     // A level is honoured: strips rising off the hole's plane are met with a kink at G0, tangent at G1.
     std::vector<Solid> raised;
@@ -804,7 +1005,7 @@ static Result<void> fillet_surfaces_rolls_a_ball_between_two_sheets() {
                 found = true;
                 check(fil.sheet.sheet_error().has_value(), "fillet_surfaces: sheet_error set");
                 error = fil.sheet.sheet_error().value_or(-1.0);
-                sheet_faces = fil.sheet.faces();
+                sheet_faces = fil.sheet.face_count();
                 rail_a = std::move(fil.rail_a);
                 rail_b = std::move(fil.rail_b);
                 break;
@@ -844,7 +1045,7 @@ static Result<void> fillet_rounds_a_spline_edge_at_a_constant_and_a_varying_radi
     Solid shell = fender_and_door();
     std::vector<std::uint32_t> crease;
     std::string kind;
-    for (const bs::Edge& e : must(shell.edges(), "edges")) {
+    for (const bs::Edge& e : must(shell.edge_rows(), "edges")) {
         if (e.faces.size() == 2) {
             crease.push_back(e.index);
             kind = e.kind;
@@ -853,14 +1054,15 @@ static Result<void> fillet_rounds_a_spline_edge_at_a_constant_and_a_varying_radi
     check(crease.size() == 1 && kind == "nurbs", "one nurbs crease");
     Solid constant = must(shell.fillet(crease, 12.0, 1e-3), "constant");
     Solid varying = must(shell.fillet(crease, 8.0, 1e-3, {}, 20.0), "varying");
-    check(constant.faces() == 3 && varying.faces() == 3, "both fillets add a face");
+    check(constant.face_count() == 3 && varying.face_count() == 3, "both fillets add a face");
     double sharp = must(shell.mass(1e-6), "mass").area, c = must(constant.mass(1e-6), "mass").area, v = must(varying.mass(1e-6), "mass").area;
     check(v < c && c < sharp, "areas: varying " + num(v) + " < constant " + num(c) + " < sharp " + num(sharp));
     // radius_end equal to the radius is the constant fillet.
     Solid same = must(shell.fillet(crease, 12.0, 1e-3, {}, 12.0), "radius_end = radius");
     check(std::fabs(must(same.mass(1e-6), "mass").area - c) < 1e-6, "radius_end equal to radius is the constant fillet");
-    refused(must(Solid::cuboid(10, 10, 10), "cuboid").fillet({0}, 1.0, 1e-6, {}, 2.0), "", "a varying radius rounds only spline edges",
-            "varying radius on a box");
+    // A straight edge takes a varying radius too, on the general rolling ball.
+    Solid box_varying = must(must(Solid::cuboid(10, 10, 10), "cuboid").fillet({0}, 1.0, 1e-6, {}, 2.0), "varying radius on a box");
+    check(must(box_varying.mass(1e-6), "mass").volume < 1000.0, "a varying radius on a box takes material");
     return {};
 }
 
@@ -868,21 +1070,22 @@ static Result<void> fillet_rounds_a_spline_edge_at_a_constant_and_a_varying_radi
 static Result<void> fillet_law_with_stations_at_the_ends_is_the_varying_fillet() {
     Solid shell = fender_and_door();
     std::vector<std::uint32_t> crease;
-    for (const bs::Edge& e : must(shell.edges(), "edges")) {
+    for (const bs::Edge& e : must(shell.edge_rows(), "edges")) {
         if (e.faces.size() == 2) crease.push_back(e.index);
     }
     Solid varying = must(shell.fillet(crease, 8.0, 1e-3, {}, 20.0), "varying");
     Solid lawed = must(shell.fillet_law(crease, {{0.0, 8.0}, {1.0, 20.0}}, 1e-3), "fillet_law");
     double v = must(varying.mass(1e-6), "mass").area, l = must(lawed.mass(1e-6), "mass").area;
-    check(lawed.faces() == 3 && std::fabs(l - v) < 1e-3, "fillet_law " + num(l) + " against the varying fillet's " + num(v));
+    check(lawed.face_count() == 3 && std::fabs(l - v) < 1e-3, "fillet_law " + num(l) + " against the varying fillet's " + num(v));
     // A swell in the middle takes more than 8 all along and less than 20 all along.
     double swell = must(must(shell.fillet_law(crease, {{0.0, 8.0}, {0.5, 20.0}, {1.0, 8.0}}, 1e-3), "swell").mass(1e-6), "mass").area;
     double low = must(must(shell.fillet(crease, 8.0, 1e-3), "8").mass(1e-6), "mass").area;
     double high = must(must(shell.fillet(crease, 20.0, 1e-3), "20").mass(1e-6), "mass").area;
     check(swell < low && swell > high, "the swell's area " + num(swell) + " between " + num(low) + " and " + num(high));
     refused(shell.fillet_law(crease, {}, 1e-3), "", "at least one station", "no stations");
-    refused(must(Solid::cuboid(10, 10, 10), "cuboid").fillet_law({0}, {{0.0, 1.0}, {1.0, 2.0}}), "", "a radius law rounds only spline edges",
-            "radius law on a box");
+    // A straight edge takes a law on the general rolling ball.
+    Solid box_law = must(must(Solid::cuboid(10, 10, 10), "cuboid").fillet_law({0}, {{0.0, 1.0}, {1.0, 2.0}}), "radius law on a box");
+    check(must(box_law.mass(1e-6), "mass").volume < 1000.0, "a radius law on a box takes material");
     return {};
 }
 
@@ -891,7 +1094,7 @@ static Result<void> fillet_chord_and_fillet_asymmetric_round_a_box_edge() {
     Solid box = must(Solid::cuboid(40, 30, 20), "cuboid");
     std::uint32_t edge = 0, face = 0;
     bool found = false;
-    for (const bs::Edge& e : must(box.edges(), "edges")) {
+    for (const bs::Edge& e : must(box.edge_rows(), "edges")) {
         if (e.kind == "line" && e.faces.size() == 2) {
             edge = e.index;
             face = e.faces[0];
@@ -910,6 +1113,12 @@ static Result<void> fillet_chord_and_fillet_asymmetric_round_a_box_edge() {
     check(std::fabs(asym - want_asym) <= 1e-6 * want_asym, "fillet_asymmetric's volume " + num(asym) + " against " + num(want_asym));
     refused(box.fillet_chord({edge}, 0.0), "", "the chord must be positive", "a zero chord");
     refused(box.fillet_asymmetric({edge}, face, 6.0, 0.0), "", "distances must be positive", "a zero distance");
+    // A conic of the quarter circle's rho is the round itself.
+    double round_ = volume_of(must(box.fillet({edge}, 4.0), "fillet"));
+    double rho = std::sqrt(0.5) / (1.0 + std::sqrt(0.5));
+    double conic = volume_of(must(box.fillet_shaped({edge}, 4.0, bs::FilletShape::conic, rho, 1e-5), "fillet_shaped"));
+    check(std::fabs(conic - round_) <= 1e-6 * round_, "fillet_shaped's conic volume " + num(conic) + " against " + num(round_));
+    refused(box.fillet_shaped({edge}, 4.0, bs::FilletShape::conic, 1.5), "", "rho", "a rho past 1");
     return {};
 }
 
@@ -917,17 +1126,17 @@ static Result<void> fillet_chord_and_fillet_asymmetric_round_a_box_edge() {
 // boss's ridges
 static Result<void> fillet_full_round_and_fillet_rule_round_by_faces() {
     Solid box = must(Solid::cuboid(40, 6, 12), "cuboid");
-    std::uint32_t top = must(box.select_face(bs::Selector::normal({0, 0, 1})), "top");
-    std::uint32_t front = must(box.select_face(bs::Selector::normal({0, -1, 0})), "front");
-    std::uint32_t back = must(box.select_face(bs::Selector::normal({0, 1, 0})), "back");
+    std::uint32_t top = must(box.faces().planar().facing(bs::Z).one(), "top");
+    std::uint32_t front = must(box.faces().planar().facing(-bs::Y).one(), "front");
+    std::uint32_t back = must(box.faces().planar().facing(bs::Y).one(), "back");
     double rounded = volume_of(must(box.fillet_full_round(front, top, back), "fillet_full_round"));
     double want = 40.0 * 6.0 * 12.0 - 40.0 * 9.0 * (2.0 - std::acos(-1.0) / 2.0);
     check(std::fabs(rounded - want) <= 1e-3 * want, "fillet_full_round's volume " + num(rounded) + " against " + num(want));
-    refused(box.fillet_full_round(front, box.faces() + 3, back), "", "no such face", "a face past the last");
+    refused(box.fillet_full_round(front, box.face_count() + 3, back), "", "no such face", "a face past the last");
     Solid body = must(must(Solid::cuboid(40, 30, 5), "plate").join(must(must(Solid::cylinder(6, 8), "boss").translate(0, 0, 2.5), "translate")),
                       "join");
     std::vector<std::uint32_t> faces;
-    for (std::uint32_t f = 0; f < body.faces(); ++f) faces.push_back(f);
+    for (std::uint32_t f = 0; f < body.face_count(); ++f) faces.push_back(f);
     double before = volume_of(body);
     double ridged = volume_of(must(body.fillet_rule(faces, 1.0, {}, bs::EdgeRule::convex, 0.05), "fillet_rule"));
     check(ridged < before, "fillet_rule convex: volume " + num(ridged) + " not below " + num(before));
@@ -986,7 +1195,7 @@ static std::pair<Solid, std::vector<std::uint32_t>> holed_sheet() {
     Solid sheet = rect_sheet({0, 0, 0}, {1, 0, 0}, {0, 1, 0}, 20, 20);
     Solid holed = must(sheet.trim_by_curve(exact_circle({1, -2, 0}, 5), "outside", Vec3{0, 0, -1}, 0.01), "hole");
     std::vector<std::uint32_t> rim;
-    for (const bs::Edge& e : must(holed.edges(), "edges")) {
+    for (const bs::Edge& e : must(holed.edge_rows(), "edges")) {
         if (e.faces.size() == 1 && on_hole_circle(e, 1e-6, false)) rim.push_back(e.index);
     }
     if (rim.empty()) {
@@ -1004,7 +1213,7 @@ static Result<void> a_flange_turns_a_hole_under_and_carries_it_inward() {
     NurbsCurve under = line({0, 0, 0}, {0, -3, 0});
     // Turned under 3 along the face's normal (+z): the hole's own cylinder, 3 deep, below the sheet.
     Solid wall = must(holed.flange(rim, under, 1e-3, false), "flange under");
-    check(wall.faces() == rim.size() && wall.sheet_error().has_value() && *wall.sheet_error() <= 1e-3,
+    check(wall.face_count() == rim.size() && wall.sheet_error().has_value() && *wall.sheet_error() <= 1e-3,
           "flange: one face per rim edge, sheet_error within the tolerance");
     check(std::fabs(area_of(wall) - 2 * PI * 5 * 3) < 0.05, "flange area " + num(area_of(wall)));
     std::pair<Vec3, Vec3> b = must(wall.bounds(), "bounds");
@@ -1016,12 +1225,12 @@ static Result<void> a_flange_turns_a_hole_under_and_carries_it_inward() {
     check(std::fabs(area_of(ring) - PI * (25 - 9)) < 0.05, "annulus area " + num(area_of(ring)));
     // Joined, the sheet's faces come first and the flange is sewn on.
     Solid joined = must(holed.flange(rim, under), "flange joined");
-    check(joined.faces() == holed.faces() + rim.size(), "joined: the sheet's faces and one per rim edge");
+    check(joined.face_count() == holed.face_count() + rim.size(), "joined: the sheet's faces and one per rim edge");
     check(std::fabs(area_of(joined) - (area_of(holed) + 2 * PI * 5 * 3)) < 0.05, "joined area " + num(area_of(joined)));
     // The rim is sewn all the way round: every edge on the hole's circle borders the sheet and the flange.
     std::size_t on_rim = 0;
     bool sewn = true;
-    for (const bs::Edge& e : must(joined.edges(), "edges")) {
+    for (const bs::Edge& e : must(joined.edge_rows(), "edges")) {
         if (!on_hole_circle(e, 1e-3, true)) continue;
         ++on_rim;
         std::vector<std::uint32_t> f = e.faces;
@@ -1043,13 +1252,13 @@ static Result<void> a_liner_runs_a_hole_down_to_a_tilted_floor() {
                                                 line({20, 20, -5}, {-20, 20, -9}), line({-20, 20, -9}, {-20, -20, -9}))),
                        "floor");
     Solid wall = must(holed.extrude_to(rim, {0, 0, -1}, floor, 1e-3, false), "liner");
-    check(wall.faces() == rim.size() && wall.sheet_error().has_value() && *wall.sheet_error() <= 1e-3,
+    check(wall.face_count() == rim.size() && wall.sheet_error().has_value() && *wall.sheet_error() <= 1e-3,
           "extrude_to: one face per rim edge, sheet_error within the tolerance");
     check(std::fabs(area_of(wall) - 2 * PI * 5 * 6.9) < 0.05, "liner area " + num(area_of(wall)));
     std::pair<Vec3, Vec3> b = must(wall.bounds(), "bounds");
     check(std::fabs(b.first[2] - (-7 + 0.1 * (1 - 5))) < 1e-2 && std::fabs(b.second[2]) < 1e-6, "liner bounds");
     Solid joined = must(holed.extrude_to(rim, {0, 0, -1}, floor), "liner joined");
-    check(joined.faces() == holed.faces() + rim.size(), "joined: the sheet's faces and one per rim edge");
+    check(joined.face_count() == holed.face_count() + rim.size(), "joined: the sheet's faces and one per rim edge");
     std::string step = must(joined.step_text(), "step_text");
     check(step.find("SURFACE_OF_LINEAR_EXTRUSION") != std::string::npos, "the liner writes a SURFACE_OF_LINEAR_EXTRUSION");
     return {};
@@ -1115,7 +1324,7 @@ static Result<void> highlight_kink_runs_straight_across_planes_and_kinks_at_a_fi
     bs::HighlightKink k = must(block.highlight_kink(0, 16), "highlight_kink");
     check(k.angle < 1e-9 && k.samples == 17, "the highlight lines run straight across a box's edge, 17 samples");
     Solid rounded = must(block.fillet({0}, 0.5), "fillet");
-    std::size_t edges = must(rounded.edges(), "edges").size();
+    std::size_t edges = must(rounded.edge_rows(), "edges").size();
     double worst = 0.0;
     for (std::uint32_t e = 0; e < edges; ++e) {
         Result<bs::HighlightKink> kink = rounded.highlight_kink(e);
@@ -1125,6 +1334,355 @@ static Result<void> highlight_kink_runs_straight_across_planes_and_kinks_at_a_fi
     // Where the fillet's curvature meets a flat face's, the highlight lines break.
     check(worst > PI / 4, "a fillet seam kinks the highlight lines past 45 degrees: " + num(worst));
     refused(block.highlight_kink(999), "highlight_kink: ", "", "highlight_kink of edge 999");
+    return {};
+}
+
+// The face of `s` whose inner point stands highest: a block's or a cylinder's top.
+static std::uint32_t top_face(const Solid& s) {
+    std::uint32_t best = 0;
+    double z = -1e300;
+    for (std::uint32_t f = 0; f < s.face_count(); ++f) {
+        Vec3 p = must(s.face_inner_point(f), "face_inner_point").point;
+        if (p[2] > z) {
+            z = p[2];
+            best = f;
+        }
+    }
+    return best;
+}
+
+// dome, fill_pattern, hole_series, half_space, point_cloud and edge_deviations, at parity with the
+// Python reference's test_dome_fill_series_half_space_cloud_and_edge_rows.
+static Result<void> dome_fill_series_half_space_cloud_and_edge_rows() {
+    Solid puck = must(Solid::cylinder(10, 5), "cylinder");
+    const std::uint32_t top = top_face(puck);
+    const double rho = (100.0 + 16.0) / 8.0;
+    const double cap = PI * 16 * (3 * rho - 4) / 3;
+    double v = volume_of(must(puck.dome(top, 4, bs::DomeShape::spherical, false, 1e-3), "dome"));
+    check(near(v, PI * 500 + cap, 1e-6), "dome spherical: volume " + num(v));
+    v = volume_of(must(puck.dome(top, 3, bs::DomeShape::elliptical, true, 1e-3), "dome elliptical"));
+    check(near(v, PI * 500 - 2.0 / 3.0 * PI * 300, 1e-6), "dome elliptical inward: volume " + num(v));
+
+    Solid plate = must(Solid::cuboid(40, 20, 5), "cuboid");
+    Solid peg = must(must(Solid::cylinder(2, 10), "cylinder").translate(-15, -5, -5), "translate");
+    bs::Filled filled = must(plate.fill_pattern(top_face(plate), peg, FeatureOp::cut, 10, bs::FillLayout::square, 1, 0,
+                                                Vec3{-15, -5, 2.5}, 1e-3),
+                             "fill_pattern");
+    const bs::FillReport& r = filled.report;
+    check(r.instances == 8 && r.skipped == 0 && r.missed == 0 && r.booleans >= 1,
+          "fill_pattern report: " + num(r.instances) + " " + num(r.skipped) + " " + num(r.booleans) + " " + num(r.missed));
+    v = volume_of(filled.solid);
+    check(near(v, 4000 - 8 * PI * 4 * 5, 1e-6), "fill_pattern: volume " + num(v));
+
+    Solid s1 = block(20, 20, 5, 0, 0, 2.5);
+    Solid aside = block(4, 4, 4, 40, 0, 0);
+    Solid s2 = block(20, 20, 5, 0, 0, 12.5);
+    Solid s3 = block(20, 20, 5, 0, 0, 7.5);
+    bs::HoleSeriesOptions series;
+    series.end_depth = 3.0;
+    series.tip_angle = PI;
+    series.tolerance = 1e-3;
+    bs::HoleSeriesResult res = must(bs::hole_series(Solids{std::cref(s1), std::cref(aside), std::cref(s2), std::cref(s3)}, Vec3{0, 0, 15},
+                                                    Vec3{0, 0, -1}, 6, 6, 4, series),
+                                    "hole_series");
+    check(res.bodies.size() == 4 && res.roles.size() == 4 && res.entries.size() == 4, "hole_series: four bodies back");
+    check(res.roles == std::vector<bs::SeriesRole>{bs::SeriesRole::end, bs::SeriesRole::missed, bs::SeriesRole::start, bs::SeriesRole::middle},
+          "hole_series: roles");
+    check(std::isnan(res.entries[1]) && std::abs(res.entries[0] - 10) < 1e-9, "hole_series: entries " + num(res.entries[0]));
+    v = volume_of(res.bodies[0]);
+    check(near(v, 2000 - PI * 4 * 3, 1e-6), "hole_series end: volume " + num(v));
+    v = volume_of(res.bodies[3]);
+    check(near(v, 2000 - PI * 9 * 5, 1e-6), "hole_series middle: volume " + num(v));
+    refused(Solid::hole_series(Solids{std::cref(s1), std::cref(aside)}, Vec3{0, 0, 15}, Vec3{0, 0, -1}, 6, 6, 4), "hole_series: ",
+            "enters 1 of the 2 bodies", "hole_series on one body");
+
+    Solid reach = must(Solid::cuboid(10, 10, 10), "cuboid");
+    Solid small = must(Solid::cuboid(2, 2, 2), "cuboid");
+    Solid above = must(small.half_space(top_face(small), Vec3{0, 0, 5}, reach, 1e-3), "half_space");
+    v = volume_of(must(reach.cut(above, 1e-3), "cut"));
+    check(near(v, 600, 1e-9), "half_space: the cut keeps " + num(v));
+    refused(small.half_space(top_face(small), Vec3{7, 7, 1}, reach), "half_space: ", "names no side", "half_space beside the plane");
+
+    std::vector<bs::CloudPoint> cloud = must(small.point_cloud(600u, std::nullopt, 7, 1e-5), "point_cloud");
+    std::vector<bs::CloudPoint> again = must(small.point_cloud(600u, std::nullopt, 7, 1e-5), "point_cloud again");
+    check(cloud.size() == 600 && cloud == again, "point_cloud: " + std::to_string(cloud.size()) + " points, not repeatable");
+    for (const bs::CloudPoint& c : cloud) {
+        const double m = std::max(std::abs(c.point[0]), std::max(std::abs(c.point[1]), std::abs(c.point[2])));
+        const double dot = c.point[0] * c.normal[0] + c.point[1] * c.normal[1] + c.point[2] * c.normal[2];
+        if (std::abs(m - 1) >= 1e-12 || std::abs(dot - 1) >= 1e-12 || c.face >= small.face_count()) {
+            check(false, "point_cloud: a point off its face");
+            break;
+        }
+    }
+    check(must(small.point_cloud(std::nullopt, 10.0, 1, 1e-5), "point_cloud density").size() == 240, "point_cloud density: not 240");
+    refused(small.point_cloud(10u, 1.0), "point_cloud: give a count or a density", "", "point_cloud with both");
+    refused(small.point_cloud(std::nullopt), "point_cloud: give a count or a density", "", "point_cloud with neither");
+
+    std::vector<bs::EdgeDeviation> rows = must(small.edge_deviations(), "edge_deviations");
+    bool tight = true;
+    for (const bs::EdgeDeviation& e : rows) tight = tight && e.deviation < 1e-9;
+    check(rows.size() == 24 && tight, "edge_deviations: " + std::to_string(rows.size()) + " rows");
+    return {};
+}
+
+// The face of `s` whose inner point stands lowest: a block's bottom.
+static std::uint32_t bottom_face(const Solid& s) {
+    std::uint32_t best = 0;
+    double z = 1e300;
+    for (std::uint32_t f = 0; f < s.face_count(); ++f) {
+        Vec3 p = must(s.face_inner_point(f), "face_inner_point").point;
+        if (p[2] < z) {
+            z = p[2];
+            best = f;
+        }
+    }
+    return best;
+}
+
+// mid_surface, middle_path and contiguous_edges, at parity with the Python reference's
+// test_mid_surface.
+static Result<void> mid_surface() {
+    Solid block = must(Solid::cuboid(100, 60, 40), "cuboid");
+    Solid tray = must(block.shell(2, {top_face(block)}, 1e-3), "shell");
+    bs::MidSurface m = must(tray.mid_surface(std::nullopt, 1e-3), "mid_surface");
+    check(m.patches.size() == 5 && m.unmatched.empty(),
+          "mid_surface: " + std::to_string(m.patches.size()) + " patches, " + std::to_string(m.unmatched.size()) + " unmatched");
+    double area = 0.0;
+    for (const bs::MidPatch& p : m.patches) {
+        check(std::abs(p.thickness - 2) <= 1e-9, "mid_surface: thickness " + num(p.thickness));
+        area += p.area;
+    }
+    const double want = 98.0 * 58 + 2 * (98.0 + 58) * 39;
+    check(std::abs(area - want) <= 1e-9 * want, "mid_surface: area " + num(area));
+    check(m.sheet.face_count() == 5, "mid_surface: sheet has " + std::to_string(m.sheet.face_count()) + " faces");
+    refused(must(Solid::cuboid(10, 10, 10), "cuboid").mid_surface(2.0), "mid_surface: ", "", "mid_surface of a solid cube");
+
+    Solid prism = must(Solid::cuboid(10, 6, 80), "cuboid");
+    const std::uint32_t bottom = bottom_face(prism);
+    NurbsCurve spine = must(prism.middle_path(bottom, top_face(prism), 1e-3), "middle_path");
+    std::pair<double, double> range = must(spine.domain(), "domain");
+    const Vec3 lo = must(spine.point(range.first), "point");
+    const Vec3 hi = must(spine.point(range.second), "point");
+    for (int k = 0; k < 3; ++k) {
+        check(std::abs(lo[k] - (k == 2 ? -40.0 : 0.0)) <= 1e-9, "middle_path: start coordinate " + num(lo[k]));
+        check(std::abs(hi[k] - (k == 2 ? 40.0 : 0.0)) <= 1e-9, "middle_path: end coordinate " + num(hi[k]));
+    }
+    check(spine.fit_error() && *spine.fit_error() < 1e-9, "middle_path: fit error");
+    refused(prism.middle_path(bottom, bottom), "middle_path: ", "", "middle_path from a face to itself");
+
+    Solid cube = must(Solid::cuboid(2, 2, 2), "cuboid");
+    std::vector<Solid> faces = must(cube.unstitch(), "unstitch");
+    Solids refs;
+    for (const Solid& f : faces) refs.push_back(std::cref(f));
+    std::vector<bs::ContiguousPair> pairs = must(bs::contiguous_edges(refs, 1e-6), "contiguous_edges");
+    check(pairs.size() == 12, "contiguous_edges: " + std::to_string(pairs.size()) + " pairs");
+    for (const bs::ContiguousPair& p : pairs) {
+        check(p.full && p.gap < 1e-12 && std::abs(p.overlap - 2) < 1e-9,
+              "contiguous_edges: pair gap " + num(p.gap) + " overlap " + num(p.overlap));
+    }
+    check(must(bs::contiguous_edges(Solids{std::cref(cube)}, 1e-6), "contiguous_edges closed").empty(),
+          "contiguous_edges: a closed cube has pairs");
+    return {};
+}
+
+// sweep_along, pipe_along and loft_along, at parity with the Python reference's
+// test_sweep_along_pipe_along_and_loft_along_close_into_solids.
+static Result<void> sweep_along() {
+    auto square = [] {
+        return must(NurbsCurve::make({{1, 1, 0}, {-1, 1, 0}, {-1, -1, 0}, {1, -1, 0}, {1, 1, 0}}, 1, std::nullopt,
+                                     std::vector<double>{0, 0, 0.25, 0.5, 0.75, 1, 1}),
+                    "square");
+    };
+    NurbsCurve rail = line({0, 0, 0}, {0, 0, 10});
+    Solid twisted = must(Solid::sweep_along(rail, many(square()), nullptr, R"({"twist": 1.5707963267948966})"), "twisted");
+    check(twisted.face_count() == 3 && near(volume_of(twisted), 40, 1e-6), "sweep_along twist: 3 faces, volume 40: " + num(volume_of(twisted)));
+    Solid flared = must(Solid::sweep_along(rail, many(square()), nullptr, R"({"scale": 2})", 1e-6), "flared");
+    check(near(volume_of(flared), 280.0 / 3, 1e-6), "sweep_along scale: volume 280/3: " + num(volume_of(flared)));
+    Solid open_wall = must(Solid::sweep_along(rail, many(square()), nullptr, R"({"solid": false})"), "open wall");
+    check(open_wall.face_count() == 1, "sweep_along solid false: 1 face");
+    Solid hollow = must(Solid::pipe_along(rail, 1.0, 0.25, R"({"section": "square"})"), "hollow");
+    check(hollow.face_count() == 4 && near(volume_of(hollow), 17.5, 1e-6), "pipe_along square: 4 faces, volume 17.5: " + num(volume_of(hollow)));
+    Solid pyramid = must(Solid::loft_along(many(square()), {}, nullptr, R"({"degree": 1, "end": {"condition": "point", "point": [0, 0, 3]}})"),
+                         "pyramid");
+    check(pyramid.face_count() == 2 && pyramid.sheet_error() && *pyramid.sheet_error() == 0.0 && near(volume_of(pyramid), 4, 1e-6),
+          "loft_along to a point: 2 faces, sheet_error 0, volume 4: " + num(volume_of(pyramid)));
+    refused(Solid::sweep_along(rail, many(square()), nullptr, R"({"frame": "frenet"})"), "sweep_along: ", "", "frenet on a straight rail");
+    refused(Solid::pipe_along(rail, 1.0, 1.0), "pipe_along: ", "", "a wall as thick as the radius");
+    refused(Solid::loft_along(many(square()), {}, nullptr, R"({"closed": true, "end": "normal"})"), "loft_along: ", "", "closed with an end");
+    return {};
+}
+
+// A 2 x `height` rectangle sketch; `width` is a constraint object followed by a comma, or "".
+static std::string varsweep_rect(const std::string& width, int height) {
+    return R"({"entities": [{"id": "p0", "point": [0, 0]}, {"id": "p1", "point": [2, 0]}, {"id": "p2", "point": [2, 1]}, {"id": "p3", "point": [0, 1]},
+  {"id": "l4", "line": ["p0", "p1"]}, {"id": "l5", "line": ["p1", "p2"]}, {"id": "l6", "line": ["p2", "p3"]}, {"id": "l7", "line": ["p3", "p0"]}],
+ "constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "horizontal", "a": "p0", "b": "p1"}, {"kind": "horizontal", "a": "p3", "b": "p2"},
+  {"kind": "vertical", "a": "p1", "b": "p2"}, {"kind": "vertical", "a": "p0", "b": "p3"}, )" +
+           width + R"({"kind": "vertical_distance", "a": "p1", "b": "p2", "value": )" + std::to_string(height) + "}]}";
+}
+
+// varsweep: a sketch re-solved along a path, by hand-computed volumes.
+static Result<void> varsweep() {
+    NurbsCurve path = line({0, 0, 0}, {0, 0, 10});
+    Solid widening = must(Solid::varsweep(path, varsweep_rect(R"({"kind": "horizontal_distance", "a": "p0", "b": "p1", "value": "=2 + 2 * s"}, )", 2),
+                                          {}, "", 1e-6),
+                          "widening");
+    check(widening.face_count() == 3 && widening.sheet_error() && near(volume_of(widening), 60, 1e-6),
+          "varsweep widening: 3 faces, volume 60: " + num(volume_of(widening)));
+    Solid guided = must(Solid::varsweep(path, varsweep_rect("", 1), many(line({2, 0, 0}, {4, 0, 10})), R"({"guide_points": ["p1"]})", 1e-6),
+                        "guided");
+    check(near(volume_of(guided), 30, 1e-6), "varsweep guided: volume 30: " + num(volume_of(guided)));
+    refused(Solid::varsweep(path,
+                            R"({"entities": [{"id": "p0", "point": [0, 0]}, {"id": "c1", "circle": ["p0", 1]}], "constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "radius", "circle": "c1", "value": "=1 - 2 * s"}]})",
+                            {}, "", 1e-6),
+            "varsweep: at s = ", "", "a radius running through zero");
+    return {};
+}
+
+// The total length of a polyline.
+static double polyline_length(const std::vector<Vec3>& p) {
+    double total = 0.0;
+    for (std::size_t i = 1; i < p.size(); ++i) {
+        total += std::sqrt((p[i][0] - p[i - 1][0]) * (p[i][0] - p[i - 1][0]) + (p[i][1] - p[i - 1][1]) * (p[i][1] - p[i - 1][1]) +
+                           (p[i][2] - p[i - 1][2]) * (p[i][2] - p[i - 1][2]));
+    }
+    return total;
+}
+
+static bool close_to(const Vec3& a, const Vec3& b, double tol) {
+    return std::abs(a[0] - b[0]) < tol && std::abs(a[1] - b[1]) < tol && std::abs(a[2] - b[2]) < tol;
+}
+
+// curve_hits, deviation, Solid::curve_hits / ray_hits / point_inside, ray_shoot,
+// NurbsSurface::intersect and TriangleMesh::line_hits / polyline_hits / plane_section / contains,
+// at parity with the Python reference's test_intersection_queries.
+static Result<void> intersection_queries() {
+    const double TOL = 1e-6;
+    // 1. curves
+    NurbsCurve a = line({0, 0, 0}, {4, 0, 0});
+    std::vector<bs::CurveCurveHit> hits = must(a.curve_hits(line({1, 0, 0}, {3, 0, 0}), TOL), "curve_hits overlap");
+    check(hits.size() == 1, "curve_hits overlap: " + std::to_string(hits.size()) + " hits");
+    if (hits.size() == 1) {
+        const bs::CurveCurveHit& h = hits[0];
+        check(h.overlap && std::abs(h.a0 - 0.25) < 1e-8 && std::abs(h.a1 - 0.75) < 1e-8 && std::abs(h.b0) < 1e-8 && std::abs(h.b1 - 1) < 1e-8,
+              "curve_hits overlap: a " + num(h.a0) + ".." + num(h.a1) + " b " + num(h.b0) + ".." + num(h.b1));
+    }
+    hits = must(a.curve_hits(line({1, -1, 0}, {1, 1, 0}), TOL), "curve_hits cross");
+    check(hits.size() == 1, "curve_hits cross: " + std::to_string(hits.size()) + " hits");
+    if (hits.size() == 1) {
+        const bs::CurveCurveHit& h = hits[0];
+        check(!h.overlap && std::abs(h.a0 - 0.25) < 1e-9 && std::abs(h.b0 - 0.5) < 1e-9 && close_to(h.point_a0, {1, 0, 0}, 1e-9),
+              "curve_hits cross: a0 " + num(h.a0) + " b0 " + num(h.b0));
+    }
+    check(must(a.curve_hits(line({1, -1, 1}, {1, 1, 1}), TOL), "curve_hits miss").empty(), "curve_hits miss: hits");
+    refused(a.curve_hits(line({1, -1, 0}, {1, 1, 0}), -1.0), "nurbs_curve_curve_hits: ", "", "curve_hits tolerance -1");
+    bs::CurveDeviation d = must(line({0, 0, 0}, {1, 0, 0}).deviation(line({0, 1, 0}, {1, 2, 0}), 1e-9), "deviation");
+    check(std::abs(d.max_distance - 2) < 1e-9 && std::abs(d.max_t_a - 1) < 1e-6 && std::abs(d.max_t_b - 1) < 1e-6,
+          "deviation max: " + num(d.max_distance) + " at " + num(d.max_t_a) + ", " + num(d.max_t_b));
+    check(std::abs(d.min_distance - 1) < 1e-9 && std::abs(d.min_t_a) < 1e-6 && std::abs(d.min_t_b) < 1e-6,
+          "deviation min: " + num(d.min_distance) + " at " + num(d.min_t_a) + ", " + num(d.min_t_b));
+
+    // 2. solids
+    Solid cube = must(Solid::cuboid(2, 2, 2), "cuboid");
+    NurbsCurve through = line({-3, 0.3, 0.2}, {3, 0.3, 0.2});
+    std::vector<bs::FaceHit> fh = must(cube.curve_hits(through, TOL), "solid curve_hits");
+    check(fh.size() == 2, "solid curve_hits: " + std::to_string(fh.size()) + " hits");
+    if (fh.size() == 2) {
+        check(fh[0].kind == "cross" && fh[1].kind == "cross", "solid curve_hits: kinds " + fh[0].kind + ", " + fh[1].kind);
+        check(std::abs(fh[0].t0 - 1.0 / 3.0) < 1e-9 && std::abs(fh[1].t0 - 2.0 / 3.0) < 1e-9,
+              "solid curve_hits: t0 " + num(fh[0].t0) + ", " + num(fh[1].t0));
+        check(close_to(fh[0].normal, {-1, 0, 0}, 1e-9), "solid curve_hits: first normal");
+        check(must(cube.curve_hits(through, TOL, fh[0].face), "solid curve_hits face").size() == 1, "solid curve_hits face: not 1 hit");
+    }
+    refused(cube.curve_hits(through, TOL, 99u), "solid_curve_hits: ", "", "solid curve_hits face 99");
+    fh = must(cube.ray_hits({0.3, 0.2, 5}, {0, 0, -1}, TOL), "ray_hits");
+    check(fh.size() == 2 && std::abs(fh[0].t0 - 4) < 1e-9 && std::abs(fh[1].t0 - 6) < 1e-9, "ray_hits: " + std::to_string(fh.size()) + " hits");
+    check(must(cube.ray_hits({0.3, 0.2, 5}, {0, 0, 1}, TOL), "ray_hits away").empty(), "ray_hits away: hits");
+    Solid left = must(cube.translate(-10, 0, 0), "translate");
+    std::vector<bs::RayBounce> bounces = must(bs::ray_shoot(Solids{std::cref(cube), std::cref(left)}, {-5, 0, 0}, {1, 0, 0}, 3, TOL), "ray_shoot");
+    check(bounces.size() == 3, "ray_shoot: " + std::to_string(bounces.size()) + " bounces");
+    if (bounces.size() == 3) {
+        check(std::abs(bounces[0].point[0] + 1) < 1e-8 && std::abs(bounces[1].point[0] + 9) < 1e-8 && std::abs(bounces[2].point[0] + 1) < 1e-8,
+              "ray_shoot: x " + num(bounces[0].point[0]) + " " + num(bounces[1].point[0]) + " " + num(bounces[2].point[0]));
+        check(bounces[0].body == 0 && bounces[1].body == 1 && bounces[2].body == 0, "ray_shoot: bodies");
+    }
+    refused(bs::ray_shoot(Solids{std::cref(cube), std::cref(left)}, {-5, 0, 0}, {0, 0, 0}, 3, TOL), "ray_shoot: ", "", "ray_shoot zero direction");
+    Vec3 inside = must(cube.point_inside(), "point_inside");
+    check(must(cube.contains(inside), "contains") == "inside", "point_inside: not inside");
+
+    // 3. surfaces
+    NurbsSurface flat = must(NurbsSurface::make({{-1, -1, 0}, {1, -1, 0}, {-1, 1, 0}, {1, 1, 0}}, {2, 2}, 1, 1), "flat");
+    NurbsSurface wall = must(NurbsSurface::make({{0, -1, -1}, {0, 1, -1}, {0, -1, 1}, {0, 1, 1}}, {2, 2}, 1, 1), "wall");
+    bs::Intersection meet = must(flat.intersect(wall, TOL), "nurbs_surface intersect");
+    double total = 0.0;
+    for (const bs::Chain& c : meet.chains) total += polyline_length(c.points);
+    check(!meet.chains.empty() && meet.overlaps.empty() && std::abs(total - 2) < 1e-6,
+          "nurbs_surface intersect: " + std::to_string(meet.chains.size()) + " chains, length " + num(total));
+
+    // 4. mesh
+    bs::TriangleMesh mesh = must(bs::TriangleMesh::make({{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}},
+                                                        {{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4},
+                                                         {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}}),
+                                 "triangle mesh");
+    std::vector<bs::MeshHit> mh = must(mesh.line_hits({0.25, 0.6, 5}, {0, 0, -1}), "line_hits");
+    check(mh.size() == 2 && std::abs(mh[0].t - 4) < 1e-12 && std::abs(mh[1].t - 5) < 1e-12, "line_hits: " + std::to_string(mh.size()) + " hits");
+    mh = must(mesh.polyline_hits({{0.25, 0.6, 2}, {0.25, 0.6, 0.5}, {2, 0.6, 0.5}}), "polyline_hits");
+    check(mh.size() == 2 && std::abs(mh[0].t - 1 / 1.5) < 1e-12 && std::abs(mh[1].t - (1 + 0.75 / 1.75)) < 1e-12,
+          "polyline_hits: " + std::to_string(mh.size()) + " hits");
+    std::vector<bs::MeshSection> sections = must(mesh.plane_section({0, 0, 0.5}, {0, 0, 1}), "plane_section");
+    check(sections.size() == 1 && sections[0].closed && std::abs(polyline_length(sections[0].points) - 4) < 1e-9,
+          "plane_section: " + std::to_string(sections.size()) + " sections");
+    check(must(mesh.plane_section({0, 0, 2}, {0, 0, 1}), "plane_section above").empty(), "plane_section above: sections");
+    refused(mesh.plane_section({0, 0, 0.5}, {0, 0, 0}), "triangle_mesh_plane_section: ", "", "plane_section zero normal");
+    check(must(mesh.contains({0.5, 0.4, 0.3}), "mesh contains") == "inside", "mesh contains: not inside");
+    check(must(mesh.contains({1.5, 0.4, 0.3}), "mesh contains") == "outside", "mesh contains: not outside");
+    check(must(mesh.contains({1, 0.4, 0.3}, 1e-9), "mesh contains") == "on", "mesh contains: not on");
+    return {};
+}
+
+// Face edits: delete (heal, patch, open), move, offset and resize faces, features found and
+// removed, a feature's faces patterned -- at parity with the Python reference's TestFaceEdits.
+static Result<void> face_edits() {
+    Solid block = must(Solid::cuboid(20, 20, 10), "cuboid");
+    Solid drill = must(must(Solid::cylinder(2, 20), "cylinder").translate(-4, 5, -10), "translate");
+    Solid part = must(block.cut(drill), "cut");
+    std::vector<std::uint32_t> hole;
+    for (std::uint32_t f = 0; f < part.face_count(); ++f) {
+        if (must(part.face_kind(f), "face_kind") == "cylinder") hole.push_back(f);
+    }
+    check(!hole.empty(), "the drilled block has a cylinder face");
+    check(near(volume_of(part), 4000 - 40 * PI, 1e-9), "drilled volume " + num(volume_of(part)));
+
+    Solid healed = must(part.delete_faces(hole), "delete_faces heal");
+    check(healed.face_count() == 6, "healed: " + std::to_string(healed.face_count()) + " faces");
+    check(near(volume_of(healed), 4000, 1e-9), "healed volume " + num(volume_of(healed)));
+    Solid patched = must(part.delete_faces(hole, bs::DeleteMode::patch), "delete_faces patch");
+    check(near(volume_of(patched), 4000, 1e-9), "patched volume " + num(volume_of(patched)));
+    Solid opened = must(part.delete_faces(hole, bs::DeleteMode::open), "delete_faces open");
+    check(!must(opened.mass(), "open mass").closed, "open: the body is not closed");
+
+    Transform slide = must(Transform::translation({7, -3, 0}), "translation");
+    Solid moved = must(part.move_faces(hole, slide), "move_faces");
+    check(near(volume_of(moved), 4000 - 40 * PI, 1e-9), "moved volume " + num(volume_of(moved)));
+    check(near(volume_of(must(part.resize_faces(hole, 3), "resize_faces")), 4000 - 90 * PI, 1e-9), "resized volume");
+    check(near(volume_of(must(part.offset_faces(hole, 0.5), "offset_faces")), 4000 - 22.5 * PI, 1e-9), "offset volume");
+
+    std::vector<bs::DetectedFeature> found = must(part.detect_features(), "detect_features");
+    check(found.size() == 1 && found[0].kind == bs::FeatureKind::hole && found[0].faces == hole && std::fabs(found[0].size - 4.0) < 1e-6,
+          "detect_features: " + std::to_string(found.size()) + " found");
+    check(must(part.detect_features({bs::FeatureKind::hole}, 3.0), "detect small").empty(), "no hole of size 3 or less");
+    check(must(part.detect_features({bs::FeatureKind::round}), "detect rounds").empty(), "no rounds");
+    Solid plain = must(part.remove_features({bs::FeatureKind::hole}), "remove_features");
+    check(near(volume_of(plain), 4000, 1e-9), "remove_features volume " + num(volume_of(plain)));
+    check(must(part.remove_features({bs::FeatureKind::hole}, 3.0), "remove small").face_count() == part.face_count(),
+          "remove_features of a size none has leaves the faces");
+
+    std::vector<Transform> shifts = {must(Transform::translation({8, 0, 0}), "t1"), must(Transform::translation({8, -10, 0}), "t2")};
+    Solid copies = must(part.pattern_faces(hole, shifts), "pattern_faces");
+    check(near(volume_of(copies), 4000 - 120 * PI, 1e-9), "pattern_faces volume " + num(volume_of(copies)));
+
+    Solid cube = must(Solid::cuboid(10, 10, 10), "cube");
+    refused(cube.delete_faces({1}), "delete_faces: ", "", "delete_faces on a cube's top");
     return {};
 }
 
@@ -1154,8 +1712,12 @@ int main(int argc, char** argv) {
         {"curves_on_a_sphere_push_up_pull_back_and_take_the_short_path", curves_on_a_sphere_push_up_pull_back_and_take_the_short_path},
         {"a_curve_fits_to_a_faces_own_parameter", a_curve_fits_to_a_faces_own_parameter},
         {"offsets_of_curves_surfaces_and_solids", offsets_of_curves_surfaces_and_solids},
+        {"rail_revolve_and_spun_profile", rail_revolve_and_spun_profile},
         {"faces_split_along_curves_and_silhouettes", faces_split_along_curves_and_silhouettes},
+        {"a_curved_sheet_splits_trims_and_imprints", a_curved_sheet_splits_trims_and_imprints},
         {"surface_edits_keep_paint_and_ids", surface_edits_keep_paint_and_ids},
+        {"faces_divided_small_solids_healed_and_reshaped", faces_divided_small_solids_healed_and_reshaped},
+        {"replace_faces_raises_a_cube_top", replace_faces_raises_a_cube_top},
         {"continuity_match_and_blend", continuity_match_and_blend},
         {"n_sided_patch_fills_a_pentagon_of_strips", n_sided_patch_fills_a_pentagon_of_strips},
         {"fillet_surfaces_rolls_a_ball_between_two_sheets", fillet_surfaces_rolls_a_ball_between_two_sheets},
@@ -1171,6 +1733,12 @@ int main(int argc, char** argv) {
         {"a_wobbly_loft_faired_turns_no_curvature_over", a_wobbly_loft_faired_turns_no_curvature_over},
         {"highlight_kink_runs_straight_across_planes_and_kinks_at_a_fillet_seam",
          highlight_kink_runs_straight_across_planes_and_kinks_at_a_fillet_seam},
+        {"dome_fill_series_half_space_cloud_and_edge_rows", dome_fill_series_half_space_cloud_and_edge_rows},
+        {"mid_surface", mid_surface},
+        {"sweep_along", sweep_along},
+        {"varsweep", varsweep},
+        {"intersection_queries", intersection_queries},
+        {"face_edits", face_edits},
     };
     for (const Test& t : tests) {
         int before = failures;

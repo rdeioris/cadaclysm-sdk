@@ -257,6 +257,37 @@ static Result<void> the_nearest_object() {
     return {};
 }
 
+// Points projected onto solids and meshes, mesh samples and hatch lines: the figures
+// test_points_projected_onto_solids_and_meshes and test_mesh_sample_points_and_profile_hatch_lines pin.
+static Result<void> projection_sampling_and_hatching() {
+    CADACLYSM_TRY(cube, bs::Solid::cuboid(2, 2, 2));
+    CADACLYSM_TRY(hits, bs::project_points_to_solids({cube}, {Vec3{0, 0, 10}, Vec3{5, 5, 10}}, Vec3{0, 0, -1}));
+    check(hits.size() == 2 && hits[0].index == 0 && hits[1].index == 0, "two hits, both of point 0: " + std::to_string(hits.size()));
+    if (hits.size() == 2) {
+        check(within(hits[0].t, 9, 1e-9) && within(hits[0].point[2], 1, 1e-9), "the top hit at t 9");
+        check(within(hits[1].t, 11, 1e-9) && within(hits[1].point[2], -1, 1e-9), "the bottom hit at t 11");
+    }
+    auto starts = [](const auto& r, const std::string& prefix) { return !r.ok() && r.error().message.rfind(prefix, 0) == 0; };
+    check(starts(bs::project_points_to_solids({cube}, {Vec3{0, 0, 10}}, Vec3{0, 0, 0}), "project_points_to_solids: "), "a zero direction refused");
+    CADACLYSM_TRY(square, bs::TriangleMesh::make(SQUARE, SQUARE_TRIANGLES));
+    CADACLYSM_TRY(mesh_hits, bs::project_points_to_meshes({square}, {Vec3{0.25, 0.5, 5}}, Vec3{0, 0, 1}));
+    check(mesh_hits.size() == 1 && mesh_hits[0].target == 0 && within(mesh_hits[0].t, -5, 1e-9), "one mesh hit at t -5");
+    CADACLYSM_TRY(pts, square.sample_points(50, 7));
+    CADACLYSM_TRY(again, square.sample_points(50, 7));
+    check(pts.size() == 50, "50 samples: " + std::to_string(pts.size()));
+    bool same = pts.size() == again.size();
+    for (std::size_t i = 0; same && i < pts.size(); ++i) same = pts[i].point == again[i].point && pts[i].triangle == again[i].triangle;
+    check(same, "the same seed gives the same samples");
+    for (const bs::MeshSample& p : pts) {
+        check(p.point[0] >= 0 && p.point[0] <= 1 && p.point[1] >= 0 && p.point[1] <= 1 && p.triangle <= 1, "a sample off the square");
+    }
+    CADACLYSM_TRY(rect, bs::Profile::rect(10, 10));
+    CADACLYSM_TRY(lines, rect.hatch_lines("ANSI31"));
+    check(lines.size() > 3, "ANSI31 draws more than 3 segments: " + std::to_string(lines.size()));
+    check(starts(rect.hatch_lines("NOPE"), "profile_hatch_lines: "), "an unknown pattern refused");
+    return {};
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         Result<void> loaded = bs::license(argv[1]);
@@ -276,6 +307,7 @@ int main(int argc, char** argv) {
         {"a_bad_index_and_a_closed_mesh", a_bad_index_and_a_closed_mesh},
         {"a_solids_triangle_mesh", a_solids_triangle_mesh},
         {"the_nearest_object", the_nearest_object},
+        {"projection_sampling_and_hatching", projection_sampling_and_hatching},
     };
     for (const Test& t : tests) {
         int before = failures;

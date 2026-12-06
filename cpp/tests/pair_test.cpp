@@ -242,7 +242,7 @@ static Result<void> run() {
              return arm.pair("back", "orbital", f);
          },
          "pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, "
-         "spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)"},
+         "spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)"},
         {[&]() -> Result<void> {
              CADACLYSM_TRY(f, bs::Frame::xy());
              return arm.pair("back", "screw", f);

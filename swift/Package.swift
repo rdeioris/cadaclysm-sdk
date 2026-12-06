@@ -16,15 +16,15 @@
 //   2. in an SDK checkout (fetch.py beside this package's directory), ../lib -- where
 //      `python fetch.py` puts them;
 //   3. in the cadaclysm repository, its target/release -- after
-//      `cargo build --release -p cadaclysm-lib-full` (CADACLYSM_FLAVOUR=reader:
-//      `-p cadaclysm-lib-reader`; separate: `-p cadaclysm-capi -p cadaclysm-blacksmith-capi`).
+//      `cargo build --release -p cadaclysm-lib-full` (CADACLYSM_FLAVOUR=formats:
+//      `-p cadaclysm-lib-formats`; separate: `-p cadaclysm-capi -p cadaclysm-blacksmith-capi`).
 //
 // Which library, by CADACLYSM_FLAVOUR (a linked program cannot leave a symbol out, so the
 // choice is made when the package is built):
 //
 //   - unset or `full`: the single library's full flavour, `cadaclysm`, for both modules --
 //     one library, one licence, one error slot;
-//   - `reader`: the reader flavour, `cadaclysm_reader`, for a program that uses
+//   - `formats`: the formats flavour, `cadaclysm_formats`, for a program that uses
 //     `Cadaclysm` alone. The flavour has no kernel, so this package then has no
 //     `Blacksmith` module, no smoke (it builds both) and none of the tests that import
 //     `Blacksmith`: `import Blacksmith` fails with no such module;
@@ -67,17 +67,17 @@ let viewDirSettings: [CSetting] = viewDir.contains(where: { $0 == " " || $0 == "
 
 let flavour = ProcessInfo.processInfo.environment["CADACLYSM_FLAVOUR"].flatMap { $0.isEmpty ? nil : $0 } ?? "full"
 // The library each module links, and the compilation condition the sources and tests read
-// (CADACLYSM_READER, CADACLYSM_SEPARATE; neither for full). The kernel links nothing of its
+// (CADACLYSM_FORMATS, CADACLYSM_SEPARATE; neither for full). The kernel links nothing of its
 // own unless it is the separate library: it uses the reader's.
 let (readerStem, kernelStem, conditions): (String, String?, [SwiftSetting]) = {
     switch flavour {
     case "full": return ("cadaclysm", nil, [])
-    case "reader": return ("cadaclysm_reader", nil, [.define("CADACLYSM_READER")])
+    case "formats": return ("cadaclysm_formats", nil, [.define("CADACLYSM_FORMATS")])
     case "separate": return ("cadaclysm_capi", "cadaclysm_blacksmith", [.define("CADACLYSM_SEPARATE")])
-    default: fatalError("CADACLYSM_FLAVOUR=\(flavour): use full (the default), reader or separate")
+    default: fatalError("CADACLYSM_FLAVOUR=\(flavour): use full (the default), formats or separate")
     }
 }()
-let withKernel = flavour != "reader"
+let withKernel = flavour != "formats"
 
 // Windows: a cargo target/ holds cadaclysm.dll.lib (the import library) beside
 // cadaclysm.lib, which there is the STATIC library; an SDK's lib/ holds only the import
@@ -100,7 +100,7 @@ let kernelLinks: [LinkerSetting] = kernelStem.map { stem in [
     .linkedLibrary(stem + windowsSuffix, .when(platforms: [.windows])),
 ] } ?? []
 
-// The tests that import Blacksmith, left out with the kernel (the reader flavour).
+// The tests that import Blacksmith, left out with the kernel (the formats flavour).
 let testsDir = here.appendingPathComponent("Tests/CadaclysmTests")
 let kernelTests = withKernel ? [] : ((try? FileManager.default.contentsOfDirectory(atPath: testsDir.path)) ?? [])
     .filter { $0.hasSuffix(".swift") }

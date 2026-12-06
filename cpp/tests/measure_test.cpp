@@ -104,7 +104,7 @@ static Result<void> oriented_box_defaults_and_errors() {
 // 3
 static Result<void> edge_length_of_the_circles() {
     CADACLYSM_TRY(cylinder, bs::Solid::cylinder(2.5, 4));
-    CADACLYSM_TRY(edges, cylinder.edges());
+    CADACLYSM_TRY(edges, cylinder.edge_rows());
     int circles = 0;
     for (const bs::Edge& e : edges) {
         if (e.kind != "circle") continue;
@@ -117,7 +117,7 @@ static Result<void> edge_length_of_the_circles() {
     }
     check(circles >= 1, "the cylinder has a circle edge");
     CADACLYSM_TRY(cuboid, bs::Solid::cuboid(1, 1, 1));
-    CADACLYSM_TRY(count, cuboid.edges());
+    CADACLYSM_TRY(count, cuboid.edge_rows());
     refused(cuboid.edge_length(static_cast<std::uint32_t>(count.size())), "edge_length: ", "", "edge_length past the last edge");
     return {};
 }
@@ -236,7 +236,7 @@ static Result<void> closest_names_a_filletable_edge() {
     check(c.kind_b == "face" && !c.edge_b.has_value(), "kind_b " + c.kind_b);
     if (c.edge_a) {
         CADACLYSM_TRY(rounded, box.fillet(std::vector<std::uint32_t>{*c.edge_a}, 0.2));
-        check(rounded.faces() == box.faces() + 1, "the fillet adds one face");
+        check(rounded.face_count() == box.face_count() + 1, "the fillet adds one face");
     }
     return {};
 }

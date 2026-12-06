@@ -1,9 +1,10 @@
-'use strict';
 /**
- * Drawing through cadaclysm_view.h: the terminal by default, the GPU window with
- * `useWgpu()`, a host's window with `View.inWindow`, or offscreen with `View.offscreen`.
+ * Drawing through cadaclysm_view.h: by default the GPU window on Windows (where its library is
+ * found, else the terminal) and the terminal elsewhere (else the GPU window); the GPU window
+ * with `useWgpu()`, a host's window with `View.inWindow`, or offscreen with `View.offscreen`.
  *
- *     const view = require('cadaclysm/view');
+ *     import * as view from 'cadaclysm/view';
+ *     await view.load();
  *     view.useWgpu();
  *     const v = new view.View({ title: 'Part', width: 900, height: 600 });
  *     const item = v.showSolid(part);     // by handle: read in place, exact surfaces
@@ -16,11 +17,13 @@
  * holds the process until the last one is closed. An `Item` holds the object it shows. A
  * view nobody holds is destroyed by a `FinalizationRegistry`; `close()` does it at once.
  */
-const fs = require('node:fs');
-const path = require('node:path');
-const zlib = require('node:zlib');
-const { constants: bufferConstants } = require('node:buffer');
-const koffi = require('koffi');
+import * as host from './host.js';
+import { fs, path, env, zlib, bufferConstants, platformPackageDir } from './host.js';
+import { backend, loaded, viewModule, wasmModule, LoadError } from './load.js';
+import { makeBrowserClasses } from './cadaclysm_view_wasm.js';
+// koffi is an optional dependency, and none is there in a browser: the declarations below run
+// against this stub and keep nothing, so the module still evaluates (the view is native-only).
+const koffi = host.koffi ?? { struct: () => null, array: () => null, pointer: () => null, opaque: () => null, alias: () => null, proto: () => null, types: {}, disposable: () => null };
 // `using x = ...` looks up Symbol.dispose: Node 22 aliases it to Symbol.for('nodejs.dispose'),
 // a V8 with its own Symbol.dispose does not, so name the one this runtime uses.
 const DISPOSE = typeof Symbol.dispose === 'symbol' ? Symbol.dispose : Symbol.for('nodejs.dispose');
@@ -57,7 +60,18 @@ const ABI_MAJOR = 1;
 // _clip_mode (View.clipMode, the cutaway), and viewports' own sets (View.setViewportClipPlane,
 // View.clearViewportClipPlane, View.viewportClipPlane, View.setViewportClipMode, View.viewportClipMode).
 // 1.33: cadaclysm_view_set_textures and _textures (View.textures): a material's base-colour texture drawn.
-const ABI_MINOR = 33;
+// 1.35: a read scene's PMI -- cadaclysm_view_show_pmi, _hide_pmi, _pmi_at and _set_pmi_highlight (Item.showPmi,
+// Item.hidePmi, Item.setPmiHighlight, View.pmiAt) and CADACLYSM_VIEW_PMI_NONE (PMI_NONE).
+// 1.37: cadaclysm_view_item_count, _items and _set_grid_style (View.itemCount, View.items, View.setGrid).
+// 1.40: instances -- cadaclysm_view_show_instances, _set_instances, _instance_count (View.showInstances,
+// Item.setInstances, Item.instanceCount); cadaclysm_view_set_look (Item.setLook, showMesh's `material` and
+// `opacity`); cadaclysm_view_show_decal and CadaclysmViewDecal (View.showDecal); cadaclysm_view_look_at and
+// _looking_at (View.setCamera, View.camera: the browser View's names); CadaclysmViewClipPlane.cap_alpha (128 bytes).
+// 1.41: compiled (shadewire) materials -- cadaclysm_view_set_material, _set_material_value, _set_material_texture
+// (View.setMaterial, setMaterialValue, setMaterialTexture; `materials.compile` makes what they take) -- and averaged
+// stills, cadaclysm_view_set_samples and _samples (View.setSamples, View.samples).
+const ABI_MINOR = 41;
+const PMI_NONE = 0xFFFFFFFF;   // CADACLYSM_VIEW_PMI_NONE (1.35): no PMI item -- show_pmi's failure, set_pmi_highlight's clear
 const CLIP_PLANES = 6;   // CADACLYSM_VIEW_CLIP_PLANES
 const CLIP_VIEWPORTS = 8;   // CADACLYSM_VIEW_CLIP_VIEWPORTS
 const CLIP_MODES = { intersection: 0, cutaway: 1 };   // CADACLYSM_VIEW_CLIP_INTERSECTION, _CUTAWAY
@@ -69,6 +83,8 @@ const SURFACES = Object.freeze({ exact: 0, triangles: 1 });
 const TOOL_SHAPES = Object.freeze({ flat: 0, ball: 1, drill: 2, vbit: 3, bullnose: 4 });
 const COLOUR_BY = Object.freeze({ height: 0, tool: 1, deviation: 2 });
 const LIGHTING = Object.freeze({ headlight: 0, studio: 1 });
+// CADACLYSM_VIEW_GRID_FIT_STEADY, _FOLLOW and _HOLD (1.37).
+const GRID_FITS = Object.freeze({ steady: 0, follow: 1, hold: 2 });
 const OCCLUDED = Object.freeze({ off: 0, solid: 1, dashed: 2 });
 const POINT_SHAPES = ['disc', 'ring', 'square', 'diamond'];
 const POINT_STATES = ['normal', 'hover', 'selected', 'first'];
@@ -77,6 +93,9 @@ const GLYPH_KINDS = ['arrow', 'tick', 'cross', 'square', 'triangle', 'parallel',
 const LINE_LAYERS = Object.freeze({ edges: 1, curves: 2, isocurves: 3 });
 const FINISH = Object.freeze({ gloss: 0, satin: 1, matte: 2 });
 const MATERIAL = Object.freeze({ default: 0, plastic: 1, metal: 2, matte: 3, paint: 4, brushed: 5, glass: 6 });
+// CADACLYSM_VIEW_DECAL_PLANAR, _CYLINDRICAL and _OVERLAY, _REPLACE (1.40), by showDecal's names.
+const DECAL_PROJECTIONS = Object.freeze({ planar: 0, cylindrical: 1 });
+const DECAL_MODES = Object.freeze({ overlay: 0, replace: 1 });
 // The CADACLYSM_VIEW_SNAP_* bits by the names setSnap takes and a snap's `kind` reports.
 const SNAP_KINDS = Object.freeze({ vertex: 1, midpoint: 2, centre: 4, quadrant: 8, edge: 16, face: 32, grid: 64, plane: 128,
   end: 256, intersection: 512, point: 1024, alignment: 2048 });
@@ -104,7 +123,9 @@ const INPUT_EVENTS = Object.freeze({ 1: 'pointer_down', 2: 'pointer_move', 3: 'p
 // CADACLYSM_VIEW_MOD_* (1.26).
 const MODS = Object.freeze({ shift: 1, ctrl: 2, alt: 4, meta: 8 });
 const WINDOW = Object.freeze({ win32: 1, xlib: 2, xcb: 3, wayland: 4, appkit: 5 });
-const VIEWS = Object.freeze({ front: [-90, 0], back: [90, 0], left: [180, 0], right: [0, 0], top: [-90, 90], bottom: [-90, -90], iso: [-50, 28] });
+// The named views' [azimuth, elevation], in radians (iso: -50 and 28 degrees).
+const DEG = Math.PI / 180;
+const VIEWS = Object.freeze({ front: [-Math.PI / 2, 0], back: [Math.PI / 2, 0], left: [Math.PI, 0], right: [0, 0], top: [-Math.PI / 2, Math.PI / 2], bottom: [-Math.PI / 2, -Math.PI / 2], iso: [-50 * DEG, 28 * DEG] });
 const ORBIT_PER_PIXEL = 0.01;   // cadaclysm_view::view::ORBIT_PER_PIXEL
 const ZOOM_PER_STEP = 0.9;      // cadaclysm_view::view::ZOOM_PER_STEP
 
@@ -112,6 +133,13 @@ const ZOOM_PER_STEP = 0.9;      // cadaclysm_view::view::ZOOM_PER_STEP
 class ViewError extends Error {
   constructor(message) { super(message); this.name = 'ViewError'; }
 }
+
+// The browser's View, Item and Overlay (cadaclysm_view_wasm.js), made once from this file's own
+// classes so `instanceof View` holds for them.
+let _browser = null;
+const _browserClasses = () => (_browser ??= makeBrowserClasses({ View, Item, Overlay, ViewError }));
+const _onWasm = () => loaded() && backend().kind === 'wasm';
+const _nodeOnly = (name) => { if (!host.isNode && _onWasm()) throw new ViewError(`${name} is not available in the browser: await View.create(canvas)`); };
 
 // ---- the ABI's types: one field per line, as tests/bindings.rs reads them ----------------
 
@@ -154,6 +182,8 @@ koffi.struct('CadaclysmViewPick', {
   viewport_label: 'int32_t',
   segment: 'uint32_t',
   distance_px: 'float',
+  has_t: 'uint32_t',
+  t: 'double',
 });
 koffi.struct('CadaclysmViewLod', {
   size: 'uint32_t',
@@ -183,6 +213,8 @@ koffi.struct('CadaclysmViewClipPlane', {
   outline_colour: koffi.array('float', 3),
   outline_width: 'float',
   reserved: 'uint32_t',
+  cap_alpha: 'float',
+  reserved_1_40: 'uint32_t',
 });
 koffi.struct('CadaclysmViewSnapSettings', {
   size: 'uint32_t',
@@ -266,6 +298,22 @@ koffi.struct('CadaclysmViewMesh', {
   edges: 'const float *',
   edge_count: 'uint32_t',
   rgb: 'const float *',
+});
+koffi.struct('CadaclysmViewDecal', {
+  size: 'uint32_t',
+  image: 'const uint8_t *',
+  image_len: 'uint32_t',
+  projection: 'uint32_t',
+  centre: koffi.array('double', 3),
+  right: koffi.array('double', 3),
+  up: koffi.array('double', 3),
+  width: 'double',
+  height: 'double',
+  depth: 'double',
+  mode: 'uint32_t',
+  repeat: koffi.array('float', 2),
+  faces: 'const uint32_t *',
+  face_count: 'uint32_t',
 });
 koffi.struct('CadaclysmViewImage', {
   size: 'uint32_t',
@@ -403,7 +451,7 @@ koffi.struct('CadaclysmViewEventPick', {
   overlay: 'uint32_t',
 });
 // CadaclysmViewInputEvent, 1.26: 272 bytes, padded explicitly; the pick, snap and camera nested whole. 1.30: 424 bytes, its
-// snap frozen at 88 (camera stays at 224), the pick's and snap's new fields in a tail.
+// snap frozen at 88 (camera stays at 224), the pick's and snap's new fields in a tail; 1.36: 440, the pick's t at the end.
 koffi.struct('CadaclysmViewInputEvent', {
   size: 'uint32_t',
   kind: 'uint32_t',
@@ -433,6 +481,9 @@ koffi.struct('CadaclysmViewInputEvent', {
   snap_guide_count: 'uint32_t',
   pad1: 'uint32_t',
   snap_guides: koffi.array('double', 12),
+  pick_has_t: 'uint32_t',
+  pad2: 'uint32_t',
+  pick_t: 'double',
 });
 const SIZE = (name) => koffi.sizeof(name);
 
@@ -456,6 +507,21 @@ function _bind(l) {
     draw: f('bool cadaclysm_view_draw(CadaclysmView *view)'),
     show: f('uint32_t cadaclysm_view_show(CadaclysmView *view, const void *scene)'),
     remove: f('bool cadaclysm_view_remove(CadaclysmView *view, uint32_t item)'),
+    item_count: f('uint32_t cadaclysm_view_item_count(const CadaclysmView *view)'),
+    show_instances: f('uint32_t cadaclysm_view_show_instances(CadaclysmView *view, uint32_t source, const double *placements, uint32_t count, const float *rgb)'),
+    set_instances: f('bool cadaclysm_view_set_instances(CadaclysmView *view, uint32_t item, const double *placements, uint32_t count, const float *rgb)'),
+    instance_count: f('int64_t cadaclysm_view_instance_count(const CadaclysmView *view, uint32_t item)'),
+    set_look: f('bool cadaclysm_view_set_look(CadaclysmView *view, uint32_t item, uint32_t material, float opacity)'),
+    show_decal: f('uint32_t cadaclysm_view_show_decal(CadaclysmView *view, uint32_t target, const CadaclysmViewDecal *decal)'),
+    look_at: f('bool cadaclysm_view_look_at(CadaclysmView *view, uint32_t viewport, const double *eye, const double *target, const float *up)'),
+    looking_at: f('bool cadaclysm_view_looking_at(const CadaclysmView *view, uint32_t viewport, _Out_ double *eye_out, _Out_ double *target_out, _Out_ float *up_out)'),
+    set_material: f('bool cadaclysm_view_set_material(CadaclysmView *view, uint32_t item, const char *wgsl, const char *reflection, const char *values)'),
+    set_material_value: f('bool cadaclysm_view_set_material_value(CadaclysmView *view, uint32_t item, const char *name, const float *value, uint32_t count)'),
+    set_material_texture: f('bool cadaclysm_view_set_material_texture(CadaclysmView *view, uint32_t item, const char *name, const uint8_t *bytes, size_t len)'),
+    set_samples: f('bool cadaclysm_view_set_samples(CadaclysmView *view, uint32_t samples)'),
+    samples: f('uint32_t cadaclysm_view_samples(const CadaclysmView *view)'),
+    items: f('uint32_t cadaclysm_view_items(const CadaclysmView *view, uint32_t *out, uint32_t capacity)'),
+    set_grid_style: f('bool cadaclysm_view_set_grid_style(CadaclysmView *view, uint32_t axes, double step, double extent, uint32_t fit)'),
     set_surfaces: f('bool cadaclysm_view_set_surfaces(CadaclysmView *view, uint32_t surfaces)'),
     surfaces: f('uint32_t cadaclysm_view_surfaces(const CadaclysmView *view)'),
     orbit: f('void cadaclysm_view_orbit(CadaclysmView *view, float dx, float dy)'),
@@ -499,6 +565,8 @@ function _bind(l) {
     show_lines: f('uint32_t cadaclysm_view_show_lines(CadaclysmView *view, const float *segments, uint32_t segment_count, const float *rgb)'),
     show_points: f('uint32_t cadaclysm_view_show_points(CadaclysmView *view, const float *positions, uint32_t point_count, const float *rgb, float size_px)'),
     show_curves: f('uint32_t cadaclysm_view_show_curves(CadaclysmView *view, const float *beziers, uint32_t curve_count, const float *rgb)'),
+    show_nurbs: f('uint32_t cadaclysm_view_show_nurbs(CadaclysmView *view, const uint32_t *degrees, const uint32_t *control_counts, uint32_t curve_count, const double *controls, const double *knots, const float *rgb)'),
+    show_profiles: f('uint32_t cadaclysm_view_show_profiles(CadaclysmView *view, const double *beziers, uint32_t bezier_count, const uint32_t *segments, const uint32_t *profile_bezier_counts, uint32_t profile_count, const float *rgb)'),
     show_image: f('uint32_t cadaclysm_view_show_image(CadaclysmView *view, const CadaclysmViewImage *image)'),
     load_font: f('uint32_t cadaclysm_view_load_font(const uint8_t *bytes, size_t length)'),
     show_text: f('uint32_t cadaclysm_view_show_text(CadaclysmView *view, const CadaclysmViewText *text)'),
@@ -568,7 +636,7 @@ function _bind(l) {
     focus: f('bool cadaclysm_view_focus(CadaclysmView *view, const float *point)'),
     navigation: f('uint32_t cadaclysm_view_navigation(CadaclysmView *view)'),
     set_snap_points: f('bool cadaclysm_view_set_snap_points(CadaclysmView *view, uint32_t item, const float *xyz, size_t count, const char *label)'),
-    set_snap_base: f('bool cadaclysm_view_set_snap_base(CadaclysmView *view, const float *xyz, float step_deg)'),
+    set_snap_base: f('bool cadaclysm_view_set_snap_base(CadaclysmView *view, const float *xyz, float step)'),
     set_pick_aperture: f('bool cadaclysm_view_set_pick_aperture(CadaclysmView *view, float aperture_pt)'),
     pick_rect: f('size_t cadaclysm_view_pick_rect(CadaclysmView *view, uint32_t viewport, float x, float y, float w, float h, bool crossing, _Out_ CadaclysmViewRectHit *out, size_t capacity)'),
     set_clip_plane: f('bool cadaclysm_view_set_clip_plane(CadaclysmView *view, uint32_t slot, const CadaclysmViewClipPlane *plane)'),
@@ -579,6 +647,10 @@ function _bind(l) {
     viewport_clip_plane: f('bool cadaclysm_view_viewport_clip_plane(const CadaclysmView *view, uint32_t viewport, uint32_t slot, _Inout_ CadaclysmViewClipPlane *out)'),
     set_viewport_clip_mode: f('bool cadaclysm_view_set_viewport_clip_mode(CadaclysmView *view, uint32_t viewport, uint32_t mode)'),
     viewport_clip_mode: f('uint32_t cadaclysm_view_viewport_clip_mode(const CadaclysmView *view, uint32_t viewport)'),
+    show_pmi: f('uint32_t cadaclysm_view_show_pmi(CadaclysmView *view, uint32_t item, const float *rgb)'),
+    hide_pmi: f('bool cadaclysm_view_hide_pmi(CadaclysmView *view, uint32_t item)'),
+    pmi_at: f('uint32_t cadaclysm_view_pmi_at(const CadaclysmView *view, uint32_t picked, uint32_t segment, _Out_ uint32_t *scene)'),
+    set_pmi_highlight: f('bool cadaclysm_view_set_pmi_highlight(CadaclysmView *view, uint32_t item, uint32_t pmi, const float *rgb)'),
   };
 }
 
@@ -600,11 +672,17 @@ const LIBRARIES = Object.freeze({
   wgpu: ['cadaclysm_view', 'CADACLYSM_VIEW_LIBRARY'],
 });
 
-/** Where `which` ('terminal' or 'wgpu') is: its variable, beside this file, `lib/` or `target/{release,debug}` above it.
+/** Where `which` ('terminal' or 'wgpu') is: `load({ library })`'s folder, its variable, the platform package,
+ * beside this file, `lib/` or `target/{release,debug}` above it.
  * `override` and `here` stand in for the variable's value and this file's folder (tests). */
-function _find(which, override = process.env[LIBRARIES[which][1]], here = __dirname) {
+function _find(which, override = env[LIBRARIES[which][1]], here = host.here(import.meta.url)) {
   const [base, variable] = LIBRARIES[which];
   const name = _fileName(base);
+  const chosen = loaded() ? backend().library : null;
+  if (chosen && fs.existsSync(chosen)) {
+    const dir = fs.statSync(chosen).isDirectory() ? chosen : path.dirname(chosen);
+    if (fs.existsSync(path.join(dir, name))) return path.join(dir, name);
+  }
   if (override) {
     let candidate = override;
     const isDir = fs.existsSync(candidate) && fs.statSync(candidate).isDirectory();
@@ -614,15 +692,40 @@ function _find(which, override = process.env[LIBRARIES[which][1]], here = __dirn
     throw new ViewError(`${variable}=${override} names nothing that exists`
       + (which === 'terminal' && isDir ? ` (no ${name} in that directory)` : ''));
   }
+  const pkg = platformPackageDir();
+  if (pkg && fs.existsSync(path.join(pkg, name))) return path.join(pkg, name);
   const searched = [path.join(here, name)];
   for (const a of _ancestors(here)) searched.push(path.join(a, 'lib', name));
   for (const a of _ancestors(here)) searched.push(path.join(a, 'target', 'release', name), path.join(a, 'target', 'debug', name));
   for (const candidate of searched) if (fs.existsSync(candidate)) return candidate;
-  throw new ViewError(which === 'terminal'
+  const missing = new ViewError(which === 'terminal'
     ? `no view library: the terminal library was not found (searched: ${searched.join(', ')}) `
       + '-- reinstall cadaclysm, set CADACLYSM_TERMINAL_LIBRARY to the library, or set CADACLYSM_VIEW'
     : `no view library: ${name} was not found (searched: ${searched.join(', ')}) `
       + `-- reinstall cadaclysm, set ${variable} to it, or useTerminal()`);
+  missing.searched = searched;   // not found by the search (a variable naming nothing has none): the default may fall back
+  throw missing;
+}
+
+/**
+ * The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: on Windows
+ * the GPU window library where it is found (the npm package ships it alone), else the terminal;
+ * elsewhere the terminal, else the GPU window library. Only a library the search did not find
+ * falls back: a CADACLYSM_VIEW_LIBRARY or CADACLYSM_TERMINAL_LIBRARY naming nothing is an error.
+ * `platform` and `find` stand in for process.platform and `_find` (tests).
+ */
+function _findDefault(platform = process.platform, find = (which) => _find(which)) {
+  const order = platform === 'win32' ? ['wgpu', 'terminal'] : ['terminal', 'wgpu'];
+  const searched = [];
+  for (const which of order) {
+    try { return find(which); } catch (e) {
+      if (!(e instanceof ViewError) || !e.searched) throw e;
+      searched.push(e.searched.join(', '));
+    }
+  }
+  throw new ViewError(`no view library: neither ${_fileName('cadaclysm_view')} nor the terminal library was found `
+    + `(searched: ${searched.join('; ')}) -- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY or `
+    + 'CADACLYSM_TERMINAL_LIBRARY to a library, or set CADACLYSM_VIEW');
 }
 
 /** One loaded view library: `fn` is its function table, by the header's names less the prefix. */
@@ -644,7 +747,11 @@ class Library {
   failure(what) { return new ViewError(this.lastError() || 'the view library failed'); }
 }
 
+/** Throws `LoadError` before `load()`, and over the wasm (the view is native-only for now). */
+function _gate() { if (backend().kind === 'wasm') viewModule(); }
+
 function _load(libraryPath) {
+  _gate();
   let l;
   try { l = koffi.load(libraryPath); } catch (e) { throw new ViewError(`${libraryPath}: could not load the view library: ${e.message}`); }
   // The ABI version before the rest, so a library missing a newer call says its version
@@ -664,7 +771,7 @@ function _load(libraryPath) {
 
 let _current = null;
 
-/** Draw with the terminal library (the default) from now on. */
+/** Draw with the terminal library (the default off Windows) from now on. */
 function useTerminal() { return _choose(_load(_find('terminal'))); }
 // A TTF/OTF font for every view of the library in use: bytes (Uint8Array, Buffer or
 // ArrayBuffer), or a file's path. Its id for showText's `font`; font 0 is the bundled Liberation Sans.
@@ -686,6 +793,7 @@ function loadFont(font) {
 function useWgpu() { return _choose(_load(_find('wgpu'))); }
 /** Draw with the library at `library` -- or, for tests, a table of the header's functions by their short names. */
 function use(library) {
+  _gate();
   return _choose(typeof library === 'string' ? _load(library) : new Library(library, null));
 }
 /** The one way a library becomes the choice: any but the wgpu window's prints stills to stdout. */
@@ -694,12 +802,18 @@ function _choose(library) {
   if (library.kind !== 'wgpu') _blockingStdio();
   return library;
 }
-/** The library in use: the last `use*()`, else `CADACLYSM_VIEW` (`terminal`, `wgpu` or a path), else the terminal. */
+/**
+ * The library in use: the last `use*()`, else `CADACLYSM_VIEW` (`terminal`, `wgpu` or a path), else
+ * the default: on Windows the GPU window library where found, else the terminal; elsewhere the
+ * terminal, else the GPU window library.
+ */
 function current() {
+  _gate();
   if (_current) return _current;
-  const chosen = process.env.CADACLYSM_VIEW;
+  const chosen = env.CADACLYSM_VIEW;
   if (chosen === 'wgpu') return useWgpu();
-  if (!chosen || chosen === 'terminal') return useTerminal();
+  if (chosen === 'terminal') return useTerminal();
+  if (!chosen) return _choose(_load(_findDefault()));
   return use(chosen);
 }
 
@@ -825,6 +939,40 @@ function _doubles(a, n, what) {
   if (v.length !== n) throw new ViewError(`${what}: ${n} numbers, not ${v.length}`);
   return Float64Array.from(v);
 }
+/** A material's name as its CADACLYSM_VIEW_MATERIAL_* number; a TypeError naming it (showSolid's words). */
+function _material(material, what) {
+  if (typeof material !== 'string' || !Object.hasOwn(MATERIAL, material)) {
+    throw new TypeError(`${what}: material '${material}' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'`);
+  }
+  return MATERIAL[material];
+}
+/**
+ * showInstances' and setInstances' placements (sixteen numbers each, column-major) as one run of doubles, and
+ * `colours` (null, or one colour or null a placement) as three floats each -- a negative red for none of its own.
+ */
+function _instances(placements, colours, what, lib) {
+  const list = Array.from(placements ?? []);
+  const flat = new Float64Array(16 * list.length);
+  list.forEach((m, k) => {
+    const v = Array.from(m ?? []);
+    if (v.length !== 16) throw new ViewError(`${what}: placement ${k}: 16 numbers, not ${v.length}`);
+    flat.set(v, 16 * k);
+  });
+  let rgb = null;
+  if (colours != null) {
+    const c = Array.from(colours);
+    if (c.length !== list.length) throw new ViewError(`${what}: ${list.length} placements but ${c.length} colours`);
+    rgb = new Float32Array(3 * c.length);
+    c.forEach((e, k) => rgb.set(e == null ? [-1, 0, 0] : _rgb(e, `${what} colour ${k}`, lib), 3 * k));
+  }
+  return { flat, count: list.length, rgb };
+}
+/** Exactly three numbers as an array (showDecal's centre and axes). */
+function _vec3(a, what) {
+  const v = Array.from(a ?? []);
+  if (v.length !== 3) throw new ViewError(`showDecal: ${what} is 3 numbers, not ${v.length}`);
+  return v;
+}
 /** A missing argument's ViewError. */
 function _need(what) { throw new ViewError(`${what}: three numbers, not nothing`); }
 /** A u32 argument: a whole number in 0..4294967295, or a ViewError naming `what`. */
@@ -847,6 +995,64 @@ function _binding(b, k) {
  * list goes as a one-element stand-in; the count passed stays 0.
  */
 const _nonNull = (a) => (a.length ? a : new a.constructor(1));
+/** A material uniform's value (1.41): a number, or an array of numbers. */
+function _materialValue(value, name) {
+  if (typeof value === 'number') return value;
+  if (value != null && typeof value !== 'string' && typeof value[Symbol.iterator] === 'function') {
+    const list = Array.from(value, Number);
+    if (list.every(Number.isFinite)) return list;
+  }
+  throw new TypeError(`material value '${name}': a number or an array of numbers, not ${_kind(value)}`);
+}
+/**
+ * The arrays `cadaclysm_view_show_profiles` reads for one profile or a list: `beziers` (all profiles end to end,
+ * doubles), `segments` (per Bezier, its segment in its profile) and `counts` (Beziers per profile); a ViewError
+ * for anything else or for none.
+ */
+function _profileArrays(profiles) {
+  const list = Array.isArray(profiles) ? profiles : [profiles];
+  if (!list.every((p) => typeof p?.beziers === 'function' && typeof p?.bezierSegments === 'function')) throw new ViewError('showProfiles takes profiles');
+  if (list.length === 0) throw new ViewError('showProfiles: no profiles');
+  const beziers = list.map((p) => Float64Array.from(p.beziers()));
+  const segs = list.map((p) => Array.from(p.bezierSegments()));
+  beziers.forEach((b, i) => {
+    if (b.length !== 16 * segs[i].length) throw new ViewError(`showProfiles: profile ${i}: ${b.length} Bezier numbers for ${segs[i].length} segment indices`);
+  });
+  return { beziers: Float64Array.from(beziers.flatMap((b) => Array.from(b))),
+    segments: Uint32Array.from(segs.flat()),
+    counts: Uint32Array.from(beziers.map((b) => b.length / 16)) };
+}
+/** Whether `c` reads as a kernel NurbsCurve: its degree, control points, weights and knots (getters or methods). */
+function _isNurbs(c) {
+  return c != null && typeof c === 'object' && c.degree !== undefined && c.controlPoints !== undefined && c.weights !== undefined && c.knots !== undefined;
+}
+/** A NurbsCurve's member, whether the kernel gives it as a getter (a value) or a method. */
+const _member = (c, name) => (typeof c[name] === 'function' ? c[name]() : c[name]);
+/**
+ * The arrays `cadaclysm_view_show_nurbs` reads for one curve or a list: `degrees`, `counts` (control points a
+ * curve), `controls` (x y z w a point, curves end to end) and `knots`; a ViewError for anything else or for none.
+ */
+function _nurbsArrays(curves) {
+  const list = Array.isArray(curves) ? curves : [curves];
+  if (!list.every(_isNurbs)) throw new ViewError('showNurbs takes NURBS curves');
+  if (list.length === 0) throw new ViewError('showNurbs: no curves');
+  const degrees = [], counts = [], controls = [], knots = [];
+  list.forEach((c, i) => {
+    const pts = Array.from(_member(c, 'controlPoints')), w = Array.from(_member(c, 'weights')), ks = Array.from(_member(c, 'knots'));
+    const degree = _member(c, 'degree');
+    const refuse = (why) => { throw new ViewError(`showNurbs: curve ${i}: ${why}`); };
+    if (!Number.isInteger(degree) || degree < 0 || degree > 0xFFFFFFFF) refuse(`degree ${degree}`);
+    if (pts.length === 0) refuse('no control points');
+    if (pts.some((p) => p == null || p.length < 3 || !(typeof p[0] === 'number' && typeof p[1] === 'number' && typeof p[2] === 'number'))) refuse('a control point is not 3 numbers');
+    if (w.length !== pts.length) refuse(`${w.length} weights for ${pts.length} control points`);
+    if (ks.length !== pts.length + degree + 1) refuse(`${ks.length} knots, not ${pts.length + degree + 1} (control points + degree + 1)`);
+    degrees.push(degree);
+    counts.push(pts.length);
+    pts.forEach((p, j) => controls.push(p[0], p[1], p[2], w[j]));
+    for (const k of ks) knots.push(k);
+  });
+  return { degrees: Uint32Array.from(degrees), counts: Uint32Array.from(counts), controls: Float64Array.from(controls), knots: Float64Array.from(knots) };
+}
 /** A whole number of `unit`-float records: segments, curves. */
 function _floatsOf(a, unit, what, noun) {
   const f = _f32(a);
@@ -1080,6 +1286,30 @@ class Item {
     this._ok(this.view._lib.fn.set_finish(this.view._live('cadaclysm_view_set_finish'), this.id, FINISH[finish]), 'setFinish');
   }
   /**
+   * 1.40: shaded in `material` -- 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass' -- at
+   * `opacity` 0..1 (1 opaque): any shaded item, a mesh, a scene, a solid or an instanced item. The opacity scales
+   * the alphas the item was shown with. Uploads again, as a show does. Another material is a TypeError; the
+   * library refuses an item it does not shade and an opacity outside 0..1, in its own words.
+   */
+  setLook(material = 'default', opacity = 1) {
+    const code = _material(material, 'setLook');
+    this._ok(this.view._lib.fn.set_look(this.view._live('cadaclysm_view_set_look'), this.id, code, opacity), 'setLook');
+  }
+  /**
+   * 1.40: this instanced item's (`View.showInstances`) placements and colours replaced, its mesh kept: sixteen
+   * numbers a placement, column-major; `colours` null, or one colour (or null: the item's own) a placement.
+   * The library refuses an item that is not instanced and a placement that does not fit.
+   */
+  setInstances(placements, colours = null) {
+    const { flat, count, rgb } = _instances(placements, colours, 'setInstances', this.view._lib);
+    this._ok(this.view._lib.fn.set_instances(this.view._live('cadaclysm_view_set_instances'), this.id, count ? flat : null, count, rgb), 'setInstances');
+  }
+  /** 1.40: how many instances this item draws; null where it is not an instanced item. */
+  instanceCount() {
+    const n = Number(this.view._lib.fn.instance_count(this.view._live('cadaclysm_view_instance_count'), this.id));
+    return n < 0 ? null : n;
+  }
+  /**
    * Draws its edges in `rgb` (text, or three numbers in 0..1), over the view's `setEdgeColour`,
    * the item's colour and a solid's own edge paint; null takes the view's colour again.
    */
@@ -1111,6 +1341,32 @@ class Item {
   /** Tint `node` toward `rgba`'s colour by its alpha; null clears. */
   setNodeHighlight(node, rgba) { this._ok(this.view._lib.fn.set_node_highlight(this.view._live('cadaclysm_view_set_node_highlight'), this.id, node, _rgba(rgba, 'setNodeHighlight', this.view._lib)), 'setNodeHighlight'); }
   frameNode(node) { this._ok(this.view._lib.fn.frame_node(this.view._live('cadaclysm_view_frame_node'), this.id, node), 'frameNode'); }
+  /**
+   * Draws this scene item's PMI (view ABI 1.35): every PMI item's presentation polylines as one line
+   * item in `rgb` (null: a drafting blue), on top of the parts, and each item's callout as a label, in
+   * the document's coordinates. Showing it again replaces it (a new colour); removing the item removes
+   * it. The number of PMI items the scene has (0 for a file with none: nothing is drawn); the library's
+   * reason is thrown where the item is no shown scene or the reader has no PMI.
+   */
+  showPmi(rgb = null) {
+    const lib = this.view._lib;
+    const n = lib.fn.show_pmi(this.view._live('cadaclysm_view_show_pmi'), this.id, _rgb(rgb, 'showPmi', lib));
+    if (n === PMI_NONE) throw lib.failure('showPmi');
+    return n;
+  }
+  /** Takes away the PMI `showPmi` drew, and its highlight (1.35): false where none is drawn. */
+  hidePmi() { return Boolean(this.view._lib.fn.hide_pmi(this.view._live('cadaclysm_view_hide_pmi'), this.id)); }
+  /**
+   * Lights PMI item `index` (as the reader numbers it and `View.pmiAt` answers it) in `rgb` (null:
+   * orange) (1.35): the faces and edges it targets, over the part, and its own lines and label. One
+   * item is lit at a time; `index` null clears. Refused where no PMI is drawn (`showPmi` first) or
+   * `index` is past the last.
+   */
+  setPmiHighlight(index, rgb = null) {
+    const i = index == null ? PMI_NONE : _u32Of(index, 'setPmiHighlight: index');
+    const lib = this.view._lib;
+    this._ok(lib.fn.set_pmi_highlight(this.view._live('cadaclysm_view_set_pmi_highlight'), this.id, i, _rgb(rgb, 'setPmiHighlight', lib)), 'setPmiHighlight');
+  }
 }
 
 /**
@@ -1184,6 +1440,7 @@ const _pixels = (n) => Number.isInteger(n) && n >= 0 && n <= 0xFFFFFFFF;
 class View {
   /** A window of the library's own: `title`, `width`, `height` (0: 1280 x 800), `surfaces` ('exact'), `up` ('z'), `backend` (0). */
   constructor(options = {}, how = null) {
+    _nodeOnly('new View');
     const lib = current();
     const h = how && how[_HOW] ? how : { window: null, offscreen: false, width: options.width ?? 0, height: options.height ?? 0 };
     if (!_pixels(h.width) || !_pixels(h.height)) {
@@ -1214,6 +1471,7 @@ class View {
   }
   /** A view drawing into a host's window: `{ kind: 'win32'|'xlib'|'xcb'|'wayland'|'appkit', window, windowId, display, width, height }`. */
   static inWindow(window, options = {}) {
+    _nodeOnly('View.inWindow');
     const raw = {
       size: SIZE('CadaclysmViewWindow'), kind: _name(WINDOW, window.kind, 'window kind'),
       window: window.window ?? null, window_id: window.windowId ?? 0, display: window.display ?? null,
@@ -1223,7 +1481,28 @@ class View {
   }
   /** A view with no window and no display, `width` x `height` pixels. */
   static offscreen(width, height, options = {}) {
+    _nodeOnly('View.offscreen');
     return new View(options, { [_HOW]: true, window: null, offscreen: true, width, height });
+  }
+  /**
+   * Browser (the wasm backend): a View drawing on `canvas` (an HTMLCanvasElement or an
+   * OffscreenCanvas), Node's members over the wasm module's View. Node (native): a View in
+   * its own window, `options` as the constructor's -- a canvas there is refused.
+   */
+  static async create(target = {}, options = {}) {
+    if (!_onWasm()) {
+      if (!host.isNode) backend(); // a page throws "call await load() ..." before load(); Node's native View needs no load()
+      if (typeof target?.getContext === 'function') throw new LoadError("a canvas is the browser's: in Node pass window options");
+      return new View(target ?? {});
+    }
+    const wasm = wasmModule();
+    if (!wasm || typeof wasm.View?.create !== 'function') throw new LoadError('this wasm build has no View: load @cadaclysm/wasm');
+    if (target === null || typeof target !== 'object') throw new ViewError('View.create takes a canvas');
+    const { controls, ...rest } = options ?? {};
+    const created = await wasm.View.create(target, rest);
+    const w = typeof created?.then === 'function' ? await created : created;
+    const isElement = typeof target?.getBoundingClientRect === 'function';
+    return _browserClasses().BrowserView._make(w, target, { controls: controls ?? isElement });
   }
   /** The live pointer, refusing a closed view or a closed window. */
   _live(call = 'view') {
@@ -1245,13 +1524,16 @@ class View {
     if (why) throw new ViewError(why);
   }
   get closed() { return this._pointer === null || this._windowClosed; }
-  /** Show `obj`: a blacksmith Solid, a Scene or a Node by handle. */
+  /** Show `obj`: a blacksmith Solid, a Scene or a Node by handle, or a Profile (or a list of them) as curves. */
   show(obj, rgb = null, tolerance = 0.05) {
     const name = obj?.constructor?.name;
     if (name === 'Solid' && '_handle' in obj) return this.showSolid(obj, tolerance, rgb);
     if (name === 'Scene' && '_handle' in obj) return this.showScene(obj);
     if (name === 'Node' && obj.scene && typeof obj.index === 'number') return this.showNode(obj);
-    throw new ViewError(`show: a Solid, Scene or Node, not ${name ?? typeof obj}`);
+    if (name === 'NurbsCurve' && _isNurbs(obj)) return this.showNurbs(obj, rgb);
+    if (Array.isArray(obj) && obj.length && obj.every((c) => c?.constructor?.name === 'NurbsCurve' && _isNurbs(c))) return this.showNurbs(obj, rgb);
+    if (name === 'Profile' || (Array.isArray(obj) && obj.length && obj.every((p) => p?.constructor?.name === 'Profile'))) return this.showProfiles(obj, rgb);
+    throw new ViewError(`show: a Solid, Scene, Node, Profile or NurbsCurve, not ${name ?? typeof obj}`);
   }
   /**
    * A kernel solid, read in place. `options` (view ABI 1.21): `material` 'default', 'plastic',
@@ -1286,9 +1568,14 @@ class View {
     }
     return item;
   }
-  /** `{ positions, indices, normals?, edges?, rgb? }`: three floats a vertex, three indices a triangle, six floats an edge. */
+  /**
+   * `{ positions, indices, normals?, edges?, rgb?, material?, opacity? }`: three floats a vertex, three indices a
+   * triangle, six floats an edge. `material` (1.40: setLook's names) and `opacity` (0..1): where either is given the
+   * mesh is shaded so (`Item.setLook`) as it is shown -- refused, the mesh is taken away again and the refusal thrown.
+   */
   showMesh(mesh) {
     if (mesh == null || mesh.positions == null || mesh.indices == null) throw new ViewError('showMesh: positions and indices are required');
+    if (mesh.material != null) _material(mesh.material, 'showMesh');
     const positions = _f32(mesh.positions), normals = _f32(mesh.normals), indices = _u32(mesh.indices), edges = _f32(mesh.edges);
     if (normals && normals.length !== positions.length) throw new ViewError(`showMesh: ${positions.length / 3} positions but ${normals.length / 3} normals`);
     if (edges && edges.length % 6) throw new ViewError(`showMesh: edges are two points a segment (6 numbers), not ${edges.length}`);
@@ -1296,8 +1583,111 @@ class View {
       size: SIZE('CadaclysmViewMesh'), positions, vertex_count: Math.floor(positions.length / 3), normals,
       indices, index_count: indices.length, edges, edge_count: edges ? edges.length / 6 : 0, rgb: _rgb(mesh.rgb, 'showMesh rgb', this._lib),
     };
-    return this._item(this._lib.fn.show_mesh(this._live('cadaclysm_view_show_mesh'), raw), null, 'showMesh');
+    const item = this._item(this._lib.fn.show_mesh(this._live('cadaclysm_view_show_mesh'), raw), null, 'showMesh');
+    if (mesh.material != null || mesh.opacity != null) {
+      try {
+        item.setLook(mesh.material ?? 'default', mesh.opacity ?? 1);
+      } catch (e) {
+        item.remove();
+        throw e;
+      }
+    }
+    return item;
   }
+  /**
+   * 1.40: item `source`'s (an Item or its id) triangles drawn at each placement as one new item, uploaded once:
+   * sixteen numbers a placement, column-major, world from the source's own coordinates (the source's placement is
+   * not applied). `colours` null, or one colour a placement -- null for one with no colour of its own. The
+   * source's material and opacity (`Item.setLook`) are the instances'; the source stays shown. Picked, the item
+   * answers the instance hit as `node`. The library refuses where it draws no instances (the terminal), the
+   * source has no triangles or a placement is not invertible.
+   */
+  showInstances(source, placements, colours = null) {
+    const { flat, count, rgb } = _instances(placements, colours, 'showInstances', this._lib);
+    const id = _u32Of(source?.id ?? source, 'showInstances source');
+    return this._item(this._lib.fn.show_instances(this._live('cadaclysm_view_show_instances'), id, count ? flat : null, count, rgb),
+      source instanceof Item ? source : null, 'showInstances');
+  }
+  /**
+   * 1.40: an encoded image (PNG, JPEG, WebP or KTX2 bytes: a Uint8Array, Buffer or ArrayBuffer) laid on item
+   * `target`'s (an Item or its id) faces as a new item, in the target's own coordinates: it follows the target's
+   * placement, visibility and layer, and goes when the target goes. `options`: `projection` 'planar' (the
+   * default: the image centred at `centre`, its x along `right`, its y along `up`, `width` by `height` model
+   * units; only surface within `depth / 2` of its plane takes it, 0 any) or 'cylindrical' (`centre` a point on the
+   * axis level with the image, `axis` the image's y and `towards` from the axis to the image's centre -- `right`
+   * and `up` are taken in their place too -- `width` the arc length at the surface); `mode` 'overlay' (the
+   * default: printed over the faces) or 'replace' (in place of the triangles it covers, a texel under half alpha
+   * a hole); `repeat` [across, up] (default [1, 1]); `faces` the face numbers that take it (null: every face).
+   */
+  showDecal(target, image, options = {}) {
+    const o = options ?? {};
+    const projection = o.projection ?? 'planar', mode = o.mode ?? 'overlay';
+    if (typeof projection !== 'string' || !Object.hasOwn(DECAL_PROJECTIONS, projection)) throw new TypeError(`showDecal: projection '${projection}' is not 'planar' or 'cylindrical'`);
+    if (typeof mode !== 'string' || !Object.hasOwn(DECAL_MODES, mode)) throw new TypeError(`showDecal: mode '${mode}' is not 'overlay' or 'replace'`);
+    const bytes = image instanceof ArrayBuffer ? new Uint8Array(image) : image instanceof Uint8Array ? image : null;
+    if (bytes === null) throw new ViewError(`showDecal: the image is a Uint8Array, Buffer or ArrayBuffer, not ${_kind(image)}`);
+    const [x, y] = projection === 'planar' ? ['right', 'up'] : ['axis', 'towards'];
+    const right = o.right ?? o.axis, up = o.up ?? o.towards;
+    if (right == null || up == null) throw new ViewError(`showDecal: a ${projection} decal needs ${x} and ${y}`);
+    const repeat = Array.from(o.repeat ?? [1, 1]);
+    if (repeat.length !== 2) throw new ViewError(`showDecal: repeat is 2 numbers, not ${repeat.length}`);
+    const faces = o.faces == null ? null : Uint32Array.from(Array.from(o.faces, (f, k) => _u32Of(f, `showDecal: face ${k}`)));
+    const raw = {
+      size: SIZE('CadaclysmViewDecal'), image: _nonNull(bytes), image_len: bytes.length, projection: DECAL_PROJECTIONS[projection],
+      centre: _vec3(o.centre, 'centre'), right: _vec3(right, x), up: _vec3(up, y),
+      width: o.width ?? 0, height: o.height ?? 0, depth: o.depth ?? 0, mode: DECAL_MODES[mode], repeat,
+      faces: faces === null ? null : _nonNull(faces), face_count: faces === null ? 0 : faces.length,
+    };
+    const id = _u32Of(target?.id ?? target, 'showDecal target');
+    return this._item(this._lib.fn.show_decal(this._live('cadaclysm_view_show_decal'), id, raw), null, 'showDecal');
+  }
+  /**
+   * 1.41: item `item` (an Item or its id) drawn through a compiled material -- `{ wgsl, reflection, values?,
+   * textures? }` as `materials.compile` makes it: `wgsl` and `reflection` (its JSON text, or the object) as
+   * shadewire writes them for WGSL, `values` uniform names to a number or an array of numbers, `textures` a
+   * texture's reflection `file` (or its index) to its encoded image bytes, each given after with
+   * `setMaterialTexture` -- or null: the item's own shading again. A refusal (the item not shown or with no
+   * triangles, a reflection or value that does not fit, a library that draws no compiled materials) throws a
+   * ViewError in the library's words.
+   */
+  setMaterial(item, material) {
+    const id = _u32Of(item?.id ?? item, 'setMaterial item');
+    if (material == null) {
+      this._ok(this._lib.fn.set_material(this._live('cadaclysm_view_set_material'), id, null, null, null), 'setMaterial');
+      return;
+    }
+    const { wgsl, reflection, values = null, textures = null } = material;
+    if (typeof wgsl !== 'string') throw new TypeError(`setMaterial: wgsl is the material's WGSL text, not ${_kind(wgsl)}`);
+    if (reflection == null) throw new TypeError("setMaterial: a material needs its reflection (shadewire's JSON) with its wgsl");
+    const text = typeof reflection === 'string' ? reflection : JSON.stringify(reflection);
+    let packed = null;
+    if (values != null) {
+      const entries = Object.entries(values);
+      if (entries.length) packed = JSON.stringify(Object.fromEntries(entries.map(([k, v]) => [k, _materialValue(v, k)])));
+    }
+    this._ok(this._lib.fn.set_material(this._live('cadaclysm_view_set_material'), id, wgsl, text, packed), 'setMaterial');
+    for (const [name, bytes] of Object.entries(textures ?? {})) this.setMaterialTexture(id, name, bytes);
+  }
+  /** 1.41: one uniform of item `item`'s material set -- a number, or an array of numbers (3 for a colour3). */
+  setMaterialValue(item, name, value) {
+    const v = _materialValue(value, name);
+    const floats = Float32Array.from(typeof v === 'number' ? [v] : v);
+    this._ok(this._lib.fn.set_material_value(this._live('cadaclysm_view_set_material_value'), _u32Of(item?.id ?? item, 'setMaterialValue item'),
+      String(name), _nonNull(floats), floats.length), 'setMaterialValue');
+  }
+  /** 1.41: one texture of item `item`'s material given an encoded image (PNG, JPEG, WebP or KTX2) by its reflection `file` or its index. */
+  setMaterialTexture(item, name, image) {
+    const bytes = image instanceof ArrayBuffer ? new Uint8Array(image) : image instanceof Uint8Array ? image : null;
+    if (bytes === null) throw new ViewError(`setMaterialTexture: the image is a Uint8Array, Buffer or ArrayBuffer, not ${_kind(image)}`);
+    this._ok(this._lib.fn.set_material_texture(this._live('cadaclysm_view_set_material_texture'), _u32Of(item?.id ?? item, 'setMaterialTexture item'),
+      String(name), _nonNull(bytes), bytes.length), 'setMaterialTexture');
+  }
+  /** 1.41: how many frames a resting view and an image average, at most 256 (0, the default: 16 where something is translucent, else one). */
+  setSamples(samples) {
+    this._ok(this._lib.fn.set_samples(this._live('cadaclysm_view_set_samples'), _u32Of(samples, 'setSamples')), 'setSamples');
+  }
+  /** 1.41: the frames `setSamples` set (0: automatic). */
+  samples() { return Number(this._lib.fn.samples(this._live('cadaclysm_view_samples'))); }
   /** Six floats a segment. */
   showLines(segments, rgb = null) {
     const s = _floatsOf(segments, 6, 'showLines', 'segment');
@@ -1339,7 +1729,7 @@ class View {
   }
   /**
    * A CAM job on a stock, paused at its start: `programs` in run order as `[tool, gcode]` --
-   * `tool` `{ number, shape ('flat'|'ball'|'drill'|'vbit'|'bullnose'), diameter, flute_length?, angle?, corner_radius? }`;
+   * `tool` `{ number, shape ('flat'|'ball'|'drill'|'vbit'|'bullnose'), diameter, flute_length?, angle? (a V-bit's included angle, radians), corner_radius? }`;
    * `stock` `[[minX, minY, minZ], [maxX, maxY, maxZ]]`; `part` `{ positions, indices }` for colouring by
    * deviation; `cell`, `tolerance`, `skin` and `rapidRate` as the library's (absent: its defaults). Play it with `play()`.
    */
@@ -1370,6 +1760,21 @@ class View {
     const b = _floatsOf(beziers, 16, 'showCurves', 'curve');
     return this._item(this._lib.fn.show_curves(this._live('cadaclysm_view_show_curves'), _nonNull(b), b.length / 16, _rgb(rgb, 'showCurves rgb', this._lib)), null, 'showCurves');
   }
+  /** One profile or a list, drawn exact as their curves in their plane at z = 0: one item in `rgb` (else the curve colour). */
+  showProfiles(profiles, rgb = null) {
+    const a = _profileArrays(profiles);
+    return this._item(this._lib.fn.show_profiles(this._live('cadaclysm_view_show_profiles'), _nonNull(a.beziers), a.segments.length, _nonNull(a.segments),
+      _nonNull(a.counts), a.counts.length, _rgb(rgb, 'showProfiles rgb', this._lib)), null, 'showProfiles');
+  }
+  /**
+   * One kernel NurbsCurve or a list, drawn exact: one item in `rgb` (else the curve colour). Curve i is node i;
+   * a pick's `segment` is the Bezier piece hit and `t` the curve parameter there.
+   */
+  showNurbs(curves, rgb = null) {
+    const a = _nurbsArrays(curves);
+    return this._item(this._lib.fn.show_nurbs(this._live('cadaclysm_view_show_nurbs'), a.degrees, a.counts, a.counts.length, a.controls, a.knots,
+      _rgb(rgb, 'showNurbs rgb', this._lib)), null, 'showNurbs');
+  }
   /** `corners`: twelve floats, bottom-left, bottom-right, top-right, top-left; `rgba` rows from the top, `width * height * 4` bytes. */
   showImage(corners, rgba, width, height, opacity = 1) {
     const c = Array.from(corners);
@@ -1392,6 +1797,32 @@ class View {
   standard(name) { this._ok(this._lib.fn.standard(this._live('cadaclysm_view_standard'), _name(STANDARD, name, 'standard view')), 'standard'); }
   /** Fit the camera to everything shown. */
   frame() { this._ok(this._lib.fn.frame(this._live('cadaclysm_view_frame'), 0), 'frame'); }
+  /**
+   * Puts viewport `viewport`'s camera (default 0) at `eye` looking at `target` (world; view ABI
+   * 1.40), keeping its projection: an orbit camera orbits `target` at the eye's distance, its up
+   * the scene's; a fly camera stands at `eye`; an ortho camera turns square to the view, centred
+   * on `target`, `up` ([x, y, z]; null: the scene's up) its screen up -- read by an ortho camera
+   * only. Throws for other than three numbers before the call, and the library's reason for
+   * `eye` on `target`, a value not finite, a fixed camera or no such viewport.
+   */
+  setCamera(eye, target, up = null, viewport = 0) {
+    const three = (a, what) => {
+      const v = a == null || typeof a === 'string' ? [] : Array.from(a, Number);
+      if (v.length !== 3) throw new ViewError(`setCamera: ${what} is 3 numbers, not ${a == null || typeof a === 'string' ? _kind(a) : v.length}`);
+      return v;
+    };
+    const e = Float64Array.from(three(eye, 'eye')), t = Float64Array.from(three(target, 'target'));
+    const u = up == null ? null : Float32Array.from(three(up, 'up'));
+    const vp = _u32Of(viewport, 'setCamera viewport');
+    this._ok(this._lib.fn.look_at(this._live('cadaclysm_view_look_at'), vp, e, t, u), 'setCamera');
+  }
+  /** Viewport `viewport`'s camera (default 0) as `setCamera` takes it (1.40): `{ eye, target, up }`, world, `up` of unit length. */
+  camera(viewport = 0) {
+    const eye = new Float64Array(3), target = new Float64Array(3), up = new Float32Array(3);
+    const vp = _u32Of(viewport, 'camera viewport');
+    this._ok(this._lib.fn.looking_at(this._live('cadaclysm_view_looking_at'), vp, eye, target, up), 'camera');
+    return { eye: Array.from(eye), target: Array.from(target), up: Array.from(up) };
+  }
   setOrthographic(on) { this._void('set_orthographic', Boolean(on)); }
   /**
    * Whether a double click frames what it hit (off by default: it is a pick answered with
@@ -1487,8 +1918,9 @@ class View {
    * Sets clip-plane slot `slot` (0..5), view-wide: what lies on the side `normal` points to is hidden from every
    * item, edge, curve, line, point, pick and snap (not the grid, text, images or overlays). A point is drawn only
    * where every set plane keeps it: two make a slab, six a box. `plane` is { point, normal } (three numbers each)
-   * with, optionally, `cap` (a colour filling the cut of every closed body), `hatch` (a colour, needs `cap`: lines
-   * over the cap), `hatchAngle` (degrees from the plane's first axis, 45), `hatchSpacing` (scene units; 0, the
+   * with, optionally, `cap` (a colour filling the cut of every closed body: text, [r, g, b] or [r, g, b, a], the alpha --
+   * or `capAlpha` over it -- its opacity in (0, 1], below 1 a translucent cap from view ABI 1.40), `hatch` (a colour, needs `cap`: lines
+   * over the cap), `hatchAngle` (radians from the plane's first axis, π/4), `hatchSpacing` (scene units; 0, the
    * default: a fiftieth of the scene's size), `hatchWidth` (points, 1), and (1.32) `outline` (a colour drawing the
    * cut as a line, capped or not) `outlineWidth` points wide (1; 0 reads back 1). null clears the slot. Translucent
    * items are clipped, never capped. The library's refusals (a zero normal, a hatch without a cap, a slot past the
@@ -1501,17 +1933,21 @@ class View {
   }
   /** A CadaclysmViewClipPlane from `plane`, its errors naming `what`. */
   _clipPlaneRaw(plane, what) {
-    const cap = plane.cap == null ? null : _rgb(plane.cap, `${what} cap`, this._lib);
+    // The cap: text, [r, g, b] or [r, g, b, a]; `capAlpha` over its alpha. A library before
+    // view ABI 1.40 reads no alpha: its cap is opaque.
+    const cap = plane.cap == null ? null : _rgba(plane.cap, `${what} cap`, this._lib);
+    const alpha = plane.capAlpha ?? (cap ? cap[3] : 1);
+    if (typeof alpha !== 'number' || !(alpha > 0 && alpha <= 1)) throw new ViewError(`${what} capAlpha: a number in (0, 1], not ${alpha}`);
     const hatch = plane.hatch == null ? null : _rgb(plane.hatch, `${what} hatch`, this._lib);
     const outline = plane.outline == null ? null : _rgb(plane.outline, `${what} outline`, this._lib);
     return {
       size: SIZE('CadaclysmViewClipPlane'), cap: cap ? 1 : 0,
       point: Array.from(_doubles(plane.point, 3, `${what} point`) ?? _need(`${what} point`)),
       normal: Array.from(_doubles(plane.normal, 3, `${what} normal`) ?? _need(`${what} normal`)),
-      cap_colour: cap ? Array.from(cap) : [0, 0, 0], hatch: hatch ? 1 : 0, hatch_colour: hatch ? Array.from(hatch) : [0, 0, 0],
-      hatch_angle: plane.hatchAngle ?? 45, hatch_spacing: plane.hatchSpacing ?? 0, hatch_width: plane.hatchWidth ?? 1,
+      cap_colour: cap ? Array.from(cap.subarray(0, 3)) : [0, 0, 0], hatch: hatch ? 1 : 0, hatch_colour: hatch ? Array.from(hatch) : [0, 0, 0],
+      hatch_angle: plane.hatchAngle ?? Math.PI / 4, hatch_spacing: plane.hatchSpacing ?? 0, hatch_width: plane.hatchWidth ?? 1,
       outline: outline ? 1 : 0, outline_colour: outline ? Array.from(outline) : [0, 0, 0], outline_width: plane.outlineWidth ?? 1,
-      reserved: 0,
+      reserved: 0, cap_alpha: alpha, reserved_1_40: 0,
     };
   }
   /** The plane record of a filled CadaclysmViewClipPlane. */
@@ -1520,13 +1956,14 @@ class View {
     const outline = out.outline !== 0;
     return {
       point: Array.from(out.point), normal: Array.from(out.normal),
-      cap: out.cap !== 0 ? Array.from(out.cap_colour) : null, hatch: hatch ? Array.from(out.hatch_colour) : null,
-      hatchAngle: hatch ? out.hatch_angle : 45, hatchSpacing: hatch ? out.hatch_spacing : 0, hatchWidth: hatch ? out.hatch_width : 1,
+      cap: out.cap !== 0 ? Array.from(out.cap_colour) : null, capAlpha: out.cap !== 0 && out.cap_alpha > 0 ? out.cap_alpha : 1,
+      hatch: hatch ? Array.from(out.hatch_colour) : null,
+      hatchAngle: hatch ? out.hatch_angle : Math.PI / 4, hatchSpacing: hatch ? out.hatch_spacing : 0, hatchWidth: hatch ? out.hatch_width : 1,
       outline: outline ? Array.from(out.outline_colour) : null, outlineWidth: outline ? out.outline_width : 1,
     };
   }
   static _clipPlaneOut() {
-    return { size: SIZE('CadaclysmViewClipPlane'), cap: 0, point: [0, 0, 0], normal: [0, 0, 0], cap_colour: [0, 0, 0], hatch: 0, hatch_colour: [0, 0, 0], hatch_angle: 0, hatch_spacing: 0, hatch_width: 0, outline: 0, outline_colour: [0, 0, 0], outline_width: 0, reserved: 0 };
+    return { size: SIZE('CadaclysmViewClipPlane'), cap: 0, point: [0, 0, 0], normal: [0, 0, 0], cap_colour: [0, 0, 0], hatch: 0, hatch_colour: [0, 0, 0], hatch_angle: 0, hatch_spacing: 0, hatch_width: 0, outline: 0, outline_colour: [0, 0, 0], outline_width: 0, reserved: 0, cap_alpha: 0, reserved_1_40: 0 };
   }
   /** Clears clip-plane slot `slot`; an empty slot stays empty. */
   clearClipPlane(slot) { this.setClipPlane(slot, null); }
@@ -1745,6 +2182,31 @@ class View {
   }
   /** Hides the snap marker and drops any snap asked or answered and not yet read. */
   clearSnap() { this._void('clear_snap'); }
+  /** 1.37: how many items are shown: meshes, scenes, solids, lines, curves, points, text, images, stocks and overlays, whatever `Item.remove` takes. What `showPmi` draws is not counted. */
+  itemCount() { return this._lib.fn.item_count(this._live('cadaclysm_view_item_count')); }
+  /** 1.37: the shown items in drawing order: the scene's items as they were shown, then the overlays. An item this wrapper made is the object it returned; one it has no object for is an `Item` made from the id. */
+  items() {
+    const view = this._live('cadaclysm_view_items');
+    for (;;) {
+      const total = this._lib.fn.items(view, null, 0);
+      const out = new Uint32Array(Math.max(total, 1));
+      const got = this._lib.fn.items(view, out, total);
+      if (got <= total) return Array.from(out.subarray(0, got), (id) => this._items.get(id) ?? new Item(this, id, null));
+    }
+  }
+  /**
+   * 1.37: the ground grid's look. `axes` draws the coloured axis lines; `step` is the line spacing and `extent` its half-size
+   * in world units (absent or null: automatic, from the scene); `fit` is how automatic values follow the scene: 'steady' (the
+   * default), 'follow' (laid again as items come and go) or 'hold' (kept as first laid). A negative or non-finite `step` or
+   * `extent` and an unknown `fit` throw. The render-view library refuses it.
+   */
+  setGrid(options = {}) {
+    const { axes = false, step = null, extent = null, fit = 'steady' } = options ?? {};
+    const code = _name(GRID_FITS, fit, 'setGrid fit');
+    const auto = (v, what) => (v == null ? 0 : _finite(v, what));
+    const s = auto(step, 'setGrid step'), e = auto(extent, 'setGrid extent');
+    this._ok(this._lib.fn.set_grid_style(this._live('cadaclysm_view_set_grid_style'), axes ? 1 : 0, s, e, code), 'setGrid');
+  }
   /**
    * The plane 'grid' and 'plane' snaps land on, in place of the ground grid: through `origin`, its
    * grid lines along `xAxis` and across it, `step` apart (0: the ground grid's spacing), facing
@@ -1760,13 +2222,13 @@ class View {
   }
   /**
    * The angle lock (1.30): snaps that land on no point kind turn about `point` (world, three numbers)
-   * onto the nearest multiple of `stepDeg` (0 < step <= 180), in the work plane's directions or the
+   * onto the nearest multiple of `step` radians (0 < step <= π; default 15°, 0.2618), in the work plane's directions or the
    * plane facing the eye; the answer is kind 'plane' with its `lockedAngle` and the lock's ray as its
    * guide. null clears it (a NULL point goes to the library, the step ignored). Other than three numbers
    * is refused before the call; the library refuses a point that is not finite and a step out of range
    * in its own words. The terminal library refuses it.
    */
-  setSnapBase(point, stepDeg = 15) {
+  setSnapBase(point, step = 15 * DEG) {
     const p = this._live('cadaclysm_view_set_snap_base');
     let xyz = null;
     if (point != null) {
@@ -1776,7 +2238,7 @@ class View {
       if (v.length !== 3) throw new ViewError(`setSnapBase point: 3 numbers, not ${v.length}`);
       xyz = Float32Array.from(v);
     }
-    this._ok(this._lib.fn.set_snap_base(p, xyz, stepDeg), 'setSnapBase');
+    this._ok(this._lib.fn.set_snap_base(p, xyz, step), 'setSnapBase');
   }
   /**
    * How far a pick reaches for lines, curves, points and glyphs (1.30), in points (times the screen
@@ -1814,6 +2276,20 @@ class View {
     if (total > out.length) [total, out] = ask(total);
     return out.slice(0, Math.min(total, out.length)).map((r) => ({ item: r.item,
       kind: Object.keys(HIT_KINDS).find((k) => HIT_KINDS[k] === r.kind) ?? String(r.kind), index: r.index }));
+  }
+  /**
+   * The PMI item a pick landed on (view ABI 1.35): `pick` as `pick`, `lastPick` or a pick event give it.
+   * A segment of a scene's PMI lines, its label, or what its highlight lights each answer `{ item, index }`
+   * -- the scene's Item and the PMI index as the reader numbers it (`setPmiHighlight` takes it); anything
+   * else, and a null pick, answer null.
+   */
+  pmiAt(pick) {
+    if (pick == null) return null;
+    const segment = pick.segment == null ? PMI_NONE : pick.segment;
+    const scene = [0];
+    const index = this._lib.fn.pmi_at(this._live('cadaclysm_view_pmi_at'), _u32Of(pick.item, 'pmiAt: item'), _u32Of(segment, 'pmiAt: segment'), scene);
+    if (index === PMI_NONE || !scene[0]) return null;
+    return { item: this._items.get(scene[0]) ?? new Item(this, scene[0], null), index };
   }
   draw() { this._ok(this._lib.fn.draw(this._live('cadaclysm_view_draw')), 'draw'); this._drawn = true; }
   /**
@@ -2096,7 +2572,7 @@ class View {
   [DISPOSE]() { this.close(); }
 }
 
-/** The camera `run` left, with `azimuth`/`elevation` as `show()` takes them (cadaclysm_view.py's `_camera`). */
+/** The camera `run` left, with `azimuth`/`elevation` (radians) as `show()` takes them (cadaclysm_view.py's `_camera`). */
 function _camera(cam, pick, yUp) {
   const eye = Array.from(cam.eye), target = Array.from(cam.target), up = Array.from(cam.up);
   let d = eye.map((e, i) => e - target[i]);
@@ -2104,13 +2580,12 @@ function _camera(cam, pick, yUp) {
   if (yUp) { d = [d[0], -d[2], d[1]]; upO = [up[0], -up[2], up[1]]; }
   const length = Math.hypot(...d) || 1;
   d = d.map((c) => c / length);
-  const deg = 180 / Math.PI;
   let azimuth;
   if (Math.hypot(d[0], d[1]) < 1e-4) {
     const sign = d[2] < 0 ? -1 : 1;
-    azimuth = Math.atan2(-sign * upO[1], -sign * upO[0]) * deg;
-  } else azimuth = Math.atan2(d[1], d[0]) * deg;
-  const elevation = Math.asin(Math.max(-1, Math.min(1, d[2]))) * deg;
+    azimuth = Math.atan2(-sign * upO[1], -sign * upO[0]);
+  } else azimuth = Math.atan2(d[1], d[0]);
+  const elevation = Math.asin(Math.max(-1, Math.min(1, d[2])));
   return { eye, target, up, orthographic: Boolean(cam.orthographic), azimuth, elevation,
     pick: _hit(pick) ? _pick(pick) : null };
 }
@@ -2131,7 +2606,7 @@ function _event(e, yUp) {
   } else if (type === 'resize') {
     Object.assign(out, { width: e.width ?? 0, height: e.height ?? 0 });
   } else if (type === 'pick') {
-    out.pick = _hit(e.pick, e.pick_viewport_label) ? _pick(e.pick, e.pick_viewport_label, e.pick_segment, e.pick_distance_px) : null;
+    out.pick = _hit(e.pick, e.pick_viewport_label) ? _pick(e.pick, e.pick_viewport_label, e.pick_segment, e.pick_distance_px, e.pick_has_t, e.pick_t) : null;
   } else if (type === 'snap') {
     out.snap = e.snap?.kind ? _snap(e.snap, { label: e.snap_label, locked: e.snap_locked, locked_angle: e.snap_locked_angle,
       guide_count: e.snap_guide_count, guides: e.snap_guides }) : null;
@@ -2156,7 +2631,7 @@ function _keyName(key) {
 /** A CadaclysmViewPick for the library to fill: `size` set, the none values (label -1, segment UINT32_MAX), every other field zero. */
 function _rawPick() {
   return { size: SIZE('CadaclysmViewPick'), item: 0, node: 0, face: 0, clicks: 0, has_point: 0, point: [0, 0, 0], overlay: 0, viewport_label: -1,
-    segment: SNAP_NONE, distance_px: 0 };
+    segment: SNAP_NONE, distance_px: 0, has_t: 0, t: 0 };
 }
 
 /**
@@ -2167,12 +2642,13 @@ function _rawPick() {
  * overlay: it was over the pixel, so nothing of the scene beneath it was picked (`face` is a text
  * overlay's line, else 0); `segment` (1.30) the wire hit's segment -- a lines item's segment, a
  * curves item's Bezier, a kernel solid's edge index -- or null for a face, a point, a glyph or a
- * label; `distancePx` (1.30) from the cursor to the hit in device pixels, 0 for a face.
+ * label; `distancePx` (1.30) from the cursor to the hit in device pixels, 0 for a face; `t` (1.36) the curve
+ * parameter at the hit on a showNurbs item, else null.
  */
-function _pick(raw, label = raw.viewport_label, segment = raw.segment, distance = raw.distance_px) {
+function _pick(raw, label = raw.viewport_label, segment = raw.segment, distance = raw.distance_px, hasT = raw.has_t, t = raw.t) {
   return { item: raw.item, node: raw.node, face: raw.face, clicks: raw.clicks,
     point: raw.has_point ? Array.from(raw.point) : null, overlay: Boolean(raw.overlay), viewportLabel: label,
-    segment: segment == null || segment === SNAP_NONE ? null : segment, distancePx: distance ?? 0 };
+    segment: segment == null || segment === SNAP_NONE ? null : segment, distancePx: distance ?? 0, t: hasT ? t : null };
 }
 
 /** Whether a pick answer hit something: an item, or (1.28) a viewport's label (`viewport_label` -1 is none). */
@@ -2192,7 +2668,7 @@ function _rawSnap() {
  * to (in the coordinates the items were shown in), the item, node and face, the edge (null for a
  * face, grid or plane snap), the edge's tangent, a circle's axis and radius, the cursor's distance
  * in pixels, and clicks (0 for `snap` and a hover, 1 or 2 for a click's). 1.30: `label` (a 'point'
- * snap's label, else the kind's name), `lockedAngle` (degrees in 0..360 where setSnapBase's lock turned
+ * snap's label, else the kind's name), `lockedAngle` (radians in 0..2π where setSnapBase's lock turned
  * the point, else null) and `guides` (0 to 2 `[from, to]` world point pairs: alignment guides or the
  * lock's ray). `tail`: an input event's snap_* fields, which its frozen 1.22 snap lacks.
  */
@@ -2234,11 +2710,11 @@ function _aim(v, o, fit) {
   const fn = v._lib.fn, p = v._live('cadaclysm_view_standard');
   const [baseAz, baseEl] = Array.isArray(o.view) ? o.view : VIEWS[o.view];
   const az = o.azimuth ?? baseAz, el = o.elevation ?? baseEl;
-  if (el >= 90 && az === -90) fn.standard(p, STANDARD.top);
+  if (el >= Math.PI / 2 - 1e-9 && Math.abs(az + Math.PI / 2) < 1e-9) fn.standard(p, STANDARD.top);
   else {
     fn.standard(p, STANDARD.front);
-    const dx = -((az + 90) * Math.PI / 180) / ORBIT_PER_PIXEL;
-    const dy = (el * Math.PI / 180) / ORBIT_PER_PIXEL;
+    const dx = -(az + Math.PI / 2) / ORBIT_PER_PIXEL;
+    const dy = el / ORBIT_PER_PIXEL;
     if (dx || dy) fn.orbit(p, dx, dy);
   }
   fn.frame(p, 0);
@@ -2295,8 +2771,113 @@ function _present(obj, options = {}, mode = 'show', transforms = null) {
   } finally { if (!shared) v.close(); }
 }
 
-module.exports = {
-  ViewError, View, Item, Overlay, Machining, Library, useTerminal, useWgpu, use, current, pump, loadFont,
-  OPEN, CLOSED, VIEWS, CLIP_PLANES, CLIP_VIEWPORTS, _find, _camera, _pick, _event, _png, _reset, _open, _release, _views, _present, _aim, _shared,
-  _sizeOf: SIZE, _POINT_SHAPES: POINT_SHAPES, _POINT_STATES: POINT_STATES, _GLYPH_KINDS: GLYPH_KINDS,
+// -- compiled materials (1.41) --
+
+/** The models the View lights, what `materials.compile` asks shadewire for, and the bind group it gives them. */
+const MATERIAL_MODELS = ['open_pbr_surface', 'gltf_pbr'];
+const MATERIAL_GROUP = 2;
+let _shadewire = null, _swTypes = null;
+
+/** shadewire.h's types for koffi, declared once (koffi's type names are global). */
+function _shadewireTypes() {
+  return _swTypes ??= {
+    Ir: koffi.opaque('shadewire_ir'), Compiled: koffi.opaque('shadewire_compiled'), Err: koffi.opaque('shadewire_error'),
+    MtlxOptions: koffi.struct('shadewire_mtlx_options', {
+      struct_size: 'uint32_t', models: 'void *', model_count: 'size_t', working_colorspace: 'const char *',
+      values_as_uniforms: 'bool', reserved: koffi.array('uint8_t', 7), resolve: 'void *', resolve_user_data: 'void *',
+      distill: 'bool', reserved2: koffi.array('uint8_t', 7),
+    }),
+    Target: koffi.struct('shadewire_target', { kind: 'uint32_t', version: 'uint32_t' }),
+    CompileOptions: koffi.struct('shadewire_compile_options', {
+      struct_size: 'uint32_t', group: 'uint32_t', first_binding: 'uint32_t',
+      reserve_uniform_binding: 'bool', flip_v: 'bool', optimize: 'bool', implicit_derivatives: 'bool',
+    }),
+  };
+}
+
+/** shadewire_capi through koffi, loaded at the first compile: SHADEWIRE_CAPI names it, else the loader finds it. */
+function _loadShadewire() {
+  if (_shadewire) return _shadewire;
+  const fix = 'npm install koffi, and set SHADEWIRE_CAPI to the shadewire_capi library';
+  if (!host.koffi) throw new LoadError(`materials.compile: shadewire needs koffi (Node) -- ${fix}`);
+  const name = env.SHADEWIRE_CAPI || (process.platform === 'win32' ? 'shadewire_capi.dll' : process.platform === 'darwin' ? 'libshadewire_capi.dylib' : 'libshadewire_capi.so');
+  let l;
+  try { l = koffi.load(name); } catch (e) {
+    throw new LoadError(`materials.compile: shadewire not found (${name}: ${e.message}) -- set SHADEWIRE_CAPI to the shadewire_capi library`);
+  }
+  const { Ir, Compiled, Err, MtlxOptions, Target, CompileOptions } = _shadewireTypes();
+  let fn;
+  try {
+    fn = {
+      mtlxDefaults: l.func('shadewire_mtlx_options_default', 'void', [koffi.out(koffi.pointer(MtlxOptions))]),
+      compileDefaults: l.func('shadewire_compile_options_default', 'void', [koffi.out(koffi.pointer(CompileOptions))]),
+      toIr: l.func('shadewire_mtlx_to_ir', 'uint32_t', ['const char *', 'size_t', 'const char *', 'const char *', koffi.pointer(MtlxOptions),
+        koffi.out(koffi.pointer(koffi.pointer(Ir))), koffi.out(koffi.pointer(koffi.pointer(Err)))]),
+      compile: l.func('shadewire_compile', 'uint32_t', [koffi.pointer(Ir), Target, koffi.pointer(CompileOptions),
+        koffi.out(koffi.pointer(koffi.pointer(Compiled))), koffi.out(koffi.pointer(koffi.pointer(Err)))]),
+      code: l.func('shadewire_compiled_code', 'const char *', [koffi.pointer(Compiled), 'void *']),
+      reflection: l.func('shadewire_compiled_reflection_json', 'const char *', [koffi.pointer(Compiled), 'void *']),
+      compiledFree: l.func('shadewire_compiled_free', 'void', [koffi.pointer(Compiled)]),
+      irFree: l.func('shadewire_ir_free', 'void', [koffi.pointer(Ir)]),
+      message: l.func('shadewire_error_message', 'const char *', [koffi.pointer(Err), 'void *']),
+      errorFree: l.func('shadewire_error_free', 'void', [koffi.pointer(Err)]),
+    };
+  } catch (e) { throw new LoadError(`materials.compile: ${name} is not the shadewire_capi library: ${e.message}`); }
+  // The models as a C array of strings, kept alive with the library (koffi.alloc'd once).
+  const models = koffi.alloc('const char *', MATERIAL_MODELS.length);
+  const kept = MATERIAL_MODELS.map((m) => Buffer.from(`${m}\0`, 'utf8'));
+  koffi.encode(models, koffi.array('void *', MATERIAL_MODELS.length), kept.map((b) => koffi.as(b, 'void *')));
+  _shadewire = { fn, models, kept, path: name };
+  return _shadewire;
+}
+
+function _shadewireFailure(sw, what, err) {
+  const message = sw.fn.message(err, null) || 'failed';
+  sw.fn.errorFree(err);
+  return new ViewError(`materials.compile: ${what}: ${message}`);
+}
+
+/**
+ * `materials.compile(source, { format: 'mtlx', material, values })` (1.41): a MaterialX document -- its text, a
+ * Uint8Array, or `{ path }` -- compiled by shadewire into what `View.setMaterial` takes: `{ wgsl, reflection,
+ * values }`. Models open_pbr_surface and gltf_pbr, bind group 2. shadewire_capi is loaded through koffi at the
+ * first compile (SHADEWIRE_CAPI names it); absent, a LoadError says so. A document shadewire refuses throws a
+ * ViewError in its words.
+ */
+const materials = {
+  MODELS: MATERIAL_MODELS,
+  GROUP: MATERIAL_GROUP,
+  compile(source, { format = 'mtlx', material = null, values = null } = {}) {
+    if (format !== 'mtlx') throw new TypeError(`materials.compile: format '${format}' is not 'mtlx'`);
+    let text = source, location = null;
+    if (source != null && typeof source === 'object' && typeof source.path === 'string') {
+      location = source.path;
+      text = fs.readFileSync(location, 'utf8');
+    } else if (source instanceof Uint8Array) text = new TextDecoder().decode(source);
+    if (typeof text !== 'string') throw new TypeError(`materials.compile: the source is MaterialX text, a Uint8Array or { path }, not ${_kind(source)}`);
+    const sw = _loadShadewire();
+    const o = {};
+    sw.fn.mtlxDefaults(o);
+    Object.assign(o, { models: sw.models, model_count: MATERIAL_MODELS.length, values_as_uniforms: true });
+    const data = Buffer.from(text, 'utf8');
+    const ir = [null], err = [null];
+    if (sw.fn.toIr(text, data.length, location, material ?? null, o, ir, err) !== 0) throw _shadewireFailure(sw, 'MaterialX', err[0]);
+    const compiled = [null];
+    try {
+      const c = {};
+      sw.fn.compileDefaults(c);
+      c.group = MATERIAL_GROUP;
+      if (sw.fn.compile(ir[0], { kind: 0, version: 0 }, c, compiled, err) !== 0) throw _shadewireFailure(sw, 'WGSL', err[0]);
+    } finally { sw.fn.irFree(ir[0]); }
+    try {
+      return { wgsl: sw.fn.code(compiled[0], null), reflection: sw.fn.reflection(compiled[0], null), values: values == null ? null : { ...values } };
+    } finally { sw.fn.compiledFree(compiled[0]); }
+  },
+};
+
+export { load, LoadError } from './load.js';
+export {
+  ViewError, View, Item, Overlay, Machining, Library, useTerminal, useWgpu, use, current, pump, loadFont, materials,
+  OPEN, CLOSED, VIEWS, CLIP_PLANES, CLIP_VIEWPORTS, PMI_NONE, _find, _findDefault, _camera, _pick, _event, _png, _reset, _open, _release, _views, _present, _aim, _shared,
+  SIZE as _sizeOf, POINT_SHAPES as _POINT_SHAPES, POINT_STATES as _POINT_STATES, GLYPH_KINDS as _GLYPH_KINDS,
 };

@@ -196,11 +196,126 @@ static bool rig_remove(CadaclysmView *v, uint32_t item) {
     (void)item;
     return true;
 }
+// 1.37's item_count and items: the ids set by rig_set_items, in order; with rig_items_grow, the first
+// count answers the list as it was and every later one has one more id (an item shown between the calls).
+static uint32_t rig_live[16], rig_live_n;
+static int rig_items_grow, rig_items_asked, rig_items_calls;
+static uint32_t rig_item_count(const CadaclysmView *v) {
+    (void)v;
+    return rig_live_n;
+}
+static uint32_t rig_items(const CadaclysmView *v, uint32_t *out, uint32_t capacity) {
+    uint32_t total, k;
+    (void)v;
+    ++rig_items_calls;
+    total = rig_live_n;
+    if (rig_items_grow && rig_items_asked++ == 0) {
+        rig_live[rig_live_n++] = 99; // grows after this first answer is taken
+        total = rig_live_n - 1;
+        if (out) for (k = 0; k < capacity && k < total; ++k) out[k] = rig_live[k];
+        return total;
+    }
+    if (out) for (k = 0; k < capacity && k < total; ++k) out[k] = rig_live[k];
+    return total;
+}
+static void rig_set_items(const uint32_t *ids, uint32_t n, int grow) {
+    uint32_t k;
+    rig_live_n = n < 16 ? n : 16;
+    for (k = 0; k < rig_live_n; ++k) rig_live[k] = ids[k];
+    rig_items_grow = grow;
+    rig_items_asked = rig_items_calls = 0;
+}
+static int rig_items_calls_made(void) { return rig_items_calls; }
+static void rig_style_note(const char *text);
+// 1.37's set_grid_style: taken and logged, a negative step or extent or an unknown fit refused.
+static bool rig_set_grid_style(CadaclysmView *v, uint32_t axes, double step, double extent, uint32_t fit) {
+    char text[96];
+    (void)v;
+    if (step < 0 || extent < 0 || fit > 2) {
+        strcpy(rig_said, "cadaclysm_view_set_grid_style: refused by the rig");
+        return false;
+    }
+    snprintf(text, sizeof text, "grid %u %g %g %u", axes, step, extent, fit);
+    rig_style_note(text);
+    return true;
+}
 static uint32_t rig_show_lines(CadaclysmView *v, const float *s, uint32_t n, const float *rgb) {
     (void)v;
     (void)rgb;
     rig_saw(s, n);
     return 7;
+}
+// 1.36's show_nurbs and show_profiles: an item, and a record of what they were handed (up to
+// 8 curves, 16 Beziers, 32 knots, 4 control doubles).
+static int rig_nurbs_calls, rig_nurbs_rgb_null;
+static float rig_nurbs_rgb[3];
+static uint32_t rig_nurbs_n, rig_nurbs_degrees[8], rig_nurbs_counts[8], rig_nurbs_knot_total;
+static double rig_nurbs_first[4], rig_nurbs_knots[32];
+static uint32_t rig_show_nurbs(CadaclysmView *v, const uint32_t *degrees, const uint32_t *counts, uint32_t n,
+                               const double *controls, const double *knots, const float *rgb) {
+    uint32_t i, total = 0;
+    (void)v;
+    ++rig_nurbs_calls;
+    rig_nurbs_n = n;
+    rig_nurbs_rgb_null = rgb == NULL;
+    if (rgb) memcpy(rig_nurbs_rgb, rgb, sizeof rig_nurbs_rgb);
+    for (i = 0; i < n; ++i) {
+        if (i < 8) {
+            rig_nurbs_degrees[i] = degrees[i];
+            rig_nurbs_counts[i] = counts[i];
+        }
+        total += counts[i] + degrees[i] + 1;
+    }
+    rig_nurbs_knot_total = total;
+    memcpy(rig_nurbs_first, controls, sizeof rig_nurbs_first);
+    memcpy(rig_nurbs_knots, knots, (total < 32 ? total : 32) * sizeof(double));
+    return 7;
+}
+static int rig_profiles_calls, rig_profiles_rgb_null;
+static float rig_profiles_rgb[3];
+static uint32_t rig_profiles_n, rig_profiles_segments[16], rig_profiles_count, rig_profiles_counts[8];
+static double rig_profiles_first[16];
+static uint32_t rig_show_profiles(CadaclysmView *v, const double *beziers, uint32_t n, const uint32_t *segments,
+                                  const uint32_t *counts, uint32_t profiles, const float *rgb) {
+    uint32_t i;
+    (void)v;
+    ++rig_profiles_calls;
+    rig_profiles_n = n;
+    rig_profiles_count = profiles;
+    rig_profiles_rgb_null = rgb == NULL;
+    if (rgb) memcpy(rig_profiles_rgb, rgb, sizeof rig_profiles_rgb);
+    for (i = 0; i < n && i < 16; ++i) rig_profiles_segments[i] = segments[i];
+    for (i = 0; i < profiles && i < 8; ++i) rig_profiles_counts[i] = counts[i];
+    if (n > 0) memcpy(rig_profiles_first, beziers, sizeof rig_profiles_first);
+    return 7;
+}
+// Dumps for Go (a static is not reachable from Go's side): u gets calls, rgb_null, n, knot total,
+// degrees[8], counts[8]; d gets rgb[3], first[4], knots[32].
+static void rig_nurbs_dump(uint32_t *u, double *d) {
+    int i;
+    u[0] = (uint32_t)rig_nurbs_calls;
+    u[1] = (uint32_t)rig_nurbs_rgb_null;
+    u[2] = rig_nurbs_n;
+    u[3] = rig_nurbs_knot_total;
+    for (i = 0; i < 8; ++i) {
+        u[4 + i] = rig_nurbs_degrees[i];
+        u[12 + i] = rig_nurbs_counts[i];
+    }
+    for (i = 0; i < 3; ++i) d[i] = rig_nurbs_rgb[i];
+    for (i = 0; i < 4; ++i) d[3 + i] = rig_nurbs_first[i];
+    for (i = 0; i < 32; ++i) d[7 + i] = rig_nurbs_knots[i];
+}
+// u gets calls, rgb_null, n, profiles, segments[16], counts[8]; d gets rgb[3], first[16].
+static void rig_profiles_dump(uint32_t *u, double *d) {
+    int i;
+    u[0] = (uint32_t)rig_profiles_calls;
+    u[1] = (uint32_t)rig_profiles_rgb_null;
+    u[2] = rig_profiles_n;
+    u[3] = rig_profiles_count;
+    for (i = 0; i < 16; ++i) u[4 + i] = rig_profiles_segments[i];
+    for (i = 0; i < 8; ++i) u[20 + i] = rig_profiles_counts[i];
+    for (i = 0; i < 3; ++i) d[i] = rig_profiles_rgb[i];
+    for (i = 0; i < 16; ++i) d[3 + i] = rig_profiles_first[i];
 }
 // What the last show_points was handed: up to 12 of its floats, its count, its rgb (or NULL)
 // and its size.
@@ -855,6 +970,11 @@ static void rig_set_snap_tail(const char *label, int locked, float angle, uint32
 }
 // The 1.30 tail of the event queued last: the pick's segment and distance, the snap's label,
 // lock and guides.
+static void rig_t_last(uint32_t has_t, double t) {
+    if (rig_event_count == 0) return;
+    rig_events[rig_event_count - 1].pick_has_t = has_t;
+    rig_events[rig_event_count - 1].pick_t = t;
+}
 static void rig_tail_last(uint32_t segment, float distance, const char *label, int locked, float angle, uint32_t count,
                           const double *guides) {
     CadaclysmViewInputEvent *e;
@@ -882,7 +1002,60 @@ static size_t rig_layout130(int i) {
     };
     return at[i];
 }
+// The 1.36 layouts: the pick's has_t and t; the event's pick_has_t, pad2 and pick_t.
+static size_t rig_layout136(int i) {
+    static const size_t at[] = {
+        offsetof(CadaclysmViewPick, has_t), offsetof(CadaclysmViewPick, t),
+        offsetof(CadaclysmViewInputEvent, pick_has_t), offsetof(CadaclysmViewInputEvent, pick_t),
+    };
+    return at[i];
+}
 static const char *rig_styles_logged(void) { return rig_style_log; }
+// 1.35's PMI, logged in the same text log: show_pmi's item and colour (nil or r,g,b), answering
+// rig_pmi_count; hide_pmi's item, answering rig_pmi_hidden; pmi_at's pick item and segment,
+// answering rig_pmi_index and writing rig_pmi_scene; set_pmi_highlight's item, index and
+// colour, answering rig_pmi_lit.
+static uint32_t rig_pmi_count = 3, rig_pmi_index = UINT32_MAX, rig_pmi_scene;
+static int rig_pmi_hidden = 1, rig_pmi_lit = 1;
+static uint32_t rig_show_pmi(CadaclysmView *v, uint32_t item, const float *rgb) {
+    char col[48], text[96];
+    (void)v;
+    rig_colour_text(col, sizeof col, rgb);
+    snprintf(text, sizeof text, "show_pmi %u %s", item, col);
+    rig_style_note(text);
+    return rig_pmi_count;
+}
+static bool rig_hide_pmi(CadaclysmView *v, uint32_t item) {
+    char text[64];
+    (void)v;
+    snprintf(text, sizeof text, "hide_pmi %u", item);
+    rig_style_note(text);
+    return rig_pmi_hidden != 0;
+}
+static uint32_t rig_pmi_at(const CadaclysmView *v, uint32_t picked, uint32_t segment, uint32_t *scene) {
+    char text[64];
+    (void)v;
+    snprintf(text, sizeof text, "pmi_at %u %u", picked, segment);
+    rig_style_note(text);
+    *scene = rig_pmi_index == UINT32_MAX ? 0 : rig_pmi_scene;
+    return rig_pmi_index;
+}
+static bool rig_set_pmi_highlight(CadaclysmView *v, uint32_t item, uint32_t pmi, const float *rgb) {
+    char col[48], text[96];
+    (void)v;
+    rig_colour_text(col, sizeof col, rgb);
+    snprintf(text, sizeof text, "pmi_highlight %u %u %s", item, pmi, col);
+    rig_style_note(text);
+    return rig_pmi_lit != 0;
+}
+static void rig_set_pmi(uint32_t count, int hidden, uint32_t index, uint32_t scene, int lit) {
+    rig_pmi_count = count;
+    rig_pmi_hidden = hidden;
+    rig_pmi_index = index;
+    rig_pmi_scene = scene;
+    rig_pmi_lit = lit;
+}
+static uint32_t rig_pmi_none(void) { return CADACLYSM_VIEW_PMI_NONE; }
 
 static void *rig_fn(const char *name) {
     static const struct {
@@ -899,9 +1072,14 @@ static void *rig_fn(const char *name) {
         {"orbit", (void *)rig_orbit},
         {"frame", (void *)rig_frame},
         {"remove", (void *)rig_remove},
+        {"item_count", (void *)rig_item_count},
+        {"items", (void *)rig_items},
+        {"set_grid_style", (void *)rig_set_grid_style},
         {"run", (void *)rig_run},
         {"show_lines", (void *)rig_show_lines},
         {"show_curves", (void *)rig_show_lines},
+        {"show_nurbs", (void *)rig_show_nurbs},
+        {"show_profiles", (void *)rig_show_profiles},
         {"show_points", (void *)rig_show_points},
         {"show_mesh", (void *)rig_show_mesh},
         {"show_image", (void *)rig_show_image},
@@ -955,6 +1133,10 @@ static void *rig_fn(const char *name) {
         {"set_snap_base", (void *)rig_set_snap_base},
         {"set_snap_points", (void *)rig_set_snap_points},
         {"pick_rect", (void *)rig_pick_rect},
+        {"show_pmi", (void *)rig_show_pmi},
+        {"hide_pmi", (void *)rig_hide_pmi},
+        {"pmi_at", (void *)rig_pmi_at},
+        {"set_pmi_highlight", (void *)rig_set_pmi_highlight},
         {"close", (void *)rig_close},
         {"pump_events", (void *)rig_pump_events},
         {"pick_result_or_none", (void *)rig_pick_result_or_none},
@@ -967,14 +1149,18 @@ static void *rig_fn(const char *name) {
 
 static void rig_reset(void) {
     rig_said[0] = 0;
+    rig_live_n = 0;
+    rig_items_grow = rig_items_asked = rig_items_calls = 0;
     rig_answer_count = rig_pumped = rig_calls = rig_null = 0;
     rig_count = rig_bits = 0;
     memset(rig_waits, 0, sizeof rig_waits);
     memset(&rig_pick, 0, sizeof rig_pick);
+    rig_nurbs_calls = rig_profiles_calls = 0;
     rig_pick.viewport_label = -1;
     rig_pick.segment = 0xFFFFFFFFu;
     rig_pick_segment_seen = 0;
     rig_rect_count = 0;
+    rig_set_pmi(3, 1, UINT32_MAX, 0, 1);
     rig_style_log[0] = 0;
     rig_old_pick = 0;
     rig_log[0] = 0;
@@ -1006,6 +1192,10 @@ static void rig_set_pick(uint32_t item, uint32_t node, uint32_t face, uint32_t c
     rig_pick.point[0] = x;
     rig_pick.point[1] = y;
     rig_pick.point[2] = z;
+}
+static void rig_set_pick_t(uint32_t has_t, double t) {
+    rig_pick.has_t = has_t;
+    rig_pick.t = t;
 }
 static void rig_set_pick_label(int32_t label) { rig_pick.viewport_label = label; }
 static void rig_set_old_pick(int on) { rig_old_pick = on != 0; }
@@ -1295,6 +1485,7 @@ type Event struct {
 	// lock, guide count and guides.
 	PickSegment    *uint32
 	PickDistance   float32
+	PickT          *float64 // pick_has_t and pick_t (1.36); nil: no t
 	SnapLabel      string
 	SnapLocked     bool
 	SnapAngle      float32
@@ -1334,6 +1525,9 @@ func push(e Event, closing bool) {
 	locked := C.int(0)
 	if e.SnapLocked {
 		locked = 1
+	}
+	if e.PickT != nil {
+		C.rig_t_last(1, C.double(*e.PickT))
 	}
 	C.rig_tail_last(segment, C.float(e.PickDistance), l, locked, C.float(e.SnapAngle), C.uint32_t(e.SnapGuideCount), &g[0])
 }
@@ -1459,6 +1653,89 @@ func Layout130() [12]uintptr {
 	return out
 }
 
+// Layout136 is, from the header through C: the pick's has_t and t offsets, and the event's
+// pick_has_t and pick_t offsets.
+func Layout136() [4]uintptr {
+	var out [4]uintptr
+	for i := range out {
+		out[i] = uintptr(C.rig_layout136(C.int(i)))
+	}
+	return out
+}
+
+// SetPickT is the has_t and t of the pick pick_result and run hand back (Reset: none).
+func SetPickT(hasT bool, t float64) {
+	h := C.uint32_t(0)
+	if hasT {
+		h = 1
+	}
+	C.rig_set_pick_t(h, C.double(t))
+}
+
+// Nurbs is what the last show_nurbs was handed (the first eight curves, 32 knots, the first
+// control point's x, y, z, w), and how many such calls were made since Reset.
+type Nurbs struct {
+	Calls           int
+	RGBNull         bool
+	RGB             [3]float32
+	Curves          uint32
+	Degrees, Counts [8]uint32
+	KnotTotal       uint32
+	First           [4]float64
+	Knots           [32]float64
+}
+
+func NurbsSeen() Nurbs {
+	var u [20]C.uint32_t
+	var d [39]C.double
+	C.rig_nurbs_dump(&u[0], &d[0])
+	n := Nurbs{Calls: int(u[0]), RGBNull: u[1] != 0, Curves: uint32(u[2]), KnotTotal: uint32(u[3])}
+	for i := 0; i < 8; i++ {
+		n.Degrees[i], n.Counts[i] = uint32(u[4+i]), uint32(u[12+i])
+	}
+	for i := 0; i < 3; i++ {
+		n.RGB[i] = float32(d[i])
+	}
+	for i := 0; i < 4; i++ {
+		n.First[i] = float64(d[3+i])
+	}
+	for i := 0; i < 32; i++ {
+		n.Knots[i] = float64(d[7+i])
+	}
+	return n
+}
+
+// Profiles is what the last show_profiles was handed (16 Bezier segment indices, 8 profile
+// counts, the first Bezier's 16 doubles), and how many such calls were made since Reset.
+type Profiles struct {
+	Calls    int
+	RGBNull  bool
+	RGB      [3]float32
+	Beziers  uint32
+	Segments [16]uint32
+	Profiles uint32
+	Counts   [8]uint32
+	First    [16]float64
+}
+
+func ProfilesSeen() Profiles {
+	var u [28]C.uint32_t
+	var d [19]C.double
+	C.rig_profiles_dump(&u[0], &d[0])
+	p := Profiles{Calls: int(u[0]), RGBNull: u[1] != 0, Beziers: uint32(u[2]), Profiles: uint32(u[3])}
+	for i := 0; i < 16; i++ {
+		p.Segments[i] = uint32(u[4+i])
+		p.First[i] = float64(d[3+i])
+	}
+	for i := 0; i < 8; i++ {
+		p.Counts[i] = uint32(u[20+i])
+	}
+	for i := 0; i < 3; i++ {
+		p.RGB[i] = float32(d[i])
+	}
+	return p
+}
+
 // SetRectHits is what pick_rect answers from now on: each {item, kind, index} (at most 128).
 func SetRectHits(hits [][3]uint32) {
 	for k, h := range hits {
@@ -1498,3 +1775,41 @@ func SetSnapTail(label string, locked bool, angle float32, count uint32, guides 
 	}
 	C.rig_set_snap_tail(l, k, C.float(angle), C.uint32_t(count), &g[0])
 }
+
+// SetPmi is what the 1.35 PMI stand-ins answer from now on: show_pmi's count, hide_pmi's
+// bool, pmi_at's index (UINT32_MAX: none) and scene item, set_pmi_highlight's bool (Reset:
+// 3, true, none, 0, true).
+func SetPmi(count uint32, hidden bool, index, scene uint32, lit bool) {
+	h, l := C.int(0), C.int(0)
+	if hidden {
+		h = 1
+	}
+	if lit {
+		l = 1
+	}
+	C.rig_set_pmi(C.uint32_t(count), h, C.uint32_t(index), C.uint32_t(scene), l)
+}
+
+// SetItems makes item_count and items answer ids; grow adds one more id (99) after the first items call, as
+// an item shown between the two calls does.
+func SetItems(grow bool, ids ...uint32) {
+	var g C.int
+	if grow {
+		g = 1
+	}
+	if len(ids) > 0 {
+		buf := make([]C.uint32_t, len(ids))
+		for i, id := range ids {
+			buf[i] = C.uint32_t(id)
+		}
+		C.rig_set_items(&buf[0], C.uint32_t(len(ids)), g)
+		return
+	}
+	C.rig_set_items(&[]C.uint32_t{0}[0], 0, g)
+}
+
+// ItemsCalls is how many times items was called since SetItems.
+func ItemsCalls() int { return int(C.rig_items_calls_made()) }
+
+// PmiNone is the header's CADACLYSM_VIEW_PMI_NONE, as C reads it.
+func PmiNone() uint32 { return uint32(C.rig_pmi_none()) }

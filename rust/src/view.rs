@@ -1,9 +1,11 @@
 //! Drawing through a view library: [`View`], and `solid.show(..)`, `scene.view(..)`.
 //!
-//! A view library implements `cadaclysm_view.h`. The SDK bundles two: `cadaclysm_terminal`,
-//! the default, which draws with sixel, the kitty graphics protocol or coloured half
-//! blocks; and `cadaclysm_view` (wgpu, after [`use_wgpu`]), windows of its own, a host's
-//! window, offscreen views. The same calls draw through either.
+//! A view library implements `cadaclysm_view.h`. The SDK bundles two: `cadaclysm_terminal`
+//! (after [`use_terminal`]), which draws with sixel, the kitty graphics protocol or coloured
+//! half blocks; and `cadaclysm_view` (wgpu, after [`use_wgpu`]), windows of its own, a host's
+//! window, offscreen views. The same calls draw through either. The default
+//! ([`default_library`]) is the wgpu library on Windows where it is found, else the terminal;
+//! elsewhere the terminal, else the wgpu library.
 
 pub mod sys;
 
@@ -33,8 +35,8 @@ mod text;
 mod overlay;
 
 pub use colour::{Colour, Rgb, Rgba};
-pub use options::{Camera, Lighting, Navigation, Pick, SurfaceMode, ViewOptions};
-pub use items::{Finish, GlyphKind, Item, Material, Occluded, PointShape, PointState, SolidOptions, View};
+pub use options::{Camera, GridFit, GridStyle, Lighting, Navigation, Pick, SurfaceMode, ViewOptions};
+pub use items::{DecalMode, DecalOptions, DecalProjection, Finish, GlyphKind, Item, Material, MeshOptions, Occluded, PointShape, PointState, SolidOptions, View};
 pub use animation::AnimationBinding;
 pub use machining::{ColourBy, Machining, MachiningInfo, MachiningOptions, MachiningPart, MachiningProgram, MachiningTool, ToolShape};
 pub use text::{Align, Text, TextMode};
@@ -277,8 +279,9 @@ pub(crate) fn load_font_with(library: &Library, bytes: &[u8]) -> Result<u32> {
 
 /// The library `show`, `view` and [`View`] draw with: the last [`use_library`],
 /// [`use_terminal`] or [`use_wgpu`]; else what `CADACLYSM_VIEW` names (`terminal`, `wgpu`
-/// or a path); else the bundled terminal library. A failure is not remembered -- the next
-/// call looks again.
+/// or a path); else [`default_library`]'s: on Windows the wgpu library where it is found,
+/// else the terminal; elsewhere the terminal, else the wgpu library. A failure is not
+/// remembered -- the next call looks again.
 pub fn current() -> Result<&'static Library> {
     #[cfg(target_arch = "wasm32")]
     return Ok(web_lib::library());
@@ -288,6 +291,7 @@ pub fn current() -> Result<&'static Library> {
             return Ok(library);
         }
         let path = match choose(std::env::var_os("CADACLYSM_VIEW"))? {
+            Choice::Default => default_library()?,
             Choice::Terminal => terminal_library()?,
             Choice::Wgpu => wgpu_library()?,
             Choice::Path(path) => path,
@@ -303,16 +307,18 @@ pub fn current() -> Result<&'static Library> {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, PartialEq, Eq)]
 enum Choice {
+    Default,
     Terminal,
     Wgpu,
     Path(PathBuf),
 }
 
-/// `CADACLYSM_VIEW`: unset or empty is the terminal; `terminal` and `wgpu` name the two
-/// libraries; anything else is a file that must exist.
+/// `CADACLYSM_VIEW`: unset or empty is the default ([`default_library`]); `terminal` and
+/// `wgpu` name the two libraries (that one only, no fallback); anything else is a file that
+/// must exist.
 #[cfg(not(target_arch = "wasm32"))]
 fn choose(named: Option<OsString>) -> Result<Choice> {
-    let Some(value) = named.filter(|value| !value.is_empty()) else { return Ok(Choice::Terminal) };
+    let Some(value) = named.filter(|value| !value.is_empty()) else { return Ok(Choice::Default) };
     match value.to_str() {
         Some("terminal") => return Ok(Choice::Terminal),
         Some("wgpu") => return Ok(Choice::Wgpu),
@@ -342,6 +348,50 @@ pub fn terminal_library() -> Result<PathBuf> {
 pub fn wgpu_library() -> Result<PathBuf> {
     loader::find(&[loader::file_name("cadaclysm_view")], &[WGPU_VARIABLE])
         .map_err(|message| no_library(message, "wgpu", WGPU_VARIABLE))
+}
+
+/// The library drawn with when nothing was chosen and `CADACLYSM_VIEW` is unset, without
+/// loading it: on Windows the wgpu library ([`wgpu_library`]'s search) where it is found, else
+/// the terminal ([`terminal_library`]'s); elsewhere the terminal, else the wgpu library. Only
+/// a library the search did not find falls back: `CADACLYSM_VIEW_LIBRARY` or
+/// `CADACLYSM_TERMINAL_LIBRARY` set and naming nothing is that variable's own error. Neither
+/// found: one error naming both searches, in the order tried.
+pub fn default_library() -> Result<PathBuf> {
+    default_library_with(cfg!(windows), |which| match which {
+        "wgpu" => loader::find(&[loader::file_name("cadaclysm_view")], &[WGPU_VARIABLE]),
+        _ => loader::find(&[loader::file_name("cadaclysm_terminal")], &[TERMINAL_VARIABLE]),
+    })
+}
+
+/// [`default_library`] with the platform and the search given: `find` takes `"terminal"` or
+/// `"wgpu"` and answers as `loader::find` does (tests).
+fn default_library_with(windows: bool, find: impl Fn(&str) -> std::result::Result<PathBuf, String>) -> Result<PathBuf> {
+    let order: [(&str, &str); 2] =
+        if windows { [("wgpu", WGPU_VARIABLE), ("terminal", TERMINAL_VARIABLE)] } else { [("terminal", TERMINAL_VARIABLE), ("wgpu", WGPU_VARIABLE)] };
+    let mut searched = Vec::new();
+    let mut note = None;
+    for (what, variable) in order {
+        let message = match find(what) {
+            Ok(path) => return Ok(path),
+            Err(message) => message,
+        };
+        if message.starts_with(variable) {
+            return Err(no_library(message, what, variable));
+        }
+        searched.push(message.lines().filter_map(|line| line.strip_prefix("    ")).collect::<Vec<_>>().join(", "));
+        note = note.or_else(|| message.lines().find(|line| line.starts_with(loader::BUILD_NOTE)).map(str::to_string));
+    }
+    let mut text = format!(
+        "no view library: neither {} nor the terminal library was found (searched: {}) -- set {WGPU_VARIABLE} or \
+         {TERMINAL_VARIABLE} to a library, or CADACLYSM_VIEW to another view library",
+        loader::file_name("cadaclysm_view"),
+        searched.join("; ")
+    );
+    if let Some(note) = note {
+        text.push('\n');
+        text.push_str(&note);
+    }
+    Err(Error::new(text))
 }
 
 /// The error for `loader::find`'s `message` about the `what` library: the places it
@@ -403,7 +453,7 @@ mod tests {
     fn a_viewer_reports_its_name_and_version() {
         let v = fake::library();
         assert_eq!(v.name(), "fake 1.0");
-        assert_eq!(v.abi_version(), (1, 34));
+        assert_eq!(v.abi_version(), (1, 41));
         assert_eq!(v.path(), Path::new("fake"));
     }
 
@@ -487,8 +537,8 @@ mod tests {
     fn another_abi_major_is_refused_with_both_versions() {
         fake::abi((2 << 16) | 5);
         let err = Library::from_api(fake::api(), PathBuf::from("v2.dll"), None).expect_err("ABI 2 refused");
-        fake::abi((1 << 16) | 34);
-        assert_eq!(err.message(), "v2.dll: view ABI 2.5, this SDK needs 1.34 or a later 1.x");
+        fake::abi((1 << 16) | 41);
+        assert_eq!(err.message(), "v2.dll: view ABI 2.5, this SDK needs 1.41 or a later 1.x");
     }
 
     #[test]
@@ -497,30 +547,30 @@ mod tests {
         let m = abi_mismatch(1, 5, Path::new("old.dll"), Some(reason));
         assert_eq!(
             m,
-            "old.dll: view ABI 1.5, this SDK needs 1.34 or a later 1.x\n\
+            "old.dll: view ABI 1.5, this SDK needs 1.41 or a later 1.x\n\
              The build gave no libraries of its own: they were not built from R:\\src: cargo build failed"
         );
-        assert_eq!(abi_mismatch(1, 5, Path::new("old.dll"), None), "old.dll: view ABI 1.5, this SDK needs 1.34 or a later 1.x");
+        assert_eq!(abi_mismatch(1, 5, Path::new("old.dll"), None), "old.dll: view ABI 1.5, this SDK needs 1.41 or a later 1.x");
     }
 
     #[test]
-    fn a_minor_version_below_34_is_refused_with_the_abi_message() {
+    fn a_minor_version_below_41_is_refused_with_the_abi_message() {
         fake::abi((1 << 16) | 4);
         let err = Library::from_api(fake::api(), PathBuf::from("v1.4.dll"), None).expect_err("1.4 is too old");
-        fake::abi((1 << 16) | 34);
-        assert_eq!(err.message(), "v1.4.dll: view ABI 1.4, this SDK needs 1.34 or a later 1.x");
-        fake::abi((1 << 16) | 33);
-        let err = Library::from_api(fake::api(), PathBuf::from("v1.33.dll"), None).expect_err("1.33 is too old");
-        fake::abi((1 << 16) | 34);
-        assert_eq!(err.message(), "v1.33.dll: view ABI 1.33, this SDK needs 1.34 or a later 1.x");
+        fake::abi((1 << 16) | 41);
+        assert_eq!(err.message(), "v1.4.dll: view ABI 1.4, this SDK needs 1.41 or a later 1.x");
+        fake::abi((1 << 16) | 40);
+        let err = Library::from_api(fake::api(), PathBuf::from("v1.40.dll"), None).expect_err("1.40 is too old");
+        fake::abi((1 << 16) | 41);
+        assert_eq!(err.message(), "v1.40.dll: view ABI 1.40, this SDK needs 1.41 or a later 1.x");
     }
 
     #[test]
     fn a_later_minor_version_is_accepted() {
-        fake::abi((1 << 16) | 35);
-        let v = Library::from_api(fake::api(), PathBuf::from("v1.35"), None);
-        fake::abi((1 << 16) | 34);
-        assert_eq!(v.expect("1.35 is 1.34 or later").abi_version(), (1, 35));
+        fake::abi((1 << 16) | 42);
+        let v = Library::from_api(fake::api(), PathBuf::from("v1.42"), None);
+        fake::abi((1 << 16) | 41);
+        assert_eq!(v.expect("1.42 is 1.41 or later").abi_version(), (1, 42));
     }
 
     #[test]
@@ -532,9 +582,68 @@ mod tests {
     }
 
     #[test]
-    fn no_or_an_empty_cadaclysm_view_is_the_terminal() {
-        assert_eq!(choose(None).unwrap(), Choice::Terminal);
-        assert_eq!(choose(Some(OsString::new())).unwrap(), Choice::Terminal);
+    fn no_or_an_empty_cadaclysm_view_is_the_default() {
+        assert_eq!(choose(None).unwrap(), Choice::Default);
+        assert_eq!(choose(Some(OsString::new())).unwrap(), Choice::Default);
+    }
+
+    /// The loader's not-found message for `stem` in `dir`, as `loader::find` words it.
+    fn not_found(stem: &str, dir: &str) -> String {
+        let file = loader::file_name(stem);
+        format!("{file} not found. Looked in:\n    {dir}/{file}\n    {dir}/lib/{file}\nPoint the variable at it.")
+    }
+
+    #[test]
+    fn the_default_is_the_wgpu_library_on_windows_and_the_terminal_elsewhere_each_falling_back() {
+        let (t, w) = (loader::file_name("cadaclysm_terminal"), loader::file_name("cadaclysm_view"));
+        // `have`: which of the two the search finds, in /x.
+        let search = |have: &'static [&'static str]| {
+            move |which: &str| {
+                let stem = if which == "wgpu" { "cadaclysm_view" } else { "cadaclysm_terminal" };
+                if have.contains(&which) { Ok(PathBuf::from(format!("/x/{}", loader::file_name(stem)))) } else { Err(not_found(stem, "/x")) }
+            }
+        };
+        let path = |file: &str| PathBuf::from(format!("/x/{file}"));
+        assert_eq!(default_library_with(true, search(&["terminal", "wgpu"])).unwrap(), path(&w));
+        assert_eq!(default_library_with(true, search(&["wgpu"])).unwrap(), path(&w));
+        assert_eq!(default_library_with(true, search(&["terminal"])).unwrap(), path(&t));
+        assert_eq!(default_library_with(false, search(&["terminal", "wgpu"])).unwrap(), path(&t));
+        assert_eq!(default_library_with(false, search(&["terminal"])).unwrap(), path(&t));
+        assert_eq!(default_library_with(false, search(&["wgpu"])).unwrap(), path(&w));
+        // Neither: one message naming both searches, in the order tried, and how to fix it.
+        let (wgpu_searched, terminal_searched) = (format!("/x/{w}, /x/lib/{w}"), format!("/x/{t}, /x/lib/{t}"));
+        let tail = "-- set CADACLYSM_VIEW_LIBRARY or CADACLYSM_TERMINAL_LIBRARY to a library, or CADACLYSM_VIEW to another view library";
+        assert_eq!(
+            default_library_with(true, search(&[])).unwrap_err().message(),
+            format!("no view library: neither {w} nor the terminal library was found (searched: {wgpu_searched}; {terminal_searched}) {tail}")
+        );
+        assert_eq!(
+            default_library_with(false, search(&[])).unwrap_err().message(),
+            format!("no view library: neither {w} nor the terminal library was found (searched: {terminal_searched}; {wgpu_searched}) {tail}")
+        );
+        // A build note survives into the message.
+        let noted = default_library_with(false, |which| {
+            Err(format!("{}\n{}: offline", not_found(if which == "wgpu" { "cadaclysm_view" } else { "cadaclysm_terminal" }, "/x"), loader::BUILD_NOTE))
+        });
+        assert!(noted.unwrap_err().message().ends_with(&format!("{tail}\n{}: offline", loader::BUILD_NOTE)));
+    }
+
+    #[test]
+    fn a_library_variable_naming_nothing_is_its_own_error_not_a_fallback() {
+        let found = |which: &str| -> std::result::Result<PathBuf, String> {
+            match which {
+                "wgpu" => Err(format!("{WGPU_VARIABLE}=nowhere names nothing that exists")),
+                _ => Ok(PathBuf::from("/x/terminal")),
+            }
+        };
+        assert_eq!(default_library_with(true, found).unwrap_err().message(), "CADACLYSM_VIEW_LIBRARY=nowhere names nothing that exists");
+        let found = |which: &str| -> std::result::Result<PathBuf, String> {
+            match which {
+                "terminal" => Err(format!("{TERMINAL_VARIABLE}=nowhere names nothing that exists")),
+                _ => Ok(PathBuf::from("/x/wgpu")),
+            }
+        };
+        assert_eq!(default_library_with(false, found).unwrap_err().message(), "CADACLYSM_TERMINAL_LIBRARY=nowhere names nothing that exists");
     }
 
     #[test]
@@ -553,7 +662,7 @@ mod tests {
     #[test]
     fn a_viewer_prints_its_name_path_and_version() {
         let text = format!("{:?}", fake::library());
-        assert_eq!(text, r#"Library { name: "fake 1.0", path: "fake", abi_version: (1, 34) }"#);
+        assert_eq!(text, r#"Library { name: "fake 1.0", path: "fake", abi_version: (1, 41) }"#);
     }
 
     #[test]
@@ -708,7 +817,8 @@ mod tests {
             .collect();
         assert_eq!(cameras.len(), 2, "{stderr}");
         for c in &cameras {
-            assert!((c[0] - 30.0).abs() < 0.5 && (c[1] - 20.0).abs() < 0.5, "{stderr}");
+            let tol = 0.5f64.to_radians();
+            assert!((c[0] - 30f64.to_radians()).abs() < tol && (c[1] - 20f64.to_radians()).abs() < tol, "{stderr}");
         }
         assert!((cameras[1][2] / cameras[0][2] - 0.5).abs() < 0.01, "{stderr}");
     }
@@ -723,8 +833,8 @@ mod tests {
         use_terminal().unwrap();
         for zoom in [None, Some(2.0)] {
             let options = ViewOptions {
-                azimuth: Some(30.0),
-                elevation: Some(20.0),
+                azimuth: Some(30f64.to_radians()),
+                elevation: Some(20f64.to_radians()),
                 zoom,
                 hint: Some("blocks".into()),
                 width: 64,

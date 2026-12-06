@@ -186,7 +186,7 @@ static Result<void> a_projector_answers_as_the_one_shot() {
 static Result<void> a_face_alone() {
     bs::Solid cube = must(bs::Solid::cuboid(10, 10, 10), "cube");
     std::uint32_t top = bs::NONE;
-    for (std::uint32_t f = 0; f < cube.faces() && top == bs::NONE; ++f) {
+    for (std::uint32_t f = 0; f < cube.face_count() && top == bs::NONE; ++f) {
         if (must(cube.face_ref(f), "face_ref")[6] > 0.5) top = f;
     }
     bs::PointFoot foot = must(cube.face_closest_point(top, Vec3{20, 0, 0}), "past the face's edge");

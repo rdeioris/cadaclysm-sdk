@@ -60,7 +60,7 @@ static std::string text(double v) { return std::to_string(v); }
 
 // The face of body `body` whose reading at `p` lies at `p`.
 static std::uint32_t face_holding(const bs::ThicknessGauge& gauge, const bs::Solid& solid, std::uint32_t body, const Vec3& p) {
-    for (std::uint32_t f = 0; f < solid.faces(); ++f) {
+    for (std::uint32_t f = 0; f < solid.face_count(); ++f) {
         Result<std::optional<bs::Thickness>> r = gauge.thickness_at(body, f, p, 100.0, 0.5);
         if (!r || !r.value()) continue;
         const Vec3& q = r.value()->point;
@@ -126,7 +126,7 @@ static void the_gauge_mesh_is_a_copy_that_matches_the_readings() {
     for (const Vec3& n : m.normals) {
         check(within(std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]), 1.0, 1e-9), "a normal is not unit");
     }
-    for (std::uint32_t f : m.faces) check(f < p.faces(), "a triangle's face " + std::to_string(f) + " is past the solid");
+    for (std::uint32_t f : m.faces) check(f < p.face_count(), "a triangle's face " + std::to_string(f) + " is past the solid");
     for (const std::array<std::uint32_t, 3>& t : m.triangles) {
         for (std::uint32_t k : t) check(k < m.positions.size(), "a triangle names point " + std::to_string(k));
     }

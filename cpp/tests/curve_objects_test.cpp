@@ -151,6 +151,23 @@ static Result<void> sections_and_contours() {
     return {};
 }
 
+static Result<void> from_two_views() {
+    NurbsCurve top = must(NurbsCurve::through({Vec3{0, 0, 0}, Vec3{10, 10, 0}}, 1), "top");
+    NurbsCurve front = must(NurbsCurve::through({Vec3{0, 0, 0}, Vec3{10, 0, 20}}, 1), "front");
+    std::vector<SectionCurve> got = must(NurbsCurve::from_two_views(top, Vec3{0, 0, 1}, front, Vec3{0, 1, 0}, 1e-6), "from_two_views");
+    check(got.size() == 1, "one curve, got " + std::to_string(got.size()));
+    if (got.size() == 1) {
+        check(!got[0].exact, "a fitted curve");
+        check(got[0].error < 1e-6, "within the tolerance, error " + std::to_string(got[0].error));
+        Vec3 end = must(got[0].curve.point(must(got[0].curve.domain(), "domain").second), "end");
+        check(close(end, Vec3{10, 10, 20}, 1e-6), "it ends at (10, 10, 20)");
+    }
+    Result<std::vector<SectionCurve>> parallel = NurbsCurve::from_two_views(top, Vec3{0, 0, 1}, front, Vec3{0, 0, 2}, 1e-6);
+    check(!parallel.ok() && parallel.error().message.find("nurbs_curve_from_two_views") != std::string::npos,
+          "parallel directions are refused by name");
+    return {};
+}
+
 static Result<void> refusals() {
     NurbsCurve c = line();
     bs::Solid box = must(bs::Solid::cuboid(1, 1, 1), "cuboid");
@@ -186,6 +203,7 @@ int main(int argc, char** argv) {
         {"length_mass", length_mass},
         {"face_isocurves", face_isocurves},
         {"sections_and_contours", sections_and_contours},
+        {"from_two_views", from_two_views},
         {"refusals", refusals},
     };
     for (const Test& t : tests) {

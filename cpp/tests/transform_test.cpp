@@ -259,7 +259,7 @@ static void a_solid_takes_any_affine_map() {
     double volume = must(sheared.mass(1e-7), "mass").volume;
     check(std::fabs(volume - 2 * PI) <= 1e-6 * 2 * PI, "the sheared can's volume is " + std::to_string(volume));
     bool nurbs = false;
-    for (std::uint32_t i = 0; i < sheared.faces(); ++i) nurbs = nurbs || must(sheared.face_kind(i), "face_kind") == "nurbs";
+    for (std::uint32_t i = 0; i < sheared.face_count(); ++i) nurbs = nurbs || must(sheared.face_kind(i), "face_kind") == "nurbs";
     check(nurbs, "a sheared cylinder has a nurbs face");
     refused(box.transform(must(Transform::scale_xyz(fxy(), 1, 1, 0), "scale_xyz")), "solid_transform: a singular map flattens the solid",
             "a flattening map");
@@ -271,7 +271,7 @@ static void a_mapped_solid_keeps_its_colours_and_name() {
     bs::Solid grey = must(plain.coloured("#808080"), "coloured");
     bs::Solid painted = must(grey.named("can"), "named");
     std::optional<std::uint32_t> side;
-    for (std::uint32_t i = 0; i < painted.faces() && !side; ++i) {
+    for (std::uint32_t i = 0; i < painted.face_count() && !side; ++i) {
         if (must(painted.face_kind(i), "face_kind") == "cylinder") side = i;
     }
     check(side.has_value(), "a cylinder has a cylinder face");
@@ -288,9 +288,9 @@ static void a_mapped_solid_keeps_its_colours_and_name() {
     for (std::size_t n = 0; n < outs.size(); ++n) {
         const bs::Solid& out = outs[n];
         std::string what = names[n];
-        check(out.faces() == can.faces(), what + " keeps the face count");
+        check(out.face_count() == can.face_count(), what + " keeps the face count");
         check(must(out.face_colour(*side), "face_colour") == std::optional<Vec3>(blue), what + " keeps the side's colour");
-        for (std::uint32_t i = 0; i < out.faces(); ++i) {
+        for (std::uint32_t i = 0; i < out.face_count(); ++i) {
             if (i == *side) continue;
             check(must(out.face_colour(i), "face_colour") == whole, what + " keeps face " + std::to_string(i) + " the solid's colour");
         }
@@ -304,12 +304,12 @@ static void a_solid_converts_to_nurbs_at_each_level() {
     bs::Solid can = must(bs::Solid::cylinder(1, 2), "cylinder");
     bs::Solid every = must(can.convert_to_nurbs(), "convert_to_nurbs");
     std::set<std::string> kinds;
-    for (std::uint32_t i = 0; i < every.faces(); ++i) kinds.insert(must(every.face_kind(i), "face_kind"));
+    for (std::uint32_t i = 0; i < every.face_count(); ++i) kinds.insert(must(every.face_kind(i), "face_kind"));
     check(kinds == std::set<std::string>{"nurbs"}, "every face is nurbs at the default level");
     check(every.inexact_trims() == 0, "converting lost nothing");
     bs::Solid analytic = must(can.convert_to_nurbs(bs::NurbsLevel::analytic), "convert_to_nurbs(analytic)");
     std::set<std::string> some;
-    for (std::uint32_t i = 0; i < analytic.faces(); ++i) some.insert(must(analytic.face_kind(i), "face_kind"));
+    for (std::uint32_t i = 0; i < analytic.face_count(); ++i) some.insert(must(analytic.face_kind(i), "face_kind"));
     check(some.count("plane") == 1 && some.count("nurbs") == 1, "analytic keeps the planes and converts the cylinder");
 }
 

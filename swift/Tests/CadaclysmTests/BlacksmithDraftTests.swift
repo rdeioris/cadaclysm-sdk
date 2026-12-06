@@ -21,7 +21,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
 
 /// The face of `solid` whose outward normal is `n`.
 private func facing(_ solid: Solid, _ n: SIMD3<Double>) throws -> Int {
-    for f in 0..<(try solid.faces) {
+    for f in 0..<(try solid.faceCount) {
         let z = try solid.faceFrame(f)
         if abs(z[9] - n.x) < 1e-9 && abs(z[10] - n.y) < 1e-9 && abs(z[11] - n.z) < 1e-9 { return f }
     }
@@ -35,7 +35,7 @@ final class BlacksmithDraftTests: XCTestCase {
         let block = try Solid.cuboid(2, 3, 4)
         let side = try facing(block, [1, 0, 0])
         let out = try block.draft([side], try Frame.xy([0, 0, -2]), fiveDegrees)
-        XCTAssertEqual(try out.faces, 6)
+        XCTAssertEqual(try out.faceCount, 6)
         let want = 24 - 16 * 3 * tan(fiveDegrees) / 2
         let mass: Mass = try out.mass()
         XCTAssertEqual(mass.volume, want, accuracy: 1e-9 * want)

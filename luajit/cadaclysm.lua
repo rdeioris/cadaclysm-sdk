@@ -135,7 +135,7 @@ M.ValueKind = ValueKind
 -- `cadaclysm-capi-rt`'s `READER_STEMS`.
 local function library_names()
   local out = {}
-  for _, stem in ipairs({ "cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi" }) do
+  for _, stem in ipairs({ "cadaclysm", "cadaclysm_formats", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi" }) do
     if ffi.os == "Windows" then out[#out + 1] = stem .. ".dll"
     elseif ffi.os == "OSX" then out[#out + 1] = "lib" .. stem .. ".dylib"
     else out[#out + 1] = "lib" .. stem .. ".so" end
@@ -309,7 +309,7 @@ bind = function(path)
   end
   local flavour, features = ffi.string(loaded.cadaclysm_flavour()), ffi.string(loaded.cadaclysm_features())
   if not ("," .. features .. ","):find(",nodes,", 1, true) then
-    fail(path .. ": the '" .. flavour .. "' flavour has no node API; load cadaclysm, cadaclysm_kernel_reader or cadaclysm_reader", 3)
+    fail(path .. ": the '" .. flavour .. "' flavour has no node API; load cadaclysm or cadaclysm_formats", 3)
   end
   -- Binds what it has: a name it leaves out becomes a function that raises naming the
   -- flavour, when called. The library itself where nothing is missing (the full flavour).
@@ -326,7 +326,7 @@ bind = function(path)
   return C
 end
 
---- Which library this is: `"full"`, `"kernel-reader"` or `"reader"` for a flavour
+--- Which library this is: `"full"`, `"kernel"` or `"formats"` for a flavour
 --- of the single library, `"reader"` for the separate `cadaclysm_capi` of earlier releases.
 function M.flavour()
   if not C then bind(M.library_path()) end
@@ -1795,7 +1795,7 @@ end
 ---@field face_count integer  the body's faces
 ---@field watertight boolean
 ---@field from_mesh boolean
----@field min_angle number  the smallest interior angle of any triangle, in degrees
+---@field min_angle number  the smallest interior angle of any triangle, in radians
 ---@field worst_triangle integer  the triangle with that angle, into `triangles`
 ---@field longest_edge number  the longest triangle edge, placed
 local FemMesh_get = {}
@@ -2023,11 +2023,11 @@ end
 -- ---- svg -----------------------------------------------------------------------------
 
 --- The seven camera angles `svg_text`/`svg`'s `view=` understands, as (azimuth,
---- elevation) in degrees -- the same table `cadaclysm_view.VIEWS` gives
---- Python's `show()` and `svg()` both.
+--- elevation) in radians -- the same table `cadaclysm_view.VIEWS` gives
+--- Python's `show()` and `svg()` both (iso: -50 and 28 degrees).
 local SVG_VIEWS = {
-  front = { -90, 0 }, back = { 90, 0 }, left = { 180, 0 }, right = { 0, 0 },
-  top = { -90, 90 }, bottom = { -90, -90 }, iso = { -50, 28 },
+  front = { -math.pi / 2, 0 }, back = { math.pi / 2, 0 }, left = { math.pi, 0 }, right = { 0, 0 },
+  top = { -math.pi / 2, math.pi / 2 }, bottom = { -math.pi / 2, -math.pi / 2 }, iso = { math.rad(-50), math.rad(28) },
 }
 
 --- `CadaclysmSvgOptions.background`'s "none" value: no `<rect>` behind the
@@ -2056,7 +2056,7 @@ local function svg_colour(colour, what)
   return bit.bor(bit.lshift(math.floor(colour[1]), 16), bit.lshift(math.floor(colour[2]), 8), math.floor(colour[3]))
 end
 
---- `words` (a table: `view=`, `az=`, `el=`, `up=`, `fov=`, `size=` ({width,
+--- `words` (a table: `view=`, `az=`, `el=`, `up=`, `fov=` (the three in radians), `size=` ({width,
 --- height}), `margin=`, `tolerance=`, `stroke=`, `width=` (the stroke's),
 --- `background=`, `edges=`, `curves=`, `isocurves=`, `polylines=`) packed
 --- into a `CadaclysmSvgOptions`. `default_up` is `"y"` or `"z"`, what `up=`
@@ -3371,7 +3371,7 @@ end
 
 --- Draw every visible placement by handle with the view library in use (cadaclysm_view.lua):
 --- blocks until the window is closed on the GPU library, prints a still on the terminal.
---- Options: view, azimuth, elevation, zoom, up (default from the convention), edges, width,
+--- Options: view, azimuth, elevation (radians), zoom, up (default from the convention), edges, width,
 --- height, title. No tolerance: a document is drawn at the tolerance it was read with.
 function Scene:show(options) return require(prefix .. "cadaclysm_view")._present(self, self:_drawing(options), false) end
 --- Orbit the model until the window is closed; the camera it was left at and the last pick.
@@ -3457,6 +3457,183 @@ function Scene_get.schedules(self)
   for i = 0, L.cadaclysm_schedule_count(handle) - 1 do out[#out + 1] = read_schedule(self, i) end
   return out
 end
+-- PMI, in a block of its own (the main chunk is near LuaJIT's 200-locals limit): only
+-- `M.Pmi` and `Scene_get.pmi` leave it.
+do
+--- One item of the file's PMI: a datum, datum target, dimension, geometric tolerance,
+--- note or surface finish, or drawn presentation that presents none of them. From
+--- `Scene.pmi`; copied out of the scene when that is read, so it outlives the scene.
+---
+--- `kind` is `"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`,
+--- `"surface_finish"` or `"graphical"`. `value`, `lower` and `upper` are in document length
+--- units (radians for an angular dimension), nil where the file gives none. `datums` are
+--- `{ label, modifiers }` in compartment order; `targets` are `{ node, element, index,
+--- side }`: the node's index (from zero), `"face"`, `"edge"` or `"body"`, the face's
+--- position (from zero) among the node's B-rep faces or the B-rep's id for the edge (0 for
+--- the body), and 0, or 1 for the second side of a location dimension; `polylines` are
+--- lists of `{ x, y, z }` points in the document's coordinates.
+---
+--- A per-unit tolerance's zone holds over `unit_size` (document length units): a length,
+--- or, per unit area (`unit_area` `"square"`, `"rectangular"` or `"circular"`), a square's
+--- side, a rectangle's first side (`unit_second_size` its second), a circle's diameter.
+--- `unit_size` and `unit_second_size` are nil and `unit_area` `""` for a zone over the
+--- whole feature; the callout writes the unit after the zone (`"⏥ 0.05/25×25"`).
+---@class Pmi
+---@field index integer  its position in `Scene.pmi`, from zero
+---@field kind string
+---@field type string  a tolerance's or a dimension's class; `""` where the kind has none
+---@field name string
+---@field label string  a datum's letter, a datum target's id; `""` otherwise
+---@field text string
+---@field callout string  the item as a drawing writes it, with the standard symbols
+---@field value number|nil
+---@field lower number|nil
+---@field upper number|nil
+---@field fit string  a limits-and-fits class (`"H7"`); `""` where there is none
+---@field modifiers string[]
+---@field datums table[]  `{ label = "A", modifiers = { "M" } }`
+---@field targets table[]  `{ node = 0, element = "face", index = 0, side = 0 }`
+---@field polylines table[]  lists of `{ x, y, z }`
+---@field unit_size number|nil  a per-unit tolerance's unit length or area's first size
+---@field unit_second_size number|nil  a rectangular unit area's second side
+---@field unit_area string  `""`, `"square"`, `"rectangular"` or `"circular"`
+local Pmi = {}
+Pmi.__index = Pmi
+M.Pmi = Pmi
+Pmi.__tostring = function(self) return ("<Pmi %d %s %s>"):format(self.index, self.kind, self.callout) end
+
+local ELEMENTS = { [0] = "face", [1] = "edge", [2] = "body" }
+
+local function read_pmi(L, handle, i)
+  local function number(v) if v ~= v then return nil end return v end
+  local item = setmetatable({
+    index = i,
+    kind = text(L.cadaclysm_pmi_kind_name(handle, i)),
+    type = text(L.cadaclysm_pmi_type(handle, i)),
+    name = text(L.cadaclysm_pmi_name(handle, i)),
+    label = text(L.cadaclysm_pmi_label(handle, i)),
+    text = text(L.cadaclysm_pmi_text(handle, i)),
+    callout = text(L.cadaclysm_pmi_callout(handle, i)),
+    value = number(L.cadaclysm_pmi_value(handle, i)),
+    lower = number(L.cadaclysm_pmi_lower(handle, i)),
+    upper = number(L.cadaclysm_pmi_upper(handle, i)),
+    fit = text(L.cadaclysm_pmi_fit(handle, i)),
+    modifiers = {}, datums = {}, targets = {}, polylines = {},
+    unit_size = number(L.cadaclysm_pmi_unit_size(handle, i)),
+    unit_second_size = number(L.cadaclysm_pmi_unit_second_size(handle, i)),
+    unit_area = text(L.cadaclysm_pmi_unit_area(handle, i)),
+  }, Pmi)
+  for m = 0, L.cadaclysm_pmi_modifier_count(handle, i) - 1 do
+    item.modifiers[m + 1] = text(L.cadaclysm_pmi_modifier(handle, i, m))
+  end
+  for d = 0, L.cadaclysm_pmi_datum_count(handle, i) - 1 do
+    local modifiers = {}
+    for word in text(L.cadaclysm_pmi_datum_modifiers(handle, i, d)):gmatch("[^,]+") do modifiers[#modifiers + 1] = word end
+    item.datums[d + 1] = { label = text(L.cadaclysm_pmi_datum_label(handle, i, d)), modifiers = modifiers }
+  end
+  local node, element, at, side = ffi.new("uint32_t[1]"), ffi.new("uint32_t[1]"), ffi.new("uint32_t[1]"), ffi.new("uint32_t[1]")
+  for k = 0, L.cadaclysm_pmi_target_count(handle, i) - 1 do
+    if L.cadaclysm_pmi_target(handle, i, k, node, element, at, side) and ELEMENTS[element[0]] then
+      item.targets[#item.targets + 1] = { node = node[0], element = ELEMENTS[element[0]], index = at[0], side = side[0] }
+    end
+  end
+  for p = 0, L.cadaclysm_pmi_polyline_count(handle, i) - 1 do
+    local n = L.cadaclysm_pmi_polyline(handle, i, p, nil, 0)
+    local points = {}
+    if n > 0 then
+      local flat = ffi.new("double[?]", 3 * n)
+      L.cadaclysm_pmi_polyline(handle, i, p, flat, n)
+      for k = 0, n - 1 do points[k + 1] = { flat[3 * k], flat[3 * k + 1], flat[3 * k + 2] } end
+    end
+    item.polylines[p + 1] = points
+  end
+  return item
+end
+
+--- The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+--- presentation -- in the reader's order, each a `Pmi`; empty for a file that carries none.
+function Scene_get.pmi(self)
+  local L, handle, out = lib(), self:handle(), {}
+  -- The kind code is -1 past the end: an item the count promised and the scene does not
+  -- answer ends the list rather than reading as empty strings.
+  for i = 0, L.cadaclysm_pmi_count(handle) - 1 do
+    if L.cadaclysm_pmi_kind(handle, i) < 0 then break end
+    out[i + 1] = read_pmi(L, handle, i)
+  end
+  return out
+end
+
+--- One saved view of the file: a named camera and the PMI items it shows. From
+--- `Scene.pmi_views`; copied out of the scene when that is read, so it outlives the scene.
+---
+--- `eye` is where the camera stands, in document coordinates; `direction` the unit vector
+--- it looks along and `up` the unit vector up on the screen, each `{ x, y, z }`.
+--- `perspective` is true for a central projection, false for a parallel one.
+--- `view_plane_distance` runs from the eye to the view plane, where the view window is
+--- `window_width` by `window_height`; `front_clip` and `back_clip` are the clipping planes'
+--- distances from the eye, nil where the view does not clip -- all in document length
+--- units. `clip_planes` are the view's section planes, each `{ point = { x, y, z },
+--- normal = { x, y, z } }` in document coordinates: the model is shown only behind every
+--- one, on the side each normal points away from; empty for a view that does not cut.
+--- `items` are the indices (from zero) into `Scene.pmi` of the items the view shows,
+--- ascending.
+---@class PmiView
+---@field index integer  its position in `Scene.pmi_views`, from zero
+---@field name string
+---@field eye number[]
+---@field direction number[]
+---@field up number[]
+---@field perspective boolean
+---@field view_plane_distance number
+---@field window_width number
+---@field window_height number
+---@field front_clip number|nil
+---@field back_clip number|nil
+---@field clip_planes table[]  each `{ point = number[], normal = number[] }`
+---@field items integer[]  indices into `Scene.pmi`, from zero
+local PmiView = {}
+PmiView.__index = PmiView
+M.PmiView = PmiView
+PmiView.__tostring = function(self) return ("<PmiView %d %s %d items>"):format(self.index, self.name, #self.items) end
+
+--- The file's saved views -- named cameras, each showing some of `pmi` -- in the file's
+--- order, each a `PmiView`; empty for a file that carries none.
+function Scene_get.pmi_views(self)
+  local L, handle, out = lib(), self:handle(), {}
+  local function number(v) if v ~= v then return nil end return v end
+  local camera = ffi.new("double[14]")
+  for v = 0, L.cadaclysm_pmi_view_count(handle) - 1 do
+    for k = 0, 13 do camera[k] = 0 / 0 end
+    L.cadaclysm_pmi_view_camera(handle, v, camera)
+    local view = setmetatable({
+      index = v,
+      name = text(L.cadaclysm_pmi_view_name(handle, v)),
+      eye = { camera[0], camera[1], camera[2] },
+      direction = { camera[3], camera[4], camera[5] },
+      up = { camera[6], camera[7], camera[8] },
+      view_plane_distance = camera[9],
+      window_width = camera[10],
+      window_height = camera[11],
+      front_clip = number(camera[12]),
+      back_clip = number(camera[13]),
+      perspective = L.cadaclysm_pmi_view_perspective(handle, v) == 1,
+      clip_planes = {},
+      items = {},
+    }, PmiView)
+    local plane = ffi.new("double[6]")
+    for k = 0, L.cadaclysm_pmi_view_clip_plane_count(handle, v) - 1 do
+      if not L.cadaclysm_pmi_view_clip_plane(handle, v, k, plane) then break end
+      view.clip_planes[k + 1] = { point = { plane[0], plane[1], plane[2] }, normal = { plane[3], plane[4], plane[5] } }
+    end
+    for k = 0, L.cadaclysm_pmi_view_item_count(handle, v) - 1 do
+      view.items[k + 1] = L.cadaclysm_pmi_view_item(handle, v, k)
+    end
+    out[v + 1] = view
+  end
+  return out
+end
+end
+
 --- The file's IFC work calendars (`IfcWorkCalendar`), in file order. Empty for a file that records none.
 function Scene_get.calendars(self)
   local L, handle, out = lib(), self:handle(), {}
@@ -3743,8 +3920,8 @@ end
 
 --- Every visible placement's wireframe as SVG text, from the camera `words`
 --- describes -- the library's own camera, not a viewer: `view=` (front back
---- left right top bottom iso), `az=`, `el=` over it, `up=` (default from the
---- convention this scene was opened with), `fov=` (0, the default, is
+--- left right top bottom iso), `az=`, `el=` over it (radians), `up=` (default from the
+--- convention this scene was opened with), `fov=` (radians; 0, the default, is
 --- orthographic), `size=` ({width, height}), `margin=`, `tolerance=`,
 --- `stroke=`, `width=` (the stroke's, in page units), `background=` (nil for
 --- transparent), `edges=`, `curves=`, `isocurves=`, `polylines=` (which line
@@ -3837,7 +4014,7 @@ end
 -- can decide it is dead.
 local in_flight
 
-local function options(convention, schema, colors, lightmap_resolution, recognize_tolerance)
+local function options(convention, schema, colors, lightmap_resolution, recognize_tolerance, heal)
   local o = ffi.new("CadaclysmOpenOptions")
   lib().cadaclysm_open_options_init(o)
   if convention == nil then convention = Convention.NATIVE end
@@ -3854,12 +4031,18 @@ local function options(convention, schema, colors, lightmap_resolution, recogniz
   -- Not checked here: the library refuses a negative, NaN or infinite tolerance by name.
   o.recognize_tolerance = recognize_tolerance or 0
   local held = {}
+  if heal ~= nil then
+    if type(heal) ~= "string" then fail("heal must be nil (off) or JSON text, not " .. tostring(heal), 3) end
+    o.heal = heal
+    held[#held + 1] = heal
+  end
   if schema ~= nil then
     local path = tostring(schema)
     local array = ffi.new("const char *[1]")
     array[0] = path
     o.schemas, o.schema_count = array, 1
-    held = { array, path }
+    held[#held + 1] = array
+    held[#held + 1] = path
   end
   return o, held, convention
 end
@@ -3879,15 +4062,19 @@ end
 --- `recognize_tolerance`: recognize every B-rep body the scene hands out (`node.brep`) at this
 --- tolerance, as `Brep:recognize` would -- NURBS planes, cylinders, cones, spheres and tori, and
 --- line, circle and ellipse edges, come back exact; 0 (the default) is off, 1e-6 the usual ask.
---- Meshes are unchanged. Raises on failure.
-function M.open(path, schema, convention, colors, lightmap_resolution, recognize_tolerance)
+--- Meshes are unchanged. `heal`: a healing pipeline every B-rep body the scene hands out goes
+--- through, as `Solid:process` takes it -- JSON text, a list of steps or `{"name": ..., "steps":
+--- [...]}` (`[{"op": "recognize", "tolerance": 1e-6}]`), run after `recognize_tolerance`; nil
+--- (the default) is off. Text that does not parse, an unknown operator or parameter makes the
+--- open fail, naming the step; a body a step refuses is handed out as read. Raises on failure.
+function M.open(path, schema, convention, colors, lightmap_resolution, recognize_tolerance, heal)
   path = tostring(path)
   if not exists(path) and not is_dir(path) then fail(path .. ": no such file", 2) end
   local L = lib()
   if schema ~= nil and is_dir(tostring(schema)) then
     -- A directory goes over whole: the library keys each schema by the name it declares.
     local o, packed
-    o, in_flight, packed = options(convention, schema, colors, lightmap_resolution, recognize_tolerance)
+    o, in_flight, packed = options(convention, schema, colors, lightmap_resolution, recognize_tolerance, heal)
     local pointer = L.cadaclysm_open(path, o)
     in_flight = nil
     if pointer ~= nil then return wrap(pointer, path, tostring(schema), packed) end
@@ -3897,7 +4084,7 @@ function M.open(path, schema, convention, colors, lightmap_resolution, recognize
   local candidates = (chosen ~= nil or #fallbacks == 0) and { chosen or false } or fallbacks
   for _, candidate in ipairs(candidates) do
     local o, packed
-    o, in_flight, packed = options(convention, candidate or nil, colors, lightmap_resolution, recognize_tolerance)
+    o, in_flight, packed = options(convention, candidate or nil, colors, lightmap_resolution, recognize_tolerance, heal)
     local pointer = L.cadaclysm_open(path, o)
     in_flight = nil
     if pointer ~= nil then return wrap(pointer, path, candidate or nil, packed) end
@@ -3908,10 +4095,10 @@ end
 --- Open a file already in memory. `data` is a Lua string; `format` names the kind as
 --- an extension would ("step", "ifc", "igs", "3dm", "brep", "scad", "3mf", "ply"). `schema` must be
 --- a path here. `name` is what `path` and errors will say. Otherwise as `open`.
-function M.open_memory(data, format, schema, name, convention, colors, lightmap_resolution, recognize_tolerance)
+function M.open_memory(data, format, schema, name, convention, colors, lightmap_resolution, recognize_tolerance, heal)
   name = name or "<memory>"
   local o, packed
-  o, in_flight, packed = options(convention, schema, colors, lightmap_resolution, recognize_tolerance)
+  o, in_flight, packed = options(convention, schema, colors, lightmap_resolution, recognize_tolerance, heal)
   local pointer = lib().cadaclysm_open_memory(ffi.cast("const uint8_t *", data), #data, tostring(format), o)
   in_flight = nil
   if pointer == nil then fail(name .. ": " .. last_error(), 2) end

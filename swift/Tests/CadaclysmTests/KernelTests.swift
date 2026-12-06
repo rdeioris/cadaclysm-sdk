@@ -10,9 +10,6 @@ import Cadaclysm
 import Foundation
 import XCTest
 
-// `Selector` is qualified throughout: on Apple platforms Foundation has its own.
-private typealias Pick = Blacksmith.Selector
-
 private func plateOutline() throws -> Profile {
     try Profile.rect(80, 40).withHole(try Profile.circle(4)).withHole(try Profile.slot([25, 0], 24, 5))
 }
@@ -46,7 +43,7 @@ private func volume(_ solid: Solid) throws -> Double {
 }
 
 private func kinds(_ solid: Solid) throws -> [String] {
-    try (0..<solid.faces).map { try solid.faceKind($0) }
+    try (0..<solid.faceCount).map { try solid.faceKind($0) }
 }
 
 private func assertClose(_ a: SIMD3<Double>, _ b: SIMD3<Double>, _ tolerance: Double = 1e-6,
@@ -75,7 +72,7 @@ final class KernelTests: XCTestCase {
 
     func testPrimitivesAndBounds() throws {
         let cube = try Solid.cuboid(20, 20, 20)
-        XCTAssertEqual(try cube.faces, 6)
+        XCTAssertEqual(try cube.faceCount, 6)
         let (lo, hi) = try cube.bounds
         assertClose(lo, [-10, -10, -10])
         assertClose(hi, [10, 10, 10])
@@ -101,20 +98,20 @@ final class KernelTests: XCTestCase {
     }
 
     func testThePlateWithAPinIsFilletedIntoAClosedPart() throws {
-        let plate = try Workplane.xy().extrude(try plateOutline(), 6).solid()
-        XCTAssertEqual(try plate.faces, 12)
-        let pin = try Workplane.fromSolid(plate).faces(.max(.z)).workplane().cylinder(5, 10).solid()
+        let plate = try Solid.extrude(try plateOutline(), try Frame.xy(), 6)
+        XCTAssertEqual(try plate.faceCount, 12)
+        let pin = try Solid.cylinder(5, 10).place(try Frame.of(plate.faceFrame(plate.faces().max(.z).one())))
         XCTAssertEqual(try pin.bounds.min.z, 6, accuracy: 1e-9, "built on the top face")
-        XCTAssertEqual(try pin.faces, 3, "a build call replaces the solid; it does not join")
+        XCTAssertEqual(try pin.faceCount, 3, "the pin alone; it is not joined")
         let part = try plate.join(pin)
-        XCTAssertGreaterThan(try part.faces, try plate.faces)
-        let corners = try part.edges.filter { e in
+        XCTAssertGreaterThan(try part.faceCount, try plate.faceCount)
+        let corners = try part.edgeRows.filter { e in
             guard let d = e.direction, abs(d.z) > 0.99 else { return false }
             return try e.faces.allSatisfy { try part.faceKind($0) == "plane" }
         }
         XCTAssertEqual(corners.count, 4)
         let rounded = try part.fillet(corners, 1.0)
-        XCTAssertEqual(try rounded.faces, try part.faces + 4, "each corner trades an edge for a face")
+        XCTAssertEqual(try rounded.faceCount, try part.faceCount + 4, "each corner trades an edge for a face")
         XCTAssertTrue(try rounded.isWatertight())
         let m = try rounded.manifold
         XCTAssertTrue(m.isManifold && m.isClosed, "\(m)")
@@ -123,52 +120,43 @@ final class KernelTests: XCTestCase {
         XCTAssertTrue(text.contains("CYLINDRICAL_SURFACE") && text.contains("CLOSED_SHELL"))
         // The same by index, and the smoke's count: the plate alone, its four corners rounded.
         let plain = try Solid.extrude(try Profile.rect(80, 40).withHole(try Profile.circle(4)), try Frame.xy(), 6)
-        let joined = try plain.join(try Workplane.fromSolid(plain).faces(.max(.z)).workplane().cylinder(5, 10).solid())
-        let four = try joined.edges.filter { e in
+        let joined = try plain.join(try Solid.cylinder(5, 10).place(try Frame.of(plain.faceFrame(plain.faces().max(.z).one()))))
+        let four = try joined.edgeRows.filter { e in
             guard let d = e.direction, abs(d.z) > 0.99 else { return false }
             return try e.faces.allSatisfy { try joined.faceKind($0) == "plane" }
         }.map { $0.index }
         let smoke = try joined.fillet(four, 1.0)
-        XCTAssertEqual(try smoke.faces, 15)
+        XCTAssertEqual(try smoke.faceCount, 15)
         XCTAssertTrue(try smoke.isWatertight() && smoke.manifold.isClosed)
         // A pin the hole's own radius touches the plate along an edge: refused.
-        let flush = try Workplane.fromSolid(plain).faces(.max(.z)).workplane().cylinder(4, 10).solid()
+        let flush = try Solid.cylinder(4, 10).place(try Frame.of(plain.faceFrame(plain.faces().max(.z).one())))
         XCTAssertTrue(refusal { _ = try plain.join(flush) }?.contains("non-manifold") ?? false)
     }
 
-    func testTheChainMirrorsTheRustWorkplane() throws {
-        let plate = try Workplane.xy().extrude(try plateOutline(), 6).solid()
-        XCTAssertEqual(refusal { try Workplane.fromSolid(plate).faces(Pick.index(999)) }?
-            .hasPrefix("select_face: no face matches"), true)
-        XCTAssertEqual(refusal { try Workplane.xy().faces(.max(.z)) },
-                       "faces: the workplane holds no solid (BuildError::Empty)")
-        XCTAssertEqual(refusal { _ = try Workplane.xy().solid() }, "solid: nothing was built (BuildError::Empty)")
-        XCTAssertEqual(try Workplane.fromSolid(plate).workplane().frame, Workplane.xy().frame, "nothing picked: a no-op")
+    func testFacesArePickedAndFramedDirectly() throws {
+        let plate = try Solid.extrude(try plateOutline(), try Frame.xy(), 6)
+        XCTAssertEqual(refusal { _ = try plate.faces().kind("sphere").one() }, "query: matched no faces")
         let ring = try Profile.rect(2, 2).translate(5, 0)
-        XCTAssertEqual(try Workplane.xy().revolve(ring, 2 * .pi).solid().faces, 4)
-        let top = try plate.selectFace(.max(.z))
+        XCTAssertEqual(try Solid.revolve(ring, (SIMD3(0, 0, 0), SIMD3(0, 1, 0)), 2 * .pi).faceCount, 4)
+        let top = try plate.faces().max(.z).one()
         XCTAssertEqual(try plate.faceFrame(top)[2], 6, accuracy: 1e-9)
-        XCTAssertEqual(try plate.selectFace(.normal([0, 0, 1])), top)
-        // translate keeps the selection, so workplane() adopts the moved face.
-        let cube = try Workplane.xy().cuboid(10, 10, 10).solid()
-        let moved = try Workplane.fromSolid(cube).faces(.max(.z)).translate(0, 0, 5).workplane()
-        XCTAssertEqual(moved.frame[2], 10, accuracy: 1e-9)
-        let onTop = try Workplane.xy().cuboid(10, 10, 10).faces(.max(.z)).workplane()
-            .face(try Profile.circle(2)).solid()
-        XCTAssertEqual(try onTop.faces, 1)
+        XCTAssertEqual(try plate.faces().planar().facing(.z).one(), top)
+        // A translation carries every face along at the same index.
+        let cube = try Solid.cuboid(10, 10, 10)
+        let moved = try cube.translate(0, 0, 5)
+        XCTAssertEqual(try moved.faceFrame(try cube.faces().max(.z).one())[2], 10, accuracy: 1e-9)
+        let onTop = try Solid.face(try Profile.circle(2), try Frame.of(cube.faceFrame(cube.faces().max(.z).one())))
+        XCTAssertEqual(try onTop.faceCount, 1)
         XCTAssertEqual(try onTop.bounds.min.z, 5, accuracy: 1e-9)
-        let wall = try Workplane.on(try Frame.xz([0, 3, 0])).extrude(try Profile.rect(10, 4), 1).solid()
+        let wall = try Solid.extrude(try Profile.rect(10, 4), try Frame.xz([0, 3, 0]), 1)
         XCTAssertEqual(try wall.bounds.min.y, 2, accuracy: 1e-6)
         XCTAssertEqual(try wall.bounds.max.y, 3, accuracy: 1e-6)
-        let bad = Workplane.xy()
-        bad.frame = Array(bad.frame.prefix(11))
-        XCTAssertEqual(refusal { try bad.extrude(try Profile.rect(1, 1), 1) }, "frame: expected 12 numbers, got 11")
     }
 
     func testFrameRules() throws {
-        XCTAssertEqual(try Frame.xy().values, Workplane.xy().frame)
-        XCTAssertEqual(try Frame.xz().values, Workplane.xz().frame)
-        XCTAssertEqual(try Frame.yz().values, Workplane.yz().frame)
+        XCTAssertEqual(try Frame.xy().values, [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1])
+        XCTAssertEqual(try Frame.xz().values, [0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0])
+        XCTAssertEqual(try Frame.yz().values, [0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0])
         // With no x, a normal along +Z, -Y or +X is exactly the matching world plane.
         XCTAssertEqual(try Frame.at([1, 2, 3], [0, 0, 7]), try Frame.xy([1, 2, 3]))
         XCTAssertEqual(try Frame.at([0, 0, 0], [0, -1, 0]), try Frame.xz())
@@ -187,7 +175,7 @@ final class KernelTests: XCTestCase {
         assertClose(try Frame.at(.zero, [0.95, 0.3, 0]).x, SIMD3(-0.3, 0.95, 0) / (0.95 * 0.95 + 0.09).squareRoot(), 1e-12)
         // ... which is the frame the library gives a face facing that way.
         let turned = try Solid.cuboid(10, 10, 10).rotate((.zero, [0, 0, 1]), .pi / 6)
-        let side = try turned.selectFace(.normal([cos(.pi / 6), sin(.pi / 6), 0]))
+        let side = try turned.faces().planar().facing(SIMD3(cos(.pi / 6), sin(.pi / 6), 0)).one()
         let sideFrame = try Frame.of(try turned.faceFrame(side))
         let expected = try Frame.at(sideFrame.origin, sideFrame.z)
         assertClose(sideFrame.x, expected.x, 1e-9)
@@ -217,10 +205,10 @@ final class KernelTests: XCTestCase {
         let lid = try Solid.extrude(try Profile.rect(10, 4), try Frame.xy([0, 0, 5]), 2)
         assertClose(try lid.bounds.min, [-5, -2, 5])
         assertClose(try lid.bounds.max, [5, 2, 7])
-        let top = try Frame.of(try lid.faceFrame(try lid.selectFace(.max(.z))))
+        let top = try Frame.of(try lid.faceFrame(try lid.faces().max(.z).one()))
         XCTAssertEqual(top.origin.z, 7, accuracy: 1e-9)
         zip(top.values, try Frame.xy([0, 0, 7]).values).forEach { XCTAssertEqual($0, $1, accuracy: 1e-9) }
-        let front = try lid.faceFrame(try lid.selectFace(.min(.y)))
+        let front = try lid.faceFrame(try lid.faces().min(.y).one())
         zip(front, try Frame.xz([0, -2, 6]).values).forEach { XCTAssertEqual($0, $1, accuracy: 1e-9) }
     }
 
@@ -293,7 +281,7 @@ final class KernelTests: XCTestCase {
         let lenses = try a.common(b)
         XCTAssertEqual(lenses.count, 1)
         // Four arcs (each circle's own seam stays a join) between two caps.
-        XCTAssertEqual(try Solid.extrude(lenses[0], try Frame.xy(), 1).faces, 6)
+        XCTAssertEqual(try Solid.extrude(lenses[0], try Frame.xy(), 1).faceCount, 6)
         XCTAssertTrue(try a.common(try b.translate(100, 0)).isEmpty)
         XCTAssertTrue(refusal { _ = try a.common(b, tolerance: -1) }?
             .contains("profile_common: tolerance must be positive and finite") ?? false)
@@ -303,7 +291,7 @@ final class KernelTests: XCTestCase {
         func norm(_ v: SIMD3<Double>) -> Double { (v * v).sum().squareRoot() }
         // A cylinder's rims are circles of its radius about a cap centre, in a unit frame, a whole turn each.
         let cyl = try Solid.cylinder(5, 3)
-        let rims = try cyl.edges.filter { $0.kind == "circle" }.map { $0.curve }
+        let rims = try cyl.edgeRows.filter { $0.kind == "circle" }.map { $0.curve }
         XCTAssertGreaterThanOrEqual(rims.count, 2)
         for case let c? in rims {
             XCTAssertEqual(c.kind, "circle")
@@ -322,7 +310,7 @@ final class KernelTests: XCTestCase {
         }
         XCTAssertFalse(rims.contains { $0 == nil })
         // A cuboid's edges are lines: `origin + x` is the far end, both ends its own vertices.
-        for e in try Solid.cuboid(2, 4, 6).edges {
+        for e in try Solid.cuboid(2, 4, 6).edgeRows {
             let c = try XCTUnwrap(e.curve)
             XCTAssertEqual(c.kind, "line")
             XCTAssertEqual([c.t0, c.t1], [0, 1])
@@ -337,7 +325,7 @@ final class KernelTests: XCTestCase {
         // A closed spline extruded: its wall's seam edge is the NURBS itself.
         let square: [SIMD2<Double>] = [[0, 0], [10, 0], [10, 10], [0, 10]]
         let loop = try Solid.extrude(try Profile.spline(square, degree: 3, closed: true), try Frame.xy(), 2)
-        let splines = try loop.edges.filter { $0.kind == "nurbs" }.compactMap { $0.curve }
+        let splines = try loop.edgeRows.filter { $0.kind == "nurbs" }.compactMap { $0.curve }
         XCTAssertFalse(splines.isEmpty, "the extruded spline keeps a nurbs edge")
         for c in splines {
             XCTAssertEqual(c.kind, "nurbs")
@@ -348,7 +336,7 @@ final class KernelTests: XCTestCase {
         }
         // A kernel shape's edges all have an exact curve.
         for solid in [cyl, loop, try Solid.sphere(2)] {
-            XCTAssertTrue(try solid.edges.allSatisfy { $0.curve != nil })
+            XCTAssertTrue(try solid.edgeRows.allSatisfy { $0.curve != nil })
         }
     }
 
@@ -359,7 +347,7 @@ final class KernelTests: XCTestCase {
         // Two equal pipes crossing at right angles: `a` up z, `b` along y through a's middle.
         let a = try Solid.cylinder(1, 6)
         let b = try Solid.cylinder(1, 6).rotate((origin: SIMD3(0, 0, 3), direction: SIMD3(1, 0, 0)), Double.pi / 2)
-        let (facesA, facesB) = (try a.faces, try b.faces)
+        let (facesA, facesB) = (try a.faceCount, try b.faceCount)
         let found = try a.intersect(b, tolerance: tol)
         XCTAssertGreaterThanOrEqual(found.chains.count, 2, "the saddle splits into chains")
         XCTAssertTrue(found.overlaps.isEmpty, "a transversal crossing has no coincident face pair")
@@ -388,7 +376,7 @@ final class KernelTests: XCTestCase {
         // Two coaxial pipes overlapping in height share a wall band: rings on that wall.
         let lower = try Solid.cylinder(1, 4)
         let upper = try Solid.cylinder(1, 4).translate(0, 0, 2)
-        let (facesLower, facesUpper) = (try lower.faces, try upper.faces)
+        let (facesLower, facesUpper) = (try lower.faceCount, try upper.faceCount)
         let shared = try lower.intersect(upper, tolerance: tol)
         XCTAssertGreaterThanOrEqual(shared.overlaps.count, 1, "the overlapping wall band is an overlap")
         let o = try XCTUnwrap(shared.overlaps.first)
@@ -420,7 +408,7 @@ final class KernelTests: XCTestCase {
         XCTAssertTrue(hit.overlap && hit.kind == "overlap" && hit.text.isEmpty)
         XCTAssertEqual(hit.depth, 2.0, accuracy: 1e-9)
         let overlap = try hit.solid()
-        XCTAssertGreaterThan(try overlap.faces, 0)
+        XCTAssertGreaterThan(try overlap.faceCount, 0)
         let stats1 = try collider.stats
         XCTAssertEqual(stats1.considered, 3, "considered is every candidate pair among the three parts, box filtering aside")
         XCTAssertGreaterThanOrEqual(stats1.confirmed + stats1.closedForm + stats1.meshed, 1)
@@ -449,7 +437,7 @@ final class KernelTests: XCTestCase {
         collider.close()
         XCTAssertEqual(hits.count, 1)
         let overlap = try hits[0].solid()
-        XCTAssertGreaterThan(try overlap.faces, 0)
+        XCTAssertGreaterThan(try overlap.faceCount, 0)
     }
 
     func testTheColliderRefusesAPartThatIsNotAClosedSolid() throws {
@@ -467,15 +455,15 @@ final class KernelTests: XCTestCase {
             .hasPrefix("path_end: the path ends at") ?? false)
         // An open chain, ended open: its walls alone, or closed by a straight side.
         let chain = try Profile.path([0, 0]).lineTo(10, 0).lineTo(10, 8).lineTo(0, 10).endOpen()
-        XCTAssertEqual(try Solid.extrudeOpen(chain, xy, 5).faces, 3)
-        XCTAssertEqual(try Solid.extrude(chain, xy, 5).faces, 6)
+        XCTAssertEqual(try Solid.extrudeOpen(chain, xy, 5).faceCount, 3)
+        XCTAssertEqual(try Solid.extrude(chain, xy, 5).faceCount, 6)
         // A Bezier, ended open, is one wall; a line then a Bezier back to the start, a solid.
         let wave = try Profile.path([0, 0]).bezierTo([20, 0], [20, 20], [40, 10]).endOpen()
-        XCTAssertEqual(try Solid.extrudeOpen(wave, xy, 2).faces, 1)
+        XCTAssertEqual(try Solid.extrudeOpen(wave, xy, 2).faceCount, 1)
         let arch = try Profile.path([0, 0]).lineTo(40, 0).bezierTo([40, 20], [0, 20], [0, 0]).end()
         XCTAssertTrue(try Solid.extrude(arch, xy, 2).isWatertight())
         let ell = try Profile.path([0, 0]).lineTo(10, 0).lineTo(10, 5).endOpen()
-        XCTAssertEqual(try Solid.extrude(try ell.closeLoop(), xy, 2).faces, 5)
+        XCTAssertEqual(try Solid.extrude(try ell.closeLoop(), xy, 2).faceCount, 5)
         // A NURBS segment: a quadratic arc-ish bump back to the start.
         let bump = try Profile.path([0, 0]).lineTo(10, 0).nurbsTo([[5, 8], [0, 0]], [0, 0, 0, 1, 1, 1], 2).end()
         XCTAssertTrue(try Solid.extrude(bump, xy, 1).isWatertight())
@@ -486,15 +474,15 @@ final class KernelTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try consumed.endOpen() }, "path: already ended")
         // Polygons, splines, loops, chains, rounds.
         let hexagon = try Solid.extrude(try Profile.regularPolygon([0, 0], 10, 6), xy, 2)
-        XCTAssertEqual(try hexagon.faces, 8)
+        XCTAssertEqual(try hexagon.faceCount, 8)
         let square: [SIMD2<Double>] = [[0, 0], [10, 0], [10, 10], [0, 10]]
-        XCTAssertEqual(try Solid.extrude(try Profile.spline(square, degree: 3, closed: true), xy, 2).faces, 3)
-        XCTAssertEqual(try Solid.extrudeOpen(try Profile.spline(square, weights: [1, 2, 2, 1]), xy, 2).faces, 1)
+        XCTAssertEqual(try Solid.extrude(try Profile.spline(square, degree: 3, closed: true), xy, 2).faceCount, 3)
+        XCTAssertEqual(try Solid.extrudeOpen(try Profile.spline(square, weights: [1, 2, 2, 1]), xy, 2).faceCount, 1)
         XCTAssertEqual(refusal { _ = try Profile.regularPolygon([0, 0], 10, 2) },
                        "profile_regular_polygon: a polygon has at least 3 sides, not 2")
         // A five-pointed star: ten walls and two caps.
         let star = try Solid.extrude(try Profile.star([0, 0], 10, 4, 5), xy, 2)
-        XCTAssertEqual(try star.faces, 12)
+        XCTAssertEqual(try star.faceCount, 12)
         XCTAssertTrue(try star.isWatertight())
         XCTAssertEqual(refusal { _ = try Profile.star([0, 0], 10, 10, 5) },
                        "profile_star: the inner radius must be under the outer")
@@ -511,7 +499,7 @@ final class KernelTests: XCTestCase {
         XCTAssertEqual(word.count, 3)
         let textRing = try Solid.extrude(word[2], xy, 2)
         XCTAssertTrue(try textRing.isWatertight())
-        XCTAssertTrue(try textRing.edges.contains { $0.kind == "nurbs" })
+        XCTAssertTrue(try textRing.edgeRows.contains { $0.kind == "nurbs" })
         XCTAssertEqual(try Profile.text("g", size: 10, font: "No Such Family Anywhere").count, 1)
         XCTAssertEqual(try Profile.text("", size: 10).count, 0)
         XCTAssertEqual(refusal { _ = try Profile.text("x", size: 0) }, "profile_text: the size must be positive and finite")
@@ -519,7 +507,7 @@ final class KernelTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try Profile.spline(Array(square.prefix(2)), closed: true) },
                        "spline: a closed spline needs at least three points")
         XCTAssertEqual(try Solid.extrude(try Profile.fromLoops([try Profile.circle(4), try Profile.rect(30, 30)]), xy, 2)
-            .faces, 8)
+            .faceCount, 8)
         XCTAssertEqual(refusal { _ = try Profile.fromLoops([try Profile.rect(30, 30), try Profile.circle(4).translate(100, 0)]) },
                        "from_loops: loop 1 lies outside loop 0")
         let top = try Profile.path([-10, 5]).lineTo(10, 5).endOpen()
@@ -527,17 +515,17 @@ final class KernelTests: XCTestCase {
         let bottom = try Profile.path([10, -5]).lineTo(-10, -5).endOpen()
         let left = try Profile.path([-10, -5]).arcTo(-10, 5, [-10, 0], ccw: false).endOpen()
         let slot = try Solid.extrude(try Profile.chain([top, bottom, left, right]), xy, 2)
-        XCTAssertEqual(try slot.faces, 6)
+        XCTAssertEqual(try slot.faceCount, 6)
         XCTAssertEqual(try kinds(slot).filter { $0 == "cylinder" }.count, 2)
         XCTAssertEqual(refusal { _ = try Profile.chain([]) }, "chain: no pieces")
         let near = [try Profile.path([0, 0]).lineTo(5, 0).endOpen(), try Profile.path([5.0005, 0]).lineTo(5, 5).endOpen()]
-        XCTAssertEqual(try Solid.extrudeOpen(try Profile.chain(near, tolerance: 1e-3), xy, 1).faces, 2)
+        XCTAssertEqual(try Solid.extrudeOpen(try Profile.chain(near, tolerance: 1e-3), xy, 1).faceCount, 2)
         let plate = try Solid.extrude(try Profile.rect(20, 10).round(2), xy, 1)
         XCTAssertEqual(try kinds(plate).filter { $0 == "cylinder" }.count, 4)
         let one = try Solid.extrude(try Profile.rect(20, 10).round(2, corners: [1]), xy, 1)
         XCTAssertEqual(try kinds(one).filter { $0 == "cylinder" }.count, 1)
         let elbow = try Profile.path([0, 0]).lineTo(10, 0).lineTo(10, 10).endOpen()
-        XCTAssertEqual(try Solid.extrudeOpen(try elbow.round(3, open: true), xy, 1).faces, 3)
+        XCTAssertEqual(try Solid.extrudeOpen(try elbow.round(3, open: true), xy, 1).faceCount, 3)
         XCTAssertEqual(refusal { _ = try Profile.rect(20, 10).round(30) }, "round: the radius 30 does not fit corner 0")
         let bow = try Profile.polygon([[-30, -20], [30, 20], [30, -20], [-30, 20]])
         XCTAssertEqual(refusal { _ = try Solid.extrude(bow, xy, 10) }, "extrude: the profile crosses itself")
@@ -545,43 +533,55 @@ final class KernelTests: XCTestCase {
 
     func testChamferTaperAndLoft() throws {
         let cube = try Solid.cuboid(10, 10, 10)
-        let vertical = try cube.edges.filter { $0.isLine && abs($0.direction?.z ?? 0) > 0.99 }
+        let vertical = try cube.edgeRows.filter { $0.isLine && abs($0.direction?.z ?? 0) > 0.99 }
         XCTAssertEqual(vertical.count, 4)
-        XCTAssertTrue(try cube.edges.allSatisfy { $0.faces.count == 2 && !$0.segments.isEmpty })
+        XCTAssertTrue(try cube.edgeRows.allSatisfy { $0.faces.count == 2 && !$0.segments.isEmpty })
         let bevelled = try cube.chamfer(vertical, 1.0)
-        XCTAssertEqual(try bevelled.faces, 10)
+        XCTAssertEqual(try bevelled.faceCount, 10)
         XCTAssertTrue(try kinds(bevelled).allSatisfy { $0 == "plane" }, "a chamfer is flat")
-        XCTAssertEqual(try cube.chamfer(vertical.map { $0.index }, 1.0).faces, 10)
+        XCTAssertEqual(try cube.chamfer(vertical.map { $0.index }, 1.0).faceCount, 10)
         XCTAssertTrue(refusal { _ = try cube.chamfer(vertical, 0) }?.hasPrefix("chamfer: ") ?? false)
-        XCTAssertEqual(try cube.fillet(vertical, 1.0).faces, 10)
+        XCTAssertEqual(try cube.fillet(vertical, 1.0).faceCount, 10)
         XCTAssertTrue(refusal { _ = try cube.fillet(vertical, 0) }?.hasPrefix("fillet: ") ?? false)
-        XCTAssertTrue(try Solid.cylinder(1, 2).edges.filter { !$0.isLine }.allSatisfy { $0.direction == nil })
+        XCTAssertTrue(try Solid.cylinder(1, 2).edgeRows.filter { !$0.isLine }.allSatisfy { $0.direction == nil })
 
         let xy = try Frame.xy()
         let rect = try Profile.rect(20, 10)
         let drafted = try Solid.extrudeTapered(rect, xy, 8, 10 * .pi / 180)
-        XCTAssertEqual(try drafted.faces, 6)
+        XCTAssertEqual(try drafted.faceCount, 6)
         XCTAssertEqual(try drafted.bounds.max.x, 10 + 8 * tan(10 * .pi / 180), accuracy: 1e-6)
-        XCTAssertEqual(try Solid.extrudeOpenTapered(rect, xy, 8, 10 * .pi / 180).faces, 4)
+        XCTAssertEqual(try Solid.extrudeOpenTapered(rect, xy, 8, 10 * .pi / 180).faceCount, 4)
         let lifted = try Frame.xy([0, 0, 15])
         let frustum = try Solid.loft(try Profile.rect(20, 20), xy, try Profile.rect(10, 10), lifted)
-        XCTAssertEqual(try frustum.faces, 6)
-        XCTAssertEqual(try Solid.loftOpen(try Profile.rect(20, 20), xy, try Profile.rect(10, 10), lifted).faces, 4)
+        XCTAssertEqual(try frustum.faceCount, 6)
+        XCTAssertEqual(try Solid.loftOpen(try Profile.rect(20, 20), xy, try Profile.rect(10, 10), lifted).faceCount, 4)
         XCTAssertTrue(refusal { _ = try Solid.loft(try Profile.rect(20, 20), xy, try Profile.circle(5), lifted) }?
             .hasPrefix("loft: ") ?? false)
     }
 
     func testShell() throws {
         let cube = try Solid.cuboid(10, 10, 10)
-        let box = try cube.shell(1.0, open: [try cube.selectFace(.max(.z))])
-        XCTAssertGreaterThan(try box.faces, 6)
+        let box = try cube.shell(1.0, open: [try cube.faces().max(.z).one()])
+        XCTAssertGreaterThan(try box.faceCount, 6)
         XCTAssertTrue(refusal { _ = try cube.shell(0) }?.hasPrefix("shell: ") ?? false)
         let block = try Solid.cuboid(40, 40, 20)
-        let tray = try block.shell(3.0, open: [try block.selectFace(.min(.z))])
-        XCTAssertEqual(try tray.faces, 11, "five walls in and out, and the rim")
+        let tray = try block.shell(3.0, open: [try block.faces().min(.z).one()])
+        XCTAssertEqual(try tray.faceCount, 11, "five walls in and out, and the rim")
         XCTAssertTrue(try tray.stepText().contains("CLOSED_SHELL"))
         let hollowed: Double = 32_000 - 19_652   // 40 x 40 x 20 less the 34 x 34 x 17 inside
         XCTAssertEqual(try volume(tray), hollowed, accuracy: 1)
+    }
+
+    func testShellVaried() throws {
+        let block = try Solid.cuboid(20, 20, 10)
+        let top = try block.faces().max(.z).one(), floor = try block.faces().min(.z).one()
+        let tray = try block.shellVaried(2.0, open: [top], faces: [floor], thicknesses: [4.0])
+        let want: Double = 4000 - 16 * 16 * 6
+        XCTAssertEqual(try volume(tray), want, accuracy: 0.002 * want)
+        XCTAssertTrue(refusal { _ = try block.shellVaried(2.0, open: [top], faces: [top], thicknesses: [3.0]) }?
+            .contains("an open face has no wall") ?? false)
+        XCTAssertTrue(refusal { _ = try block.shellVaried(2.0, open: [top], faces: [floor], thicknesses: [4.0, 5.0]) }?
+            .contains("thicknesses") ?? false)
     }
 
     func testATubeSweptThroughItselfReportsItsCrossingAndACubeNothing() throws {
@@ -592,7 +592,7 @@ final class KernelTests: XCTestCase {
         let back = try SweepPath.at(.zero).lineTo([10, 0, 0]).arc([10, 3, 0], [0, 0, 1], 1.5 * .pi).lineTo([7, -5, 0])
         let square = try Frame(SIMD3(0, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, 1), SIMD3(1, 0, 0))
         let tube = try Solid.sweepOpen(try Profile.rect(0.2, 5), square, back)
-        let faces = try tube.faces
+        let faces = try tube.faceCount
         let crossed = try tube.selfIntersections(tolerance: tol)
         XCTAssertFalse(crossed.chains.isEmpty, "the tube passes through itself at (7, 0)")
         for c in crossed.chains {
@@ -641,13 +641,13 @@ final class KernelTests: XCTestCase {
         let rect = try Profile.rect(10, 10)
         let lPath = try SweepPath.at(.zero).lineTo([0, 0, 40]).lineTo([30, 0, 40])
         let bent = try Solid.sweep(rect, xy, lPath)
-        XCTAssertEqual(try Solid.sweep(rect, xy, lPath).faces, try bent.faces, "the path is only borrowed")
+        XCTAssertEqual(try Solid.sweep(rect, xy, lPath).faceCount, try bent.faceCount, "the path is only borrowed")
         let circle = try Profile.circle(2)
         let arcPath = try SweepPath.at(.zero).arc([10, 0, 0], [0, 1, 0], .pi / 2)
         let quarter = try Solid.sweep(circle, xy, arcPath)
         XCTAssertTrue(try kinds(quarter).contains("revolution"))
         XCTAssertTrue(try quarter.isWatertight())
-        XCTAssertLessThan(try Solid.sweepOpen(circle, xy, arcPath).faces, try quarter.faces)
+        XCTAssertLessThan(try Solid.sweepOpen(circle, xy, arcPath).faceCount, try quarter.faceCount)
         XCTAssertTrue(refusal { _ = try Solid.sweep(rect, xy, try SweepPath.at(.zero)) }?
             .contains("the path has no pieces") ?? false)
         XCTAssertTrue(refusal { _ = try Solid.sweep(rect, xy, try SweepPath([0, 0, 1]).lineTo([0, 0, 5])) }?
@@ -683,9 +683,9 @@ final class KernelTests: XCTestCase {
     func testRevolvesAndExtrudeBetween() throws {
         let xy = try Frame.xy()
         let ring = try Profile.rect(2, 2).translate(5, 0)
-        XCTAssertEqual(try Solid.revolve(ring, (.zero, [0, 1, 0]), 2 * .pi).faces, 4)
+        XCTAssertEqual(try Solid.revolve(ring, (.zero, [0, 1, 0]), 2 * .pi).faceCount, 4)
         let line = try Profile.path([5, 0]).lineTo(5, 10).endOpen()
-        XCTAssertEqual(try Solid.revolveOpen(line, (.zero, [0, 1, 0]), .pi).faces, 1)
+        XCTAssertEqual(try Solid.revolveOpen(line, (.zero, [0, 1, 0]), .pi).faceCount, 1)
         let plate = try Profile.polygon([[-8, 0], [-5, 0], [-5, 10], [-8, 10]])
         let quarter = try Solid.revolveInPlane(plate, xy, [0, 0], [0, 1], .pi / 2)
         let (lo, hi) = try quarter.bounds
@@ -693,12 +693,12 @@ final class KernelTests: XCTestCase {
         XCTAssertEqual(hi.z, 8, accuracy: 1e-6)
         XCTAssertEqual(refusal { _ = try Solid.revolveInPlane(plate, xy, [-6, 0], [-6, 1], 1) },
                        "revolve_in_plane: the profile crosses the axis")
-        XCTAssertEqual(try Solid.revolveOpenInPlane(line, xy, [0, 0], [0, 1], .pi).faces, 1)
+        XCTAssertEqual(try Solid.revolveOpenInPlane(line, xy, [0, 0], [0, 1], .pi).faceCount, 1)
 
         let rect = try Profile.rect(80, 40)
         let between = try Solid.extrudeBetween(rect, xy, 0, Slant.flat(6))
         let plain = try Solid.extrude(rect, xy, 6)
-        XCTAssertEqual(try between.faces, try plain.faces)
+        XCTAssertEqual(try between.faceCount, try plain.faceCount)
         XCTAssertEqual(try between.bounds.max, try plain.bounds.max)
         let flat = try Slant.ofPlane(xy, [0, 0, 6], [0, 0, 1])
         XCTAssertEqual(flat.at, 6, accuracy: 1e-9)
@@ -716,9 +716,9 @@ final class KernelTests: XCTestCase {
     func testSolidsCombineMoveAndSplit() throws {
         let a = try Solid.cuboid(2, 2, 2)
         let b = try a.translate(1, 1, 1)
-        XCTAssertGreaterThan(try a.join(b).faces, 6)
+        XCTAssertGreaterThan(try a.join(b).faceCount, 6)
         assertClose(try a.common(b).bounds.min, .zero)
-        XCTAssertGreaterThan(try a.cut(b).faces, 6)
+        XCTAssertGreaterThan(try a.cut(b).faceCount, 6)
         XCTAssertTrue(refusal { _ = try a.join(b, tolerance: -1) }?.hasPrefix("join: ") ?? false)
         _ = try a.rotate((.zero, [0, 0, 1]), .pi / 2)
         _ = try a.mirror(try Frame.xy())
@@ -727,63 +727,63 @@ final class KernelTests: XCTestCase {
         XCTAssertTrue(try holed.manifold.isClosed)
         // merge_flush and push_pull.
         let box = try Solid.cuboid(40, 20, 10)
-        let top = try box.selectFace(.max(.z))
+        let top = try box.faces().max(.z).one()
         let joined = try box.join(try box.faceSheet(top).extrudeFaces(6))
-        XCTAssertEqual(try joined.faces, 10)
-        XCTAssertEqual(try joined.mergeFlush().faces, 6)
-        XCTAssertEqual(try box.join(try box.faceSheet(top).extrudeFaces(6), merge: true).faces, 6)
+        XCTAssertEqual(try joined.faceCount, 10)
+        XCTAssertEqual(try joined.mergeFlush().faceCount, 6)
+        XCTAssertEqual(try box.join(try box.faceSheet(top).extrudeFaces(6), merge: true).faceCount, 6)
         let taller = try box.pushPull(top, 6)
-        XCTAssertEqual(try taller.faces, 6)
+        XCTAssertEqual(try taller.faceCount, 6)
         XCTAssertEqual(try taller.bounds.max.z, 11, accuracy: 1e-6)
         // A revolved profile's faces lie on revolutions, which do not push; a ball's face
         // moves out, the ball a step bigger (as Python's test has it since 0.4.2).
         let turned = try Solid.revolve(Profile.circle(2).translate(10, 0), (.zero, [0, 1, 0]), 2 * .pi)
-        let curved = try (0..<turned.faces).first { try turned.faceKind($0) != "plane" }!
+        let curved = try (0..<turned.faceCount).first { try turned.faceKind($0) != "plane" }!
         XCTAssertEqual(refusal { _ = try turned.pushPull(curved, 2) }, "push_pull: no planar face to raise")
         let ball = try Solid.sphere(5).pushPull(0, 1)
         XCTAssertTrue(try ball.isWatertight())
-        XCTAssertEqual(try ball.faces, 1)
+        XCTAssertEqual(try ball.faceCount, 1)
         XCTAssertEqual(try volume(ball), try volume(Solid.sphere(6)), accuracy: try volume(Solid.sphere(6)) * 1e-3)
         // Faces pushed together: the box's top and +x side, 5 taller and 5 longer, each face
         // found again after the other's push; a can's top and wall, taller and fatter.
-        let grown = try box.pushPull([top, try box.selectFace(.max(.x))], 5)
+        let grown = try box.pushPull([top, try box.faces().max(.x).one()], 5)
         XCTAssertTrue(try grown.isWatertight())
-        XCTAssertEqual(try grown.faces, 6)
+        XCTAssertEqual(try grown.faceCount, 6)
         let grownVolume: Double = 45 * 20 * 15
         XCTAssertEqual(try volume(grown), grownVolume, accuracy: grownVolume * 1e-9)
         let can = try Solid.cylinder(5, 10)
-        let wall = try (0..<can.faces).first { try can.faceKind($0) == "cylinder" }!
-        let both = try can.pushPull([try can.selectFace(.max(.z)), wall], 2)
+        let wall = try (0..<can.faceCount).first { try can.faceKind($0) == "cylinder" }!
+        let both = try can.pushPull([try can.faces().max(.z).one(), wall], 2)
         XCTAssertTrue(try both.isWatertight())
-        XCTAssertEqual(try both.faces, 3)
+        XCTAssertEqual(try both.faceCount, 3)
         let fatter = try volume(Solid.cylinder(7, 12))
         XCTAssertEqual(try volume(both), fatter, accuracy: fatter * 1e-4)
         XCTAssertEqual(refusal { _ = try box.pushPull([Int](), 2) }, "push_pull: no faces to push")
         // A round made again and taken back: the box's edge rounded 2, made again at 3 as the
         // fillet at 3 makes it, and taken off, the box again.
         let slab = try Solid.cuboid(30, 20, 12)
-        let edge = try slab.edges.first { $0.isLine && abs($0.direction!.x) > 0.99 }!
+        let edge = try slab.edgeRows.first { $0.isLine && abs($0.direction!.x) > 0.99 }!
         let rounded = try slab.fillet([edge], 2)
-        let band = try (0..<rounded.faces).first { try rounded.faceKind($0) == "cylinder" }!
+        let band = try (0..<rounded.faceCount).first { try rounded.faceKind($0) == "cylinder" }!
         let again = try rounded.refillet(band, 3)
         XCTAssertTrue(try again.isWatertight())
-        XCTAssertEqual(try again.faces, 7)
+        XCTAssertEqual(try again.faceCount, 7)
         XCTAssertEqual(try volume(again), try volume(slab.fillet([edge], 3)), accuracy: try volume(again) * 1e-6)
         let sharp = try rounded.unfillet(band)
         XCTAssertTrue(try sharp.isWatertight())
-        XCTAssertEqual(try sharp.faces, 6)
+        XCTAssertEqual(try sharp.faceCount, 6)
         XCTAssertEqual(try volume(sharp), try volume(slab), accuracy: try volume(slab) * 1e-9)
         XCTAssertTrue(refusal { _ = try slab.unfillet(0) }?.hasPrefix("unfillet: the face is not a round") ?? false)
         // A chamfer the same: cut 2, cut again at 3 as the chamfer at 3 cuts it, taken off.
         let bevelled = try slab.chamfer([edge], 2)
-        let bevel = try (0..<bevelled.faces).first {
+        let bevel = try (0..<bevelled.faceCount).first {
             try bevelled.faceKind($0) == "plane" && ![0.0, 1.0, -1.0].contains(try bevelled.faceFrame($0)[11])
         }!
         let recut = try bevelled.rechamfer(bevel, 3)
         XCTAssertTrue(try recut.isWatertight())
-        XCTAssertEqual(try recut.faces, 7)
+        XCTAssertEqual(try recut.faceCount, 7)
         XCTAssertEqual(try volume(recut), try volume(slab.chamfer([edge], 3)), accuracy: try volume(recut) * 1e-6)
-        XCTAssertEqual(try bevelled.unchamfer(bevel).faces, 6)
+        XCTAssertEqual(try bevelled.unchamfer(bevel).faceCount, 6)
         XCTAssertTrue(refusal { _ = try slab.unchamfer(0) }?.hasPrefix("unchamfer: the face is not a chamfer") ?? false)
         // Split by a plane, by a solid; lumps.
         let block = try Solid.cuboid(20, 10, 6).coloured("#ff0000")
@@ -833,23 +833,23 @@ final class KernelTests: XCTestCase {
     func testSheetsFacesAndTrim() throws {
         let xy = try Frame.xy()
         let sheet = try Solid.face(try plateOutline(), xy)
-        XCTAssertEqual(try sheet.faces, 1)
+        XCTAssertEqual(try sheet.faceCount, 1)
         XCTAssertEqual(Array(try sheet.faceFrame(0)[9...]), [0, 0, 1])
         XCTAssertGreaterThan(try sheet.leakedEdges(), 0)
         let raised = try sheet.extrudeFaces(6)
         XCTAssertTrue(try raised.isWatertight())
-        XCTAssertEqual(try raised.faces, try Solid.extrude(try plateOutline(), xy, 6).faces)
+        XCTAssertEqual(try raised.faceCount, try Solid.extrude(try plateOutline(), xy, 6).faceCount)
         let plate = try Solid.extrude(try Profile.rect(80, 40).withHole(try Profile.circle(10)), xy, 6)
-        let top = try plate.selectFace(.max(.z))
-        XCTAssertEqual(try plate.faceSheet(top).faces, 1)
-        XCTAssertEqual(try plate.dropFaces([top, 0, 0]).faces, try plate.faces - 2)
+        let top = try plate.faces().max(.z).one()
+        XCTAssertEqual(try plate.faceSheet(top).faceCount, 1)
+        XCTAssertEqual(try plate.dropFaces([top, 0, 0]).faceCount, try plate.faceCount - 2)
         XCTAssertEqual(refusal { _ = try plate.faceSheet(8) }, "face_sheet: no face 8 -- the solid has 8 (0 to 7)")
         XCTAssertEqual(refusal { _ = try plate.dropFaces(Array(0..<8)) }, "drop_faces: dropping every face leaves nothing")
         let square = try Solid.face(try Profile.rect(20, 20), try Frame.xy([0, 0, 5]))
         let peg = try Solid.extrude(try Profile.circle(4), xy, 12)
         let holed = try square.trim(peg)
         let disc = try square.trim(peg, keep: "inside")
-        XCTAssertEqual(try holed.faces + disc.faces, try square.splitSheet(peg).faces)
+        XCTAssertEqual(try holed.faceCount + disc.faceCount, try square.splitSheet(peg).faceCount)
         XCTAssertEqual(refusal { _ = try square.trim(peg, keep: "both") },
                        "trim: keep must be 'outside' or 'inside', not 'both'")
         XCTAssertEqual(refusal { _ = try square.trim(try peg.translate(100, 0, 0), keep: "inside") },
@@ -860,7 +860,7 @@ final class KernelTests: XCTestCase {
         let block = try Solid.cuboid(10, 10, 10)
         XCTAssertNil(try block.colour)
         XCTAssertNil(try block.faceColour(0))
-        let top = try block.selectFace(.max(.z))
+        let top = try block.faces().max(.z).one()
         let gold = try block.coloured("#cc9966")
         XCTAssertNil(try block.colour, "a new solid; the original is untouched")
         XCTAssertEqual(try gold.colour, [0.8, 0.6, 0.4])
@@ -909,7 +909,7 @@ final class KernelTests: XCTestCase {
         XCTAssertNil(try cube.edgeColour(0))
         XCTAssertEqual(try cube.edgePolylineColours(), [], "no edge paint: nothing to colour")
         let allGold = try cube.edgesColoured("#cc9966")
-        let two = try allGold.edgesColoured([0.2, 0.4, 1.0], edges: [try cube.edges[0].index, 5])
+        let two = try allGold.edgesColoured([0.2, 0.4, 1.0], edges: [try cube.edgeRows[0].index, 5])
         XCTAssertEqual(try two.edgeColour(5), [0.2, 0.4, 1.0], "the edge's own")
         XCTAssertEqual(try two.edgeColour(1), [0.8, 0.6, 0.4], "the all-edges colour")
         XCTAssertEqual(try two.translate(1, 0, 0).edgeColour(5), [0.2, 0.4, 1.0])
@@ -948,7 +948,7 @@ final class KernelTests: XCTestCase {
         let dish = try Profile.parabola(vertex: [0, 0], axis: [0, 1], focal: 20, from: 0, to: 50).lineTo(0, 31.25).lineTo(0, 0).end()
         let bowl = try Solid.revolveInPlane(dish, xy, [0, 0], [0, 1], 2 * Double.pi)
         XCTAssertTrue(try bowl.isWatertight())
-        XCTAssertTrue(try (0..<bowl.faces).contains { try bowl.faceKind($0) == "revolution" })
+        XCTAssertTrue(try (0..<bowl.faceCount).contains { try bowl.faceKind($0) == "revolution" })
         // The dish's own arc by vertex, closed by a second parabola through the same rim
         // points with a focus beyond the chord -- the arch over the top, not the dish again
         // (a focus at (0, 20) would rebuild the identical arc and retrace it, per
@@ -957,9 +957,9 @@ final class KernelTests: XCTestCase {
         XCTAssertTrue(try Solid.extrude(arch, xy, 2).isWatertight())
         // A conic with a quarter circle's weight; a parabola by its end tangents.
         let quarter = try Profile.path([10, 0]).conicTo(0, 10, control: [10, 10], weight: cos(Double.pi / 4)).lineTo(0, 0).lineTo(10, 0).end()
-        XCTAssertEqual(try Solid.extrude(quarter, xy, 2).faces, 5)
+        XCTAssertEqual(try Solid.extrude(quarter, xy, 2).faceCount, 5)
         let bump = try Profile.path([0, 0]).parabolaTo(10, 0, control: [5, 5]).lineTo(0, 0).end()
-        XCTAssertEqual(try Solid.extrude(bump, xy, 2).faces, 4)
+        XCTAssertEqual(try Solid.extrude(bump, xy, 2).faceCount, 4)
         XCTAssertNoThrow(try Profile.path([0, 0]).hyperbolaTo(10, 0, control: [5, 5], weight: 2).lineTo(0, 0).end())
         XCTAssertEqual(refusal { _ = try Profile.path([0, 0]).conicTo(2, 0, control: [1, 0], weight: 1) },
                        "path_conic_to: the control point lies on the chord")
@@ -1016,7 +1016,7 @@ final class KernelTests: XCTestCase {
         let yUp = try plate.svgText(SvgOptions(up: .y))
         XCTAssertNotEqual(zUp, yUp)
 
-        XCTAssertTrue(refusal { _ = try plate.svgText(SvgOptions(fov: 200)) }?.contains("fov") ?? false)
+        XCTAssertTrue(refusal { _ = try plate.svgText(SvgOptions(fov: 3.5)) }?.contains("fov") ?? false)
         XCTAssertNotNil(refusal { _ = try plate.svg(path, options: SvgOptions(margin: -1)) })
 
         // stroke and background take colour text, read by the kernel's own parser.
@@ -1092,7 +1092,7 @@ final class KernelTests: XCTestCase {
         XCTAssertTrue(meshCopy.indices.allSatisfy { Int($0) < meshCopy.vertexCount })
         XCTAssertEqual(Array(linesCopy[0]), firstRun)
         XCTAssertEqual(linesCopy.count, lines.count)
-        XCTAssertEqual(refusal { _ = try plate.faces }, "solid: closed")
+        XCTAssertEqual(refusal { _ = try plate.faceCount }, "solid: closed")
         XCTAssertEqual(refusal { _ = try plate.mesh() }, "solid: closed")
     }
 
@@ -1175,7 +1175,7 @@ final class KernelTests: XCTestCase {
         let mesh = try plate.femMesh(tolerance: 0.05)
         defer { mesh.free() }
         XCTAssertFalse(mesh.fromMesh, "a solid reported from_mesh -- the kernel has no mesh path")
-        XCTAssertEqual(mesh.faceCount, UInt32(try plate.faces))
+        XCTAssertEqual(mesh.faceCount, UInt32(try plate.faceCount))
         XCTAssertEqual(mesh.nodes.count % 3, 0)
         XCTAssertEqual(mesh.triangles.count % 3, 0)
         XCTAssertEqual(mesh.triangleFace.count, mesh.triangles.count / 3)
@@ -1203,7 +1203,7 @@ final class KernelTests: XCTestCase {
         XCTAssertEqual(try mesh.foldedEdges.count, 0)
         XCTAssertEqual(try mesh.crossings.count, 0)
         XCTAssertGreaterThan(mesh.minAngle, 0)
-        XCTAssertLessThanOrEqual(mesh.minAngle, 60)
+        XCTAssertLessThanOrEqual(mesh.minAngle, .pi / 3)
         XCTAssertLessThan(Int(mesh.worstTriangle), mesh.triangles.count / 3)
         XCTAssertGreaterThan(mesh.longestEdge, 0)
         XCTAssertTrue(mesh.description.contains("watertight=true"), mesh.description)
@@ -1695,7 +1695,7 @@ final class KernelTests: XCTestCase {
              "pair: joint 'shoulder' already has a pair"),
             ({ try arm.pair("back", "orbital", try Frame.xy()) },
              "pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, "
-             + "spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)"),
+             + "spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)"),
             ({ try arm.pair("back", "screw", try Frame.xy()) }, "pair: a screw needs a non-zero pitch"),
             ({ try arm.pair("back", "revolute", try Frame.xy(), ranges: [(-1, 1), (-1, 1)]) },
              "pair: 'revolute' has 1 freedoms, but 2 ranges were given"),
@@ -2271,20 +2271,42 @@ extension KernelTests {
         XCTAssertGreaterThanOrEqual(report.levels, 2)
         XCTAssertGreaterThanOrEqual(report.steps, 1)
         XCTAssertLessThanOrEqual(report.deviation, 1e-4)
-        XCTAssertLessThanOrEqual(report.g1AngleDeg, 0.1)
+        XCTAssertLessThanOrEqual(report.g1Angle, 0.1 * .pi / 180)
         XCTAssertTrue(report.deviationAt.x.isFinite && report.deviationAt.y.isFinite && report.deviationAt.z.isFinite)
         XCTAssertTrue(report.g1At.x.isFinite && report.g1At.y.isFinite && report.g1At.z.isFinite)
         XCTAssertTrue(try solid.manifold.isClosed)
         let mass: Mass = try solid.mass()   // Solid has two `mass` overloads: ask for the plain-data one
         XCTAssertGreaterThan(mass.volume, 0.0)
-        let (again, _) = try cube.toSolid(tolerance: 1e-4, g1Angle: 0.1, maxLevels: 6)
+        // Packed: the cube's 24 patches are its six sides, four patches each.
+        XCTAssertEqual(report.faces, 6)
+        XCTAssertEqual(report.packedFaces, 6)
+        XCTAssertEqual(try solid.faceCount, 6)
+        let (again, _) = try cube.toSolid(tolerance: 1e-4, g1Angle: 0.1 * .pi / 180, maxLevels: 7, pack: true)
         again.close()
     }
 
+    func testSubdToSolidUnpackedIsOneFacePerPatch() throws {
+        let cube = try Subd.cuboid()
+        defer { cube.close() }
+        let (solid, report) = try cube.toSolid(pack: false)
+        defer { solid.close() }
+        XCTAssertEqual(report.faces, 24)
+        XCTAssertEqual(report.packedFaces, 0)
+        XCTAssertEqual(try solid.faceCount, 24)
+        XCTAssertTrue(try solid.manifold.isClosed)
+        let (packed, again) = try cube.toSolid()
+        defer { packed.close() }
+        // The same patches either way: the figures agree, and so does the volume.
+        XCTAssertEqual(again.deviation, report.deviation)
+        let packedMass: Mass = try packed.mass()
+        let unpackedMass: Mass = try solid.mass()
+        XCTAssertEqual(packedMass.volume, unpackedMass.volume, accuracy: 1e-9)
+    }
+
     func testSubdToSolidRefusesWithFigures() throws {
-        let cylinder = try Subd.cylinder(radius: 1.0, height: 2.0, sides: 8, rings: 1, creasedRims: false)
-        defer { cylinder.close() }
-        let message = try XCTUnwrap(refusal { _ = try cylinder.toSolid() }, "an uncreased cylinder must be refused")
+        let cube = try Subd.cuboid()
+        defer { cube.close() }
+        let message = try XCTUnwrap(refusal { _ = try cube.toSolid(tolerance: 1e-8) }, "a 1e-8 tolerance must be refused")
         XCTAssertNotNil(message.range(of: "subd:.*tangent break", options: .regularExpression), message)
     }
 
@@ -2294,7 +2316,7 @@ extension KernelTests {
         let (solid, report) = try cylinder.toSolid()
         defer { solid.close() }
         XCTAssertLessThanOrEqual(report.deviation, 1e-4)
-        XCTAssertLessThanOrEqual(report.g1AngleDeg, 0.1)
+        XCTAssertLessThanOrEqual(report.g1Angle, 0.1 * .pi / 180)
         XCTAssertTrue(try solid.manifold.isClosed)
         let mass: Mass = try solid.mass()   // Solid has two `mass` overloads: ask for the plain-data one
         XCTAssertGreaterThan(mass.volume, 0.0)
@@ -2440,8 +2462,8 @@ extension KernelTests {
 
     func testSvgDrawsHiddenLinesRemovedOrDashed() throws {
         let cube = try Solid.cuboid(10, 10, 10)
-        let el: Double = atan(1.0 / 2.0.squareRoot()) * 180.0 / Double.pi
-        let options = SvgOptions(azimuth: 45, elevation: el)
+        let el: Double = atan(1.0 / 2.0.squareRoot())
+        let options = SvgOptions(azimuth: .pi / 4, elevation: el)
         let removed = try writeSvgText([cube], options: options, hidden: .removed)
         XCTAssertTrue(removed.contains("<g id=\"solid-0\""))
         XCTAssertFalse(removed.contains("solid-0-hidden"))

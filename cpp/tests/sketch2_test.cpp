@@ -1,9 +1,9 @@
 // The 2D constraint sketcher, part 2 -- smooth, translated and rotated constraints,
-// add_polygon, chamfer, chamfer_angle, pattern_rectangular, pattern_circular and
+// add_polygon_at, chamfer, chamfer_angle, fillet, pattern_rectangular, pattern_circular and
 // auto_constrain -- at parity with the Python reference's test_sketch_smooth_translated_rotated,
-// test_sketch_polygon_and_chamfer, test_sketch_patterns and test_sketch_auto_constrain, the same
-// values. Every type is spelled out (no `auto`). Needs the kernel library and a license; the
-// exit code is the verdict.
+// test_sketch_polygon_and_chamfer, test_sketch_fillet, test_sketch_patterns and
+// test_sketch_auto_constrain, the same values. Every type is spelled out (no `auto`). Needs the
+// kernel library and a license; the exit code is the verdict.
 //
 //     cadaclysm_sketch2_test [cadaclysm.lic]
 #include <cadaclysm/cadaclysm_blacksmith.hpp>
@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -92,7 +93,7 @@ static void smooth_translated_rotated() {
 
 static void polygon_and_chamfer() {
     bs::Sketch s = fresh();
-    bs::SketchPolygon hex = take(s.add_polygon({0, 0}, {5, 0}, 6), "add_polygon");
+    bs::SketchPolygon hex = take(s.add_polygon_at({0, 0}, {5, 0}, 6), "add_polygon_at");
     check(hex.corners.size() == 6 && hex.sides.size() == 6, "polygon: 6 corners and 6 sides");
     for (std::size_t i = 0; i < hex.corners.size() && i < 6; ++i) {
         Vec2 a = point_of(s, hex.corners[i]);
@@ -102,7 +103,7 @@ static void polygon_and_chamfer() {
     check(take(s.diagnose(), "diagnose").free == 4, "polygon: free is 4");
 
     bs::Sketch c = fresh();
-    bs::SketchRect rect = take(c.add_rect({0, 0}, {10, 10}), "add_rect");
+    bs::SketchRect rect = take(c.add_rect_at({0, 0}, {10, 10}), "add_rect_at");
     bs::SketchChamfer ch = take(c.chamfer(rect.sides[0], rect.sides[1], 2, 3), "chamfer");
     check_at(c, ch.points[0], 8, 0, "chamfer point a");
     check_at(c, ch.points[1], 10, 3, "chamfer point b");
@@ -114,19 +115,74 @@ static void polygon_and_chamfer() {
     }
 
     bs::Sketch d = fresh();
-    bs::SketchRect rect2 = take(d.add_rect({0, 0}, {10, 10}), "add_rect");
+    bs::SketchRect rect2 = take(d.add_rect_at({0, 0}, {10, 10}), "add_rect_at");
     bs::SketchChamfer ang = take(d.chamfer_angle(rect2.sides[0], rect2.sides[1], 2, 0.7853981633974483), "chamfer_angle");
     check(take(d.constraint_kind(ang.dimensions[1]), "constraint_kind") == "angle", "chamfer_angle: the second dimension is an angle");
 
     // A refusal carries the call's name.
     bs::Sketch e = fresh();
-    bs::SketchRect rect3 = take(e.add_rect({0, 0}, {10, 10}), "add_rect");
+    bs::SketchRect rect3 = take(e.add_rect_at({0, 0}, {10, 10}), "add_rect_at");
     Result<bs::SketchChamfer> bad = e.chamfer(rect3.sides[0], rect3.sides[1], 20, 3);
     check(!bad.ok(), "chamfer 20: refused");
     if (!bad.ok()) {
         check(bad.error().message.compare(0, 16, "sketch_chamfer: ") == 0,
               "chamfer 20: refusal starts sketch_chamfer: -- " + bad.error().message);
     }
+}
+
+static void fillet() {
+    bs::Sketch s = fresh();
+    bs::SketchRect rect = take(s.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
+    std::vector<bs::SketchFillet> rounds;
+    for (std::size_t i = 0; i < 4; ++i) {
+        rounds.push_back(take(s.fillet(rect.sides[i], rect.sides[(i + 1) % 4], 5), "fillet " + std::to_string(i)));
+    }
+    bs::SketchFillet f = rounds[0];
+    check(take(s.kind(f.arc), "kind") == "arc", "fillet: the arc is an arc");
+    check(take(s.centre(f.arc), "centre") == f.centre, "fillet: the arc's centre");
+    check(f.corner == rect.corners[1], "fillet: the corner is rect corner 1");
+    check_at(s, f.centre, 35, 5, "fillet centre");
+    check(near(take(s.radius(f.arc), "radius"), 5.0, 1e-9), "fillet: radius 5");
+    check(take(s.solve(), "solve").converged(), "fillet: the solve converges");
+    std::vector<bs::Profile> profiles = take(s.profiles(1e-9), "profiles");
+    check(!profiles.empty(), "fillet: a loop");
+    if (!profiles.empty()) {
+        bs::Frame xy = take(bs::Frame::xy(), "Frame::xy");
+        bs::Solid solid = take(bs::Solid::extrude(profiles[0], xy, 10), "extrude");
+        std::uint32_t faces = solid.face_count();
+        check(faces == 10, "fillet: 10 faces, got " + std::to_string(faces));
+        int cylinders = 0;
+        for (std::uint32_t i = 0; i < faces; ++i) {
+            if (take(solid.face_kind(i), "face_kind") == "cylinder") ++cylinders;
+        }
+        check(cylinders == 4, "fillet: 4 cylinders, got " + std::to_string(cylinders));
+    }
+    // the radius changed re-solves
+    take(s.fix(rect.corners[0]), "fix");
+    take(s.fix(rect.corners[2]), "fix");
+    take(s.set_value(f.radius, 8), "set_value");
+    check(near(take(s.radius(f.arc), "radius"), 8.0, 1e-6), "fillet: radius 8");
+    Vec2 c = point_of(s, f.centre);
+    check(near(c[0], 32, 1e-6) && near(c[1], 8, 1e-6), "fillet: centre (32, 8)");
+
+    bs::Sketch e = fresh();
+    take(e.set_param("r", "=3"), "set_param");
+    bs::SketchRect rect2 = take(e.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
+    bs::SketchFillet g = take(e.fillet(rect2.sides[0], rect2.sides[1], "=r * 2"), "fillet =r * 2");
+    check(near(take(e.radius(g.arc), "radius"), 6.0, 1e-9), "fillet: radius =r * 2 is 6");
+    std::optional<std::string> expr = take(e.expression(g.radius), "expression");
+    check(expr.has_value() && *expr == "r * 2", "fillet: the expression is r * 2");
+    // too large for the side of 30: refused, the sketch unchanged
+    std::vector<std::uint32_t> entities = take(e.entities(), "entities");
+    std::vector<std::uint32_t> constraints = take(e.constraints(), "constraints");
+    Result<bs::SketchFillet> bad = e.fillet(rect2.sides[1], rect2.sides[2], 31);
+    check(!bad.ok(), "fillet 31: refused");
+    if (!bad.ok()) {
+        check(bad.error().message.compare(0, 15, "sketch_fillet: ") == 0,
+              "fillet 31: refusal starts sketch_fillet: -- " + bad.error().message);
+    }
+    check(take(e.entities(), "entities") == entities, "fillet 31: the entities unchanged");
+    check(take(e.constraints(), "constraints") == constraints, "fillet 31: the constraints unchanged");
 }
 
 static void patterns() {
@@ -232,6 +288,7 @@ int main(int argc, char** argv) {
     const Test tests[] = {
         {"smooth_translated_rotated", smooth_translated_rotated},
         {"polygon_and_chamfer", polygon_and_chamfer},
+        {"fillet", fillet},
         {"patterns", patterns},
         {"mirror", mirror},
         {"auto_constrain", auto_constrain},

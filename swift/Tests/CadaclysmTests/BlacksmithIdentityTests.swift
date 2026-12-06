@@ -53,14 +53,14 @@ final class BlacksmithIdentityTests: XCTestCase {
 
     func testACutsOriginsAndHistory() throws {
         let (block, pin) = try blockAndPin()
-        let wall = try (0..<pin.faces).first { try pin.faceKind($0) == "cylinder" }!
+        let wall = try (0..<pin.faceCount).first { try pin.faceKind($0) == "cylinder" }!
         let wallId = try XCTUnwrap(try pin.faceId(wall))
-        let caps = try (0..<pin.faces).filter { $0 != wall }.map { Origin(1, try XCTUnwrap(try pin.faceId($0))) }
+        let caps = try (0..<pin.faceCount).filter { $0 != wall }.map { Origin(1, try XCTUnwrap(try pin.faceId($0))) }
         let cut = try block.cut(pin)
-        let bore = try (0..<cut.faces).first { try cut.faceKind($0) == "cylinder" }!
+        let bore = try (0..<cut.faceCount).first { try cut.faceKind($0) == "cylinder" }!
         XCTAssertEqual(try cut.faceOrigins(bore), [Origin(1, wallId)], "the bore came from the pin's wall")
         XCTAssertEqual(try cut.faceId(bore), 7, "renumbered: the wall's id is the box's")
-        for f in 0..<(try cut.faces) where f != bore {
+        for f in 0..<(try cut.faceCount) where f != bore {
             XCTAssertEqual(try cut.faceOrigins(f), [Origin(0, try XCTUnwrap(try cut.faceId(f)))], "the box's own")
         }
         let h = try cut.history(block, pin)
@@ -86,9 +86,9 @@ final class BlacksmithIdentityTests: XCTestCase {
         let a = try Solid.cuboid(10, 10, 10).track()
         let b = try Solid.cuboid(10, 10, 10).translate(5, 5, 5).track()
         let joined = try a.join(b)
-        XCTAssertEqual(try joined.faces, 12)
+        XCTAssertEqual(try joined.faceCount, 12)
         var firsts = Set<UInt64>(), seconds: [(UInt64, UInt64)] = []
-        for f in 0..<(try joined.faces) {
+        for f in 0..<(try joined.faceCount) {
             let o = try joined.faceOrigins(f)[0]
             let id = try XCTUnwrap(try joined.faceId(f))
             if o.operand == 0 {
@@ -112,7 +112,7 @@ final class BlacksmithIdentityTests: XCTestCase {
         var halves: [UInt64: [UInt64]] = [:]
         var cutFaces = 0, caps = 0
         for piece in pieces {
-            for f in 0..<(try piece.faces) {
+            for f in 0..<(try piece.faceCount) {
                 let o = try piece.faceOrigins(f), id = try XCTUnwrap(try piece.faceId(f))
                 if o.isEmpty {
                     XCTAssertGreaterThan(id, 6, "a cut face is generated, with a fresh id")
@@ -143,8 +143,8 @@ final class BlacksmithIdentityTests: XCTestCase {
     func testAFilletsRoundIsGenerated() throws {
         let block = try Solid.cuboid(10, 10, 10).track()
         let rounded = try block.fillet([0], 1.0)
-        XCTAssertEqual(try rounded.faces, 7)
-        let round = try (0..<rounded.faces).first { try rounded.faceKind($0) != "plane" }!
+        XCTAssertEqual(try rounded.faceCount, 7)
+        let round = try (0..<rounded.faceCount).first { try rounded.faceKind($0) != "plane" }!
         XCTAssertEqual(try rounded.faceOrigins(round), [])
         XCTAssertEqual(try rounded.faceId(round), 7)
         let h = try rounded.history(block)
@@ -157,9 +157,9 @@ final class BlacksmithIdentityTests: XCTestCase {
         let a = try Solid.cuboid(10, 10, 10).track()
         let b = try Solid.cuboid(4, 10, 10).translate(7, 0, 0).track()
         let merged = try a.join(b, merge: true)
-        XCTAssertEqual(try merged.faces, 6)
+        XCTAssertEqual(try merged.faceCount, 6)
         var two = 0
-        for f in 0..<(try merged.faces) {
+        for f in 0..<(try merged.faceCount) {
             let o = try merged.faceOrigins(f)
             if abs(try merged.faceRef(f)[4]) < 0.5 {
                 XCTAssertEqual(o.map { $0.operand }, [0, 1], "face \(f): \(o)")
@@ -183,9 +183,9 @@ final class BlacksmithIdentityTests: XCTestCase {
         func run() throws -> ([UInt64?], [UInt64?]) {
             let (block, pin) = try blockAndPin()
             let cut = try block.cut(pin)
-            let line = try cut.edges.first { $0.isLine }!.index
+            let line = try cut.edgeRows.first { $0.isLine }!.index
             let r = try cut.fillet([line], 1.0)
-            return (try (0..<r.faces).map { try r.faceId($0) }, try (0..<r.edges.count).map { try r.edgeId($0) })
+            return (try (0..<r.faceCount).map { try r.faceId($0) }, try (0..<r.edgeRows.count).map { try r.edgeId($0) })
         }
         let (f1, e1) = try run(), (f2, e2) = try run()
         XCTAssertEqual(f1, f2)
@@ -230,7 +230,7 @@ final class BlacksmithIdentityTests: XCTestCase {
         let sideId = try XCTUnwrap(try s.faceId(side))
         var found: [String?] = []
         for p in try s.splitByPlane(try Frame.xy()) {
-            for f in 0..<(try p.faces) where try p.faceOrigins(f).contains(Origin(0, sideId)) {
+            for f in 0..<(try p.faceCount) where try p.faceOrigins(f).contains(Origin(0, sideId)) {
                 found.append(try p.faceAttribute(f, "finish"))
             }
         }
@@ -246,7 +246,7 @@ final class BlacksmithIdentityTests: XCTestCase {
 
     func testEdgesAreFoundAgainAfterAStretchAndVerticesAfterAMove() throws {
         let box = try Solid.cuboid(10, 10, 10), long = try Solid.cuboid(11, 10, 10)
-        let n = try box.edges.count
+        let n = try box.edgeRows.count
         XCTAssertEqual(n, 12)
         let refs = try (0..<n).map { try box.edgeRef($0) }
         XCTAssertTrue(refs.allSatisfy { $0.count == 15 })

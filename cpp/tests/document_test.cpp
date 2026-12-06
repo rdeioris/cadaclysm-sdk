@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
@@ -433,13 +434,13 @@ static Result<void> evaluate_and_results() {
     CADACLYSM_TRY(errors, doc.errors());
     check(json(errors).size() == 0 && json(errors).kind == Json::Kind::array, "the plate has errors " + errors);
     CADACLYSM_TRY(solid, doc.result_solid("x1"));
-    check(solid.faces() == 6, "x1 has " + std::to_string(solid.faces()) + " faces");
+    check(solid.face_count() == 6, "x1 has " + std::to_string(solid.face_count()) + " faces");
     check(kind_of(doc, "r1") == "profile" && doc.result_profile("r1").ok(), "r1 is not a profile");
     check(kind_of(doc, "nope") == "none", "a missing node's kind is " + kind_of(doc, "nope"));
     refused_with(doc.value("nope"), "document_value: ", "value of a missing node");
     CADACLYSM_TRY(changed, doc.apply(set_op("x1", R"J({"distance": 20})J")));
     (void)changed;
-    check(solid.faces() == 6 && approx(volume(solid), 1000), "the old result changed with the edit");
+    check(solid.face_count() == 6 && approx(volume(solid), 1000), "the old result changed with the edit");
     check(approx(volume_of(doc, "x1"), 2000), "the new x1 reads " + std::to_string(volume_of(doc, "x1")));
     return {};
 }
@@ -454,7 +455,7 @@ static Result<void> save_load_open_and_refusals() {
         CADACLYSM_TRY(status, loaded.evaluate());
         check(states(status) == std::vector<std::string>{"ok", "ok"}, "the loaded plate evaluates to " + status);
         CADACLYSM_TRY(x1, loaded.result_solid("x1"));
-        check(x1.faces() == 6, "the loaded x1 is not a box");
+        check(x1.face_count() == 6, "the loaded x1 is not a box");
     }
     const std::string file = "cadaclysm-document-test-plate.json";
     {
@@ -596,6 +597,27 @@ static Result<void> params() {
     CADACLYSM_TRY(before, doc.save());
     refused_with(doc.apply(R"J({"op": "param", "name": "w", "value": null})J"), "document_apply: ", "deleting a read parameter");
     check(doc.save().value_or("") == before && json(doc.params().value_or("{}"))["w"].is(300), "a refused delete changed the document");
+    return {};
+}
+
+// ---- 6b. eval: a text against the document, with overrides; a param_rename passes through apply
+static Result<void> eval() {
+    CADACLYSM_TRY(doc, Document::make());
+    CADACLYSM_TRY(p, doc.apply(R"J({"op": "param", "name": "w", "value": 10})J"));
+    (void)p;
+    CADACLYSM_TRY(half, doc.eval("=w / 2"));
+    check(half == "5", "eval =w / 2 reads " + half);
+    CADACLYSM_TRY(over, doc.eval("=w / 2", std::string(R"J({"w": 20})J")));
+    check(over == "10", "eval with w = 20 reads " + over);
+    CADACLYSM_TRY(params, doc.params());
+    check(json(params).size() == 1 && json(params)["w"].is(10), "the override changed the params: " + params);
+    refused_with(doc.eval("=nope"), "document_eval: unknown name", "eval of an unknown name");
+    CADACLYSM_TRY(changed, doc.apply(R"J({"op": "param_rename", "from": "w", "to": "width"})J"));
+    Json names = json(changed)["params"];
+    check(names.size() == 2 && ((names[0].is("w") && names[1].is("width")) || (names[0].is("width") && names[1].is("w"))),
+          "the rename's changed set is " + changed);
+    CADACLYSM_TRY(width, doc.eval("=width"));
+    check(width == "10", "eval =width after the rename reads " + width);
     return {};
 }
 
@@ -942,14 +964,14 @@ static Result<void> held_geometry() {
             CADACLYSM_TRY(back, Document::load(text));
             check(back.save().value_or("") == text, "the held document does not round-trip");
             CADACLYSM_TRY(again, back.result_solid(held));
-            check(again.faces() == part.faces(), "the loaded held solid's faces");
+            check(again.face_count() == part.face_count(), "the loaded held solid's faces");
         }
         CADACLYSM_TRY(square, bs::Profile::rect(10, 10));
         CADACLYSM_TRY(face, bs::Solid::face(square, xy));
         CADACLYSM_TRY(sheet, doc.add_solid(face, true));
         check(doc.save().value_or("").find("sheet.body") != std::string::npos, "no sheet.body in the save");
         CADACLYSM_TRY(sheet_solid, doc.result_solid(sheet));
-        check(kind_of(doc, sheet) == "sheet" && sheet_solid.faces() == 1, "the sheet is a " + kind_of(doc, sheet));
+        check(kind_of(doc, sheet) == "sheet" && sheet_solid.face_count() == 1, "the sheet is a " + kind_of(doc, sheet));
         std::string said = refusal(doc.apply(add_op(R"J({"kind": "solid.body", "body": "not a body"})J")), "a bad body");
         check(said.find("must be a body") != std::string::npos, "a bad body said " + said);
     }
@@ -1089,7 +1111,7 @@ static Result<void> lifetime() {
     CADACLYSM_TRY(cage, doc.result_subd("cage"));
     doc.close();
     check(doc.closed() && doc.handle() == nullptr, "a closed document is not closed");
-    check(solid.faces() == 6 && approx(volume(solid), 1000), "the solid died with its document");
+    check(solid.face_count() == 6 && approx(volume(solid), 1000), "the solid died with its document");
     check(profile.document_path().value_or("").find("segments") != std::string::npos, "the profile died with its document");
     check(curve.degree() == 3, "the curve died with its document");
     check(!cage.faces().empty(), "the cage died with its document");
@@ -1103,6 +1125,128 @@ static Result<void> lifetime() {
     Document moved = std::move(other);
     check(other.closed() && !moved.closed(), "a move did not take the handle");  // NOLINT(bugprone-use-after-move)
     check(refusal(other.save(), "save on a moved-from document") == "document: closed", "a moved-from document");
+    return {};
+}
+
+// ---- 13. linked components -------------------------------------------------------------------------
+// The linked source: a cylinder of diameter d in a body.
+static std::string pin_document(int d) {
+    return R"J({"units": "mm", "params": {"d": )J" + std::to_string(d) +
+           R"J(}, "nodes": [{"id": "c", "kind": "solid.cylinder", "r": "=d / 2", "h": 10}, {"id": "b", "kind": "part.body", "body": "pin", "solids": ["c"]}]})J";
+}
+
+// The status of the one link a check_links answer lists.
+static std::string link_status(const std::string& text) {
+    Json entries = json(text);
+    check(entries.size() == 1 && entries[0]["name"].s == "pin" && entries[0]["path"].s == "pin.blacksmith", "the links are " + text);
+    return entries.size() == 1 ? entries[0]["status"].s : "?";
+}
+
+static Result<void> links() {
+    std::error_code ec;
+    std::filesystem::path folder = std::filesystem::temp_directory_path(ec) / "cadaclysm-cpp-links-test";
+    std::filesystem::create_directories(folder, ec);
+    const std::string pin_file = (folder / "pin.blacksmith").string();
+    auto write = [&](int d) {
+        std::ofstream out(pin_file, std::ios::binary | std::ios::trunc);
+        out << pin_document(d);
+    };
+    write(3);
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    CADACLYSM_TRY(changed, doc.apply(R"J({"op": "component", "name": "pin", "document": )J" + pin_document(3) +
+                                     R"J(, "link": {"path": "pin.blacksmith"}})J"));
+    check(strings(json(changed)["links"]) == std::vector<std::string>{"pin"}, "the component answered " + changed);
+    const std::string base = folder.string();
+    CADACLYSM_TRY(fresh, doc.check_links(base));
+    check(link_status(fresh) == "up_to_date", "a fresh link is " + fresh);
+    write(4);
+    CADACLYSM_TRY(rewritten, doc.check_links(base));
+    check(link_status(rewritten) == "changed", "a rewritten source is " + rewritten);
+    const std::string nowhere = (folder / "nowhere").string();
+    CADACLYSM_TRY(gone, doc.check_links(nowhere));
+    check(link_status(gone) == "missing", "no source is " + gone);
+    std::string said = refusal(doc.update_links(nowhere, std::string("pin")), "update_links from a missing source");
+    check(said.find("pin.blacksmith is missing") != std::string::npos, "update_links from a missing source said " + said);
+    CADACLYSM_TRY(updated, doc.update_links(base, std::string("pin")));
+    Json up = json(updated);
+    check(up["links"].size() == 1 && up["links"][0]["updated"].b, "update_links answered " + updated);
+    check(strings(up["changed"]["components"]) == std::vector<std::string>{"pin"}, "update_links changed " + updated);
+    CADACLYSM_TRY(after, doc.check_links(base));
+    check(link_status(after) == "up_to_date", "after the update the link is " + after);
+    Json text;
+    text.kind = Json::Kind::string;
+    text.s = pin_document(5);
+    const std::string sources = "{\"pin.blacksmith\": " + written(text) + "}";
+    CADACLYSM_TRY(handed, doc.check_links_from(sources));
+    check(link_status(handed) == "changed", "a handed-in source is " + handed);
+    CADACLYSM_TRY(pulled, doc.update_links_from(sources, std::nullopt, false, std::string("pull")));
+    Json pull = json(pulled);
+    check(pull["links"].size() == 1 && pull["links"][0]["updated"].b, "update_links_from answered " + pulled);
+    check(log_of(doc)[0]["message"].s == "pull", "update_links_from did not commit \"pull\"");
+    CADACLYSM_TRY(none, doc.check_links_from("{}"));
+    check(link_status(none) == "missing", "no sources is " + none);
+    std::filesystem::remove_all(folder, ec);
+    return {};
+}
+
+// ---- 14. a jig -------------------------------------------------------------------------------------
+// Registered with apply, instanced, evaluated; the instance's volume read back: holed(6, 5).
+static Result<void> jig() {
+    const std::string hole = R"J({"units": "mm", "params": {}, "nodes": [
+      {"id": "sample", "kind": "solid.cuboid", "x": 40, "y": 40, "z": 10, "anchor": "base"},
+      {"id": "target", "kind": "jig.input", "type": "solid", "default": "sample"},
+      {"id": "place", "kind": "jig.input", "type": "frame", "default": {"origin": [0, 0, 10], "x": [1, 0, 0], "y": [0, 1, 0]}},
+      {"id": "d", "kind": "jig.input", "type": "length", "default": 6},
+      {"id": "depth", "kind": "jig.input", "type": "length", "default": "=d * 2"},
+      {"id": "low", "kind": "frame.offset", "base": "place", "offset": "=-depth"},
+      {"id": "drill", "kind": "solid.cylinder", "r": "=d / 2", "h": "=depth + 1", "frame": "low"},
+      {"id": "cut", "kind": "solid.cut", "target": "target", "tool": "drill"},
+      {"id": "tool", "kind": "jig.output", "node": "drill"},
+      {"id": "result", "kind": "jig.output", "node": "cut", "main": true}]})J";
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    CADACLYSM_TRY(changed, doc.apply(R"J({"op": "jig", "name": "hole", "document": )J" + hole + "}"));
+    check(strings(json(changed)["jigs"]) == std::vector<std::string>{"hole"}, "the jig op answered " + changed);
+    CADACLYSM_TRY(plate, doc.apply(R"J({"op": "add", "node": {"id": "plate", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10, "anchor": "base"}})J"));
+    CADACLYSM_TRY(instance, doc.apply(R"J({"op": "add", "node": {"id": "h1", "kind": "jig.hole", "target": "plate", "depth": 5, "place": {"origin": [20, 10, 10], "x": [1, 0, 0], "y": [0, 1, 0]}}})J"));
+    CADACLYSM_TRY(mass, doc.apply(R"J({"op": "add", "node": {"id": "m", "kind": "measure.mass", "solid": "h1"}})J"));
+    CADACLYSM_TRY(status, doc.evaluate());
+    check(status.find("\"state\": \"error\"") == std::string::npos && status.find("\"state\": \"blocked\"") == std::string::npos,
+          "the jig document evaluated to " + status);
+    CADACLYSM_TRY(text, doc.eval("=m.volume"));
+    const double volume = std::stod(text);
+    const double want = 100.0 * 60.0 * 10.0 - 3.14159265358979323846 * 9.0 * 5.0;
+    check(std::fabs(volume - want) <= 1e-6 * want, "the instance's volume is " + text);
+    (void)plate;
+    (void)instance;
+    (void)mass;
+    return {};
+}
+
+// ---- 14. feature introspection ---------------------------------------------------------------------
+static void has(const std::string& what, const std::string& text, const std::string& needle) {
+    check(text.find(needle) != std::string::npos, what + " lacks " + needle + ": " + text);
+}
+
+static Result<void> feature_introspection() {
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    CADACLYSM_TRY(a, doc.apply(R"J({"op": "add", "node": {"id": "b", "kind": "solid.cuboid", "x": 10, "y": 10, "z": 10}})J"));
+    CADACLYSM_TRY(b, doc.apply(R"J({"op": "add", "node": {"id": "cyl", "kind": "solid.cylinder", "r": 2, "h": 30}})J"));
+    CADACLYSM_TRY(c, doc.apply(R"J({"op": "add", "node": {"id": "c", "kind": "solid.cut", "target": "b", "tool": "cyl"}})J"));
+    CADACLYSM_TRY(status, doc.evaluate());
+    CADACLYSM_TRY(feature, doc.feature("c"));
+    has("feature", feature, "\"health\": \"ok\"");
+    has("feature", feature, "\"parents\": [\"b\", \"cyl\"]");
+    has("feature", feature, "\"traced\": true");
+    CADACLYSM_TRY(owners, doc.owners("c"));
+    has("owners", owners, "{\"created\": \"b\", \"modified\": \"b\"}");
+    has("owners", owners, "{\"created\": \"cyl\", \"modified\": \"c\"}");
+    CADACLYSM_TRY(definition, doc.definition("b"));
+    has("definition", definition, "\"kind\": \"solid.cuboid\"");
+    has("definition", definition, "\"name\": \"x\"");
+    CADACLYSM_TRY(changed, doc.set_definition("b", R"J({"x": 12})J"));
+    has("set_definition", changed, "\"changed\": [\"b\"]");
+    has("set_definition", refusal(doc.set_definition("b", R"J({"q": 1})J", std::nullopt), "set_definition of a missing argument"), "has no argument");
+    has("feature", refusal(doc.feature("zz"), "feature of a missing node"), "no node");
     return {};
 }
 
@@ -1126,12 +1270,16 @@ int main(int argc, char** argv) {
         {"a_refusal_leaves_the_document_unchanged", a_refusal_leaves_the_document_unchanged},
         {"values_lists_and_kinds", values_lists_and_kinds},
         {"params", params},
+        {"eval", eval},
         {"branches_and_the_log", branches_and_the_log},
         {"batch_and_preview", batch_and_preview},
         {"result_types", result_types},
         {"held_geometry", held_geometry},
         {"building_documents", building_documents},
         {"lifetime", lifetime},
+        {"links", links},
+        {"feature_introspection", feature_introspection},
+        {"jig", jig},
     };
     for (const Test& t : tests) {
         int before = failures;

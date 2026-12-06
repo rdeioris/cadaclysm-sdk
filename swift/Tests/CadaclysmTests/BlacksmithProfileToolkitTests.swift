@@ -25,6 +25,17 @@ private func area(_ p: Profile) throws -> Double { try p.areaProperties().area }
 private func sides(_ p: Profile) throws -> Int { try p.beziers().count / 16 }
 
 final class BlacksmithProfileToolkitTests: XCTestCase {
+    /// One segment index a Bezier: a rectangle's four sides are 0...3, a circle (one segment
+    /// split into several Beziers) repeats its index, and there are as many as Beziers.
+    func testBezierSegmentsNumberTheSegmentsEachBezierCameFrom() throws {
+        let rect = try Profile.rect(4, 2)
+        XCTAssertEqual(try rect.bezierSegments(), [0, 1, 2, 3])
+        let disc = try Profile.circle(3)
+        let segments = try disc.bezierSegments()
+        XCTAssertEqual(segments.count, try disc.beziers().count / 16)
+        XCTAssertGreaterThan(segments.count, Set(segments).count, "an arc split into Beziers repeats its index")
+    }
+
     func testUnionDifferenceAndRegionsAreExact() throws {
         let a = try Profile.rect(10, 10)
         let b = try a.translate(5, 5)

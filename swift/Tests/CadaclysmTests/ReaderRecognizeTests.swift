@@ -81,4 +81,22 @@ final class ReaderRecognizeTests: XCTestCase {
             XCTAssertTrue("\(error)".contains("recognize_tolerance"), "\(error)")
         }
     }
+
+    /// `heal` runs every body the scene hands out through the pipeline: recognized on open at
+    /// 1e-6, the box's six NURBS planes are planes already, so recognizing again takes none.
+    func testHealOnOpen() throws {
+        for (heal, planes) in [(nil, 6), (#"[{"op": "recognize", "tolerance": 1e-6}]"#, 0)] as [(String?, Int)] {
+            let scene = try Cadaclysm.open(boxUnionSphere, heal: heal)
+            defer { scene.close() }
+            let body = try XCTUnwrap(scene.nodes.lazy.compactMap { $0.brep }.first, "box-union-sphere.3dm has no brep")
+            defer { body.release() }
+            let (back, report) = try body.recognize(tolerance: 1e-6)
+            back.release()
+            let kinds = report.faces.map(\.kind)
+            XCTAssertEqual(kinds.filter { $0 == "plane" }.count, planes, "heal \(heal ?? "nil"): \(kinds)")
+        }
+        XCTAssertThrowsError(try Cadaclysm.open(boxUnionSphere, heal: #"[{"op": "shine"}]"#)) { error in
+            XCTAssertTrue("\(error)".contains("heal: step 0: no operator `shine`"), "\(error)")
+        }
+    }
 }

@@ -22,5 +22,5 @@ std::size_t bodies_in(const std::string& path) {
 
 std::uint32_t faces_of(const cadaclysm::Node& node, bool placed) {
     auto made = bs::Solid::from_node(node, placed);
-    return made ? made->faces() : 0;
+    return made ? made->face_count() : 0;
 }

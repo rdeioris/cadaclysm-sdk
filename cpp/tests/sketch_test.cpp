@@ -93,7 +93,7 @@ static Vec2 point_of(const bs::Sketch& s, std::uint32_t id) { return take(s.poin
 // S1
 static void dimensions_a_plate_and_extrudes_it() {
     bs::Sketch s = fresh();
-    bs::SketchRect rect = take(s.add_rect({0, 0}, {40, 30}), "add_rect");
+    bs::SketchRect rect = take(s.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
     check(rect.corners.size() == 4 && rect.sides.size() == 4, "S1: a rect has 4 corners and 4 sides");
     take(s.fix(rect.corners[0]), "fix");
     std::uint32_t width = take(s.length(rect.sides[0], 60), "length width");
@@ -121,7 +121,7 @@ static void dimensions_a_plate_and_extrudes_it() {
 // S2
 static void refuses_a_conflict_with_ids() {
     bs::Sketch s = fresh();
-    bs::SketchRect rect = take(s.add_rect({0, 0}, {40, 30}), "add_rect");
+    bs::SketchRect rect = take(s.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
     take(s.fix(rect.corners[0]), "fix");
     take(s.length(rect.sides[0], 40), "length");
     take(s.length(rect.sides[1], 30), "length");
@@ -143,7 +143,7 @@ static void refuses_a_conflict_with_ids() {
 // S3
 static void drag_moves_the_point_it_holds() {
     bs::Sketch s = fresh();
-    bs::SketchRect rect = take(s.add_rect({0, 0}, {40, 30}), "add_rect");
+    bs::SketchRect rect = take(s.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
     std::vector<std::pair<std::uint32_t, Vec2>> moves;
     moves.push_back(std::make_pair(rect.corners[0], Vec2{5.0, 5.0}));
     bs::SolveReport r = take(s.drag(moves), "drag");
@@ -157,7 +157,7 @@ static void drag_moves_the_point_it_holds() {
 static void reference_follows_its_source() {
     bs::Sketch plate = fresh();
     bs::Sketch boss = fresh();
-    bs::SketchRect rect = take(plate.add_rect({0, 0}, {40, 30}), "add_rect");
+    bs::SketchRect rect = take(plate.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
     take(plate.fix(rect.corners[0]), "fix");
     std::uint32_t width = take(plate.length(rect.sides[0], 40), "length");
     take(plate.length(rect.sides[1], 30), "length");
@@ -329,7 +329,7 @@ static void sense_sides_and_unknown_reads() {
 // S11
 static void diagnosis_lists_name_redundant_and_conflicting() {
     bs::Sketch s = fresh();
-    bs::SketchRect rect = take(s.add_rect({0, 0}, {40, 30}), "add_rect");
+    bs::SketchRect rect = take(s.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
     take(s.fix(rect.corners[0]), "fix");
     take(s.length(rect.sides[0], 40), "length");
     take(s.length(rect.sides[1], 30), "length");
@@ -389,7 +389,7 @@ struct Bench {
 // Every constraint method on geometry of its own: none is refused, each reads back its kind and refs.
 static void every_constraint_method_adds_its_kind() {
     // The name round-trips through the wrapper's own table, so pin the table to the header's codes.
-    const std::pair<std::uint32_t, const char*> header_codes[27] = {
+    const std::pair<std::uint32_t, const char*> header_codes[30] = {
         {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_COINCIDENT, "coincident"},
         {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_POINT_ON_LINE, "point_on_line"},
         {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_POINT_ON_CIRCLE, "point_on_circle"},
@@ -417,9 +417,12 @@ static void every_constraint_method_adds_its_kind() {
         {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_ANGLE, "angle"},
         {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_RADIUS, "radius"},
         {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_DIAMETER, "diameter"},
+        {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_CONCENTRIC_DISTANCE, "concentric_distance"},
+        {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_MAJOR_RADIUS, "major_radius"},
+        {CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_MINOR_RADIUS, "minor_radius"},
     };
     for (const std::pair<std::uint32_t, const char*>& entry : header_codes) {
-        check(entry.first < 27 && std::string(bs::detail::SKETCH_CONSTRAINT_KINDS[entry.first]) == entry.second,
+        check(entry.first < bs::detail::SKETCH_CONSTRAINT_KINDS.size() && std::string(bs::detail::SKETCH_CONSTRAINT_KINDS[entry.first]) == entry.second,
               std::string("the wrapper's table puts ") + entry.second + " at the header's code");
     }
 
@@ -605,7 +608,7 @@ static void drag_sends_ascending_ids_and_refuses_a_repeat() {
     std::vector<Move> twice = {Move(5, Vec2{0, 0}), Move(2, Vec2{1, 1}), Move(5, Vec2{2, 2})};
     refused(bs::detail::sketch_drag_order(twice), Match::starts, "sketch_drag: point 5 given twice", "a repeated id");
     bs::Sketch s = fresh();
-    bs::SketchRect rect = take(s.add_rect({0, 0}, {40, 30}), "add_rect");
+    bs::SketchRect rect = take(s.add_rect_at({0, 0}, {40, 30}), "add_rect_at");
     Ids none = refused(s.drag(twice), Match::starts, "sketch_drag: point 5 given twice", "drag with a repeat");
     check(none.empty(), "the repeat refusal carries no ids");
     std::vector<Move> three = {Move(rect.corners[2], Vec2{41, 31}), Move(rect.corners[0], Vec2{-1, -1}),
@@ -632,6 +635,475 @@ static void handle_closes_and_moves() {
     check(!take(built.entities(), "entities").empty(), "a rect profile makes entities");
     moved.close();
     check(moved.closed(), "close() closes");
+}
+
+// Sketch expressions: the four cases every wrapper runs. Radii are read through radius(), the
+// solve's own geometry, never through the call that set them.
+struct TwoCircles {
+    bs::Sketch sketch;
+    std::uint32_t a;
+    std::uint32_t b;
+    std::uint32_t d1;
+    std::uint32_t d2;
+};
+static TwoCircles two_circles() {
+    bs::Sketch s = take(bs::Sketch::create(), "create");
+    take(s.set_param("r", 5.0), "set_param r");
+    std::uint32_t a = take(s.add_circle(take(s.add_point(0, 0), "add_point"), 5), "add_circle a");
+    std::uint32_t b = take(s.add_circle(take(s.add_point(40, 0), "add_point"), 10), "add_circle b");
+    std::uint32_t d1 = take(s.radius_of(a, std::string("=r"), std::optional<std::string>("d1")), "radius_of =r");
+    std::uint32_t d2 = take(s.radius_of(b, std::string("=2 * d1")), "radius_of =2 * d1");
+    return TwoCircles{std::move(s), a, b, d1, d2};
+}
+static bool near6(double got, double want) { return std::fabs(got - want) < 1e-6; }
+
+static void expressions_two_circles_follow_a_param() {
+    TwoCircles t = two_circles();
+    take(t.sketch.set_param("r", 8.0), "set_param r = 8");
+    double ra = take(t.sketch.radius(t.a), "radius a");
+    double rb = take(t.sketch.radius(t.b), "radius b");
+    check(near6(ra, 8) && near6(rb, 16), "two circles: radii " + std::to_string(ra) + " " + std::to_string(rb) + ", not 8 and 16");
+    take(t.sketch.set_param("s", "=r * 2"), "set_param s");
+    std::string params = take(t.sketch.params(), "params");
+    check(params == "{\"r\": 8, \"s\": \"=r * 2\"}", "params reads " + params);
+}
+
+static void expressions_a_cycle_is_refused() {
+    TwoCircles t = two_circles();
+    take_void(t.sketch.set_dimension_name(t.d2, std::optional<std::string>("d2")), "name d2");
+    Result<bs::SolveReport> cycle = t.sketch.set_expression(t.d1, std::optional<std::string>("=d2 / 2"));
+    check(!cycle && cycle.error().message == "sketch_set_expression: `d1` and `d2` read each other" && cycle.error().ids.empty(),
+          "a cycle is refused with its words and no ids");
+    check(near6(take(t.sketch.radius(t.a), "radius a"), 5), "a refused cycle leaves the circle");
+    std::size_t before = take(t.sketch.constraints(), "constraints").size();
+    check(!t.sketch.radius_of(t.a, std::string("=nope")), "an unknown name is refused");
+    check(take(t.sketch.constraints(), "constraints").size() == before, "a refused text verb leaves no constraint");
+}
+
+static void expressions_save_and_load() {
+    TwoCircles t = two_circles();
+    std::string text = take(t.sketch.save(), "save");
+    bs::Sketch back = take(bs::Sketch::load(text), "load");
+    take(back.set_param("r", 3.0), "set_param r = 3");
+    double ra = take(back.radius(t.a), "radius a");
+    double rb = take(back.radius(t.b), "radius b");
+    check(near6(ra, 3) && near6(rb, 6), "loaded radii " + std::to_string(ra) + " " + std::to_string(rb));
+    Result<bs::Sketch> bad = bs::Sketch::load("{");
+    check(!bad && bad.error().message.rfind("sketch_from_json: ", 0) == 0, "load('{') is refused by name");
+}
+
+static void expressions_names_and_rename() {
+    TwoCircles t = two_circles();
+    std::uint32_t plain = take(t.sketch.diameter(t.a, 10.0, false), "diameter");
+    check(!take(t.sketch.dimension_name(t.d2), "dimension_name d2"), "an unnamed dimension has no name");
+    check(!take(t.sketch.expression(plain), "expression plain"), "a plain dimension holds no expression");
+    std::optional<std::string> d1 = take(t.sketch.dimension_name(t.d1), "dimension_name d1");
+    check(d1 && *d1 == "d1", "d1 is named d1");
+    take_void(t.sketch.rename("d1", "small"), "rename");
+    std::optional<std::string> e = take(t.sketch.expression(t.d2), "expression d2");
+    check(e && *e == "2 * small", "rename rewrites what reads it");
+}
+
+// Sketch count expressions: the flange (Python's _flange), driven by holes, radius and bore.
+struct Flange {
+    bs::Sketch sketch;
+    std::uint32_t hole;
+    bs::SketchPattern pattern;
+};
+static Flange flange(double holes, double radius, double bore) {
+    bs::Sketch s = take(bs::Sketch::create(), "create");
+    take(s.set_param("holes", holes), "set_param holes");
+    take(s.set_param("radius", radius), "set_param radius");
+    take(s.set_param("bore", bore), "set_param bore");
+    std::uint32_t c = take(s.add_point(0, 0), "add_point centre");
+    take(s.fix(c), "fix centre");
+    take(s.radius_of(take(s.add_circle(c, radius), "rim"), std::string("=radius")), "radius_of rim");
+    take(s.radius_of(take(s.add_circle(c, bore), "bore"), std::string("=bore")), "radius_of bore");
+    std::uint32_t p = take(s.add_point((radius + bore) / 2, 0), "add_point hole centre");
+    take(s.distance(c, p, std::string("=(radius + bore) / 2")), "distance hole centre");
+    std::uint32_t hole = take(s.add_circle(p, (radius - bore) / 8), "add_circle hole");
+    take(s.radius_of(hole, std::string("=(radius - bore) / 8")), "radius_of hole");
+    bs::SketchPattern pattern = take(s.pattern_circular({hole}, c, "=holes", "=deg(360) / holes"), "pattern_circular");
+    return Flange{std::move(s), hole, std::move(pattern)};
+}
+
+static bs::SketchPattern pattern_of(const bs::Sketch& s, std::uint32_t feature) {
+    bs::SketchFeature f = take(s.feature(feature), "feature");
+    check(std::holds_alternative<bs::SketchPattern>(f), "the feature is a pattern");
+    return std::holds_alternative<bs::SketchPattern>(f) ? std::get<bs::SketchPattern>(f) : bs::SketchPattern();
+}
+
+static bs::SketchPolygon polygon_of(const bs::Sketch& s, std::uint32_t feature) {
+    bs::SketchFeature f = take(s.feature(feature), "feature");
+    check(std::holds_alternative<bs::SketchPolygon>(f), "the feature is a polygon");
+    return std::holds_alternative<bs::SketchPolygon>(f) ? std::get<bs::SketchPolygon>(f) : bs::SketchPolygon();
+}
+
+static void counts_flange_follows_its_three_parameters() {
+    Flange fl = flange(4, 55, 15);
+    bs::Sketch& s = fl.sketch;
+    std::uint32_t f = fl.pattern.feature;
+    check(take(s.features(), "features") == Ids({f}), "features lists the pattern");
+    check(take(s.feature_kind(f), "feature_kind") == "circular", "the flange pattern is circular");
+    std::optional<std::string> held = take(s.count_expression(f), "count_expression");
+    check(held && *held == "holes", "the count holds =holes");
+    std::optional<std::string> step = take(s.expression(fl.pattern.dimensions[0]), "expression step");
+    check(step && *step == "deg(360) / holes", "the step holds =deg(360) / holes");
+    const double pi = 3.14159265358979323846;
+    const std::array<std::array<double, 3>, 6> variants = {{{4, 55, 15}, {6, 70, 28}, {8, 85, 40}, {5, 62, 12}, {10, 90, 52}, {12, 80, 30}}};
+    for (const std::array<double, 3>& v : variants) {
+        double holes = v[0], radius = v[1], bore = v[2];
+        take(s.set_param("holes", holes), "set_param holes");
+        take(s.set_param("radius", radius), "set_param radius");
+        take(s.set_param("bore", bore), "set_param bore");
+        std::string tag = " (" + std::to_string(static_cast<int>(holes)) + " holes)";
+        bs::SketchPattern now = pattern_of(s, f);
+        check(now.copies.size() == static_cast<std::size_t>(holes) - 1, "copies == holes - 1" + tag);
+        check(take(s.count(f), "count") == static_cast<std::uint32_t>(holes), "count == holes" + tag);
+        std::vector<std::uint32_t> circles = {fl.hole};
+        for (const std::vector<std::uint32_t>& copy : now.copies) circles.push_back(copy[0]);
+        std::vector<double> angles;
+        for (std::uint32_t circle : circles) {
+            Vec2 at = point_of(s, take(s.centre(circle), "centre"));
+            check(near(std::hypot(at[0], at[1]), (radius + bore) / 2, 1e-7), "a hole centre sits on the bolt circle" + tag);
+            angles.push_back(std::atan2(at[1], at[0]));
+        }
+        for (std::size_t i = 1; i < angles.size(); ++i) {
+            double turn = std::fmod(angles[i] - angles[i - 1] + 4 * pi, 2 * pi);
+            check(near(turn, 2 * pi / holes, 1e-7), "neighbours are deg(360) / holes apart" + tag);
+        }
+    }
+    take(s.set_count(f, 0, 7), "set_count 7");
+    check(!take(s.count_expression(f), "count_expression after set_count"), "a number count holds no expression");
+    check(pattern_of(s, f).copies.size() == 6, "set_count 7 makes 6 copies");
+    refused(s.set_count(f, 0, "=1"), Match::contains, "circular pattern 0", "set_count =1");
+    refused(s.set_count(f, 0, 1), Match::contains, "circular pattern 0", "set_count 1");
+    check(take(s.count(f), "count after refusals") == 7, "a refused count leaves the count");
+    refused(s.set_count(f, 0, -1), Match::starts, "sketch_set_count: a count must not be negative", "set_count -1");
+    // save/load keeps the count expression
+    take(s.set_count(f, 0, "=holes"), "set_count =holes");
+    std::string text = take(s.save(), "save");
+    bs::Sketch back = take(bs::Sketch::load(text), "load");
+    std::vector<std::uint32_t> features = take(back.features(), "features after load");
+    check(features.size() == 1, "load keeps the feature");
+    if (features.size() == 1) {
+        std::optional<std::string> kept = take(back.count_expression(features[0]), "count_expression after load");
+        check(kept && *kept == "holes", "load keeps the count expression");
+        take(back.set_param("holes", 7.0), "set_param holes after load");
+        check(pattern_of(back, features[0]).copies.size() == 6, "a loaded flange follows holes");
+    }
+}
+
+static void counts_polygon_rectangular_and_set_count() {
+    bs::Sketch s = fresh();
+    take(s.set_param("n", 6.0), "set_param n");
+    bs::SketchPolygon hexagon = take(s.add_polygon_at({0, 0}, {5, 0}, "=n"), "add_polygon_at =n");
+    check(hexagon.sides.size() == 6 && hexagon.corners.size() == 6, "=n makes 6 sides");
+    check(take(s.feature_kind(hexagon.feature), "feature_kind") == "polygon", "the polygon feature is a polygon");
+    take(s.set_param("n", 8.0), "set_param n = 8");
+    bs::SketchPolygon octagon = polygon_of(s, hexagon.feature);
+    check(octagon.corners.size() == 8 && octagon.sides[0] == hexagon.sides[0], "n = 8 makes 8 sides, side 0 kept");
+    take(s.set_count(hexagon.feature, 0, 5), "set_count 5");
+    check(!take(s.count_expression(hexagon.feature), "count_expression") && polygon_of(s, hexagon.feature).sides.size() == 5,
+          "set_count 5 makes 5 sides and no expression");
+    std::uint32_t dot = take(s.add_circle(take(s.add_point(20, 0), "add_point"), 1), "add_circle");
+    bs::SketchPattern grid = take(s.pattern_rectangular({dot}, {4, 0}, "=n - 3", {0, 4}, 2), "pattern_rectangular");
+    check(grid.copies.size() == 2 * 5 - 1 && take(s.count(grid.feature, 1), "count n2") == 2, "a 5 by 2 grid");
+    take(s.set_count(grid.feature, 1, "=n - 4"), "set_count n2");
+    check(pattern_of(s, grid.feature).copies.size() == 5 * 4 - 1, "a 5 by 4 grid");
+    refused(s.set_param("n", 3.5), Match::contains, "rectangular pattern 1", "n = 3.5");
+    refused(s.set_count(hexagon.feature, 0, 2), Match::contains, "polygon 0", "set_count 2");
+    refused(s.count(hexagon.feature, 1), Match::starts, "sketch_count: ", "count which 1 of a polygon");
+    refused(s.feature_kind(9), Match::starts, "sketch_feature_kind: no feature 9", "feature_kind 9");
+    // the plain verbs make features too
+    bs::SketchPattern plain = take(s.pattern_circular({dot}, take(s.add_point(0, 0), "add_point"), 3, 3.14159265358979323846 / 2),
+                                   "plain pattern_circular");
+    check(plain.feature == 2, "the plain verb returns its feature id");
+}
+
+// The coordinate shortcuts: add_circle_at makes its centre point, add_arc_at its three points;
+// a bad radius is refused by name and leaves the sketch as it was.
+static void circle_at_and_arc_at_make_their_points() {
+    bs::Sketch s = fresh();
+    bs::SketchCircleAt circle = take(s.add_circle_at({3, 4}, 5), "add_circle_at");
+    check(take(s.kind(circle.centre), "kind") == "point" && take(s.kind(circle.circle), "kind") == "circle",
+          "circle_at: a point and a circle");
+    check(take(s.centre(circle.circle), "centre") == circle.centre, "circle_at: the circle is about its point");
+    check(take(s.radius(circle.circle), "radius") == 5.0, "circle_at: radius 5");
+    Vec2 c = point_of(s, circle.centre);
+    check(c[0] == 3.0 && c[1] == 4.0, "circle_at: the centre at (3, 4)");
+    bs::SketchArcAt arc = take(s.add_arc_at({0, 0}, {5, 0}, {0, 5}), "add_arc_at");
+    check(take(s.kind(arc.arc), "kind") == "arc", "arc_at: an arc");
+    check(take(s.kind(arc.centre), "kind") == "point" && take(s.kind(arc.start), "kind") == "point" &&
+              take(s.kind(arc.end), "kind") == "point",
+          "arc_at: three points");
+    check(take(s.ends(arc.arc), "ends") == Ids({arc.start, arc.end}), "arc_at: the arc runs start to end");
+    check(take(s.entities(), "entities").size() == 6, "circle_at + arc_at: 6 entities");
+    refused(s.add_circle_at({0, 0}, 0), Match::starts, "sketch_add_circle_at: ", "add_circle_at r = 0");
+    refused(s.add_circle_at({0, 0}, -1), Match::starts, "sketch_add_circle_at: ", "add_circle_at r = -1");
+    refused(s.add_arc_at({0, 0}, {0, 0}, {0, 5}), Match::starts, "sketch_add_arc_at: ", "add_arc_at start on the centre");
+    check(take(s.entities(), "entities").size() == 6, "a refused shortcut leaves the sketch unchanged");
+}
+
+// Ellipses: the _at forms make their points, kinds read back, and a major_radius dimension
+// moves the major point; the id forms and a concentric distance too.
+static void ellipse_and_elliptical_arc_with_a_major_radius() {
+    bs::Sketch s = fresh();
+    bs::SketchEllipseAt e = take(s.add_ellipse_at({0, 0}, {5, 0}, 2), "add_ellipse_at");
+    check(take(s.kind(e.ellipse), "kind") == "ellipse", "ellipse_at: an ellipse");
+    check(take(s.ends(e.ellipse), "ends") == Ids({e.centre, e.major, e.minor}), "ellipse ends: centre, major, minor");
+    take(s.fix(e.centre), "fix");
+    std::uint32_t d = take(s.major_radius(e.ellipse, 4), "major_radius");
+    check(take(s.constraint_kind(d), "constraint_kind") == "major_radius", "the major radius kind");
+    check(take(s.solve(), "solve").converged(), "the major radius solves");
+    Vec2 m = point_of(s, e.major);
+    check(near(m[0], 4, 1e-9) && near(m[1], 0, 1e-9), "the major point moved in to (4, 0)");
+    check(take(s.constraint_kind(take(s.minor_radius(e.ellipse, 1.5), "minor_radius")), "kind") == "minor_radius",
+          "the minor radius kind");
+    bs::SketchEllipticalArcAt a = take(s.add_elliptical_arc_at({20, 0}, {25, 0}, 2, {25, 0}, {20, 2}), "add_elliptical_arc_at");
+    check(take(s.kind(a.arc), "kind") == "elliptical_arc", "elliptical_arc_at: an elliptical arc");
+    check(take(s.ends(a.arc), "ends") == Ids({a.centre, a.major, a.minor, a.start, a.end}), "elliptical arc ends");
+    std::uint32_t p0 = take(s.add_point(40, 0), "p"), p1 = take(s.add_point(43, 0), "p"), p2 = take(s.add_point(40, 1), "p");
+    check(take(s.kind(take(s.add_ellipse(p0, p1, p2), "add_ellipse")), "kind") == "ellipse", "add_ellipse");
+    std::uint32_t q1 = take(s.add_point(43, 0), "p"), q2 = take(s.add_point(40, 1), "p");
+    check(take(s.kind(take(s.add_elliptical_arc(p0, p1, p2, q1, q2), "add_elliptical_arc")), "kind") == "elliptical_arc",
+          "add_elliptical_arc");
+    bs::SketchCircleAt inner = take(s.add_circle_at({0, 30}, 5), "add_circle_at");
+    std::uint32_t outer = take(s.add_circle(inner.centre, 7), "add_circle");
+    take(s.radius_of(inner.circle, 5), "radius_of");
+    std::uint32_t cd = take(s.concentric_distance(inner.circle, outer, 2.5), "concentric_distance");
+    check(take(s.constraint_kind(cd), "kind") == "concentric_distance", "the concentric distance kind");
+    take(s.solve(), "solve");
+    check(near(take(s.radius(outer), "radius"), 7.5, 1e-9), "the outer circle at 5 + 2.5");
+}
+
+// A fitted spline through three points with a start handle: the handles read back.
+static void fitted_spline_with_a_start_handle() {
+    bs::Sketch s = fresh();
+    bs::SketchFittedSplineAt f = take(s.add_fitted_spline_at({{0, 0}, {3, 2}, {6, 0}}, Vec2{1, 1}), "add_fitted_spline_at");
+    check(take(s.kind(f.spline), "kind") == "fitted_spline", "fitted_spline_at: a fitted spline");
+    check(f.points.size() == 3 && f.start_handle.has_value() && !f.end_handle.has_value(), "three points, a start handle only");
+    std::pair<std::optional<std::uint32_t>, std::optional<std::uint32_t>> hs = take(s.spline_handles(f.spline), "spline_handles");
+    check(hs.first == f.start_handle && !hs.second.has_value(), "spline_handles: start set, end none");
+    check(take(s.ends(f.spline), "ends") == f.points, "a fitted spline's ends are its through points");
+    Vec2 mid = point_of(s, f.points[1]);
+    check(mid[0] == 3.0 && mid[1] == 2.0, "the middle point at (3, 2)");
+    std::uint32_t a = take(s.add_point(10, 0), "p"), b = take(s.add_point(12, 1), "p");
+    std::uint32_t plain = take(s.add_fitted_spline({a, b}), "add_fitted_spline");
+    std::pair<std::optional<std::uint32_t>, std::optional<std::uint32_t>> none = take(s.spline_handles(plain), "spline_handles");
+    check(!none.first && !none.second, "no handles");
+    refused(s.add_fitted_spline_at(std::vector<Vec2>{Vec2{0, 0}}), Match::starts, "sketch_add_fitted_spline_at: ", "a one-point spline");
+}
+
+// Text: the string and font round-trip, and its glyphs become profiles.
+static void text_round_trips_and_adds_profiles() {
+    bs::Sketch s = fresh();
+    std::size_t before = take(s.profiles(1e-9), "profiles").size();
+    bs::SketchTextAt t = take(s.add_text_at({0, 0}, 10, "O"), "add_text_at");
+    check(take(s.kind(t.text), "kind") == "text", "text_at: a text");
+    check(take(s.ends(t.text), "ends") == Ids({t.anchor, t.top}), "a text's ends: anchor, top");
+    Vec2 top = point_of(s, t.top);
+    check(near(top[0], 0, 1e-9) && near(top[1], 10, 1e-9), "the top point 10 above the anchor");
+    check(take(s.text(t.text), "text") == "O", "text reads back");
+    check(take(s.text_font(t.text), "text_font").empty(), "the built-in font reads back as \"\"");
+    check(take(s.profiles(1e-9), "profiles").size() > before, "the glyph is a closed loop");
+    take_void(s.set_text(t.text, "I"), "set_text");
+    check(take(s.text(t.text), "text") == "I", "set_text replaced it");
+    std::uint32_t p = take(s.add_point(20, 0), "p"), q = take(s.add_point(20, 5), "p");
+    check(take(s.text(take(s.add_text(p, q, "Hi"), "add_text")), "text") == "Hi", "add_text");
+    refused(s.add_text_at({0, 0}, 0, "A"), Match::starts, "sketch_add_text_at: ", "a zero size");
+}
+
+// Slots: a straight slot's parts, and an arc slot's eight distinct ids.
+static void straight_and_arc_slots() {
+    bs::Sketch s = fresh();
+    bs::SketchSlot slot = take(s.add_slot_at({0, 0}, {10, 0}, 4), "add_slot_at");
+    check(take(s.kind(slot.arcs[0]), "kind") == "arc" && take(s.kind(slot.arcs[1]), "kind") == "arc", "two arcs");
+    check(take(s.kind(slot.sides[0]), "kind") == "line" && take(s.kind(slot.sides[1]), "kind") == "line", "two sides");
+    check(take(s.kind(slot.centres[0]), "kind") == "point" && slot.centres[0] != slot.centres[1], "two centres");
+    check(take(s.is_construction(slot.centreline), "is_construction"), "the centreline is construction");
+    check(take(s.profiles(1e-9), "profiles").size() == 1, "a slot is one profile");
+    check(take(s.add_slot_centre_at({5, 20}, {9, 20}, 2), "add_slot_centre_at").points.size() == 1, "a centre slot's centre point");
+    check(take(s.add_slot_overall_at({0, 40}, {10, 40}, 2), "add_slot_overall_at").points.size() == 2, "an overall slot's tips");
+    bs::SketchArcSlot a = take(s.add_arc_slot_at({0, 60}, {10, 60}, {0, 70}, 2), "add_arc_slot_at");
+    Ids all = sorted({a.centre, a.ends[0], a.ends[1], a.centreline, a.outer, a.inner, a.caps[0], a.caps[1]});
+    check(std::adjacent_find(all.begin(), all.end()) == all.end(), "an arc slot's eight ids are distinct");
+    check(take(s.kind(a.outer), "kind") == "arc", "the outer arc");
+    bs::SketchArcSlot t = take(s.add_arc_slot_through_at({30, 60}, {35, 65}, {40, 60}, 1), "add_arc_slot_through_at");
+    check(take(s.kind(t.inner), "kind") == "arc", "the through slot's inner arc");
+}
+
+// A circle tangent to the x and y axes, radius 2, solves to (2, 2); three tangents make a
+// triangle's incircle.
+static void tangent_circles() {
+    bs::Sketch s = fresh();
+    std::uint32_t x = take(s.add_line(take(s.add_point(0, 0), "p"), take(s.add_point(10, 0), "p")), "x axis");
+    std::uint32_t y = take(s.add_line(take(s.add_point(0, 0), "p"), take(s.add_point(0, 10), "p")), "y axis");
+    bs::SketchTangentCircle c = take(s.add_circle_two_tangents(x, y, 2, {3, 3}), "add_circle_two_tangents");
+    check(c.tangents.size() == 2 && c.radius.has_value(), "two tangents and a radius");
+    check(take(s.constraint_kind(*c.radius), "kind") == "radius", "the radius dimension");
+    Vec2 centre = point_of(s, c.centre);
+    check(near(centre[0], 2, 1e-9) && near(centre[1], 2, 1e-9), "the centre at (2, 2)");
+    bs::Sketch u = fresh();
+    std::uint32_t a = take(u.add_line(take(u.add_point(0, 0), "p"), take(u.add_point(4, 0), "p")), "a");
+    std::uint32_t b = take(u.add_line(take(u.add_point(4, 0), "p"), take(u.add_point(0, 3), "p")), "b");
+    std::uint32_t d = take(u.add_line(take(u.add_point(0, 3), "p"), take(u.add_point(0, 0), "p")), "d");
+    bs::SketchTangentCircle three = take(u.add_circle_three_tangents(a, b, d, {1.2, 0.9}), "add_circle_three_tangents");
+    check(three.tangents.size() == 3 && !three.radius.has_value(), "three tangents, no radius");
+    check(near(take(u.radius(three.circle), "radius"), 1, 1e-9), "the 3-4-5 incircle has radius 1");
+}
+
+// Split, break, trim, extend and offset.
+static void split_break_trim_extend_and_offset() {
+    bs::Sketch s = fresh();
+    std::uint32_t l = take(s.add_line(take(s.add_point(0, 0), "p"), take(s.add_point(10, 0), "p")), "line");
+    bs::SketchSplit sp = take(s.split(l, {4, 0}), "split");
+    Vec2 j = point_of(s, sp.point);
+    check(near(j[0], 4, 1e-9) && near(j[1], 0, 1e-9), "the joint at (4, 0)");
+    check(take(s.kind(sp.second), "kind") == "line", "the second piece is a line");
+    std::uint32_t m = take(s.add_line(take(s.add_point(0, 10), "p"), take(s.add_point(10, 10), "p")), "m");
+    take(s.add_line(take(s.add_point(3, 5), "p"), take(s.add_point(3, 15), "p")), "cutter 3");
+    take(s.add_line(take(s.add_point(7, 5), "p"), take(s.add_point(7, 15), "p")), "cutter 7");
+    check(take(s.break_curve(m, {5, 10}), "break_curve").size() == 3, "break: three pieces");
+    std::uint32_t n = take(s.add_line(take(s.add_point(0, 12), "p"), take(s.add_point(10, 12), "p")), "n");
+    check(take(s.trim(n, {9, 12}), "trim") == Ids({n}), "trim: the end piece goes, the line stays");
+    std::uint32_t lone = take(s.add_line(take(s.add_point(50, 0), "p"), take(s.add_point(60, 0), "p")), "lone");
+    check(take(s.trim(lone, {55, 0}), "trim").empty(), "trim a lone line: nothing left");
+    std::uint32_t e = take(s.add_line(take(s.add_point(0, 30), "p"), take(s.add_point(3, 31), "p")), "e");
+    std::uint32_t wall = take(s.add_line(take(s.add_point(6, 25), "p"), take(s.add_point(6, 35), "p")), "wall");
+    bs::SketchExtend x = take(s.extend(e), "extend");
+    check(x.target == wall, "extend reaches the wall");
+    Vec2 reached = point_of(s, x.point);
+    check(near(reached[0], 6, 1e-9) && near(reached[1], 32, 1e-9), "the end at (6, 32)");
+    bs::Sketch r = fresh();
+    bs::SketchRect rect = take(r.add_rect_at({0, 0}, {10, 6}), "add_rect_at");
+    bs::SketchOffset o = take(r.offset(Ids(rect.sides.begin(), rect.sides.end()), -1), "offset");
+    check(o.copies.size() == 1 && o.copies[0].size() == 4, "one side of four copies");
+    check(o.connectors.empty(), "a closed chain has no connectors");
+    check(take(r.dimension_name(o.dimensions[0]), "dimension_name") == std::optional<std::string>("offset1"),
+          "the offset dimension is named offset1");
+}
+
+// A refusal names its call.
+static void a_new_entity_refusal_names_its_call() {
+    bs::Sketch s = fresh();
+    refused(s.add_slot_at({0, 0}, {10, 0}, 0), Match::contains, "sketch_add_slot_at", "a zero-width slot");
+    refused(s.extend(0, "middle"), Match::starts, "sketch_extend: end must be one of", "an unknown end");
+    std::uint32_t lone = take(s.add_line(take(s.add_point(0, 0), "p"), take(s.add_point(1, 0), "p")), "lone");
+    refused(s.break_curve(lone, {0.5, 0}), Match::starts, "sketch_break: ", "break with nothing crossing");
+    check(take(s.entities(), "entities").size() == 3, "the refusals left the sketch as it was");
+}
+
+// Model edges into a sketch: a 10 x 6 x 4 block seen from 20 below.
+static const std::array<double, 12> below = {0, 0, -20, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+
+static void projecting_a_top_face_gives_four_fixed_lines_bounding_one_profile() {
+    bs::Solid block = take(bs::Solid::cuboid(10, 6, 4), "cuboid");
+    std::uint32_t top = take(block.faces().max(bs::Z).one(), "top");
+    bs::Sketch s = fresh();
+    Ids ids = take(s.project_faces(block, Ids{top}, below), "project_faces");
+    check(ids.size() == 4, "four projected sides, got " + std::to_string(ids.size()));
+    for (std::uint32_t id : ids) {
+        check(take(s.is_reference(id), "is_reference"), "a projected side is a reference");
+        check(!take(s.is_construction(id), "is_construction"), "a projected side is not construction");
+        check(take(s.kind(id), "kind") == "line", "a projected side is a line");
+    }
+    check(take(s.profiles(1e-9), "profiles").size() == 1, "the projected sides bound one profile");
+}
+
+static void projecting_every_edge_sees_the_uprights_end_on() {
+    bs::Solid block = take(bs::Solid::cuboid(10, 6, 4), "cuboid");
+    std::vector<bs::Edge> edges = take(block.edge_rows(), "edges");
+    Ids all;
+    for (const bs::Edge& e : edges) all.push_back(e.index);
+    bs::Sketch s = fresh();
+    Ids ids = take(s.project_edges(block, all, below, true), "project_edges");
+    check(ids.size() == all.size(), "one id an edge, got " + std::to_string(ids.size()));
+    std::size_t points = 0;
+    for (std::uint32_t id : ids) points += take(s.kind(id), "kind") == "point" ? 1 : 0;
+    check(points == 4, "the four uprights project to points, got " + std::to_string(points));
+    check(take(s.profiles(1e-9), "profiles").empty(), "construction bounds no profile");
+    refused(s.project_edges(block, Ids{999}, below), Match::contains, "sketch_project_edges", "an edge past the end");
+}
+
+static void intersecting_a_block_at_its_middle_gives_four_pieces() {
+    bs::Solid block = take(bs::Solid::cuboid(10, 6, 4), "cuboid");
+    std::pair<bs::Vec3, bs::Vec3> b = take(block.bounds(), "bounds");
+    double zmid = (b.first[2] + b.second[2]) / 2;
+    bs::Sketch s = fresh();
+    Ids ids = take(s.intersect_plane(block, std::array<double, 12>{0, 0, zmid, 1, 0, 0, 0, 1, 0, 0, 0, 1}), "intersect_plane");
+    check(ids.size() == 4, "four section pieces, got " + std::to_string(ids.size()));
+}
+
+// Surfaces, parabolas, text boxes and paths, images, blocks and SVG: the C ABI test
+// surfaces_parabolas_text_images_and_blocks_through_the_c_abi, through the wrapper.
+static void surfaces_parabolas_text_images_and_blocks() {
+    bs::Sketch s = fresh();
+    bs::Solid cyl = take(bs::Solid::cylinder(3, 10), "cylinder");
+    const std::array<double, 12> xz = {0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0};
+    Ids sil = take(s.project_silhouette(cyl, xz, Ids{}, true), "project_silhouette");
+    check(sil.size() == 2, "a cylinder seen side on has 2 silhouette lines, got " + std::to_string(sil.size()));
+    std::uint32_t surf = bs::NONE;
+    for (std::uint32_t f = 0; f < cyl.face_count(); ++f) {
+        std::uint32_t id = take(s.reference_face(cyl, f, xz), "reference_face");
+        check(take(s.kind(id), "kind") == "surface", "a referenced face is a surface");
+        surf = id;
+    }
+    std::uint32_t p = take(s.add_point(1, 20), "p");
+    std::uint32_t on = take(s.on_surface(p, surf), "on_surface");
+    check(take(s.constraint_kind(on), "constraint_kind") == "on_surface", "on_surface reads back its kind");
+    // a parabola
+    Ids pts;
+    for (const Vec2& q : std::vector<Vec2>{{0, 0}, {0, 1}, {2, 1}, {-2, 1}}) pts.push_back(take(s.add_point(q[0], q[1]), "p"));
+    std::uint32_t par = take(s.add_parabola(pts[0], pts[1], pts[2], pts[3]), "add_parabola");
+    check(take(s.kind(par), "kind") == "parabola", "a parabola");
+    // a text box and a text on the parabola
+    std::uint32_t a = take(s.add_point(0, 30), "p"), b = take(s.add_point(40, 50), "p");
+    std::uint32_t tb = take(s.add_text_box(a, b, "AB\nC", std::nullopt, 5, "centre", "middle"), "add_text_box");
+    check(take(s.kind(tb), "kind") == "text_box", "a text box");
+    refused(s.add_text_box(a, b, "X", std::nullopt, 5, "middle"), Match::starts, "sketch_add_text_box: halign must be one of",
+            "a bad halign");
+    std::uint32_t tp = take(s.add_text_path(par, "P", std::nullopt, 1, true), "add_text_path");
+    check(take(s.kind(tp), "kind") == "text_path", "a text path");
+    // an image 2 x 1 pixels on a bottom edge 4 long
+    const std::vector<std::uint8_t> px(8, 255);
+    std::uint32_t o = take(s.add_point(100, 0), "p"), e = take(s.add_point(104, 0), "p");
+    std::uint32_t img = take(s.add_image(o, e, px, 2, 1), "add_image");
+    check(take(s.kind(img), "kind") == "image", "an image");
+    check(take(s.image_size(img), "image_size") == std::make_pair(std::uint32_t(2), std::uint32_t(1)), "image size 2 x 1");
+    check(take(s.image_rgba(img), "image_rgba") == px, "the pixels back");
+    const std::array<double, 12> xy = {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1};
+    const std::array<double, 12> want = {100, 0, 0, 104, 0, 0, 104, 2, 0, 100, 2, 0};
+    check(take(s.image_corners(img, xy), "image_corners") == want, "the image's corners");
+    refused(s.add_image(o, e, std::vector<std::uint8_t>(7, 0), 2, 1), Match::starts, "sketch_add_image: ", "a short rgba");
+    // a block of the parabola, placed once
+    std::uint32_t blk = take(s.define_block("par", Ids{par}, pts[0]), "define_block");
+    Ids inst = take(s.insert_block(blk, 50, 0), "insert_block");
+    check(inst.size() == 3, "an instance: at, dir and one copy, got " + std::to_string(inst.size()));
+    if (inst.size() == 3) check(take(s.kind(inst[2]), "kind") == "parabola", "the copy is a parabola");
+    check(take(s.block_instance_count(blk), "block_instance_count") == 1, "one instance");
+    check(take(s.block_instance(blk, 0), "block_instance") == inst, "the instance reads back");
+    check(take(s.block_definition(blk), "block_definition") == Ids({pts[0], par}), "the definition: base, entities");
+    check(take(s.blocks(), "blocks") == Ids({blk}), "one block");
+    check(take(s.block_name(blk), "block_name") == "par", "the block's name");
+    // svg
+    check(take(bs::svg_profiles("<svg><circle r=\"2\"/></svg>"), "svg_profiles").size() == 1, "an svg circle is one profile");
+}
+
+// The centreline dimension is twice the distance to the axis; rho reads back.
+static void centreline_and_rho_dimensions() {
+    bs::Sketch s = fresh();
+    std::uint32_t axis = take(s.add_line(take(s.add_point(0, 0), "p"), take(s.add_point(10, 0), "p")), "axis");
+    take(s.fix(axis), "fix");
+    std::uint32_t p = take(s.add_point(3, 4), "p");
+    std::uint32_t d = take(s.centreline_distance(p, axis, 20), "centreline_distance");
+    check(take(s.constraint_kind(d), "constraint_kind") == "centreline_distance", "centreline_distance kind");
+    check(near(point_of(s, p)[1], 10, 1e-9), "the point moves to y = 10");
+    std::uint32_t conic = take(s.add_conic(take(s.add_point(0, -20), "p"), {5, -15}, {10, -20}, 0.5), "add_conic");
+    std::uint32_t r = take(s.rho(conic, 0.5), "rho");
+    check(take(s.constraint_kind(r), "constraint_kind") == "rho", "rho kind");
+    std::optional<double> v = take(s.constraint_value(r), "constraint_value");
+    check(v.has_value() && near(*v, 0.5, 1e-12), "rho reads back 0.5");
 }
 
 int main(int argc, char** argv) {
@@ -661,6 +1133,25 @@ int main(int argc, char** argv) {
         {"drag_sends_ascending_ids_and_refuses_a_repeat", drag_sends_ascending_ids_and_refuses_a_repeat},
         {"handle_closes_and_moves", handle_closes_and_moves},
         {"error_is_an_aggregate", error_is_an_aggregate},
+        {"expressions_two_circles_follow_a_param", expressions_two_circles_follow_a_param},
+        {"expressions_a_cycle_is_refused", expressions_a_cycle_is_refused},
+        {"expressions_save_and_load", expressions_save_and_load},
+        {"expressions_names_and_rename", expressions_names_and_rename},
+        {"counts_flange_follows_its_three_parameters", counts_flange_follows_its_three_parameters},
+        {"counts_polygon_rectangular_and_set_count", counts_polygon_rectangular_and_set_count},
+        {"circle_at_and_arc_at_make_their_points", circle_at_and_arc_at_make_their_points},
+        {"ellipse_and_elliptical_arc_with_a_major_radius", ellipse_and_elliptical_arc_with_a_major_radius},
+        {"fitted_spline_with_a_start_handle", fitted_spline_with_a_start_handle},
+        {"text_round_trips_and_adds_profiles", text_round_trips_and_adds_profiles},
+        {"straight_and_arc_slots", straight_and_arc_slots},
+        {"tangent_circles", tangent_circles},
+        {"split_break_trim_extend_and_offset", split_break_trim_extend_and_offset},
+        {"a_new_entity_refusal_names_its_call", a_new_entity_refusal_names_its_call},
+        {"projecting_a_top_face_gives_four_fixed_lines_bounding_one_profile", projecting_a_top_face_gives_four_fixed_lines_bounding_one_profile},
+        {"projecting_every_edge_sees_the_uprights_end_on", projecting_every_edge_sees_the_uprights_end_on},
+        {"intersecting_a_block_at_its_middle_gives_four_pieces", intersecting_a_block_at_its_middle_gives_four_pieces},
+        {"surfaces_parabolas_text_images_and_blocks", surfaces_parabolas_text_images_and_blocks},
+        {"centreline_and_rho_dimensions", centreline_and_rho_dimensions},
     };
     for (const Test& t : tests) {
         int before = failures;

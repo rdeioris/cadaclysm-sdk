@@ -196,7 +196,7 @@ static void a_healed_cuboid_heals_to_itself_as_a_new_solid() {
     check(report.nonmanifold_before == 0 && report.nonmanifold_after == 0, "no non-manifold edges");
     check(rel(report.tolerance, must(box.health(), "health").tolerance, 1e-12) && report.moved == 0.0,
           "healed at health's tolerance, nothing moved");
-    check(healed.faces() == 6 && box.faces() == 6, "six faces");
+    check(healed.face_count() == 6 && box.face_count() == 6, "six faces");
     check(approx(must(healed.mass(), "mass").volume, 1000.0), "volume 1000");
     check(must(box.heal(0.5), "healed(0.5)").second.tolerance == 0.5, "healed(0.5) heals at 0.5");
     for (std::uint32_t e = 0; e < 12; ++e) {

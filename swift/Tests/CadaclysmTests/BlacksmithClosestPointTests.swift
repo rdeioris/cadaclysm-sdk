@@ -138,7 +138,7 @@ final class BlacksmithClosestPointTests: XCTestCase {
 
     func testFaceClosestPointStaysOnItsFace() throws {
         let cube = try Solid.cuboid(10, 10, 10)
-        let top = try XCTUnwrap(try (0..<cube.faces).first { try cube.faceRef($0)[6] > 0.5 })
+        let top = try XCTUnwrap(try (0..<cube.faceCount).first { try cube.faceRef($0)[6] > 0.5 })
         let foot = try cube.faceClosestPoint(top, [20, 0, 0])
         near3(foot.point, [5, 0, 5], "past the face's edge")
         XCTAssertEqual(foot.distance, 15.811388300841896, accuracy: 1e-9)

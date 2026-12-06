@@ -156,37 +156,37 @@ public enum FreedomAxis
 /// same table `cadaclysm_view.VIEWS` gives Python's `show()` and `svg()` both.</summary>
 public enum SvgView
 {
-    /// <summary>Azimuth -90, elevation 0 -- looks from -Y.</summary>
+    /// <summary>Azimuth -π/2, elevation 0 -- looks from -Y.</summary>
     Front,
-    /// <summary>Azimuth 90, elevation 0 -- looks from +Y.</summary>
+    /// <summary>Azimuth π/2, elevation 0 -- looks from +Y.</summary>
     Back,
-    /// <summary>Azimuth 180, elevation 0 -- looks from -X.</summary>
+    /// <summary>Azimuth π, elevation 0 -- looks from -X.</summary>
     Left,
     /// <summary>Azimuth 0, elevation 0 -- looks from +X.</summary>
     Right,
-    /// <summary>Azimuth -90, elevation 90 -- looks from +Z, straight down.</summary>
+    /// <summary>Azimuth -π/2, elevation π/2 -- looks from +Z, straight down.</summary>
     Top,
-    /// <summary>Azimuth -90, elevation -90 -- looks from -Z, straight up.</summary>
+    /// <summary>Azimuth -π/2, elevation -π/2 -- looks from -Z, straight up.</summary>
     Bottom,
-    /// <summary>Azimuth -50, elevation 28 -- the viewer's own default.</summary>
+    /// <summary>Azimuth -50°, elevation 28° (in radians) -- the viewer's own default.</summary>
     Iso,
 }
 
-/// <summary>Degrees (azimuth, elevation) for each <see cref="SvgView"/>.</summary>
+/// <summary>Radians (azimuth, elevation) for each <see cref="SvgView"/>.</summary>
 public static class SvgViewAngles
 {
     private static readonly Dictionary<SvgView, (double Azimuth, double Elevation)> Table = new()
     {
-        [SvgView.Front] = (-90.0, 0.0),
-        [SvgView.Back] = (90.0, 0.0),
-        [SvgView.Left] = (180.0, 0.0),
+        [SvgView.Front] = (-Math.PI / 2, 0.0),
+        [SvgView.Back] = (Math.PI / 2, 0.0),
+        [SvgView.Left] = (Math.PI, 0.0),
         [SvgView.Right] = (0.0, 0.0),
-        [SvgView.Top] = (-90.0, 90.0),
-        [SvgView.Bottom] = (-90.0, -90.0),
-        [SvgView.Iso] = (-50.0, 28.0),
+        [SvgView.Top] = (-Math.PI / 2, Math.PI / 2),
+        [SvgView.Bottom] = (-Math.PI / 2, -Math.PI / 2),
+        [SvgView.Iso] = (-50.0 * Math.PI / 180, 28.0 * Math.PI / 180),
     };
 
-    /// <summary>This view's (azimuth, elevation) in degrees.</summary>
+    /// <summary>This view's (azimuth, elevation) in radians.</summary>
     public static (double Azimuth, double Elevation) For(SvgView view) => Table[view];
 }
 
@@ -246,18 +246,18 @@ public sealed class SvgOptions
     /// cref="Elevation"/> unless they are set directly. Default Iso.</summary>
     public SvgView View { get; set; } = SvgView.Iso;
 
-    /// <summary>Degrees about the up axis from +X, overriding <see cref="View"/>'s. -90 looks
+    /// <summary>Radians about the up axis from +X, overriding <see cref="View"/>'s. -π/2 looks
     /// from -Y, the front.</summary>
     public double? Azimuth { get; set; }
 
-    /// <summary>Degrees above the horizon, overriding <see cref="View"/>'s.</summary>
+    /// <summary>Radians above the horizon, overriding <see cref="View"/>'s.</summary>
     public double? Elevation { get; set; }
 
     /// <summary>"y" or "z"; null keeps the scene's own convention -- <see cref="Convention.Unity"/>
     /// and <see cref="Convention.YUp"/> default to "y", every other convention to "z".</summary>
     public string? Up { get; set; }
 
-    /// <summary>Vertical field of view in degrees; 0 (the default) is orthographic.</summary>
+    /// <summary>Vertical field of view in radians (1° to 179°); 0 (the default) is orthographic.</summary>
     public double Fov { get; set; } = 0.0;
 
     /// <summary>The page's viewBox width, page units. Default 1000.</summary>
@@ -405,6 +405,9 @@ internal struct RawOpenOptions
     public uint LightmapResolution;
     // `Open`'s `recognizeTolerance` (sequential layout pads it to 8).
     public double RecognizeTolerance;
+    // `Open`'s `heal`: UTF-8 JSON steps, or null for off. Allocated by `BuildOptions`, freed by
+    // the caller once the open returns (the library copies what it keeps).
+    public IntPtr Heal;
 }
 
 /// <summary>`CadaclysmSvgOptions`. Field order and `Size` are the contract, as <see
@@ -857,9 +860,9 @@ internal sealed class FemMeshHandle : CadaclysmHandle
 /// <summary>Resolves `cadaclysm_capi` for every P/Invoke in <see cref="Native"/>, and hands
 /// `cadaclysm_blacksmith` to <see cref="Kernel"/> for every one in `Blacksmith.cs`'s
 /// `BlacksmithNative`. Both names are the binding's own: each resolves to one library of any
-/// flavour -- the single library's (`cadaclysm`, `cadaclysm_kernel_reader`,
-/// `cadaclysm_kernel`, `cadaclysm_reader`) first, then the separate library of earlier
-/// releases. Where the two halves find the same file the runtime hands back one handle.
+/// flavour -- the single library's (`cadaclysm`, `cadaclysm_kernel`,
+/// `cadaclysm_formats`) first, then the names earlier releases shipped them under
+/// (`cadaclysm_kernel_reader`, `cadaclysm_reader`, the separate `cadaclysm_capi`). Where the two halves find the same file the runtime hands back one handle.
 /// </summary>
 internal static class Loader
 {
@@ -897,10 +900,10 @@ internal static class Loader
     /// <summary>The libraries that carry the node API, in the order they are looked for: the
     /// single library's flavours that hold it, then the separate library of earlier releases.
     /// As `cadaclysm-capi-rt`'s `READER_STEMS`.</summary>
-    internal static readonly string[] ReaderStems = { "cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi" };
+    internal static readonly string[] ReaderStems = { "cadaclysm", "cadaclysm_formats", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi" };
 
     /// <summary>The libraries that carry the kernel, likewise (`KERNEL_STEMS`).</summary>
-    internal static readonly string[] KernelStems = { "cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_kernel", "cadaclysm_blacksmith" };
+    internal static readonly string[] KernelStems = { "cadaclysm", "cadaclysm_kernel", "cadaclysm_kernel_reader", "cadaclysm_blacksmith" };
 
     /// <summary>Every library either half knows.</summary>
     private static readonly string[] AllStems = ReaderStems.Union(KernelStems).ToArray();
@@ -925,7 +928,7 @@ internal static class Loader
             var (handle, path) = FindReader();
             if (handle == IntPtr.Zero) return IntPtr.Zero;
             var flavour = LibraryFlavour.Of(handle);
-            flavour?.Refuse(path, "nodes", "node API", "cadaclysm, cadaclysm_kernel_reader or cadaclysm_reader",
+            flavour?.Refuse(path, "nodes", "node API", "cadaclysm or cadaclysm_formats",
                 message => new CadaclysmException(message));
             ReaderFlavour = flavour;
             return _reader = handle;
@@ -1044,7 +1047,7 @@ internal sealed class LibraryFlavour
         Features = features;
     }
 
-    /// <summary>`"full"`, `"kernel-reader"`, `"kernel"` or `"reader"`.</summary>
+    /// <summary>`"full"`, `"kernel"` or `"formats"`.</summary>
     public string Name { get; }
 
     /// <summary>The features it was built with, comma-separated (`"nodes,kernel,bim"`).</summary>
@@ -1303,6 +1306,43 @@ internal static class Native
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_task_link_kind_name(SceneHandle scene, uint schedule, uint link);
     [DllImport(Lib)] internal static extern long cadaclysm_schedule_at(SceneHandle scene, uint schedule, double date,
         uint dates, [Out] RawElementState[]? outStates, uint capacity);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_count(SceneHandle scene);
+    [DllImport(Lib)] internal static extern int cadaclysm_pmi_kind(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_kind_name(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_type(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_name(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_label(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_text(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_callout(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern double cadaclysm_pmi_value(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern double cadaclysm_pmi_lower(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern double cadaclysm_pmi_upper(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_fit(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_modifier_count(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_modifier(SceneHandle scene, uint item, uint modifier);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_datum_count(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_datum_label(SceneHandle scene, uint item, uint datum);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_datum_modifiers(SceneHandle scene, uint item, uint datum);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_target_count(SceneHandle scene, uint item);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_pmi_target(SceneHandle scene, uint item, uint target,
+        out uint node, out uint elementKind, out uint index, out uint side);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_polyline_count(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_polyline(SceneHandle scene, uint item, uint polyline,
+        [Out] double[]? pointsOut, uint capacity);
+    [DllImport(Lib)] internal static extern double cadaclysm_pmi_unit_size(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern double cadaclysm_pmi_unit_second_size(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_unit_area(SceneHandle scene, uint item);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_view_count(SceneHandle scene);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_pmi_view_name(SceneHandle scene, uint view);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_pmi_view_camera(SceneHandle scene, uint view, [Out] double[] cameraOut);
+    [DllImport(Lib)] internal static extern int cadaclysm_pmi_view_perspective(SceneHandle scene, uint view);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_view_clip_plane_count(SceneHandle scene, uint view);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_pmi_view_clip_plane(SceneHandle scene, uint view, uint plane, [Out] double[] planeOut);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_view_item_count(SceneHandle scene, uint view);
+    [DllImport(Lib)] internal static extern uint cadaclysm_pmi_view_item(SceneHandle scene, uint view, uint item);
     [DllImport(Lib)] internal static extern uint cadaclysm_calendar_count(SceneHandle scene);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_calendar_name(SceneHandle scene, uint calendar);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_calendar_identification(SceneHandle scene, uint calendar);
@@ -2640,6 +2680,208 @@ public sealed class ScheduleTask : IEquatable<ScheduleTask>
     public override string ToString() => $"<ScheduleTask {Index} {Name}>";
 }
 
+/// <summary>One item of the file's PMI: a datum, datum target, dimension, geometric tolerance,
+/// note or surface finish, or drawn presentation that presents none of them. From
+/// <see cref="Scene.Pmi"/>; copied out of the scene when that is read, so it outlives the scene.
+/// `Kind` is `"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`,
+/// `"surface_finish"` or `"graphical"`. `Value`, `Lower` and `Upper` are in document length units
+/// (radians for an angular dimension), null where the file gives none. `Targets` are
+/// (node, element, index, side): the node's index in the scene, `"face"`, `"edge"` or `"body"`,
+/// the face's position among the node's B-rep faces or the B-rep's id for the edge (0 for the
+/// body), and 0, or 1 for the second side of a location dimension. `Polylines` are flat
+/// x, y, z runs in the document's coordinates. A kernel solid's <c>Solid.Pmi</c> gives the
+/// same type: each target's node 0, a face's index on the solid or an edge's index in its edge
+/// table, and no polylines. A per-unit tolerance's zone holds over `UnitSize` (document length
+/// units): a length, or, per unit area (`UnitArea` `"square"`, `"rectangular"` or
+/// `"circular"`), a square's side, a rectangle's first side (`UnitSecondSize` its second), a
+/// circle's diameter. `UnitSize` and `UnitSecondSize` are null and `UnitArea` `""` for a zone
+/// over the whole feature; the callout writes the unit after the zone (`"⏥ 0.05/25×25"`).</summary>
+public sealed class Pmi
+{
+    private static readonly string[] Elements = { "face", "edge", "body" };
+
+    public uint Index { get; }
+    public string Kind { get; }
+    public string Type { get; }
+    public string Name { get; }
+    public string Label { get; }
+    public string Text { get; }
+    public string Callout { get; }
+    public double? Value { get; }
+    public double? Lower { get; }
+    public double? Upper { get; }
+    public string Fit { get; }
+    public IReadOnlyList<string> Modifiers { get; }
+    public IReadOnlyList<(string Label, IReadOnlyList<string> Modifiers)> Datums { get; }
+    public IReadOnlyList<(uint Node, string Element, uint Index, uint Side)> Targets { get; }
+    public IReadOnlyList<double[]> Polylines { get; }
+    public double? UnitSize { get; }
+    public double? UnitSecondSize { get; }
+    public string UnitArea { get; }
+
+    internal Pmi(Scene scene, uint index)
+    {
+        var h = scene.Handle;
+        static string Str(IntPtr p) => Marshal.PtrToStringUTF8(p) ?? "";
+        static double? Number(double v) => double.IsNaN(v) ? null : v;
+        Index = index;
+        Kind = Str(Native.cadaclysm_pmi_kind_name(h, index));
+        Type = Str(Native.cadaclysm_pmi_type(h, index));
+        Name = Str(Native.cadaclysm_pmi_name(h, index));
+        Label = Str(Native.cadaclysm_pmi_label(h, index));
+        Text = Str(Native.cadaclysm_pmi_text(h, index));
+        Callout = Str(Native.cadaclysm_pmi_callout(h, index));
+        Value = Number(Native.cadaclysm_pmi_value(h, index));
+        Lower = Number(Native.cadaclysm_pmi_lower(h, index));
+        Upper = Number(Native.cadaclysm_pmi_upper(h, index));
+        Fit = Str(Native.cadaclysm_pmi_fit(h, index));
+        var modifiers = new List<string>();
+        for (uint m = 0, n = Native.cadaclysm_pmi_modifier_count(h, index); m < n; m++)
+            modifiers.Add(Str(Native.cadaclysm_pmi_modifier(h, index, m)));
+        Modifiers = modifiers;
+        var datums = new List<(string, IReadOnlyList<string>)>();
+        for (uint d = 0, n = Native.cadaclysm_pmi_datum_count(h, index); d < n; d++)
+        {
+            var joined = Str(Native.cadaclysm_pmi_datum_modifiers(h, index, d));
+            datums.Add((Str(Native.cadaclysm_pmi_datum_label(h, index, d)),
+                joined.Length == 0 ? Array.Empty<string>() : joined.Split(',')));
+        }
+        Datums = datums;
+        var targets = new List<(uint, string, uint, uint)>();
+        for (uint k = 0, n = Native.cadaclysm_pmi_target_count(h, index); k < n; k++)
+        {
+            Native.cadaclysm_pmi_target(h, index, k, out var node, out var element, out var at, out var side);
+            targets.Add((node, Elements[element], at, side));
+        }
+        Targets = targets;
+        var polylines = new List<double[]>();
+        for (uint p = 0, n = Native.cadaclysm_pmi_polyline_count(h, index); p < n; p++)
+        {
+            var points = Native.cadaclysm_pmi_polyline(h, index, p, null, 0);
+            var flat = new double[3 * points];
+            Native.cadaclysm_pmi_polyline(h, index, p, flat, points);
+            polylines.Add(flat);
+        }
+        Polylines = polylines;
+        UnitSize = Number(Native.cadaclysm_pmi_unit_size(h, index));
+        UnitSecondSize = Number(Native.cadaclysm_pmi_unit_second_size(h, index));
+        UnitArea = Str(Native.cadaclysm_pmi_unit_area(h, index));
+    }
+
+    /// <summary>An item from its fields, for the kernel's <c>Solid.Pmi</c>: no polylines.</summary>
+    internal Pmi(uint index, string kind, string type, string name, string label, string text, string callout,
+        double? value, double? lower, double? upper, string fit, IReadOnlyList<string> modifiers,
+        IReadOnlyList<(string Label, IReadOnlyList<string> Modifiers)> datums,
+        IReadOnlyList<(uint Node, string Element, uint Index, uint Side)> targets,
+        double? unitSize = null, double? unitSecondSize = null, string unitArea = "")
+    {
+        Index = index;
+        Kind = kind;
+        Type = type;
+        Name = name;
+        Label = label;
+        Text = text;
+        Callout = callout;
+        Value = value;
+        Lower = lower;
+        Upper = upper;
+        Fit = fit;
+        Modifiers = modifiers;
+        Datums = datums;
+        Targets = targets;
+        Polylines = Array.Empty<double[]>();
+        UnitSize = unitSize;
+        UnitSecondSize = unitSecondSize;
+        UnitArea = unitArea;
+    }
+
+    public override string ToString() => $"<Pmi {Index} {Kind} {Callout}>";
+}
+
+/// <summary>One saved view of the file: a named camera and the PMI items it shows. From
+/// <see cref="Scene.PmiViews"/>; copied out of the scene when that is read, so it outlives the
+/// scene. `Eye` is where the camera stands, in document coordinates; `Direction` the unit vector
+/// it looks along and `Up` the unit vector up on the screen. `Perspective` is true for a central
+/// projection, false for a parallel one. `ViewPlaneDistance` runs from the eye to the view
+/// plane, where the view window is `WindowWidth` by `WindowHeight`; `FrontClip` and `BackClip`
+/// are the clipping planes' distances from the eye, null where the view does not clip -- all in
+/// document length units. `ClipPlanes` are the view's section planes: the model is shown only
+/// behind every one, on the side each normal points away from; empty for a view that does not
+/// cut. `Items` are the indices into <see cref="Scene.Pmi"/> of the items the view shows,
+/// ascending.</summary>
+public sealed class PmiView
+{
+    public uint Index { get; }
+    public string Name { get; }
+    public (double X, double Y, double Z) Eye { get; }
+    public (double X, double Y, double Z) Direction { get; }
+    public (double X, double Y, double Z) Up { get; }
+    public bool Perspective { get; }
+    public double ViewPlaneDistance { get; }
+    public double WindowWidth { get; }
+    public double WindowHeight { get; }
+    public double? FrontClip { get; }
+    public double? BackClip { get; }
+    public IReadOnlyList<PmiClipPlane> ClipPlanes { get; }
+    public IReadOnlyList<uint> Items { get; }
+
+    internal PmiView(Scene scene, uint index)
+    {
+        var h = scene.Handle;
+        static double? Number(double v) => double.IsNaN(v) ? null : v;
+        Index = index;
+        Name = Marshal.PtrToStringUTF8(Native.cadaclysm_pmi_view_name(h, index)) ?? "";
+        var camera = new double[14];
+        Native.cadaclysm_pmi_view_camera(h, index, camera);
+        Eye = (camera[0], camera[1], camera[2]);
+        Direction = (camera[3], camera[4], camera[5]);
+        Up = (camera[6], camera[7], camera[8]);
+        ViewPlaneDistance = camera[9];
+        WindowWidth = camera[10];
+        WindowHeight = camera[11];
+        FrontClip = Number(camera[12]);
+        BackClip = Number(camera[13]);
+        Perspective = Native.cadaclysm_pmi_view_perspective(h, index) == 1;
+        var planes = new List<PmiClipPlane>();
+        var plane = new double[6];
+        for (uint k = 0, n = Native.cadaclysm_pmi_view_clip_plane_count(h, index); k < n; k++)
+            if (Native.cadaclysm_pmi_view_clip_plane(h, index, k, plane))
+                planes.Add(new PmiClipPlane((plane[0], plane[1], plane[2]), (plane[3], plane[4], plane[5])));
+        ClipPlanes = planes;
+        var items = new List<uint>();
+        for (uint k = 0, n = Native.cadaclysm_pmi_view_item_count(h, index); k < n; k++)
+            items.Add(Native.cadaclysm_pmi_view_item(h, index, k));
+        Items = items;
+    }
+
+    /// <summary>A view from its fields: a kernel solid's (`Cadaclysm.Blacksmith.Solid.PmiViews`).</summary>
+    internal PmiView(uint index, string name, (double X, double Y, double Z) eye, (double X, double Y, double Z) direction,
+        (double X, double Y, double Z) up, bool perspective, double viewPlaneDistance, double windowWidth, double windowHeight,
+        double? frontClip, double? backClip, IReadOnlyList<PmiClipPlane> clipPlanes, IReadOnlyList<uint> items)
+    {
+        Index = index;
+        Name = name;
+        Eye = eye;
+        Direction = direction;
+        Up = up;
+        Perspective = perspective;
+        ViewPlaneDistance = viewPlaneDistance;
+        WindowWidth = windowWidth;
+        WindowHeight = windowHeight;
+        FrontClip = frontClip;
+        BackClip = backClip;
+        ClipPlanes = clipPlanes;
+        Items = items;
+    }
+
+    public override string ToString() => $"<PmiView {Index} {Name} {Items.Count} items>";
+}
+
+/// <summary>A saved view's section plane (<see cref="PmiView.ClipPlanes"/>): a point on it and
+/// its unit normal, in document coordinates. The view keeps the model on the side the normal
+/// points away from.</summary>
+public sealed record PmiClipPlane((double X, double Y, double Z) Point, (double X, double Y, double Z) Normal);
+
 /// <summary>A sequence between two tasks of one schedule (`IfcRelSequence`). From
 /// <see cref="WorkSchedule.Links"/>. `From` is the predecessor, `To` the successor; `Kind` is
 /// `"finish_start"`, `"start_start"`, `"finish_finish"`, `"start_finish"`, `"notdefined"` or
@@ -3847,7 +4089,7 @@ public sealed class FemMesh : IDisposable
     /// under: read <see cref="OpenEdges"/>.</para></remarks>
     public bool FromMesh => Raw.FromMesh;
 
-    /// <summary>The smallest interior angle of any triangle, in degrees. There is always one: a
+    /// <summary>The smallest interior angle of any triangle, in radians. There is always one: a
     /// body that meshed to no triangles is a refusal, not a mesh.</summary>
     public double MinAngle => Raw.MinAngle;
 
@@ -4767,6 +5009,33 @@ public sealed class Scene : IDisposable
             return found;
         }
     }
+
+    /// <summary>The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+    /// presentation -- in the reader's order, each a `Pmi`; empty for a file
+    /// that carries none.</summary>
+    public IReadOnlyList<Pmi> Pmi
+    {
+        get
+        {
+            var count = Native.cadaclysm_pmi_count(Handle);
+            var found = new List<Pmi>((int)count);
+            for (uint i = 0; i < count; i++) found.Add(new Pmi(this, i));
+            return found;
+        }
+    }
+
+    /// <summary>The file's saved views -- named cameras, each showing some of <see cref="Pmi"/>
+    /// -- in the file's order, each a `PmiView`; empty for a file that carries none.</summary>
+    public IReadOnlyList<PmiView> PmiViews
+    {
+        get
+        {
+            var count = Native.cadaclysm_pmi_view_count(Handle);
+            var found = new List<PmiView>((int)count);
+            for (uint v = 0; v < count; v++) found.Add(new PmiView(this, v));
+            return found;
+        }
+    }
     /// <summary>The link the file declares as the mechanism's base, or null when it declares
     /// none (the default ground is then the link on the most joints; see <see
     /// cref="Pose"/>).</summary>
@@ -5052,7 +5321,7 @@ public static class Cadaclysm
     /// </summary>
     public static string Version() => Marshal.PtrToStringUTF8(Native.cadaclysm_version()) ?? "";
 
-    /// <summary>Which library this is: `"full"`, `"kernel-reader"` or `"reader"` for a flavour of
+    /// <summary>Which library this is: `"full"`, `"kernel"` or `"formats"` for a flavour of
     /// the single library, `"reader"` for the separate `cadaclysm_capi` of earlier releases.
     /// Loads the library if nothing has yet.</summary>
     public static string Flavour()
@@ -5278,8 +5547,10 @@ public static class Cadaclysm
         return ((uint)Math.Round(rgb[0] * 255) << 16) | ((uint)Math.Round(rgb[1] * 255) << 8) | (uint)Math.Round(rgb[2] * 255);
     }
 
+    /// <summary>The options struct, its `Heal` text allocated here: free it with
+    /// <see cref="FreeOptions"/> once the open has returned.</summary>
     private static RawOpenOptions BuildOptions(Convention convention, bool colours, double sourceMetresPerUnit, uint lightmapResolution,
-        double recognizeTolerance)
+        double recognizeTolerance, string? heal)
     {
         var options = new RawOpenOptions();
         Native.cadaclysm_open_options_init(ref options);
@@ -5292,7 +5563,16 @@ public static class Cadaclysm
         options.LightmapResolution = lightmapResolution;
         // Not checked here: the library refuses a negative, NaN or infinite tolerance by name.
         options.RecognizeTolerance = recognizeTolerance;
+        // Not checked here either: the library refuses text that does not parse, or an unknown
+        // operator or parameter, by step.
+        options.Heal = heal is null ? IntPtr.Zero : Marshal.StringToCoTaskMemUTF8(heal);
         return options;
+    }
+
+    private static void FreeOptions(ref RawOpenOptions options)
+    {
+        if (options.Heal != IntPtr.Zero) Marshal.FreeCoTaskMem(options.Heal);
+        options.Heal = IntPtr.Zero;
     }
 
     private static SceneHandle OpenNative(string path, string? schema, RawOpenOptions options)
@@ -5338,15 +5618,32 @@ public static class Cadaclysm
     /// <param name="recognizeTolerance">Recognize every B-rep body (<see cref="Node.Brep"/>) at
     /// this tolerance, as <see cref="Brep.Recognize"/> would; 0 (the default) is off, 1e-6 the
     /// usual ask. Meshes are unchanged.</param>
+    /// <param name="heal">Heal every B-rep body (<see cref="Node.Brep"/>) through this pipeline
+    /// (OCCT's `DE_ShapeFixParameters`): JSON steps, as the kernel's `Solid.Process` takes them
+    /// (a list of `{"op": ..., parameters}` or `{"name": ..., "steps": [...]}`), run after
+    /// <paramref name="recognizeTolerance"/>'s recognition where both are set; null (the
+    /// default) is off. Meshes are unchanged. A body a step refuses is handed out as read; text
+    /// that does not parse, an unknown operator or parameter fails the open.</param>
     public static Scene Open(string path, Convention convention = Convention.Native, string? schema = null,
         bool colours = false, double sourceMetresPerUnit = 0, uint lightmapResolution = 0,
-        double recognizeTolerance = 0)
+        double recognizeTolerance = 0, string? heal = null)
     {
         if (!File.Exists(path) && !Directory.Exists(path))
             throw new CadaclysmException($"{path}: no such file");
 
-        var options = BuildOptions(convention, colours, sourceMetresPerUnit, lightmapResolution, recognizeTolerance);
+        var options = BuildOptions(convention, colours, sourceMetresPerUnit, lightmapResolution, recognizeTolerance, heal);
+        try
+        {
+            return OpenWith(path, schema, convention, options);
+        }
+        finally
+        {
+            FreeOptions(ref options);
+        }
+    }
 
+    private static Scene OpenWith(string path, string? schema, Convention convention, RawOpenOptions options)
+    {
         // A directory goes over whole rather than being narrowed to one file here: the
         // library walks it and keys each schema under the name that schema itself declares.
         if (schema is not null && Directory.Exists(schema))
@@ -5386,12 +5683,18 @@ public static class Cadaclysm
     /// <param name="recognizeTolerance">Recognize every B-rep body (<see cref="Node.Brep"/>) at
     /// this tolerance, as <see cref="Brep.Recognize"/> would; 0 (the default) is off, 1e-6 the
     /// usual ask. Meshes are unchanged.</param>
+    /// <param name="heal">Heal every B-rep body (<see cref="Node.Brep"/>) through this pipeline
+    /// (OCCT's `DE_ShapeFixParameters`): JSON steps, as the kernel's `Solid.Process` takes them
+    /// (a list of `{"op": ..., parameters}` or `{"name": ..., "steps": [...]}`), run after
+    /// <paramref name="recognizeTolerance"/>'s recognition where both are set; null (the
+    /// default) is off. Meshes are unchanged. A body a step refuses is handed out as read; text
+    /// that does not parse, an unknown operator or parameter fails the open.</param>
     public static unsafe Scene OpenMemory(ReadOnlySpan<byte> bytes, string name, string? format = null,
         string? schema = null, Convention convention = Convention.Native, bool colours = false,
-        uint lightmapResolution = 0, double recognizeTolerance = 0)
+        uint lightmapResolution = 0, double recognizeTolerance = 0, string? heal = null)
     {
         format ??= Path.GetExtension(name).TrimStart('.');
-        var options = BuildOptions(convention, colours, 0, lightmapResolution, recognizeTolerance);
+        var options = BuildOptions(convention, colours, 0, lightmapResolution, recognizeTolerance, heal);
         IntPtr list = IntPtr.Zero, text = IntPtr.Zero;
         try
         {
@@ -5417,6 +5720,7 @@ public static class Cadaclysm
         {
             if (list != IntPtr.Zero) Marshal.FreeCoTaskMem(list);
             if (text != IntPtr.Zero) Marshal.FreeCoTaskMem(text);
+            FreeOptions(ref options);
         }
     }
 }

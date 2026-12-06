@@ -210,7 +210,7 @@ final class BlacksmithTransformTests: XCTestCase {
         let mass: Mass = try sheared.mass(1e-7)
         let volume = mass.volume
         XCTAssertEqual(volume, 2 * .pi, accuracy: 1e-6 * 2 * .pi)
-        XCTAssertTrue(try (0..<sheared.faces).contains { try sheared.faceKind($0) == "nurbs" })
+        XCTAssertTrue(try (0..<sheared.faceCount).contains { try sheared.faceKind($0) == "nurbs" })
 
         assertRefused("solid_transform: a singular map flattens the solid") {
             _ = try box.transform(try Transform.scaleXyz(xy, 1, 1, 0))
@@ -219,15 +219,15 @@ final class BlacksmithTransformTests: XCTestCase {
 
     func testAMappedSolidKeepsItsColoursAndName() throws {
         let named = try Solid.cylinder(1, 2).coloured("#808080").named("can")
-        let side = try XCTUnwrap(try (0..<named.faces).first { try named.faceKind($0) == "cylinder" })
+        let side = try XCTUnwrap(try (0..<named.faceCount).first { try named.faceKind($0) == "cylinder" })
         let can = try named.coloured(SIMD3(0.2, 0.4, 1.0), face: side)
         let solidColour = try XCTUnwrap(try can.colour)
         let outs = [("transform", try can.transform(try Transform.shear(try Frame.xy(), SIMD3(1, 0, 0), 0.5))),
                     ("convert_to_nurbs", try can.convertToNurbs())]
         for (label, out) in outs {
-            XCTAssertEqual(try out.faces, try can.faces, label)
+            XCTAssertEqual(try out.faceCount, try can.faceCount, label)
             XCTAssertEqual(try out.faceColour(side), SIMD3(0.2, 0.4, 1.0), label)
-            for i in 0..<(try out.faces) where i != side {
+            for i in 0..<(try out.faceCount) where i != side {
                 XCTAssertEqual(try out.faceColour(i), solidColour, "\(label): face \(i)")
             }
             XCTAssertEqual(try out.name, "can", label)
@@ -237,10 +237,10 @@ final class BlacksmithTransformTests: XCTestCase {
     func testConvertToNurbsTakesThreeLevels() throws {
         let can = try Solid.cylinder(1, 2)
         let every = try can.convertToNurbs()
-        XCTAssertTrue(try (0..<every.faces).allSatisfy { try every.faceKind($0) == "nurbs" })
+        XCTAssertTrue(try (0..<every.faceCount).allSatisfy { try every.faceKind($0) == "nurbs" })
         XCTAssertEqual(every.inexactTrims, 0)
         let analytic = try can.convertToNurbs("analytic")
-        let kinds = Set(try (0..<analytic.faces).map { try analytic.faceKind($0) })
+        let kinds = Set(try (0..<analytic.faceCount).map { try analytic.faceKind($0) })
         XCTAssertTrue(kinds.contains("plane"), "\(kinds)")
         XCTAssertTrue(kinds.contains("nurbs"), "\(kinds)")
         assertRefused("convert_to_nurbs: level 'some' is not \"procedural\", \"analytic\" or \"all\"") {

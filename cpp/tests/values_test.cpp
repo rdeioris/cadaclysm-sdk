@@ -506,7 +506,7 @@ static std::optional<CurveValue> value_of(const bs::Edge& e) {
 
 static void an_edges_curve_is_its_value() {
     Solid cylinder = must(Solid::cylinder(5, 3), "cylinder");
-    for (const bs::Edge& rim : must(cylinder.edges(), "edges")) {
+    for (const bs::Edge& rim : must(cylinder.edge_rows(), "edges")) {
         if (rim.kind != "circle") continue;
         std::optional<CurveValue> v = value_of(rim);
         const Circle* c = v ? std::get_if<Circle>(&*v) : nullptr;
@@ -516,7 +516,7 @@ static void an_edges_curve_is_its_value() {
         check(approx(c->radius(), 5) && (within(z, 0, 1e-12) || within(z, 3, 1e-12)), "the rim's radius and height");
     }
     Solid box = must(Solid::cuboid(2, 4, 6), "cuboid");
-    for (const bs::Edge& e : must(box.edges(), "edges")) {
+    for (const bs::Edge& e : must(box.edge_rows(), "edges")) {
         std::optional<CurveValue> v = value_of(e);
         const Line* l = v ? std::get_if<Line>(&*v) : nullptr;
         check(l != nullptr, "a cuboid's edge is a Line");
@@ -529,7 +529,7 @@ static void an_edges_curve_is_its_value() {
     }
     Solid cube = must(Solid::cuboid(10, 10, 10), "cube");
     std::vector<std::uint32_t> upright;
-    for (const bs::Edge& e : must(cube.edges(), "edges")) {
+    for (const bs::Edge& e : must(cube.edge_rows(), "edges")) {
         std::optional<Vec3> d = e.direction();
         if (d && std::fabs(std::fabs((*d)[2]) - 1) < 1e-9) upright.push_back(e.index);
     }
@@ -537,7 +537,7 @@ static void an_edges_curve_is_its_value() {
     if (upright.empty()) return;
     Solid rounded = must(cube.fillet({upright[0]}, 2.0), "fillet");
     int arcs = 0;
-    for (const bs::Edge& e : must(rounded.edges(), "edges")) {
+    for (const bs::Edge& e : must(rounded.edge_rows(), "edges")) {
         if (e.kind != "circle") continue;
         ++arcs;
         std::optional<CurveValue> v = value_of(e);
@@ -560,7 +560,7 @@ static void an_edges_curve_is_its_value() {
     bs::Profile spline = must(bs::Profile::spline({{0, 0}, {10, 0}, {10, 10}, {0, 10}}, 3, std::nullopt, true), "spline");
     Solid sweep = must(Solid::extrude(spline, must(Frame::xy(), "xy"), 2), "extrude");
     int splines = 0;
-    for (const bs::Edge& e : must(sweep.edges(), "edges")) {
+    for (const bs::Edge& e : must(sweep.edge_rows(), "edges")) {
         if (e.kind != "nurbs") continue;
         ++splines;
         check(!value_of(e).has_value(), "a spline edge has no value");
@@ -607,7 +607,7 @@ static void each_surface_call_answers_b1s_figures() {
     Sphere moved = must(sphere.transform(must(Transform::translation({1, 0, 0}), "translation")), "transform");
     check(moved == must(Sphere::make(must(Frame::xy({1, 0, 0}), "xy"), 2), "sphere"), "a moved sphere");
     Solid sheet = must(cyl.to_nurbs_sheet(), "to_nurbs_sheet");
-    check(sheet.faces() == 1, "the cylinder's sheet is one face");
+    check(sheet.face_count() == 1, "the cylinder's sheet is one face");
 }
 
 static void solid_of_its_volume(const bs::SolidValue& shape, double volume, const std::string& what) {
@@ -738,7 +738,7 @@ static void a_rectangle_is_a_curve_with_calls_of_its_own() {
     Rectangle scaled = must(r.transform(must(Transform::scale_xyz(XY, 2, 3, 1), "scale_xyz")), "transform");
     check(scaled == must(Rectangle::make(XY, {2, 8}, {0, 12}), "rectangle"), "the scaled rectangle");
     Solid sheet = must(r.to_sheet(), "to_sheet");
-    check(sheet.faces() == 1 && rel(must(sheet.mass(1e-9), "mass").area, 12.0, 1e-9), "the sheet");
+    check(sheet.face_count() == 1 && rel(must(sheet.mass(1e-9), "mass").area, 12.0, 1e-9), "the sheet");
     bs::NurbsCurve ring = must(r.to_nurbs(), "to_nurbs");
     std::pair<double, double> rd = must(ring.domain(), "domain");
     check(ring.degree() == 1 && ring.is_closed() && !ring.is_rational() && rd.first == 0 && rd.second == 4, "the boundary's curve");

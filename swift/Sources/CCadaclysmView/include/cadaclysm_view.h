@@ -6,6 +6,7 @@
 
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 typedef struct CadaclysmScene CadaclysmScene;
 typedef struct CadaclysmBlacksmithSolid CadaclysmBlacksmithSolid;
@@ -86,8 +87,61 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
  * texture (a glTF's, `cadaclysm_node_material`) drawn on its part, on by default.
  * 1.34 appended `cadaclysm_view_image_of`: one camera's picture drawn offscreen at a size of
  * its own -- no grid, no overlays, a layer mask and a background -- the web View's `image`.
+ * 1.35 appended `cadaclysm_view_show_pmi`, `_hide_pmi`, `_pmi_at` and `_set_pmi_highlight`
+ * and `CADACLYSM_VIEW_PMI_NONE`: a read scene's PMI drawn over it -- presentation polylines,
+ * callout labels -- and a picked item's target faces and edges lit.
+ * 1.36 appended `cadaclysm_view_show_nurbs` and `_show_profiles` -- NURBS curves and profiles
+ * as one curves item each, a pick on them answering the curve or profile (`node`), its piece
+ * or segment (`segment`) and, on a curve, its parameter (`t`) -- and grew `CadaclysmViewPick`
+ * (`has_t`, `t`: 64 bytes) and `CadaclysmViewInputEvent` (`pick_has_t`, `pick_t`: 440 bytes).
+ * 1.37 appended `cadaclysm_view_item_count` and `cadaclysm_view_items`: the items alive, their
+ * ids in drawing order; and `cadaclysm_view_set_grid_style`: the grid's axes, step, extent and fit.
+ * 1.38 appended no call: `cadaclysm_view_play_animation` plays a camera -- an animation's eye
+ * and look tracks move the view's own camera, with no binding needed.
+ * 1.39 appended `CADACLYSM_VIEW_WINDOW_ANDROID` and `CADACLYSM_VIEW_WINDOW_UIKIT`: a view in an
+ * Android app's `ANativeWindow` (Vulkan) and in an iOS app's `UIView` (Metal).
+ * 1.40 (view API gaps) appended `cadaclysm_view_look_at` and `cadaclysm_view_looking_at` -- a camera put at an eye looking at a target, and read back so -- and grew `CadaclysmViewClipPlane` by `cap_alpha` and `reserved_1_40` (128 bytes): a translucent cap; `cadaclysm_view_set_item_visible` hides and shows overlays too.
+ * 1.40 also appended `cadaclysm_view_show_instances`, `_set_instances` and `_instance_count`: one
+ * item's triangles drawn at many placements, uploaded once; `cadaclysm_view_set_look`: a
+ * material and an opacity on any shaded item, a mesh included; and `cadaclysm_view_show_decal`
+ * with `CadaclysmViewDecal` and the `CADACLYSM_VIEW_DECAL_*` constants: an image laid on an
+ * item's faces.
+ * 1.41 appended `cadaclysm_view_set_material`, `_set_material_value` and
+ * `_set_material_texture`: a compiled (shadewire) material drawn on an item through the View's
+ * physically based lighting, its uniforms and textures set by name; and
+ * `cadaclysm_view_set_samples` and `_samples`: how many frames a resting view and an image
+ * average -- translucency became a hashed alpha test, converging to the exact blend.
  */
-#define CADACLYSM_VIEW_ABI_MINOR 34
+#define CADACLYSM_VIEW_ABI_MINOR 41
+
+/**
+ * A decal's projection (1.40, `CadaclysmViewDecal::projection`): straight along the normal of
+ * `right` x `up` onto the faces looking towards it.
+ */
+#define CADACLYSM_VIEW_DECAL_PLANAR 0
+
+/**
+ * Wrapped round the axis through `centre` along `right`, its centre in direction `up`.
+ */
+#define CADACLYSM_VIEW_DECAL_CYLINDRICAL 1
+
+/**
+ * A decal's mode (1.40, `CadaclysmViewDecal::mode`): printed over the faces, by its alpha,
+ * clipped to its rectangle.
+ */
+#define CADACLYSM_VIEW_DECAL_OVERLAY 0
+
+/**
+ * In place of the target's triangles it covers, the image repeating over them, a texel under
+ * half alpha a hole: a perforated skin, a grille.
+ */
+#define CADACLYSM_VIEW_DECAL_REPLACE 1
+
+/**
+ * No PMI item (1.35): what `cadaclysm_view_pmi_at` answers for a pick on anything else, what
+ * `cadaclysm_view_set_pmi_highlight` takes to clear, `cadaclysm_view_show_pmi`'s failure.
+ */
+#define CADACLYSM_VIEW_PMI_NONE UINT32_MAX
 
 #define CADACLYSM_VIEW_WINDOW_WIN32 1
 
@@ -112,6 +166,20 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
 #define CADACLYSM_VIEW_WINDOW_KMS 6
 
 /**
+ * An Android app's window (1.39): `window` is the `ANativeWindow*` of its `Surface`
+ * (`ANativeWindow_fromSurface`), held by the host until `cadaclysm_view_destroy`; `display`
+ * unused. Drawn with Vulkan. The host feeds touches through `cadaclysm_view_input`.
+ */
+#define CADACLYSM_VIEW_WINDOW_ANDROID 7
+
+/**
+ * An iOS app's view (1.39): `window` is a `UIView*` whose layer is a `CAMetalLayer` (its
+ * `layerClass`); `display` unused. Drawn with Metal, on the main thread. The host feeds
+ * touches through `cadaclysm_view_input`.
+ */
+#define CADACLYSM_VIEW_WINDOW_UIKIT 8
+
+/**
  * `CadaclysmViewKmsInfo.path` (1.19): the display's buffers allocated by GBM on the display's
  * device and drawn into by the GPU, a second device -- a Raspberry Pi, most ARM boards. No copy.
  */
@@ -132,6 +200,22 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
 #define CADACLYSM_VIEW_SURFACES_EXACT 0
 
 #define CADACLYSM_VIEW_SURFACES_TRIANGLES 1
+
+/**
+ * The grid keeps up with the model, except for what an animation turns (1.37, the default):
+ * `cadaclysm_view_set_grid_style`'s `fit` for an automatic grid (`extent` 0).
+ */
+#define CADACLYSM_VIEW_GRID_FIT_STEADY 0
+
+/**
+ * The grid is laid again after every change, every frame of an animation too (1.37).
+ */
+#define CADACLYSM_VIEW_GRID_FIT_FOLLOW 1
+
+/**
+ * The grid is laid once, from the model when this is set, and kept (1.37).
+ */
+#define CADACLYSM_VIEW_GRID_FIT_HOLD 2
 
 #define CADACLYSM_VIEW_LIGHTING_HEADLIGHT 0
 
@@ -934,6 +1018,7 @@ typedef struct CadaclysmViewPick {
    * `face`) or the whole 1.8 struct. Fields past it are not written, so a size ending inside
    * `point` gets only part of the point. 1.24 grew it to 40 bytes and 1.28 to 44; a 40-byte
    * struct gets no `viewport_label`. 1.30 grew it to 52; a 44-byte struct gets no `segment`.
+   * 1.36 grew it to 64; a 52-byte struct gets no `has_t` or `t`.
    */
   uint32_t size;
   /**
@@ -986,6 +1071,16 @@ typedef struct CadaclysmViewPick {
    * 1.30: from the cursor to the hit in device pixels; 0 for a face.
    */
   float distance_px;
+  /**
+   * 1.36: 1 where `t` is set -- a `show_nurbs` hit; 0 for everything else (a profile, a
+   * face, none, and every pick of the render and terminal libraries, which pick faces only).
+   */
+  uint32_t has_t;
+  /**
+   * 1.36: the curve's parameter at the hit: the hit projected onto the hit Bezier piece,
+   * mapped into that piece's knot span. 0 where `has_t` is 0.
+   */
+  double t;
 } CadaclysmViewPick;
 
 /**
@@ -1008,7 +1103,7 @@ typedef struct CadaclysmViewAnalysis {
    */
   uint32_t count;
   /**
-   * Zebra: the stripes' direction on screen, degrees: 0 upright, 90 lying.
+   * Zebra: the stripes' direction on screen, radians: 0 upright, π/2 lying.
    */
   float angle;
   /**
@@ -1257,7 +1352,7 @@ typedef struct CadaclysmViewProgram {
    */
   double tool_flute_length;
   /**
-   * A V-bit's included angle, degrees; read only for `CADACLYSM_VIEW_TOOL_VBIT`.
+   * A V-bit's included angle, radians, in (0, π); read only for `CADACLYSM_VIEW_TOOL_VBIT`.
    */
   double tool_angle;
   /**
@@ -1874,7 +1969,7 @@ typedef struct CadaclysmViewSnap {
    */
   uint32_t locked;
   /**
-   * 1.30: the lock's angle in degrees, `0..360`; 0 unlocked.
+   * 1.30: the lock's angle in radians, `0..2π`; 0 unlocked.
    */
   float locked_angle;
   /**
@@ -2071,7 +2166,8 @@ typedef struct CadaclysmViewEventSnap {
  * with no implicit padding: 272 bytes, every field at its natural alignment. The fields a
  * kind does not use are zero. 1.30 grew it to 424 bytes at its tail: check
  * that `cadaclysm_view_abi_version()`'s minor is at least 30 before reading `pick_segment` and the `snap_*` fields; a
- * 1.29 library leaves them as the caller filled them.
+ * 1.29 library leaves them as the caller filled them. 1.36 grew it to 440 bytes
+ * (`pick_has_t`, `pad2`, `pick_t`); a 1.35 library leaves them as the caller filled them.
  */
 typedef struct CadaclysmViewInputEvent {
   /**
@@ -2192,6 +2288,18 @@ typedef struct CadaclysmViewInputEvent {
    * 1.30, as `CadaclysmViewSnap.guides`.
    */
   double snap_guides[12];
+  /**
+   * 1.36, as `CadaclysmViewPick.has_t`: 0 on every event that is not a pick.
+   */
+  uint32_t pick_has_t;
+  /**
+   * Zero; keeps `pick_t` on its 8 bytes.
+   */
+  uint32_t pad2;
+  /**
+   * 1.36, as `CadaclysmViewPick.t`.
+   */
+  double pick_t;
 } CadaclysmViewInputEvent;
 
 /**
@@ -2238,7 +2346,7 @@ typedef struct CadaclysmViewClipPlane {
    */
   float hatch_colour[3];
   /**
-   * The lines' angle in degrees, from the plane's first axis: `normalize(cross(Z, n))`, or X
+   * The lines' angle in radians, from the plane's first axis: `normalize(cross(Z, n))`, or X
    * where `|n.z| > 0.9999` (a level plane).
    */
   float hatch_angle;
@@ -2266,7 +2374,73 @@ typedef struct CadaclysmViewClipPlane {
    * 1.32: ignored; write 0 (the getter does).
    */
   uint32_t reserved;
+  /**
+   * 1.40: the cap's opacity, in 0..1: below 1 the cap is screen-door translucent, the cut
+   * body's inside showing through it. 0 -- what a zeroed struct holds -- is 1 (opaque), as
+   * is a 120-byte (1.32) struct; the getter writes the opacity, 1 for an opaque cap or none.
+   */
+  float cap_alpha;
+  /**
+   * 1.40: ignored; write 0 (the getter does).
+   */
+  uint32_t reserved_1_40;
 } CadaclysmViewClipPlane;
+
+/**
+ * A decal (1.40, `cadaclysm_view_show_decal`): an encoded image (PNG, JPEG, WebP or KTX2)
+ * laid on an item's faces, in the item's own coordinates (before its placement).
+ */
+typedef struct CadaclysmViewDecal {
+  /**
+   * `sizeof` the struct as the caller built it.
+   */
+  uint32_t size;
+  /**
+   * The image's bytes, `image_len` of them.
+   */
+  const uint8_t *image;
+  uint32_t image_len;
+  /**
+   * `CADACLYSM_VIEW_DECAL_PLANAR` or `_CYLINDRICAL`.
+   */
+  uint32_t projection;
+  /**
+   * The image's centre (planar), or a point on the axis level with it (cylindrical).
+   */
+  double centre[3];
+  /**
+   * Planar: the image's x. Cylindrical: the axis, the image's y along it.
+   */
+  double right[3];
+  /**
+   * Planar: the image's y (made square to `right`). Cylindrical: from the axis towards the
+   * image's centre.
+   */
+  double up[3];
+  /**
+   * The image's size in model units: across (cylindrical: the arc length at the surface)
+   * and up.
+   */
+  double width;
+  double height;
+  /**
+   * Planar: only surface within `depth / 2` of the image's plane takes it; 0 or less, any.
+   */
+  double depth;
+  /**
+   * `CADACLYSM_VIEW_DECAL_OVERLAY` or `_REPLACE`.
+   */
+  uint32_t mode;
+  /**
+   * How often the image repeats across and up its rectangle; 0 is read as 1.
+   */
+  float repeat[2];
+  /**
+   * NULL: every face takes it; else the `face_count` face numbers (as a pick answers) that do.
+   */
+  const uint32_t *faces;
+  uint32_t face_count;
+} CadaclysmViewDecal;
 
 #ifdef __cplusplus
 extern "C" {
@@ -2516,6 +2690,51 @@ uint32_t cadaclysm_view_show(struct CadaclysmView *view, const CadaclysmScene *s
  * `view` must be NULL or a live view.
  */
 bool cadaclysm_view_remove(struct CadaclysmView *view, uint32_t item);
+
+/**
+ * How many items are shown (1.37): every id a `show` call returned and
+ * `cadaclysm_view_remove` has not taken -- meshes, scenes, solids, lines, curves, points,
+ * glyphs, texts, images, machinings and overlays. What `cadaclysm_view_show_pmi` draws is
+ * its scene's, not counted. 0 for a NULL view, with the reason.
+ *
+ * `view` must be NULL or a live view.
+ */
+uint32_t cadaclysm_view_item_count(const struct CadaclysmView *view);
+
+/**
+ * The items shown (1.37), as `cadaclysm_view_item_count` counts them: their ids in drawing
+ * order -- the order the view keeps them, the scene's items in show order, then the
+ * overlays -- the first `capacity` of them written to `out`. Returns how many there are, so
+ * a `capacity` smaller than that writes only `capacity` ids and a NULL `out` with `capacity`
+ * 0 asks the count. 0 with the reason for a NULL view, or a NULL `out` with a `capacity`.
+ *
+ * `view` must be NULL or a live view; `out` NULL or `capacity` writable `uint32_t`s.
+ */
+uint32_t cadaclysm_view_items(const struct CadaclysmView *view, uint32_t *out, uint32_t capacity);
+
+/**
+ * How the ground grid is laid out (1.37). `axes` 1 marks its two lines through the world
+ * origin. `step` is a fixed step between lines, in model units; 0 is the 1/2/5 step sized to
+ * the model. `extent` is a fixed half-width; with one, the grid is the world's, not the
+ * model's: centred on the world origin, spanning `-extent..=extent` (out to the next multiple
+ * of the step), lying on the world's floor, and never moved by editing, moving or animating
+ * the model. 0 is automatic: centred on the model. `fit` (`CADACLYSM_VIEW_GRID_FIT_STEADY`,
+ * `_FOLLOW` or `_HOLD`) is how an automatic grid keeps up with the model; a fixed `extent`
+ * ignores it. Setting the style again lays an automatic grid anew from the model as it is.
+ * The grid is drawn while the `GRID` layer is on.
+ *
+ * False, changing nothing, with `cadaclysm_view_last_error` naming
+ * `cadaclysm_view_set_grid_style`, for a NULL view, an `axes` that is not 0 or 1, a `step` or
+ * `extent` that is negative, NaN, infinite or past a float, and another `fit`. The render view
+ * library checks the same and then refuses: "draws a fixed grid".
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_set_grid_style(struct CadaclysmView *view,
+                                   uint32_t axes,
+                                   double step,
+                                   double extent,
+                                   uint32_t fit);
 
 /**
  * `CADACLYSM_VIEW_SURFACES_EXACT` or `_TRIANGLES`. False for another value.
@@ -3088,6 +3307,57 @@ uint32_t cadaclysm_view_show_curves(struct CadaclysmView *view,
                                     const float *rgb);
 
 /**
+ * NURBS curves as one curves item (1.36), in `rgb` (NULL: the curves' colour), drawn as
+ * `cadaclysm_view_show_curves` draws: curve `i` has degree `degrees[i]`,
+ * `control_counts[i]` control points (four doubles each, `x y z w`, curve after curve in
+ * `controls`) and `control_counts[i] + degrees[i] + 1` knots (curve after curve in
+ * `knots`). Each is cut into the rational cubic Beziers the core gives -- exact up to degree
+ * 3, fitted cubic pieces above. A pick on it answers the curve's index as `node`, its piece
+ * as `segment` and the curve's parameter at the hit as `t` (`has_t` 1; exact only for an item that is not placed or moved); `pick_rect` answers
+ * each curve once, as a node; `cadaclysm_view_set_curves` refuses it. The item's id, 0 on
+ * failure -- a NULL array, no curves, or a curve refused (`curve i: ...`): degree 0, fewer
+ * control points than `degree + 1`, a value not finite, a weight not positive, knots that
+ * decrease, a curve the core finds invalid.
+ *
+ * The terminal library: drawn as sampled polylines; its picks are faces only (`has_t` 0).
+ *
+ * `view` must be NULL or a live view; `degrees` and `control_counts` NULL or `curve_count`
+ * values; `controls` and `knots` NULL or the counts above; `rgb` NULL or three floats.
+ */
+uint32_t cadaclysm_view_show_nurbs(struct CadaclysmView *view,
+                                   const uint32_t *degrees,
+                                   const uint32_t *control_counts,
+                                   uint32_t curve_count,
+                                   const double *controls,
+                                   const double *knots,
+                                   const float *rgb);
+
+/**
+ * Sketch profiles as one curves item (1.36), in `rgb` (NULL: the curves' colour), drawn as
+ * `cadaclysm_view_show_curves` draws: `beziers` sixteen doubles a Bezier (`x y z w` per
+ * control point), profile after profile, profile `i` owning the next
+ * `profile_bezier_counts[i]` of them, Bezier `k` on its profile's segment `segments[k]`
+ * (`cadaclysm_blacksmith_profile_bezier_segments`). A pick on it answers the profile's index
+ * as `node` and the segment as `segment` (`has_t` 0); `pick_rect` answers each profile once,
+ * as a node; `cadaclysm_view_set_curves` refuses it. The item's id, 0 on failure -- a NULL
+ * array, no profiles, a profile with no Beziers, counts not summing to `bezier_count`, a
+ * value not finite, a weight not positive.
+ *
+ * The terminal library: drawn as sampled polylines; its picks are faces only.
+ *
+ * `view` must be NULL or a live view; `beziers` NULL or `bezier_count * 16` doubles;
+ * `segments` NULL or `bezier_count` values; `profile_bezier_counts` NULL or `profile_count`
+ * values; `rgb` NULL or three floats.
+ */
+uint32_t cadaclysm_view_show_profiles(struct CadaclysmView *view,
+                                      const double *beziers,
+                                      uint32_t bezier_count,
+                                      const uint32_t *segments,
+                                      const uint32_t *profile_bezier_counts,
+                                      uint32_t profile_count,
+                                      const float *rgb);
+
+/**
  * A reference image on a quad in the model: `corners` bottom-left, bottom-right, top-right,
  * top-left; `rgba` `width * height` pixels, rows top first; `opacity` 0..1 (0 in a zeroed
  * struct is 1). Drawn after the opaque geometry, both sides; never picks. The item's id, 0
@@ -3229,7 +3499,9 @@ bool cadaclysm_view_set_node_transforms(struct CadaclysmView *view,
  * and is left out of `cadaclysm_view_frame` and every box the camera fits. It shows only
  * where its layer is also shown. Its node switches (`cadaclysm_view_set_node_visible`) are
  * kept underneath. True where it is shown or hidden now (already so included); false, with
- * "set_item_visible: no item N", where the item is not shown.
+ * "set_item_visible: no item N", where the item is not shown. An overlay
+ * (`cadaclysm_view_show_overlay` and the rest) is hidden and shown the same way: hidden, it
+ * draws nothing and is not picked (since 1.40; before, "no item N").
  *
  * `view` must be NULL or a live view.
  */
@@ -3577,7 +3849,12 @@ size_t cadaclysm_view_timeline_status(const struct CadaclysmView *view,
  * timeline's time, the channels the animation keys on a bound target: translate, rotate and
  * scale composed onto the placement the target had at play (scale on an item only), visible
  * (shown above 0.5), colour, and ghost (x-ray above 0.5). A target with no binding drives
- * nothing; a value track is the host's own. The animation is copied: it is the caller's
+ * nothing; a value track is the host's own. An animation keying a camera (1.38) -- an eye and a
+ * look track on one target, `CADACLYSM_BLACKSMITH_CHANNEL_EYE` and `_LOOK` -- also moves the
+ * view's own camera, with no binding (`count` may be 0): each frame it stands at the eye
+ * looking at the look point, keeping the view's up axis; the first target keying both is the
+ * camera, as `cadaclysm_blacksmith_animation_camera_at` reads it. Removing the track puts back
+ * the camera it had at play. The animation is copied: it is the caller's
  * again, free to change or free, when this returns. The new track's id (1 or more) -- what
  * `cadaclysm_view_timeline_remove` takes -- or 0, with the reason: a NULL animation, a
  * binding with no target, an item not shown, a node past the item's, a target bound twice to
@@ -3770,6 +4047,45 @@ bool cadaclysm_view_aim(struct CadaclysmView *view,
                         uint32_t viewport,
                         const float *direction,
                         const float *up);
+
+/**
+ * Puts viewport `viewport`'s camera at `eye` looking at `target` (three doubles each, world)
+ * (1.40), keeping its kind and projection: an orbit camera -- viewport 0 with no viewports
+ * set -- orbits `target` at the eye's distance, so orbiting, zooming and framing go on from
+ * there, its screen up the scene's up axis (Z, or Y for a Y-up style) as every orbit camera's
+ * is, and a view straight along that axis is held a hundredth of a radian off it; a fly camera
+ * stands at `eye` and its wheel dollies towards `target`; an ortho camera turns to the plane
+ * square to the view, centred on `target`, `up` (three floats; NULL, zero or along the view:
+ * +Y up for a look along Z, else +Z) its screen up, its height kept. `up` is read only by an
+ * ortho camera. What `cadaclysm_view_set_viewport_camera` would need yaw and pitch for, in
+ * the eye-and-target words every host has. False, changing nothing, for a value not finite,
+ * `eye` on `target`, a fixed camera, no such viewport, or a NULL `eye` or `target`. The render
+ * view library refuses it.
+ *
+ * `view` must be NULL or a live view; `eye`, `target` NULL or three doubles each; `up` NULL
+ * or three floats.
+ */
+bool cadaclysm_view_look_at(struct CadaclysmView *view,
+                            uint32_t viewport,
+                            const double *eye,
+                            const double *target,
+                            const float *up);
+
+/**
+ * Viewport `viewport`'s camera in `cadaclysm_view_look_at`'s words (1.40): its eye and what
+ * it looks at (three doubles each, world) and its screen up (three floats, unit) -- an orbit
+ * camera's target, a fly camera's point ahead at the distance of what its wheel dollies
+ * towards, an ortho camera's centre, a fixed camera's eye plus its unit view. Each out may be
+ * NULL. False past the last viewport, outs untouched. The render view library refuses it.
+ *
+ * `view` must be NULL or a live view; `eye_out`, `target_out` NULL or room for three doubles
+ * each; `up_out` NULL or room for three floats.
+ */
+bool cadaclysm_view_looking_at(const struct CadaclysmView *view,
+                               uint32_t viewport,
+                               double *eye_out,
+                               double *target_out,
+                               float *up_out);
 
 /**
  * The point (three floats, world) Alt and the left button orbit viewport `viewport` about;
@@ -4110,14 +4426,16 @@ bool cadaclysm_view_set_snap_points(struct CadaclysmView *view,
 
 /**
  * The angle lock: snaps that land on no point kind are turned about `xyz` (world) onto the
- * nearest multiple of `step_deg` (0 < step <= 180), in the work plane's directions or the
- * plane facing the eye; the answer is `PLANE` with `locked` 1. NULL clears it (`step_deg`
- * then ignored). False, changing nothing, for a point that is not finite or a step out of
+ * nearest multiple of `step`, in radians (0 < step <= π; 15° is 0.2618), in the work plane's
+ * directions or the plane facing the eye; the answer is `PLANE` with `locked` 1. NULL clears
+ * it (`step` then ignored). False, changing nothing, for a point that is not finite or a step out of
  * range. The terminal and render view libraries refuse it. (1.30)
  *
  * `view` must be NULL or a live view; `xyz` NULL or three floats.
  */
-bool cadaclysm_view_set_snap_base(struct CadaclysmView *view, const float *xyz, float step_deg);
+bool cadaclysm_view_set_snap_base(struct CadaclysmView *view,
+                                  const float *xyz,
+                                  float step);
 
 /**
  * A 2D shape over the window, as one item: `shape->beziers` (a blacksmith profile's,
@@ -4213,7 +4531,8 @@ bool cadaclysm_view_stats(struct CadaclysmView *view, struct CadaclysmViewStats 
  * - `PICK`: a pick a click (or double click) asked has landed: `pick`, the same answer
  *   `cadaclysm_view_pick_result` then gives -- both see it, so a host reads either. A host's
  *   own `cadaclysm_view_request_pick` is not queued. 1.30: `pick_segment` and
- *   `pick_distance_px` carry the pick's `segment` and `distance_px`.
+ *   `pick_distance_px` carry the pick's `segment` and `distance_px`; 1.36: `pick_has_t` and
+ *   `pick_t` its `has_t` and `t`.
  * - `SNAP`: with snapping on, a snap the window's input asked has landed -- a hover's
  *   (`clicks` 0) or a click's: `snap`, as `cadaclysm_view_snap_result` gives it. A host's
  *   own `cadaclysm_view_request_snap_in` is not queued. 1.30: `snap` keeps its 1.22 layout
@@ -4307,9 +4626,10 @@ size_t cadaclysm_view_pick_rect(struct CadaclysmView *view,
  * stock. Kept across uploads, removes and surface switches. No upload. False, changing nothing,
  * with `cadaclysm_view_last_error` naming the call and the field, for a NULL view, a slot past
  * the last, a `size` below the 1.31 struct's, a point or normal not finite, a zero normal, a
- * colour component outside 0..1 (where read), a hatch without a cap, an angle not finite, a
+ * colour component outside 0..1 (where read), a `cap_alpha` outside 0..1 or not finite (1.40), a hatch without a cap, an angle not finite, a
  * spacing negative or not finite, or a hatch or outline width negative, not finite or above
- * 100 points. A 96-byte (1.31) struct draws no outline.
+ * 100 points. A 96-byte (1.31) struct draws no outline. 1.40: `cap_alpha` below 1 makes the cap
+ * translucent -- dithered, the cut body's inside showing through -- and 0 is opaque.
  *
  * The terminal library and render-view draw no clip planes: false for a plane, true for NULL.
  *
@@ -4411,6 +4731,66 @@ bool cadaclysm_view_set_viewport_clip_mode(struct CadaclysmView *view,
 uint32_t cadaclysm_view_viewport_clip_mode(const struct CadaclysmView *view, uint32_t viewport);
 
 /**
+ * Draws the PMI of `item`, a scene shown by `cadaclysm_view_show`: every PMI item's
+ * presentation polylines (`cadaclysm_pmi_polyline`) as one line item in `rgb` (NULL: a
+ * drafting blue), drawn on top of the parts, and every item's callout
+ * (`cadaclysm_pmi_callout`) but drawn presentation's (`CADACLYSM_PMI_GRAPHICAL`, whose
+ * callout is its name) as a label: at the item's first polyline's first point, or -- for
+ * an item the file does not draw -- at the area centre of the faces it targets (else the middle
+ * of its edges, else its body's centre). An item tied to nothing and drawn by nothing has no
+ * label. In the document's coordinates, as the scene was shown: a placement set on the scene
+ * item afterwards (`cadaclysm_view_set_placement`) does not move its PMI. Labels draw the
+ * GD&T symbols a callout is written with even where the font lacks them.
+ *
+ * Showing it again replaces what was drawn (a new colour). The number of PMI items the scene
+ * has (0 for a file with none, where nothing is drawn); `CADACLYSM_VIEW_PMI_NONE` on failure --
+ * `item` not a shown scene, a colour not finite, a reader older than PMI -- with the reason.
+ *
+ * `view` must be NULL or a live view; `rgb` NULL or three floats.
+ */
+uint32_t cadaclysm_view_show_pmi(struct CadaclysmView *view, uint32_t item, const float *rgb);
+
+/**
+ * Takes away the PMI `cadaclysm_view_show_pmi` drew for scene `item`, and its highlight. False
+ * where none is drawn for it. Removing the scene item (`cadaclysm_view_remove`) does this too.
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_hide_pmi(struct CadaclysmView *view, uint32_t item);
+
+/**
+ * The PMI item a pick landed on: `picked` and `segment` are a `CadaclysmViewPick`'s `item` and
+ * `segment`. A segment of a scene's PMI lines, its label, or what lights it
+ * (`cadaclysm_view_set_pmi_highlight`) each name that PMI item: its index (as the reader's
+ * `cadaclysm_pmi_*` calls number it) is returned and the scene item is written to `scene`.
+ * `CADACLYSM_VIEW_PMI_NONE`, with `*scene` 0, for anything else -- not an error, so no reason
+ * is set.
+ *
+ * `view` must be NULL or a live view; `scene` NULL or a writable `uint32_t`.
+ */
+uint32_t cadaclysm_view_pmi_at(const struct CadaclysmView *view,
+                               uint32_t picked,
+                               uint32_t segment,
+                               uint32_t *scene);
+
+/**
+ * Lights PMI item `pmi` of scene `item` (whose PMI `cadaclysm_view_show_pmi` drew) in `rgb`
+ * (NULL: orange): the faces and edges it targets, drawn over the part -- the faces as their
+ * triangles, through whatever is in front of them; the edges on top -- and its own polylines
+ * and label. One item of a scene is lit at a time: this replaces the last.
+ * `CADACLYSM_VIEW_PMI_NONE` clears it. Targets a reader cannot place are left unlit: a face
+ * of a part with no B-rep behind its triangles, an edge where the reader does not tie its
+ * edge polylines to edges (`cadaclysm_node_edge_ids`), a body (it lights nothing). False
+ * where no PMI is drawn for `item`, `pmi` is past the last, or a colour is not finite.
+ *
+ * `view` must be NULL or a live view; `rgb` NULL or three floats.
+ */
+bool cadaclysm_view_set_pmi_highlight(struct CadaclysmView *view,
+                                      uint32_t item,
+                                      uint32_t pmi,
+                                      const float *rgb);
+
+/**
  * One camera's picture, drawn offscreen (1.34): `camera` (any `CADACLYSM_VIEW_CAMERA_*` kind,
  * read as `cadaclysm_view_set_viewport_camera` reads it; an orbit camera takes the view's up
  * axis) over the whole `width` x `height` picture, as one viewport of that size would draw it
@@ -4440,6 +4820,175 @@ bool cadaclysm_view_image_of(struct CadaclysmView *view,
                              const float *background,
                              uint8_t *rgba,
                              size_t capacity);
+
+/**
+ * Item `source`'s triangles drawn at each of `count` placements as one new item: one
+ * tessellation on the GPU however many instances draw it (and however many sets are made from
+ * one source), each instance 60 bytes more. `placements` is 16 doubles an instance,
+ * column-major, world from the source's own coordinates (the source's placement is not
+ * applied: the identity draws an instance where the source was shown), an affine map with an
+ * invertible linear part. `rgb` NULL, or three floats an instance: its own colour, a negative
+ * first component for none (the item's colour, `cadaclysm_view_set_colour`, else the source's
+ * own). The source's material and opacity are the instances' (`cadaclysm_view_set_look`).
+ *
+ * The item is an item: removed, hidden, put on a layer, placed (on top of every instance's own
+ * placement), coloured and framed as any; picked, it answers its id, the instance hit as
+ * `node` and the source's face as `face`. It draws triangles only -- not the source's edges,
+ * curves or points, nor its exact surfaces -- cut by the clip planes with no cap. The source
+ * stays shown: hide or remove it if only the instances should draw.
+ *
+ * The item's id; 0 where the view library draws no instances (the terminal and the render
+ * view library), `source` is not shown or has no triangles (an overlay, an image, a text,
+ * points, a stock or an instanced item), a placement is not finite or not invertible.
+ *
+ * `view` must be NULL or a live view; `placements` NULL or `16 * count` doubles; `rgb` NULL or
+ * `3 * count` floats.
+ */
+uint32_t cadaclysm_view_show_instances(struct CadaclysmView *view,
+                                       uint32_t source,
+                                       const double *placements,
+                                       uint32_t count,
+                                       const float *rgb);
+
+/**
+ * Instanced item `item`'s placements and colours replaced, as `cadaclysm_view_show_instances`
+ * takes them: the mesh kept, only the instances written. False where the item is not shown or
+ * is not an instanced item, or a placement does not fit.
+ *
+ * `view` must be NULL or a live view; `placements` NULL or `16 * count` doubles; `rgb` NULL or
+ * `3 * count` floats.
+ */
+bool cadaclysm_view_set_instances(struct CadaclysmView *view,
+                                  uint32_t item,
+                                  const double *placements,
+                                  uint32_t count,
+                                  const float *rgb);
+
+/**
+ * How many instances item `item` draws; -1 where it is not an instanced item (or not shown).
+ *
+ * `view` must be NULL or a live view.
+ */
+int64_t cadaclysm_view_instance_count(const struct CadaclysmView *view, uint32_t item);
+
+/**
+ * Item `item` shaded in `material` (`CADACLYSM_VIEW_MATERIAL_*`, as
+ * `cadaclysm_view_show_solid_faces` takes one) at `opacity` (0..1): any shaded item -- a mesh
+ * (`cadaclysm_view_show_mesh`, which takes no material of its own), a scene, a solid, an
+ * instanced item. The opacity scales the alphas the item was shown with, whatever opacity it
+ * had before. Uploads again, as a show does. False where the item is not shown, is an overlay,
+ * an image, a text or points (not shaded), `material` is not one of the seven, `opacity` is
+ * not in 0..1, or the view library does not shade it (the render view library refuses all but
+ * the default material at full opacity).
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_set_look(struct CadaclysmView *view,
+                             uint32_t item,
+                             uint32_t material,
+                             float opacity);
+
+/**
+ * `decal` laid on item `target`'s faces as a new item: its image a base-colour texture, by its
+ * alpha, in the target's material -- printed over the faces (`CADACLYSM_VIEW_DECAL_OVERLAY`,
+ * clipped to its rectangle and lifted a hair off them) or in place of the target's triangles
+ * it covers (`_REPLACE`: the image repeating, a texel under half alpha a hole). The projection
+ * is in the target's own coordinates; the decal takes the target's placement and follows it,
+ * its visibility and its layer, and goes when the target goes. Built once from the target's
+ * triangles as they are. Picked, it answers its own id, across its holes too.
+ *
+ * The decal's id; 0 where the view library draws no decals (the terminal and the render view
+ * library), `target` is not shown or has no surface (an overlay, an image, a text, points, a
+ * stock, an instanced item or a decal), the struct is NULL or short, the image is empty, the
+ * projection or mode is not one of the constants, a size or axis does not make a rectangle in a
+ * frame, `faces` is given for a target with no faces, or nothing of the target is under the
+ * rectangle facing it.
+ *
+ * `view` must be NULL or a live view; `decal` NULL or a `CadaclysmViewDecal` whose arrays hold
+ * the counts it gives.
+ */
+uint32_t cadaclysm_view_show_decal(struct CadaclysmView *view,
+                                   uint32_t target,
+                                   const struct CadaclysmViewDecal *decal);
+
+/**
+ * Draw item `item`'s triangles through a compiled material, in place of its own colour and
+ * finish: `wgsl` and `reflection` as shadewire writes them for the WGSL target (the reflection
+ * JSON's `contract`, version 1, is read: another version, a model the View does not light --
+ * it lights `open_pbr_surface` and `gltf_pbr` -- or a host function it does not provide is
+ * refused by name), `values` NULL or a JSON object of uniform names to a number or an array of
+ * numbers (`{"radius": 0.3, "base_color": [0.8, 0.1, 0.05]}`). `wgsl` NULL draws the item as
+ * before. Textures are given after, one call each (`cadaclysm_view_set_material_texture`);
+ * until then they sample white.
+ *
+ * The material's opacity (its coverage) times the item's own is a hashed alpha test: a
+ * perforated or cut-out material drops what it does not cover, and the pick falls through
+ * there; still frames average it (`cadaclysm_view_set_samples`). A mesh shown with texture
+ * coordinates gives them to the material; any other item's are a box mapping of its own
+ * coordinates. An instanced item's instances all draw it. Not drawn by the material: per-node
+ * colours and hiding inside the item, x-ray, on-top, exact surfaces (their tessellation draws
+ * it); its edges and curves draw as before.
+ *
+ * False where the item is not shown or has no triangles, the reflection or a value does not
+ * fit, the device refuses the shader, or the view library draws no compiled materials (the
+ * terminal and the render view library refuse by name); the item draws as before then.
+ *
+ * `view` must be NULL or a live view; each string NULL or NUL-terminated.
+ */
+bool cadaclysm_view_set_material(struct CadaclysmView *view,
+                                 uint32_t item,
+                                 const char *wgsl,
+                                 const char *reflection,
+                                 const char *values);
+
+/**
+ * One uniform of item `item`'s material set to `count` floats (as many as its type has: 1 for
+ * a float, an integer or a boolean, 3 for a colour3): the material's pipeline kept, only its
+ * block written -- what a slider drives. False where the item has no material, or the material
+ * has no uniform `name` (the error names those it has) or takes another count.
+ *
+ * `view` must be NULL or a live view; `name` NUL-terminated; `value` `count` floats.
+ */
+bool cadaclysm_view_set_material_value(struct CadaclysmView *view,
+                                       uint32_t item,
+                                       const char *name,
+                                       const float *value,
+                                       uint32_t count);
+
+/**
+ * One texture of item `item`'s material given an encoded image (PNG, JPEG, WebP or KTX2,
+ * `len` bytes), by the reflection's `file` for it or its index written as a number (`"0"`):
+ * replacing an image given it before. Bound as stored (the material converts its colour space),
+ * mipmapped, at most 4096 texels a side. False where the item has no material, the material has
+ * no such texture, or the image does not decode: the material is kept as it was.
+ *
+ * `view` must be NULL or a live view; `name` NUL-terminated; `bytes` `len` bytes.
+ */
+bool cadaclysm_view_set_material_texture(struct CadaclysmView *view,
+                                         uint32_t item,
+                                         const char *name,
+                                         const uint8_t *bytes,
+                                         size_t len);
+
+/**
+ * How many frames a resting view and an image average (at most 256): each frame draws its own
+ * hashed alpha threshold and, past the first, its own sub-pixel offset, so translucency
+ * converges to the exact blend and the edges are anti-aliased. 0 (the default): 16 where
+ * something is translucent (a part, a cap, a material's coverage), one where nothing is. While
+ * the view moves every frame is the first: a grain that rides on the surfaces. False above
+ * 256, or where the view library draws no averaged stills (the terminal and the render view
+ * library).
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_set_samples(struct CadaclysmView *view, uint32_t samples);
+
+/**
+ * The frames set by `cadaclysm_view_set_samples` (0: automatic); 0 for a NULL view.
+ *
+ * `view` must be NULL or a live view.
+ */
+uint32_t cadaclysm_view_samples(const struct CadaclysmView *view);
 
 #ifdef __cplusplus
 }  // extern "C"

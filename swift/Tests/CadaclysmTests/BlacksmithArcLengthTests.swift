@@ -30,7 +30,7 @@ final class BlacksmithArcLengthTests: XCTestCase {
     func testACylinderRimAQuarterOfTheWayRound() throws {
         let cylinder = try Solid.cylinder(2.5, 4)
         var circles = 0
-        for edge in try cylinder.edges where edge.kind == "circle" {
+        for edge in try cylinder.edgeRows where edge.kind == "circle" {
             let curve = try XCTUnwrap(edge.curve)
             let start = try cylinder.edgePointAtLength(edge.index, 0)
             XCTAssertEqual(start.parameter, curve.t0, accuracy: 1e-12)
@@ -57,7 +57,7 @@ final class BlacksmithArcLengthTests: XCTestCase {
     func testAnOpenEdgeDividesEndToEnd() throws {
         let cuboid = try Solid.cuboid(2, 3, 4)
         var checked = false
-        for edge in try cuboid.edges where edge.kind == "line" {
+        for edge in try cuboid.edgeRows where edge.kind == "line" {
             guard abs(try cuboid.edgeLength(edge.index).length - 4) < 1e-9 else { continue }
             let curve = try XCTUnwrap(edge.curve)
             let five = try cuboid.edgeDivideByCount(edge.index, 4)
@@ -106,7 +106,7 @@ final class BlacksmithArcLengthTests: XCTestCase {
 
     func testRefusalsNameTheirCall() throws {
         let cylinder = try Solid.cylinder(2.5, 4)
-        let rim = try XCTUnwrap(try cylinder.edges.first { $0.kind == "circle" }).index
+        let rim = try XCTUnwrap(try cylinder.edgeRows.first { $0.kind == "circle" }).index
         func check(_ call: String, _ contains: String? = nil, _ body: () throws -> Void) {
             let message = refusal(body)
             XCTAssertTrue(message?.hasPrefix("\(call): ") ?? false, message ?? "\(call): no error")
@@ -116,7 +116,7 @@ final class BlacksmithArcLengthTests: XCTestCase {
         }
         check("edge_point_at_length") { _ = try cylinder.edgePointAtLength(rim, -1) }
         check("edge_point_at_length") { _ = try cylinder.edgePointAtLength(rim, 100) }
-        let count = try cylinder.edges.count
+        let count = try cylinder.edgeRows.count
         check("edge_point_at_length") { _ = try cylinder.edgePointAtLength(count, 1) }
         check("edge_divide_by_count", "not at least 1") { _ = try cylinder.edgeDivideByCount(rim, 0) }
         check("edge_divide_by_count", "not at most 1000000") { _ = try cylinder.edgeDivideByCount(rim, 1_000_001) }
@@ -136,7 +136,7 @@ final class BlacksmithArcLengthTests: XCTestCase {
         XCTAssertEqual(try slot.pointAtLength(5, 0), standard)
         XCTAssertEqual(try slot.pointAtLength(5, -1), standard)
         let cylinder = try Solid.cylinder(2.5, 4)
-        let rim = try XCTUnwrap(try cylinder.edges.first { $0.kind == "circle" }).index
+        let rim = try XCTUnwrap(try cylinder.edgeRows.first { $0.kind == "circle" }).index
         XCTAssertEqual(try cylinder.edgePointAtLength(rim, 3, 0), try cylinder.edgePointAtLength(rim, 3))
         XCTAssertEqual(try cylinder.edgeDivideByCount(rim, 4, -1), try cylinder.edgeDivideByCount(rim, 4))
     }

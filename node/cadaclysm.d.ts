@@ -1,6 +1,22 @@
 /// <reference types="node" />
-import type { ShowOptions, Camera } from './cadaclysm_view';
+import type { ShowOptions, Camera } from './cadaclysm_view.js';
 /** The cadaclysm C ABI for Node.js. See cadaclysm.js for the semantics. */
+
+export interface LoadOptions {
+  /** 'auto' (default): native in Node when the platform library is found, else wasm. */
+  backend?: 'auto' | 'native' | 'wasm';
+  /** A wasm package's module (`await import('@cadaclysm/wasm-kernel')`); Node only: defaults to `@cadaclysm/wasm`; a browser must pass it. */
+  wasm?: object;
+  /** The license's text, a path (Node) or a URL. */
+  license?: string | URL;
+  /** Node: a directory or file holding the native library, searched first. */
+  library?: string;
+  /** Browser: the files paths name, by base name; writes land here too. */
+  files?: Map<string, Uint8Array | string>;
+}
+export class LoadError extends Error {}
+/** Bind the backend. Call once, and await it, before anything else. */
+export function load(options?: LoadOptions): Promise<{ kind: 'native' | 'wasm' }>;
 
 // `Symbol.dispose` (explicit resource management) is TS >= 5.2 and needs the
 // `esnext.disposable` lib; this shim lets `[Symbol.dispose]` type-check under
@@ -20,7 +36,7 @@ export type ValueKind = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 export interface Tolerances { readonly absolute: number | null; readonly angular: number | null }
 export declare const ValueKind: { readonly NONE: 0; readonly TEXT: 1; readonly INTEGER: 2; readonly REAL: 3; readonly BOOLEAN: 4; readonly LIST: 5; readonly REFERENCE: 6 };
 
-/** front back left right top bottom iso, `[azimuth, elevation]` degrees each. */
+/** front back left right top bottom iso, `[azimuth, elevation]` radians each. */
 export type SvgViewName = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso';
 export declare const SvgView: Readonly<Record<SvgViewName, readonly [number, number]>>;
 
@@ -28,13 +44,13 @@ export declare const SvgView: Readonly<Record<SvgViewName, readonly [number, num
 export interface SvgOptions {
   /** Fills `azimuth`/`elevation` unless they are set directly. Default 'iso'. */
   view?: SvgViewName;
-  /** Degrees about the up axis from +X, overriding `view`'s. -90 looks from -Y, the front. */
+  /** Radians about the up axis from +X, overriding `view`'s. -π/2 looks from -Y, the front. */
   azimuth?: number | null;
-  /** Degrees above the horizon, overriding `view`'s. */
+  /** Radians above the horizon, overriding `view`'s. */
   elevation?: number | null;
   /** 'y' or 'z'; null keeps the scene's own convention (`Convention.UNITY`/`Convention.Y_UP` give 'y', every other 'z'). */
   up?: 'y' | 'z' | null;
-  /** Vertical field of view in degrees; 0 (the default) is orthographic. */
+  /** Vertical field of view in radians; 0 (the default) is orthographic. */
   fov?: number;
   /** The page's viewBox, page units; 0 is 1000. */
   width?: number;
@@ -71,7 +87,7 @@ export function svgOptionsDefaults(): Required<Pick<SvgOptions, 'view' | 'fov' |
   & Pick<SvgOptions, 'azimuth' | 'elevation' | 'up' | 'background'>;
 
 export function libraryPath(): string;
-/** Which library this is: `'full'`, `'kernel-reader'` or `'reader'`; `'reader'` for the separate `cadaclysm_capi`. */
+/** Which library this is: `'full'`, `'kernel'` or `'formats'`; `'reader'` for the separate `cadaclysm_capi` of earlier releases. */
 export function flavour(): string;
 /** The features the library was built with, comma-separated; `''` for the separate `cadaclysm_capi`. */
 export function features(): string;
@@ -99,6 +115,8 @@ export interface OpenOptions {
   lightmapResolution?: number;
   /** Recognize every B-rep body (`Node.brep`) at this tolerance, as `Brep.recognize` would; 0 (the default) is off, 1e-6 the usual ask. Meshes are unchanged. */
   recognizeTolerance?: number;
+  /** Heal every B-rep body (`Node.brep`) through this pipeline -- the kernel's `Solid.process` steps, as JSON text or arrays and objects; null (the default) is off. Bad steps refuse the open; a body a step refuses is handed out as read. Meshes are unchanged. */
+  heal?: string | object[] | { name?: string; steps: object[] } | null;
 }
 export interface OpenMemoryOptions extends OpenOptions { name?: string }
 export type Bytes = Buffer | Uint8Array | ArrayBuffer | string;
@@ -519,6 +537,54 @@ export class WorkTime {
   pattern: Recurrence | null;
 }
 
+/** One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note
+ *  or surface finish, or drawn presentation. From `Scene.pmi()`; outlives the scene. */
+export class Pmi {
+  private constructor();
+  readonly index: number;
+  readonly kind: 'datum' | 'datum_target' | 'dimension' | 'tolerance' | 'note' | 'surface_finish' | 'graphical';
+  readonly type: string; readonly name: string; readonly label: string; readonly text: string; readonly callout: string;
+  readonly value: number | null; readonly lower: number | null; readonly upper: number | null;
+  readonly fit: string;
+  readonly modifiers: string[];
+  readonly datums: [string, string[]][];
+  readonly targets: [number, 'face' | 'edge' | 'body', number, number][];
+  readonly polylines: [number, number, number][][];
+  /** A per-unit tolerance's unit: a length, a square's side, a rectangle's first side or a
+   *  circle's diameter; null for a zone over the whole feature. */
+  readonly unitSize: number | null;
+  /** A rectangular unit area's second side; null otherwise. */
+  readonly unitSecondSize: number | null;
+  /** `''` per unit length (or no unit), else the unit area's shape. */
+  readonly unitArea: '' | 'square' | 'rectangular' | 'circular';
+}
+
+/** One saved view of the file: a named camera and the PMI items it shows. From
+ *  `Scene.pmiViews()`; outlives the scene. Lengths in document units. */
+export class PmiView {
+  private constructor();
+  readonly index: number;
+  readonly name: string;
+  readonly eye: [number, number, number];
+  /** The unit vector the camera looks along. */
+  readonly direction: [number, number, number];
+  /** The unit vector up on the screen. */
+  readonly up: [number, number, number];
+  /** True for a central projection, false for a parallel one. */
+  readonly perspective: boolean;
+  readonly viewPlaneDistance: number;
+  readonly windowWidth: number;
+  readonly windowHeight: number;
+  /** The clipping planes' distances from the eye; null where the view does not clip. */
+  readonly frontClip: number | null;
+  readonly backClip: number | null;
+  /** The section planes the view cuts the model with, each a point on it and its unit normal:
+   *  the model is shown only behind every one, on the side each normal points away from. */
+  readonly clipPlanes: { point: [number, number, number]; normal: [number, number, number] }[];
+  /** Indices into `Scene.pmi()` of the items the view shows, ascending. */
+  readonly items: number[];
+}
+
 /** When work happens (`IfcWorkCalendar`). From `Scene.calendars()` or `Task.calendar`. */
 export class WorkCalendar {
   private constructor();
@@ -672,6 +738,9 @@ export class Scene {
   schedules(): WorkSchedule[];
   /** The file's IFC work calendars, in file order. Empty for a file that records none. */
   calendars(): WorkCalendar[];
+  pmi(): Pmi[];
+  /** The file's saved views, in file order; empty for a file that carries none. */
+  pmiViews(): PmiView[];
   /** The link the file declares as the mechanism's base, or null when it declares none. */
   readonly base: Link | null;
   /** The mechanism posed by `values` ([Joint, sequence of numbers] rows, or `StateValue`s), with `ground` held fixed. */

@@ -303,7 +303,7 @@ pub fn library_path() -> Result<PathBuf> {
     }
 }
 
-/// Which library this is: `"full"`, `"kernel-reader"` or `"reader"` for a flavour of the single
+/// Which library this is: `"full"`, `"kernel"` or `"formats"` for a flavour of the single
 /// library, `"reader"` for the separate `cadaclysm_capi` of earlier releases. Loads the
 /// library if nothing has yet.
 pub fn flavour() -> Result<String> {
@@ -1817,7 +1817,7 @@ impl FemMesh {
         self.view.from_mesh
     }
 
-    /// The smallest interior angle of any triangle, in degrees. There is always one: a
+    /// The smallest interior angle of any triangle, in radians. There is always one: a
     /// body that meshed to no triangles is a refusal, not a mesh.
     pub fn min_angle(&self) -> f64 {
         self.view.min_angle
@@ -3669,6 +3669,111 @@ impl WorkCalendar<'_> {
     }
 }
 
+/// One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note or
+/// surface finish, or drawn presentation that presents none of them. From [`Scene::pmi`];
+/// copied out of the scene when that is read, so it holds no borrow and outlives the scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pmi {
+    /// Its position in [`Scene::pmi`].
+    pub index: u32,
+    /// `"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`, `"surface_finish"`
+    /// or `"graphical"`.
+    pub kind: String,
+    /// A tolerance's class (`"flatness"`, `"position"`, ...) or a dimension's (`"diameter"`,
+    /// `"linear_distance"`, ...); `""` where the kind has no subtype. Python's `type`.
+    pub type_name: String,
+    /// The file's own name for it, `""` where it gives none.
+    pub name: String,
+    /// A datum's letter (`"A"`) or a datum target's id (`"A1"`); `""` otherwise.
+    pub label: String,
+    /// A note's text, or anything else the file says about the item in words.
+    pub text: String,
+    /// The item as a drawing writes it, with the standard symbols.
+    pub callout: String,
+    /// A dimension's nominal or a tolerance's zone, in document length units (radians for an
+    /// angular dimension); `None` where the file gives none.
+    pub value: Option<f64>,
+    /// A dimension's signed deviation below the nominal, or `None`.
+    pub lower: Option<f64>,
+    /// A dimension's signed deviation above the nominal, or `None`.
+    pub upper: Option<f64>,
+    /// A limits-and-fits class (`"H7"`, `"g6"`), `""` where there is none.
+    pub fit: String,
+    /// Its modifiers: `"M"`, `"L"`, `"P"`, ... and words for the rest (`"all_around"`, ...).
+    pub modifiers: Vec<String>,
+    /// A tolerance's datum reference frame in compartment order: (label, modifiers).
+    pub datums: Vec<(String, Vec<String>)>,
+    /// What it annotates, sorted and without repeats.
+    pub targets: Vec<PmiTarget>,
+    /// Its drawn presentation, polylines of points in the document's coordinates.
+    pub polylines: Vec<Vec<[f64; 3]>>,
+    /// A per-unit tolerance's unit, in document length units: the length the zone holds over,
+    /// or, per unit area, a square's side, a rectangle's first side, a circle's diameter;
+    /// `None` for a zone over the whole feature. The callout writes it after the zone
+    /// (`"⏥ 0.05/25×25"`).
+    pub unit_size: Option<f64>,
+    /// A rectangular unit area's second side, or `None`.
+    pub unit_second_size: Option<f64>,
+    /// `""` for a unit length (or no unit), else `"square"`, `"rectangular"` or `"circular"`.
+    pub unit_area: String,
+}
+
+/// One saved view of the file: a named camera and the PMI items it shows. From
+/// [`Scene::pmi_views`]; copied out of the scene when that is read, so it holds no borrow and
+/// outlives the scene.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmiView {
+    /// Its position in [`Scene::pmi_views`].
+    pub index: u32,
+    /// The file's name for it.
+    pub name: String,
+    /// Where the camera stands, in document coordinates.
+    pub eye: [f64; 3],
+    /// The unit vector the camera looks along.
+    pub direction: [f64; 3],
+    /// The unit vector up on the screen.
+    pub up: [f64; 3],
+    /// True for a central projection, false for a parallel one.
+    pub perspective: bool,
+    /// From the eye to the view plane, in document length units.
+    pub view_plane_distance: f64,
+    /// The view window's width on the view plane.
+    pub window_width: f64,
+    /// The view window's height on the view plane.
+    pub window_height: f64,
+    /// The front clipping plane's distance from the eye, `None` where the view does not clip.
+    pub front_clip: Option<f64>,
+    /// The back clipping plane's distance from the eye, `None` where the view does not clip.
+    pub back_clip: Option<f64>,
+    /// The section planes the view cuts the model with: it is shown only behind every one.
+    /// Empty for a view that does not cut.
+    pub clip_planes: Vec<PmiClipPlane>,
+    /// The indices into [`Scene::pmi`] of the items the view shows, ascending.
+    pub items: Vec<u32>,
+}
+
+/// A saved view's section plane ([`PmiView::clip_planes`]): a point on it and its unit
+/// normal, in document coordinates. The view keeps the model on the side the normal points
+/// away from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PmiClipPlane {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+}
+
+/// One element a [`Pmi`] annotates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct PmiTarget {
+    /// The node's index (see [`Scene::node`]).
+    pub node: u32,
+    /// `"face"`, `"edge"` or `"body"`.
+    pub element: &'static str,
+    /// The face's position among the node's B-rep faces, the B-rep's id for the edge, 0 for the body.
+    pub index: u32,
+    /// 0, or 1 for the second side of a location dimension, which runs from side 0 to side 1.
+    pub side: u32,
+}
+
 /// A sequence between two tasks of one schedule (`IfcRelSequence`). From
 /// [`WorkSchedule::links`].
 #[derive(Clone, Debug)]
@@ -4491,38 +4596,39 @@ pub enum Up {
 }
 
 /// One of the seven camera angles [`SvgOptions::view`] understands -- the same table
-/// `cadaclysm_view.VIEWS` gives Python's `show()` and `svg()` both. Degrees
+/// `cadaclysm_view.VIEWS` gives Python's `show()` and `svg()` both. Radians
 /// (azimuth, elevation): [`SvgView::angles`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum SvgView {
-    /// (-90, 0) -- looking from -Y.
+    /// (-π/2, 0) -- looking from -Y.
     Front,
-    /// (90, 0) -- looking from +Y.
+    /// (π/2, 0) -- looking from +Y.
     Back,
-    /// (180, 0) -- looking from -X.
+    /// (π, 0) -- looking from -X.
     Left,
     /// (0, 0) -- looking from +X.
     Right,
-    /// (-90, 90) -- looking straight down.
+    /// (-π/2, π/2) -- looking straight down.
     Top,
-    /// (-90, -90) -- looking straight up.
+    /// (-π/2, -π/2) -- looking straight up.
     Bottom,
-    /// (-50, 28) -- the viewer's own default angle.
+    /// (-50°, 28°) in radians -- the viewer's own default angle.
     #[default]
     Iso,
 }
 
 impl SvgView {
-    /// This view's (azimuth, elevation) in degrees.
-    fn angles(self) -> (f64, f64) {
+    /// This view's (azimuth, elevation) in radians.
+    pub(crate) fn angles(self) -> (f64, f64) {
+        use std::f64::consts::{FRAC_PI_2, PI};
         match self {
-            SvgView::Front => (-90.0, 0.0),
-            SvgView::Back => (90.0, 0.0),
-            SvgView::Left => (180.0, 0.0),
+            SvgView::Front => (-FRAC_PI_2, 0.0),
+            SvgView::Back => (FRAC_PI_2, 0.0),
+            SvgView::Left => (PI, 0.0),
             SvgView::Right => (0.0, 0.0),
-            SvgView::Top => (-90.0, 90.0),
-            SvgView::Bottom => (-90.0, -90.0),
-            SvgView::Iso => (-50.0, 28.0),
+            SvgView::Top => (-FRAC_PI_2, FRAC_PI_2),
+            SvgView::Bottom => (-FRAC_PI_2, -FRAC_PI_2),
+            SvgView::Iso => (-50f64.to_radians(), 28f64.to_radians()),
         }
     }
 }
@@ -4541,16 +4647,16 @@ pub struct SvgOptions {
     /// front back left right top bottom iso -- fills `azimuth`/`elevation` unless they
     /// are set directly. Default [`SvgView::Iso`].
     pub view: SvgView,
-    /// Degrees about the up axis from +X, overriding `view`'s: -90 looks from -Y, the
+    /// Radians about the up axis from +X, overriding `view`'s: -π/2 looks from -Y, the
     /// front. `None` keeps `view`'s own.
     pub azimuth: Option<f64>,
-    /// Degrees above the horizon, overriding `view`'s. `None` keeps `view`'s own.
+    /// Radians above the horizon, overriding `view`'s. `None` keeps `view`'s own.
     pub elevation: Option<f64>,
     /// `None` keeps the scene's own convention -- [`Up::Y`] for
     /// [`Convention::Unity`]/[`Convention::YUp`], [`Up::Z`] otherwise (and always
     /// [`Up::Z`] over the kernel, a solid carrying no convention of its own).
     pub up: Option<Up>,
-    /// Vertical field of view in degrees; 0 (the default) is orthographic.
+    /// Vertical field of view in radians; 0 (the default) is orthographic, else 1° to 179°.
     pub fov: f64,
     /// The page's viewBox width and height, page units; 0 is 1000.
     pub width: f64,
@@ -4976,6 +5082,100 @@ impl Scene {
         }
     }
 
+    /// The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+    /// presentation -- in the reader's order; empty for a file that carries none.
+    pub fn pmi(&self) -> Vec<Pmi> {
+        let (api, h) = (self.api, self.raw());
+        let count = unsafe { (api.cadaclysm_pmi_count)(h) };
+        let number = |v: f64| (!v.is_nan()).then_some(v);
+        (0..count)
+            .map(|i| unsafe {
+                let modifiers =
+                    (0..(api.cadaclysm_pmi_modifier_count)(h, i)).map(|m| text((api.cadaclysm_pmi_modifier)(h, i, m))).collect();
+                let datums = (0..(api.cadaclysm_pmi_datum_count)(h, i))
+                    .map(|d| {
+                        let joined = text((api.cadaclysm_pmi_datum_modifiers)(h, i, d));
+                        let modifiers = if joined.is_empty() { Vec::new() } else { joined.split(',').map(str::to_string).collect() };
+                        (text((api.cadaclysm_pmi_datum_label)(h, i, d)), modifiers)
+                    })
+                    .collect();
+                let targets = (0..(api.cadaclysm_pmi_target_count)(h, i))
+                    .filter_map(|k| {
+                        let (mut node, mut element, mut index, mut side) = (0u32, 0u32, 0u32, 0u32);
+                        (api.cadaclysm_pmi_target)(h, i, k, &mut node, &mut element, &mut index, &mut side).then_some(())?;
+                        let element = ["face", "edge", "body"].get(element as usize)?;
+                        Some(PmiTarget { node, element, index, side })
+                    })
+                    .collect();
+                let polylines = (0..(api.cadaclysm_pmi_polyline_count)(h, i))
+                    .map(|p| {
+                        let n = (api.cadaclysm_pmi_polyline)(h, i, p, std::ptr::null_mut(), 0);
+                        let mut points = vec![[0f64; 3]; n as usize];
+                        if n > 0 {
+                            (api.cadaclysm_pmi_polyline)(h, i, p, points.as_mut_ptr().cast::<f64>(), n);
+                        }
+                        points
+                    })
+                    .collect();
+                Pmi {
+                    index: i,
+                    kind: text((api.cadaclysm_pmi_kind_name)(h, i)),
+                    type_name: text((api.cadaclysm_pmi_type)(h, i)),
+                    name: text((api.cadaclysm_pmi_name)(h, i)),
+                    label: text((api.cadaclysm_pmi_label)(h, i)),
+                    text: text((api.cadaclysm_pmi_text)(h, i)),
+                    callout: text((api.cadaclysm_pmi_callout)(h, i)),
+                    value: number((api.cadaclysm_pmi_value)(h, i)),
+                    lower: number((api.cadaclysm_pmi_lower)(h, i)),
+                    upper: number((api.cadaclysm_pmi_upper)(h, i)),
+                    fit: text((api.cadaclysm_pmi_fit)(h, i)),
+                    modifiers,
+                    datums,
+                    targets,
+                    polylines,
+                    unit_size: number((api.cadaclysm_pmi_unit_size)(h, i)),
+                    unit_second_size: number((api.cadaclysm_pmi_unit_second_size)(h, i)),
+                    unit_area: text((api.cadaclysm_pmi_unit_area)(h, i)),
+                }
+            })
+            .collect()
+    }
+
+    /// The file's saved views -- named cameras, each showing some of [`Scene::pmi`] -- in the
+    /// file's order; empty for a file that carries none.
+    pub fn pmi_views(&self) -> Vec<PmiView> {
+        let (api, h) = (self.api, self.raw());
+        let count = unsafe { (api.cadaclysm_pmi_view_count)(h) };
+        let number = |v: f64| (!v.is_nan()).then_some(v);
+        (0..count)
+            .map(|v| unsafe {
+                let mut c = [f64::NAN; 14];
+                (api.cadaclysm_pmi_view_camera)(h, v, c.as_mut_ptr());
+                PmiView {
+                    index: v,
+                    name: text((api.cadaclysm_pmi_view_name)(h, v)),
+                    eye: [c[0], c[1], c[2]],
+                    direction: [c[3], c[4], c[5]],
+                    up: [c[6], c[7], c[8]],
+                    perspective: (api.cadaclysm_pmi_view_perspective)(h, v) == 1,
+                    view_plane_distance: c[9],
+                    window_width: c[10],
+                    window_height: c[11],
+                    front_clip: number(c[12]),
+                    back_clip: number(c[13]),
+                    clip_planes: (0..(api.cadaclysm_pmi_view_clip_plane_count)(h, v))
+                        .map_while(|k| {
+                            let mut p = [f64::NAN; 6];
+                            (api.cadaclysm_pmi_view_clip_plane)(h, v, k, p.as_mut_ptr())
+                                .then_some(PmiClipPlane { point: [p[0], p[1], p[2]], normal: [p[3], p[4], p[5]] })
+                        })
+                        .collect(),
+                    items: (0..(api.cadaclysm_pmi_view_item_count)(h, v)).map(|k| (api.cadaclysm_pmi_view_item)(h, v, k)).collect(),
+                }
+            })
+            .collect()
+    }
+
     /// The file's work calendars -- see [`WorkCalendar`]. Empty where the file records none.
     pub fn calendars(&self) -> Vec<WorkCalendar<'_>> {
         let count = unsafe { (self.api.cadaclysm_calendar_count)(self.raw()) };
@@ -5319,6 +5519,9 @@ impl Scene {
 /// A schema path as a C string, and the one-entry array pointing at it.
 type HeldSchema = Option<(CString, [*const c_char; 1])>;
 
+/// What the ABI's struct points into: the schema, and the heal steps' C string.
+type Held = (HeldSchema, Option<CString>);
+
 /// How to open a file: the space to read it into, an extra schema, per-vertex colours.
 ///
 /// ```no_run
@@ -5335,6 +5538,7 @@ pub struct OpenOptions {
     name: Option<String>,
     lightmap_resolution: u32,
     recognize_tolerance: f64,
+    heal: Option<String>,
 }
 
 impl OpenOptions {
@@ -5355,6 +5559,18 @@ impl OpenOptions {
     /// usual ask. Meshes are unchanged. A negative, NaN or infinite tolerance makes `open` fail.
     pub fn recognize_tolerance(mut self, tolerance: f64) -> OpenOptions {
         self.recognize_tolerance = tolerance;
+        self
+    }
+
+    /// Heal every B-rep body the scene hands out ([`Node::brep`]) through this pipeline, the
+    /// same JSON steps as [`Solid::process`](crate::blacksmith::Solid::process): a list of
+    /// `{"op": ..., parameters}` records (or `{"name": ..., "steps": [...]}`), `op` one of `sew`,
+    /// `heal`, `recognize`, `convert_to_nurbs`, `convert_to_revolution` and `restrict_bsplines`.
+    /// Done after [`recognize_tolerance`](Self::recognize_tolerance)'s recognition where both are
+    /// set; meshes are unchanged. A body a step refuses is handed out as read. Text that does not
+    /// parse, an unknown operator or parameter makes `open` fail. `None` (the default) is off.
+    pub fn heal(mut self, steps: Option<&str>) -> OpenOptions {
+        self.heal = steps.map(str::to_string);
         self
     }
 
@@ -5395,7 +5611,11 @@ impl OpenOptions {
 
     /// The ABI's struct, and the schema string it points into -- which must outlive
     /// the call it is passed to.
-    fn raw(&self) -> Result<(sys::CadaclysmOpenOptions, HeldSchema)> {
+    fn raw(&self) -> Result<(sys::CadaclysmOpenOptions, Held)> {
+        let heal = match &self.heal {
+            Some(steps) => Some(c_string("heal", steps)?),
+            None => None,
+        };
         let held = match &self.schema {
             Some(schema) => {
                 let encoded = c_path(schema)?;
@@ -5421,8 +5641,9 @@ impl OpenOptions {
             pick_user: std::ptr::null_mut(),
             lightmap_resolution: self.lightmap_resolution,
             recognize_tolerance: self.recognize_tolerance,
+            heal: heal.as_ref().map_or(std::ptr::null(), |text| text.as_ptr()),
         };
-        Ok((options, held))
+        Ok((options, (held, heal)))
     }
 
     fn scene(&self, api: &'static Api, pointer: *mut sys::CadaclysmScene, path: PathBuf, what: &str) -> Result<Scene> {
@@ -5453,7 +5674,7 @@ impl OpenOptions {
         let api = api()?;
         let c_path = c_path(path)?;
         let (mut options, held) = self.raw()?;
-        if let Some((_, array)) = &held {
+        if let (Some((_, array)), _) = &held {
             options.schemas = array.as_ptr();
             options.schema_count = 1;
         }
@@ -5470,7 +5691,7 @@ impl OpenOptions {
         let api = api()?;
         let c_format = c_string("format", format)?;
         let (mut options, held) = self.raw()?;
-        if let Some((_, array)) = &held {
+        if let (Some((_, array)), _) = &held {
             options.schemas = array.as_ptr();
             options.schema_count = 1;
         }
@@ -5578,6 +5799,80 @@ pub fn resolve_schema(model: impl AsRef<Path>, schema: impl AsRef<Path>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A NIST PMI fixture: this checkout's `steptools-fixtures/nist-pmi`, else the main
+    /// checkout's a worktree's `.git` file leads to; `None` (a skip) where neither has it.
+    pub(crate) fn nist_fixture(name: &str) -> Option<std::path::PathBuf> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../..");
+        let direct = root.join("steptools-fixtures/nist-pmi").join(name);
+        if direct.exists() {
+            return Some(direct);
+        }
+        let git = std::fs::read_to_string(root.join(".git")).ok()?;
+        let gitdir = root.join(git.split("gitdir:").nth(1)?.trim());
+        let common = gitdir.join(std::fs::read_to_string(gitdir.join("commondir")).ok()?.trim());
+        let main = common.join("../steptools-fixtures/nist-pmi").join(name);
+        main.exists().then_some(main)
+    }
+
+    /// NIST CTC-02's saved views MBD_A..MBD_C, and CTC-03's one per-unit flatness: Python's
+    /// test_ctc_01_has_its_saved_view and test_a_per_unit_flatness_reads_its_unit.
+    #[test]
+    fn saved_views_and_a_per_unit_tolerance() {
+        let Some(path) = nist_fixture("nist_ctc_02_asme1_ap242-e2.stp") else {
+            eprintln!("skipped: the NIST fixtures are not in this checkout");
+            return;
+        };
+        let scene = match open(&path) {
+            Ok(scene) => scene,
+            Err(err) => {
+                eprintln!("skipped: {err} (no library)");
+                return;
+            }
+        };
+        let views = scene.pmi_views();
+        assert_eq!(views.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["MBD_A", "MBD_B", "MBD_C"]);
+        let a = &views[0];
+        let expected = [-0.654409268984157, 0.618304471791372, 0.435256348409089];
+        assert!(a.direction.iter().zip(expected).all(|(x, y)| (x - y).abs() < 1e-9), "{:?}", a.direction);
+        assert!((a.view_plane_distance - 1661.47497558594).abs() < 1e-6, "{}", a.view_plane_distance);
+        assert!(!a.perspective && a.window_width > 0.0 && a.window_height > 0.0);
+        let dot = |p: [f64; 3], q: [f64; 3]| p[0] * q[0] + p[1] * q[1] + p[2] * q[2];
+        assert!((dot(a.up, a.up) - 1.0).abs() < 1e-9 && dot(a.direction, a.up).abs() < 1e-9);
+        let pmi = scene.pmi();
+        let shown = &views[2].items;
+        assert!(shown.windows(2).all(|w| w[0] < w[1]), "ascending: {shown:?}");
+        assert!(shown.iter().any(|&i| pmi[i as usize].callout == "\u{23e5} 0.05"), "MBD_C shows the flatness 0.05");
+        assert!(pmi.iter().all(|p| p.unit_size.is_none() && p.unit_second_size.is_none() && p.unit_area.is_empty()));
+        let Some(path) = nist_fixture("nist_ctc_03_asme1_ap242-e2.stp") else { return };
+        let per: Vec<Pmi> = open(&path).unwrap().pmi().into_iter().filter(|p| p.unit_size.is_some()).collect();
+        assert_eq!(per.iter().map(|p| p.callout.as_str()).collect::<Vec<_>>(), ["\u{23e5} 0.127/6.35\u{d7}6.35"]);
+        assert_eq!(per[0].unit_area, "rectangular");
+        assert!((per[0].unit_size.unwrap() - 6.35).abs() < 1e-9 && (per[0].unit_second_size.unwrap() - 6.35).abs() < 1e-9);
+    }
+
+    /// NIST FTC-11's section view MBD_B: one plane through the origin, normal +x. Python's
+    /// test_a_section_view_reads_its_plane.
+    #[test]
+    fn a_section_view_reads_its_plane() {
+        let Some(path) = nist_fixture("nist_ftc_11_asme1_ap242-e2.stp") else {
+            eprintln!("skipped: the NIST fixtures are not in this checkout");
+            return;
+        };
+        let scene = match open(&path) {
+            Ok(scene) => scene,
+            Err(err) => {
+                eprintln!("skipped: {err} (no library)");
+                return;
+            }
+        };
+        let cutting: Vec<PmiView> = scene.pmi_views().into_iter().filter(|v| !v.clip_planes.is_empty()).collect();
+        assert_eq!(cutting.iter().map(|v| v.name.as_str()).collect::<Vec<_>>(), ["MBD_B"]);
+        assert_eq!(cutting[0].clip_planes.len(), 1);
+        let PmiClipPlane { point, normal } = cutting[0].clip_planes[0];
+        let want = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]];
+        assert!([point, normal].iter().zip(want).all(|(p, w)| p.iter().zip(w).all(|(a, b)| (a - b).abs() < 1e-9)), "{point:?} {normal:?}");
+    }
 
     /// Needs the real library (`CADACLYSM_LIBRARY`); skips quietly without one, like this
     /// module's other library-needing tests. The skip check is `version()`, not `packed`
@@ -6307,7 +6602,7 @@ mod tests {
         let Some(mechanism) = open_mechanism_solid() else { return };
         let pose = mechanism.pose(&[], None).unwrap();
         let camera = mechanism.shown_with(fake::leaked(), Shown::Pose(&mechanism, &pose.transforms), &ViewOptions::default(), true).unwrap().expect("a camera");
-        assert_eq!(camera.pick, Some(crate::view::Pick { item: 3, node: 4, face: 5, clicks: 1, point: None, overlay: false, viewport_label: None, segment: None, distance_px: 0.0 }));
+        assert_eq!(camera.pick, Some(crate::view::Pick { item: 3, node: 4, face: 5, clicks: 1, point: None, overlay: false, viewport_label: None, segment: None, distance_px: 0.0, t: None }));
     }
 
     // ---- Node::silhouette_beziers --------------------------------------------------------
@@ -6765,6 +7060,26 @@ mod tests {
         assert!(r1.faces.is_empty(), "asked: already analytic, {r1:?}");
         let refused = OpenOptions::new().recognize_tolerance(-1.0).open(&path).err().expect("a negative tolerance refused");
         assert!(refused.to_string().contains("recognize_tolerance"), "{refused}");
+    }
+
+    #[test]
+    fn heal_on_open() {
+        // The heal steps run on every body: recognized at open, a second recognize finds no planes.
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../cadaclysm-acis/tests/fixtures/rhino/box-union-sphere.3dm");
+        let plain = match open(&path) {
+            Ok(scene) => scene,
+            Err(err) => {
+                eprintln!("skipped: {err} (no library to open box-union-sphere.3dm with)");
+                return;
+            }
+        };
+        let asked = OpenOptions::new().heal(Some(r#"[{"op": "recognize", "tolerance": 1e-6}]"#)).open(&path).unwrap();
+        let first = |scene: &Scene| scene.nodes().iter().find_map(|n| n.brep()).expect("a body");
+        let planes = |scene: &Scene| first(scene).recognize(Some(1e-6)).unwrap().1.faces.iter().filter(|f| f.kind == "plane").count();
+        assert_eq!(planes(&plain), 6, "unasked: the box's six NURBS planes");
+        assert_eq!(planes(&asked), 0, "asked: already analytic");
+        let refused = OpenOptions::new().heal(Some(r#"[{"op": "shine"}]"#)).open(&path).err().expect("an unknown operator refused");
+        assert!(refused.to_string().contains("heal: step 0: no operator `shine`"), "{refused}");
     }
 
     #[test]

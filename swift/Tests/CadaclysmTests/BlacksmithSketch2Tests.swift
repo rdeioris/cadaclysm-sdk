@@ -1,4 +1,4 @@
-// Sketch part 2: smooth, translated, rotated, polygon, chamfer, patterns, auto-constrain.
+// Sketch part 2: smooth, translated, rotated, polygon, chamfer, fillet, patterns, auto-constrain.
 // Python's test_sketch_smooth_translated_rotated / _polygon_and_chamfer / _patterns / _auto_constrain.
 @testable import Blacksmith
 import CCadaclysmBlacksmith
@@ -39,7 +39,7 @@ final class BlacksmithSketch2Tests: XCTestCase {
 
     func testPolygonAndChamfer() throws {
         let s = try Sketch()
-        let hex = try s.addPolygon(origin, SIMD2(5, 0), 6)
+        let hex = try s.addPolygonAt(origin, SIMD2(5, 0), 6)
         XCTAssertEqual(hex.corners.count, 6)
         XCTAssertEqual(hex.sides.count, 6)
         for i in 0..<6 {
@@ -49,7 +49,7 @@ final class BlacksmithSketch2Tests: XCTestCase {
         XCTAssertEqual(try s.diagnose().free, 4)
 
         let c = try Sketch()
-        let rect = try c.addRect(origin, SIMD2(10, 10))
+        let rect = try c.addRectAt(origin, SIMD2(10, 10))
         let cut = try c.chamfer(rect.sides[0], rect.sides[1], 2, 3)
         near(try c.point(cut.points.0), 8, 0)
         near(try c.point(cut.points.1), 10, 3)
@@ -59,17 +59,58 @@ final class BlacksmithSketch2Tests: XCTestCase {
         XCTAssertEqual(try profiles[0].areaProperties().area, 97, accuracy: 1e-9)
 
         let d = try Sketch()
-        let r2 = try d.addRect(origin, SIMD2(10, 10))
+        let r2 = try d.addRectAt(origin, SIMD2(10, 10))
         _ = try d.chamferAngle(r2.sides[0], r2.sides[1], 2, Double.pi / 4)
 
         let e = try Sketch()
-        let r3 = try e.addRect(origin, SIMD2(10, 10))
+        let r3 = try e.addRectAt(origin, SIMD2(10, 10))
         do {
             _ = try e.chamfer(r3.sides[0], r3.sides[1], 20, 3)
             XCTFail("expected a refusal")
         } catch let error as BuildError {
             XCTAssertTrue(error.message.hasPrefix("sketch_chamfer: "), error.message)
         }
+    }
+
+    /// Python's test_sketch_fillet.
+    func testFillet() throws {
+        let s = try Sketch()
+        let rect = try s.addRectAt(origin, SIMD2(40, 30))
+        let rounds = try (0..<4).map { try s.fillet(rect.sides[$0], rect.sides[($0 + 1) % 4], 5) }
+        let f = rounds[0]
+        XCTAssertEqual(try s.kind(f.arc), "arc")
+        XCTAssertEqual(try s.centre(f.arc), f.centre)
+        XCTAssertEqual(f.corner, rect.corners[1])
+        near(try s.point(f.centre), 35, 5)
+        XCTAssertEqual(try s.radius(f.arc), 5, accuracy: 1e-9)
+        XCTAssertTrue(try s.solve().converged)
+        let solid = try Solid.extrude(try s.profiles(tolerance: 1e-9)[0], try Frame.xy(), 10)
+        let faces = try solid.faceCount
+        XCTAssertEqual(faces, 10)
+        XCTAssertEqual(try (0..<faces).filter { try solid.faceKind($0) == "cylinder" }.count, 4)
+        // the radius changed re-solves
+        _ = try s.fix(rect.corners[0])
+        _ = try s.fix(rect.corners[2])
+        _ = try s.setValue(f.radius, 8)
+        XCTAssertEqual(try s.radius(f.arc), 8, accuracy: 1e-6)
+        near(try s.point(f.centre), 32, 8, 1e-6)
+
+        let t = try Sketch()
+        _ = try t.setParam("r", "=3")
+        let r2 = try t.addRectAt(origin, SIMD2(40, 30))
+        let g = try t.fillet(r2.sides[0], r2.sides[1], "=r * 2")
+        XCTAssertEqual(try t.radius(g.arc), 6, accuracy: 1e-9)
+        XCTAssertEqual(try t.expression(g.radius), "r * 2")
+        // too large for the side of 30: refused, the sketch unchanged
+        let entities = try t.entities(), constraints = try t.constraints()
+        do {
+            _ = try t.fillet(r2.sides[1], r2.sides[2], 31)
+            XCTFail("expected a refusal")
+        } catch let error as BuildError {
+            XCTAssertTrue(error.message.hasPrefix("sketch_fillet: "), error.message)
+        }
+        XCTAssertEqual(try t.entities(), entities)
+        XCTAssertEqual(try t.constraints(), constraints)
     }
 
     func testPatterns() throws {

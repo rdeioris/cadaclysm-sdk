@@ -139,7 +139,7 @@ local function fem_sound(what, mesh)
         :format(what, i, tostring(kind), tostring(entity)))
     end
   end
-  if not (mesh.min_angle > 0 and mesh.min_angle <= 60) then
+  if not (mesh.min_angle > 0 and mesh.min_angle <= math.pi / 3 + 1e-12) then
     error(what .. ": min_angle " .. tostring(mesh.min_angle))
   end
   if not (mesh.longest_edge > 0) or mesh.worst_triangle >= mesh.triangle_count then
@@ -386,9 +386,9 @@ local function main()
   if node_text:sub(1, 4) ~= "<svg" or not node_text:find("<path", 1, true) then
     error("node svg_text did not look like an SVG wireframe")
   end
-  local fov_ok = pcall(function() return scene:svg_text({ fov = 200 }) end)
-  if fov_ok then error("scene svg: fov=200 was accepted") end
-  say("svg: scene and node text, file written, fov=200 refused")
+  local fov_ok = pcall(function() return scene:svg_text({ fov = 3.5 }) end)
+  if fov_ok then error("scene svg: fov=3.5 was accepted") end
+  say("svg: scene and node text, file written, fov=3.5 refused")
 
   -- Links and joints: the cube names neither; mechanism.stp, beside it, has the shared
   -- mechanism facts (two links, one joint, read the same way in every wrapper).
@@ -445,8 +445,8 @@ local function main()
   -- The builder: an exact B-rep solid, its faces and its box.
   local box = bs.Solid.cuboid(10, 20, 30)
   local lo, hi = box.bounds[1], box.bounds[2]
-  say(("cuboid: %d faces, bounds min=(%s) max=(%s)"):format(box.faces, fmt(lo), fmt(hi)))
-  if box.faces ~= 6 then error("a cuboid has 6 faces, not " .. box.faces) end
+  say(("cuboid: %d faces, bounds min=(%s) max=(%s)"):format(box.face_count, fmt(lo), fmt(hi)))
+  if box.face_count ~= 6 then error("a cuboid has 6 faces, not " .. box.face_count) end
 
   -- f64 twins: mesh64(0.05) has mesh(0.05)'s counts; bounds_at64(0.05) equals bounds_at(0.05).
   local p32, _, i32 = box:mesh(0.05)
@@ -476,9 +476,9 @@ local function main()
   local solid_written = sf:read("*a")
   sf:close()
   if #solid_written == 0 then error("solid svg wrote an empty file") end
-  local solid_fov_ok = pcall(function() return box:svg_text({ fov = 200 }) end)
-  if solid_fov_ok then error("blacksmith svg: fov=200 was accepted") end
-  say("blacksmith svg: solid text, file written, fov=200 refused")
+  local solid_fov_ok = pcall(function() return box:svg_text({ fov = 3.5 }) end)
+  if solid_fov_ok then error("blacksmith svg: fov=3.5 was accepted") end
+  say("blacksmith svg: solid text, file written, fov=3.5 refused")
 
   -- A profile's own plane, top by default -- pinned against an explicit iso call, not
   -- just checked non-empty, so a silently-iso default would fail this.
@@ -530,8 +530,8 @@ local function main()
   local magic = "3D Geometry File Format "
   local function brick_check(s, what)
     local volume = s:mass().volume
-    if s.faces ~= 6 or math.abs(volume - 6000) > 6e-6 then
-      error(("3dm: %s reads back as %d faces, volume %s"):format(what, s.faces, tostring(volume)))
+    if s.face_count ~= 6 or math.abs(volume - 6000) > 6e-6 then
+      error(("3dm: %s reads back as %d faces, volume %s"):format(what, s.face_count, tostring(volume)))
     end
   end
   local brick = bs.Solid.cuboid(10, 20, 30)
@@ -558,7 +558,7 @@ local function main()
   local moved = bs.Solid.cylinder(4, 10):translate(40, 0, 0)
   bs.write_3dm(rhino_path, { brick, moved }, "m")
   local two_faces = {}
-  for _, s in ipairs(bs.Solid.open_all(rhino_path)) do two_faces[#two_faces + 1] = s.faces; s:close() end
+  for _, s in ipairs(bs.Solid.open_all(rhino_path)) do two_faces[#two_faces + 1] = s.face_count; s:close() end
   if table.concat(two_faces, ",") ~= "6,3" then error("3dm: two solids read back with faces " .. table.concat(two_faces, ",")) end
   if bs.rhino3dm_bytes({ brick, moved }, "in"):sub(1, #magic) ~= magic then error("3dm: the module bytes are not an openNURBS file") end
   if pcall(function() return brick:rhino3dm_bytes("furlong") end) then error("3dm: a furlong was taken") end
@@ -573,7 +573,7 @@ local function main()
   rig:write_3dm(rhino_path)
   local placed = bs.Solid.open_all(rhino_path)
   for _, s in ipairs(placed) do
-    if s.faces ~= 6 then error("3dm: an assembly placement reads back with " .. s.faces .. " faces") end
+    if s.face_count ~= 6 then error("3dm: an assembly placement reads back with " .. s.face_count .. " faces") end
     s:close()
   end
   if #placed ~= 3 then error("3dm: the assembly reads back as " .. #placed .. " solids") end
@@ -605,7 +605,7 @@ local function main()
   local left, right = bs.Profile.circle(5), bs.Profile.circle(5):translate(6, 0)
   local lenses = left:common(right)
   if #lenses ~= 1 then error("common: two circles share " .. #lenses .. " regions, not 1") end
-  local lens_faces = bs.Solid.extrude(lenses[1], { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 1).faces
+  local lens_faces = bs.Solid.extrude(lenses[1], { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 1).face_count
   if lens_faces ~= 6 then error("common: the lens extrudes to " .. lens_faces .. " faces, not 6") end
   if #left:common(right:translate(100, 0)) ~= 0 then error("common: circles 100 apart share a region") end
   local ok, err = pcall(function() left:common(right, -1) end)
@@ -617,7 +617,7 @@ local function main()
   -- each; a cuboid's edges are lines whose origin + x is the far end.
   local function norm(v) return math.sqrt(v[1] * v[1] + v[2] * v[2] + v[3] * v[3]) end
   local rims = {}
-  for _, e in ipairs(bs.Solid.cylinder(5, 3).edges) do if e.kind == "circle" then rims[#rims + 1] = e.curve end end
+  for _, e in ipairs(bs.Solid.cylinder(5, 3).edge_rows) do if e.kind == "circle" then rims[#rims + 1] = e.curve end end
   if #rims < 2 then error("edge_curve: the cylinder's rims have no curve") end
   for _, c in ipairs(rims) do
     local unit = math.abs(norm(c.x) - 1) < 1e-9 and math.abs(norm(c.y) - 1) < 1e-9
@@ -629,7 +629,7 @@ local function main()
       error("edge_curve: a rim reads " .. tostring(c))
     end
   end
-  for _, e in ipairs(bs.Solid.cuboid(2, 4, 6).edges) do
+  for _, e in ipairs(bs.Solid.cuboid(2, 4, 6).edge_rows) do
     local c = e.curve
     if c == nil or c.kind ~= "line" or c.t0 ~= 0 or c.t1 ~= 1 then error("edge_curve: a cuboid edge reads " .. tostring(c)) end
     local far = { c.origin[1] + c.x[1], c.origin[2] + c.x[2], c.origin[3] + c.x[3] }
@@ -707,7 +707,7 @@ local function main()
   end
   if math.abs(hit.depth - 2.0) > 1e-9 then error("collider: the hit's depth is not exactly 2: " .. tostring(hit)) end
   local overlap_solid = hit:solid()
-  if overlap_solid.faces == 0 then error("collider: the hit's rebuilt solid has no faces") end
+  if overlap_solid.face_count == 0 then error("collider: the hit's rebuilt solid has no faces") end
   local collider_stats = collider.stats
   if collider_stats.considered ~= 3 then
     error("collider: the stats do not consider all three pairs: " .. tostring(collider_stats))

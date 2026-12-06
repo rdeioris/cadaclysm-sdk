@@ -10,6 +10,27 @@ if (license is not null) Cadaclysm.Cadaclysm.License(license);
 Console.WriteLine($"cadaclysm {Cadaclysm.Cadaclysm.Version()} built {Cadaclysm.Cadaclysm.BuildDate()}");
 Console.WriteLine($"license: {Cadaclysm.Cadaclysm.LicenseInfo()}");
 
+// SMOKE_ONLY=drawing_views runs just the drawing views test (Python's test_drawing_views_* and test_drawing_dimensions_*).
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "drawing_views")
+{
+    if (DrawingViewsChecks() is string onlyWhy) return Fail(onlyWhy);
+    Console.WriteLine("drawing_views: ok");
+    return 0;
+}
+// SMOKE_ONLY=drawing_completion runs just the drawing sheets test (Python's test_drawing_sheets_*).
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "drawing_completion")
+{
+    if (DrawingCompletionChecks() is string onlyCompletionWhy) return Fail(onlyCompletionWhy);
+    Console.WriteLine("drawing_completion: ok");
+    return 0;
+}
+// SMOKE_ONLY=surface_continuity runs just the surface continuity test (guided patch, matched loft/network, face curvature, deviation).
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "surface_continuity")
+{
+    if (SurfaceContinuityChecks() is string onlyContinuityWhy) return Fail(onlyContinuityWhy);
+    Console.WriteLine("surface_continuity: ok");
+    return 0;
+}
 using var scene = Cadaclysm.Cadaclysm.Open(path);
 var bounds = scene.Bounds;
 Console.WriteLine($"bounds min=({bounds.Min[0]},{bounds.Min[1]},{bounds.Min[2]}) max=({bounds.Max[0]},{bounds.Max[1]},{bounds.Max[2]})");
@@ -22,7 +43,7 @@ foreach (var node in scene.Walk())
     triangles += mesh.TriangleCount;
 }
 Console.WriteLine($"triangles={triangles}");
-// cube.scad is a mesh with no brep in the Reader flavour and an exact box where the kernel's
+// cube.scad is a mesh with no brep in the formats flavour and an exact box where the kernel's
 // builder is linked (`openscad-brep`): the figures below that only a mesh has are pinned for the
 // first, and the other has its own.
 var cubeIsMesh = path.EndsWith("cube.scad") && !scene.Walk().Any(n => { using var brep = n.Brep; return brep is not null; });
@@ -322,11 +343,116 @@ using (var cubeScene = Cadaclysm.Cadaclysm.Open(cubePath))
         return Fail("pose([]) on a file without a mechanism was accepted");
     }
     catch (CadaclysmException e) when (e.Message.Contains("no mechanism")) { }
+    // PMI: the cube carries none, and no saved views.
+    if (cubeScene.Pmi.Count != 0) return Fail("pmi: the cube has PMI");
+    if (cubeScene.PmiViews.Count != 0) return Fail("pmi: the cube has saved views");
     // glTF materials and images: the cube (not glTF) has neither.
     if (cubeScene.ImageCount != 0 || cubeScene.Nodes.Any(n => n.Material is not null))
         return Fail("materials: cube.scad has an image or a material");
     try { cubeScene.Image(0); return Fail("materials: cube.scad answered image 0"); }
     catch (ArgumentOutOfRangeException) { }
+}
+// PMI: pmi-block.stp, beside the cube, is a 20 mm block whose bottom is B-rep face 0 and top
+// face 1: datum A on the bottom, flatness 0.05 on the top drawn as one five-point frame at
+// z = 12, and the linear distance 20 +/-0.1 from the bottom (side 0) to the top (side 1).
+using (var block = Cadaclysm.Cadaclysm.Open(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!, "pmi-block.stp")))
+{
+    var pmi = block.Pmi;
+    if (pmi.Count != 3) return Fail($"pmi: pmi-block.stp has {pmi.Count} items, not 3");
+    var datum = pmi[0];
+    var flatness = pmi[1];
+    var distance = pmi[2];
+    var node = datum.Targets.Count == 1 ? datum.Targets[0].Node : uint.MaxValue;
+    if (datum.Index != 0 || datum.Kind != "datum" || datum.Label != "A" || datum.Callout != "A" || datum.Type != ""
+        || datum.Value is not null || datum.Polylines.Count != 0
+        || !datum.Targets.SequenceEqual(new[] { (node, "face", 0u, 0u) }))
+        return Fail($"pmi: datum A reads {datum} {string.Join(",", datum.Targets)}");
+    if (flatness.Kind != "tolerance" || flatness.Type != "flatness" || flatness.Name != "Flatness.1"
+        || flatness.Value is not double zone || Math.Abs(zone - 0.05) > 1e-12 || flatness.Callout != "⏥ 0.05"
+        || flatness.Modifiers.Count != 0 || flatness.Datums.Count != 0 || flatness.Lower is not null || flatness.Fit != ""
+        || !flatness.Targets.SequenceEqual(new[] { (node, "face", 1u, 0u) }))
+        return Fail($"pmi: the flatness reads {flatness} {string.Join(",", flatness.Targets)}");
+    var frame = new double[] { -10, -10, 12, 0, -10, 12, 0, -5, 12, -10, -5, 12, -10, -10, 12 };
+    if (flatness.Polylines.Count != 1 || !flatness.Polylines[0].SequenceEqual(frame))
+        return Fail("pmi: the flatness's frame is not the one polyline the file draws");
+    if (distance.Kind != "dimension" || distance.Type != "linear_distance" || distance.Value != 20.0
+        || distance.Lower is not double lower || Math.Abs(lower + 0.1) > 1e-12
+        || distance.Upper is not double upper || Math.Abs(upper - 0.1) > 1e-12 || distance.Callout != "20 ±0.1"
+        || !distance.Targets.SequenceEqual(new[] { (node, "face", 0u, 0u), (node, "face", 1u, 1u) }))
+        return Fail($"pmi: the distance reads {distance} {string.Join(",", distance.Targets)}");
+    if (block.Walk().All(n => n.Index != node)) return Fail("pmi: the targets' node is no node of the scene");
+    if (flatness.UnitSize is not null || flatness.UnitSecondSize is not null || flatness.UnitArea != "")
+        return Fail("pmi: a plain flatness has a unit");
+    Console.WriteLine($"pmi: {string.Join(" | ", pmi.Select(p => p.Callout))}");
+}
+// Saved views and per-unit tolerances against the NIST fixtures: this checkout's
+// steptools-fixtures, else the main checkout's a worktree's .git file leads to (skipped where
+// neither has them). CTC-02's views are MBD_A, MBD_B and MBD_C, MBD_C showing the flatness 0.05;
+// CTC-03 has one per-unit flatness, 0.127 per 6.35 x 6.35.
+{
+    var repo = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!)!;
+    var root = repo;
+    var dotGit = System.IO.Path.Combine(repo, ".git");
+    if (!Directory.Exists(System.IO.Path.Combine(root, "steptools-fixtures")) && File.Exists(dotGit))
+    {
+        var line = File.ReadAllText(dotGit).Trim();
+        if (line.StartsWith("gitdir:"))
+        {
+            var gitdir = System.IO.Path.GetFullPath(System.IO.Path.Combine(repo, line.Substring(7).Trim()));
+            var common = System.IO.Path.GetFullPath(System.IO.Path.Combine(gitdir, File.ReadAllText(System.IO.Path.Combine(gitdir, "commondir")).Trim()));
+            root = System.IO.Path.GetDirectoryName(common.TrimEnd('/', '\\'))!;
+        }
+    }
+    var nist = System.IO.Path.Combine(root, "steptools-fixtures", "nist-pmi");
+    if (!Directory.Exists(nist))
+    {
+        Console.WriteLine("pmi views: the NIST fixtures are not in this checkout, skipped");
+    }
+    else
+    {
+        using (var ctc02 = Cadaclysm.Cadaclysm.Open(System.IO.Path.Combine(nist, "nist_ctc_02_asme1_ap242-e2.stp")))
+        {
+            var views = ctc02.PmiViews;
+            var items = ctc02.Pmi;
+            if (string.Join(",", views.Select(v => v.Name)) != "MBD_A,MBD_B,MBD_C")
+                return Fail($"pmi views: CTC-02's views are {string.Join(",", views.Select(v => v.Name))}");
+            var a = views[0];
+            if (Math.Abs(a.Direction.X + 0.654409268984157) > 1e-9 || Math.Abs(a.Direction.Y - 0.618304471791372) > 1e-9
+                || Math.Abs(a.Direction.Z - 0.435256348409089) > 1e-9)
+                return Fail($"pmi views: MBD_A looks along {a.Direction}");
+            if (Math.Abs(a.ViewPlaneDistance - 1661.47497558594) > 1e-6 || a.Perspective || a.Index != 0)
+                return Fail($"pmi views: MBD_A's view plane distance {a.ViewPlaneDistance}, perspective {a.Perspective}");
+            var up = Math.Sqrt(a.Up.X * a.Up.X + a.Up.Y * a.Up.Y + a.Up.Z * a.Up.Z);
+            var dot = a.Up.X * a.Direction.X + a.Up.Y * a.Direction.Y + a.Up.Z * a.Direction.Z;
+            if (Math.Abs(up - 1) > 1e-9 || Math.Abs(dot) > 1e-9 || a.WindowWidth <= 0 || a.WindowHeight <= 0)
+                return Fail("pmi views: MBD_A's up is not a unit vector across the direction, or its window is empty");
+            var c = views[2];
+            if (!c.Items.SequenceEqual(c.Items.OrderBy(i => i).Distinct()) || !c.Items.Any(i => i < items.Count && items[(int)i].Callout == "⏥ 0.05"))
+                return Fail($"pmi views: MBD_C shows {string.Join(",", c.Items)}");
+            if (items.Any(p => p.UnitSize is not null || p.UnitSecondSize is not null || p.UnitArea != ""))
+                return Fail("pmi views: a CTC-02 item has a unit");
+            if (views.Any(v => v.ClipPlanes.Count != 0))
+                return Fail("pmi views: a CTC-02 view cuts");
+            Console.WriteLine($"pmi views: {string.Join(" | ", views.Select(v => $"{v.Name} ({v.Items.Count})"))}");
+        }
+        using (var ftc11 = Cadaclysm.Cadaclysm.Open(System.IO.Path.Combine(nist, "nist_ftc_11_asme1_ap242-e2.stp")))
+        {
+            var cutting = ftc11.PmiViews.Where(v => v.ClipPlanes.Count != 0).ToList();
+            if (string.Join(",", cutting.Select(v => v.Name)) != "MBD_B" || cutting[0].ClipPlanes.Count != 1)
+                return Fail($"pmi views: FTC-11's section views are {string.Join(",", cutting.Select(v => v.Name))}");
+            var p = cutting[0].ClipPlanes[0];
+            if (Math.Abs(p.Point.X) + Math.Abs(p.Point.Y) + Math.Abs(p.Point.Z) > 1e-9
+                || Math.Abs(p.Normal.X - 1) + Math.Abs(p.Normal.Y) + Math.Abs(p.Normal.Z) > 1e-9)
+                return Fail($"pmi views: FTC-11's section plane is {p}");
+        }
+        using (var ctc03 = Cadaclysm.Cadaclysm.Open(System.IO.Path.Combine(nist, "nist_ctc_03_asme1_ap242-e2.stp")))
+        {
+            var per = ctc03.Pmi.Where(p => p.UnitSize is not null).ToList();
+            if (per.Count != 1 || per[0].Callout != "⏥ 0.127/6.35×6.35" || per[0].UnitArea != "rectangular"
+                || Math.Abs(per[0].UnitSize!.Value - 6.35) > 1e-9 || per[0].UnitSecondSize is not double second || Math.Abs(second - 6.35) > 1e-9)
+                return Fail($"pmi units: CTC-03's per-unit items read {string.Join(", ", per.Select(p => $"{p.Callout} {p.UnitArea}"))}");
+        }
+    }
 }
 // textured-quad.glb (samples/textured-quad.py): a textured "Checker" and an untextured "Plain".
 using (var quad = Cadaclysm.Cadaclysm.Open(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!, "textured-quad.glb")))
@@ -563,8 +689,8 @@ Console.WriteLine($"blacksmith license: {Blacksmith.LicenseInfo()}");
         var back = Solid.OpenAll(rhinoPath);
         try
         {
-            if (back.Count != 1 || back[0].Faces != 6 || Math.Abs(back[0].Mass().Volume - 6000) > 6e-6)
-                return Fail($"3dm: the file reads back as {back.Count} solid(s), {(back.Count > 0 ? back[0].Faces : 0)} faces");
+            if (back.Count != 1 || back[0].FaceCount != 6 || Math.Abs(back[0].Mass().Volume - 6000) > 6e-6)
+                return Fail($"3dm: the file reads back as {back.Count} solid(s), {(back.Count > 0 ? back[0].FaceCount : 0)} faces");
         }
         finally { foreach (var s in back) s.Dispose(); }
         using (var memory = Cadaclysm.Cadaclysm.OpenMemory(rhino, "brick.3dm"))
@@ -572,14 +698,14 @@ Console.WriteLine($"blacksmith license: {Blacksmith.LicenseInfo()}");
             var bodies = memory.Walk().Where(n => n.CanMesh).ToList();
             if (bodies.Count != 1) return Fail($"3dm: the bytes open as {bodies.Count} meshable nodes");
             using var fromBytes = Solid.FromNode(memory, bodies[0]);
-            if (fromBytes.Faces != 6 || Math.Abs(fromBytes.Mass().Volume - 6000) > 6e-6) return Fail($"3dm: the bytes read back as {fromBytes.Faces} faces");
+            if (fromBytes.FaceCount != 6 || Math.Abs(fromBytes.Mass().Volume - 6000) > 6e-6) return Fail($"3dm: the bytes read back as {fromBytes.FaceCount} faces");
         }
         using (var can = Solid.Cylinder(4, 10))
         using (var moved = can.Translate(40, 0, 0))
         {
             Blacksmith.Write3dm(rhinoPath, new[] { brick, moved }, "m");
             var two = Solid.OpenAll(rhinoPath);
-            var faces = string.Join(",", two.Select(s => s.Faces));
+            var faces = string.Join(",", two.Select(s => s.FaceCount));
             foreach (var s in two) s.Dispose();
             if (faces != "6,3") return Fail($"3dm: two solids read back with faces {faces}");
             if (!Blacksmith.Rhino3dmBytes(new[] { brick, moved }, "in").AsSpan(0, 24).SequenceEqual(rhino.AsSpan(0, 24))) return Fail("3dm: the module bytes are not an openNURBS file");
@@ -598,7 +724,7 @@ Console.WriteLine($"blacksmith license: {Blacksmith.LicenseInfo()}");
             rig.Write3dm(rhinoPath);
             var placed = Solid.OpenAll(rhinoPath);
             var count = placed.Count;
-            var allBoxes = placed.All(s => s.Faces == 6);
+            var allBoxes = placed.All(s => s.FaceCount == 6);
             foreach (var s in placed) s.Dispose();
             if (count != 3 || !allBoxes) return Fail($"3dm: the assembly reads back as {count} solids");
         }
@@ -613,6 +739,15 @@ Console.WriteLine($"blacksmith license: {Blacksmith.LicenseInfo()}");
 using var rect = Profile.Rect(80, 40);
 using var hole = Profile.Circle(4);
 using var outline = rect.WithHole(hole);
+// Bezier segments: one per Bezier, a side cut into several Beziers repeats its index.
+{
+    var ringBeziers = hole.Beziers();
+    var ringSegments = hole.BezierSegments();
+    if (ringSegments.Length != ringBeziers.Length / 16) return Fail($"bezier segments: {ringSegments.Length} segments for {ringBeziers.Length / 16} Beziers");
+    if (ringSegments.Length < 2 || ringSegments.Distinct().Count() >= ringSegments.Length) return Fail($"bezier segments: a circle's arcs do not repeat an index: {string.Join(",", ringSegments)}");
+    if (rect.BezierSegments().Length != 4) return Fail("bezier segments: a rectangle is four Beziers");
+    Console.WriteLine($"bezier segments: circle {string.Join(",", ringSegments)}");
+}
 // Hits: two radius-5 circles six apart cross at two points, (3, -4) and (3, 4). At
 // (3, 4) the first circle's upper arc is at t 0.2952 and the moved one's at 0.7048; at
 // (3, -4) the other way round -- which catches the two sides read swapped.
@@ -637,13 +772,13 @@ using var outline = rect.WithHole(hole);
     var lenses = left.Common(right);
     if (lenses.Count != 1) return Fail($"common: two circles share {lenses.Count} regions, not 1");
     using var lens = lenses[0];
-    using var lensSolid = Workplane.Xy().Extrude(lens, 1).Solid();
-    if (lensSolid.Faces != 6) return Fail($"common: the lens extrudes to {lensSolid.Faces} faces, not 6");
+    using var lensSolid = Solid.Extrude(lens, Frame.Xy(), 1);
+    if (lensSolid.FaceCount != 6) return Fail($"common: the lens extrudes to {lensSolid.FaceCount} faces, not 6");
     using var far = five.Translate(100, 0);
     if (left.Common(far).Count != 0) return Fail("common: circles 100 apart share a region");
     try { left.Common(right, -1.0); return Fail("common: a negative tolerance was accepted"); }
     catch (BuildException e) when (e.Message.Contains("profile_common: tolerance must be positive and finite")) { }
-    Console.WriteLine($"common: one lens, {lensSolid.Faces} faces extruded");
+    Console.WriteLine($"common: one lens, {lensSolid.FaceCount} faces extruded");
 }
 // Machining: the Python SDK's to_arcs, offset and section, then Tool, Stock and Job -- the
 // fixtures of test_cadaclysm_blacksmith.py's "machining" block and Node's pocketedBlock on.
@@ -841,7 +976,7 @@ using var outline = rect.WithHole(hole);
     foreach (var (make, text) in new (Action, string)[]
              {
                  (() => Tool.Flat(0, 6, 20, 800, 200, 12000), "tool: number must be at least 1"),
-                 (() => Tool.Ball(1, 6, 20, 800, 200, 12000, rampAngle: 91), "tool: ramp angle must be in (0, 90] degrees"),
+                 (() => Tool.Ball(1, 6, 20, 800, 200, 12000, rampAngle: 1.6), "tool: ramp angle must be in (0, π/2] radians"),
                  (() => Stock.Box((0, 0, 0), (0, 10, 10)), "stock: min must be below max on every axis, all finite"),
                  (() => new Job(stock, 5), "job: safe z must be above the stock's top"),
                  (() => new Job(stock, 30, clearance: 0), "job: clearance must be positive and finite"),
@@ -895,7 +1030,7 @@ using var outline = rect.WithHole(hole);
 // an extruded closed spline keeps a nurbs edge with knots = poles + degree + 1.
 {
     using var cyl = Solid.Cylinder(5, 3);
-    var rims = cyl.Edges.Where(e => e.Kind == "circle").Select(e => e.Curve).ToList();
+    var rims = cyl.EdgeRows.Where(e => e.Kind == "circle").Select(e => e.Curve).ToList();
     if (rims.Count < 2 || rims.Any(c => c is null)) return Fail("edge_curve: the cylinder's rims have no curve");
     foreach (var c in rims)
     {
@@ -908,7 +1043,7 @@ using var outline = rect.WithHole(hole);
             return Fail($"edge_curve: a rim reads {c}");
     }
     using var box = Solid.Cuboid(2, 4, 6);
-    foreach (var e in box.Edges)
+    foreach (var e in box.EdgeRows)
     {
         var c = e.Curve;
         if (c is null || c.Kind != "line" || c.T0 != 0 || c.T1 != 1) return Fail($"edge_curve: a cuboid edge reads {c}");
@@ -919,13 +1054,13 @@ using var outline = rect.WithHole(hole);
             return Fail($"edge_curve: a cuboid line's ends are not its own vertices: {c}");
     }
     using var square = Profile.Spline(new[] { (0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0) }, 3, closed: true);
-    using var loop = Workplane.Xy().Extrude(square, 2).Solid();
-    var splines = loop.Edges.Where(e => e.Kind == "nurbs").Select(e => e.Curve!).ToList();
+    using var loop = Solid.Extrude(square, Frame.Xy(), 2);
+    var splines = loop.EdgeRows.Where(e => e.Kind == "nurbs").Select(e => e.Curve!).ToList();
     if (splines.Count == 0) return Fail("edge_curve: the extruded spline keeps no nurbs edge");
     foreach (var c in splines)
         if (c.Kind != "nurbs" || c.Degree != 3 || c.Knots.Length != c.Poles.Length / 3 + c.Degree + 1 || c.Weights is not null)
             return Fail($"edge_curve: the spline edge reads {c}");
-    Console.WriteLine($"edge_curve: {rims[0]}; {box.Edges[0].Curve}; {splines[0]}");
+    Console.WriteLine($"edge_curve: {rims[0]}; {box.EdgeRows[0].Curve}; {splines[0]}");
 }
 // Intersect: two equal pipes crossing at right angles meet on ellipse chains whose points lie
 // on both pipes; apart, nothing; a negative tolerance refused in the kernel's words. Two coaxial
@@ -941,7 +1076,7 @@ using var outline = rect.WithHole(hole);
     var ellipses = 0;
     foreach (var c in found.Chains)
     {
-        if (c.FaceA < 0 || c.FaceA >= pipeA.Faces || c.FaceB < 0 || c.FaceB >= pipeB.Faces || c.Points.Length < 2)
+        if (c.FaceA < 0 || c.FaceA >= pipeA.FaceCount || c.FaceB < 0 || c.FaceB >= pipeB.FaceCount || c.Points.Length < 2)
             return Fail($"intersect: a chain reads {c}");
         if (c.Points.Any(p => OnA(p) > 50 * tol || OnB(p) > 50 * tol)) return Fail($"intersect: a chain leaves the pipes: {c}");
         if (c.Curve is null) continue;
@@ -989,7 +1124,7 @@ using var outline = rect.WithHole(hole);
     if (crossed.Chains.Count == 0) return Fail("self_intersections: the tube passes through itself at (7, 0)");
     foreach (var c in crossed.Chains)
     {
-        if (c.FaceA == c.FaceB || c.FaceA >= tube.Faces || c.FaceB >= tube.Faces) return Fail($"self_intersections: a chain reads {c}");
+        if (c.FaceA == c.FaceB || c.FaceA >= tube.FaceCount || c.FaceB >= tube.FaceCount) return Fail($"self_intersections: a chain reads {c}");
         if (c.Curve is null || c.Curve.Kind != "line") return Fail($"self_intersections: two planar walls cross in a line: {c}");
         if (c.Points.Any(p => Math.Abs(p[0] - 7) > 0.1 + tol || Math.Abs(p[1]) > 0.1 + tol || Math.Abs(p[2]) > 2.5 + tol))
             return Fail($"self_intersections: a chain off the crossing: {c}");
@@ -1098,10 +1233,10 @@ using var outline = rect.WithHole(hole);
     if (Math.Abs(maxX - 20) > 1e-6 || flat.Length / 16 <= 4) return Fail($"projected_outline: max |x| {maxX}, {flat.Length / 16} Béziers");
     foreach (var p in hlrOutline) p.Dispose();
 
-    var el = Math.Atan(1 / Math.Sqrt(2)) * 180 / Math.PI;
-    var removed = Blacksmith.WriteSvgText(new[] { cube }, new Cadaclysm.Blacksmith.SvgOptions { Azimuth = 45, Elevation = el, Hidden = SvgHidden.Removed });
+    var el = Math.Atan(1 / Math.Sqrt(2));
+    var removed = Blacksmith.WriteSvgText(new[] { cube }, new Cadaclysm.Blacksmith.SvgOptions { Azimuth = Math.PI / 4, Elevation = el, Hidden = SvgHidden.Removed });
     if (!removed.Contains("<g id=\"solid-0\"") || removed.Contains("solid-0-hidden")) return Fail("svg: hidden removed draws solid-0 alone");
-    var dashed = Blacksmith.WriteSvgText(new[] { cube }, new Cadaclysm.Blacksmith.SvgOptions { Azimuth = 45, Elevation = el, Hidden = SvgHidden.Dashed });
+    var dashed = Blacksmith.WriteSvgText(new[] { cube }, new Cadaclysm.Blacksmith.SvgOptions { Azimuth = Math.PI / 4, Elevation = el, Hidden = SvgHidden.Dashed });
     var group = dashed.Substring(dashed.IndexOf("<g id=\"solid-0-hidden\"", StringComparison.Ordinal));
     group = group.Substring(0, group.IndexOf("</g>", StringComparison.Ordinal));
     if (!group.Contains("stroke-dasharray") || group.Count(c => c == 'M') != 3) return Fail("svg: hidden dashed adds three dashed lines");
@@ -1293,7 +1428,7 @@ using var outline = rect.WithHole(hole);
     using (var sheared = can0.Transform(Transform.Shear(tfXy, (1, 0, 0), 0.5)))
     {
         if (!(Math.Abs(sheared.Mass(1e-7).Volume - 2 * Math.PI) <= 1e-6 * 2 * Math.PI)) return Fail($"transform: the sheared can's volume is {sheared.Mass(1e-7).Volume}");
-        if (!Enumerable.Range(0, sheared.Faces).Any(i => sheared.FaceKind(i) == "nurbs")) return Fail("transform: the sheared can has no nurbs face");
+        if (!Enumerable.Range(0, sheared.FaceCount).Any(i => sheared.FaceKind(i) == "nurbs")) return Fail("transform: the sheared can has no nurbs face");
     }
     var tfFlat = TfRefused(() => tfBox.Transform(Transform.ScaleXyz(tfXy, 1, 1, 0)).Dispose());
     if (!tfFlat.StartsWith("solid_transform: a singular map flattens the solid")) return Fail($"transform: a flattening map gave '{tfFlat}'");
@@ -1303,16 +1438,16 @@ using var outline = rect.WithHole(hole);
     using (var greyCan = plainCan.Coloured("#808080"))
     using (var namedCan = greyCan.Named("can"))
     {
-        var side = Enumerable.Range(0, namedCan.Faces).First(i => namedCan.FaceKind(i) == "cylinder");
+        var side = Enumerable.Range(0, namedCan.FaceCount).First(i => namedCan.FaceKind(i) == "cylinder");
         using var can = namedCan.Coloured(0.2, 0.4, 1.0, face: side);
         var solidColour = can.Colour!;
         using var canSheared = can.Transform(Transform.Shear(tfXy, (1, 0, 0), 0.5));
         using var canNurbs = can.ConvertToNurbs();
         foreach (var (label, outSolid) in new[] { ("transform", canSheared), ("convert_to_nurbs", canNurbs) })
         {
-            if (outSolid.Faces != can.Faces) return Fail($"{label}: {outSolid.Faces} faces from {can.Faces}");
+            if (outSolid.FaceCount != can.FaceCount) return Fail($"{label}: {outSolid.FaceCount} faces from {can.FaceCount}");
             if (!outSolid.FaceColour(side)!.SequenceEqual(new[] { 0.2, 0.4, 1.0 })) return Fail($"{label}: the side's colour reads {string.Join(",", outSolid.FaceColour(side)!)}");
-            for (var i = 0; i < outSolid.Faces; i++)
+            for (var i = 0; i < outSolid.FaceCount; i++)
                 if (i != side && !outSolid.FaceColour(i)!.SequenceEqual(solidColour)) return Fail($"{label}: face {i}'s colour is not the solid's");
             if (outSolid.Name != "can") return Fail($"{label}: the name reads {outSolid.Name}");
         }
@@ -1322,9 +1457,9 @@ using var outline = rect.WithHole(hole);
     using (var levelCan = Solid.Cylinder(1, 2))
     {
         using var every = levelCan.ConvertToNurbs();
-        if (!Enumerable.Range(0, every.Faces).All(i => every.FaceKind(i) == "nurbs") || every.InexactTrims != 0) return Fail("convert_to_nurbs: all leaves a face not nurbs");
+        if (!Enumerable.Range(0, every.FaceCount).All(i => every.FaceKind(i) == "nurbs") || every.InexactTrims != 0) return Fail("convert_to_nurbs: all leaves a face not nurbs");
         using var analytic = levelCan.ConvertToNurbs("analytic");
-        var kinds = Enumerable.Range(0, analytic.Faces).Select(analytic.FaceKind).ToHashSet();
+        var kinds = Enumerable.Range(0, analytic.FaceCount).Select(analytic.FaceKind).ToHashSet();
         if (!kinds.Contains("plane") || !kinds.Contains("nurbs")) return Fail($"convert_to_nurbs: analytic gives {string.Join(",", kinds)}");
         var tfLevel = TfRefused(() => levelCan.ConvertToNurbs("some").Dispose());
         if (!tfLevel.StartsWith("convert_to_nurbs: level 'some' is not \"procedural\", \"analytic\" or \"all\"")) return Fail($"convert_to_nurbs: a bad level gave '{tfLevel}'");
@@ -1620,12 +1755,12 @@ using var outline = rect.WithHole(hole);
     }
     // test_an_edges_curve_is_its_value
     using (var can = Solid.Cylinder(5, 3))
-        foreach (var rim in can.Edges.Where(e => e.Kind == "circle"))
+        foreach (var rim in can.EdgeRows.Where(e => e.Kind == "circle"))
             VgCheck(rim.Curve?.Value is Circle rv && VgApprox(rv.Radius, 5) && (VgApprox(rv.Frame.Origin.Z, 0) || VgApprox(rv.Frame.Origin.Z, 3)),
                 $"edges: a cylinder rim's value is {rim.Curve?.Value}");
     double[] VgRound(double[] p) => p.Select(c => Math.Round(c, 9) + 0.0).ToArray();
     using (var box246 = Solid.Cuboid(2, 4, 6))
-        foreach (var e in box246.Edges)
+        foreach (var e in box246.EdgeRows)
         {
             var ok = e.Curve?.Value is Line lv;
             if (ok && e.Curve!.Value is Line lv2)
@@ -1637,9 +1772,9 @@ using var outline = rect.WithHole(hole);
         }
     using (var cube = Solid.Cuboid(10, 10, 10))
     {
-        var upright = cube.Edges.Where(e => e.Direction is { } d && Math.Abs(Math.Abs(d[2]) - 1) < 1e-9).ToList();
+        var upright = cube.EdgeRows.Where(e => e.Direction is { } d && Math.Abs(Math.Abs(d[2]) - 1) < 1e-9).ToList();
         using var vgRounded = cube.Fillet(upright.Take(1), 2.0);
-        var arcs = vgRounded.Edges.Where(e => e.Kind == "circle").ToList();
+        var arcs = vgRounded.EdgeRows.Where(e => e.Kind == "circle").ToList();
         VgCheck(arcs.Count == 2, $"edges: the filleted cube has {arcs.Count} circle edges");
         foreach (var e in arcs)
         {
@@ -1655,7 +1790,7 @@ using var outline = rect.WithHole(hole);
     using (var splineProfile = Profile.Spline(new (double, double)[] { (0, 0), (10, 0), (10, 10), (0, 10) }, 3, closed: true))
     using (var spline = Solid.Extrude(splineProfile, Frame.Xy(), 2))
     {
-        var nurbsEdges = spline.Edges.Where(e => e.Kind == "nurbs").ToList();
+        var nurbsEdges = spline.EdgeRows.Where(e => e.Kind == "nurbs").ToList();
         VgCheck(nurbsEdges.Count > 0 && nurbsEdges.All(e => e.Curve is not null && e.Curve.Value is null), "edges: a spline edge has a value");
     }
     if (vgFailed is not null) return Fail(vgFailed);
@@ -1696,7 +1831,7 @@ using var outline = rect.WithHole(hole);
     VgCheck(VgRefused(() => vgSphere.Transform(Transform.ScaleXyz(Frame.Xy(), 1, 3, 1))) == "value_transform: a sphere takes only a similarity", "sphere: stretched");
     VgCheck(vgSphere.Transform(Transform.Translation((1, 0, 0))) == new Sphere(Frame.Xy((1, 0, 0)), 2), "sphere: moved");
     using (var vgSheet = vgCyl.ToNurbsSheet())
-        VgCheck(vgSheet.Faces == 1, $"cylinder: the nurbs vgSheet has {vgSheet.Faces} faces");
+        VgCheck(vgSheet.FaceCount == 1, $"cylinder: the nurbs vgSheet has {vgSheet.FaceCount} faces");
     // test_each_shape_becomes_a_solid_of_its_volume
     foreach (var (vgShape, volume) in new (SolidValue, double)[]
     {
@@ -1797,7 +1932,7 @@ using var outline = rect.WithHole(hole);
         == "value_transform: a rectangle takes only a map that keeps its sides square (no shear in its plane)", "rectangle: a shear");
     VgCheck(vrect.Transform(Transform.ScaleXyz(vgXy, 2, 3, 1)) == new Rectangle(vgXy, (2, 8), (0, 12)), "rectangle: scaled");
     using (var rsheet = vrect.ToSheet())
-        VgCheck(rsheet.Faces == 1 && VgRel(rsheet.Mass(1e-9).Area, 12.0, 1e-9), $"rectangle: the sheet's area is {rsheet.Mass(1e-9).Area}");
+        VgCheck(rsheet.FaceCount == 1 && VgRel(rsheet.Mass(1e-9).Area, 12.0, 1e-9), $"rectangle: the sheet's area is {rsheet.Mass(1e-9).Area}");
     using (var ring = vrect.ToNurbs())
     {
         var rp = ring.Point(2.25);
@@ -1910,7 +2045,7 @@ using var outline = rect.WithHole(hole);
     if (!hit.Overlap || hit.Kind != "overlap" || hit.Text != "") return Fail($"collider: the hit is not a clean overlap: {hit}");
     if (Math.Abs(hit.Depth - 2.0) > 1e-9) return Fail($"collider: the hit's depth is not exactly 2: {hit}");
     using var overlapSolid = hit.Solid();
-    if (overlapSolid.Faces == 0) return Fail("collider: the hit's rebuilt solid has no faces");
+    if (overlapSolid.FaceCount == 0) return Fail("collider: the hit's rebuilt solid has no faces");
     var stats = collider.Stats;
     if (stats.Considered != 3) return Fail($"collider: the stats do not consider all three pairs: {stats}");
     try { new Collider(new[] { partA, partB, partC }, groups: new uint[] { 0, 1 }); return Fail("collider: a short groups list was accepted"); }
@@ -2025,10 +2160,10 @@ using var outline = rect.WithHole(hole);
         var r = rows[0];
         if (!Near(r.OnA, new double[] { 1, 1, 0 }, 2e-3)) return Fail($"clash: the edge row's on_a is ({string.Join(", ", r.OnA)})");
         if (r.KindA != "edge" || r.KindB != "edge" || r.EdgeA is null || r.EdgeB is null) return Fail($"clash: the edge row's features read {r.KindA}/{r.EdgeA}, {r.KindB}/{r.EdgeB}");
-        var edgesA = a.Edges;
+        var edgesA = a.EdgeRows;
         var onEdge = edgesA[(int)r.EdgeA.Value].Segments.SelectMany(g => new[] { g.A, g.B });
         if (onEdge.Any(p => Math.Abs(p[0] - 1) > 2e-3 || Math.Abs(p[1] - 1) > 2e-3)) return Fail($"clash: a's edge {r.EdgeA} is not the one on x = 1, y = 1");
-        if (r.EdgeB.Value >= b.Edges.Count) return Fail($"clash: b's edge {r.EdgeB} is past its {b.Edges.Count} edges");
+        if (r.EdgeB.Value >= b.EdgeRows.Count) return Fail($"clash: b's edge {r.EdgeB} is past its {b.EdgeRows.Count} edges");
         Console.WriteLine($"clash: edge row {r}, edge_a {r.EdgeA}, edge_b {r.EdgeB} of {edgesA.Count}");
     }
     // ... and a ball 0.2 off that edge: side a an edge, side b a face, so a swap of the sides shows
@@ -2223,13 +2358,13 @@ using var outline = rect.WithHole(hole);
         using (var cut = block.Cut(idPin))
         using (var untracked = Solid.Cuboid(1, 1, 1))
         {
-            var wall = Enumerable.Range(0, idPin.Faces).First(f => idPin.FaceKind(f) == "cylinder");
+            var wall = Enumerable.Range(0, idPin.FaceCount).First(f => idPin.FaceKind(f) == "cylinder");
             var wallId = idPin.FaceId(wall)!.Value;
-            var caps = Enumerable.Range(0, idPin.Faces).Where(f => f != wall).Select(f => (1, idPin.FaceId(f)!.Value)).ToList();
-            var bore = Enumerable.Range(0, cut.Faces).First(f => cut.FaceKind(f) == "cylinder");
+            var caps = Enumerable.Range(0, idPin.FaceCount).Where(f => f != wall).Select(f => (1, idPin.FaceId(f)!.Value)).ToList();
+            var bore = Enumerable.Range(0, cut.FaceCount).First(f => cut.FaceKind(f) == "cylinder");
             if (Os(cut.FaceOrigins(bore)) != $"[(1, {wallId})]") return Fail($"identity: the bore's origins read {Os(cut.FaceOrigins(bore))}");
             if (cut.FaceId(bore) != 7UL) return Fail($"identity: the bore's id is {cut.FaceId(bore)}");
-            if (Enumerable.Range(0, cut.Faces).Any(f => f != bore && Os(cut.FaceOrigins(f)) != $"[(0, {cut.FaceId(f)})]"))
+            if (Enumerable.Range(0, cut.FaceCount).Any(f => f != bore && Os(cut.FaceOrigins(f)) != $"[(0, {cut.FaceId(f)})]"))
                 return Fail("identity: a box face of the cut names another origin");
             var h = cut.History(block, idPin);
             if (!h.Kept.SequenceEqual(Enumerable.Range(1, 6).Select(k => ((0, (ulong)k), (ulong)k)))) return Fail($"identity: the cut kept {h}");
@@ -2260,10 +2395,10 @@ using var outline = rect.WithHole(hole);
     using (var b = b0.Track())
     using (var joined = a.Join(b))
     {
-        if (joined.Faces != 12) return Fail($"identity: the union has {joined.Faces} faces");
+        if (joined.FaceCount != 12) return Fail($"identity: the union has {joined.FaceCount} faces");
         var firsts = new SortedSet<ulong>();
         var seconds = new List<(ulong Id, ulong Origin)>();
-        for (var f = 0; f < joined.Faces; f++)
+        for (var f = 0; f < joined.FaceCount; f++)
         {
             var (k, id) = joined.FaceOrigins(f)[0];
             if (k == 0)
@@ -2290,7 +2425,7 @@ using var outline = rect.WithHole(hole);
             var halves = sides.ToDictionary(s => s, _ => new List<ulong>());
             int cutFaces = 0, capFaces = 0;
             foreach (var piece in pieces)
-                for (var f = 0; f < piece.Faces; f++)
+                for (var f = 0; f < piece.FaceCount; f++)
                 {
                     var o = piece.FaceOrigins(f);
                     var id = piece.FaceId(f)!.Value;
@@ -2329,8 +2464,8 @@ using var outline = rect.WithHole(hole);
     using (var block = block0.Track())
     using (var idRounded = block.Fillet(new[] { 0 }, 1.0))
     {
-        if (idRounded.Faces != 7) return Fail($"identity: the fillet has {idRounded.Faces} faces");
-        var round = Enumerable.Range(0, idRounded.Faces).First(f => idRounded.FaceKind(f) != "plane");
+        if (idRounded.FaceCount != 7) return Fail($"identity: the fillet has {idRounded.FaceCount} faces");
+        var round = Enumerable.Range(0, idRounded.FaceCount).First(f => idRounded.FaceKind(f) != "plane");
         if (idRounded.FaceOrigins(round).Count != 0 || idRounded.FaceId(round) != 7UL) return Fail("identity: the round is not generated with id 7");
         var h = idRounded.History(block);
         if (!h.Generated.SequenceEqual(new ulong[] { 7 }) || h.Kept.Count != 6) return Fail($"identity: the fillet's history reads {h}");
@@ -2343,9 +2478,9 @@ using var outline = rect.WithHole(hole);
     using (var b = b0.Track())
     using (var merged = a.Join(b, merge: true))
     {
-        if (merged.Faces != 6) return Fail($"identity: the merged join has {merged.Faces} faces");
+        if (merged.FaceCount != 6) return Fail($"identity: the merged join has {merged.FaceCount} faces");
         var two = 0;
-        for (var f = 0; f < merged.Faces; f++)
+        for (var f = 0; f < merged.FaceCount; f++)
         {
             var o = merged.FaceOrigins(f);
             if (Math.Abs(merged.FaceRef(f)[4]) < 0.5)
@@ -2370,10 +2505,10 @@ using var outline = rect.WithHole(hole);
             using (idPin)
             using (var cut = block.Cut(idPin))
             {
-                var line = cut.Edges.First(e => e.IsLine).Index;
+                var line = cut.EdgeRows.First(e => e.IsLine).Index;
                 using var r = cut.Fillet(new[] { line }, 1.0);
-                return string.Join(",", Enumerable.Range(0, r.Faces).Select(f => r.FaceId(f))) + "|"
-                    + string.Join(",", Enumerable.Range(0, r.Edges.Count).Select(e => r.EdgeId(e)));
+                return string.Join(",", Enumerable.Range(0, r.FaceCount).Select(f => r.FaceId(f))) + "|"
+                    + string.Join(",", Enumerable.Range(0, r.EdgeRows.Count).Select(e => r.EdgeId(e)));
             }
         }
         var chainFirst = Run();
@@ -2427,9 +2562,175 @@ using var outline = rect.WithHole(hole);
             if (got != want) return Fail($"identity: expected '{want}', got '{got}'");
         var sideId = s.FaceId(side)!.Value;
         var pieces = s.SplitByPlane(IdXy);
-        var found = pieces.SelectMany(p => Enumerable.Range(0, p.Faces).Where(f => p.FaceOrigins(f).Contains((0, sideId))).Select(f => p.FaceAttribute(f, "finish"))).ToList();
+        var found = pieces.SelectMany(p => Enumerable.Range(0, p.FaceCount).Where(f => p.FaceOrigins(f).Contains((0, sideId))).Select(f => p.FaceAttribute(f, "finish"))).ToList();
         foreach (var p in pieces) p.Dispose();
         if (string.Join(",", found) != "ground,ground") return Fail($"identity: the split side's pieces read {string.Join(",", found)}");
+    }
+    // 10a. PMI: a cube, datum A on its bottom, flatness 0.05 on its top, a pin cut through the
+    // middle -- both items still there, the flatness on the bored top; a refusal names the call;
+    // and pmi-block.stp's three items come with Solid.FromNode.
+    using (var cube = Solid.Cuboid(10, 10, 10))
+    using (var marked0 = cube.WithDatum(cube.Faces().Planar().Facing(Directions.Neg(Directions.Z)).Min(Directions.Z).One(), "A"))
+    using (var marked = marked0.WithTolerance("flatness", new[] { cube.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One() }, Array.Empty<int>(), 0.05))
+    using (var pmiRod = Solid.Cylinder(2, 20))
+    using (var pmiPin = pmiRod.Translate(0, 0, -10))
+    using (var bored = marked.Cut(pmiPin))
+    {
+        var items = bored.Pmi;
+        if (items.Count != 2 || items[0].Kind != "datum" || items[0].Label != "A" || items[1].Type != "flatness" || items[1].Callout != "⏥ 0.05")
+            return Fail($"pmi: the cut solid reads {string.Join(", ", items)}");
+        if (!items[0].Targets.SequenceEqual(new[] { (0u, "face", (uint)bored.Faces().Planar().Facing(Directions.Neg(Directions.Z)).Min(Directions.Z).One(), 0u) }))
+            return Fail($"pmi: datum A is on {string.Join(",", items[0].Targets)}");
+        if (!items[1].Targets.SequenceEqual(new[] { (0u, "face", (uint)bored.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One(), 0u) }))
+            return Fail($"pmi: the flatness is on {string.Join(",", items[1].Targets)}");
+        if (items[1].Value is not double zone || Math.Abs(zone - 0.05) > 1e-12 || items[1].Lower is not null || items[1].Polylines.Count != 0)
+            return Fail("pmi: the flatness's zone reads wrong");
+        if (cube.Pmi.Count != 0) return Fail("pmi: a plain cuboid has PMI");
+        using (var framed = marked.WithTolerance("perpendicularity", new[] { 0 }, Array.Empty<int>(), 0.1, new[] { "A" }))
+        {
+            if (framed.Pmi[2].Datums.Count != 1 || framed.Pmi[2].Datums[0].Label != "A") return Fail("pmi: the frame lost datum A");
+            if (!IdRefused(() => framed.WithoutPmi(0)).Contains("remove the tolerance first")) return Fail("pmi: a named datum was removed");
+        }
+        using (var sized = cube.WithDimension("linear_distance", new[] { cube.Faces().Planar().Facing(Directions.Neg(Directions.X)).Min(Directions.X).One(), cube.Faces().Planar().Facing(Directions.X).Max(Directions.X).One() },
+            Array.Empty<int>(), 1, 10, -0.1, 0.1))
+        using (var noted = sized.WithNote(Array.Empty<int>(), new[] { 3 }, "deburr"))
+        using (var unsized = noted.WithoutPmi(0))
+        {
+            if (string.Join("|", noted.Pmi.Select(p => p.Callout)) != "10 ±0.1|deburr") return Fail($"pmi: the dimension and note read {string.Join("|", noted.Pmi)}");
+            if (!noted.Pmi[1].Targets.SequenceEqual(new[] { (0u, "edge", 3u, 0u) })) return Fail("pmi: the note is not on edge 3");
+            if (unsized.Pmi.Count != 1 || unsized.Pmi[0].Kind != "note") return Fail("pmi: without_pmi left the wrong item");
+        }
+        var wobble = IdRefused(() => cube.WithTolerance("wobbliness", new[] { 0 }, Array.Empty<int>(), 0.05));
+        if (!wobble.StartsWith("with_tolerance: \"wobbliness\"")) return Fail($"pmi: an unknown class gave '{wobble}'");
+    }
+    // 10a'. A tolerance held per unit: the cube's flatness 0.05 per 2.5 x 2.5 square, a
+    // rectangle, a length, cleared; the refusals name the call.
+    using (var cube = Solid.Cuboid(10, 10, 10))
+    using (var flat = cube.WithTolerance("flatness", new[] { cube.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One() }, Array.Empty<int>(), 0.05))
+    using (var square = flat.WithPmiUnit(0, "square", 2.5))
+    using (var rectangle = flat.WithPmiUnit(0, "rectangular", 2, 4))
+    using (var length = flat.WithPmiUnit(0, "", 15))
+    using (var cleared = square.WithPmiUnit(0))
+    {
+        var item = square.Pmi[0];
+        if (item.Callout != "⏥ 0.05/2.5×2.5" || item.UnitArea != "square" || item.UnitSize != 2.5 || item.UnitSecondSize is not null)
+            return Fail($"pmi unit: the square reads {item} {item.UnitArea} {item.UnitSize} {item.UnitSecondSize}");
+        if (rectangle.Pmi[0].Callout != "⏥ 0.05/2×4" || length.Pmi[0].Callout != "⏥ 0.05/15")
+            return Fail($"pmi unit: the rectangle and length read {rectangle.Pmi[0]} {length.Pmi[0]}");
+        if (cleared.Pmi[0].Callout != "⏥ 0.05" || cleared.Pmi[0].UnitSize is not null || cleared.Pmi[0].UnitArea != "")
+            return Fail($"pmi unit: the cleared unit reads {cleared.Pmi[0]}");
+        if (flat.Pmi[0].UnitSize is not null || flat.Pmi[0].UnitArea != "") return Fail("pmi unit: a plain flatness has a unit");
+        var noSecond = IdRefused(() => flat.WithPmiUnit(0, "rectangular", 2));
+        if (!noSecond.StartsWith("with_pmi_unit: a rectangle takes a second size")) return Fail($"pmi unit: a rectangle without its second gave '{noSecond}'");
+        var past = IdRefused(() => flat.WithPmiUnit(1, "square", 2));
+        if (!past.StartsWith("with_pmi_unit: item 1 is not one of")) return Fail($"pmi unit: an item past the solid's gave '{past}'");
+        Console.WriteLine($"solid pmi unit: {item.Callout}");
+    }
+    // 10a''. A saved view rides with a solid: added with its camera, section plane and items,
+    // moved, carried through a cut, renumbered, removed, refused; written to STEP and read back
+    // by the reader and FromNode; and FTC-11's ten views come with FromNode.
+    using (var cube = Solid.Cuboid(10, 10, 10))
+    using (var marked0 = cube.WithDatum(cube.Faces().Planar().Facing(Directions.Neg(Directions.Z)).Min(Directions.Z).One(), "A"))
+    using (var marked = marked0.WithTolerance("flatness", new[] { cube.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One() }, Array.Empty<int>(), 0.05))
+    using (var viewed = marked.WithPmiView("MBD_A", (0, 0, 50), (0, 0, -1), (0, 1, 0), viewPlaneDistance: 40, windowWidth: 20,
+        windowHeight: 15, backClip: 90, clipPlanes: new[] { new PmiClipPlane((0, 0, 0), (2, 0, 0)) }, items: new[] { 1, 0 }))
+    using (var movedView = viewed.Translate(5, 0, 0))
+    using (var viewRod = Solid.Cylinder(2, 20))
+    using (var viewPin = viewRod.Translate(0, 0, -10))
+    using (var viewCut = viewed.Cut(viewPin))
+    using (var viewLess = viewed.WithoutPmi(0))
+    using (var noView = viewed.WithoutPmiView(0))
+    {
+        var views = viewed.PmiViews;
+        if (views.Count != 1) return Fail($"pmi view: {views.Count} views");
+        var v = views[0];
+        if (v.Index != 0 || v.Name != "MBD_A" || v.Eye != (0, 0, 50) || v.Direction != (0, 0, -1) || v.Up != (0, 1, 0) || v.Perspective
+            || v.ViewPlaneDistance != 40 || v.WindowWidth != 20 || v.WindowHeight != 15 || v.FrontClip is not null || v.BackClip != 90
+            || !v.Items.SequenceEqual(new uint[] { 0, 1 }) || v.ClipPlanes.Count != 1 || v.ClipPlanes[0] != new PmiClipPlane((0, 0, 0), (1, 0, 0)))
+            return Fail($"pmi view: reads {v} {v.Eye} {string.Join(",", v.Items)} {string.Join(",", v.ClipPlanes)}");
+        if (marked.PmiViews.Count != 0) return Fail("pmi view: a solid without views has some");
+        var mv = movedView.PmiViews[0];
+        if (Math.Abs(mv.Eye.X - 5) > 1e-12 || Math.Abs(mv.ClipPlanes[0].Point.X - 5) > 1e-12) return Fail($"pmi view: the move left it at {mv.Eye}");
+        if (!viewCut.PmiViews[0].Items.SequenceEqual(new uint[] { 0, 1 })) return Fail("pmi view: the cut lost an item");
+        if (!viewLess.PmiViews[0].Items.SequenceEqual(new uint[] { 0 })) return Fail("pmi view: without_pmi did not renumber");
+        if (noView.PmiViews.Count != 0) return Fail("pmi view: without_pmi_view kept it");
+        var past = IdRefused(() => marked.WithPmiView("x", (0, 0, 1), (0, 0, -1), (0, 1, 0), items: new[] { 2 }));
+        if (!past.StartsWith("with_pmi_view: item 2 is not one of the solid's 2")) return Fail($"pmi view: an item past gave '{past}'");
+        var along = IdRefused(() => marked.WithPmiView("x", (0, 0, 1), (0, 0, -1), (0, 0, 2)));
+        if (!along.StartsWith("with_pmi_view: up lies along the direction")) return Fail($"pmi view: up along gave '{along}'");
+        if (!IdRefused(() => marked.WithoutPmiView(0)).StartsWith("without_pmi_view:")) return Fail("pmi view: without_pmi_view past the views");
+        Console.WriteLine($"solid pmi view: {v}");
+    }
+    using (var cube = Solid.Cuboid(10, 10, 10))
+    using (var flat = cube.WithTolerance("flatness", new[] { cube.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One() }, Array.Empty<int>(), 0.05))
+    using (var section = flat.WithPmiView("Section", (30, 0, 0), (-1, 0, 0), (0, 0, 1), perspective: true, viewPlaneDistance: 30,
+        windowWidth: 12, windowHeight: 12, frontClip: 1, clipPlanes: new[] { new PmiClipPlane((0, 0, 0), (1, 0, 0)) }, items: new[] { 0 }))
+    {
+        var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cadaclysm-smoke-view-{Environment.ProcessId}.stp");
+        section.Step(file);
+        try
+        {
+            using var viewScene = Cadaclysm.Cadaclysm.Open(file);
+            var read = viewScene.PmiViews;
+            if (read.Count != 1 || read[0].Name != "Section" || !read[0].Perspective || read[0].FrontClip != 1 || read[0].BackClip is not null
+                || Math.Abs(read[0].Eye.X - 30) > 1e-9 || Math.Abs(read[0].Direction.X + 1) > 1e-9 || Math.Abs(read[0].Up.Z - 1) > 1e-9
+                || read[0].ClipPlanes.Count != 1 || Math.Abs(read[0].ClipPlanes[0].Normal.X - 1) > 1e-9
+                || read[0].Items.Count != 1 || viewScene.Pmi[(int)read[0].Items[0]].Callout != "⏥ 0.05")
+                return Fail($"pmi view: the written view reads {string.Join(",", read)}");
+            using var back = Solid.FromNode(viewScene, viewScene.Pmi[0].Targets[0].Node);
+            var keptViews = back.PmiViews;
+            if (keptViews.Count != 1 || keptViews[0].Name != "Section" || !keptViews[0].Items.SequenceEqual(new uint[] { 0 }) || !keptViews[0].Perspective
+                || Math.Abs(keptViews[0].Eye.X - 30) > 1e-9 || Math.Abs(keptViews[0].ClipPlanes[0].Normal.X - 1) > 1e-9)
+                return Fail($"pmi view: FromNode kept {string.Join(",", keptViews)}");
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+    {
+        var repo = System.IO.Path.GetDirectoryName(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!)!;
+        var root = repo;
+        var dotGit = System.IO.Path.Combine(repo, ".git");
+        if (!Directory.Exists(System.IO.Path.Combine(root, "steptools-fixtures")) && File.Exists(dotGit))
+        {
+            var line = File.ReadAllText(dotGit).Trim();
+            if (line.StartsWith("gitdir:"))
+            {
+                var gitdir = System.IO.Path.GetFullPath(System.IO.Path.Combine(repo, line.Substring(7).Trim()));
+                var common = System.IO.Path.GetFullPath(System.IO.Path.Combine(gitdir, File.ReadAllText(System.IO.Path.Combine(gitdir, "commondir")).Trim()));
+                root = System.IO.Path.GetDirectoryName(common.TrimEnd('/', '\\'))!;
+            }
+        }
+        var ftc11 = System.IO.Path.Combine(root, "steptools-fixtures", "nist-pmi", "nist_ftc_11_asme1_ap242-e2.stp");
+        if (!File.Exists(ftc11))
+        {
+            Console.WriteLine("solid pmi views: the NIST fixtures are not in this checkout, skipped");
+        }
+        else
+        {
+            using var viewScene = Cadaclysm.Cadaclysm.Open(ftc11);
+            var theirs = viewScene.PmiViews;
+            using var solid = Solid.FromNode(viewScene, viewScene.Pmi[0].Targets[0].Node, placed: false);
+            var ours = solid.PmiViews;
+            if (!ours.Select(x => x.Name).SequenceEqual(theirs.Select(x => x.Name)))
+                return Fail($"pmi view: FTC-11's views came as {string.Join(",", ours.Select(x => x.Name))}");
+            var cut = ours.First(x => x.Name == "MBD_B");
+            if (cut.ClipPlanes.Count != 1 || Math.Abs(cut.ClipPlanes[0].Normal.X - 1) > 1e-9 || ours.Sum(x => x.Items.Count) == 0)
+                return Fail("pmi view: FTC-11's MBD_B lost its plane or the views their items");
+            Console.WriteLine($"solid pmi views: FTC-11 {ours.Count}");
+        }
+    }
+    using (var pmiScene = Cadaclysm.Cadaclysm.Open(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(path))!, "pmi-block.stp")))
+    {
+        var theirs = pmiScene.Pmi;
+        using var fromFile = Solid.FromNode(pmiScene, theirs[0].Targets[0].Node, placed: false);
+        var ours = fromFile.Pmi;
+        if (string.Join("|", ours.Select(p => p.Callout)) != "A|⏥ 0.05|20 ±0.1") return Fail($"pmi: from_node kept {string.Join("|", ours)}");
+        for (var i = 0; i < 3; i++)
+            if (!ours[i].Targets.Select(t => (t.Element, t.Index, t.Side)).SequenceEqual(theirs[i].Targets.Select(t => (t.Element, t.Index, t.Side))))
+                return Fail($"pmi: from_node's item {i} is on other faces");
+        Console.WriteLine($"solid pmi: {string.Join(" | ", ours.Select(p => p.Callout))}");
     }
     // 10. a solid's attributes reach STEP
     using (var cube = Solid.Cuboid(1, 2, 3))
@@ -2445,7 +2746,7 @@ using var outline = rect.WithHole(hole);
     using (var longer = Solid.Cuboid(11, 10, 10))
     using (var moved = box.Translate(1e-4, 0, 0))
     {
-        var n = box.Edges.Count;
+        var n = box.EdgeRows.Count;
         var refs = Enumerable.Range(0, n).Select(box.EdgeRef).ToList();
         if (refs.Any(r => r.Length != 15)) return Fail("identity: an edge reference is not fifteen numbers");
         var found = refs.Select(r => longer.FindEdge(r)).ToList();
@@ -2654,7 +2955,7 @@ using var outline = rect.WithHole(hole);
     }
     uint FaceHolding(ThicknessGauge gauge, Solid solid, uint body, double[] p)
     {
-        for (uint f = 0; f < solid.Faces; f++)
+        for (uint f = 0; f < solid.FaceCount; f++)
         {
             var r = gauge.ThicknessAt(body, f, p, 100.0, 0.5);
             if (r is not null && Near(r.Point, p, 1e-9)) return f;
@@ -2702,7 +3003,7 @@ using var outline = rect.WithHole(hole);
         if (gaugeMesh.Faces.Length != gaugeMesh.Triangles.Length || gaugeMesh.Triangles.Length < 12) return Fail($"thickness: mesh has {gaugeMesh.Faces.Length} faces, {gaugeMesh.Triangles.Length} triangles");
         if (gaugeMesh.Normals.Length != gaugeMesh.Positions.Length || gaugeMesh.Positions.Length == 0) return Fail("thickness: mesh normals and positions differ in count");
         if (gaugeMesh.Positions.Concat(gaugeMesh.Normals).Any(p => p.Length != 3) || gaugeMesh.Triangles.Any(t => t.Length != 3)) return Fail("thickness: mesh rows are not triples");
-        if (gaugeMesh.Faces.Any(f => f >= wallPlate.Faces)) return Fail("thickness: a triangle names a face past the solid");
+        if (gaugeMesh.Faces.Any(f => f >= wallPlate.FaceCount)) return Fail("thickness: a triangle names a face past the solid");
         if (gaugeMesh.Triangles.SelectMany(t => t).Any(k => k >= gaugeMesh.Positions.Length)) return Fail("thickness: a triangle names a vertex past the mesh");
         if (gaugeMesh.Normals.Any(n => Math.Abs(Norm(n) - 1) > 1e-9)) return Fail("thickness: a mesh normal is not a unit");
         var rows = g.Thickness(100.0, 0.5);
@@ -3058,25 +3359,32 @@ using var outline = rect.WithHole(hole);
         var (solid, report) = cube.ToSolid();
         using (solid)
         {
-            if (report.Regular != 0 || report.Refined != 24 || report.Levels < 2 || report.Steps < 1 || report.Deviation > 1e-4 || report.G1AngleDeg > 0.1
+            if (report.Regular != 0 || report.Refined != 24 || report.Levels < 2 || report.Steps < 1 || report.Deviation > 1e-4 || report.G1Angle > 0.0017453292519943296
                 || report.DeviationAt.Length != 3 || report.G1At.Length != 3) return Fail($"subd: the cuboid report reads {report}");
             if (!solid.Manifold.IsClosed) return Fail("subd: the cuboid's solid is not closed");
             if (!(solid.Mass().Volume > 0)) return Fail("subd: the cuboid's solid has no volume");
+            // Packed: the cube's 24 patches are its six sides, four patches each.
+            if (report.Faces != 6 || report.PackedFaces != 6 || solid.FaceCount != 6) return Fail($"subd: the packed cuboid reads {report}, {solid.FaceCount} faces");
+            var (loose, looseReport) = cube.ToSolid(pack: false);
+            using (loose)
+            {
+                if (looseReport.Faces != 24 || looseReport.PackedFaces != 0 || loose.FaceCount != 24 || !loose.Manifold.IsClosed)
+                    return Fail($"subd: the unpacked cuboid reads {looseReport}, {loose.FaceCount} faces");
+                if (looseReport.Deviation != report.Deviation) return Fail($"subd: packing moved the deviation: {looseReport.Deviation} vs {report.Deviation}");
+            }
         }
-        var (again, _) = cube.ToSolid(1e-4, 0.1, 6);
+        var (again, _) = cube.ToSolid(1e-4, 0.0017453292519943296, 6);
         again.Dispose();
+        // 11. too tight a tolerance is refused with the figures
+        var refused = SdRefused(() => cube.ToSolid(1e-8).Solid.Dispose());
+        if (!(refused.Contains("subd:") && refused.Contains("tangent break"))) return Fail($"subd: a 1e-8 tolerance was refused as: {refused}");
     }
-    // 11. 12. cylinders
-    using (var flat = Subd.Cylinder(1, 2, 8, 1, false))
-    {
-        var refused = SdRefused(() => flat.ToSolid().Solid.Dispose());
-        if (!(refused.Contains("subd:") && refused.Contains("tangent break"))) return Fail($"subd: an uncreased cylinder was refused as: {refused}");
-    }
+    // 12. cylinders
     using (var cyl = Subd.Cylinder())
     {
         var (solid, report) = cyl.ToSolid();
         solid.Dispose();
-        if (report.Deviation > 1e-4 || report.G1AngleDeg > 0.1) return Fail($"subd: the default cylinder reads {report}");
+        if (report.Deviation > 1e-4 || report.G1Angle > 0.0017453292519943296) return Fail($"subd: the default cylinder reads {report}");
     }
     // 13. primitives and their refusals
     using (var a = Subd.Cylinder(1, 2, 8, 2, true)) using (var b = Subd.Sphere(1, 2)) using (var c = Subd.Torus(3, 1, 12, 8))
@@ -3148,12 +3456,12 @@ using var outline = rect.WithHole(hole);
     // S1: a plate, dimensioned, solved, diagnosed and extruded
     using (var s = new Sketch())
     {
-        var (plateCorners, plateSides) = s.AddRect((0, 0), (40, 30));
-        if (plateCorners.Length != 4 || plateSides.Length != 4) return Fail("sketch: add_rect is not 4 corners and 4 sides");
+        var (plateCorners, plateSides) = s.AddRectAt((0, 0), (40, 30));
+        if (plateCorners.Length != 4 || plateSides.Length != 4) return Fail("sketch: add_rect_at is not 4 corners and 4 sides");
         s.Fix(plateCorners[0]);
         var width = s.Length(plateSides[0], 60);
         s.Length(plateSides[1], 30);
-        var sk_hole = s.AddCircle(s.AddPoint(30, 15), 5);
+        var sk_hole = s.AddCircleAt((30, 15), 5).Circle;
         s.RadiusOf(sk_hole, 5);
         var report = s.Solve();
         if (!report.Converged || report.Status != "converged" || report.Ids.Count != 0) return Fail($"sketch: the plate did not converge: {report}");
@@ -3170,7 +3478,7 @@ using var outline = rect.WithHole(hole);
     // S2: a conflict refused with its ids, a point in use, a plain refusal with none, a closed sketch
     {
         var s = new Sketch();
-        var (plateCorners, plateSides) = s.AddRect((0, 0), (40, 30));
+        var (plateCorners, plateSides) = s.AddRectAt((0, 0), (40, 30));
         s.Fix(plateCorners[0]); s.Length(plateSides[0], 40); s.Length(plateSides[1], 30);
         var clash = SkRefused(() => s.Distance(plateCorners[0], plateCorners[2], 10));
         if (clash is null || !clash.Message.StartsWith("sketch_constrain: over-constrained")) return Fail($"sketch: the conflict gave '{clash?.Message}'");
@@ -3190,7 +3498,7 @@ using var outline = rect.WithHole(hole);
     // S3: dragging a point
     using (var s = new Sketch())
     {
-        var (plateCorners, _) = s.AddRect((0, 0), (40, 30));
+        var (plateCorners, _) = s.AddRectAt((0, 0), (40, 30));
         var r = s.Drag(new Dictionary<uint, (double X, double Y)> { [plateCorners[0]] = (5, 5) });
         if (!r.Converged || r.Ids.Count != 0) return Fail($"sketch: the drag gave {r}");
         var p = s.Point(plateCorners[0]);
@@ -3202,14 +3510,13 @@ using var outline = rect.WithHole(hole);
     using (var sk_plate = new Sketch())
     using (var sk_boss = new Sketch())
     {
-        var (plateCorners, plateSides) = sk_plate.AddRect((0, 0), (40, 30));
+        var (plateCorners, plateSides) = sk_plate.AddRectAt((0, 0), (40, 30));
         sk_plate.Fix(plateCorners[0]);
         var width = sk_plate.Length(plateSides[0], 40);
         sk_plate.Length(plateSides[1], 30);
         var edge = sk_boss.Reference(sk_plate, plateSides[1]);
         if (!sk_boss.IsReference(edge) || !sk_boss.IsConstruction(edge)) return Fail("sketch: a reference is not a construction reference");
-        var o = sk_boss.AddPoint(130, 15);
-        var sk_hole = sk_boss.AddCircle(o, 12);
+        var (o, sk_hole) = sk_boss.AddCircleAt((130, 15), 12);
         sk_boss.RadiusOf(sk_hole, 12);
         sk_boss.PointLineDistance(o, edge, 100);
         if (!Near1(sk_boss.Point(o).X, 140, 1e-9)) return Fail($"sketch: the boss starts at {sk_boss.Point(o)}");
@@ -3223,6 +3530,56 @@ using var outline = rect.WithHole(hole);
         var itself = SkRefused(() => sk_boss.Reference(sk_boss, o));
         if (itself is null || !itself.Message.Contains("cannot reference itself")) return Fail($"sketch: referencing itself gave '{itself?.Message}'");
     }
+    // model edges into a sketch: project faces / edges, intersect a plane (Python's test_sketch_project_*)
+    using (var block = Solid.Cuboid(10, 6, 4))
+    {
+        var below = new[] { 0.0, 0, -20, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        var top = block.Faces().Max(Directions.Z).One();
+        using (var s = new Sketch())
+        {
+            var ids = s.ProjectFaces(block, new[] { top }, below);
+            if (ids.Length != 4) return Fail($"sketch: project_faces gave {ids.Length} ids, not 4");
+            if (!ids.All(i => s.IsReference(i) && !s.IsConstruction(i) && s.Kind(i) == "line")) return Fail("sketch: project_faces' entities are not fixed lines");
+            var loops = s.Profiles(1e-9);
+            if (loops.Count != 1) return Fail($"sketch: the projected top face makes {loops.Count} profiles");
+            foreach (var l in loops) l.Dispose();
+        }
+        using (var s = new Sketch())
+        {
+            var edges = block.EdgeRows;
+            var ids = s.ProjectEdges(block, edges, below, construction: true);
+            if (ids.Length != edges.Count) return Fail($"sketch: project_edges gave {ids.Length} ids for {edges.Count} edges");
+            var points = ids.Count(i => s.Kind(i) == "point");
+            if (points != 4) return Fail($"sketch: project_edges made {points} points, not 4");
+            if (s.Profiles(1e-9).Count != 0) return Fail("sketch: construction projections make a profile");
+            var bad = SkRefused(() => s.ProjectEdges(block, new[] { 999 }, below));
+            if (bad is null || !bad.Message.Contains("sketch_project_edges")) return Fail($"sketch: project_edges of edge 999 gave '{bad?.Message}'");
+        }
+        using (var s = new Sketch())
+        {
+            var (min, max) = block.Bounds;
+            var zmid = 0.5 * (min[2] + max[2]);
+            var ids = s.IntersectPlane(block, new[] { 0.0, 0, zmid, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+            if (ids.Length != 4) return Fail($"sketch: intersect_plane gave {ids.Length} ids, not 4");
+        }
+    }
+    // curve from two views (Python's test_nurbs_curve_from_two_views)
+    using (var a = NurbsCurve.Through(new[] { (0.0, 0.0, 0.0), (10.0, 10.0, 0.0) }, 1))
+    using (var b = NurbsCurve.Through(new[] { (0.0, 0.0, 0.0), (10.0, 0.0, 20.0) }, 1))
+    {
+        var got = NurbsCurve.FromTwoViews(a, (0, 0, 1), b, (0, 1, 0), 1e-6);
+        try
+        {
+            if (got.Count != 1) return Fail($"from_two_views: {got.Count} curves, not 1");
+            var c = got[0];
+            if (c.Exact || !(c.Error < 1e-6)) return Fail($"from_two_views: {c}");
+            var end = c.Curve.Point(c.Curve.Domain.Hi);
+            if (!Near1(end.X, 10, 1e-6) || !Near1(end.Y, 10, 1e-6) || !Near1(end.Z, 20, 1e-6)) return Fail($"from_two_views: the curve ends at {end}");
+        }
+        finally { foreach (var c in got) c.Dispose(); }
+        var parallel = SkRefused(() => NurbsCurve.FromTwoViews(a, (0, 0, 1), b, (0, 0, 2), 1e-6));
+        if (parallel is null || !parallel.Message.Contains("nurbs_curve_from_two_views")) return Fail($"from_two_views: parallel directions gave '{parallel?.Message}'");
+    }
     // S5: from a profile, keeping its tangent joints
     using (var slot = Profile.Slot((0, 0), 60, 8))
     using (var s = Sketch.FromProfile(slot, tolerance: 1e-9))
@@ -3232,6 +3589,157 @@ using var outline = rect.WithHole(hole);
         if (s.Diagnose().Free != 4) return Fail("sketch: the slot's dof is not 4");
     }
     // S6: reads back what it holds
+    // the _at shortcuts: a circle and an arc on new points, a bad radius refused with the sketch unchanged
+    using (var s = new Sketch())
+    {
+        var (centre, circle) = s.AddCircleAt((5, 5), 2);
+        if (s.Kind(centre) != "point" || s.Kind(circle) != "circle" || s.Centre(circle) != centre || s.Radius(circle) != 2.0)
+            return Fail("sketch: add_circle_at reads back wrong");
+        var (ac, astart, aend, arc) = s.AddArcAt((0, 0), (3, 0), (0, 3));
+        if (s.Kind(arc) != "arc" || s.Centre(arc) != ac || s.Point(astart) != (3.0, 0.0) || !s.Ends(arc).SequenceEqual(new[] { astart, aend }))
+            return Fail("sketch: add_arc_at reads back wrong");
+        if (s.Entities().Length != 6) return Fail($"sketch: the _at shortcuts made {s.Entities().Length} entities, not 6");
+        foreach (var r in new[] { 0.0, -1.0 })
+        {
+            var bad = SkRefused(() => s.AddCircleAt((0, 0), r));
+            if (bad is null || !bad.Message.Contains("sketch_add_circle_at")) return Fail($"sketch: add_circle_at radius {r} gave '{bad?.Message}'");
+        }
+        if (s.Entities().Length != 6) return Fail("sketch: a refused add_circle_at changed the sketch");
+    }
+    // ellipses, fitted splines and text (Python's test_sketch_ellipses_splines_and_text)
+    using (var s = new Sketch())
+    {
+        int ProfileCount() { var ps = s.Profiles(); foreach (var p in ps) p.Dispose(); return ps.Count; }
+        var (ec, ea, eb, e) = s.AddEllipseAt((0, 0), (5, 0), 2);
+        var pb = s.Point(eb);
+        if (s.Kind(e) != "ellipse" || !Near1(pb.X, 0, 1e-9) || !Near1(pb.Y, 2, 1e-9)) return Fail($"sketch: add_ellipse_at reads back {s.Kind(e)} / {pb}");
+        var major = s.MajorRadius(e, 7);
+        if (s.ConstraintKind(major) != "major_radius") return Fail($"sketch: major_radius reads back {s.ConstraintKind(major)}");
+        var pa = s.Point(ea); var pc = s.Point(ec);
+        if (!Near1(Math.Sqrt((pa.X - pc.X) * (pa.X - pc.X) + (pa.Y - pc.Y) * (pa.Y - pc.Y)), 7, 1e-9)) return Fail($"sketch: major_radius 7 left the major point at {pa}");
+        var earc = s.AddEllipticalArcAt((20, 0), (25, 0), 2, (25, 0), (20, 2));
+        if (s.Kind(earc.Arc) != "elliptical_arc" || s.Ends(earc.Arc).Length != 5) return Fail("sketch: add_elliptical_arc_at reads back wrong");
+        var (spline, start, end, points) = s.AddFittedSplineAt(new (double, double)[] { (0, 10), (5, 14), (10, 10) }, startHandle: (0, 12));
+        if (s.Kind(spline) != "fitted_spline" || start is null || end is not null || points.Length != 3) return Fail("sketch: add_fitted_spline_at reads back wrong");
+        if (s.SplineHandles(spline) != (start, (uint?)null)) return Fail($"sketch: spline_handles reads {s.SplineHandles(spline)}");
+        if (s.Kind(s.AddFittedSpline(points)) != "fitted_spline") return Fail("sketch: add_fitted_spline is not a fitted_spline");
+        var before = ProfileCount();
+        var (_, _, text) = s.AddTextAt((0, -20), 5, "HI");
+        if (s.Kind(text) != "text" || s.Text(text) != "HI" || s.TextFont(text) != "") return Fail("sketch: add_text_at reads back wrong");
+        s.SetText(text, "HIT");
+        if (s.Text(text) != "HIT") return Fail($"sketch: set_text left '{s.Text(text)}'");
+        if (ProfileCount() <= before) return Fail("sketch: the text's glyphs added no profiles");
+        var bad = SkRefused(() => s.AddEllipseAt((0, 0), (0, 0), 1));
+        if (bad is null || !bad.Message.StartsWith("sketch_add_ellipse_at: ")) return Fail($"sketch: a degenerate ellipse gave '{bad?.Message}'");
+    }
+    // slots, tangent circles, split/break/trim/extend and offset (Python's test_sketch_slots_tangent_circles_trim_and_offset)
+    using (var s = new Sketch())
+    {
+        var slot = s.AddSlotAt((0, 0), (10, 0), 4);
+        if (s.Kind(slot.Centres.A) != "point" || s.Kind(slot.Centres.B) != "point" || s.Kind(slot.Arcs.A) != "arc" || s.Kind(slot.Arcs.B) != "arc"
+            || s.Kind(slot.Sides.A) != "line" || s.Kind(slot.Sides.B) != "line") return Fail("sketch: add_slot_at's centres, arcs or sides read wrong");
+        if (s.Kind(s.AddSlotCentreAt((0, 20), (5, 20), 2).Centreline) != "line") return Fail("sketch: add_slot_centre_at's centreline is not a line");
+        var overall = s.AddSlotOverallAt((0, 30), (10, 30), 2);
+        if (overall.Points.Count != 2 || s.Point(overall.Points[0]) != (0.0, 30.0)) return Fail($"sketch: add_slot_overall_at has {overall.Points.Count} tips");
+        var arcSlot = s.AddArcSlotAt((0, 50), (5, 50), (0, 55), 1);
+        var arcIds = new[] { arcSlot.Centre, arcSlot.Ends.Start, arcSlot.Ends.End, arcSlot.Centreline, arcSlot.Outer, arcSlot.Inner, arcSlot.Caps.Start, arcSlot.Caps.End };
+        if (arcIds.Distinct().Count() != 8 || s.Kind(arcSlot.Outer) != "arc") return Fail("sketch: add_arc_slot_at is not 8 distinct ids");
+        var through = s.AddArcSlotThroughAt((0, 60), (5, 65), (10, 60), 1);
+        if (s.Kind(through.Inner) != "arc") return Fail("sketch: add_arc_slot_through_at's inner is not an arc");
+        var bad = SkRefused(() => s.AddSlotAt((0, 0), (10, 0), 0));
+        if (bad is null || !bad.Message.Contains("sketch_add_slot_at")) return Fail($"sketch: a zero-width slot gave '{bad?.Message}'");
+    }
+    using (var t = new Sketch())
+    {
+        var o = t.AddPoint(0, 0);
+        var x = t.AddLine(o, t.AddPoint(10, 0));
+        var y = t.AddLine(o, t.AddPoint(0, 10));
+        var k = t.AddCircleTwoTangents(x, y, 2, (3, 3));
+        var kc = t.Point(k.Centre);
+        if (!Near1(kc.X, 2, 1e-9) || !Near1(kc.Y, 2, 1e-9) || k.Tangents.Count != 2 || k.Radius is null) return Fail($"sketch: the two-tangent circle centre is {kc}");
+        var (joint, second) = t.Split(x, (4, 0));
+        var jp = t.Point(joint);
+        if (!Near1(jp.X, 4, 1e-9) || !Near1(jp.Y, 0, 1e-9) || t.Kind(second) != "line") return Fail($"sketch: split put the joint at {jp}");
+        var wall = t.AddLine(t.AddPoint(-5, 20), t.AddPoint(5, 20));
+        var (moved, target, _) = t.Extend(y, "end");
+        var mp = t.Point(moved);
+        if (target != wall || !Near1(mp.X, 0, 1e-9) || !Near1(mp.Y, 20, 1e-9)) return Fail($"sketch: extend reached {target} at {mp}");
+        var cut = t.AddLine(t.AddPoint(-5, 15), t.AddPoint(5, 15));
+        var pieces = t.BreakCurve(cut, (3, 15));
+        if (pieces.Length != 2) return Fail($"sketch: break_curve made {pieces.Length} pieces");
+        if (t.Trim(pieces[0], (-3, 15)).Length != 0) return Fail("sketch: trimming the free piece left pieces");
+        var off = SkRefused(() => t.Split(x, (40, 0)));
+        if (off is null || !off.Message.StartsWith("sketch_split: ")) return Fail($"sketch: a split off the line gave '{off?.Message}'");
+    }
+    using (var r = new Sketch())
+    {
+        var (_, sides) = r.AddRectAt((0, 0), (10, 6));
+        var off = r.Offset(sides, -1);
+        if (off.Copies.Count != 1 || off.Copies[0].Count != 4 || off.Connectors.Count != 0) return Fail($"sketch: the offset rectangle is {off.Copies.Count} x {off.Copies[0].Count}");
+        if (r.DimensionName(off.Dimensions[0]) != "offset1") return Fail($"sketch: the offset dimension is named {r.DimensionName(off.Dimensions[0])}");
+        var two = r.Offset(sides[..2], 0.5, twoSided: true);
+        if (two.Copies.Count != 2 || two.Connectors.Count != 4) return Fail($"sketch: the two-sided offset is {two.Copies.Count} sides, {two.Connectors.Count} connectors");
+        var (_, inner) = r.AddCircleAt((30, 0), 3);
+        var outer = r.AddCircle(r.AddPoint(31, 0), 4);
+        var d = r.ConcentricDistance(inner, outer, 2);
+        if (r.ConstraintKind(d) != "concentric_distance" || !Near1(r.Radius(outer) - r.Radius(inner), 2, 1e-9)) return Fail("sketch: concentric_distance did not hold");
+        if (r.ConstraintKind(r.MinorRadius(r.AddEllipseAt((50, 0), (55, 0), 2).Ellipse, 3)) != "minor_radius") return Fail("sketch: minor_radius reads back wrong");
+    }
+    // surfaces, parabolas, text layout, images and blocks (the C ABI's
+    // surfaces_parabolas_text_images_and_blocks_through_the_c_abi)
+    using (var cyl = Solid.Cylinder(3, 10))
+    using (var s = new Sketch())
+    {
+        var xz = new[] { 0.0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0 };
+        var sil = s.ProjectSilhouette(cyl, xz, construction: true);
+        if (sil.Length != 2) return Fail($"sketch: project_silhouette gave {sil.Length} ids, not 2");
+        uint surf = 0;
+        for (var f = 0; f < cyl.FaceCount; f++)
+        {
+            surf = s.ReferenceFace(cyl, f, xz);
+            if (s.Kind(surf) != "surface") return Fail($"sketch: reference_face {f} is a {s.Kind(surf)}");
+        }
+        var p = s.AddPoint(1, 20);
+        if (s.ConstraintKind(s.OnSurface(p, surf)) != "on_surface") return Fail("sketch: on_surface reads back wrong");
+        var pts = new[] { (0.0, 0.0), (0.0, 1.0), (2.0, 1.0), (-2.0, 1.0) }.Select(q => s.AddPoint(q.Item1, q.Item2)).ToArray();
+        var par = s.AddParabola(pts[0], pts[1], pts[2], pts[3]);
+        if (s.Kind(par) != "parabola") return Fail($"sketch: add_parabola made a {s.Kind(par)}");
+        var a = s.AddPoint(0, 30); var b = s.AddPoint(40, 50);
+        var tb = s.AddTextBox(a, b, "AB\nC", height: 5, halign: "centre", valign: "middle");
+        if (s.Kind(tb) != "text_box") return Fail($"sketch: add_text_box made a {s.Kind(tb)}");
+        var badAlign = SkRefused(() => s.AddTextBox(a, b, "X", height: 5, halign: "middle"));
+        if (badAlign is null || !badAlign.Message.Contains("sketch_add_text_box") || !badAlign.Message.Contains("halign"))
+            return Fail($"sketch: a bad halign gave '{badAlign?.Message}'");
+        var tp = s.AddTextPath(par, "P", fit: true);
+        if (s.Kind(tp) != "text_path") return Fail($"sketch: add_text_path made a {s.Kind(tp)}");
+        var px = Enumerable.Repeat((byte)255, 8).ToArray();
+        var img = s.AddImage(s.AddPoint(100, 0), s.AddPoint(104, 0), px, 2, 1);
+        if (s.Kind(img) != "image") return Fail($"sketch: add_image made a {s.Kind(img)}");
+        if (s.ImageSize(img) != (2u, 1u)) return Fail($"sketch: image_size is {s.ImageSize(img)}");
+        if (!s.ImageRgba(img).SequenceEqual(px)) return Fail("sketch: image_rgba reads back wrong");
+        var imgCorners = s.ImageCorners(img, new[] { 0.0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+        if (!imgCorners.SequenceEqual(new[] { 100.0, 0, 0, 104, 0, 0, 104, 2, 0, 100, 2, 0 })) return Fail($"sketch: image_corners are {string.Join(", ", imgCorners)}");
+        var blk = s.DefineBlock("par", new[] { par }, pts[0]);
+        var inst = s.InsertBlock(blk, 50, 0);
+        if (inst.Length != 3 || s.Kind(inst[2]) != "parabola") return Fail($"sketch: insert_block gave {inst.Length} ids");
+        if (s.BlockInstanceCount(blk) != 1 || !s.BlockInstance(blk, 0).SequenceEqual(inst)) return Fail("sketch: the block's instance reads back wrong");
+        if (!s.BlockDefinition(blk).SequenceEqual(new[] { pts[0], par })) return Fail("sketch: block_definition reads back wrong");
+        if (!s.Blocks().SequenceEqual(new[] { blk }) || s.BlockName(blk) != "par") return Fail("sketch: blocks or block_name read back wrong");
+        var svg = Blacksmith.SvgProfiles("<svg><circle r=\"2\"/></svg>");
+        if (svg.Count != 1) return Fail($"svg_profiles gave {svg.Count} profiles, not 1");
+        foreach (var l in svg) l.Dispose();
+    }
+    using (var s = new Sketch())
+    {
+        var axis = s.AddLine(s.AddPoint(0, 0), s.AddPoint(10, 0));
+        s.Fix(axis);
+        var p = s.AddPoint(3, 4);
+        var c = s.CentrelineDistance(p, axis, 20);
+        if (s.ConstraintKind(c) != "centreline_distance" || !Near1(s.Point(p).Y, 10, 1e-9)) return Fail($"sketch: centreline_distance put the point at {s.Point(p)}");
+        var conic = s.AddConic(s.AddPoint(20, 0), (25, 5), (30, 0), 2);
+        var rho = s.Rho(conic, 0.5);
+        if (s.ConstraintKind(rho) != "rho" || s.ConstraintValue(rho) != 0.5 || !Near1(s.Measure(rho), 0.5, 1e-9)) return Fail("sketch: rho reads back wrong");
+    }
     using (var s = new Sketch())
     {
         var a = s.AddPoint(0, 0); var b = s.AddPoint(10, 0);
@@ -3328,7 +3836,7 @@ using var outline = rect.WithHole(hole);
     // S11: the diagnosis names the redundant and the conflicting ones (a swapped code table fails here)
     using (var s = new Sketch())
     {
-        var (rc, rs) = s.AddRect((0, 0), (40, 30));
+        var (rc, rs) = s.AddRectAt((0, 0), (40, 30));
         s.Fix(rc[0]); s.Length(rs[0], 40); s.Length(rs[1], 30);
         var h = s.Horizontal(rc[3], rc[2]);
         if (h != 7) return Fail($"sketch: the redundant horizontal is constraint {h}, not 7");
@@ -3408,8 +3916,8 @@ using var outline = rect.WithHole(hole);
             // 0..3 points, 4 and 5 lines, 6 and 7 circles, 8 an arc, 9 a free curve
             var pts = new[] { s.AddPoint(0, 0), s.AddPoint(10, 2), s.AddPoint(3, 7), s.AddPoint(12, 9) };
             var l1 = s.AddLine(pts[0], pts[1]); var l2 = s.AddLine(pts[2], pts[3]);
-            var c1 = s.AddCircle(s.AddPoint(20, 20), 3); var c2 = s.AddCircle(s.AddPoint(30, 22), 4);
-            var arc = s.AddArc(s.AddPoint(0, 30), s.AddPoint(5, 30), s.AddPoint(0, 35));
+            var c1 = s.AddCircleAt((20, 20), 3).Circle; var c2 = s.AddCircleAt((30, 22), 4).Circle;
+            var arc = s.AddArcAt((0, 30), (5, 30), (0, 35)).Arc;
             var curve = s.AddBezier(s.AddPoint(40, 0), (41, 1), (42, 1), (43, 0));
             var ids = new[] { pts[0], pts[1], pts[2], pts[3], l1, l2, c1, c2, arc, curve };
             uint id;
@@ -3441,7 +3949,7 @@ using var outline = rect.WithHole(hole);
         var (order, xy) = Sketch.DragOrder(shuffled);
         if (!order.SequenceEqual(new uint[] { 2, 5, 9 }) || !xy.SequenceEqual(new double[] { 3, 4, 5, 6, 1, 2 })) return Fail($"sketch: drag order is [{string.Join(", ", order)}] / [{string.Join(", ", xy)}]");
         using var s = new Sketch();
-        var (rc, _) = s.AddRect((0, 0), (40, 30));
+        var (rc, _) = s.AddRectAt((0, 0), (40, 30));
         var twice = SkRefused(() => s.Drag(new[]
         {
             new KeyValuePair<uint, (double X, double Y)>(rc[0], (1, 1)),
@@ -3483,8 +3991,7 @@ using var outline = rect.WithHole(hole);
         // smooth
         using (var s = new Sketch())
         {
-            var c = s.AddPoint(0, 0); var a0 = s.AddPoint(5, 0); var a1 = s.AddPoint(0, 5);
-            var arc = s.AddArc(c, a0, a1);
+            var (_, _, a1, arc) = s.AddArcAt((0, 0), (5, 0), (0, 5));
             var bez = s.AddBezier(a1, (-2, 5.3), (-4, 4), (-6, 1));
             s.Fix(arc);
             var id = s.Smooth(arc, bez);
@@ -3514,7 +4021,7 @@ using var outline = rect.WithHole(hole);
         // polygon
         using (var s = new Sketch())
         {
-            var poly = s.AddPolygon((0, 0), (5, 0), 6);
+            var poly = s.AddPolygonAt((0, 0), (5, 0), 6);
             if (poly.Corners.Count != 6 || poly.Sides.Count != 6) return Fail($"sketch2: the hexagon has {poly.Corners.Count} corners and {poly.Sides.Count} sides");
             for (var i = 0; i < 6; i++)
             {
@@ -3527,7 +4034,7 @@ using var outline = rect.WithHole(hole);
         // chamfer
         using (var s = new Sketch())
         {
-            var (rc, rs) = s.AddRect((0, 0), (10, 10));
+            var (rc, rs) = s.AddRectAt((0, 0), (10, 10));
             var ch = s.Chamfer(rs[0], rs[1], 2, 3);
             var pa = s.Point(ch.Points.A); var pb = s.Point(ch.Points.B);
             if (!Near1(pa.X, 8, 1e-9) || !Near1(pa.Y, 0, 1e-9) || !Near1(pb.X, 10, 1e-9) || !Near1(pb.Y, 3, 1e-9)) return Fail($"sketch2: the chamfer points are {pa} and {pb}");
@@ -3539,14 +4046,47 @@ using var outline = rect.WithHole(hole);
         }
         using (var s = new Sketch())
         {
-            var (_, rs) = s.AddRect((0, 0), (10, 10));
+            var (_, rs) = s.AddRectAt((0, 0), (10, 10));
             var ch = s.ChamferAngle(rs[0], rs[1], 2, Math.PI / 4);
             if (s.ConstraintKind(ch.Dimensions.B) != "angle") return Fail("sketch2: the chamfer_angle's second dimension is not an angle");
+        }
+        // fillet
+        using (var s = new Sketch())
+        {
+            var (rc, rs) = s.AddRectAt((0, 0), (40, 30));
+            var rounds = Enumerable.Range(0, 4).Select(i => s.Fillet(rs[i], rs[(i + 1) % 4], 5)).ToArray();
+            var f = rounds[0];
+            if (s.Kind(f.Arc) != "arc" || s.Centre(f.Arc) != f.Centre || f.Corner != rc[1]) return Fail("sketch2: the fillet's arc, centre or corner read wrong");
+            var fc = s.Point(f.Centre);
+            if (!Near1(fc.X, 35, 1e-9) || !Near1(fc.Y, 5, 1e-9)) return Fail($"sketch2: the fillet centre is {fc}");
+            if (!Near1(s.Radius(f.Arc), 5, 1e-9)) return Fail($"sketch2: the fillet radius is {s.Radius(f.Arc)}");
+            if (!s.Solve().Converged) return Fail("sketch2: the filleted rect does not solve");
+            using (var filletBlock = Solid.Extrude(s.Profiles(1e-9)[0], Frame.Xy(), 10))
+            {
+                var cylinders = Enumerable.Range(0, filletBlock.FaceCount).Count(i => filletBlock.FaceKind(i) == "cylinder");
+                if (filletBlock.FaceCount != 10 || cylinders != 4) return Fail($"sketch2: the rounded block has {filletBlock.FaceCount} faces, {cylinders} cylinders");
+            }
+            s.Fix(rc[0]); s.Fix(rc[2]);
+            s.SetValue(f.Radius, 8);
+            fc = s.Point(f.Centre);
+            if (!Near1(s.Radius(f.Arc), 8, 1e-6) || !Near1(fc.X, 32, 1e-6) || !Near1(fc.Y, 8, 1e-6)) return Fail($"sketch2: the refilleted radius {s.Radius(f.Arc)}, centre {fc}");
+        }
+        using (var s = new Sketch())
+        {
+            s.SetParam("r", "=3");
+            var (_, rs) = s.AddRectAt((0, 0), (40, 30));
+            var f = s.Fillet(rs[0], rs[1], "=r * 2");
+            if (!Near1(s.Radius(f.Arc), 6, 1e-9)) return Fail($"sketch2: the expression fillet radius is {s.Radius(f.Arc)}");
+            if (s.Expression(f.Radius) != "r * 2") return Fail($"sketch2: the fillet expression reads '{s.Expression(f.Radius)}'");
+            var entities = s.Entities(); var constraints = s.Constraints();
+            var bad = SkRefused(() => s.Fillet(rs[1], rs[2], 31));
+            if (bad is null || !bad.Message.StartsWith("sketch_fillet: ")) return Fail($"sketch2: an over-large fillet gave '{bad?.Message}'");
+            if (!s.Entities().SequenceEqual(entities) || !s.Constraints().SequenceEqual(constraints)) return Fail("sketch2: the refused fillet changed the sketch");
         }
         // patterns
         using (var s = new Sketch())
         {
-            var circle = s.AddCircle(s.AddPoint(10, 0), 1);
+            var circle = s.AddCircleAt((10, 0), 1).Circle;
             var centre = s.AddPoint(0, 0);
             var pat = s.PatternCircular(new[] { circle }, centre, 6, Math.PI / 3);
             if (pat.Copies.Count != 5 || pat.Steps.Count != 2 || pat.Dimensions.Count != 1) return Fail($"sketch2: the circular pattern is {pat.Copies.Count}/{pat.Steps.Count}/{pat.Dimensions.Count}");
@@ -3593,6 +4133,123 @@ using var outline = rect.WithHole(hole);
         }
     }
     Console.WriteLine("sketch: entities, constraints, solves, diagnosis, references and refusals with ids");
+    // sketch expressions: two circles follow a parameter, a cycle is refused, save and load, names
+    {
+        (Sketch Sk, uint A, uint B, uint D1, uint D2) TwoCircles()
+        {
+            var sk = new Sketch();
+            sk.SetParam("r", 5);
+            var a = sk.AddCircleAt((0, 0), 5).Circle;
+            var b = sk.AddCircleAt((40, 0), 10).Circle;
+            var d1 = sk.RadiusOf(a, "=r", "d1");
+            var d2 = sk.RadiusOf(b, "=2 * d1");
+            return (sk, a, b, d1, d2);
+        }
+        var (sk, a, b, d1, d2) = TwoCircles();
+        using (sk)
+        {
+            sk.SetParam("r", 8);
+            if (!Near1(sk.Radius(a), 8, 1e-6) || !Near1(sk.Radius(b), 16, 1e-6)) return Fail($"sketch expr: radii {sk.Radius(a)} {sk.Radius(b)}, not 8 and 16");
+            sk.SetParam("s", "=r * 2");
+            if (sk.Params() != "{\"r\": 8, \"s\": \"=r * 2\"}") return Fail($"sketch expr: params {sk.Params()}");
+            sk.SetDimensionName(d2, "d2");
+            var cycle = SkRefused(() => sk.SetExpression(d1, "=d2 / 2"));
+            if (cycle == null || cycle.Message != "sketch_set_expression: `d1` and `d2` read each other" || cycle.Ids.Count != 0)
+                return Fail($"sketch expr: the cycle was {cycle?.Message ?? "accepted"}");
+            if (!Near1(sk.Radius(a), 8, 1e-6)) return Fail("sketch expr: a refused cycle moved the circle");
+            var text = sk.Save();
+            using (var back = Sketch.Load(text))
+            {
+                back.SetParam("r", 3);
+                if (!Near1(back.Radius(a), 3, 1e-6) || !Near1(back.Radius(b), 6, 1e-6)) return Fail($"sketch expr: loaded radii {back.Radius(a)} {back.Radius(b)}");
+            }
+            if (SkRefused(() => Sketch.Load("{")) is not { } bad || !bad.Message.StartsWith("sketch_from_json: ")) return Fail("sketch expr: load('{') was not refused");
+        }
+        (sk, a, b, d1, d2) = TwoCircles();
+        using (sk)
+        {
+            var plain = sk.Diameter(a, 10, false);
+            if (sk.DimensionName(d2) != null || sk.Expression(plain) != null) return Fail("sketch expr: an unnamed dimension has a name or an expression");
+            if (sk.DimensionName(d1) != "d1") return Fail($"sketch expr: d1 is named {sk.DimensionName(d1)}");
+            sk.Rename("d1", "small");
+            if (sk.Expression(d2) != "2 * small") return Fail($"sketch expr: after rename d2 holds {sk.Expression(d2)}");
+            var before = sk.Constraints().Length;
+            if (SkRefused(() => sk.RadiusOf(a, "=nope")) == null || sk.Constraints().Length != before) return Fail("sketch expr: a refused text verb left a constraint");
+        }
+        Console.WriteLine("sketch expressions: two circles, a cycle, save and load, names");
+    }
+    // sketch count expressions: the flange (a circular pattern whose count and turn follow
+    // sketch parameters) over six variants, set_count, a refusal naming the record, a polygon's
+    // sides and save/load keeping the expression
+    {
+        var sk = new Sketch();
+        using (sk)
+        {
+            sk.SetParam("holes", 4); sk.SetParam("bolt_d", 55); sk.SetParam("hole_d", 15);
+            var c = sk.AddPoint(0, 0);
+            sk.Fix(c);
+            var p = sk.AddPoint(27.5, 0);
+            sk.Distance(c, p, "=bolt_d / 2");
+            var flHole = sk.AddCircle(p, 7.5);
+            sk.RadiusOf(flHole, "=hole_d / 2");
+            var pattern = sk.PatternCircular(new[] { flHole }, c, "=holes", "=deg(360) / holes");
+            var f = pattern.Feature;
+            if (sk.Features().Count != 1 || sk.Features()[0] != f || sk.FeatureKind(f) != "circular") return Fail("sketch count: the flange's feature");
+            if (sk.CountExpression(f) != "holes") return Fail($"sketch count: count expression {sk.CountExpression(f)}");
+            foreach (var (holes, boltD, holeD) in new[] { (4, 55, 15), (6, 70, 28), (8, 85, 40), (5, 62, 12), (10, 90, 52), (12, 80, 30) })
+            {
+                sk.SetParam("holes", holes); sk.SetParam("bolt_d", boltD); sk.SetParam("hole_d", holeD);
+                if (!sk.Solve().Converged) return Fail($"sketch count: {holes} holes did not converge");
+                var now = (SketchPattern)sk.Feature(f);
+                if (now.Copies.Count != holes - 1 || sk.Count(f) != holes) return Fail($"sketch count: {now.Copies.Count} copies, count {sk.Count(f)} for {holes}");
+                var centres = new[] { flHole }.Concat(now.Copies.Select(copy => copy[0])).Select(e => sk.Point(sk.Centre(e))).ToArray();
+                foreach (var (x, y) in centres)
+                    if (!Near1(Math.Sqrt(x * x + y * y), boltD / 2.0, 1e-7)) return Fail($"sketch count: a flHole at ({x}, {y}) is off the {boltD} bolt circle");
+                for (var k = 1; k < centres.Length; k++)
+                {
+                    var turn = Math.Atan2(centres[k].Y, centres[k].X) - Math.Atan2(centres[k - 1].Y, centres[k - 1].X);
+                    turn = ((turn % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+                    if (!Near1(turn, 2 * Math.PI / holes, 1e-7)) return Fail($"sketch count: turn {k} of {holes} holes is {turn}");
+                }
+            }
+            if (!sk.SetCount(f, 0, 7).Converged || sk.CountExpression(f) != null || ((SketchPattern)sk.Feature(f)).Copies.Count != 6)
+                return Fail("sketch count: set_count 7");
+            foreach (var refusal in new Func<SolveReport>[] { () => sk.SetCount(f, 0, "=1"), () => sk.SetCount(f, 0, 1) })
+                if (SkRefused(() => refusal()) is not { } low || !low.Message.Contains("circular pattern 0"))
+                    return Fail("sketch count: a count of 1 was not refused naming the pattern");
+            if (sk.Count(f) != 7 || ((SketchPattern)sk.Feature(f)).Copies.Count != 6) return Fail("sketch count: a refused count changed the pattern");
+            sk.SetCount(f, 0, "=holes");
+            using (var back = Sketch.Load(sk.Save()))
+            {
+                var g = back.Features()[0];
+                if (back.CountExpression(g) != "holes") return Fail($"sketch count: loaded expression {back.CountExpression(g)}");
+                back.SetParam("holes", 7);
+                if (((SketchPattern)back.Feature(g)).Copies.Count != 6) return Fail("sketch count: the loaded pattern did not follow holes");
+            }
+        }
+        using (var s = new Sketch())
+        {
+            s.SetParam("n", 6);
+            var hexagon = s.AddPolygonAt((0, 0), (5, 0), "=n");
+            if (hexagon.Sides.Count != 6 || s.FeatureKind(hexagon.Feature) != "polygon") return Fail("sketch count: the hexagon");
+            s.SetParam("n", 8);
+            if (s.Feature(hexagon.Feature) is not Polygon octagon || octagon.Corners.Count != 8 || octagon.Sides[0] != hexagon.Sides[0])
+                return Fail("sketch count: the octagon");
+            s.SetCount(hexagon.Feature, 0, 5);
+            if (s.CountExpression(hexagon.Feature) != null || ((Polygon)s.Feature(hexagon.Feature)).Sides.Count != 5) return Fail("sketch count: the pentagon");
+            var dot = s.AddCircleAt((20, 0), 1).Circle;
+            var grid = s.PatternRectangular(new[] { dot }, (4, 0), "=n - 3", (0, 4), 2);
+            if (grid.Copies.Count != 2 * 5 - 1 || s.Count(grid.Feature, 1) != 2) return Fail("sketch count: the grid");
+            s.SetCount(grid.Feature, 1, "=n - 4");
+            if (((SketchPattern)s.Feature(grid.Feature)).Copies.Count != 5 * 4 - 1) return Fail("sketch count: the grid after set_count");
+            if (SkRefused(() => s.SetParam("n", 3.5)) is not { } half || !half.Message.Contains("rectangular pattern 1")) return Fail("sketch count: n = 3.5 was not refused");
+            if (SkRefused(() => s.SetCount(hexagon.Feature, 0, 2)) is not { } two || !two.Message.Contains("polygon 0")) return Fail("sketch count: two sides were not refused");
+            if (SkRefused(() => s.Count(hexagon.Feature, 1)) is not { } which || !which.Message.StartsWith("sketch_count: ")) return Fail("sketch count: which 1 of a polygon");
+            if (SkRefused(() => s.FeatureKind(9)) is not { } nine || nine.Message != "sketch_feature_kind: no feature 9") return Fail("sketch count: feature 9");
+            if (s.PatternCircular(new[] { dot }, s.AddPoint(0, 0), 3, Math.PI / 2).Feature != 2) return Fail("sketch count: a numeric pattern's feature id");
+        }
+        Console.WriteLine("sketch count expressions: the flange's six variants, set_count, refusals, a polygon, save and load");
+    }
 }
 // Solid x profile hits: a line through a cuboid pierces two faces and is cut into three
 // pieces, outside/inside/outside, the middle one spanning the box and sweeping; a loop no hit
@@ -3627,34 +4284,34 @@ using var outline = rect.WithHole(hole);
     catch (BuildException e) when (e.Message == "solid_profile_hits: tolerance must be positive and finite") { }
     Console.WriteLine($"solid hits: {found}; {p[1]}");
 }
-using var plate = Workplane.Xy().Extrude(outline, 6).Solid();
-using var pin = Workplane.FromSolid(plate).Faces(Selector.Max(Axis.Z)).OnFace().Cylinder(5, 10).Solid();
+using var plate = Solid.Extrude(outline, Frame.Xy(), 6);
+using var pin = Solid.Cylinder(5, 10).Place(plate.FaceFrame(plate.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One()));
 using var part = plate.Join(pin);
-var corners = part.Edges.Where(e => e.IsLine && Math.Abs(e.Direction![2]) > 0.99
+var corners = part.EdgeRows.Where(e => e.IsLine && Math.Abs(e.Direction![2]) > 0.99
                                     && e.Faces.All(f => part.FaceKind(f) == "plane")).ToList();
 using var rounded = part.Fillet(corners, 1.0);
-Console.WriteLine($"faces={rounded.Faces} watertight={rounded.IsWatertight()}");
+Console.WriteLine($"faces={rounded.FaceCount} watertight={rounded.IsWatertight()}");
 // A plate has 6 faces, the hole adds 1 cylinder, the pin 2 (its wall and its top), and each
 // of the four corners rounded trades one edge for one face.
-if (rounded.Faces != 15) return Fail($"the filleted part has {rounded.Faces} faces, not 15");
+if (rounded.FaceCount != 15) return Fail($"the filleted part has {rounded.FaceCount} faces, not 15");
 if (!rounded.IsWatertight()) return Fail("the filleted part is not watertight");
 var shape = rounded.Manifold;
 Console.WriteLine($"manifold: {shape}");
-if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted part is not a closed manifold: {shape}");
+if (!shape.IsClosed || shape.Faces != rounded.FaceCount) return Fail($"the filleted part is not a closed manifold: {shape}");
 // A face's round radius and chamfer distance (test_a_face_tells_its_round_radius_and_chamfer_distance).
 {
     using var cube10 = Solid.Cuboid(10, 10, 10);
-    var vertical = cube10.Edges.Where(e => e.IsLine && Math.Abs(e.Direction![2]) > 0.99).ToList();
+    var vertical = cube10.EdgeRows.Where(e => e.IsLine && Math.Abs(e.Direction![2]) > 0.99).ToList();
     using var roundedCube = cube10.Fillet(vertical, 1.5);
-    var radii = Enumerable.Range(0, roundedCube.Faces).Select(roundedCube.FaceRoundRadius).ToArray();
+    var radii = Enumerable.Range(0, roundedCube.FaceCount).Select(roundedCube.FaceRoundRadius).ToArray();
     if (radii.Count(r => r != 0) != 4 || radii.Any(r => r != 0 && Math.Abs(r - 1.5) > 1e-9))
         return Fail($"face_round_radius: {string.Join(", ", radii)}");
-    if (Enumerable.Range(0, roundedCube.Faces).Any(f => roundedCube.FaceChamferDistance(f) != 0))
+    if (Enumerable.Range(0, roundedCube.FaceCount).Any(f => roundedCube.FaceChamferDistance(f) != 0))
         return Fail("face_chamfer_distance: a round face reads as a chamfer");
     using var bevelled = cube10.Chamfer(vertical, 2.0);
-    var distances = Enumerable.Range(0, bevelled.Faces).Select(bevelled.FaceChamferDistance).ToArray();
+    var distances = Enumerable.Range(0, bevelled.FaceCount).Select(bevelled.FaceChamferDistance).ToArray();
     if (distances.Count(d => Math.Abs(d - 2.0) < 1e-9) != 4) return Fail($"face_chamfer_distance: {string.Join(", ", distances)}");
-    if (Enumerable.Range(0, bevelled.Faces).Any(f => bevelled.FaceRoundRadius(f) != 0))
+    if (Enumerable.Range(0, bevelled.FaceCount).Any(f => bevelled.FaceRoundRadius(f) != 0))
         return Fail("face_round_radius: a chamfer face reads as a round");
     try { cube10.FaceRoundRadius(6); return Fail("face_round_radius: face 6 of a cube did not throw"); }
     catch (BuildException e) when (e.Message.Contains("face_round_radius: face 6 of 6")) { }
@@ -3719,17 +4376,17 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     using var peg = Solid.Extrude(Profile.Circle(4), new double[] { 0, 0, -6, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 12);
     using var holed = flat.Trim(peg);
     using var disc = flat.Trim(peg, keep: "inside");
-    using var lid = plate.FaceSheet(plate.SelectFace(Selector.Max(Axis.Z)));
+    using var lid = plate.FaceSheet(plate.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One());
     using var walls = plate.DropFaces(new[] { 0, 1 });
     using var roundedSquare = square.Round(2);
     using var slab = Solid.Extrude(roundedSquare, xy, 1);
     using var wave = Profile.Path((0, 0)).BezierTo((20, 0), (20, 20), (40, 10)).EndOpen();
     using var along = SweepPath.Along(wave, xy, 0.01);
     using var tube = Solid.Sweep(Profile.Circle(1), new double[] { 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 }, along);
-    using var onPlane = Workplane.Xy().Face(square).Solid();
-    if (flat.Faces != 1 || holed.Faces < 1 || disc.Faces < 1 || lid.Faces != 1 || walls.Faces != plate.Faces - 2
-        || slab.Faces != 10 || !tube.IsWatertight() || onPlane.Faces != 1)
-        return Fail($"sheet verbs: sheet={flat.Faces} holed={holed.Faces} disc={disc.Faces} lid={lid.Faces} walls={walls.Faces} slab={slab.Faces}");
+    using var onPlane = Solid.Face(square, Frame.Xy());
+    if (flat.FaceCount != 1 || holed.FaceCount < 1 || disc.FaceCount < 1 || lid.FaceCount != 1 || walls.FaceCount != plate.FaceCount - 2
+        || slab.FaceCount != 10 || !tube.IsWatertight() || onPlane.FaceCount != 1)
+        return Fail($"sheet verbs: sheet={flat.FaceCount} holed={holed.FaceCount} disc={disc.FaceCount} lid={lid.FaceCount} walls={walls.FaceCount} slab={slab.FaceCount}");
     try
     {
         flat.Trim(peg.Translate(100, 0, 0), keep: "inside");
@@ -3743,11 +4400,11 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     using var sideB = Profile.Path((10, 8)).LineTo(10, 0).EndOpen();
     using var ell = Profile.Chain([sideA, sideB]);
     using var ellWalls = Solid.ExtrudeOpen(ell, xy, 2);
-    if (ellWalls.Faces != 2) return Fail($"chain: an L extruded open has {ellWalls.Faces} walls, not 2");
+    if (ellWalls.FaceCount != 2) return Fail($"chain: an L extruded open has {ellWalls.FaceCount} walls, not 2");
     // Close: the open L's first side and a line back -- closed, a triangle's three walls.
     using var closedL = Profile.Path((0, 0)).LineTo(10, 0).LineTo(10, 8).EndOpen().CloseLoop();
     using var closedWalls = Solid.ExtrudeOpen(closedL, xy, 2);
-    if (closedWalls.Faces != 3) return Fail($"close_loop: a closed L has {closedWalls.Faces} walls, not 3");
+    if (closedWalls.FaceCount != 3) return Fail($"close_loop: a closed L has {closedWalls.FaceCount} walls, not 3");
     // Sketch curves as profiles (test_sketch_curves_are_profiles_that_draw_as_beziers): a line one
     // straight Bezier with its thirds on the chord, a closed polyline a Bezier a side, an arc and a
     // full circle exact quarter conics on the circle, an ellipse four.
@@ -3787,7 +4444,7 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
         using var exactCopy = Profile.FromBeziers(ringBeziers, recognise: false);
         if (!Close(exactCopy.Beziers(), ringBeziers)) return Fail("from_beziers: exactCopy exact, the Beziers did not round-trip");
         using var again = Solid.Extrude(Profile.FromBeziers(ringBeziers), xy, 1);
-        for (var i = 0; i < again.Faces; i++)
+        for (var i = 0; i < again.FaceCount; i++)
             if (again.FaceKind(i) != "cylinder" && again.FaceKind(i) != "plane") return Fail($"from_beziers: face {i} is a {again.FaceKind(i)}");
         try { Profile.ArcThrough((0, 0), (1, 1), (2, 2)); return Fail("arc_through: three points in a line did not throw"); }
         catch (BuildException e) when (e.Message == "profile_arc_through: the arc's three points are in a line") { }
@@ -3818,20 +4475,20 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     }
     // Push-pull: a cube's top raised is one taller box, six faces, not a box and a prism.
     using var cube = Solid.Cuboid(10, 10, 10);
-    using var raised = cube.PushPull(cube.SelectFace(Selector.Max(Axis.Z)), 5);
-    if (raised.Faces != 6 || !raised.IsWatertight()) return Fail($"push_pull: the raised cube has {raised.Faces} faces, not 6");
+    using var raised = cube.PushPull(cube.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One(), 5);
+    if (raised.FaceCount != 6 || !raised.IsWatertight()) return Fail($"push_pull: the raised cube has {raised.FaceCount} faces, not 6");
     // Its top and a side pushed together: a 15 x 10 x 15 box, still six faces.
-    using var grown = cube.PushPull([cube.SelectFace(Selector.Max(Axis.Z)), cube.SelectFace(Selector.Max(Axis.X))], 5);
-    if (grown.Faces != 6 || !grown.IsWatertight()) return Fail($"push_pull: the cube grown two ways has {grown.Faces} faces, not 6");
+    using var grown = cube.PushPull([cube.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One(), cube.Faces().Planar().Facing(Directions.X).Max(Directions.X).One()], 5);
+    if (grown.FaceCount != 6 || !grown.IsWatertight()) return Fail($"push_pull: the cube grown two ways has {grown.FaceCount} faces, not 6");
     // Quick solids: a coiled wire and a pipe close; a cube split by a plane is two bodies.
     using var wire = Profile.Circle(1).Translate(10, 0);
     using var spring = Solid.Coil(wire, [0, 0, 0, 0, 0, 1], 4, 2);
     if (!spring.IsWatertight()) return Fail("coil: the spring leaks");
     using var pipePath = SweepPath.At((0, 0, 0)).LineTo((0, 0, 10));
     using var pipe = Solid.Pipe(pipePath, 2, 0.5);
-    if (!pipe.IsWatertight() || pipe.Faces != 6) return Fail($"pipe: the tube has {pipe.Faces} faces, not 6");
+    if (!pipe.IsWatertight() || pipe.FaceCount != 6) return Fail($"pipe: the tube has {pipe.FaceCount} faces, not 6");
     var halves = cube.SplitByPlane([2, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0]);
-    if (halves.Count != 2 || halves[0].Faces != 6) return Fail($"split_by_plane: {halves.Count} bodies, not 2");
+    if (halves.Count != 2 || halves[0].FaceCount != 6) return Fail($"split_by_plane: {halves.Count} bodies, not 2");
     foreach (var half in halves) half.Dispose();
     // A rectangle drawn above a sphere cores it: the ball with a square hole, then the core.
     using var ball = Solid.Sphere(10);
@@ -3847,26 +4504,26 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     using var loopSquare = Profile.Rect(30, 30);
     using var fromLoops = Profile.FromLoops([loopHole, loopSquare]);
     using var holedSquare = Solid.Extrude(fromLoops, xy, 2);
-    if (holedSquare.Faces != 8) return Fail($"from_loops: the holed square has {holedSquare.Faces} faces, not 8");
+    if (holedSquare.FaceCount != 8) return Fail($"from_loops: the holed square has {holedSquare.FaceCount} faces, not 8");
     // Revolve in plane: a plate drawn beside the y axis turns into a tube of four walls.
     using var beside = Profile.Polygon([(5, 0), (8, 0), (8, 10), (5, 10)]);
     using var turned = Solid.RevolveInPlane(beside, xy, (0, 0), (0, 1), 2 * Math.PI);
     using var turnedWalls = Solid.RevolveOpenInPlane(beside, xy, (0, 0), (0, 1), Math.PI);
-    if (turned.Faces != 4 || !turned.IsWatertight() || turnedWalls.Faces != 4) return Fail($"revolve_in_plane: {turned.Faces} and {turnedWalls.Faces} faces, not 4");
+    if (turned.FaceCount != 4 || !turned.IsWatertight() || turnedWalls.FaceCount != 4) return Fail($"revolve_in_plane: {turned.FaceCount} and {turnedWalls.FaceCount} faces, not 4");
     // A hexagon: six walls and two caps. A closed spline through a square's corners: one wall.
     using var hexagon = Profile.RegularPolygon((0, 0), 10, 6);
     using var hexPrism = Solid.Extrude(hexagon, xy, 2);
     using var loopSpline = Profile.Spline([(0, 0), (10, 0), (10, 10), (0, 10)], 3, null, closed: true);
     using var loopSolid = Solid.Extrude(loopSpline, xy, 2);
-    if (hexPrism.Faces != 8 || loopSolid.Faces != 3 || !loopSolid.IsWatertight()) return Fail($"shapes: {hexPrism.Faces} and {loopSolid.Faces} faces, not 8 and 3");
+    if (hexPrism.FaceCount != 8 || loopSolid.FaceCount != 3 || !loopSolid.IsWatertight()) return Fail($"shapes: {hexPrism.FaceCount} and {loopSolid.FaceCount} faces, not 8 and 3");
     // A five-pointed star: ten walls and two caps.
     using var star = Profile.Star((0, 0), 10, 4, 5);
     using var starPrism = Solid.Extrude(star, xy, 2);
-    if (starPrism.Faces != 12 || !starPrism.IsWatertight()) return Fail($"star: {starPrism.Faces} faces, not 12");
+    if (starPrism.FaceCount != 12 || !starPrism.IsWatertight()) return Fail($"star: {starPrism.FaceCount} faces, not 12");
     // Text: an `i` is two shapes and an `o` one; the `o` extrudes to a watertight ring with spline edges.
     var word = Profile.Text("io", 10);
     using var ring = Solid.Extrude(word[2], xy, 2);
-    if (word.Count != 3 || !ring.IsWatertight() || !ring.Edges.Any(e => e.Kind == "nurbs")) return Fail($"text: {word.Count} shapes, ring watertight {ring.IsWatertight()}");
+    if (word.Count != 3 || !ring.IsWatertight() || !ring.EdgeRows.Any(e => e.Kind == "nurbs")) return Fail($"text: {word.Count} shapes, ring watertight {ring.IsWatertight()}");
     foreach (var p in word) p.Dispose();
     // A reflector: the parabola from rim to rim, closed and revolved -- watertight.
     using var dish = Profile.Parabola((0, 0), (0, 1), 20, 0, 50).LineTo(0, 31.25).LineTo(0, 0).End();
@@ -3885,7 +4542,7 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     var shortNurbs = Refusal(() => Profile.Path((0, 0)).NurbsTo([(5, 5), (10, 0)], [0, 0, 0, 1, 1, 1], 2, [1, 1]).Dispose());
     if (shortSpline != "spline: 2 weights for 4 points; give one per point") return Fail($"a short weight list: {shortSpline}");
     if (shortNurbs != "nurbs_to: 2 weights for 3 control points (the current point and 2 given); give one per point") return Fail($"a short weight list: {shortNurbs}");
-    Console.WriteLine($"sheet verbs: face, trim ({holed.Faces}+{disc.Faces}), face_sheet, drop_faces, round ({slab.Faces} faces), along, chain, push_pull, coil, pipe, split_by_plane, split_by_profile, close_loop, from_loops, revolve_in_plane, regular_polygon, star, text, spline, parabola: ok");
+    Console.WriteLine($"sheet verbs: face, trim ({holed.FaceCount}+{disc.FaceCount}), face_sheet, drop_faces, round ({slab.FaceCount} faces), along, chain, push_pull, coil, pipe, split_by_plane, split_by_profile, close_loop, from_loops, revolve_in_plane, regular_polygon, star, text, spline, parabola: ok");
 }
 // Health and healing on the kernel: Python's test_health_* / test_healed_* figures.
 {
@@ -3947,7 +4604,7 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
             || hh.NonmanifoldBefore != 0 || hh.NonmanifoldAfter != 0)
             return Fail($"healed: the cuboid's before/after counts are {hh}");
         if (!Rel(hh.Tolerance, hr.Tolerance, 1e-12) || hh.Moved != 0) return Fail($"healed: the cuboid's tolerance {hh.Tolerance} or moved {hh.Moved}");
-        if (hHealed.Faces != 6 || !Rel(hHealed.Mass().Volume, 1000, 1e-6)) return Fail($"healed: the healed cuboid has {hHealed.Faces} faces");
+        if (hHealed.FaceCount != 6 || !Rel(hHealed.Mass().Volume, 1000, 1e-6)) return Fail($"healed: the healed cuboid has {hHealed.FaceCount} faces");
         for (uint e = 0; e < 12; e++)
             if (hHealed.EdgeTolerance(e) != 0.0) return Fail($"edge_tolerance: cuboid edge {e} reads {hHealed.EdgeTolerance(e)}");
         if (hHealed.EdgeTolerance(0xFFFFFFF0) is not null) return Fail("edge_tolerance: an id no trim names is not null");
@@ -4035,7 +4692,7 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     using (rBack)
     {
         if (rBack.Handle.DangerousGetHandle() == rNurbs.Handle.DangerousGetHandle()) return Fail("recognize: the NURBS cylinder came back as the same handle");
-        if (rBack.Faces != 3) return Fail($"recognize: the recognised cylinder has {rBack.Faces} faces");
+        if (rBack.FaceCount != 3) return Fail($"recognize: the recognised cylinder has {rBack.FaceCount} faces");
         var rKinds = rr.Faces.Select(f => f.Kind).OrderBy(k => k, StringComparer.Ordinal).ToArray();
         if (!rKinds.SequenceEqual(new[] { "cylinder", "plane", "plane" })) return Fail($"recognize: the face kinds are {string.Join(" ", rKinds)}");
         var rFaces = rr.Faces.Select(f => f.Face).OrderBy(f => f).ToArray();
@@ -4273,7 +4930,7 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
 // Frames: built, checked, and passed wherever twelve numbers go.
 {
     if (!Frame.At((0, 0, 0), (0, -1, 0)).Equals(Frame.Xz()) || !Frame.At((1, 2, 3), (0, 0, 5)).Equals(Frame.Xy((1, 2, 3)))
-        || !Frame.Xy().Offset(5).Equals(Frame.Xy((0, 0, 5))) || !Frame.Yz().ToArray().SequenceEqual(Workplane.Yz().Frame))
+        || !Frame.Xy().Offset(5).Equals(Frame.Xy((0, 0, 5))) || !Frame.Yz().ToArray().SequenceEqual(new double[] { 0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 }))
         return Fail("Frame.At / Xy / Xz / Offset disagree");
     try
     {
@@ -4285,8 +4942,8 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
     }
     using var rect10 = Profile.Rect(10, 4);
     using var lid = Solid.Extrude(rect10, Frame.Xy((0, 0, 5)), 2);
-    using var wall = Workplane.On(Frame.Xz((0, 3, 0))).Extrude(rect10, 1).Solid();
-    var top = Frame.Of(lid.FaceFrame(lid.SelectFace(Selector.Max(Axis.Z))));
+    using var wall = Solid.Extrude(rect10, Frame.Xz((0, 3, 0)), 1);
+    var top = Frame.Of(lid.FaceFrame(lid.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One()));
     var (lo, hi) = lid.Bounds;
     if (Math.Abs(lo[2] - 5) > 1e-6 || Math.Abs(hi[2] - 7) > 1e-6 || Math.Abs(wall.Bounds.Max[1] - 3) > 1e-6
         || Math.Abs(top.Origin.Z - 7) > 1e-6 || Math.Abs(top.Z.Z - 1) > 1e-9)
@@ -4297,7 +4954,7 @@ if (!shape.IsClosed || shape.Faces != rounded.Faces) return Fail($"the filleted 
 using var gold = plate.Coloured(0.8, 0.6, 0.4);
 using var blue = pin.Coloured(0.2, 0.4, 1.0);
 using var coloured = gold.Join(blue);
-var pinTop = coloured.FaceColour(coloured.SelectFace(Selector.Max(Axis.Z)));
+var pinTop = coloured.FaceColour(coloured.Faces().Planar().Facing(Directions.Z).Max(Directions.Z).One());
 Console.WriteLine($"colour={string.Join(",", coloured.Colour ?? [])} pin top={string.Join(",", pinTop ?? [])}");
 if (!(coloured.Colour ?? []).SequenceEqual([0.8, 0.6, 0.4]) || !(pinTop ?? []).SequenceEqual([0.2, 0.4, 1.0]) || plate.Colour is not null)
     return Fail("the colours did not carry through the join");
@@ -4325,7 +4982,7 @@ try { Solid.Cuboid(1, 1, 1).Coloured("notacolour"); return Fail("coloured: \"not
 catch (BuildException e) when (e.Message.Contains("a CSS colour name")) { }
 using var redEdgeBox = Solid.Cuboid(1, 1, 1).EdgesColoured("red");
 if (!(redEdgeBox.EdgeColour(0) ?? []).SequenceEqual([1.0, 0.0, 0.0])) return Fail("EdgesColoured(\"red\") did not come back (1, 0, 0)");
-using var blueEdgeByRef = redEdgeBox.EdgesColoured(new[] { redEdgeBox.Edges[0] }, "blue");
+using var blueEdgeByRef = redEdgeBox.EdgesColoured(new[] { redEdgeBox.EdgeRows[0] }, "blue");
 if (!(blueEdgeByRef.EdgeColour(0) ?? []).SequenceEqual([0.0, 0.0, 1.0])) return Fail("EdgesColoured(edges, \"blue\") did not come back (0, 0, 1)");
 using var goldRectByName = Profile.Rect(10, 4).Coloured("#cc9966");
 if (!(goldRectByName.Colour ?? []).SequenceEqual(Blacksmith.Rgb("#cc9966", "coloured"))) return Fail("Profile.Coloured(string) did not carry through");
@@ -4338,8 +4995,8 @@ Console.WriteLine("colour: CSS names and hex strings match the numeric overloads
 // A face: the outline as a sheet, which pushed out is the plate again.
 using var sheet = Solid.Face(outline, [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]);
 using var pushed = sheet.ExtrudeFaces(6);
-Console.WriteLine($"face: {sheet.Faces} face, pushed out {pushed.Faces} faces");
-if (sheet.Faces != 1 || pushed.Faces != plate.Faces || !pushed.IsWatertight()) return Fail("the outline's face did not push out to the plate");
+Console.WriteLine($"face: {sheet.FaceCount} face, pushed out {pushed.FaceCount} faces");
+if (sheet.FaceCount != 1 || pushed.FaceCount != plate.FaceCount || !pushed.IsWatertight()) return Fail("the outline's face did not push out to the plate");
 // A temporary operand -- the cylinder here is nobody's -- must stay alive for the length of
 // the call that reads it: the owners hold SafeHandles, which the marshaller pins across every
 // P/Invoke, so a collection during the join can neither free the cylinder nor crash the
@@ -4359,7 +5016,7 @@ using (var collecting = new CancellationTokenSource())
     for (var i = 0; i < 200; i++)
     {
         using var joined = Solid.Cuboid(80, 40, 6).Join(Solid.Cylinder(5, 10));
-        if (joined.Faces == 0) return Fail("a joined temporary lost its faces");
+        if (joined.FaceCount == 0) return Fail("a joined temporary lost its faces");
         GC.Collect();
         GC.WaitForPendingFinalizers();
     }
@@ -4430,7 +5087,7 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
     using (var brep = node.Brep!)
     {
         var read = brep.Manifold;
-        if (!read.IsClosed || read.Faces != rounded.Faces) return Fail($"the read body is not the closed manifold written: {read}");
+        if (!read.IsClosed || read.Faces != rounded.FaceCount) return Fail($"the read body is not the closed manifold written: {read}");
         var (sewn, sew) = brep.Sew();
         using (sewn)
             if (sew.FreeBefore != read.BoundaryEdges || brep.Manifold.BoundaryEdges != read.BoundaryEdges)
@@ -4438,18 +5095,18 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
     }
     using var imported = Solid.FromNode(back, node);
     back.Dispose();
-    if (imported.Faces != rounded.Faces) return Fail($"from_node gave {imported.Faces} faces, not {rounded.Faces}");
+    if (imported.FaceCount != rounded.FaceCount) return Fail($"from_node gave {imported.FaceCount} faces, not {rounded.FaceCount}");
     using var drilled = imported.Cut(Solid.Cylinder(2, 40).Translate(-30, 0, -5));
-    if (drilled.Faces <= imported.Faces) return Fail("a boolean on the imported solid added no face");
-    Console.WriteLine($"from_node: {imported.Faces} faces, cut to {drilled.Faces} after the scene closed");
+    if (drilled.FaceCount <= imported.FaceCount) return Fail("a boolean on the imported solid added no face");
+    Console.WriteLine($"from_node: {imported.FaceCount} faces, cut to {drilled.FaceCount} after the scene closed");
 }
 using (var opened = Solid.Open(step))
 {
-    if (opened.Faces != rounded.Faces) return Fail($"Solid.Open gave {opened.Faces} faces, not {rounded.Faces}");
-    Console.WriteLine($"Solid.Open: {opened.Faces} faces");
+    if (opened.FaceCount != rounded.FaceCount) return Fail($"Solid.Open gave {opened.FaceCount} faces, not {rounded.FaceCount}");
+    Console.WriteLine($"Solid.Open: {opened.FaceCount} faces");
 }
 // An OpenSCAD file is one exact solid where the reader library carries the kernel's builder
-// (`cadaclysm-capi`'s `openscad-brep`), a mesh with no solid in the Reader flavour; a flat
+// (`cadaclysm-capi`'s `openscad-brep`), a mesh with no solid in the formats flavour; a flat
 // sheet is a mesh with no solid in both, and refused by name.
 {
     var scadDir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cadaclysm-smoke-scad");
@@ -4467,7 +5124,7 @@ using (var opened = Solid.Open(step))
     {
         using var cubeSolid = Solid.Open(scadCube);
         if (Math.Abs(cubeSolid.Mass().Volume - 1000) > 1e-6) return Fail($"Solid.Open(cube.scad) has volume {cubeSolid.Mass().Volume}, not 1000");
-        Console.WriteLine($"Solid.Open: cube.scad is {cubeSolid.Faces} faces of volume 1000");
+        Console.WriteLine($"Solid.Open: cube.scad is {cubeSolid.FaceCount} faces of volume 1000");
     }
     else Console.WriteLine("Solid.Open: this reader library reads OpenSCAD as a mesh");
 }
@@ -4519,7 +5176,7 @@ using (var back = Cadaclysm.Cadaclysm.Open(brepPath))
         var limit = kind switch { 0 => (uint)femVertices.Count, 1 => (uint)femEdges.Count, 2 => femMesh.FaceCount, _ => 0u };
         if (kind > 2 || entity >= limit) return Fail($"fem: node {k} lies on kind {kind} entity {entity}, of {limit}");
     }
-    if (femMesh.MinAngle <= 0 || femMesh.MinAngle >= 90 || femMesh.LongestEdge <= 0
+    if (femMesh.MinAngle <= 0 || femMesh.MinAngle >= Math.PI / 2 || femMesh.LongestEdge <= 0
         || femMesh.WorstTriangle >= femMesh.Triangles.Length / 3)
         return Fail($"fem: the quality figures read {femMesh}");
     if (cubeIsMesh)
@@ -4652,8 +5309,8 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
     var body = back.Walk().First(n => n.CanMesh);
     using var fem = body.FemMesh(tolerance: 0.5);
     // # The other half of the FromMesh proof: false here where it was true above.
-    if (fem.FromMesh || !fem.Watertight || fem.FaceCount != (uint)rounded.Faces)
-        return Fail($"fem: the read plate reads {fem}, not a closed B-rep of {rounded.Faces} faces");
+    if (fem.FromMesh || !fem.Watertight || fem.FaceCount != (uint)rounded.FaceCount)
+        return Fail($"fem: the read plate reads {fem}, not a closed B-rep of {rounded.FaceCount} faces");
     if (fem.Edges.Count == 0 || fem.Vertices.Count == 0) return Fail("fem: a B-rep body carries edges and vertices");
     var kinds = new HashSet<uint>();
     foreach (var kind in fem.NodeKind) kinds.Add(kind);
@@ -4697,7 +5354,7 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
 {
     var xy = new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     using var fem = rounded.FemMesh(tolerance: 0.5);
-    if (fem.FromMesh || !fem.Watertight || fem.FaceCount != (uint)rounded.Faces || fem.Nodes.Length == 0)
+    if (fem.FromMesh || !fem.Watertight || fem.FaceCount != (uint)rounded.FaceCount || fem.Nodes.Length == 0)
         return Fail($"kernel fem: the filleted part reads {fem}");
     if (fem.OpenEdges.Count != 0 || fem.FoldedEdges.Count != 0 || fem.Crossings.Count != 0)
         return Fail($"kernel fem: a watertight solid reads {fem.OpenEdges.Count} cracks and {fem.Crossings.Count} crossings");
@@ -5191,7 +5848,7 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
         (() => arm.Pair("shoulder", "revolute", Frame.Xy((0, 0, 10))), "pair: joint 'shoulder' already has a pair"),
         (() => arm.Pair("back", "orbital", Frame.Xy()),
             "pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, " +
-            "spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)"),
+            "spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)"),
         (() => arm.Pair("back", "screw", Frame.Xy()), "pair: a screw needs a non-zero pitch"),
         (() => arm.Pair("back", "revolute", Frame.Xy(), ranges: new (double? Lower, double? Upper)[] { (-1, 1), (-1, 1) }),
             "pair: 'revolute' has 1 freedoms, but 2 ranges were given"),
@@ -5338,7 +5995,7 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
 }
 
 // SVG: the library's own camera, no viewer -- the reader (a scene, a node) and the kernel
-// (a solid) each write a wireframe. `fov = 200` is a refusal both ABIs word the same way.
+// (a solid) each write a wireframe. `fov = 3.5` (radians, past 179 degrees) is a refusal both ABIs word the same way.
 var svgText = scene.SvgText();
 if (!svgText.StartsWith("<svg") || !svgText.Contains("<path")) return Fail("scene SVG text did not look like an SVG wireframe");
 var svgPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cadaclysm-smoke.svg");
@@ -5346,7 +6003,7 @@ scene.Svg(svgPath);
 if (new FileInfo(svgPath).Length == 0) return Fail("Scene.Svg wrote an empty file");
 var nodeSvgText = first.SvgText();
 if (!nodeSvgText.StartsWith("<svg") || !nodeSvgText.Contains("<path")) return Fail("node SVG text did not look like an SVG wireframe");
-try { scene.SvgText(new Cadaclysm.SvgOptions { Fov = 200 }); return Fail("scene svg: fov=200 was accepted"); }
+try { scene.SvgText(new Cadaclysm.SvgOptions { Fov = 3.5 }); return Fail("scene svg: fov=3.5 rad was accepted"); }
 catch (CadaclysmException) { }
 var namedSvgText = scene.SvgText(new Cadaclysm.SvgOptions { Stroke = "Red" });
 if (!namedSvgText.Contains("stroke=\"#ff0000\"")) return Fail("scene svg: Stroke = \"Red\" did not come back #ff0000");
@@ -5357,14 +6014,14 @@ if (!textBackground.Contains("#000080")) return Fail("scene svg: Background = \"
 if (!textBackground.Contains("stroke=\"#00ff00\"")) return Fail("scene svg: Stroke = 0x00FF00 did not come back #00ff00");
 try { scene.SvgText(new Cadaclysm.SvgOptions { Background = "bogus" }); return Fail("scene svg: Background = \"bogus\" was accepted"); }
 catch (CadaclysmException e) when (e.Message.StartsWith("svg: background:")) { }
-Console.WriteLine("svg: scene and node text, file written, fov=200 refused, a CSS colour name stroke");
+Console.WriteLine("svg: scene and node text, file written, fov=3.5 rad refused, a CSS colour name stroke");
 
 var solidSvgText = rounded.SvgText();
 if (!solidSvgText.StartsWith("<svg") || !solidSvgText.Contains("<path")) return Fail("solid SVG text did not look like an SVG wireframe");
 var solidSvgPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "cadaclysm-smoke-solid.svg");
 rounded.Svg(solidSvgPath);
 if (new FileInfo(solidSvgPath).Length == 0) return Fail("Solid.Svg wrote an empty file");
-try { rounded.SvgText(new Cadaclysm.Blacksmith.SvgOptions { Fov = 200 }); return Fail("blacksmith svg: fov=200 was accepted"); }
+try { rounded.SvgText(new Cadaclysm.Blacksmith.SvgOptions { Fov = 3.5 }); return Fail("blacksmith svg: fov=3.5 rad was accepted"); }
 catch (BuildException) { }
 var paintedSvgText = rounded.SvgText(new Cadaclysm.Blacksmith.SvgOptions { Stroke = "red", Background = Blacksmith.Packed("navy") });
 if (!paintedSvgText.ToLowerInvariant().Contains("#ff0000")) return Fail("blacksmith svg: Stroke = \"red\" did not come back #ff0000");
@@ -5630,7 +6287,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
     using (var cyl = Solid.Cylinder(2.5, 4))
     {
         var circles = 0;
-        foreach (var edge in cyl.Edges.Where(e => e.Kind == "circle"))
+        foreach (var edge in cyl.EdgeRows.Where(e => e.Kind == "circle"))
         {
             circles++;
             var len = cyl.EdgeLength(edge.Index, 1e-9);
@@ -5639,7 +6296,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         }
         if (circles == 0) return Fail("edge length: the cylinder has no circle edge");
         using var cube = Solid.Cuboid(1, 1, 1);
-        var past = Refused(() => cube.EdgeLength(cube.Edges.Count));
+        var past = Refused(() => cube.EdgeLength(cube.EdgeRows.Count));
         if (!past.StartsWith("edge_length: ")) return Fail($"edge length: an edge past the end gave '{past}'");
     }
     // 4. profile length
@@ -5656,7 +6313,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         using (var cyl = Solid.Cylinder(2.5, 4))
         {
             var rims = 0;
-            foreach (var edge in cyl.Edges.Where(e => e.Kind == "circle"))
+            foreach (var edge in cyl.EdgeRows.Where(e => e.Kind == "circle"))
             {
                 rims++;
                 var c = edge.Curve!;
@@ -5676,9 +6333,9 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
                 if (bylen.Count != 4) return Fail($"divide by length: a rim gave {bylen.Count} samples");
             }
             if (rims < 2) return Fail("arc length: the cylinder has fewer than two circle edges");
-            var past = Refused(() => cyl.EdgePointAtLength(cyl.Edges.Count, 0));
+            var past = Refused(() => cyl.EdgePointAtLength(cyl.EdgeRows.Count, 0));
             if (!past.StartsWith("edge_point_at_length: ")) return Fail($"point at length: an edge past the end gave '{past}'");
-            var rim = cyl.Edges.First(e => e.Kind == "circle").Index;
+            var rim = cyl.EdgeRows.First(e => e.Kind == "circle").Index;
             var negEdge = Refused(() => cyl.EdgePointAtLength(-1, 0));
             if (negEdge == "(no exception)") return Fail("point at length: a negative edge was not refused");
             Console.WriteLine($"arc length: negative edge refused: {negEdge}");
@@ -5697,7 +6354,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         }
         using (var box = Solid.Cuboid(2, 3, 4))
         {
-            var line = box.Edges.First(e => e.Kind == "line" && Within(box.EdgeLength(e.Index).Value, 4, 1e-9));
+            var line = box.EdgeRows.First(e => e.Kind == "line" && Within(box.EdgeLength(e.Index).Value, 4, 1e-9));
             var c = line.Curve!;
             var five = box.EdgeDivideByCount(line.Index, 4);
             if (five.Count != 5) return Fail($"divide by count: an open edge gave {five.Count} samples");
@@ -5858,6 +6515,8 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var sampled = a.Tween(b, 4, "sampling", 20);
             if (sampled.Count != 4 || sampled.Any(t => t.Degree != 3) || !EndsBlended(a, b, sampled, 1e-9)) return Fail("nurbs curve: sampling tweens");
             if (a.Tween(b, 1, tolerance: 0.0).Count != 1) return Fail("nurbs curve: tolerance 0 tween");
+            if (a.Tween(b, 3, "corresponded", 20).Count != 3) return Fail("nurbs curve: corresponded tweens");
+            if (a.Tween(b, 3, "rigid", 20).Count != 3) return Fail("nurbs curve: rigid tweens");
             using var quad = new NurbsCurve(new (double, double, double)[] { (0, 1, 5), (5, 4, 5), (10, 1, 5) }, 2);
             var notCompatible = Refused(() => a.Tween(quad, 2, "plain"));
             if (!System.Text.RegularExpressions.Regex.IsMatch(notCompatible, "^nurbs_curve_tween: .*compatible")) return Fail($"nurbs curve: plain on a quadratic gave '{notCompatible}'");
@@ -5869,7 +6528,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var only = Refused(() => a.Tween(b, 2, "matching", 10));
             if (!only.Contains("samples is read only by sampling")) return Fail($"nurbs curve: matching with samples gave '{only}'");
             var loft = Refused(() => a.Tween(b, 2, "loft"));
-            if (!loft.Contains("method must be one of plain, matching, sampling, not 'loft'")) return Fail($"nurbs curve: method loft gave '{loft}'");
+            if (!loft.Contains("method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'")) return Fail($"nurbs curve: method loft gave '{loft}'");
             var few = Refused(() => a.Tween(b, 2, "sampling", 1));
             if (!few.StartsWith("nurbs_curve_tween: sampling needs at least")) return Fail($"nurbs curve: one sample gave '{few}'");
             // two circles
@@ -5897,7 +6556,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         {
             using var cyl = Solid.Cylinder(2.5, 4);
             var rims = 0;
-            foreach (var edge in cyl.Edges.Where(e => e.Kind == "circle"))
+            foreach (var edge in cyl.EdgeRows.Where(e => e.Kind == "circle"))
             {
                 rims++;
                 using var rim = NurbsCurve.FromEdge(cyl, edge);
@@ -6087,8 +6746,8 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using (var top = cube.OffsetFace(1, 1, 1e-6))
             {
                 var (min, max) = top.Bounds64;
-                if (top.Faces != 1 || Math.Abs(top.Mass().Area - 100) > 1e-6 || Math.Abs(min[2] - 6) > 1e-9 || Math.Abs(max[2] - 6) > 1e-9)
-                    return Fail($"offset_face: {top.Faces} faces, area {top.Mass().Area}, z {min[2]}..{max[2]}");
+                if (top.FaceCount != 1 || Math.Abs(top.Mass().Area - 100) > 1e-6 || Math.Abs(min[2] - 6) > 1e-9 || Math.Abs(max[2] - 6) > 1e-9)
+                    return Fail($"offset_face: {top.FaceCount} faces, area {top.Mass().Area}, z {min[2]}..{max[2]}");
             }
             said = Refused(() => cube.Offset(0));
             if (!said.StartsWith("solid_offset: ")) return Fail($"offset: a distance 0 refused as '{said}'");
@@ -6096,7 +6755,52 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!said.StartsWith("solid_offset_face: ")) return Fail($"offset_face: a distance 0 refused as '{said}'");
         }
 
-        // 6e. face split: a box's top split by a line across it, on its face and on every face it
+        // 6d2. rail_revolve scales a tube round an elliptic rail; a box spins to a rectangle exactly
+        {
+            NurbsCurve RationalCircle((double, double, double) c, (double, double, double) x, (double, double, double) y, double r)
+            {
+                var w = Math.Sqrt(0.5);
+                var rows = new (double A, double B, double W)[] { (1, 0, 1), (1, 1, w), (0, 1, 1), (-1, 1, w), (-1, 0, 1), (-1, -1, w), (0, -1, 1), (1, -1, w), (1, 0, 1) };
+                var pts = rows.Select(t => (c.Item1 + r * (t.A * x.Item1 + t.B * y.Item1), c.Item2 + r * (t.A * x.Item2 + t.B * y.Item2),
+                    c.Item3 + r * (t.A * x.Item3 + t.B * y.Item3))).ToArray();
+                return new NurbsCurve(pts, 2, rows.Select(t => t.W), new[] { 0.0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1 });
+            }
+            var zAxis = new[] { 0.0, 0, 0, 0, 0, 1 };
+            using var tube = RationalCircle((3, 0, 0), (1, 0, 0), (0, 0, 1), 1);
+            using var rail = RationalCircle((0, 0, 0), (1, 0, 0), (0, 1, 0), 6);
+            using (var surface = NurbsSurface.RailRevolve(tube, rail, zAxis))
+            {
+                if (surface.FitError is not null) return Fail($"rail_revolve: an exact surface carries fit error {surface.FitError}");
+            }
+            using (var railSheet = Solid.RailRevolve(tube, rail, zAxis))
+            using (var railBody = Solid.RailRevolve(tube, rail, zAxis, solid: true))
+            {
+                // The torus 3 / 1 scaled 1.5 across the axis: 1.5^2 of 2 pi^2 R r^2.
+                var want = 2 * Math.PI * Math.PI * 3 * 2.25;
+                if (Math.Abs(railBody.Mass().Volume - want) > 1e-6 * want) return Fail($"rail_revolve: the body's volume {railBody.Mass().Volume}");
+                if (railSheet.FaceCount != 1) return Fail($"rail_revolve: the sheet has {railSheet.FaceCount} faces");
+            }
+            using (var openProfile = new NurbsCurve(new (double, double, double)[] { (4, 0, -1), (4, 0, 1) }, 1))
+            {
+                var said = Refused(() => Solid.RailRevolve(openProfile, rail, zAxis, solid: true));
+                if (!said.StartsWith("rail_revolve: a solid wants a closed profile")) return Fail($"rail_revolve: an open profile refused as '{said}'");
+            }
+            var noAxis = Refused(() => NurbsSurface.RailRevolve(tube, rail, new double[6]));
+            if (!noAxis.StartsWith("nurbs_surface_rail_revolve: ")) return Fail($"rail_revolve: no direction refused as '{noAxis}'");
+
+            using var spunBox = Solid.Cuboid(1, 1, 1).Translate(1.5, 0, 0.5);
+            var spun = Blacksmith.SpunProfile(new[] { spunBox }, zAxis, (1, 0, 0));
+            if (spun.Profiles.Count != 1 || spun.Fitted != 0 || spun.Deviation != 0.0)
+                return Fail($"spun_profile: {spun.Profiles.Count} profiles, {spun.Fitted} fitted, deviation {spun.Deviation}");
+            if (Math.Abs(spun.Profiles[0].AreaProperties().Area - (Math.Sqrt(4.25) - 1)) > 1e-10)
+                return Fail($"spun_profile: the rectangle's area {spun.Profiles[0].AreaProperties().Area}");
+            var along = Refused(() => Blacksmith.SpunProfile(new[] { spunBox }, zAxis, (0, 0, 3)));
+            if (!along.StartsWith("spun_profile: the direction runs along the axis")) return Fail($"spun_profile: along the axis refused as '{along}'");
+            var none = Refused(() => Blacksmith.SpunProfile(Array.Empty<Solid>(), zAxis, (1, 0, 0)));
+            if (!none.StartsWith("spun_profile: no solids")) return Fail($"spun_profile: no solids refused as '{none}'");
+        }
+
+        // 6e. face split: a spunBox's top split by a line across it, on its face and on every face it
         // lies on; a sphere along its silhouette
         {
             using var cube = Solid.Cuboid(10, 10, 10);
@@ -6105,9 +6809,9 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             {
                 using var split = cube.SplitFaces(new[] { across }, faces);
                 var sm = split.Mass();
-                if (split.Faces != 7 || !sm.Closed || Math.Abs(sm.Volume - 1000) > 1e-6 || Math.Abs(sm.Area - 600) > 1e-6)
-                    return Fail($"split_faces: {split.Faces} faces, closed {sm.Closed}, volume {sm.Volume}, area {sm.Area}");
-                var tops = Enumerable.Range(0, split.Faces).Count(f => Math.Abs(split.FaceInnerPoint(f).Point.Z - 5) < 1e-9);
+                if (split.FaceCount != 7 || !sm.Closed || Math.Abs(sm.Volume - 1000) > 1e-6 || Math.Abs(sm.Area - 600) > 1e-6)
+                    return Fail($"split_faces: {split.FaceCount} faces, closed {sm.Closed}, volume {sm.Volume}, area {sm.Area}");
+                var tops = Enumerable.Range(0, split.FaceCount).Count(f => Math.Abs(split.FaceInnerPoint(f).Point.Z - 5) < 1e-9);
                 if (tops != 2) return Fail($"split_faces: {tops} faces on the top");
             }
             var said = Refused(() => cube.SplitFaces(Array.Empty<NurbsCurve>()));
@@ -6123,8 +6827,8 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using (var halves = ball.SplitAlongSilhouette((0, 0, 1)))
             {
                 var hm = halves.Mass();
-                if (halves.Faces != 2 || !hm.Closed || Math.Abs(hm.Area - 4 * Math.PI * r * r) > 1e-6 * hm.Area)
-                    return Fail($"split_along_silhouette: {halves.Faces} faces, closed {hm.Closed}, area {hm.Area}");
+                if (halves.FaceCount != 2 || !hm.Closed || Math.Abs(hm.Area - 4 * Math.PI * r * r) > 1e-6 * hm.Area)
+                    return Fail($"split_along_silhouette: {halves.FaceCount} faces, closed {hm.Closed}, area {hm.Area}");
             }
             said = Refused(() => cube.SplitAlongSilhouette((0, 0, 1)));
             if (!said.StartsWith("split_along_silhouette: ")) return Fail($"split_along_silhouette: a box along z refused as '{said}'");
@@ -6144,39 +6848,39 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             {
                 using var out1 = cube.Untrim(1, which);
                 var um = out1.Mass();
-                if (out1.Faces != 6 || !um.Closed || Math.Abs(um.Volume - 1000) > 1e-6)
-                    return Fail($"untrim {which}: {out1.Faces} faces, closed {um.Closed}, volume {um.Volume}");
+                if (out1.FaceCount != 6 || !um.Closed || Math.Abs(um.Volume - 1000) > 1e-6)
+                    return Fail($"untrim {which}: {out1.FaceCount} faces, closed {um.Closed}, volume {um.Volume}");
                 if (!Red(out1.FaceColour(1)) || out1.FaceId(1) != cube.FaceId(1)) return Fail($"untrim {which}: the top lost its paint or id");
             }
             using (var bore = Solid.Cylinder(2, 20))
             using (var drill = bore.Translate(0, 0, -10))
             using (var bored = cube.Cut(drill))
             {
-                var top = Enumerable.Range(0, bored.Faces).First(f => Math.Abs(bored.FaceInnerPoint(f).Point.Z - 5) < 1e-9);
+                var top = Enumerable.Range(0, bored.FaceCount).First(f => Math.Abs(bored.FaceInnerPoint(f).Point.Z - 5) < 1e-9);
                 using var open = bored.Untrim(top, Untrim.Holes);
                 using var topSheet = open.FaceSheet(top);
-                if (open.Faces != bored.Faces || open.Mass().Closed || Math.Abs(topSheet.Mass().Area - 100) > 1e-6)
-                    return Fail($"untrim holes: {open.Faces} faces, top area {topSheet.Mass().Area}");
+                if (open.FaceCount != bored.FaceCount || open.Mass().Closed || Math.Abs(topSheet.Mass().Area - 100) > 1e-6)
+                    return Fail($"untrim holes: {open.FaceCount} faces, top area {topSheet.Mass().Area}");
             }
 
             var sheets = cube.Unstitch();
-            if (sheets.Count != 6 || sheets.Any(s => s.Faces != 1 || Math.Abs(s.Mass().Area - 100) > 1e-6))
+            if (sheets.Count != 6 || sheets.Any(s => s.FaceCount != 1 || Math.Abs(s.Mass().Area - 100) > 1e-6))
                 return Fail($"unstitch: {sheets.Count} sheets");
             foreach (var s in sheets) s.Dispose();
             var alone = cube.Unstitch(new[] { 1 });
-            if (alone.Count != 2 || alone[0].Faces != 1 || alone[1].Faces != 5 || !Red(alone[0].FaceColour(0)))
+            if (alone.Count != 2 || alone[0].FaceCount != 1 || alone[1].FaceCount != 5 || !Red(alone[0].FaceColour(0)))
                 return Fail($"unstitch top: {alone.Count} bodies");
             foreach (var s in alone) s.Dispose();
             var together = cube.Unstitch(new[] { 1, 2 }, together: true);
-            if (together.Count != 2 || together[0].Faces != 2 || together[1].Faces != 4) return Fail($"unstitch together: {together.Count} bodies");
+            if (together.Count != 2 || together[0].FaceCount != 2 || together[1].FaceCount != 4) return Fail($"unstitch together: {together.Count} bodies");
             foreach (var s in together) s.Dispose();
 
-            var edge = cube.Edges.First(e => e.Faces.Contains(1));
+            var edge = cube.EdgeRows.First(e => e.Faces.Contains(1));
             using (var ruled = cube.RuledFromEdges(new[] { edge }, Ruling.Normal, 2))
             using (var other = cube.RuledFromEdges(new[] { edge.Index }, Ruling.Normal, 2, alternateFace: true))
             using (var up = cube.RuledFromEdges(new[] { edge.Index }, Ruling.Direction, 3, direction: (0, 0, 1)))
             {
-                if (ruled.Faces != 1 || Math.Abs(ruled.Mass().Area - 20) > 1e-6) return Fail($"ruled_from_edges: area {ruled.Mass().Area}");
+                if (ruled.FaceCount != 1 || Math.Abs(ruled.Mass().Area - 20) > 1e-6) return Fail($"ruled_from_edges: area {ruled.Mass().Area}");
                 if (Red(ruled.FaceColour(0)) == Red(other.FaceColour(0))) return Fail("ruled_from_edges: both faces took one colour");
                 if (Math.Abs(up.Mass().Area - 30) > 1e-6) return Fail($"ruled_from_edges direction: area {up.Mass().Area}");
             }
@@ -6189,7 +6893,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
 
             const double r = 2, ht = 5;
             using var can = Solid.Cylinder(r, ht);
-            var wall = Enumerable.Range(0, can.Faces).First(f =>
+            var wall = Enumerable.Range(0, can.FaceCount).First(f =>
             {
                 var p = can.FaceInnerPoint(f).Point;
                 return Math.Abs(Math.Sqrt(p.X * p.X + p.Y * p.Y) - r) < 1e-9 && p.Z > 0 && p.Z < ht;
@@ -6198,8 +6902,8 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var painted = paintedCan.Track();
             using (var reseamed = painted.ChangeSeam(wall, 1.0))
             {
-                if (reseamed.Faces != can.Faces || Math.Abs(reseamed.Mass().Volume - Math.PI * r * r * ht) > 1e-9 * Math.PI * r * r * ht)
-                    return Fail($"change_seam: {reseamed.Faces} faces, volume {reseamed.Mass().Volume}");
+                if (reseamed.FaceCount != can.FaceCount || Math.Abs(reseamed.Mass().Volume - Math.PI * r * r * ht) > 1e-9 * Math.PI * r * r * ht)
+                    return Fail($"change_seam: {reseamed.FaceCount} faces, volume {reseamed.Mass().Volume}");
                 if (!Red(reseamed.FaceColour(wall)) || reseamed.FaceId(wall) != painted.FaceId(wall)) return Fail("change_seam: the wall lost its paint or id");
             }
 
@@ -6215,8 +6919,8 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using (var rightSheet = right.ToSheet())
             using (var mergedSheet = redSheet.MergeSurfaces(rightSheet))
             {
-                if (mergedSheet.Faces != 1 || Math.Abs(mergedSheet.Mass().Area - 2) > 1e-9 || !Red(mergedSheet.FaceColour(0)))
-                    return Fail($"merge_surfaces: {mergedSheet.Faces} faces, area {mergedSheet.Mass().Area}");
+                if (mergedSheet.FaceCount != 1 || Math.Abs(mergedSheet.Mass().Area - 2) > 1e-9 || !Red(mergedSheet.FaceColour(0)))
+                    return Fail($"merge_surfaces: {mergedSheet.FaceCount} faces, area {mergedSheet.Mass().Area}");
             }
             using (var high = Patch(0, 1, 4))
             {
@@ -6252,6 +6956,596 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             }
         }
 
+        // 6g. shape healing: faces divided, small solids healed away, sub-shapes reshaped; paint
+        // follows the face each piece comes from
+        {
+            static bool Red(double[]? c) => c is not null && c[0] == 1 && c[1] == 0 && c[2] == 0;
+            const double r = 2, ht = 5;
+            using var can = Solid.Cylinder(r, ht);
+            var wall = Enumerable.Range(0, can.FaceCount).First(f =>
+            {
+                var p = can.FaceInnerPoint(f).Point;
+                return Math.Abs(Math.Sqrt(p.X * p.X + p.Y * p.Y) - r) < 1e-9 && p.Z > 0 && p.Z < ht;
+            });
+            using var painted = can.Coloured(1, 0, 0, wall);
+            var want = Math.PI * r * r * ht;
+            using (var quarters = painted.DivideFaces(Divide.Closed, 4))
+            {
+                var qm = quarters.Mass();
+                if (quarters.FaceCount != can.FaceCount + 3 || !qm.Closed || Math.Abs(qm.Volume - want) > 1e-9 * want)
+                    return Fail($"divide_faces closed: {quarters.FaceCount} faces, closed {qm.Closed}, volume {qm.Volume}");
+                var reds = Enumerable.Range(0, quarters.FaceCount).Count(f => Red(quarters.FaceColour(f)));
+                if (reds != 4) return Fail($"divide_faces closed: {reds} red pieces");
+            }
+            using (var halves = painted.DivideFaces(Divide.Closed))
+            using (var sixths = can.DivideFaces(Divide.Angle, Math.PI / 3))
+            {
+                if (halves.FaceCount != can.FaceCount + 1) return Fail($"divide_faces closed: {halves.FaceCount} faces, not halves");
+                if (sixths.FaceCount != can.FaceCount + 5) return Fail($"divide_faces angle: {sixths.FaceCount} faces, not sixths");
+            }
+            using var cube = Solid.Cuboid(10, 10, 10);
+            using (var areas = cube.DivideFaces(Divide.Area, 50))
+            using (var same = cube.DivideFaces(Divide.Continuity))
+            {
+                if (areas.FaceCount != 12 || Math.Abs(areas.Mass().Volume - 1000) > 1e-6) return Fail($"divide_faces area: {areas.FaceCount} faces");
+                if (same.FaceCount != 6) return Fail($"divide_faces continuity: a box divided into {same.FaceCount} faces");
+            }
+
+            using var unit = Solid.Cuboid(1, 1, 1);
+            using var crumb = unit.Translate(20, 0, 0);
+            using var two = cube.Join(crumb);
+            var lumps = two.Lumps();
+            if (lumps.Count != 2) return Fail($"heal_small_solids: {lumps.Count} solids, not the box and the crumb");
+            foreach (var l in lumps) l.Dispose();
+            var gone = two.HealSmallSolids(volume: 2, mode: SmallSolidMode.Remove);
+            using (gone.Solid)
+            {
+                if ((gone.Removed, gone.Merged, gone.Kept) != (1, 0, 0) || gone.Solid.FaceCount != 6 || Math.Abs(gone.Solid.Mass().Volume - 1000) > 1e-6)
+                    return Fail($"heal_small_solids remove: counts {gone.Removed} {gone.Merged} {gone.Kept}, {gone.Solid.FaceCount} faces");
+            }
+            var healedKept = two.HealSmallSolids(width: 0.5, mode: SmallSolidMode.Merge);
+            using (healedKept.Solid)
+            {
+                if ((healedKept.Removed, healedKept.Merged, healedKept.Kept) != (0, 0, 1) || healedKept.Solid.FaceCount != 12)
+                    return Fail($"heal_small_solids merge: counts {healedKept.Removed} {healedKept.Merged} {healedKept.Kept}, {healedKept.Solid.FaceCount} faces");
+            }
+            var either = two.HealSmallSolids(2);
+            using (either.Solid)
+            {
+                if (either.Removed != 1 || either.Solid.FaceCount != 6) return Fail($"heal_small_solids merge_else_remove: {either.Removed} removed");
+            }
+
+            using (var open = cube.Reshape(removeFaces: new[] { 1 }))
+            {
+                if (open.FaceCount != 5 || open.Mass().Closed) return Fail($"reshape remove: {open.FaceCount} faces, closed {open.Mass().Closed}");
+            }
+            using var other = Solid.Cuboid(10, 10, 10);
+            using var redOther = other.Coloured(1, 0, 0);
+            using var lid = redOther.FaceSheet(1);
+            using (var closed = cube.Reshape(replaceFaces: new[] { (1, lid) }))
+            {
+                var cm = closed.Mass();
+                if (closed.FaceCount != 6 || !cm.Closed || Math.Abs(cm.Volume - 1000) > 1e-6)
+                    return Fail($"reshape replace: {closed.FaceCount} faces, closed {cm.Closed}, volume {cm.Volume}");
+            }
+
+            try
+            {
+                cube.DivideFaces(Divide.Angle);
+                return Fail("divide_faces: Divide.Angle with no figure not refused");
+            }
+            catch (ArgumentException) { }
+
+            using var edgeLine = new NurbsCurve(new (double, double, double)[] { (-5, -5, 5), (5, -5, 5) }, 1);
+            foreach (var (call, name) in new (Action, string)[]
+            {
+                (() => cube.DivideFaces(Divide.Closed, 1), "divide_faces"),
+                (() => cube.DivideFaces(Divide.Closed, 65), "divide_faces"),
+                (() => cube.DivideFaces(Divide.Area, -1), "divide_faces"),
+                (() => cube.HealSmallSolids(), "heal_small_solids"),
+                (() => two.HealSmallSolids(1e6), "heal_small_solids"),
+                (() => cube.Reshape(), "reshape"),
+                (() => cube.Reshape(removeFaces: new[] { 1, 1 }), "reshape"),
+                (() => cube.Reshape(removeFaces: new[] { 99 }), "reshape"),
+                (() => cube.Reshape(removeEdges: new[] { 999 }), "reshape"),
+                (() => cube.Reshape(replaceEdges: new[] { (999, edgeLine) }), "reshape"),
+                (() => cube.Reshape(removeVertices: new[] { 999 }), "reshape"),
+                (() => cube.Reshape(replaceVertices: new[] { (999, (0.0, 0.0, 0.0)) }), "reshape"),
+            })
+            {
+                var said = Refused(call);
+                if (!said.StartsWith(name + ": ")) return Fail($"{name}: refused as '{said}'");
+            }
+        }
+
+        // 6g. replace faces: the 10-cube's top replaced by a 2-cube's top raised to z = 8 is a
+        // 10 x 10 x 13 box, the new face last in the replaced face's paint; extend faces to
+        // connect and replace faces name their refusals
+        {
+            static bool Red(double[]? c) => c is not null && c[0] == 1 && c[1] == 0 && c[2] == 0;
+            using var plainCube = Solid.Cuboid(10, 10, 10);
+            using var blueCube = plainCube.Coloured(0, 0, 1);
+            using var redTop = blueCube.Coloured(1, 0, 0, 1);
+            using var smallCube = Solid.Cuboid(2, 2, 2);
+            using var block = smallCube.Translate(0, 0, 7);
+            using (var raised = redTop.ReplaceFaces(new[] { 1 }, block, 1))
+            {
+                var rm = raised.Mass();
+                if (raised.FaceCount != 6 || !rm.Closed || Math.Abs(rm.Volume - 1300) > 1e-6 * 1300)
+                    return Fail($"replace_faces: {raised.FaceCount} faces, closed {rm.Closed}, volume {rm.Volume}");
+                if (!Red(raised.FaceColour(5))) return Fail("replace_faces: the new face is not last in red");
+            }
+            foreach (var (call, name) in new (Action, string)[]
+            {
+                (() => plainCube.ReplaceFaces(Array.Empty<int>(), block, 1), "replace_faces"),
+                (() => plainCube.ReplaceFaces(new[] { 99 }, block, 1), "replace_faces"),
+                (() => plainCube.ReplaceFaces(new[] { 1 }, block, 99), "replace_faces"),
+                (() => plainCube.ExtendFacesToConnect(0, 0), "extend_faces_to_connect"),
+                (() => plainCube.ExtendFacesToConnect(0, 99), "extend_faces_to_connect"),
+            })
+            {
+                var said = Refused(call);
+                if (!said.StartsWith(name + ": ")) return Fail($"{name}: refused as '{said}'");
+            }
+        }
+        // face edits: delete, move, offset, resize, detect, remove and pattern faces, at parity with
+        // Python's TestFaceEdits
+        {
+            static bool NearRel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+            using var slab = Solid.Cuboid(20, 20, 10);
+            using var rod = Solid.Cylinder(2, 20).Translate(-4, 5, -10);
+            using var drilled = slab.Cut(rod);
+            var bore = Enumerable.Range(0, drilled.FaceCount).Where(f => drilled.FaceKind(f) == "cylinder").ToArray();
+            if (!NearRel(drilled.Mass().Volume, 4000 - 40 * Math.PI, 1e-9)) return Fail("face edits: the drilled block volume");
+            using (var healed = drilled.DeleteFaces(bore))
+                if (healed.FaceCount != 6 || !NearRel(healed.Mass().Volume, 4000, 1e-9)) return Fail($"delete_faces heal: {healed.FaceCount} faces, volume {healed.Mass().Volume}");
+            using (var patched = drilled.DeleteFaces(bore, DeleteFacesMode.Patch))
+                if (!NearRel(patched.Mass().Volume, 4000, 1e-9)) return Fail($"delete_faces patch: volume {patched.Mass().Volume}");
+            using (var open = drilled.DeleteFaces(bore, DeleteFacesMode.Open))
+                if (open.Mass().Closed) return Fail("delete_faces open: the result is closed");
+            using (var moved = drilled.MoveFaces(bore, Transform.Translation((7, -3, 0))))
+                if (!NearRel(moved.Mass().Volume, 4000 - 40 * Math.PI, 1e-9)) return Fail($"move_faces: volume {moved.Mass().Volume}");
+            using (var resized = drilled.ResizeFaces(bore, 3))
+                if (!NearRel(resized.Mass().Volume, 4000 - 90 * Math.PI, 1e-9)) return Fail($"resize_faces: volume {resized.Mass().Volume}");
+            using (var offset = drilled.OffsetFaces(bore, 0.5))
+                if (!NearRel(offset.Mass().Volume, 4000 - 22.5 * Math.PI, 1e-9)) return Fail($"offset_faces: volume {offset.Mass().Volume}");
+            var found = drilled.DetectFeatures();
+            if (found.Count != 1 || found[0].Kind != FeatureKind.Hole || Math.Abs(found[0].Size - 4) > 1e-9
+                || !found[0].Faces.SequenceEqual(bore.OrderBy(f => f)))
+                return Fail($"detect_features: {found.Count} features, first {(found.Count > 0 ? found[0].Kind + " " + found[0].Size : "none")}");
+            if (drilled.DetectFeatures(FeatureKind.Hole, 3).Count != 0) return Fail("detect_features: a hole of diameter 4 found with max size 3");
+            using (var stripped = drilled.RemoveFeatures(FeatureKind.Hole))
+                if (!NearRel(stripped.Mass().Volume, 4000, 1e-9)) return Fail($"remove_features: volume {stripped.Mass().Volume}");
+            using (var holes = drilled.PatternFaces(bore, new[] { Transform.Translation((8, 0, 0)), Transform.Translation((8, -10, 0)) }))
+                if (!NearRel(holes.Mass().Volume, 4000 - 120 * Math.PI, 1e-9)) return Fail($"pattern_faces: volume {holes.Mass().Volume}");
+            var said = Refused(() => slab.DeleteFaces(new[] { 1 }));
+            if (!said.StartsWith("delete_faces: ")) return Fail($"delete_faces: a cuboid's top refused as '{said}'");
+        }
+        // 6h. dome, fill pattern, hole series, half-space, point cloud and edge deviations, at parity
+        // with Python's test_dome_fill_series_half_space_cloud_and_edge_rows
+        {
+            static int TopFace(Solid s) => Enumerable.Range(0, s.FaceCount).OrderByDescending(f => s.FaceInnerPoint(f).Point.Z).First();
+            static bool NearRel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+            using var puck = Solid.Cylinder(10, 5);
+            var top = TopFace(puck);
+            var rho = (100 + 16) / 8.0;
+            var cap = Math.PI * 16 * (3 * rho - 4) / 3;
+            using (var domed = puck.Dome(top, 4, tolerance: 1e-3))
+            using (var dish = puck.Dome(top, 3, DomeShape.Elliptical, inward: true, tolerance: 1e-3))
+            {
+                if (!NearRel(domed.Mass().Volume, Math.PI * 500 + cap, 1e-6)) return Fail($"dome: volume {domed.Mass().Volume}");
+                if (!NearRel(dish.Mass().Volume, Math.PI * 500 - 2.0 / 3 * Math.PI * 300, 1e-6)) return Fail($"dome elliptical inward: volume {dish.Mass().Volume}");
+            }
+            using var fillPlate = Solid.Cuboid(40, 20, 5);
+            using var peg0 = Solid.Cylinder(2, 10);
+            using var peg = peg0.Translate(-15, -5, -5);
+            var (filled, fr) = fillPlate.FillPattern(TopFace(fillPlate), peg, FeatureOp.Cut, 10, margin: 1, origin: (-15, -5, 2.5), tolerance: 1e-3);
+            using (filled)
+            {
+                if (fr != new FillReport(8, 0, fr.Booleans, 0) || fr.Booleans < 1) return Fail($"fill_pattern: {fr}");
+                if (!NearRel(filled.Mass().Volume, 4000 - 8 * Math.PI * 4 * 5, 1e-6)) return Fail($"fill_pattern: volume {filled.Mass().Volume}");
+            }
+            Solid Slab(double z) { using var b = Solid.Cuboid(20, 20, 5); return b.Translate(0, 0, z); }
+            using var slabA = Slab(2.5);
+            using var asideBox = Solid.Cuboid(4, 4, 4);
+            using var aside = asideBox.Translate(40, 0, 0);
+            using var slabB = Slab(12.5);
+            using var slabC = Slab(7.5);
+            var res = Blacksmith.HoleSeries(new[] { slabA, aside, slabB, slabC }, (0, 0, 15), (0, 0, -1), 6, 6, 4, endDepth: 3, tipAngle: Math.PI,
+                tolerance: 1e-3);
+            try
+            {
+                if (!res.Roles.SequenceEqual(new[] { SeriesRole.End, SeriesRole.Missed, SeriesRole.Start, SeriesRole.Middle }))
+                    return Fail($"hole_series: roles {string.Join(", ", res.Roles)}");
+                if (!double.IsNaN(res.Entries[1]) || Math.Abs(res.Entries[0] - 10) >= 1e-9) return Fail($"hole_series: entries {string.Join(", ", res.Entries)}");
+                if (!NearRel(res.Bodies[0].Mass().Volume, 2000 - Math.PI * 4 * 3, 1e-6)) return Fail($"hole_series end: volume {res.Bodies[0].Mass().Volume}");
+                if (!NearRel(res.Bodies[3].Mass().Volume, 2000 - Math.PI * 9 * 5, 1e-6)) return Fail($"hole_series middle: volume {res.Bodies[3].Mass().Volume}");
+            }
+            finally
+            {
+                foreach (var b in res.Bodies) b.Dispose();
+            }
+            string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            var oneBody = Said(() => Blacksmith.HoleSeries(new[] { slabA, aside }, (0, 0, 15), (0, 0, -1), 6, 6, 4));
+            if (!oneBody.StartsWith("hole_series: ") || !oneBody.Contains("enters 1 of the 2 bodies")) return Fail($"hole_series one body: refused as '{oneBody}'");
+
+            using var reach = Solid.Cuboid(10, 10, 10);
+            using var small = Solid.Cuboid(2, 2, 2);
+            using (var above = small.HalfSpace(TopFace(small), (0, 0, 5), reach, 1e-3))
+            using (var under = reach.Cut(above, 1e-3))
+            {
+                if (!NearRel(under.Mass().Volume, 600, 1e-9)) return Fail($"half_space: the cut keeps {under.Mass().Volume}");
+            }
+            var noSide = Said(() => small.HalfSpace(TopFace(small), (7, 7, 1), reach));
+            if (!noSide.StartsWith("half_space: ") || !noSide.Contains("names no side")) return Fail($"half_space: refused as '{noSide}'");
+
+            var cloud = small.PointCloud(600, seed: 7, tolerance: 1e-5);
+            if (cloud.Count != 600 || !cloud.SequenceEqual(small.PointCloud(600, seed: 7, tolerance: 1e-5))) return Fail($"point_cloud: {cloud.Count} points, not repeatable");
+            foreach (var c in cloud)
+            {
+                var most = Math.Max(Math.Abs(c.Point.X), Math.Max(Math.Abs(c.Point.Y), Math.Abs(c.Point.Z)));
+                var dot = c.Point.X * c.Normal.X + c.Point.Y * c.Normal.Y + c.Point.Z * c.Normal.Z;
+                if (Math.Abs(most - 1) >= 1e-12 || Math.Abs(dot - 1) >= 1e-12 || c.Face < 0 || c.Face >= small.FaceCount) return Fail($"point_cloud: {c} off its face");
+            }
+            var dense = small.PointCloud(density: 10, seed: 1, tolerance: 1e-5).Count;
+            if (dense != 240) return Fail($"point_cloud density: {dense} points");
+            try
+            {
+                small.PointCloud(10, 1.0);
+                return Fail("point_cloud: a count and a density not refused");
+            }
+            catch (ArgumentException e) when (e.Message.StartsWith("point_cloud: give a count or a density")) { }
+            var rows = small.EdgeDeviations();
+            if (rows.Count != 24 || rows.Any(r => r.Deviation >= 1e-9)) return Fail($"edge_deviations: {rows.Count} rows");
+            Console.WriteLine($"dome, fill pattern ({fr.Instances} copies), hole series, half-space, point cloud and {rows.Count} edge rows");
+        }
+        // 6i. mid-surface, middle path and contiguous edges, at parity with Python's
+        // test_mid_surface_middle_path_and_contiguous_edges
+        {
+            static int Highest(Solid s, int sign) => Enumerable.Range(0, s.FaceCount).OrderByDescending(f => sign * s.FaceInnerPoint(f).Point.Z).First();
+            static string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            using var block = Solid.Cuboid(100, 60, 40);
+            using var tray = block.Shell(2, new[] { Highest(block, 1) }, 1e-3);
+            var mid = tray.MidSurface(tolerance: 1e-3);
+            using (mid.Sheet)
+            {
+                if (mid.Patches.Count != 5 || mid.Unmatched.Count != 0) return Fail($"mid_surface: {mid.Patches.Count} patches, {mid.Unmatched.Count} unmatched");
+                if (mid.Patches.Any(p => Math.Abs(p.Thickness - 2) >= 1e-9)) return Fail("mid_surface: a thickness is not 2");
+                var area = mid.Patches.Sum(p => p.Area);
+                const double want = 98 * 58 + 2 * (98 + 58) * 39;
+                if (Math.Abs(area - want) > 1e-9 * want) return Fail($"mid_surface: area {area}, not {want}");
+                if (mid.Sheet.FaceCount != 5) return Fail($"mid_surface: the sheet has {mid.Sheet.FaceCount} faces");
+            }
+            using var cube = Solid.Cuboid(10, 10, 10);
+            var thick = Said(() => cube.MidSurface(2).Sheet.Dispose());
+            if (!thick.StartsWith("mid_surface: ")) return Fail($"mid_surface: refused as '{thick}'");
+
+            using var prism = Solid.Cuboid(10, 6, 80);
+            int bottom = Highest(prism, -1), top = Highest(prism, 1);
+            using (var spine = prism.MiddlePath(bottom, top, 1e-3))
+            {
+                var (lo, hi) = spine.Domain;
+                foreach (var (t, z) in new[] { (lo, -40.0), (hi, 40.0) })
+                {
+                    var q = spine.Point(t);
+                    if (Math.Abs(q.X) >= 1e-9 || Math.Abs(q.Y) >= 1e-9 || Math.Abs(q.Z - z) >= 1e-9) return Fail($"middle_path: {q} at {t}, not z {z}");
+                }
+                if (!(spine.FitError < 1e-9)) return Fail($"middle_path: fit error {spine.FitError}");
+            }
+            var same = Said(() => prism.MiddlePath(bottom, bottom).Dispose());
+            if (!same.StartsWith("middle_path: ")) return Fail($"middle_path: refused as '{same}'");
+
+            using var box = Solid.Cuboid(2, 2, 2);
+            var loose = box.Unstitch();
+            try
+            {
+                var pairs = Blacksmith.ContiguousEdges(loose, 1e-6);
+                if (pairs.Count != 12 || pairs.Any(q => !q.Full || q.Gap >= 1e-12 || Math.Abs(q.Overlap - 2) >= 1e-9))
+                    return Fail($"contiguous_edges: {pairs.Count} pairs, not 12 whole");
+                if (Blacksmith.ContiguousEdges(new[] { box }, 1e-6).Count != 0) return Fail("contiguous_edges: a sewn cube has pairs");
+                var none = Said(() => Blacksmith.ContiguousEdges(Array.Empty<Solid>()));
+                if (!none.StartsWith("contiguous_edges: ")) return Fail($"contiguous_edges: refused as '{none}'");
+                Console.WriteLine($"mid-surface ({mid.Patches.Count} patches), middle path and {pairs.Count} contiguous edge pairs");
+            }
+            finally
+            {
+                foreach (var f in loose) f.Dispose();
+            }
+        }
+
+        // 6i'. shell with a thickness per face, at parity with Python's shell_varied test
+        {
+            static int Facing(Solid s, int sign) => Enumerable.Range(0, s.FaceCount).OrderByDescending(f => sign * s.FaceInnerPoint(f).Point.Z).First();
+            static string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            using var block = Solid.Cuboid(20, 20, 10);
+            int top = Facing(block, 1), floor = Facing(block, -1);
+            using (var tray = block.ShellVaried(2.0, new[] { top }, new[] { floor }, new[] { 4.0 }))
+            {
+                const double want = 4000 - 16 * 16 * 6;
+                var v = tray.Mass().Volume;
+                if (Math.Abs(v - want) > 0.002 * want) return Fail($"shell_varied: volume {v}, not {want}");
+            }
+            var openWall = Said(() => block.ShellVaried(2.0, new[] { top }, new[] { top }, new[] { 3.0 }).Dispose());
+            if (!openWall.Contains("an open face has no wall")) return Fail($"shell_varied: an open face refused as '{openWall}'");
+            var counts = Said(() => block.ShellVaried(2.0, new[] { top }, new[] { floor }, new[] { 4.0, 5.0 }).Dispose());
+            if (!counts.Contains("thicknesses")) return Fail($"shell_varied: mismatched lengths refused as '{counts}'");
+            Console.WriteLine("shell_varied: a 4 mm floor under 2 mm walls");
+        }
+
+        // 6j. intersection_queries: curve-curve hits and deviation, curve and ray hits on a solid, a
+        // ray shot, surface-surface, mesh line/polyline/plane/inside, at parity with Python's
+        // test_curve_hits_and_deviation_between_curves .. test_mesh_line_polyline_plane_and_inside
+        {
+            const double Tol = 1e-6;
+            static string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            static NurbsCurve Line((double, double, double) a, (double, double, double) b) => new(new[] { a, b }, degree: 1);
+            static double Dist((double X, double Y, double Z) p, (double X, double Y, double Z) q) =>
+                Math.Sqrt((p.X - q.X) * (p.X - q.X) + (p.Y - q.Y) * (p.Y - q.Y) + (p.Z - q.Z) * (p.Z - q.Z));
+            static double PolyLength(IReadOnlyList<(double X, double Y, double Z)> pts) => Enumerable.Range(1, Math.Max(pts.Count - 1, 0)).Sum(i => Dist(pts[i - 1], pts[i]));
+
+            // 1. curves
+            using var a = Line((0, 0, 0), (4, 0, 0));
+            using (var b = Line((1, 0, 0), (3, 0, 0)))
+            {
+                var over = a.CurveHits(b, Tol);
+                if (over.Count != 1 || !over[0].Overlap || over[0].Touch) return Fail($"nurbs_curve_curve_hits overlap: {string.Join(", ", over)}");
+                if (Math.Abs(over[0].A0 - 0.25) >= 1e-8 || Math.Abs(over[0].A1 - 0.75) >= 1e-8 || Math.Abs(over[0].B0) >= 1e-8 || Math.Abs(over[0].B1 - 1) >= 1e-8)
+                    return Fail($"nurbs_curve_curve_hits overlap: {over[0]}");
+            }
+            using (var b = Line((1, -1, 0), (1, 1, 0)))
+            {
+                var cross = a.CurveHits(b, Tol);
+                if (cross.Count != 1 || cross[0].Overlap) return Fail($"nurbs_curve_curve_hits cross: {string.Join(", ", cross)}");
+                if (Math.Abs(cross[0].A0 - 0.25) >= 1e-9 || Math.Abs(cross[0].B0 - 0.5) >= 1e-9 || Dist(cross[0].PointA0, (1, 0, 0)) >= 1e-9)
+                    return Fail($"nurbs_curve_curve_hits cross: {cross[0]}");
+            }
+            using (var b = Line((1, -1, 1), (1, 1, 1)))
+                if (a.CurveHits(b, Tol).Count != 0) return Fail("nurbs_curve_curve_hits: skew lines meet");
+            var badTol = Said(() => a.CurveHits(a, -1.0));
+            if (!badTol.StartsWith("nurbs_curve_curve_hits: ")) return Fail($"nurbs_curve_curve_hits: refused as '{badTol}'");
+            using (var da = Line((0, 0, 0), (1, 0, 0)))
+            using (var db = Line((0, 1, 0), (1, 2, 0)))
+            {
+                var d = da.Deviation(db, 1e-9);
+                if (Math.Abs(d.MaxDistance - 2) >= 1e-9 || Math.Abs(d.MaxTA - 1) >= 1e-6 || Math.Abs(d.MaxTB - 1) >= 1e-6)
+                    return Fail($"nurbs_curve_deviation max: {d}");
+                if (Math.Abs(d.MinDistance - 1) >= 1e-12 || Math.Abs(d.MinTA) >= 1e-9 || Math.Abs(d.MinTB) >= 1e-9) return Fail($"nurbs_curve_deviation min: {d}");
+            }
+
+            // 2. a solid
+            using var cube = Solid.Cuboid(2, 2, 2);
+            using var through = Line((-3, 0.3, 0.2), (3, 0.3, 0.2));
+            var hits = cube.CurveHits(through, Tol);
+            if (hits.Count != 2 || hits.Any(h => h.Kind != FaceHitKind.Cross)) return Fail($"solid_curve_hits: {string.Join(", ", hits)}");
+            if (Math.Abs(hits[0].T0 - 1.0 / 3) >= 1e-9 || Math.Abs(hits[1].T0 - 2.0 / 3) >= 1e-9) return Fail($"solid_curve_hits: t {hits[0].T0}, {hits[1].T0}");
+            if (Dist(hits[0].Normal, (-1, 0, 0)) >= 1e-12 || hits[0].Uv0 is null) return Fail($"solid_curve_hits: first {hits[0]}");
+            if (cube.CurveHits(through, Tol, hits[0].Face).Count != 1) return Fail("solid_curve_hits: one face gives not 1 hit");
+            var face99 = Said(() => cube.CurveHits(through, Tol, 99));
+            if (!face99.StartsWith("solid_curve_hits: ")) return Fail($"solid_curve_hits: refused as '{face99}'");
+            var ray = cube.RayHits((0.3, 0.2, 5), (0, 0, -1), Tol);
+            if (ray.Count != 2 || Math.Abs(ray[0].T0 - 4) >= 1e-9 || Math.Abs(ray[1].T0 - 6) >= 1e-9) return Fail($"solid_ray_hits: {string.Join(", ", ray)}");
+            if (cube.RayHits((0.3, 0.2, 5), (0, 0, 1), Tol).Count != 0) return Fail("solid_ray_hits: a ray away hits");
+            using var far = cube.Translate(-10, 0, 0);
+            var bounces = Blacksmith.RayShoot(new[] { cube, far }, (-5, 0, 0), (1, 0, 0), 3, Tol);
+            if (bounces.Count != 3) return Fail($"ray_shoot: {bounces.Count} bounces");
+            var wantX = new[] { -1.0, -9.0, -1.0 };
+            var wantBody = new[] { 0, 1, 0 };
+            for (var i = 0; i < 3; i++)
+                if (Math.Abs(bounces[i].Point.X - wantX[i]) >= 1e-8 || bounces[i].Body != wantBody[i]) return Fail($"ray_shoot: bounce {i} {bounces[i]}");
+            var zeroDir = Said(() => Blacksmith.RayShoot(new[] { cube }, (-5, 0, 0), (0, 0, 0)));
+            if (!zeroDir.StartsWith("ray_shoot: ")) return Fail($"ray_shoot: refused as '{zeroDir}'");
+            var inside = cube.PointInside(Tol);
+            if (cube.Contains(new[] { inside.X, inside.Y, inside.Z }, Tol) != "inside") return Fail($"solid_point_inside: {inside} not inside");
+
+            // 3. surfaces
+            using var flat = new NurbsSurface(new (double, double, double)[] { (-1, -1, 0), (1, -1, 0), (-1, 1, 0), (1, 1, 0) }, (2, 2), 1, 1);
+            using var wall = new NurbsSurface(new (double, double, double)[] { (0, -1, -1), (0, 1, -1), (0, -1, 1), (0, 1, 1) }, (2, 2), 1, 1);
+            var meet = flat.Intersect(wall, Tol);
+            if (meet.Chains.Count == 0 || meet.Overlaps.Count != 0) return Fail($"nurbs_surface_intersect: {meet}");
+            var meetLength = meet.Chains.Sum(c => PolyLength(c.Points.Select(p => (p[0], p[1], p[2])).ToArray()));
+            if (Math.Abs(meetLength - 2) >= 1e-6) return Fail($"nurbs_surface_intersect: length {meetLength}");
+
+            // 4. a mesh
+            var cubePoints = new[] { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1.0 };
+            var cubeTris = new uint[] { 0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7 };
+            using var mesh = new TriangleMesh(cubePoints, cubeTris);
+            var line = mesh.LineHits(new[] { 0.25, 0.6, 5 }, new[] { 0.0, 0, -1 });
+            if (line.Count != 2 || Math.Abs(line[0].T - 4) >= 1e-12 || Math.Abs(line[1].T - 5) >= 1e-12) return Fail($"triangle_mesh_line_hits: {string.Join(", ", line)}");
+            var poly = mesh.PolylineHits(new[] { new[] { 0.25, 0.6, 2 }, new[] { 0.25, 0.6, 0.5 }, new[] { 2, 0.6, 0.5 } });
+            if (poly.Count != 2 || Math.Abs(poly[0].T - 1 / 1.5) >= 1e-12 || Math.Abs(poly[1].T - (1 + 0.75 / 1.75)) >= 1e-12)
+                return Fail($"triangle_mesh_polyline_hits: {string.Join(", ", poly)}");
+            var cut = mesh.PlaneSection(new[] { 0, 0, 0.5 }, new[] { 0.0, 0, 1 });
+            try
+            {
+                if (cut.Count != 1 || !cut[0].Closed || Math.Abs(PolyLength(cut[0].Points) - 4) >= 1e-12)
+                    return Fail($"triangle_mesh_plane_section: {string.Join(", ", cut)}");
+            }
+            finally
+            {
+                foreach (var s in cut) s.Dispose();
+            }
+            if (mesh.PlaneSection(new[] { 0.0, 0, 2 }, new[] { 0.0, 0, 1 }).Count != 0) return Fail("triangle_mesh_plane_section: z 2 cuts");
+            var zeroNormal = Said(() => mesh.PlaneSection(new[] { 0.0, 0, 0 }, new[] { 0.0, 0, 0 }));
+            if (!zeroNormal.StartsWith("triangle_mesh_plane_section: ")) return Fail($"triangle_mesh_plane_section: refused as '{zeroNormal}'");
+            var where = (mesh.Contains(new[] { 0.5, 0.4, 0.3 }), mesh.Contains(new[] { 1.5, 0.4, 0.3 }), mesh.Contains(new[] { 1, 0.4, 0.3 }, 1e-9));
+            if (where != ("inside", "outside", "on")) return Fail($"triangle_mesh_contains: {where}");
+            Console.WriteLine($"intersection_queries: {hits.Count} curve hits, {bounces.Count} bounces, {meet.Chains.Count} surface chains, {line.Count} + {poly.Count} mesh hits, {cut.Count} mesh section");
+        }
+
+        // 6h2. wrap geometry and triangle-mesh clash, at parity with Python's test_wrap_mesh_clash
+        {
+            string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            static double Vol(Solid s) => s.Mass().Volume;
+            using var a = Solid.Cuboid(1, 1, 1);
+            using var b = a.Translate(3, 0, 0);
+            using (var w = Blacksmith.Wrap(new[] { a, b }))
+                if (Math.Abs(Vol(w) - 4) > 1e-9) return Fail($"wrap: volume {Vol(w)}, not 4");
+            using (var w = Blacksmith.Wrap(new[] { a, b }, 0.5))
+                if (Math.Abs(Vol(w) - 20) > 1e-9) return Fail($"wrap offset 0.5: volume {Vol(w)}, not 20");
+            using (var w = a.Wrapped(0.5))
+                if (Math.Abs(Vol(w) - 8) > 1e-9) return Fail($"wrapped 0.5: volume {Vol(w)}, not 8");
+            using var barX = Solid.Cuboid(3, 1, 1).Translate(1.5, 0.5, 0.5);
+            using var barY = Solid.Cuboid(1, 2, 1).Translate(0.5, 2, 0.5);
+            using (var w = Blacksmith.Wrap(new[] { barX, barY }))
+                if (Math.Abs(Vol(w) - 7) > 1e-9) return Fail($"wrap L: volume {Vol(w)}, not 7");
+            using (var w = Blacksmith.Wrap(new[] { barX, barY }, planes: new[] { ((0.0, 1.0, 0.0), (0.0, 1.0, 0.0)) }))
+                if (Math.Abs(Vol(w) - 5) > 1e-9) return Fail($"wrap L split: volume {Vol(w)}, not 5");
+            var none = Said(() => Blacksmith.Wrap(Array.Empty<Solid>()));
+            if (!none.StartsWith("wrap: no bodies")) return Fail($"wrap: no bodies refused as '{none}'");
+            var negative = Said(() => Blacksmith.Wrap(new[] { a }, -1));
+            if (!negative.StartsWith("wrap: offset -1")) return Fail($"wrap: offset -1 refused as '{negative}'");
+
+            var boxTris = new uint[] { 0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5 };
+            TriangleMesh Box((double X, double Y, double Z) lo, (double X, double Y, double Z) hi)
+            {
+                var pts = new double[24];
+                for (var i = 0; i < 8; i++)
+                {
+                    pts[3 * i] = (i & 1) != 0 ? hi.X : lo.X;
+                    pts[3 * i + 1] = (i & 2) != 0 ? hi.Y : lo.Y;
+                    pts[3 * i + 2] = (i & 4) != 0 ? hi.Z : lo.Z;
+                }
+                return new TriangleMesh(pts, boxTris);
+            }
+            using var m0 = Box((0, 0, 0), (1, 1, 1));
+            using var m1 = Box((0.5, 0.5, 0.5), (1.5, 1.5, 1.5));
+            var pen = Blacksmith.MeshClash(new[] { m0, m1 });
+            if (pen.Count != 1 || pen[0].A != 0 || pen[0].B != 1 || pen[0].Kind != "penetrating" || Math.Abs(pen[0].Depth - 0.5) > 1e-12 || pen[0].Crossings <= 0)
+                return Fail($"mesh_clash: {string.Join(", ", pen)}");
+            using var near = Box((1.2, 0, 0), (2.2, 1, 1));
+            var close = Blacksmith.MeshClash(new[] { m0 }, new[] { near }, clearance: 0.5);
+            if (close.Count != 1 || close[0].A != 0 || close[0].B != 0 || close[0].Kind != "too_close" || Math.Abs(close[0].Distance - 0.2) > 1e-12
+                || Math.Abs(close[0].OnA.X - 1) > 1e-12 || Math.Abs(close[0].OnB.X - 1.2) > 1e-12 || close[0].TriangleA is null)
+                return Fail($"mesh_clash too close: {string.Join(", ", close)}");
+            if (Blacksmith.MeshClash(new[] { m0 }, new[] { near }, clearance: 0.1).Count != 0) return Fail("mesh_clash: clearance 0.1 clashes");
+            if (Blacksmith.MeshClash(new[] { m0, m1 }, allowed: new[] { (0, 1) }).Count != 0) return Fail("mesh_clash: an allowed pair clashes");
+            using var big = Box((0, 0, 0), (4, 4, 4));
+            using var small = Box((1, 1, 1), (2, 2, 2));
+            var inside = Blacksmith.MeshClash(new[] { big, small });
+            if (inside.Count != 1 || inside[0].Kind != "penetrating" || inside[0].Crossings != 0 || Math.Abs(inside[0].Depth - 2) > 1e-12)
+                return Fail($"mesh_clash contained: {string.Join(", ", inside)}");
+            var empty = Said(() => Blacksmith.MeshClash(Array.Empty<TriangleMesh>()));
+            if (!empty.StartsWith("triangle_mesh_clash: an empty set")) return Fail($"mesh_clash: an empty set refused as '{empty}'");
+            var negClear = Said(() => Blacksmith.MeshClash(new[] { m0, m1 }, clearance: -1));
+            if (!negClear.StartsWith("triangle_mesh_clash: clearance -1")) return Fail($"mesh_clash: clearance -1 refused as '{negClear}'");
+            Console.WriteLine($"wrap_mesh_clash: 5 wraps, {pen.Count} + {close.Count} + {inside.Count} mesh clashes, depth {pen[0].Depth:G6}, gap {close[0].Distance:G6}");
+        }
+
+        // 6i. planar constructions: 2D spline through and fit, medial axis, draft sheet, evolved, at
+        // parity with Python's test_profile_through_and_fit, test_profile_medial_axis and
+        // test_draft_sheet_and_evolved
+        {
+            static bool NearRel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+            string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            using (var through = Profile.Through(new (double, double)[] { (0, 0), (1, 2), (3, 3), (5, 1), (6, 4) }, 3, startTangent: (1, 0), endTangent: (0, 1)))
+            {
+                var p0 = through.PointAtLength(0).Point;
+                if (Math.Abs(p0[0]) > 1e-12 || Math.Abs(p0[1]) > 1e-12) return Fail($"profile_through: starts at ({p0[0]}, {p0[1]})");
+            }
+            using (var ring = Profile.Through(new (double, double)[] { (0, 0), (4, 0), (4, 3), (0, 3) }, 3, closed: true))
+            {
+                if (!(ring.AreaProperties().Area > 10)) return Fail($"profile_through closed: area {ring.AreaProperties().Area}");
+            }
+            var tangentClosed = Said(() => Profile.Through(new (double, double)[] { (0, 0), (4, 0), (4, 3) }, 3, closed: true, startTangent: (1, 0)).Dispose());
+            if (!tangentClosed.StartsWith("profile_through: ")) return Fail($"profile_through: refused as '{tangentClosed}'");
+            var wave = Enumerable.Range(0, 61).Select(i => (i * 0.1, Math.Sin(i * 0.1) + 0.002 * Math.Sin(i * 1.7))).ToArray();
+            var (fitted, fitError) = Profile.Fit(wave, 3, 0.01);
+            fitted.Dispose();
+            if (!(fitError > 0 && fitError <= 0.01)) return Fail($"profile_fit: error {fitError}");
+            var fitZero = Said(() => Profile.Fit(wave, 3, 0).Profile.Dispose());
+            if (!fitZero.StartsWith("profile_fit: ")) return Fail($"profile_fit: refused as '{fitZero}'");
+
+            using var mrect = Profile.Rect(10, 4);
+            var axis = mrect.MedialAxis(1e-4);
+            try
+            {
+                if (axis.Count != 5) return Fail($"medial_axis: {axis.Count} branches");
+                var ends = axis.SelectMany(b => new[] { (b.Points[0], b.Radii[0]), (b.Points[^1], b.Radii[^1]) }).ToArray();
+                bool HasEnd((double X, double Y) at, double r) =>
+                    ends.Any(e => Math.Abs(e.Item1.X - at.X) < 1e-9 && Math.Abs(e.Item1.Y - at.Y) < 1e-9 && Math.Abs(e.Item2 - r) < 1e-9);
+                if (!HasEnd((-3, 0), 2) || !HasEnd((3, 0), 2)) return Fail("medial_axis: no junction at (+-3, 0) of radius 2");
+                foreach (var corner in new (double, double)[] { (-5, -2), (5, -2), (5, 2), (-5, 2) })
+                    if (!HasEnd(corner, 0)) return Fail($"medial_axis: no end at corner {corner}");
+                if (axis.Any(b => b.Error > 1e-4 || b.Closed)) return Fail("medial_axis: a branch error over 1e-4 or closed");
+            }
+            finally
+            {
+                foreach (var b in axis) b.Curve.Dispose();
+            }
+            using var outer = Profile.Circle(10);
+            using var inner = Profile.Circle(4);
+            using var annulus = Profile.FromLoops(new[] { outer, inner });
+            var ringAxis = annulus.MedialAxis(1e-4);
+            try
+            {
+                if (ringAxis.Count != 1 || !ringAxis[0].Closed) return Fail($"medial_axis ring: {ringAxis.Count} branches");
+                if (ringAxis[0].Points.Any(q => Math.Abs(Math.Sqrt(q.X * q.X + q.Y * q.Y) - 7) >= 1e-9)) return Fail("medial_axis ring: a point off radius 7");
+                if (ringAxis[0].Radii.Any(r => Math.Abs(r - 3) >= 1e-9)) return Fail("medial_axis ring: a radius not 3");
+            }
+            finally
+            {
+                foreach (var b in ringAxis) b.Curve.Dispose();
+            }
+
+            using var sq = Profile.Rect(10, 10);
+            var a = 10 * Math.PI / 180;
+            using (var dsheet = Solid.DraftSheet(sq, Frame.Xy(), a, 5))
+            {
+                var top = 10 + 10 * Math.Tan(a);
+                if (!NearRel(dsheet.Mass().Area, 4 * 0.5 * (10 + top) * 5 / Math.Cos(a), 1e-6)) return Fail($"draft_sheet: area {dsheet.Mass().Area}");
+            }
+            using var slab0 = Solid.Cuboid(100, 100, 1);
+            using var slab = slab0.Translate(0, 0, 3.5);
+            using (var stopped = Solid.DraftSheet(sq, Frame.Xy(), a, 1, stop: slab))
+            {
+                if (!NearRel(stopped.Mass().Area, 4 * 0.5 * (10 + 10 + 6 * Math.Tan(a)) * 3 / Math.Cos(a), 1e-4))
+                    return Fail($"draft_sheet stopped: area {stopped.Mass().Area}");
+            }
+            using var frameSide = Profile.Polyline(new (double, double)[] { (0, 0), (1, 0), (1, 2), (0, 2) }, closed: true);
+            using var chamferSide = Profile.Polyline(new (double, double)[] { (0, 0), (1, 0), (0, 1) }, closed: true);
+            using var roundSide = Profile.Polyline(new (double, double)[] { (1, 0), (2, 0), (2, 3), (1, 3) }, closed: true);
+            using (var framed = Solid.Evolved(sq, Frame.Xy(), frameSide, true))
+            using (var chamfered = Solid.Evolved(sq, Frame.Xy(), chamferSide, true))
+            using (var evRounded = Solid.Evolved(sq, Frame.Xy(), roundSide, true, EvolvedJoin.Round))
+            {
+                if (!NearRel(framed.Mass().Volume, 88, 1e-6)) return Fail($"evolved: volume {framed.Mass().Volume}");
+                if (!NearRel(chamfered.Mass().Volume, 20 + 4.0 / 3, 1e-6)) return Fail($"evolved chamfer: volume {chamfered.Mass().Volume}");
+                if (!NearRel(evRounded.Mass().Volume, (40 + 3 * Math.PI) * 3, 1e-4)) return Fail($"evolved round: volume {evRounded.Mass().Volume}");
+            }
+            var roundChamfer = Said(() => Solid.Evolved(sq, Frame.Xy(), chamferSide, true, EvolvedJoin.Round).Dispose());
+            if (!roundChamfer.StartsWith("evolved: round joins")) return Fail($"evolved: refused as '{roundChamfer}'");
+            Console.WriteLine($"planar constructions: through, fit (error {fitError:g3}), medial axis ({axis.Count} branches), draft sheet, evolved");
+        }
+        // 6j. feature extents: extrude, revolve and sweep features ending up to next, at a face, a
+        // vertex and a plane, thin walls, at parity with Python's test_feature_extents
+        {
+            static bool NearRel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+            string Said(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+            var xy = Frame.Xy();
+            using var fxRect = Profile.Rect(10, 10);
+            using var fxPlate0 = Solid.Cuboid(40, 40, 10);
+            using var fxPlate = fxPlate0.Translate(0, 0, 5);
+            var down = new double[] { 0, 0, 10, 1, 0, 0, 0, -1, 0, 0, 0, -1 };
+            using (var cut = Solid.ExtrudeFeature(fxRect, down, new FeatureSpec(FeatureBound.ToNext(), Operation: FeatureOperation.Cut), target: fxPlate, tolerance: 1e-3))
+                if (!NearRel(cut.Mass().Volume, 15000, 1e-9)) return Fail($"extrude_feature cut: volume {cut.Mass().Volume}");
+            using (var thin = Solid.ExtrudeFeature(fxRect, xy, FeatureSpec.Symmetric(6) with { ThinInside = 1, ThinOutside = 2 }))
+                if (!NearRel(thin.Mass().Volume, (196 - 64) * 6, 1e-9)) return Fail($"extrude_feature thin: volume {thin.Mass().Volume}");
+            using var lid0 = Solid.Cuboid(60, 60, 8);
+            using var lid = lid0.Translate(0, 0, 16);
+            var under = Enumerable.Range(0, lid.FaceCount).OrderBy(f => lid.FaceInnerPoint(f).Point.Z).First();
+            using (var boss = Solid.ExtrudeFeature(fxRect, xy, new FeatureSpec(FeatureBound.ToFace(under, -2)), bound: lid, tolerance: 1e-3))
+                if (!NearRel(boss.Mass().Volume, 1000, 1e-9)) return Fail($"extrude_feature to_face: volume {boss.Mass().Volume}");
+            using var square = Profile.Rect(2, 2);
+            using (var quarter = Solid.RevolveFeature(square, xy, (-6, 0), (-6, 1), new FeatureSpec(FeatureBound.ToPoint((-6, 5, -3)))))
+                if (!NearRel(quarter.Mass().Volume, 12 * Math.PI, 1e-6)) return Fail($"revolve_feature: volume {quarter.Mass().Volume}");
+            using var fxPath = SweepPath.At((0, 0, 0)).LineTo((0, 0, 20));
+            using (var swept = Solid.SweepFeature(square, xy, fxPath, new FeatureSpec(FeatureBound.ToPlane((0, 0, 7), (0, 0, 1)))))
+                if (!NearRel(swept.Mass().Volume, 28, 1e-9)) return Fail($"sweep_feature: volume {swept.Mass().Volume}");
+            var lone = Said(() => Solid.ExtrudeFeature(fxRect, xy, new FeatureSpec(FeatureBound.Distance(1), Operation: FeatureOperation.Join)).Dispose());
+            if (!lone.StartsWith("extrude_feature: a join, cut or intersect needs a target body")) return Fail($"extrude_feature: refused as '{lone}'");
+            Console.WriteLine("feature extents: cut up to next, thin mid-plane, to face, revolve to a vertex, sweep to a plane");
+        }
+
         // 7. maps and values
         {
             using var c = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 1, 1), (2, 0, 0) }, 2, new[] { 1.0, 0.5, 1.0 });
@@ -6281,7 +7575,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (tweens.Any(t => t.Degree != 3 || D3(t.Point(t.Domain.Lo), (0, 0, 0)) > 10)) return Fail("nurbs curve: a tween list after its parents went");
             NurbsCurve rim;
             using (var cyl = Solid.Cylinder(2.5, 4))
-                rim = NurbsCurve.FromEdge(cyl, cyl.Edges.First(e => e.Kind == "circle"));
+                rim = NurbsCurve.FromEdge(cyl, cyl.EdgeRows.First(e => e.Kind == "circle"));
             GC.Collect();
             GC.WaitForPendingFinalizers();
             if (Math.Abs(Norm3((rim.Point(rim.Domain.Lo).X, rim.Point(rim.Domain.Lo).Y, 0)) - 2.5) >= 1e-12) return Fail("nurbs curve: a rim after its solid went");
@@ -6327,7 +7621,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!(Math.Abs(r.Angle - Math.PI / 2) < 1e-9 && r.Gap < 1e-9 && r.Curvature < 1e-9 && r.Samples == 17)) return Fail($"edge continuity: the box crease read {r}");
             using var filleted = block.Fillet(new[] { 0 }, 4.0);
             var seams = new List<Continuity>();
-            foreach (var e in filleted.Edges)
+            foreach (var e in filleted.EdgeRows)
             {
                 Continuity k;
                 try { k = filleted.EdgeContinuity(e); }
@@ -6382,7 +7676,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!(hk.Angle < 1e-9 && hk.Samples == 17)) return Fail($"highlight kink: the cube edge read {hk}");
             using var hkRounded = cube.Fillet(new[] { 0 }, 0.5);
             var worst = 0.0;
-            foreach (var e in hkRounded.Edges)
+            foreach (var e in hkRounded.EdgeRows)
             {
                 try { worst = Math.Max(worst, hkRounded.HighlightKink(e).Angle); }
                 catch (BuildException) { }   // an edge of one face
@@ -6423,16 +7717,16 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         {
             var edges = new[] { CsLine(csc[0], csc[1]), CsLine(csc[1], csc[2]), CsLine(csc[2], csc[3]), CsLine(csc[3], csc[0]) };
             using var coons = Solid.EdgeSurface(edges, 1e-9);
-            if (coons.Faces != 1 || coons.SheetError != 0.0) return Fail($"sheets: edge_surface faces {coons.Faces}, sheet_error {coons.SheetError}");
+            if (coons.FaceCount != 1 || coons.SheetError != 0.0) return Fail($"sheets: edge_surface faces {coons.FaceCount}, sheet_error {coons.SheetError}");
             foreach (var e in edges) e.Dispose();
             using var l0 = CsLine((0, 0, 0), (2, 0, 0));
             using var l1 = CsLine((0, 1, 1), (2, 1, -1));
             using var loft = Solid.LoftCurves(new[] { l0, l1 });
-            if (loft.Faces != 1 || loft.SheetError is not null || loft.PatchReport is not null) return Fail("sheets: loft_curves is not one face with no sheet_error");
+            if (loft.FaceCount != 1 || loft.SheetError is not null || loft.PatchReport is not null) return Fail("sheets: loft_curves is not one face with no sheet_error");
             using var tube = Solid.SweepRail(csRail, new[] { csRing }, tolerance: 1e-5);
-            if (tube.Faces != 1 || tube.SheetError is not { } te || te < 0 || te > 1e-5) return Fail($"sheets: sweep_rail faces {tube.Faces}, sheet_error {tube.SheetError}");
+            if (tube.FaceCount != 1 || tube.SheetError is not { } te || te < 0 || te > 1e-5) return Fail($"sheets: sweep_rail faces {tube.FaceCount}, sheet_error {tube.SheetError}");
             using var upright = Solid.SweepRail(csRail, new[] { csRing }, "fixed", (0, 1, 0), 1e-5);
-            if (upright.Faces != 1 || upright.SheetError is null) return Fail("sheets: sweep_rail fixed");
+            if (upright.FaceCount != 1 || upright.SheetError is null) return Fail("sheets: sweep_rail fixed");
             // rmf and fixed carry a section differently along a rail that turns
             using var bend = NurbsCurve.Through(new (double, double, double)[] { (0, 0, 0), (2, 0, 2), (2, 3, 4), (0, 3, 6), (0, 0, 8) }, 3);
             using var rmfSheet = Solid.SweepRail(bend, new[] { csRing }, "rmf", null, 1e-4);
@@ -6446,11 +7740,11 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var bb = CsLine((1, 0, 0), (1, 5, 0));
             using var bs0 = CsLine((-1, 0, 0), (1, 0, 0));
             using var band = Solid.SweepTwoRails(ba, bb, new[] { bs0 }, 1e-6);
-            if (band.Faces != 1 || band.SheetError is null) return Fail("sheets: sweep_two_rails");
+            if (band.FaceCount != 1 || band.SheetError is null) return Fail("sheets: sweep_two_rails");
             var us = new[] { -1.0, 0.2, 1.0 }.Select(y => CsLine((-1, y, -y), (1, y, y))).ToArray();
             var vs = new[] { -1.0, 0.3, 1.0 }.Select(x => CsLine((x, -1, -x), (x, 1, x))).ToArray();
             using var net = Solid.NetworkSurface(us, vs, 1e-9);
-            if (net.Faces != 1 || net.SheetError is not { } ne || ne > 1e-9) return Fail($"sheets: network_surface faces {net.Faces}, sheet_error {net.SheetError}");
+            if (net.FaceCount != 1 || net.SheetError is not { } ne || ne > 1e-9) return Fail($"sheets: network_surface faces {net.FaceCount}, sheet_error {net.SheetError}");
             foreach (var c in us.Concat(vs)) c.Dispose();
             using var lone = CsLine((0, 0, 0), (1, 0, 0));
             using var lonev = CsLine((0, 0, 0), (0, 1, 0));
@@ -6479,6 +7773,56 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (coons.PatchReport is not null || tube.PatchReport is not null || band.PatchReport is not null || net.PatchReport is not null) return Fail("sheets: a fitted sheet has a patch_report");
         }
 
+        // 1b. sweep_along: Python's test_sweep_along_pipe_along_and_loft_along_close_into_solids
+        {
+            bool Rel(double got, double want) => Math.Abs(got - want) <= 1e-6 * Math.Abs(want);
+            using var saRail = CsLine((0, 0, 0), (0, 0, 10));
+            using var square = new NurbsCurve(new (double, double, double)[] { (1, 1, 0), (-1, 1, 0), (-1, -1, 0), (1, -1, 0), (1, 1, 0) }, 1,
+                                              null, new[] { 0, 0, 0.25, 0.5, 0.75, 1, 1 });
+            using var twisted = Solid.SweepAlong(saRail, new[] { square }, twist: Math.PI / 2);
+            if (twisted.FaceCount != 3 || !Rel(twisted.Mass().Volume, 40)) return Fail($"sweep_along: twist pi/2 gave {twisted.FaceCount} faces, volume {twisted.Mass().Volume}");
+            using var flared = Solid.SweepAlong(saRail, new[] { square }, scale: 2.0, tolerance: 1e-6);
+            if (!Rel(flared.Mass().Volume, 280.0 / 3)) return Fail($"sweep_along: scale 2 gave volume {flared.Mass().Volume}");
+            using var wall = Solid.SweepAlong(saRail, new[] { square }, solid: false);
+            if (wall.FaceCount != 1) return Fail($"sweep_along: solid false gave {wall.FaceCount} faces");
+            using var pipe = Solid.PipeAlong(saRail, 1, 0.25, section: "square");
+            if (pipe.FaceCount != 4 || !Rel(pipe.Mass().Volume, 17.5)) return Fail($"pipe_along: square gave {pipe.FaceCount} faces, volume {pipe.Mass().Volume}");
+            using var spire = Solid.LoftAlong(new[] { square }, degree: 1, end: "{\"condition\": \"point\", \"point\": [0, 0, 3]}");
+            if (spire.FaceCount != 2 || spire.SheetError != 0.0 || !Rel(spire.Mass().Volume, 4)) return Fail($"loft_along: a point end gave {spire.FaceCount} faces, sheet_error {spire.SheetError}, volume {spire.Mass().Volume}");
+            foreach (var (call, name) in new (Action, string)[]
+            {
+                (() => Solid.SweepAlong(saRail, new[] { square }, frame: "frenet"), "sweep_along"),
+                (() => Solid.PipeAlong(saRail, 1, 1), "pipe_along"),
+                (() => Solid.LoftAlong(new[] { square }, closed: true, end: "normal"), "loft_along"),
+            })
+            {
+                var (type, msg) = CsThrown(call);
+                if (type != nameof(BuildException) || !msg.StartsWith(name + ": ")) return Fail($"{name}: the refusal was {type}: {msg}");
+            }
+            Console.WriteLine("sweep_along: twist, scale, sheet, pipe, point loft and three refusals all read back");
+        }
+
+        // 1c. varsweep: Python's varsweep test, hand-computed figures
+        {
+            bool Rel(double got, double want) => Math.Abs(got - want) <= 1e-6 * Math.Abs(want);
+            static string Rect(string width, int h) =>
+                "{\"entities\": [{\"id\": \"p0\", \"point\": [0, 0]}, {\"id\": \"p1\", \"point\": [2, 0]}, {\"id\": \"p2\", \"point\": [2, 1]}, {\"id\": \"p3\", \"point\": [0, 1]}, "
+                + "{\"id\": \"l4\", \"line\": [\"p0\", \"p1\"]}, {\"id\": \"l5\", \"line\": [\"p1\", \"p2\"]}, {\"id\": \"l6\", \"line\": [\"p2\", \"p3\"]}, {\"id\": \"l7\", \"line\": [\"p3\", \"p0\"]}], "
+                + "\"constraints\": [{\"kind\": \"fix\", \"entity\": \"p0\"}, {\"kind\": \"horizontal\", \"a\": \"p0\", \"b\": \"p1\"}, {\"kind\": \"horizontal\", \"a\": \"p3\", \"b\": \"p2\"}, "
+                + "{\"kind\": \"vertical\", \"a\": \"p1\", \"b\": \"p2\"}, {\"kind\": \"vertical\", \"a\": \"p0\", \"b\": \"p3\"}, " + width
+                + "{\"kind\": \"vertical_distance\", \"a\": \"p1\", \"b\": \"p2\", \"value\": " + h + "}]}";
+            using var vsPath = CsLine((0, 0, 0), (0, 0, 10));
+            using var grown = Solid.Varsweep(vsPath, Rect("{\"kind\": \"horizontal_distance\", \"a\": \"p0\", \"b\": \"p1\", \"value\": \"=2 + 2 * s\"}, ", 2), tolerance: 1e-6);
+            if (grown.FaceCount != 3 || !Rel(grown.Mass().Volume, 60)) return Fail($"varsweep: a growing width gave {grown.FaceCount} faces, volume {grown.Mass().Volume}");
+            using var vsGuide = CsLine((2, 0, 0), (4, 0, 10));
+            using var guided = Solid.Varsweep(vsPath, Rect("", 1), new[] { vsGuide }, new[] { "p1" }, tolerance: 1e-6);
+            if (!Rel(guided.Mass().Volume, 30)) return Fail($"varsweep: a guided corner gave volume {guided.Mass().Volume}");
+            var (vsType, vsMsg) = CsThrown(() => Solid.Varsweep(vsPath,
+                "{\"entities\": [{\"id\": \"p0\", \"point\": [0, 0]}, {\"id\": \"c1\", \"circle\": [\"p0\", 1]}], \"constraints\": [{\"kind\": \"fix\", \"entity\": \"p0\"}, {\"kind\": \"radius\", \"circle\": \"c1\", \"value\": \"=1 - 2 * s\"}]}"));
+            if (vsType != nameof(BuildException) || !vsMsg.StartsWith("varsweep: at s = ")) return Fail($"varsweep: the refusal was {vsType}: {vsMsg}");
+            Console.WriteLine("varsweep: a growing width, a guided corner and a failing station read back");
+        }
+
         // 2. test_a_curve_trims_a_hole_and_an_island_and_they_join_back
         {
             using var csh = CsRectSheet((0, 0, 0), (1, 0, 0), (0, 1, 0), 20, 20);
@@ -6488,10 +7832,10 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (Math.Abs(island.Mass().Area - 25 * Math.PI) >= 1e-6) return Fail($"trim_by_curve: the island's area is {island.Mass().Area}");
             if (Math.Abs(holed.Mass().Area - (400 - 25 * Math.PI)) >= 1e-6) return Fail($"trim_by_curve: the holed sheet's area is {holed.Mass().Area}");
             using var split = csh.SplitByCurve(ring, null, 0.01);
-            if (split.Faces != 2) return Fail($"split_by_curve: {split.Faces} faces, not 2");
+            if (split.FaceCount != 2) return Fail($"split_by_curve: {split.FaceCount} faces, not 2");
             var (back, report) = Solid.JoinSheets(new[] { holed, island });
             using var _b = back;
-            if (report.Sewn < 1 || report.NakedAfter != report.NakedBefore - 2 * report.Sewn || report.Closed || back.Faces != 2) return Fail($"join_sheets: {report}");
+            if (report.Sewn < 1 || report.NakedAfter != report.NakedBefore - 2 * report.Sewn || report.Closed || back.FaceCount != 2) return Fail($"join_sheets: {report}");
             if (!report.ToString().Contains("Sewn = ")) return Fail($"join_sheets: the report prints as {report}");
         }
 
@@ -6551,7 +7895,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (exact.Sewn != 1) return Fail($"join_sheets: a T-junction at the default tolerance sewed {exact.Sewn}");
             var (shell, report) = Solid.JoinSheets(new[] { big, a, b }, 1e-3);
             using var _s = shell;
-            if ((report.Sewn, report.NakedBefore, report.NakedAfter, report.Closed) != (3, 13, 7, false) || shell.Faces != 3) return Fail($"join_sheets: the T-junction joined as {report}, {shell.Faces} faces");
+            if ((report.Sewn, report.NakedBefore, report.NakedAfter, report.Closed) != (3, 13, 7, false) || shell.FaceCount != 3) return Fail($"join_sheets: the T-junction joined as {report}, {shell.FaceCount} faces");
         }
 
         // 6. test_trim_by_curve_and_join_refuse_by_name
@@ -6578,7 +7922,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var sheet = CsRectSheet((0, 0, 0), (1, 0, 0), (0, 1, 0), 20, 20);
             using var circle = CsExactCircle((1, -2, 0), 5);
             var holed = sheet.TrimByCurve(circle, "outside", (0, 0, -1), 0.01);
-            var rim = holed.Edges.Where(e => e.Faces.Length == 1 && e.Segments.All(s => Math.Abs(Math.Sqrt((s.A[0] - 1) * (s.A[0] - 1) + (s.A[1] + 2) * (s.A[1] + 2)) - 5) < 1e-6)).ToArray();
+            var rim = holed.EdgeRows.Where(e => e.Faces.Length == 1 && e.Segments.All(s => Math.Abs(Math.Sqrt((s.A[0] - 1) * (s.A[0] - 1) + (s.A[1] + 2) * (s.A[1] + 2)) - 5) < 1e-6)).ToArray();
             return (holed, rim);
         }
 
@@ -6590,7 +7934,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var under = CsLine((0, 0, 0), (0, -3, 0));
             // turned under 3 along the face's normal (+z): the hole's own cylinder, 3 deep, below the sheet
             using var wall = holed.Flange(rim, under, 1e-3, join: false);
-            if (wall.Faces != rim.Length || wall.SheetError is not { } we || we > 1e-3) return Fail($"flange: {wall.Faces} faces for {rim.Length} edges, sheet_error {wall.SheetError}");
+            if (wall.FaceCount != rim.Length || wall.SheetError is not { } we || we > 1e-3) return Fail($"flange: {wall.FaceCount} faces for {rim.Length} edges, sheet_error {wall.SheetError}");
             if (Math.Abs(wall.Mass().Area - 2 * Math.PI * 5 * 3) >= 0.05) return Fail($"flange: the wall's area is {wall.Mass().Area}");
             var (lo, hi) = wall.Bounds;
             if (Math.Abs(lo[2] + 3) >= 1e-3 || Math.Abs(hi[2]) >= 1e-3 || Math.Abs(lo[0] - (1 - 5)) >= 1e-2 || Math.Abs(hi[0] - (1 + 5)) >= 1e-2)
@@ -6601,10 +7945,10 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (Math.Abs(ring.Mass().Area - Math.PI * (25 - 9)) >= 0.05) return Fail($"flange: the annulus' area is {ring.Mass().Area}");
             // joined, the sheet's faces come first and the flange is sewn on
             using var joined = holed.Flange(rim, under);
-            if (joined.Faces != holed.Faces + rim.Length) return Fail($"flange: joined has {joined.Faces} faces, not {holed.Faces + rim.Length}");
+            if (joined.FaceCount != holed.FaceCount + rim.Length) return Fail($"flange: joined has {joined.FaceCount} faces, not {holed.FaceCount + rim.Length}");
             if (Math.Abs(joined.Mass().Area - (holed.Mass().Area + 2 * Math.PI * 5 * 3)) >= 0.05) return Fail($"flange: joined area {joined.Mass().Area}");
             // the rim is sewn all the way round: every edge on the hole's circle borders the sheet and the flange
-            var onRim = joined.Edges.Where(e => e.Segments.All(s => Math.Abs(Math.Sqrt((s.A[0] - 1) * (s.A[0] - 1) + (s.A[1] + 2) * (s.A[1] + 2)) - 5) < 1e-3 && Math.Abs(s.A[2]) < 1e-6)).ToArray();
+            var onRim = joined.EdgeRows.Where(e => e.Segments.All(s => Math.Abs(Math.Sqrt((s.A[0] - 1) * (s.A[0] - 1) + (s.A[1] + 2) * (s.A[1] + 2)) - 5) < 1e-3 && Math.Abs(s.A[2]) < 1e-6)).ToArray();
             if (onRim.Length == 0 || !onRim.All(e => e.Faces.OrderBy(f => f).SequenceEqual(new[] { 0, 1 }))) return Fail("flange: the rim is not sewn between the sheet and the flange");
         }
 
@@ -6618,12 +7962,12 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var floor = Solid.EdgeSurface(sides);
             foreach (var s in sides) s.Dispose();
             using var wall = holed.ExtrudeTo(rim, (0, 0, -1), floor, 1e-3, join: false);
-            if (wall.Faces != rim.Length || wall.SheetError is not { } we || we > 1e-3) return Fail($"extrude_to: {wall.Faces} faces for {rim.Length} edges, sheet_error {wall.SheetError}");
+            if (wall.FaceCount != rim.Length || wall.SheetError is not { } we || we > 1e-3) return Fail($"extrude_to: {wall.FaceCount} faces for {rim.Length} edges, sheet_error {wall.SheetError}");
             if (Math.Abs(wall.Mass().Area - 2 * Math.PI * 5 * 6.9) >= 0.05) return Fail($"extrude_to: the wall's area is {wall.Mass().Area}");
             var (lo, hi) = wall.Bounds;
             if (Math.Abs(lo[2] - (-7 + 0.1 * (1 - 5))) >= 1e-2 || Math.Abs(hi[2]) >= 1e-6) return Fail($"extrude_to: the wall runs z {lo[2]} .. {hi[2]}");
             using var joined = holed.ExtrudeTo(rim, (0, 0, -1), floor);
-            if (joined.Faces != holed.Faces + rim.Length) return Fail($"extrude_to: joined has {joined.Faces} faces, not {holed.Faces + rim.Length}");
+            if (joined.FaceCount != holed.FaceCount + rim.Length) return Fail($"extrude_to: joined has {joined.FaceCount} faces, not {holed.FaceCount + rim.Length}");
             if (!joined.StepText().Contains("SURFACE_OF_LINEAR_EXTRUSION")) return Fail("extrude_to: the joined liner's STEP has no SURFACE_OF_LINEAR_EXTRUSION");
         }
 
@@ -6657,7 +8001,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var square = NurbsCurve.Through(new (double, double, double)[] { (-5, -5, 0), (5, -5, 0), (5, 5, 0), (-5, 5, 0), (-5, -5, 0) }, 1);
             var (window, faces) = csh.Recess(square, 3, 0, 0, true, 0.01);
             using var _w = window;
-            if (faces != (1, 0, 4, 1) || window.Faces != 6) return Fail($"recess: the window has faces {faces}, {window.Faces} in all");
+            if (faces != (1, 0, 4, 1) || window.FaceCount != 6) return Fail($"recess: the window has faces {faces}, {window.FaceCount} in all");
         }
 
         // 6b'. test_mirror_join_squares_a_half_roof_to_its_mirror
@@ -6673,12 +8017,12 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var (creased, r) = half.MirrorJoin(plane, tolerance: 0.01);
             using (creased)
             {
-                if (creased.Faces != 2 || r.Seams != 1 || r.Squared != 0 || r.Moved != 0) return Fail($"mirror_join as it is: {r}");
+                if (creased.FaceCount != 2 || r.Seams != 1 || r.Squared != 0 || r.Moved != 0) return Fail($"mirror_join as it is: {r}");
                 if (!(r.Gap < 1e-9 && r.Angle > 5 * Math.PI / 180 && r.Curvature > 1e-4)) return Fail($"mirror_join crease: {r}");
             }
             var (smooth, r2) = half.MirrorJoin(plane, snap: 0.5, tolerance: 0.01);
             using var _s = smooth;
-            if (smooth.Faces != 2 || r2.Seams != 1 || r2.Squared != 1 || r2.Naked != 6) return Fail($"mirror_join squared: {r2}");
+            if (smooth.FaceCount != 2 || r2.Seams != 1 || r2.Squared != 1 || r2.Naked != 6) return Fail($"mirror_join squared: {r2}");
             if (!(r2.Moved > 0 && r2.Gap < 1e-9 && r2.Angle < 1e-9 && r2.Curvature < 1e-9)) return Fail($"mirror_join smooth: {r2}");
             double body = smooth.Mass().Area, one = half.Mass().Area;
             if (Math.Abs(body - 2 * one) >= 0.01 * one) return Fail($"mirror_join: area {body} against {one}");
@@ -6693,7 +8037,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var (drilled, hr) = blk.Hole((10, 15, 20), 4);
             using (drilled)
             {
-                if (!HrNear(drilled.Mass().Volume, 24000 - 80 * Math.PI, 1e-6) || drilled.Faces != 7) return Fail($"hole: volume {drilled.Mass().Volume}, {drilled.Faces} faces");
+                if (!HrNear(drilled.Mass().Volume, 24000 - 80 * Math.PI, 1e-6) || drilled.FaceCount != 7) return Fail($"hole: volume {drilled.Mass().Volume}, {drilled.FaceCount} faces");
                 if (hr.Holes != 1 || hr.FacesAdded != 1 || hr.Bottoms.Count != 1 || Math.Abs(hr.Bottoms[0] - 20) > 1e-9) return Fail($"hole: {hr}");
             }
             using (var bit = blk.HoleTool((10, 15, 20), 4))
@@ -6782,9 +8126,12 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         {
             static bool ThNear(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
             var sizes = Blacksmith.ThreadSizes();
-            if (sizes.Count != 108 || sizes[0].Designation != "M1" || sizes[^1].Designation != "1-1/2-12 UNF" || sizes[^1].Size != "1-1/2"
-                || sizes[^1].Family != ThreadFamily.Unf || sizes[^1].Clearance.Count != 0)
-                return Fail($"thread_sizes: {sizes.Count} rows, {sizes[0]} .. {sizes[^1]}");
+            if (sizes.Count != 128 || sizes[0].Designation != "M1" || sizes[107].Designation != "1-1/2-12 UNF" || sizes[107].Size != "1-1/2"
+                || sizes[107].Family != ThreadFamily.Unf || !sizes[107].Clearance.TryGetValue("medium", out var unfMedium)
+                || Math.Abs(unfMedium - 1.5312 * 25.4) > 1e-9
+                || sizes[^1].Designation != "R2" || sizes[^1].Family != ThreadFamily.Bspt || sizes[^1].Clearance.Count != 0)
+                return Fail($"thread_sizes: {sizes.Count} rows, {sizes[0]} .. {sizes[107]} .. {sizes[^1]}");
+            if (Blacksmith.ThreadSize("1/2 NPT").Family != ThreadFamily.Npt) return Fail("thread_size 1/2 NPT: not the npt family");
             var m10 = Blacksmith.ThreadSize("M10");
             if (m10.Family != ThreadFamily.IsoMetricCoarse || m10.Designation != "M10" || m10.Size != "M10" || m10.Major != 10.0
                 || m10.Pitch != 1.5 || m10.TapDrill != 8.5 || Math.Abs(m10.Minor - (10 - 1.25 * Math.Sqrt(3) / 2 * 1.5)) > 1e-12
@@ -6796,7 +8143,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (tz != nameof(BuildException) || mz != "thread_size_find: \"M7x9\" is not a size in the table") return Fail($"thread_size refusal: {tz}: {mz}");
 
             using var rod = Solid.Cylinder(5, 12);
-            var cyl = Enumerable.Range(0, rod.Faces).First(i => rod.FaceKind(i) == "cylinder");
+            var cyl = Enumerable.Range(0, rod.FaceCount).First(i => rod.FaceKind(i) == "cylinder");
             var (threaded, tr) = rod.Thread(cyl, "M10");
             using (threaded)
             {
@@ -6830,7 +8177,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             {
                 var rec = marked.ThreadRecord(cyl);
                 if (rec is null || rec.Designation != "M10" || rec.Major != 10.0 || rec.Pitch != 1.5 || rec.Length != 8.0 || rec.Offset != 1.0
-                    || rec.Internal || !rec.LeftHanded || !rec.Reverse || marked.Faces != rod.Faces)
+                    || rec.Internal || !rec.LeftHanded || !rec.Reverse || marked.FaceCount != rod.FaceCount)
                     return Fail($"cosmetic_thread: {rec}");
                 if (marked.ThreadRecords().Count != 1 || marked.ThreadRecords()[0].Face != cyl) return Fail("thread_records");
             }
@@ -6845,6 +8192,95 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var (t4, m4) = CsThrown(() => rod.ThreadRecord(3));
             if (t4 != nameof(BuildException) || m4 != "thread_record: face 3 is not one of the solid's 3") return Fail($"thread_record refusal: {t4}: {m4}");
             Console.WriteLine("blacksmith threads: ok");
+        }
+
+        // 6b+'. emboss, wrap, indent, hole stacks and multi-start threads, at parity with Python's
+        // test_text_embossed_on_a_cylinder_and_a_curve_wrapped_back, test_a_ball_indents_a_plate,
+        // test_an_advanced_hole_with_a_far_side_counterbore, test_a_two_start_thread_and_its_record
+        {
+            static bool EmNear(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+            using var embCan = Solid.Cylinder(10, 30);
+            var f = Enumerable.Range(0, embCan.FaceCount).First(i => embCan.FaceKind(i) == "cylinder");
+            using var embSquare = Profile.Rect(12, 8);
+            var embAnchor = (0.0, 10.0, 15.0);
+            var (raised, er) = embCan.Emboss(f, new[] { embSquare }, 1.5, anchor: embAnchor);
+            using (raised)
+            {
+                if (er.Kind != WrapKind.Exact || er.Stretch != (1.0, 1.0, 1.0) || er.FacesAdded < 5) return Fail($"emboss: {er}");
+                var gain = raised.Mass().Volume - embCan.Mass().Volume;
+                if (!EmNear(gain, 12 * 8 * (1.5 + 1.5 * 1.5 / 20), 2e-3)) return Fail($"emboss: gain {gain}");
+            }
+            var (sunk, _) = embCan.Emboss(f, new[] { embSquare }, -1.5, anchor: embAnchor);
+            using (sunk)
+            {
+                var loss = embCan.Mass().Volume - sunk.Mass().Volume;
+                if (!EmNear(loss, 12 * 8 * (1.5 - 1.5 * 1.5 / 20), 2e-3)) return Fail($"emboss: loss {loss}");
+            }
+            using var embLine = NurbsCurve.Through(new[] { (-12.0, -6.0, 0.0), (14.0, 9.0, 0.0) }, degree: 1);
+            var (wrapped, wr) = embCan.WrapCurve(f, embLine, anchor: embAnchor);
+            using (wrapped)
+                if (wr.Kind != WrapKind.Exact || !EmNear(wrapped.Length().Value, Math.Sqrt(26 * 26 + 15 * 15), 1e-4))
+                    return Fail($"wrap_curve: {wr}, length {wrapped.Length().Value}");
+            using var embLoop = NurbsCurve.Through(new[] { (-5.0, -3.0, 0.0), (5.0, -3.0, 0.0), (5.0, 3.0, 0.0), (-5.0, 3.0, 0.0), (-5.0, -3.0, 0.0) }, degree: 1);
+            var (scribed, _) = embCan.Scribe(f, new[] { embLoop }, anchor: embAnchor);
+            using (scribed)
+                if (scribed.FaceCount != embCan.FaceCount + 1) return Fail($"scribe: {scribed.FaceCount} faces");
+            double[] embPlane = { 30, 0, 15, 0, 1, 0, 0, 0, 1, 1, 0, 0 };
+            var (etool, pr) = embCan.EmbossTool(f, new[] { embSquare }, 1.0, plane: embPlane, direction: (-1, 0, 0));
+            using (etool)
+                if (pr.Kind != WrapKind.Projected) return Fail($"emboss_tool: {pr}");
+            var (ta, ma) = CsThrown(() => embCan.Emboss(f, new[] { embSquare }, 1.0, anchor: embAnchor, plane: embPlane).Solid.Dispose());
+            if (ta != nameof(ArgumentException) || !ma.Contains("anchor")) return Fail($"emboss of an anchor and a plane: {ta}: {ma}");
+            var (tz, mz) = CsThrown(() => embCan.Emboss(f, new[] { embSquare }, 0.0).Solid.Dispose());
+            if (tz != nameof(BuildException) || !mz.StartsWith("emboss: height 0 is not a length")) return Fail($"emboss of height 0: {tz}: {mz}");
+
+            static double Cap(double r, double h) => Math.PI * h * h * (3 * r - h) / 3;
+            using var dentPlate = Solid.Cuboid(40, 40, 2).Translate(0, 0, 1);
+            using var dentBall = Solid.Sphere(5).Translate(0, 0, 4);
+            var (indented, ir) = dentPlate.Indent(dentBall, 0.5, 1.0, direction: (0, 0, -1));
+            using (indented)
+            {
+                if (ir.Bulges != 1 || ir.Dropped != 1 || Math.Abs(ir.Direction.Z + 1) > 1e-9) return Fail($"indent: {ir}");
+                var want = 3200 - (Cap(5.5, 3.5) - Cap(5.5, 1.5)) + (Cap(6.5, 2.5) - Cap(5.5, 1.5));
+                if (!EmNear(indented.Mass().Volume, want, 2e-3)) return Fail($"indent: volume {indented.Mass().Volume}, not {want}");
+            }
+
+            using var stackSlab = Solid.Cuboid(40, 40, 20).Translate(0, 0, -10);
+            var stackNear = new[] { HoleElement.Bore(12, 5), HoleElement.Bore(6.6) };
+            var stackFar = new[] { HoleElement.Bore(10, 3) };
+            var (stacked, sr) = stackSlab.HoleStack((0, 0, 0), stackNear, stackFar, direction: (0, 0, -1));
+            using (stacked)
+            {
+                if (sr.Holes != 1 || sr.Exits.Count != 1 || Math.Abs(sr.Exits[0] - 20) > 1e-9) return Fail($"hole_stack: {sr}");
+                var removed = stackSlab.Mass().Volume - stacked.Mass().Volume;
+                if (!EmNear(removed, Math.PI * (36 * 5 + 3.3 * 3.3 * 12 + 25 * 3), 1e-6)) return Fail($"hole_stack: removed {removed}");
+            }
+            using (var stool = stackSlab.HoleStackTool((0, 0, 0), stackNear, stackFar, direction: (0, 0, -1)))
+                if (!(stool.Mass().Volume > 0)) return Fail("hole_stack_tool: no volume");
+            var (tappedStack, _) = stackSlab.HoleStack((0, 0, 0), new[] { HoleElement.Tapped("M8", 8), HoleElement.Bore(6) },
+                new[] { HoleElement.Tapped("1/8-27 NPT", 6) }, direction: (0, 0, -1));
+            using (tappedStack)
+                if (!(tappedStack.Mass().Volume < stackSlab.Mass().Volume)) return Fail("hole_stack tapped: nothing removed");
+            var (tb, mb) = CsThrown(() => stackSlab.HoleStack((0, 0, 0), new[] { HoleElement.Bore(6) }, stackFar, direction: (0, 0, -1),
+                extent: HoleExtent.Blind, depth: 5).Solid.Dispose());
+            if (tb != nameof(BuildException) || !mb.StartsWith("hole_stack: a blind hole has no far side")) return Fail($"hole_stack blind: {tb}: {mb}");
+
+            using var twoRod = Solid.Cylinder(5, 12);
+            var rc = Enumerable.Range(0, twoRod.FaceCount).First(i => twoRod.FaceKind(i) == "cylinder");
+            var (two, twor) = twoRod.Thread(rc, "M10", starts: 2);
+            using (two)
+            {
+                var removed = Math.PI * 25 * 12 - two.Mass(1e-4).Volume;
+                if (!EmNear(removed, 160.78, 0.02)) return Fail($"two-start thread: removed {removed}");
+                if (!EmNear(twor.Turns, 4.0 + 1.0 / 3.0 * 2, 0.2)) return Fail($"two-start thread: {twor.Turns} turns");
+            }
+            using (var c3 = twoRod.CosmeticThread(rc, "M10", starts: 3))
+                if (c3.ThreadRecord(rc) is not { Starts: 3, Taper: 0.0 }) return Fail($"cosmetic starts 3: {c3.ThreadRecord(rc)}");
+            using (var c1 = twoRod.CosmeticThread(rc, "M10"))
+                if (c1.ThreadRecord(rc)?.Starts != 1) return Fail($"cosmetic starts 1: {c1.ThreadRecord(rc)}");
+            var (ts, ms) = CsThrown(() => twoRod.Thread(rc, "M10", starts: 0).Solid.Dispose());
+            if (ts != nameof(ArgumentException) || !ms.StartsWith("thread: starts 0")) return Fail($"thread starts 0: {ts}: {ms}");
+            Console.WriteLine("emboss, wrap, indent, hole stacks, multi-start threads: ok");
         }
 
         // 6b2. gear profiles (clockwork plan 1's hand-computed figures): I1 an involute m 1 z 20
@@ -6944,12 +8380,12 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var p0 = inner.Point(inner.Domain.Lo);
             if (inner.FitError is not { } fe || fe > 1e-3 || Math.Abs(Math.Sqrt(p0.X * p0.X + p0.Y * p0.Y) - 6) > 1e-3) return Fail($"offset_on_sheet: {p0}, fit {inner.FitError}");
             using var halves = sq.SplitAlongCurve(ringOn, 1e-3);
-            if (halves.Faces != 2) return Fail($"split_along_curve: {halves.Faces} faces");
+            if (halves.FaceCount != 2) return Fail($"split_along_curve: {halves.FaceCount} faces");
             var (island, rest) = sq.PanelGap(ringOn, 4.0, -10.0, 1e-3);
             using var _i = island;
             using var _r = rest;
-            if (island.Faces != 3 || rest.Faces != 3 || Math.Abs(island.Mass().Area - 156 * Math.PI) > 0.01)
-                return Fail($"panel_gap: {island.Faces}/{rest.Faces} faces, island {island.Mass().Area}");
+            if (island.FaceCount != 3 || rest.FaceCount != 3 || Math.Abs(island.Mass().Area - 156 * Math.PI) > 0.01)
+                return Fail($"panel_gap: {island.FaceCount}/{rest.FaceCount} faces, island {island.Mass().Area}");
         }
 
         // 7. test_continuity_match_and_blend
@@ -7008,7 +8444,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             };
             using var fill = Solid.NSidedPatch(boundaries, tolerance: 1e-6);
             var r = fill.PatchReport;
-            if (r is null || fill.Faces != 5 || r.Faces != 5) return Fail($"n_sided_patch: {fill.Faces} faces, report {r}");
+            if (r is null || fill.FaceCount != 5 || r.Faces != 5) return Fail($"n_sided_patch: {fill.FaceCount} faces, report {r}");
             if (r.Boundary.Gap > 1e-9 || r.Boundary.Angle > 1e-6 || r.Internal.Angle > 1e-6 || r.CornerAngle > 1e-9) return Fail($"n_sided_patch: {r}");
             if (r.Boundary.Samples <= 0 || r.Internal.Samples <= 0) return Fail($"n_sided_patch: samples {r.Boundary.Samples} / {r.Internal.Samples}");
             foreach (var (face, side) in new[] { (0, "v0"), (4, "u1") })
@@ -7037,7 +8473,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
                 return Fail($"n_sided_patch: a tilted strip met at G0 gave {at0?.Boundary.Angle} and at G1 {at1?.Boundary.Angle}");
             // every boundary a sheet's side: the curve's place taken by strip 3
             using var whole = Solid.NSidedPatch(strips.Select(s => PatchBoundary.OfSide(s, "v0")), tolerance: 1e-6);
-            if (whole.Faces != 5 || whole.PatchReport is not { } wr || wr.Boundary.Angle > 1e-6 || strips[0].PatchReport is not null) return Fail($"n_sided_patch: five sides gave {whole.Faces} faces");
+            if (whole.FaceCount != 5 || whole.PatchReport is not { } wr || wr.Boundary.Angle > 1e-6 || strips[0].PatchReport is not null) return Fail($"n_sided_patch: five sides gave {whole.FaceCount} faces");
             foreach (var s in strips) s.Dispose();
             foreach (var c in curves) c.Dispose();
         }
@@ -7064,7 +8500,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             }
             if (found is null) return Fail("fillet_surfaces: no side of the pair rolled a ball");
             var (csh, railA, railB) = found.Value;
-            if (csh.Faces != 1 || csh.SheetError is not { } fe || fe < 0 || fe > 1e-4) return Fail($"fillet_surfaces: faces {csh.Faces}, sheet_error {csh.SheetError}");
+            if (csh.FaceCount != 1 || csh.SheetError is not { } fe || fe < 0 || fe > 1e-4) return Fail($"fillet_surfaces: faces {csh.FaceCount}, sheet_error {csh.SheetError}");
             // the rails belong to the caller: the sheets may go first
             csh.Dispose();
             floor.Dispose();
@@ -7098,22 +8534,26 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var (shell, report) = Solid.JoinSheets(new[] { fa, fb }, 1e-6);
             using var _s = shell;
             if (report.Sewn != 1) return Fail($"fillet: the fender and the door sewed {report.Sewn} edges");
-            var crease = shell.Edges.Where(e => e.Faces.Length == 2).ToList();
+            var crease = shell.EdgeRows.Where(e => e.Faces.Length == 2).ToList();
             if (crease.Count != 1 || crease[0].Kind != "nurbs") return Fail($"fillet: {crease.Count} creases");
             using var constant = shell.Fillet(crease, 12.0, 1e-3);
             using var varying = shell.Fillet(crease, 8.0, 1e-3, 20.0);
             using var same = shell.Fillet(crease, 12.0, 1e-3, 12.0);
-            if (constant.Faces != 3 || varying.Faces != 3) return Fail($"fillet: constant {constant.Faces} faces, varying {varying.Faces}");
+            if (constant.FaceCount != 3 || varying.FaceCount != 3) return Fail($"fillet: constant {constant.FaceCount} faces, varying {varying.FaceCount}");
             double Area(Solid b) => b.Mass(1e-6).Area;
             if (!(Area(varying) < Area(constant) && Area(constant) < Area(shell))) return Fail($"fillet: areas varying {Area(varying)}, constant {Area(constant)}, sharp {Area(shell)}");
             if (Math.Abs(Area(same) - Area(constant)) > 1e-9) return Fail("fillet: radius_end equal to radius is not the constant fillet");
             using var cube = Solid.Cuboid(10, 10, 10);
-            var (t, msg) = CsThrown(() => cube.Fillet(new[] { 0 }, 1.0, radiusEnd: 2.0));
-            if (t != nameof(BuildException) || !msg.Contains("a varying radius rounds only spline edges")) return Fail($"fillet: a varying radius on a cube gave {t}: {msg}");
+            // A straight edge takes a varying radius too, on the general rolling ball.
+            using (var boxVarying = cube.Fillet(new[] { 0 }, 1.0, radiusEnd: 2.0))
+            {
+                if (!(boxVarying.Mass(1e-6).Volume < 1000)) return Fail($"fillet: a varying radius on a cube left {boxVarying.Mass(1e-6).Volume}");
+            }
+            string t, msg;
             // A chain of one with two stations at its ends is the varying fillet.
             var law = new[] { (0.0, 8.0), (1.0, 20.0) };
             using var lawed = shell.FilletLaw(crease, law, 1e-3);
-            if (lawed.Faces != 3 || Math.Abs(Area(lawed) - Area(varying)) > 1e-3) return Fail($"fillet_law: {lawed.Faces} faces, area {Area(lawed)} against the varying fillet's {Area(varying)}");
+            if (lawed.FaceCount != 3 || Math.Abs(Area(lawed) - Area(varying)) > 1e-3) return Fail($"fillet_law: {lawed.FaceCount} faces, area {Area(lawed)} against the varying fillet's {Area(varying)}");
             using var swell = shell.FilletLaw(crease.Select(e => e.Index), new[] { (0.0, 8.0), (0.5, 20.0), (1.0, 8.0) }, 1e-3);
             using var low = shell.Fillet(crease, 8.0, 1e-3);
             using var high = shell.Fillet(crease, 20.0, 1e-3);
@@ -7121,10 +8561,11 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             (t, msg) = CsThrown(() => shell.FilletLaw(crease, Array.Empty<(double, double)>(), 1e-3));
             if (t != nameof(BuildException) || !msg.Contains("at least one station")) return Fail($"fillet_law: no stations gave {t}: {msg}");
             (t, msg) = CsThrown(() => cube.FilletLaw(new[] { 0 }, law));
-            if (t != nameof(BuildException) || !msg.Contains("a radius law rounds only spline edges")) return Fail($"fillet_law: a cube edge gave {t}: {msg}");
+            // A straight edge takes a law on the general rolling ball: refused where the ball outgrows its faces.
+            if (t != nameof(BuildException) || !msg.Contains("narrower than the fillet")) return Fail($"fillet_law: a cube edge gave {t}: {msg}");
             // A box edge by chord and by two set-backs: the closed forms of a quarter round and a quarter conic.
             using var cbox = Solid.Cuboid(40, 30, 20);
-            var cedge = cbox.Edges.First(e => e.Kind == "line" && e.Faces.Length == 2);
+            var cedge = cbox.EdgeRows.First(e => e.Kind == "line" && e.Faces.Length == 2);
             double cl = cbox.EdgeLength(cedge.Index, 1e-9).Value, quarter = 1 - Math.PI / 4, cr = 4.0 / Math.Sqrt(2.0);
             using var chorded = cbox.FilletChord(new[] { cedge }, 4.0);
             double vc = chorded.Mass(1e-6).Volume, wantC = 24000 - cl * cr * cr * quarter;
@@ -7136,24 +8577,31 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (t != nameof(BuildException) || !msg.Contains("the chord must be positive")) return Fail($"fillet_chord: a zero chord gave {t}: {msg}");
             (t, msg) = CsThrown(() => cbox.FilletAsymmetric(new[] { cedge }, cedge.Faces[0], 6.0, 0.0));
             if (t != nameof(BuildException) || !msg.Contains("distances must be positive")) return Fail($"fillet_asymmetric: a zero distance gave {t}: {msg}");
+            // A conic of the quarter circle's rho is the round itself.
+            using var cround = cbox.Fillet(new[] { cedge }, 4.0);
+            using var cconic = cbox.FilletShaped(new[] { cedge }, 4.0, FilletShape.Conic, Math.Sqrt(0.5) / (1 + Math.Sqrt(0.5)), 1e-5);
+            double vr = cround.Mass(1e-6).Volume, vk = cconic.Mass(1e-6).Volume;
+            if (Math.Abs(vk - vr) > 1e-6 * vr) return Fail($"fillet_shaped: conic volume {vk}, want {vr}");
+            (t, msg) = CsThrown(() => cbox.FilletShaped(new[] { cedge }, 4.0, FilletShape.Conic, 1.5));
+            if (t != nameof(BuildException) || !msg.Contains("rho")) return Fail($"fillet_shaped: rho 1.5 gave {t}: {msg}");
             // A box's top full-rounded between its long sides (a half cylinder of radius 3), and a
             // plate and boss's ridges rounded by rule: material away.
             using var frRib = Solid.Cuboid(40, 6, 12);
-            int ribTop = frRib.SelectFace(Selector.Normal((0, 0, 1))), ribFront = frRib.SelectFace(Selector.Normal((0, -1, 0)));
-            int ribBack = frRib.SelectFace(Selector.Normal((0, 1, 0)));
+            int ribTop = frRib.Faces().Planar().Facing((0, 0, 1)).One(), ribFront = frRib.Faces().Planar().Facing((0, -1, 0)).One();
+            int ribBack = frRib.Faces().Planar().Facing((0, 1, 0)).One();
             using var frFullRound = frRib.FilletFullRound(ribFront, ribTop, ribBack);
             double vf = frFullRound.Mass(1e-6).Volume, wantF = 40 * 6 * 12 - 40 * 9 * (2 - Math.PI / 2);
             if (Math.Abs(vf - wantF) > 1e-3 * wantF) return Fail($"fillet_full_round: volume {vf}, want {wantF}");
-            (t, msg) = CsThrown(() => frRib.FilletFullRound(ribFront, frRib.Faces + 3, ribBack));
+            (t, msg) = CsThrown(() => frRib.FilletFullRound(ribFront, frRib.FaceCount + 3, ribBack));
             if (t != nameof(BuildException) || !msg.Contains("no such face")) return Fail($"fillet_full_round: a face past the last gave {t}: {msg}");
             using var frPlate = Solid.Cuboid(40, 30, 5);
             using var frBoss = Solid.Cylinder(6, 8);
             using var frBossUp = frBoss.Translate(0, 0, 2.5);
             using var frBossed = frPlate.Join(frBossUp);
             double frBossedVolume = frBossed.Mass(1e-6).Volume;
-            using var frRidged = frBossed.FilletRule(Enumerable.Range(0, frBossed.Faces), 1.0, rule: EdgeRule.Convex, tolerance: 0.05);
+            using var frRidged = frBossed.FilletRule(Enumerable.Range(0, frBossed.FaceCount), 1.0, rule: EdgeRule.Convex, tolerance: 0.05);
             if (frRidged.Mass(1e-6).Volume >= frBossedVolume) return Fail($"fillet_rule: convex at r 1 left volume {frRidged.Mass(1e-6).Volume} from {frBossedVolume}");
-            (t, msg) = CsThrown(() => frRib.FilletRule(Enumerable.Range(0, frRib.Faces), 1.0, rule: EdgeRule.Concave));
+            (t, msg) = CsThrown(() => frRib.FilletRule(Enumerable.Range(0, frRib.FaceCount), 1.0, rule: EdgeRule.Concave));
             if (t != nameof(BuildException) || !msg.Contains("no edge between the faces matches the rule")) return Fail($"fillet_rule: a box's valleys gave {t}: {msg}");
             foreach (var c in rowsA.Concat(rowsB)) c.Dispose();
         }
@@ -7454,6 +8902,19 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         using (var wallSolid = Solid.Extrude(wallRings[0], Frame.Xy(), 2.5))
             if (!PsNear(wallSolid.Mass().Volume, walls.Area * 2.5, walls.Area * 2.5 * 1e-6)) return Fail($"polygon set to profiles: the walls extruded to {wallSolid.Mass().Volume}");
         if (none.ToProfiles().Count != 0) return Fail("polygon set to profiles: the empty set gave a profile");
+        // a stadium (a polyline buffered with round ends) has its arcs found again: one cylinder face per end
+        var stadium = K(PolygonSet.BufferPolyline(new[] { (0.0, 0.0), (10.0, 0.0) }, 0.5, 8));
+        int StadiumFaces(double tol)
+        {
+            var ps = stadium.ToProfiles(tol);
+            foreach (var p in ps) owned.Add(p);
+            using var sd = Solid.Extrude(ps[0], Frame.Xy(), 1);
+            return sd.FaceCount;
+        }
+        var straightFaces = StadiumFaces(0);
+        if (StadiumFaces(1e-6) != 6 || StadiumFaces(1e-6) >= straightFaces) return Fail($"polygon set to profiles: the stadium has {StadiumFaces(1e-6)} faces with arcs, {straightFaces} straight");
+        var arcRefusal = PsRefused(() => stadium.ToProfiles(-1));
+        if (!arcRefusal.StartsWith("polygon_set_profiles_arcs: ")) return Fail($"polygon set to profiles: arc tolerance -1 gave '{arcRefusal}'");
         // 5. the questions
         var r = holed;
         if (!r.Locate(new[] { (1.0, 1.0), (4.0, 5.0), (5.0, 5.0) }).SequenceEqual(new[] { 1, 0, -1 })) return Fail("polygon set locate: not inside, on, outside");
@@ -7576,6 +9037,62 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         }
         Console.WriteLine("interpolator: the squares' closed forms, points, sample, refusals and lifetime all read back");
     }
+    // 4d1. space morphs: Python's test_morph_*, trimmed to what proves the marshalling
+    {
+        // 1. a twist turns a point by the closed form
+        using (var twist = Morph.Twist((0, 0, 0), (0, 0, 10), Math.PI / 2))
+        {
+            if (twist.Kind != "twist") return Fail($"morph: a twist's kind is '{twist.Kind}'");
+            var p = twist.Point((1, 0, 5));
+            if (!Within(p.X, Math.Cos(Math.PI / 4), 1e-14) || !Within(p.Y, Math.Sin(Math.PI / 4), 1e-14) || p.Z != 5)
+                return Fail($"morph: the twist moved (1, 0, 5) to {p}");
+            if (twist.Point((2, 0, -1)) != (2, 0, -1)) return Fail("morph: the twist moved a point before its start");
+            // 2. a quick mesh keeps its 2 triangles; a fine one refines
+            var positions = new double[] { -1, 0, 0, 1, 0, 0, 1, 0, 10, -1, 0, 10 };
+            var indices = new uint[] { 0, 1, 2, 0, 2, 3 };
+            using var half = Morph.Twist((0, 0, 0), (0, 0, 10), Math.PI);
+            using var quickMorph = half.WithOptions(0.01, quickPreview: true);
+            var quick = quickMorph.Mesh(positions, indices);
+            if (!quick.Indices.SequenceEqual(indices) || quick.Positions.Length != 12) return Fail("morph: the quick mesh changed its triangles");
+            using var fineMorph = half.WithOptions(0.01);
+            var fine = fineMorph.Mesh(positions, indices);
+            if (fine.Indices.Length / 3 <= 100 || fine.Indices.Any(i => i >= fine.Positions.Length / 3))
+                return Fail($"morph: the fine mesh has {fine.Indices.Length / 3} triangles");
+        }
+        // 3. a bent rod ends on its circle
+        using (var bend = Morph.Bend((0, 0, 0), (10, 0, 0), (0, 1, 0), Math.PI / 2))
+        using (var tight = bend.WithOptions(1e-6))
+        using (var line = new NurbsCurve(new[] { (0.0, 0.0, 0.0), (10.0, 0.0, 0.0) }, 1))
+        using (var rod = tight.Curve(line))
+        {
+            if (!(rod.FitError > 0 && rod.FitError <= 1e-6)) return Fail($"morph: the bent rod's fit error is {rod.FitError}");
+            var r = 10 / (Math.PI / 2);
+            var end = rod.Point(1);
+            if (!Within(end.X, r, 1e-12) || !Within(end.Y, r, 1e-12)) return Fail($"morph: the bent rod ends at {end}");
+        }
+        // 4. a stretched box is exact
+        using (var stretch = Morph.Stretch((0, 0, -5), (0, 0, 5), 20))
+        using (var cube = Solid.Cuboid(2, 2, 2))
+        using (var box = stretch.Solid(cube))
+        {
+            if (box.FitError != 0) return Fail($"morph: the stretched box's fit error is {box.FitError}");
+            if (!Within(box.Mass().Volume, 16, 1e-9)) return Fail($"morph: the stretched box's volume is {box.Mass().Volume}");
+            if (cube.FitError is not null) return Fail("morph: a plain solid has a fit error");
+        }
+        // 5. refusals by their words, and lifetime
+        var same = Refused(() => Morph.Twist((0, 0, 0), (0, 0, 0), 1).Dispose());
+        if (!same.Contains("morph_twist: the axis start and end are the same point")) return Fail($"morph: a zero axis gave '{same}'");
+        var past = Refused(() => Morph.Twist((0, 0, 0), (0, 0, 1), 1).Mesh(new double[] { 0, 0, 0 }, new uint[] { 0, 1, 2 }));
+        if (!past.Contains("morph_mesh: a triangle index is past")) return Fail($"morph: an index past the vertices gave '{past}'");
+        var gone = Morph.Stretch((0, 0, 0), (0, 0, 1), 2);
+        gone.Dispose();
+        gone.Dispose();
+        string said;
+        try { _ = gone.Kind; said = "(no exception)"; }
+        catch (ObjectDisposedException e) { said = e.Message; }
+        if (!said.StartsWith("morph: closed")) return Fail($"morph: a disposed morph gave '{said}'");
+        Console.WriteLine("morph: twist closed form, bent rod, stretched box, meshes, refusals and lifetime all read back");
+    }
     // 4d2. kernel animation tracks: Python's test_animation_*, trimmed to what proves the marshalling
     {
         bool Mat(double[] m, double[] want) => m.Length == 16 && want.Length == 16 && Near(m, want, 1e-12);
@@ -7596,14 +9113,14 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         using (var a = new Animation())
         {
             if (a.Count != 0 || a.Duration != 0 || a.Targets.Count != 0 || a.ValuesAt(1).Length != 0) return Fail("animation: an empty one is not empty");
-            var k = a.Rotate("nut", new[] { (0.0, 0.0), (4.0, 360.0) }, pivot: new double[] { 1, 2, 0 });
+            var k = a.Rotate("nut", new[] { (0.0, 0.0), (4.0, 2 * Math.PI) }, pivot: new double[] { 1, 2, 0 });
             if (k != 0 || a.Count != 1 || !a.Targets.SequenceEqual(new[] { "nut" }) || a.Duration != 4) return Fail("animation: the turntable reads back wrong");
             var turned = a.PlacementAt("nut", 1);
             if (!Near(Moved(turned, 2, 2, 0), new double[] { 1, 3, 0 }, 1e-12)) return Fail($"animation: the turntable at 1 moved (2,2,0) to {string.Join(",", Moved(turned, 2, 2, 0))}");
             if (!Mat(a.PlacementAt(0, 1), turned)) return Fail("animation: placement by index differs from by name");
             if (!Mat(a.PlacementAt("nut", 4), identity)) return Fail("animation: a full turn is not the identity");
             var quarter = a.ValueAt(0, 1);
-            if (quarter.Length != 1 || !Within(quarter[0], 90, 1e-9)) return Fail("animation: the rotate value at 1 is not [90]");
+            if (quarter.Length != 1 || !Within(quarter[0], Math.PI / 2, 1e-9)) return Fail("animation: the rotate value at 1 is not [pi/2]");
             var tr = a.Track(0);
             if (tr.Channel != AnimationChannel.Rotate || tr.Mode != InterpolatorMode.Linear || !tr.Pivot.SequenceEqual(new double[] { 1, 2, 0 })
                 || !tr.Axis.SequenceEqual(new double[] { 0, 0, 1 })) return Fail("animation: the rotate track's pivot or axis");
@@ -7707,7 +9224,40 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             }
             b.Dispose();
         }
-        Console.WriteLine("animation: the turntable, read-back, values_at, holds, refusals, clones and lifetime all read back");
+        // 7. the camera: eye and look tracks, camera_at, a path along a curve
+        using (var a = new Animation())
+        {
+            if (a.CameraAt(0) is not null) return Fail("animation: an empty one has a camera");
+            var e = a.Eye("camera", new[] { (0.0, new double[] { 0, -10, 2 }), (2.0, new double[] { 4, -10, 2 }) });
+            if (e != 0 || a.CameraAt(0.5) is not null) return Fail("animation: an eye alone is a camera");
+            var l = a.Look("camera", new[] { (0.0, new double[] { 0, 0, 1 }) }, InterpolatorMode.Nearest);
+            if (l != 1 || a.Track(e).Channel != AnimationChannel.Eye || a.Track(l).Channel != AnimationChannel.Look || a.Track(l).Dimension != 3)
+                return Fail("animation: the eye and look tracks read back wrong");
+            var half = a.CameraAt(0.5);
+            if (half is null || half.Value.Eye != (1.0, -10.0, 2.0) || half.Value.Look != (0.0, 0.0, 1.0)) return Fail($"animation: the camera at 0.5 is {half}");
+            if (a.CameraAt(1.5)?.Eye.X != 3.0) return Fail($"animation: the eye at 1.5 is {a.CameraAt(1.5)}");
+            var nanT = Refused(() => a.CameraAt(double.NaN));
+            if (nanT != "animation_camera_at: t NaN is not finite") return Fail($"animation: camera_at NaN gave '{nanT}'");
+        }
+        using (var a = new Animation())
+        using (var line = new NurbsCurve(new (double, double, double)[] { (0, 0, 1), (10, 0, 1) }, 1))
+        {
+            var eyeTrack = a.CameraPath("camera", line, 1, 5, 5, 0.2);
+            if (eyeTrack != 0 || a.Count != 2 || a.Track(0).Channel != AnimationChannel.Eye || a.Track(1).Channel != AnimationChannel.Look || a.Track(0).Times.Length != 5)
+                return Fail("animation: a camera path's tracks");
+            bool NearP((double X, double Y, double Z) p, double x, double y, double z) => Math.Abs(p.X - x) <= 1e-9 && Math.Abs(p.Y - y) <= 1e-9 && Math.Abs(p.Z - z) <= 1e-9;
+            var at2 = a.CameraAt(2);
+            if (at2 is null || !NearP(at2.Value.Eye, 2.5, 0, 1) || !NearP(at2.Value.Look, 4.5, 0, 1)) return Fail($"animation: the path's camera at 2 is {at2}");
+            var at5 = a.CameraAt(5);
+            if (at5 is null || !NearP(at5.Value.Eye, 10, 0, 1) || !NearP(at5.Value.Look, 12, 0, 1)) return Fail($"animation: the path's camera at 5 is {at5}");
+            var backwards = Refused(() => a.CameraPath("camera", line, 2, 1, 5));
+            if (!backwards.StartsWith("animation_add_camera_path: the end 1 is not after the start 2")) return Fail($"animation: a backwards path gave '{backwards}'");
+            if (a.Count != 2) return Fail("animation: a refused path left a track");
+            a.Dispose();
+            var closed = Disposed(() => a.CameraAt(0));
+            if (!closed.StartsWith("animation: closed")) return Fail($"animation: camera_at on a disposed one gave '{closed}'");
+        }
+        Console.WriteLine("animation: the turntable, read-back, values_at, holds, refusals, clones, lifetime and camera all read back");
     }
     // 4e. the circumscribed polygon: Python's test_circumscribed_polygon_touches_its_circle
     {
@@ -7737,14 +9287,14 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         using var a = Solid.Cuboid(1, 1, 1);
         using var moved = a.Translate(0.5, 0.5, 0.5);
         using var merged = a.Merge(moved, tol);
-        if (merged.Faces != 18) return Fail($"merge: two cubes at a corner gave {merged.Faces} faces, not 18");
+        if (merged.FaceCount != 18) return Fail($"merge: two cubes at a corner gave {merged.FaceCount} faces, not 18");
         var regions = merged.Regions();
         if (!regions.Select(g => g.Index).SequenceEqual(new[] { 0, 1, 2, 3 })) return Fail($"regions: indices {string.Join(",", regions.Select(g => g.Index))}");
         if (regions[0].Finite || regions.Skip(1).Any(g => !g.Finite)) return Fail("regions: region 0 is not the one infinite region");
         if (regions.Any(g => g.Shells != 1)) return Fail($"regions: shells {string.Join(",", regions.Select(g => g.Shells))}");
         if (regions.Any(g => g.Sides.Any(s => s.Sense != 1 && s.Sense != -1))) return Fail("regions: a sense neither +1 nor -1");
-        if (regions.Sum(g => g.Sides.Count) != 2 * merged.Faces) return Fail($"regions: {regions.Sum(g => g.Sides.Count)} sides, not each face's two");
-        if (!regions.Skip(1).SelectMany(g => g.Sides.Select(s => s.Face)).Distinct().OrderBy(f => f).SequenceEqual(Enumerable.Range(0, merged.Faces)))
+        if (regions.Sum(g => g.Sides.Count) != 2 * merged.FaceCount) return Fail($"regions: {regions.Sum(g => g.Sides.Count)} sides, not each face's two");
+        if (!regions.Skip(1).SelectMany(g => g.Sides.Select(s => s.Face)).Distinct().OrderBy(f => f).SequenceEqual(Enumerable.Range(0, merged.FaceCount)))
             return Fail("regions: the finite regions' faces do not cover every face");
         if (regions.Any(g => !g.Sides.Zip(g.Sides.Skip(1)).All(p => p.First.Face < p.Second.Face || (p.First.Face == p.Second.Face && p.First.Sense < p.Second.Sense))))
             return Fail("regions: sides are not ascending by face then sense");
@@ -7788,17 +9338,247 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         if (!flat.StartsWith("merge: tolerance must be positive and finite")) return Fail($"merge: tolerance -1 gave '{flat}'");
         using (var cell = merged.RegionSolid(1))
         using (var joined = cell.Join(a, tol))
-            if (joined.Faces == 0) return Fail("region solid: a cell joined to the cube has no faces");
+            if (joined.FaceCount == 0) return Fail("region solid: a cell joined to the cube has no faces");
         var plain = a.Regions();
         if (plain.Count != 2 || plain[0].Sides.Any(s => s.Sense != 1) || plain[1].Sides.Any(s => s.Sense != -1)) return Fail("regions: an ordinary cube is not outside +1, inside -1");
-        Console.WriteLine($"merge: {merged.Faces} faces, {regions.Count} regions, cells {string.Join(", ", sorted.Select(v => v.ToString("G6")))}; ball in a box, refusals read back");
+        Console.WriteLine($"merge: {merged.FaceCount} faces, {regions.Count} regions, cells {string.Join(", ", sorted.Select(v => v.ToString("G6")))}; ball in a box, refusals read back");
+    }
+    // 4f2. fill_cells: Python's test_fill_cells_of_six_crossing_sheets_is_the_cube_they_bound
+    {
+        var square = Profile.Rect(4, 4);
+        var sheets = new List<Solid>();
+        foreach (var s in new[] { -1.0, 1.0 })
+            foreach (var f in new[] { Frame.Yz((s, 0, 0)), Frame.Xz((0, s, 0)), Frame.Xy((0, 0, s)) })
+                sheets.Add(Solid.Face(square, f));
+        using var cube = Solid.FillCells(sheets);
+        if (cube.Lumps().Count != 1 || Math.Abs(cube.Mass().Volume - 8) > 8e-6) return Fail($"fill_cells: the six sheets bound {cube.Lumps().Count} cells, volume {cube.Mass().Volume}");
+        var none = Refused(() => Solid.FillCells(Array.Empty<Solid>()).Dispose());
+        if (!none.StartsWith("fill_cells: no bodies")) return Fail($"fill_cells: no bodies gave '{none}'");
+        var outside = Refused(() => Solid.FillCells(sheets, new[] { (5.0, 0.0, 0.0) }).Dispose());
+        if (!outside.StartsWith("fill_cells: ")) return Fail($"fill_cells: a point outside gave '{outside}'");
+        foreach (var s in sheets) s.Dispose();
+        Console.WriteLine($"fill_cells: six sheets bound one cell of volume {cube.Mass().Volume:G10}");
+    }
+    // 4f3. a curved sheet as a tool: Python's test_a_curved_sheet_splits_trims_and_imprints -- the
+    // open wall of a cylinder of radius 1.2 about x = 1, z from -2 to 2, through the box [-1, 1]^3
+    {
+        bool SheetNear(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+        const double r = 1.2;
+        using var tube = Solid.Cylinder(r, 4).Translate(1, 0, -2);
+        var side = Enumerable.Range(0, tube.FaceCount).First(f => Math.Abs(tube.FaceFrame(f)[11]) < 0.5);
+        using var wall = tube.FaceSheet(side);
+        using var box = Solid.Cuboid(2, 2, 2);
+        var pieces = box.SplitBySheet(wall);
+        var volumes = pieces.Select(p => p.Mass().Volume).ToList();
+        var inside = 2 * (Math.Sqrt(0.44) + r * r * Math.Asin(1 / r));
+        if (pieces.Count != 2 || !SheetNear(volumes.Sum(), 8, 1e-6) || !volumes.Any(v => SheetNear(v, inside, 1e-5)))
+            return Fail($"split_by_sheet: {pieces.Count} pieces of volumes {string.Join(", ", volumes)}");
+        foreach (var p in pieces) p.Dispose();
+        using (var far = wall.Translate(10, 0, 0))
+        {
+            var missed = Refused(() => { foreach (var p in box.SplitBySheet(far)) p.Dispose(); });
+            if (!missed.StartsWith("split_by_sheet: ") || !missed.Contains("extend")) return Fail($"split_by_sheet: a sheet that misses gave '{missed}'");
+        }
+        using var split = box.SplitFacesBySheet(wall);
+        if (split.Lumps().Count != 1 || split.FaceCount <= 6 || !SheetNear(split.Mass().Volume, 8, 1e-9))
+            return Fail($"split_faces_by_sheet: {split.FaceCount} faces, volume {split.Mass().Volume}");
+        using var planed = box.SplitFacesByPlane(Frame.Xy((0, 0, 0.25)));
+        if (planed.FaceCount != 10) return Fail($"split_faces_by_plane: {planed.FaceCount} faces, not 10");
+        using var moved = box.Translate(1, 0.5, 0.25);
+        var (a, b) = box.ImprintBodies(moved);
+        using (a)
+        using (b)
+            if (a.FaceCount <= 6 || b.FaceCount <= 6 || !SheetNear(a.Mass().Volume, 8, 1e-9))
+                return Fail($"imprint_bodies: {a.FaceCount}/{b.FaceCount} faces, volume {a.Mass().Volume}");
+        // A square 6 across at z = 0 trimmed by the wall: the disc inside, or the rest.
+        using var square = Solid.Face(Profile.Rect(6, 6), Frame.Xy((0, 0, 0)));
+        using var disc = square.TrimBySheet(wall, point: (1, 0, 0));
+        if (!SheetNear(disc.Mass().Area, Math.PI * r * r, 1e-5)) return Fail($"trim_by_sheet: the disc's area is {disc.Mass().Area}");
+        using var front = square.TrimBySheet(wall, "front");
+        using var back = square.TrimBySheet(wall, "back");
+        if (!SheetNear(front.Mass().Area + back.Mass().Area, 36, 1e-6)) return Fail($"trim_by_sheet: front and back sum to {front.Mass().Area + back.Mass().Area}");
+        var up = Refused(() => square.TrimBySheet(wall, "up").Dispose());
+        if (!up.StartsWith("trim_by_sheet: keep")) return Fail($"trim_by_sheet: keep 'up' gave '{up}'");
+        var (ta, tb) = square.MutualTrim(wall, point: (1, 0, 0), otherPoint: (1, 1, 1.5));
+        using (ta)
+        using (tb)
+            if (!SheetNear(ta.Mass().Area, Math.PI * r * r, 1e-5) || !SheetNear(tb.Mass().Area, 4 * Math.PI * r, 1e-5))
+                return Fail($"mutual_trim: areas {ta.Mass().Area}, {tb.Mass().Area}");
+        Console.WriteLine($"sheet tool: a curved wall splits a box into {pieces.Count}, splits and imprints faces, trims a disc of area {disc.Mass().Area:G8}");
+    }
+    // 4f2b. modelling extras: Python's test_modelling_extras (flip, two-distance and angle
+    // chamfers, tolerance reset, booleans over lists, minimal box)
+    {
+        using var cube = Solid.Cuboid(2, 2, 2);
+        using (var inside = cube.Flip())
+        {
+            if (!inside.Mass().Inverted) return Fail("modelling_extras: a flipped cube does not measure inverted");
+            using var back = inside.Flip();
+            var twoFlips = back.Mass();
+            if (twoFlips.Inverted || Math.Abs(twoFlips.Volume - 8) > 1e-9) return Fail($"modelling_extras: flipped twice, volume {twoFlips.Volume}, inverted {twoFlips.Inverted}");
+        }
+        var pastEnd = Refused(() => cube.Flip(new[] { 9 }).Dispose());
+        if (!pastEnd.StartsWith("flip: face 9 of 6")) return Fail($"modelling_extras: flip face 9 gave '{pastEnd}'");
+
+        using var c = Solid.Cuboid(10, 10, 10);
+        var face = c.EdgeRows[0].Faces[0];
+        using (var a = c.ChamferTwoDistances(new[] { 0 }, face, 1, 2))
+        {
+            if (a.FaceCount != 7 || Math.Abs(a.Mass().Volume - 990) > 1e-6) return Fail($"modelling_extras: chamfer 1/2 gave {a.FaceCount} faces, volume {a.Mass().Volume}");
+        }
+        using (var b = c.ChamferTwoDistances(new[] { 0 }, face, 2, 1))
+        {
+            if (Math.Abs(b.Mass().Volume - 990) > 1e-6) return Fail($"modelling_extras: chamfer 2/1 volume {b.Mass().Volume}");
+        }
+        using (var g = c.ChamferAngle(new[] { 0 }, face, 1, Math.Atan(2)))
+        {
+            if (Math.Abs(g.Mass().Volume - 990) > 1e-6) return Fail($"modelling_extras: chamfer angle volume {g.Mass().Volume}");
+        }
+        var steep = Refused(() => c.ChamferAngle(new[] { 0 }, face, 1, 3.0).Dispose());
+        if (!steep.StartsWith("chamfer: ")) return Fail($"modelling_extras: a 3 rad chamfer gave '{steep}'");
+
+        if (cube.IsTolerant(0)) return Fail("modelling_extras: a cuboid edge is tolerant");
+        using (var reset = cube.ResetTolerances())
+        {
+            if (reset.IsTolerant(0)) return Fail("modelling_extras: a reset cuboid edge is tolerant");
+        }
+        var noEdge = Refused(() => cube.IsTolerant(99));
+        if (!noEdge.StartsWith("edge_is_tolerant: edge 99 of ")) return Fail($"modelling_extras: edge 99 gave '{noEdge}'");
+
+        using var pegPlate = Solid.Cuboid(10, 10, 1);
+        var pegs = new List<Solid>();
+        var cubes = new List<Solid>();
+        try
+        {
+            foreach (var (x, y) in new[] { (2.5, 2.5), (-2.5, 2.5), (2.5, -2.5), (-2.5, -2.5) })
+            {
+                using var peg = Solid.Cylinder(1, 3);
+                pegs.Add(peg.Translate(x, y, -1.5));
+            }
+            var cut = Solid.BooleanMany(new[] { pegPlate }, pegs, BooleanManyOp.Cut, 1e-5);
+            var cutVolume = cut.Count == 1 ? cut[0].Mass().Volume : double.NaN;
+            foreach (var s in cut) s.Dispose();
+            if (Math.Abs(cutVolume - (100 - 4 * Math.PI)) > 1e-6) return Fail($"modelling_extras: cut gave {cut.Count} bodies, volume {cutVolume}");
+            for (var i = 0; i < 4; i++)
+            {
+                using var unit = Solid.Cuboid(1, 1, 1);
+                cubes.Add(unit.Translate(i, 0, 0));
+            }
+            var joined = Solid.BooleanMany(cubes, null, BooleanManyOp.Join, 1e-5);
+            var joinVolume = joined.Count == 1 ? joined[0].Mass().Volume : double.NaN;
+            foreach (var s in joined) s.Dispose();
+            if (Math.Abs(joinVolume - 4) > 1e-9) return Fail($"modelling_extras: join gave {joined.Count} bodies, volume {joinVolume}");
+            using var unitFar = Solid.Cuboid(1, 1, 1);
+            using var far = unitFar.Translate(50, 50, 50);
+            var missed = Refused(() => Solid.BooleanMany(new[] { cubes[0], far }, new[] { cubes[0] }, BooleanManyOp.Common, 1e-5).ForEach(s => s.Dispose()));
+            if (!missed.StartsWith("boolean_many: target 1: ")) return Fail($"modelling_extras: a far common gave '{missed}'");
+            var none = Refused(() => Solid.BooleanMany(Array.Empty<Solid>(), cubes, BooleanManyOp.Cut).ForEach(s => s.Dispose()));
+            if (!none.StartsWith("boolean_many: no targets")) return Fail($"modelling_extras: no targets gave '{none}'");
+        }
+        finally
+        {
+            foreach (var s in pegs) s.Dispose();
+            foreach (var s in cubes) s.Dispose();
+        }
+
+        using var slab = Solid.Cuboid(6, 4, 2);
+        using var block = slab.Rotate(new double[] { 0, 0, 0, 1, 2, 3 }, 0.7);
+        var mb = block.MinimalBox(1e-6);
+        var boxVolume = 8 * mb.Half[0] * mb.Half[1] * mb.Half[2];
+        if (Math.Abs(boxVolume - 48) > 48e-3 || mb.Half[0] < mb.Half[1] || mb.Half[1] < mb.Half[2])
+            return Fail($"modelling_extras: minimal box {mb}, volume {boxVolume}");
+        var nan = Refused(() => block.MinimalBox(double.NaN));
+        if (!nan.StartsWith("minimal_box: ")) return Fail($"modelling_extras: minimal_box(NaN) gave '{nan}'");
+        Console.WriteLine($"modelling_extras: flip, chamfers 990, tolerances, booleans over lists, minimal box {boxVolume:G6}");
+    }
+    // 4f3. topology ops: Python's TestTopologyOps (glue, compsolid, cells, curves against a solid,
+    // periodic, a solid against a sheet, the fuzzy value)
+    {
+        Solid Slab(double x0, double x1)
+        {
+            using var c = Solid.Cuboid(x1 - x0, 1, 1);
+            return c.Translate((x0 + x1) / 2, 0.5, 0.5);
+        }
+        // 1. glue and compsolid
+        using var a = Slab(0, 1);
+        using var b = Slab(1, 3);
+        using var glued = Solid.Glue(new[] { a, b }, 1e-7);
+        if (glued.FaceCount != 10 || Math.Abs(glued.Mass().Volume - 3) > 1e-9 || glued.CellCount() != 1)
+            return Fail($"glue: {glued.FaceCount} faces, volume {glued.Mass().Volume}, {glued.CellCount()} cells");
+        using var cs = Solid.Compsolid(new[] { a, b }, 1e-7);
+        if (cs.FaceCount != 11 || cs.CellCount() != 2) return Fail($"compsolid: {cs.FaceCount} faces, {cs.CellCount()} cells");
+        var cells = cs.Cells();
+        var vols = cells.Select(c => c.Mass().Volume).OrderBy(v => v).ToArray();
+        foreach (var c in cells) c.Dispose();
+        if (vols.Length != 2 || Math.Abs(vols[0] - 1) > 1e-9 || Math.Abs(vols[1] - 2) > 1e-9) return Fail($"compsolid: cell volumes {string.Join(", ", vols)}");
+        var past = Refused(() => cs.Cell(2).Dispose());
+        if (!past.StartsWith("cell: ")) return Fail($"cell: cell 2 of 2 gave '{past}'");
+        using var far = Slab(5, 6);
+        var apart = Refused(() => Solid.Glue(new[] { a, far }, 1e-7).Dispose());
+        if (!apart.Contains("share no whole face")) return Fail($"glue: boxes apart gave '{apart}'");
+        using (var whole = Solid.Compound(new[] { a, b, far }))
+        {
+            var bodies = whole.Lumps();
+            var count = bodies.Count;
+            foreach (var l in bodies) l.Dispose();
+            if (whole.FaceCount != 18 || count != 3 || Math.Abs(whole.Mass().Volume - 4) > 1e-9)
+                return Fail($"compound: {whole.FaceCount} faces, {count} bodies, volume {whole.Mass().Volume}");
+        }
+        var none = Refused(() => Solid.Compound(Array.Empty<Solid>()).Dispose());
+        if (!none.StartsWith("compound: no solids")) return Fail($"compound: none gave '{none}'");
+        // 2. curves against a solid
+        using var box = Solid.Cuboid(2, 2, 2);
+        using var line = new NurbsCurve(new (double, double, double)[] { (-3, 0, 0), (3, 0, 0) }, 1);
+        var inner = box.CurvesBoolean(new[] { line }, "common", 1e-7);
+        var innerLen = inner.Sum(c => c.Length().Value);
+        var innerCount = inner.Count;
+        foreach (var c in inner) c.Dispose();
+        if (innerCount != 1 || Math.Abs(innerLen - 2) > 1e-6) return Fail($"curves_boolean: common gave {innerCount} curves of length {innerLen}");
+        var outer = box.CurvesBoolean(new[] { line }, "cut", 1e-7);
+        var outerLen = outer.Sum(c => c.Length().Value);
+        foreach (var c in outer) c.Dispose();
+        if (Math.Abs(outerLen - 4) > 1e-6) return Fail($"curves_boolean: cut gave length {outerLen}");
+        var badOp = Refused(() => box.CurvesBoolean(new[] { line }, "xor"));
+        if (!badOp.StartsWith("curves_boolean: op must be")) return Fail($"curves_boolean: op xor gave '{badOp}'");
+        // 3. periodic
+        using var bar = Solid.Cuboid(6, 1, 1);
+        using var unit = bar.MakePeriodic((2, 0, 0), (0, 0, 0), 1e-6);
+        if (Math.Abs(unit.Mass().Volume - 2) > 1e-9) return Fail($"make_periodic: volume {unit.Mass().Volume}");
+        using var row = unit.Repeat((2, 0, 0), (3, 1, 1), 1e-6);
+        if (row.FaceCount != 14 || Math.Abs(row.Mass().Volume - 6) > 1e-9) return Fail($"repeat: {row.FaceCount} faces, volume {row.Mass().Volume}");
+        var noPeriod = Refused(() => bar.MakePeriodic((0, 0, 0)).Dispose());
+        if (!noPeriod.StartsWith("make_periodic: ")) return Fail($"make_periodic: no period gave '{noPeriod}'");
+        // 4. a solid against a sheet
+        using var topoRect = Profile.Rect(4, 4);
+        using var topoSheet = Solid.Face(topoRect, Frame.Xy());
+        using var flat = box.Common(topoSheet, 1e-6);
+        if (Math.Abs(flat.Mass().Area - 4) > 1e-6) return Fail($"common with a sheet: area {flat.Mass().Area}");
+        using var halved = box.Cut(topoSheet, 1e-6);
+        var halves = halved.Lumps();
+        if (halves.Count != 2 || halves.Any(h => Math.Abs(h.Mass().Volume - 4) > 1e-6))
+            return Fail($"cut by a sheet: {halves.Count} lumps, volumes {string.Join(", ", halves.Select(h => h.Mass().Volume))}");
+        // 5. the fuzzy value
+        using var near = Slab(1 + 1e-4, 2);
+        int fuzzyLumps, crispLumps;
+        try
+        {
+            Blacksmith.SetOption("boolean.fuzzy_value", 1e-3);
+            using var fused = a.Join(near, 1e-6);
+            fuzzyLumps = fused.Lumps().Count;
+        }
+        finally { Blacksmith.SetOption("boolean.fuzzy_value", 0); }
+        using (var two = a.Join(near, 1e-6)) crispLumps = two.Lumps().Count;
+        if (fuzzyLumps != 1 || crispLumps != 2) return Fail($"fuzzy_value: {fuzzyLumps} lumps fused, {crispLumps} after the reset");
+        Console.WriteLine($"topology ops: glue {glued.FaceCount} faces volume {glued.Mass().Volume:G10}, compsolid {cs.FaceCount} faces cells {vols[0]:G10}/{vols[1]:G10}, " +
+                          $"curves common {innerLen:G10} cut {outerLen:G10}, periodic cell {unit.Mass().Volume:G10} row {row.FaceCount} faces {row.Mass().Volume:G10}, " +
+                          $"sheet common {flat.Mass().Area:G10} cut {halves.Count} lumps, fuzzy {fuzzyLumps} then {crispLumps} lumps");
     }
     // 4g. draft: Python's test_draft_a_box_side_to_the_closed_form, test_draft_analysis_reads_a_boxs_six_kinds, test_draft_refusals_are_named
     {
         double[] PlaneAt(double z) => new double[] { 0, 0, z, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
         int Facing(Solid s, double nx, double ny, double nz)
         {
-            for (var f = 0; f < s.Faces; f++)
+            for (var f = 0; f < s.FaceCount; f++)
             {
                 var fr = s.FaceFrame(f);
                 if (Math.Abs(fr[9] - nx) < 1e-9 && Math.Abs(fr[10] - ny) < 1e-9 && Math.Abs(fr[11] - nz) < 1e-9) return f;
@@ -7810,7 +9590,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         int side = Facing(block, 1, 0, 0), top = Facing(block, 0, 0, 1), bottom = Facing(block, 0, 0, -1);
         // A 2 x 3 x 4 box's +x side drafted 5 degrees about its bottom loses a wedge of h^2 w tan(5)/2.
         using var drafted = block.Draft(new[] { side }, PlaneAt(-2), a);
-        if (drafted.Faces != 6) return Fail($"draft: {drafted.Faces} faces, not 6");
+        if (drafted.FaceCount != 6) return Fail($"draft: {drafted.FaceCount} faces, not 6");
         var want = 24 - 16 * 3 * Math.Tan(a) / 2;
         if (Math.Abs(drafted.Mass().Volume - want) > 1e-9 * want) return Fail($"draft: volume {drafted.Mass().Volume}, not {want}");
         var at = drafted.DraftAngleAt(side, new double[] { 5, 0, 0 }, new double[] { 0, 0, 2 });
@@ -7846,7 +9626,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
     {
         int FaceAt(Solid s, double nx, double ny, double nz, double z)
         {
-            for (var f = 0; f < s.Faces; f++)
+            for (var f = 0; f < s.FaceCount; f++)
             {
                 var fr = s.FaceFrame(f);
                 if (Math.Abs(fr[9] - nx) < 1e-9 && Math.Abs(fr[10] - ny) < 1e-9 && Math.Abs(fr[11] - nz) < 1e-9 && Math.Abs(fr[2] - z) < 1e-9) return f;
@@ -7857,9 +9637,10 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         unsafe
         {
             if (sizeof(RawBlacksmithSheetRule) != 72 || sizeof(RawBlacksmithSheetInfo) != 16 || sizeof(RawBlacksmithBendInfo) != 120
-                || sizeof(RawBlacksmithFlatBend) != 144 || sizeof(RawBlacksmithBend) != 56)
+                || sizeof(RawBlacksmithFlatBend) != 144 || sizeof(RawBlacksmithBend) != 56 || sizeof(RawBlacksmithFlatForm) != 24
+                || sizeof(RawBlacksmithBendOverride) != 16)
                 return Fail($"sheet metal: the mirrors are {sizeof(RawBlacksmithSheetRule)}, {sizeof(RawBlacksmithSheetInfo)}, {sizeof(RawBlacksmithBendInfo)}, "
-                    + $"{sizeof(RawBlacksmithFlatBend)} and {sizeof(RawBlacksmithBend)} bytes, not 72, 16, 120, 144 and 56");
+                    + $"{sizeof(RawBlacksmithFlatBend)}, {sizeof(RawBlacksmithBend)} and {sizeof(RawBlacksmithFlatForm)} bytes, not 72, 16, 120, 144, 56 and 24");
         }
         var rule = new SheetRule(1.0);
         // The wrapper's defaults are the library's own (its sizes left 0 here, which the library reads as its own).
@@ -7872,7 +9653,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         if (!SmNear(smPlate.Mass().Volume, 2400, 1e-12)) return Fail($"sheet base: volume {smPlate.Mass().Volume}, not 2400");
         var top = FaceAt(smPlate, 0, 0, 1, 0);
         if (top < 0) return Fail("sheet base: no top face at z 0");
-        var rim = smPlate.Edges.Where(e => e.Faces.Contains(top)).ToList();
+        var rim = smPlate.EdgeRows.Where(e => e.Faces.Contains(top)).ToList();
         if (rim.Count != 4) return Fail($"sheet base: {rim.Count} edges round the top, not 4");
         using var tray = smPlate.SheetFlange(rim, Math.PI / 2, 15, rule);
         using var cube = Solid.Cuboid(10, 10, 10);
@@ -7963,7 +9744,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         if (!smRipFace.StartsWith("sheet_rip_face: ")) return Fail($"sheet rip face: a cube gave '{smRipFace}'");
         var smBottom = FaceAt(smPlate, 0, 0, -1, -1);
         if (smBottom < 0) return Fail("sheet base: no bottom face at z -1");
-        var smCorners = smPlate.Edges.Where(e => !e.Faces.Contains(top) && !e.Faces.Contains(smBottom)).Select(e => e.Index).ToList();
+        var smCorners = smPlate.EdgeRows.Where(e => !e.Faces.Contains(top) && !e.Faces.Contains(smBottom)).Select(e => e.Index).ToList();
         if (smCorners.Count != 4) return Fail($"sheet base: {smCorners.Count} thickness edges, not 4");
         var smWantRound = 2400 - (4 - Math.PI) * 9;
         using (var smRounded = smPlate.SheetFillet(smCorners, 3, rule))
@@ -7973,7 +9754,176 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!SmNear(smChamfered.Mass().Volume, 2400 - 4, 1e-6)) return Fail($"sheet chamfer: volume {smChamfered.Mass().Volume}, not 2396");
         var smSelfJoin = Refused(() => smPlate.SheetJoin(smCorners[0], smCorners[0], rule).Dispose());
         if (!smSelfJoin.StartsWith("sheet_join: ")) return Fail($"sheet join: an edge with itself gave '{smSelfJoin}'");
-        Console.WriteLine($"sheet metal: a 60 x 40 tray, 4 bends, flat {wantFlat:G10}, dxf + page, folded back; a plate ripped, rounded and chamfered; a can unrolled to {un.Faces.Count} faces; refusals; rope + double hems; a lofted hopper");
+        // Python's test_sheet_metal_jogs_closed_corners_trims_and_forms. A jog of 5 at right
+        // angles: two bends; the flat keeps its length, or grows by what the jog takes.
+        double FlatVolume(Solid s)
+        {
+            using var fp = s.FlatPattern(s.SheetInfo().FixedFace, rule);
+            using var b = fp.Body;
+            return b.Mass().Volume;
+        }
+        var jogA = new double[] { 10, -20, 0 };
+        var jogB = new double[] { 10, 20, 0 };
+        using (var jog = smPlate.SheetJog(top, jogA, jogB, 5, rule))
+        {
+            if (jog.SheetInfo().Bends.Count != 2) return Fail($"sheet jog: {jog.SheetInfo().Bends.Count} bends, not 2");
+            if (!SmNear(FlatVolume(jog), 2400, 1e-9)) return Fail($"sheet jog: flat volume {FlatVolume(jog)}, not 2400");
+        }
+        var wantGrown = 2400 + 40 * (Math.PI * 1.44 + 2 - 3);
+        using (var jogKept = smPlate.SheetJog(top, jogA, jogB, 5, rule, fixedLength: true))
+            if (!SmNear(FlatVolume(jogKept), wantGrown, 1e-9)) return Fail($"sheet jog: fixed-length flat volume {FlatVolume(jogKept)}, not {wantGrown}");
+        var smShortJog = Refused(() => smPlate.SheetJog(top, jogA, jogB, 1, rule).Dispose());
+        if (!smShortJog.StartsWith("sheet_jog: ")) return Fail($"sheet jog: an offset of 1 gave '{smShortJog}'");
+        var smSideJog = Refused(() => smPlate.SheetJog(top, jogA, jogB, 5, rule, dimension: (JogDimension)7).Dispose());
+        if (!smSideJog.StartsWith("sheet_jog: ")) return Fail($"sheet jog: dimension 7 gave '{smSideJog}'");
+        // Closed corners, butt: each wall runs on the set-back and R, less the gap (1.9), 13 high.
+        using var openFlat = tray.FlatPattern(info.FixedFace, rule);
+        double openVolume;
+        using (var openBody = openFlat.Body) openVolume = openBody.Mass().Volume;
+        using (var closed = tray.SheetCloseCorners(rule))
+            if (!SmNear(FlatVolume(closed) - openVolume, 4 * 2 * 1.9 * 13, 1e-6))
+                return Fail($"sheet close corners: the flat grew {FlatVolume(closed) - openVolume}, not {4 * 2 * 1.9 * 13}");
+        var smNoCorner = Refused(() => smPlate.SheetCloseCorners(rule).Dispose());
+        if (!smNoCorner.StartsWith("sheet_close_corners: ")) return Fail($"sheet close corners: a plate gave '{smNoCorner}'");
+        // The blank trimmed: the eight flange tips chamfered 2, the bends kept.
+        using (var trimmed = openFlat.Trim(SheetCorner.None, cornerBreak: CornerBreak.Chamfer, breakSize: 2))
+        {
+            using var trimmedBody = trimmed.Body;
+            if (!SmNear(trimmedBody.Mass().Volume, openVolume - 16, 1e-9)) return Fail($"flat pattern trim: volume {trimmedBody.Mass().Volume}, not {openVolume - 16}");
+            if (trimmed.Bends.Count != 4 || !trimmed.Bends.SequenceEqual(openFlat.Bends)) return Fail("flat pattern trim: the bends changed");
+        }
+        var smBadBreak = Refused(() => openFlat.Trim(SheetCorner.None, cornerBreak: (CornerBreak)7, breakSize: 2).Dispose());
+        if (!smBadBreak.StartsWith("flat_pattern_trim: ")) return Fail($"flat pattern trim: break 7 gave '{smBadBreak}'");
+        // A dimple: the blank keeps the material, the flat lists the footprint.
+        using (var dimpled = smPlate.SheetForm(top, new double[] { -15, 0, 0 }, new double[] { 1, 0, 0 }, FormKind.Dimple, rule, width: 12, depth: 3))
+        {
+            if (dimpled.Mass().Volume <= 2400) return Fail($"sheet form: the dimpled plate's volume {dimpled.Mass().Volume}");
+            using var dFlat = dimpled.FlatPattern(FaceAt(dimpled, 0, 0, 1, 0), rule);
+            using (var dBody = dFlat.Body)
+                if (!SmNear(dBody.Mass().Volume, 2400, 1e-9)) return Fail($"sheet form: the flat's volume {dBody.Mass().Volume}, not 2400");
+            if (dFlat.Forms.Count != 1) return Fail($"sheet form: the flat lists {dFlat.Forms.Count} forms, not 1");
+            var dimple = dFlat.Forms[0];
+            if (dimple.Kind != FormKind.Dimple || dimple.Lanced || Math.Abs(dimple.Centre.X + 15) > 1e-6 || Math.Abs(dimple.Centre.Y) > 1e-6)
+                return Fail($"sheet form: the dimple {dimple.Kind} lanced {dimple.Lanced} at {dimple.Centre}");
+            if (dimple.Outline.Count < 3 || dimple.Outline.Any(q => Math.Abs(Math.Sqrt((q.X + 15) * (q.X + 15) + q.Y * q.Y) - 6) > 1e-6))
+                return Fail($"sheet form: the dimple's outline of {dimple.Outline.Count} points is not 6 round the centre");
+            var dDxf = dFlat.Dxf(labels: true);
+            if (!dDxf.Contains("FORM") || !dDxf.Contains("F1 DIMPLE")) return Fail("sheet form: the flat's dxf lacks FORM / F1 DIMPLE");
+        }
+        var smBadKind = Refused(() => smPlate.SheetForm(top, new double[] { 0, 0, 0 }, new double[] { 1, 0, 0 }, (FormKind)7, rule, 8, 2).Dispose());
+        if (!smBadKind.StartsWith("sheet_form: ")) return Fail($"sheet form: kind 7 gave '{smBadKind}'");
+        var smOffEdge = Refused(() => smPlate.SheetForm(top, new double[] { 29, 0, 0 }, new double[] { 1, 0, 0 }, FormKind.Dimple, rule, 12, 3).Dispose());
+        if (!smOffEdge.StartsWith("sheet_form: ")) return Fail($"sheet form: a dimple over the edge gave '{smOffEdge}'");
+        // Python's test_sheet_metal_gussets_punches_and_standing_forms. Two gussets 6 wide and 3
+        // deep, 10 apart, across a bracket's bend: the blank stays the plain bracket's.
+        using (var bracket = smPlate.SheetFlange(new[] { rim[0] }, Math.PI / 2, 20, rule))
+        {
+            var gBend = bracket.SheetInfo().Bends[0];
+            var gLen = Math.Sqrt(gBend.Line.A.Zip(gBend.Line.B, (p, q) => (q - p) * (q - p)).Sum());
+            using var gusseted = bracket.SheetGusset(gBend.AFace, gLen / 2 - 5, rule, width: 6, depth: 3, count: 2, spacing: 10);
+            if (gusseted.Mass().Volume <= bracket.Mass().Volume) return Fail($"sheet gusset: volume {gusseted.Mass().Volume}, not above the bracket's");
+            using var gFlat = gusseted.FlatPattern(FaceAt(gusseted, 0, 0, 1, 0), rule);
+            using var plainFlat = bracket.FlatPattern(FaceAt(bracket, 0, 0, 1, 0), rule);
+            double gFlatVolume, plainVolume;
+            using (var b = gFlat.Body) gFlatVolume = b.Mass().Volume;
+            using (var b = plainFlat.Body) plainVolume = b.Mass().Volume;
+            if (!SmNear(gFlatVolume, plainVolume, 1e-9)) return Fail($"sheet gusset: flat volume {gFlatVolume}, not the bracket's {plainVolume}");
+            if (!gFlat.Forms.Select(f => f.Kind).SequenceEqual(new[] { FormKind.Gusset, FormKind.Gusset }))
+                return Fail($"sheet gusset: forms {string.Join(", ", gFlat.Forms.Select(f => f.Kind))}, not gusset, gusset");
+            var gStanding = Refused(() => gFlat.FormedBody(new[] { 0 }).Dispose());
+            if (!gStanding.StartsWith("flat_pattern_formed_body: ")) return Fail($"flat pattern formed body: a gusset gave '{gStanding}'");
+            var gShallow = Refused(() => bracket.SheetGusset(gBend.AFace, gLen / 2, rule, width: 6, depth: 0.5).Dispose());
+            if (!gShallow.StartsWith("sheet_gusset: ")) return Fail($"sheet gusset: a depth of 0.5 gave '{gShallow}'");
+        }
+        // A frustum standing on the top (radius 8 to 5, 4 high) punches its form: the blank keeps
+        // the material, the flat lists a punch, and it stands on the flat when asked.
+        using (var tool = Solid.ExtrudeTapered(Profile.Circle(8), new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 4, -Math.Atan(0.75)))
+        using (var punched = smPlate.SheetPunch(top, tool, rule))
+        {
+            var pVolume = punched.Mass().Volume;
+            if (pVolume <= 2400) return Fail($"sheet punch: volume {pVolume}, not above 2400");
+            using var pFlat = punched.FlatPattern(FaceAt(punched, 0, 0, 1, 0), rule);
+            using (var b = pFlat.Body)
+                if (!SmNear(b.Mass().Volume, 2400, 1e-9)) return Fail($"sheet punch: flat volume {b.Mass().Volume}, not 2400");
+            if (!pFlat.Forms.Select(f => f.Kind).SequenceEqual(new[] { FormKind.Punch }))
+                return Fail($"sheet punch: forms {string.Join(", ", pFlat.Forms.Select(f => f.Kind))}, not punch");
+            using (var standing = pFlat.FormedBody())
+                if (!SmNear(standing.Mass().Volume, pVolume, 1e-6)) return Fail($"flat pattern formed body: volume {standing.Mass().Volume}, not {pVolume}");
+            using (var standing = pFlat.FormedBody(new[] { 0 }))
+                if (!SmNear(standing.Mass().Volume, pVolume, 1e-6)) return Fail($"flat pattern formed body [0]: volume {standing.Mass().Volume}, not {pVolume}");
+            var pOut = Refused(() => pFlat.FormedBody(new[] { 3 }).Dispose());
+            if (!pOut.StartsWith("flat_pattern_formed_body: ")) return Fail($"flat pattern formed body: form 3 gave '{pOut}'");
+            var pRemoval = Refused(() => smPlate.SheetPunch(top, tool, rule, removal: new[] { 99 }).Dispose());
+            if (!pRemoval.StartsWith("sheet_punch: ")) return Fail($"sheet punch: removal 99 gave '{pRemoval}'");
+        }
+        // Python's test_sheet_metal_bend_tables_overrides_and_gauges. A deduction of 1.9 at T 1, R 1,
+        // 90 degrees: every zone 4 - 1.9 = 2.1 wide.
+        {
+            bool Abs(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+            double TbFlatVolume(FlatPattern fp)
+            {
+                using var b = fp.Body;
+                return b.Mass().Volume;
+            }
+            var kAllowance = Math.PI / 2 * 1.44;
+            double v0;
+            using (var plainFlat = tray.FlatPattern(trayTop, rule)) v0 = TbFlatVolume(plainFlat);
+            var table = new BendTable("# kind: deduction\nthickness,radius,angle_deg,deduction\n1,1,90,1.9\n");
+            if (table.Kind != BendKind.Deduction) return Fail($"bend table: kind {table.Kind}, not deduction");
+            var (ba, bd, bk) = table.Lookup(1, 1, Math.PI / 2);
+            if (!Abs(ba, 2.1, 1e-12) || !Abs(bd, 1.9, 1e-12) || !Abs(bk, 2.1 / (Math.PI / 2) - 1, 1e-12))
+                return Fail($"bend table lookup: ({ba}, {bd}, {bk}) at 90 degrees");
+            var half = table.Lookup(1, 1, Math.PI / 4).Allowance;
+            if (!Abs(half, 1.05, 1e-12)) return Fail($"bend table lookup: allowance {half} at 45 degrees, not 1.05");
+            double vTabled;
+            using (var tabled = tray.FlatPattern(trayTop, rule with { BendTable = table }))
+            {
+                if (tabled.Bends.Count != 4 || tabled.Bends.Any(b => !Abs(b.Deduction, 1.9, 1e-9) || !Abs(b.Allowance, 2.1, 1e-9)))
+                    return Fail($"bend table flat: bends {string.Join(", ", tabled.Bends.Select(b => $"ba {b.Allowance} bd {b.Deduction}"))}");
+                vTabled = TbFlatVolume(tabled);
+            }
+            var wantTabled = v0 + 2 * (58 + 38) * (2.1 - kAllowance);
+            if (!SmNear(vTabled, wantTabled, 1e-6)) return Fail($"bend table flat: volume {vTabled}, not {wantTabled}");
+            using (var passed = tray.FlatPattern(trayTop, rule, bendTable: table))
+                if (TbFlatVolume(passed) != vTabled) return Fail($"bend table passed: volume {TbFlatVolume(passed)}, not {vTabled}");
+            var rows = BendTable.FromRows(BendKind.Allowance, new[] { (1.0, 1.0, Math.PI / 2, 2.1) });
+            if (rows.Kind != BendKind.Allowance) return Fail($"bend table from rows: kind {rows.Kind}, not allowance");
+            using (var byRows = tray.FlatPattern(trayTop, rule, bendTable: rows))
+                if (!SmNear(TbFlatVolume(byRows), vTabled, 1e-12)) return Fail($"bend table from rows: volume {TbFlatVolume(byRows)}, not {vTabled}");
+            // One bend's own allowance wins; the other three keep the K-factor.
+            var bend = tray.SheetInfo(trayTop).Bends[0];
+            using (var over = tray.FlatPattern(trayTop, rule, overrides: new[] { new BendOverride(bend.AFace, BendKind.Allowance, 3.0) }))
+            {
+                var widths = over.Bends.Select(b => b.Allowance).OrderBy(w => w).ToArray();
+                var wantWidths = new[] { kAllowance, kAllowance, kAllowance, 3.0 };
+                if (widths.Length != 4 || widths.Zip(wantWidths).Any(p => !Abs(p.First, p.Second, 1e-9)))
+                    return Fail($"bend override: allowances {string.Join(", ", widths)}");
+            }
+            // Refusals.
+            var noValue = Refused(() => new BendTable("thickness,radius,angle\n1,1,1\n"));
+            if (!noValue.StartsWith("bend_table_kind: ")) return Fail($"bend table: no value column gave '{noValue}'");
+            var past = Refused(() => table.Lookup(2, 1, Math.PI / 2));
+            if (!past.StartsWith("bend_table_lookup: ")) return Fail($"bend table lookup: T 2 gave '{past}'");
+            var thin = Refused(() => tray.FlatPattern(trayTop, rule, overrides: new[] { new BendOverride(bend.AFace, BendKind.Allowance, 0.5) }).Dispose());
+            if (!thin.StartsWith("flat_pattern_with: ")) return Fail($"bend override: an allowance of 0.5 gave '{thin}'");
+            // Gauges: built in, and from CSV.
+            var steel = new GaugeTable("steel");
+            if (steel.Names.Count != 28 || steel.Names[13] != "16") return Fail($"gauge table: steel {string.Join(", ", steel.Names)}");
+            var sixteen = steel.Rule("16ga");
+            if (sixteen.Thickness != 0.0598 * 25.4 || sixteen.BendRadius != 0.0598 * 25.4 || sixteen.KFactor != 0.44)
+                return Fail($"gauge rule: 16ga {sixteen}");
+            var brass = new GaugeTable("gauge,thickness,k_factor\nA,2,0.4\n");
+            if (!brass.Names.SequenceEqual(new[] { "A" })) return Fail($"gauge table: brass {string.Join(", ", brass.Names)}");
+            var a = brass.Rule("A");
+            if (a.Thickness != 2 || a.BendRadius != 2 || a.KFactor != 0.4) return Fail($"gauge rule: A {a}");
+            var g99 = Refused(() => steel.Rule("99"));
+            if (!g99.StartsWith("gauge_rule: ")) return Fail($"gauge rule: 99 gave '{g99}'");
+            var unknown = Refused(() => new GaugeTable("unobtainium"));
+            if (!unknown.StartsWith("gauge_count: ")) return Fail($"gauge table: unobtainium gave '{unknown}'");
+            var ten = SheetRule.Gauge("aluminium", "10");
+            if (ten.Thickness != 0.1019 * 25.4) return Fail($"sheet rule gauge: aluminium 10 {ten}");
+        }
+        Console.WriteLine($"sheet metal: a 60 x 40 tray, 4 bends, flat {wantFlat:G10}, dxf + page, folded back; a plate ripped, rounded and chamfered; a can unrolled to {un.Faces.Count} faces; refusals; rope + double hems; a lofted hopper; a jog, closed corners, a trimmed blank and a dimple; two gussets and a punch; bend tables, overrides and gauges");
     }
     // 4i. curves as objects: crates/cadaclysm-blacksmith-capi/tests/curve_objects_abi.rs's closed forms
     {
@@ -8072,6 +10022,108 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!said.StartsWith(name + ": ")) return Fail($"curves as objects: {name} refused as '{said}'");
         }
         Console.WriteLine("curves as objects: a helix, lengths by fraction, divisions, a line's mass, a box face's isocurve, a section and five contours; refusals");
+    }
+    // 4h2. composite curves and wire projection: Python's
+    // test_a_composite_curve_walks_a_chain_as_one_curve, test_a_composite_curve_from_a_rim_pipes_round_it,
+    // test_a_wire_projects_onto_a_solids_faces
+    {
+        double CcD3((double X, double Y, double Z) a, (double X, double Y, double Z) b) => Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
+        string CcRefused(Action act)
+        {
+            try { act(); return "(no exception)"; }
+            catch (BuildException e) { return e.Message; }
+        }
+        // 1. a chain of three lines, given out of order, one reversed
+        using (var a = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 0, 0) }, 1))
+        using (var b = new NurbsCurve(new (double, double, double)[] { (1, 0, 0), (1, 2, 0) }, 1))
+        using (var c = new NurbsCurve(new (double, double, double)[] { (0, 2, 0), (1, 2, 0) }, 1))   // runs into b's end: walked reversed
+        using (var chain = new CompositeCurve(new[] { b, c, a }, 1e-9))
+        using (var far = new NurbsCurve(new (double, double, double)[] { (5, 5, 5), (6, 5, 5) }, 1))
+        {
+            if (chain.Count != 3) return Fail($"composite curve: {chain.Count} pieces, not 3");
+            if (chain.Domain != (0.0, 3.0)) return Fail($"composite curve: domain {chain.Domain}");
+            if (chain.PieceRange(1) != (1.0, 2.0)) return Fail($"composite curve: piece range {chain.PieceRange(1)}");
+            if (CcD3(chain.Point(0), (0, 0, 0)) >= 1e-12 || CcD3(chain.Point(1.5), (1, 1, 0)) >= 1e-12 || CcD3(chain.Point(3), (0, 2, 0)) >= 1e-12)
+                return Fail($"composite curve: points {chain.Point(0)} {chain.Point(1.5)} {chain.Point(3)}");
+            if (chain.IsClosed) return Fail("composite curve: an open chain reads closed");
+            if (Math.Abs(chain.Length().Value - 4.0) >= 1e-9) return Fail($"composite curve: length {chain.Length().Value}");
+            var foot = chain.ClosestPoint((1.5, 1.2, 3.0));
+            if (foot.Piece != 1 || Math.Abs(foot.T - 1.6) >= 1e-9 || Math.Abs(foot.Distance - Math.Sqrt(0.25 + 9)) >= 1e-9)
+                return Fail($"composite curve: closest point {foot}");
+            if (CcD3(chain.Derivatives(2.5, 1)[1], (-1, 0, 0)) >= 1e-12) return Fail($"composite curve: derivative {chain.Derivatives(2.5, 1)[1]}");
+            using (var joined = chain.ToNurbs())
+                if (CcD3(joined.Point(joined.Domain.Hi), (0, 2, 0)) >= 1e-12) return Fail($"composite curve: to_nurbs ends at {joined.Point(joined.Domain.Hi)}");
+            var pieces = chain.Pieces;
+            try
+            {
+                if (pieces.Count != 3 || pieces.Any(p => p.Degree != 1)) return Fail("composite curve: pieces are not three lines");
+            }
+            finally { foreach (var p in pieces) p.Dispose(); }
+            var said = CcRefused(() => new CompositeCurve(new[] { a, far }, 1e-6).Dispose());
+            if (!said.StartsWith("composite_curve_new: ") || !said.Contains("curve 1 is")) return Fail($"composite curve: a far curve refused as '{said}'");
+        }
+        // 2. a cylinder's rim, piped round
+        using (var cyl = Solid.Cylinder(3, 5))
+        {
+            var rim = cyl.EdgeRows.First(e => e.Kind == "circle").Index;
+            using var ring = CompositeCurve.FromEdges(cyl, new[] { rim });
+            if (!ring.IsClosed) return Fail("composite curve: the rim is not closed");
+            if (Math.Abs(ring.Length().Value - 6 * Math.PI) >= 1e-9) return Fail($"composite curve: the rim's length {ring.Length().Value}");
+            using var ringPath = SweepPath.AlongComposite(ring, 1e-6);
+            using var ringTube = Solid.Pipe(ringPath, 0.5);
+            var volume = ringTube.Mass().Volume;
+            if (Math.Abs(volume - Math.PI * 0.25 * 6 * Math.PI) >= 1e-3 * volume) return Fail($"composite curve: the piped rim's volume {volume}");
+        }
+        // 3. a line projected onto a box, and across a cylinder's wall
+        using (var box = Solid.Cuboid(10, 10, 10))
+        using (var lineCurve = new NurbsCurve(new (double, double, double)[] { (-10, -2, 20), (10, 2, 20) }, 1))
+        using (var line = new CompositeCurve(new[] { lineCurve }))
+        {
+            var down = line.ProjectedAlong(box, (0, 0, -1), tolerance: 1e-6);
+            try
+            {
+                if (down.Count != 2 || !down.All(r => r.Exact && r.Error == 0.0)) return Fail($"projected: along -z gave {string.Join("; ", down)}");
+                foreach (var r in down)
+                {
+                    var (lo, hi) = r.Curve.Domain;
+                    var (p0, p1) = (r.Curve.Point(lo), r.Curve.Point(hi));
+                    if (Math.Abs(p0.X + 5) >= 1e-9 || Math.Abs(p0.Y + 1) >= 1e-9 || Math.Abs(p1.X - 5) >= 1e-9 || Math.Abs(p1.Y - 1) >= 1e-9)
+                        return Fail($"projected: along -z runs {p0} to {p1}");
+                }
+            }
+            finally { foreach (var r in down) r.Dispose(); }
+            var normal = line.ProjectedNormal(box, maxDistance: 16, tolerance: 1e-6);
+            try
+            {
+                if (normal.Count != 1 || Math.Abs(normal[0].Curve.Point(normal[0].Curve.Domain.Lo).Z - 5) >= 1e-9)
+                    return Fail($"projected: normal gave {string.Join("; ", normal)}");
+            }
+            finally { foreach (var r in normal) r.Dispose(); }
+            var said = CcRefused(() => line.ProjectedAlong(box, (0, 0, -1), new[] { 99 }));
+            if (!said.StartsWith("composite_curve_projected: ") || !said.Contains("face 99 of 6")) return Fail($"projected: face 99 refused as '{said}'");
+        }
+        using (var cyl = Solid.Cylinder(3, 5))
+        using (var acrossCurve = new NurbsCurve(new (double, double, double)[] { (-10, 1, 1), (-10, -1, 4) }, 1))
+        using (var across = new CompositeCurve(new[] { acrossCurve }))
+        {
+            var wall = Enumerable.Range(0, cyl.FaceCount).First(f => cyl.FaceKind(f) == "cylinder");
+            var hits = across.ProjectedAlong(cyl, (1, 0, 0), new[] { wall }, 1e-6);
+            try
+            {
+                if (hits.Count != 2 || !hits.All(r => !r.Exact && r.Error <= 1e-6 && r.Face == wall)) return Fail($"projected: across the wall gave {string.Join("; ", hits)}");
+                foreach (var r in hits)
+                {
+                    var (lo, hi) = r.Curve.Domain;
+                    for (var k = 0; k <= 10; k++)
+                    {
+                        var p = r.Curve.Point(lo + (hi - lo) * k / 10);
+                        if (Math.Abs(Math.Sqrt(p.X * p.X + p.Y * p.Y) - 3) >= 2e-6) return Fail($"projected: {p} is off the wall");
+                    }
+                }
+            }
+            finally { foreach (var r in hits) r.Dispose(); }
+        }
+        Console.WriteLine("composite curves: a chain of three lines, a rim piped round, a line projected onto a box and across a wall; refusals");
     }
     // 4i. the 2D profile toolkit: Python's test_profile_union_difference_and_regions_are_exact,
     // test_profile_contains_relationship_and_deviation, test_profile_offset_corner_and_end_styles,
@@ -8176,11 +10228,11 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         using var sqBlock = Solid.Cuboid(20, 20, 10);
         using var sqBelow = sqBlock.Translate(0, 0, -5);
         using var half = sqBall.Cut(sqBelow, null);
-        if (half.Faces != 2) return Fail($"squish: the half ball has {half.Faces} faces, not 2");
+        if (half.FaceCount != 2) return Fail($"squish: the half ball has {half.FaceCount} faces, not 2");
         var apart = half.Squish(explode: true);
         using (apart.Sheet)
         {
-            if (apart.Faces.Count != 2 || apart.Distortion.Count != 2 || apart.Exact.Count != 1 || apart.Sheet.Faces != 2)
+            if (apart.Faces.Count != 2 || apart.Distortion.Count != 2 || apart.Exact.Count != 1 || apart.Sheet.FaceCount != 2)
                 return Fail($"squish: {apart}");
         }
         var disk = apart.Faces[0] == apart.Exact[0] ? 0 : 1;
@@ -8214,19 +10266,19 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         using (fmCube)
         {
             if (fmR != new FromMeshReport(true, 6, 12, 8, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0)) return Fail($"from_mesh: the cube gave {fmR}");
-            if (fmCube.Faces != 6 || fmCube.Edges.Count != 12 || Math.Abs(fmCube.Mass().Volume - 1) > 1e-9)
-                return Fail($"from_mesh: the cube is {fmCube.Faces} faces, {fmCube.Edges.Count} edges, volume {fmCube.Mass().Volume}");
+            if (fmCube.FaceCount != 6 || fmCube.EdgeRows.Count != 12 || Math.Abs(fmCube.Mass().Volume - 1) > 1e-9)
+                return Fail($"from_mesh: the cube is {fmCube.FaceCount} faces, {fmCube.EdgeRows.Count} edges, volume {fmCube.Mass().Volume}");
         }
         var (fmPlanes, fmP) = Solid.FromMesh(fmPositions, fmTriangles, mode: FromMeshMode.Planes);
         using (fmPlanes)
             if (fmP != new FromMeshReport(true, 6, 12, 8, 0, 0, 0, 0, 0, 6, 0, 0, 0, 0)) return Fail($"from_mesh: planes gave {fmP}");
         var (fmFaceted, fmF) = Solid.FromMesh(fmPositions, fmTriangles, mode: FromMeshMode.Faceted, angleTolerance: double.NaN);
         using (fmFaceted)
-            if (!fmF.Closed || fmF.Faces != 12 || fmF.Edges != 18 || fmF.Vertices != 8 || fmF.Planes != 0 || fmFaceted.Faces != 12)
+            if (!fmF.Closed || fmF.Faces != 12 || fmF.Edges != 18 || fmF.Vertices != 8 || fmF.Planes != 0 || fmFaceted.FaceCount != 12)
                 return Fail($"from_mesh: faceted gave {fmF}");
         var (fmSheet, fmS) = Solid.FromMesh(fmPositions, fmTriangles[3..]);
         using (fmSheet)
-            if (fmS.Closed || fmS.Holes != 1 || fmS.BoundaryEdges != 3 || fmS.NonManifoldEdges != 0 || fmSheet.Faces != 6)
+            if (fmS.Closed || fmS.Holes != 1 || fmS.BoundaryEdges != 3 || fmS.NonManifoldEdges != 0 || fmSheet.FaceCount != 6)
                 return Fail($"from_mesh: less a triangle gave {fmS}");
         var fmStray = Refused(() => Solid.FromMesh(fmPositions, new uint[] { 0, 1, 8 }));
         if (!fmStray.StartsWith("from_mesh: a triangle index is out of range")) return Fail($"from_mesh: a stray index gave '{fmStray}'");
@@ -8267,6 +10319,482 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         }
         finally { System.IO.File.Delete(fmStep); }
         Console.WriteLine("from_mesh: a cube prismatic and planes (6 faces, 12 edges, volume 1) and faceted (12, 18), less a triangle open (1 hole, 3 boundary edges), refusals, a bored block's bore a cylinder; a STEP cube's node 6 faces, 12 edges");
+    }
+    // 4k. frames and weldments: Python's test_the_section_table_draws_its_sections,
+    // test_a_table_top_frame_matches_a_hand_calculation, test_a_frames_joints_caps_gussets_and_welds,
+    // test_a_weld_bead_runs_along_a_concave_edge
+    {
+        // EN 10219's hollow-section area: the wall less the four corners' rounding.
+        double Hollow(double h, double b, double t) => 2 * t * (h + b - 2 * t) - (4 - Math.PI) * ((2 * t) * (2 * t) - t * t);
+        bool WmRel(double a, double b, double rel) => Math.Abs(a - b) <= rel * Math.Abs(b);
+        bool WmAbs(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+        string WmRefused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+        unsafe
+        {
+            if (sizeof(RawBlacksmithMemberInfo) != 184 || sizeof(RawBlacksmithCutGroup) != 40)
+                return Fail($"weldment: the mirrors are {sizeof(RawBlacksmithMemberInfo)} and {sizeof(RawBlacksmithCutGroup)} bytes, not 184 and 40");
+        }
+        // 1. the section table
+        var wmNames = Blacksmith.SectionNames();
+        if (wmNames.Count <= 40 || !wmNames.Contains("SHS 40x40x3"))
+            return Fail($"section names: {wmNames.Count} names, SHS 40x40x3 {(wmNames.Contains("SHS 40x40x3") ? "in" : "missing")}");
+        var wmShs = Blacksmith.Section("shs40x40x3");
+        if (wmShs.Kind != SectionKind.SquareTube || wmShs.H != 40 || wmShs.B != 40 || wmShs.T != 3 || wmShs.R1 != 6) return Fail($"section: shs40x40x3 gave {wmShs}");
+        var wmNoSection = WmRefused(() => Blacksmith.Section("SHS 1x1x1"));
+        if (!wmNoSection.StartsWith("section_dimensions: ")) return Fail($"section: SHS 1x1x1 gave '{wmNoSection}'");
+        using (var wmCustom = Profile.SectionCustom(SectionKind.SquareTube, 40, 40, 3, r1: 6, r2: 3))
+            if (!WmRel(wmCustom.AreaProperties().Area, Hollow(40, 40, 3), 1e-9)) return Fail($"section custom: area {wmCustom.AreaProperties().Area}");
+        // 2. a table top: four mitred SHS rails and an RHS stretcher across the middle
+        Weldment TopFrame()
+        {
+            var wmBuilt = new Weldment();
+            using var wmShsProfile = Profile.Section("SHS 40x40x3");
+            var wmFirst = wmBuilt.Add(wmShsProfile, new (double[], double[])[]
+            {
+                (new double[] { 0, 0, 0 }, new double[] { 800, 0, 0 }), (new double[] { 800, 0, 0 }, new double[] { 800, 500, 0 }),
+                (new double[] { 800, 500, 0 }, new double[] { 0, 500, 0 }), (new double[] { 0, 500, 0 }, new double[] { 0, 0, 0 }),
+            });
+            using var wmRhsProfile = Profile.Section("RHS 40x20x2");
+            var wmSecond = wmBuilt.Add(wmRhsProfile, new[] { (new double[] { 400, 0, 0 }, new double[] { 400, 500, 0 }) });
+            if (wmFirst != 0 || wmSecond != 4) throw new BuildException($"weldment add: first members {wmFirst} and {wmSecond}, not 0 and 4");
+            return wmBuilt;
+        }
+        using var wmTop = TopFrame();
+        var wmMembers = wmTop.Members();
+        if (wmTop.Count != 5 || wmMembers.Count != 5) return Fail($"weldment: {wmTop.Count} members");
+        double[] wmSpans = { 800, 500, 800, 500 };
+        for (var wmI = 0; wmI < 4; wmI++)
+        {
+            var wmRow = wmMembers[wmI];
+            if (!WmAbs(wmRow.Length, wmSpans[wmI] + 40, 1e-9) || !WmAbs(wmRow.Angles.Start, Math.PI / 4, 1e-12) || !WmAbs(wmRow.Angles.End, Math.PI / 4, 1e-12)
+                || wmRow.RestsOn.Start is not null || wmRow.RestsOn.End is not null || wmRow.Group != 0)
+                return Fail($"weldment: member {wmI} is {wmRow}");
+        }
+        using (var wmRail = wmTop.Member(0))
+            if (!WmRel(wmRail.Mass().Volume, Hollow(40, 40, 3) * 800, 1e-7)) return Fail($"weldment: member 0's volume {wmRail.Mass().Volume}");
+        var wmAcross = wmMembers[4];
+        if (!WmAbs(wmAcross.Length, 460, 1e-9) || wmAcross.Angles != (0.0, 0.0) || wmAcross.RestsOn != (0, 2) || wmAcross.Group != 1
+            || !wmAcross.Start.SequenceEqual(new double[] { 400, 0, 0 }) || !wmAcross.End.SequenceEqual(new double[] { 400, 500, 0 }))
+            return Fail($"weldment: the stretcher is {wmAcross}");
+        var wmAcrossFrame = wmAcross.Frame.ToArray();
+        if (!WmAbs(wmAcrossFrame[9], 0, 1e-12) || !WmAbs(wmAcrossFrame[10], 1, 1e-12) || !WmAbs(wmAcrossFrame[11], 0, 1e-12) || !WmAbs(wmAcrossFrame[8], 1, 1e-12))
+            return Fail($"weldment: the stretcher's frame {string.Join(", ", wmAcrossFrame)}");
+        using (var wmAcrossSolid = wmTop.Member(4))
+            if (!WmRel(wmAcrossSolid.Mass().Volume, Hollow(40, 20, 2) * 460, 1e-7)) return Fail($"weldment: the stretcher's volume {wmAcrossSolid.Mass().Volume}");
+        // 3. the cut list: two long rails, two short ones, the stretcher
+        var wmSolids = wmTop.Solids();
+        try
+        {
+            var wmCut = Blacksmith.CutList(wmSolids, Enumerable.Repeat("rail", 4).Append("stretcher"));
+            if (wmCut.Groups.Count != 3) return Fail($"cut list: {wmCut.Groups.Count} groups");
+            CutGroup? GroupOf(params int[] wmBodies) => wmCut.Groups.FirstOrDefault(wmX => wmX.Bodies.SequenceEqual(wmBodies));
+            if (GroupOf(0, 2) is not { } wmLongs || GroupOf(1, 3) is not { } wmShorts || GroupOf(4) is not { } wmOne)
+                return Fail($"cut list: groups {string.Join("; ", wmCut.Groups.Select(wmX => string.Join(" ", wmX.Bodies)))}");
+            if (!WmAbs(wmLongs.Length, 840, 1e-6) || !WmAbs(wmShorts.Length, 540, 1e-6) || !WmAbs(wmOne.Length, 460, 1e-6)
+                || !WmAbs(wmLongs.Angles.Low, Math.PI / 4, 1e-9) || !WmAbs(wmLongs.Angles.High, Math.PI / 4, 1e-9)
+                || !WmAbs(wmOne.Angles.Low, 0, 1e-9) || !WmAbs(wmOne.Angles.High, 0, 1e-9) || wmOne.Tag != "stretcher" || wmShorts.Tag != "rail")
+                return Fail($"cut list: {wmLongs}, {wmShorts}, {wmOne}");
+            var wmCsv = wmCut.Csv.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+            if (wmCsv[0] != "item,quantity,tag,length,angle1,angle2,volume,bodies" || wmCsv.Length != 4) return Fail($"cut list: csv\n{wmCut.Csv}");
+            var wmBadTags = WmRefused(() => Blacksmith.CutList(wmSolids, new[] { "a" }));
+            if (!wmBadTags.Contains("tags")) return Fail($"cut list: one tag for five solids gave '{wmBadTags}'");
+            if (wmSolids[0].CoincidenceTransform(wmSolids[2]) is not { } wmMoved) return Fail("coincidence transform: rail 0 is not rail 2 moved");
+            var wmFrom = wmSolids[0].Mass().Centroid;
+            var wmTo = wmSolids[2].Mass().Centroid;
+            var wmMotion = wmMoved.ToArray();
+            for (var wmK = 0; wmK < 3; wmK++)
+                if (!WmAbs(wmMotion[wmK] + wmMotion[3 + wmK] * wmFrom[0] + wmMotion[6 + wmK] * wmFrom[1] + wmMotion[9 + wmK] * wmFrom[2], wmTo[wmK], 1e-6))
+                    return Fail($"coincidence transform: rail 0's centroid moved by {string.Join(", ", wmMotion)} misses rail 2's");
+            if (wmSolids[0].CoincidenceTransform(wmSolids[1]) is not null) return Fail("coincidence transform: a long rail matched a short one");
+        }
+        finally { foreach (var wmX in wmSolids) wmX.Dispose(); }
+        // 4. a joint weld, a gusset, a butt joint, an end cap
+        using (var wmFrame = TopFrame())
+        {
+            var wmStraight = 2 * (40 - 8) + 2 * (20 - 8);
+            var (wmBead, wmBeadLength) = wmFrame.Weld(0, 4, 3);
+            using (wmBead)
+            {
+                if (!WmRel(wmBeadLength, wmStraight + 2 * Math.PI * 4, 1e-9)) return Fail($"weldment weld: length {wmBeadLength}");
+                if (!WmRel(wmBead.Mass().Volume, 4.5 * (wmStraight + 2 * Math.PI * 5), 1e-6)) return Fail($"weldment weld: volume {wmBead.Mass().Volume}");
+            }
+            var wmNotResting = WmRefused(() => wmFrame.Weld(1, 4, 3).Bead.Dispose());
+            if (!wmNotResting.StartsWith("weldment_weld: ")) return Fail($"weldment weld: (1, 4) gave '{wmNotResting}'");
+            using (var wmGusset = wmFrame.Gusset(0, 4, 100, 100, 4, chamfer: 10))
+                if (!WmRel(wmGusset.Mass().Volume, (100 * 100 / 2.0 - 10 * 10 / 2.0) * 4, 1e-9)) return Fail($"weldment gusset: volume {wmGusset.Mass().Volume}");
+            wmFrame.Trim(0, 3, WeldTrim.Butt);
+            var wmButted = wmFrame.Members();
+            if (!WmAbs(wmButted[0].Length, 840, 1e-9) || wmButted[0].Angles.Start != 0.0 || wmButted[3].RestsOn.End != 0 || !WmAbs(wmButted[3].Length, 500, 1e-9))
+                return Fail($"weldment trim: butt gave {wmButted[0]} and {wmButted[3]}");
+            wmFrame.Trim(1, 2, WeldTrim.Square);
+            using (var wmCap = wmFrame.EndCap(1, 1, 5))
+                if (!WmRel(wmCap.Mass().Volume, 5 * (40 * 40 - (4 - Math.PI) * 36), 1e-7)) return Fail($"weldment end cap: volume {wmCap.Mass().Volume}");
+            var wmMitred = WmRefused(() => wmFrame.EndCap(2, 1, 5).Dispose());
+            if (!wmMitred.StartsWith("weldment_end_cap: ")) return Fail($"weldment end cap: a mitred end gave '{wmMitred}'");
+            var wmSelf = WmRefused(() => wmFrame.Trim(0, 0, WeldTrim.Butt));
+            if (!wmSelf.StartsWith("weldment_trim: ")) return Fail($"weldment trim: (0, 0) gave '{wmSelf}'");
+            var wmPast = WmRefused(() => wmFrame.Member(9).Dispose());
+            if (!wmPast.StartsWith("weldment_member: ")) return Fail($"weldment member: 9 gave '{wmPast}'");
+            var wmDot = WmRefused(() =>
+            {
+                using var wmSmall = Profile.Section("SHS 20x20x2");
+                wmFrame.Add(wmSmall, new[] { (new double[] { 0, 0, 0 }, new double[] { 0, 0, 0 }) });
+            });
+            if (!wmDot.StartsWith("weldment_add: ")) return Fail($"weldment add: a line of no length gave '{wmDot}'");
+        }
+        // 5. a weld bead along a concave edge: a 20 x 20 block on a plate
+        using (var wbPlate = Solid.Extrude(Profile.Rect(100, 100), new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 10))
+        using (var wbBlock = Solid.Extrude(Profile.Rect(20, 20), new double[] { 0, 0, 10, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 20))
+        using (var wbBody = wbPlate.Join(wbBlock))
+        {
+            var wbConcave = wbBody.Edges().Concave().All();
+            if (wbConcave.Length != 4) return Fail($"weld bead: {wbConcave.Length} concave edges, not 4");
+            var (wbBead, wbLength) = wbBody.WeldBead(wbConcave[0], 4);
+            using (wbBead)
+                if (!WmRel(wbLength, 20, 1e-9) || !WmRel(wbBead.Mass().Volume, 8 * 20, 1e-6))
+                    return Fail($"weld bead: length {wbLength}, volume {wbBead.Mass().Volume}");
+            var wbConvex = WmRefused(() => wbBody.WeldBead(wbBody.Edges().Convex().All()[0], 4).Bead.Dispose());
+            if (!wbConvex.StartsWith("weld_bead: ")) return Fail($"weld bead: a convex edge gave '{wbConvex}'");
+        }
+        Console.WriteLine($"weldment: {wmNames.Count} sections; a table top of 5 members, a cut list of 3 groups, rail 0 matched to rail 2; weld, gusset, butt, end cap, weld bead; refusals");
+    }
+    // 4l. pin-slot pairs, joint inference, exploded views: Python's
+    // test_a_pin_slot_pair_slides_along_x_then_turns_about_z,
+    // test_a_shaft_in_a_plate_infers_a_cylindrical_joint_and_applies_it,
+    // test_an_explode_lifts_then_turns_the_lid_and_plays_as_an_animation,
+    // test_explodes_refuse_in_their_own_words
+    {
+        double[] MpAt(double x, double y, double z) => new[] { x, y, z, 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+        bool MpNear(IReadOnlyList<double> got, double[] want, double tol) =>
+            got.Count >= want.Length && want.Select((w, i) => Math.Abs(got[i] - w) <= tol).All(ok => ok);
+        string MpRefused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+        (string, IReadOnlyList<double>)[] MpRow(params double[] values) => new[] { ("j", (IReadOnlyList<double>)values) };
+        unsafe
+        {
+            if (sizeof(RawBlacksmithJointCandidate) != 120) return Fail($"joint candidate: the mirror is {sizeof(RawBlacksmithJointCandidate)} bytes, not 120");
+        }
+        // 1. a pin-slot pair: [slide, angle]
+        using (var mpCube = Solid.Cuboid(1, 1, 1))
+        using (var mpArm = new Assembly("arm"))
+        {
+            mpArm.Place(mpCube, MpAt(0, 0, 0), "g");
+            mpArm.Place(mpCube, MpAt(2, 0, 0), "m");
+            mpArm.Link("ground", "g");
+            mpArm.Link("moving", "m");
+            mpArm.Joint("j", "ground", "moving");
+            mpArm.Pair("j", "pin_slot", Frame.Of(MpAt(0, 0, 0)), ranges: new (double?, double?)[] { (-10.0, 10.0), (null, null) });
+            mpArm.Pose(MpRow(5.0, Math.PI / 2)).Dispose();
+            var mpOut = MpRefused(() => mpArm.Pose(MpRow(11.0, 0.0)).Dispose());
+            if (mpOut != "posed: value 0 of joint 'j' is 11, outside its range") return Fail($"pin_slot: a slide of 11 gave '{mpOut}'");
+        }
+        // 2. inference: a shaft through a plate's hole
+        using (var mpBlock = Solid.Cuboid(40, 40, 10))
+        using (var mpPlate = mpBlock.Translate(0, 0, 5))
+        using (var mpBore = Solid.Cylinder(5, 30))
+        using (var mpTool = mpBore.Translate(0, 0, -10))
+        using (var mpHoled = mpPlate.Cut(mpTool))
+        using (var mpShaft = Solid.Cylinder(5, 30))
+        {
+            var mpBelow = Frame.Of(MpAt(0, 0, -10));
+            var mpFound = Blacksmith.InferJoints(mpShaft, mpHoled, frameA: mpBelow);
+            var mpKinds = string.Join(" ", mpFound.Select(c => $"{c.Kind}:{c.Score:R}"));
+            if (mpKinds != "cylindrical:0.9 revolute:0.9 revolute:0.9 revolute:0.8 cylindrical:0.7 cylindrical:0.7") return Fail($"infer_joints: {mpKinds}");
+            var mpZs = mpFound.Select(c => Math.Round(c.Frame.Origin.Z, 9)).ToArray();
+            if (!mpZs.SequenceEqual(new double[] { 5, 0, 10, 5, 0, 10 })) return Fail($"infer_joints: origin z {string.Join(", ", mpZs)}");
+            if (mpFound[1].EdgeB is null || mpFound[1].FaceB is not null || mpFound[2].EdgeB is null || mpFound[2].FaceB is not null
+                || mpFound[4].EdgeB is null || mpFound[4].FaceB is not null || mpFound[5].EdgeB is null || mpFound[5].FaceB is not null
+                || !mpFound[3].Reason.EndsWith("held from sliding"))
+                return Fail($"infer_joints: rims {mpFound[1]}, {mpFound[3]}");
+            var mpBest = mpFound[0];
+            var mpBestFrame = mpBest.Frame.ToArray();
+            if (!mpBest.Reason.StartsWith("concentric cylinders") || !MpNear(mpBestFrame, new double[] { 0, 0, 5 }, 1e-9)
+                || Math.Abs(Math.Abs(mpBestFrame[11]) - 1) > 1e-12 || mpBest.FaceA is null || mpBest.FaceB is null || mpBest.EdgeA is not null
+                || mpBest.EdgeB is not null)
+                return Fail($"infer_joints: best {mpBest}");
+            var mpPickedA = Blacksmith.InferJoints(mpShaft, mpHoled, frameA: mpBelow, pickA: mpBest.FaceA!.Value);
+            if (!mpPickedA.SequenceEqual(mpFound)) return Fail($"infer_joints: picked to face {mpBest.FaceA} gave {mpPickedA.Count}");
+            var mpPickedB = string.Join(" ", Blacksmith.InferJoints(mpShaft, mpHoled, frameA: mpBelow, pickB: JointPick.Face(mpBest.FaceB!.Value)).Select(c => c.Kind));
+            if (mpPickedB != "cylindrical revolute") return Fail($"infer_joints: picked to the hole gave {mpPickedB}");
+            using (var mpRig = new Assembly("rig"))
+            {
+                mpRig.Place(mpHoled, MpAt(0, 0, 0), "plate");
+                mpRig.Place(mpShaft, MpAt(0, 0, -10), "shaft");
+                mpRig.Link("ground", "plate");
+                mpRig.Link("moving", "shaft");
+                mpRig.Joint("j", "ground", "moving");
+                mpRig.PairCandidate("j", mpBest);
+                mpRig.Pose(MpRow(3.0, 0.0)).Dispose();
+            }
+            var mpPast = MpRefused(() => Blacksmith.InferJoints(mpShaft, mpHoled, pickA: 50));
+            if (mpPast != "infer_joints: face 50 of 3 on a") return Fail($"infer_joints: face 50 gave '{mpPast}'");
+        }
+        // 3. an exploded view: the lid lifted 10, then turned a quarter about z through (-1, 0, 3)
+        using (var mpBox = Solid.Cuboid(2, 2, 2))
+        using (var mpA = new Assembly("box"))
+        {
+            mpA.Place(mpBox, MpAt(0, 0, 0), "base");
+            mpA.Place(mpBox, MpAt(0, 0, 2), "lid");
+            var mpS0 = mpA.ExplodeStep("e", new[] { "lid" }, ExplodeKind.Translate, new double[] { 0, 0, 1 }, 10);
+            var mpS1 = mpA.ExplodeStep("e", new[] { "lid" }, ExplodeKind.Rotate, new double[] { 0, 0, 1 }, Math.PI / 2, pivot: new double[] { -1, 0, 3 });
+            if (mpS0 != 0 || mpS1 != 1 || mpA.ExplodeStepCount("e") != 2) return Fail($"explode_step: steps {mpS0}, {mpS1}, count {mpA.ExplodeStepCount("e")}");
+            var mpHalf = mpA.ExplodedPlacements("e", 0.5);
+            if (!MpNear(mpHalf[1], new double[] { 0, 0, 7 }, 1e-12)) return Fail($"exploded_placements: at 0.5 the lid is at {string.Join(", ", mpHalf[1])}");
+            var mpEnd = mpA.ExplodedPlacements("e", 2);
+            if (!mpEnd[0].SequenceEqual(MpAt(0, 0, 0)) || !MpNear(mpEnd[1], new double[] { -1, 1, 12, 0, 1, 0, -1, 0, 0, 0, 0, 1 }, 1e-12))
+                return Fail($"exploded_placements: at 2 {string.Join(", ", mpEnd[0])} / {string.Join(", ", mpEnd[1])}");
+            var mpTrails = mpA.ExplodeTrails("e");
+            if (mpTrails.Count != 2 || mpTrails[0].Count != 1 || mpTrails[1].Count != 20 || !MpNear(mpTrails[1][0], new double[] { 0, 0, 2 }, 1e-12)
+                || !MpNear(mpTrails[1][1], new double[] { 0, 0, 12 }, 1e-12) || !MpNear(mpTrails[1][^1], new double[] { -1, 1, 12 }, 1e-12))
+                return Fail($"explode_trails: {string.Join(" | ", mpTrails.Select(t => t.Count))}");
+            using (var mpAnim = mpA.ExplodeAnimation("e", 2))
+            {
+                if (!mpAnim.Targets.SequenceEqual(new[] { "lid" }) || mpAnim.Count != 2)
+                    return Fail($"explode_animation: targets {string.Join(", ", mpAnim.Targets)}, {mpAnim.Count} tracks");
+                var mpM = mpAnim.PlacementAt("lid", 4);
+                var mpCarried = Enumerable.Range(0, 3).Select(i => mpM[8 + i] * 2 + mpM[12 + i]).ToArray();
+                if (!MpNear(mpCarried, new double[] { -1, 1, 12 }, 1e-12)) return Fail($"explode_animation: the lid's origin went to {string.Join(", ", mpCarried)}");
+            }
+            mpA.Place(mpBox, MpAt(6, 0, 0), "side");
+            mpA.ExplodeStep("r", new[] { "base", "side" }, ExplodeKind.Radial, new double[] { 0, 0, 1 }, 4, pivot: new double[] { 0, 0, 0 });
+            var mpRadial = mpA.ExplodedPlacements("r", 1);
+            if (!MpNear(mpRadial[0], new double[] { 0, 0, 0 }, 1e-12) || !MpNear(mpRadial[2], new double[] { 10, 0, 0 }, 1e-12))
+                return Fail($"exploded_placements: radial {string.Join(", ", mpRadial[0])} / {string.Join(", ", mpRadial[2])}");
+        }
+        // 4. refusals
+        using (var mpLid = Solid.Cuboid(2, 2, 2))
+        using (var mpB = new Assembly("box"))
+        {
+            mpB.Place(mpLid, MpAt(0, 0, 0), "lid");
+            var mpNoPivot = MpRefused(() => mpB.ExplodeStep("e", new[] { "lid" }, ExplodeKind.Radial, new double[] { 0, 0, 1 }, 1));
+            if (mpNoPivot != "explode_step: a radial step needs a pivot") return Fail($"explode_step: radial without a pivot gave '{mpNoPivot}'");
+            var mpUnknown = MpRefused(() => mpB.ExplodeStepCount("e"));
+            if (mpUnknown != "explode_step_count: assembly 'box' has no explode named 'e'") return Fail($"explode_step_count: gave '{mpUnknown}'");
+            mpB.ExplodeStep("e", new[] { "lid" }, ExplodeKind.Translate, new double[] { 0, 0, 1 }, 1);
+            var mpPastT = MpRefused(() => mpB.ExplodedPlacements("e", 1.5));
+            if (mpPastT != "exploded_placements: t is 1.5, outside [0, 1]") return Fail($"exploded_placements: t 1.5 gave '{mpPastT}'");
+            var mpNoTime = MpRefused(() => mpB.ExplodeAnimation("e", 0).Dispose());
+            if (mpNoTime != "explode_animation: seconds_per_step must be positive and finite") return Fail($"explode_animation: 0 s gave '{mpNoTime}'");
+        }
+        Console.WriteLine("mechanisms plus: a pin-slot pair posed and refused out of range; six joints inferred for a shaft in a plate, picked, applied; an explode lifted, turned, trailed, animated, radial; refusals");
+    }
+    // 4l. structure systems, 2D nesting, mesh silhouettes: Python's
+    // test_a_structure_systems_corner_table_matches_a_hand_calculation, test_a_structure_systems_butt_square_and_end_cap_rules,
+    // test_nesting_packs_rectangles_by_hand_count, test_nesting_drops_a_small_part_into_a_hole_and_follows_priority,
+    // test_a_mesh_silhouette_outlines_a_cube_and_an_open_sheet
+    {
+        double SsHollow(double h, double b, double t) => 2 * t * (h + b - 2 * t) - (4 - Math.PI) * ((2 * t) * (2 * t) - t * t);
+        bool SsRel(double a, double b, double rel) => Math.Abs(a - b) <= rel * Math.Abs(b);
+        bool SsAbs(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+        string SsRefused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+        unsafe
+        {
+            if (sizeof(RawBlacksmithStructureCorner) != 56 || sizeof(RawBlacksmithNestPlacement) != 72)
+                return Fail($"structure/nest: the mirrors are {sizeof(RawBlacksmithStructureCorner)} and {sizeof(RawBlacksmithNestPlacement)} bytes, not 56 and 72");
+        }
+        // 1. a portal frame of SHS 40x40x3, each member given a different way: the left column by two
+        // points, the beam by a sketch line laid in the XZ plane, the right column along a block's
+        // vertical edge at (1500, 0)
+        StructureSystem Portal()
+        {
+            using var shs = Profile.Section("SHS 40x40x3");
+            var built = new StructureSystem();
+            var c0 = built.AddPoints(shs, new double[] { 0, 0, 0 }, new double[] { 0, 0, 800 }, up: new double[] { 0, 1, 0 }, tag: "column");
+            using var sk = new Sketch();
+            var skLine = sk.AddLine(sk.AddPoint(0, 800), sk.AddPoint(1500, 800));
+            var c1 = built.AddSketchLine(shs, sk, skLine, new double[] { 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, -1, 0 }, tag: "beam");
+            using var block = Solid.Extrude(Profile.Rect(10, 10), new double[] { 1495, 5, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, 800);
+            bool At(double[] p, double x, double z) => SsAbs(p[0], x, 1e-9) && SsAbs(p[1], 0, 1e-9) && SsAbs(p[2], z, 1e-9);
+            var edge = block.EdgeRows.First(e => e.IsLine && e.Segments.Length > 0
+                && ((At(e.Segments[0].A, 1500, 0) && At(e.Segments[0].B, 1500, 800)) || (At(e.Segments[0].A, 1500, 800) && At(e.Segments[0].B, 1500, 0))));
+            var c2 = built.AddEdge(shs, block, edge, up: new double[] { 0, 1, 0 }, tag: "column");
+            if (c0 != 0 || c1 != 1 || c2 != 2) throw new BuildException($"structure add: members {c0}, {c1}, {c2}");
+            return built;
+        }
+        int CornerAt(StructureSystem s, double x, double y, double z) =>
+            s.Corners().FindIndex(c => SsAbs(c.Point[0], x, 1e-9) && SsAbs(c.Point[1], y, 1e-9) && SsAbs(c.Point[2], z, 1e-9));
+        using (var ss = Portal())
+        {
+            if (ss.Count != 3 || ss.Source(0) != StructureSource.Points || ss.Source(1) != StructureSource.SketchLine || ss.Source(2) != StructureSource.Edge)
+                return Fail($"structure: {ss.Count} members, sources {ss.Source(0)}, {ss.Source(1)}, {ss.Source(2)}");
+            if (ss.Tag(0) != "column" || ss.Tag(1) != "beam" || ss.Tag(2) != "column") return Fail($"structure: tags {ss.Tag(0)}, {ss.Tag(1)}, {ss.Tag(2)}");
+            var ssCorners = ss.Corners();
+            var ssRules = string.Join(",", ssCorners.Select(c => c.Rule).OrderBy(r => r.ToString(), StringComparer.Ordinal));
+            if (ssCorners.Count != 4 || ssRules != "Miter,Miter,Open,Open") return Fail($"structure: corners {ssCorners.Count}, rules {ssRules}");
+            var ssKnee = ssCorners[CornerAt(ss, 0, 0, 800)];
+            var ssKneeMembers = string.Join(" ", ssKnee.Members.OrderBy(m => m.Member).Select(m => $"{m.Member}:{m.Place}"));
+            if (ssKneeMembers != "0:End 1:Start" || ssKnee.Top is not null || ssKnee.Cap is not null) return Fail($"structure: the knee is {ssKneeMembers}, {ssKnee}");
+            var ssM = ss.Members();
+            if (!SsAbs(ssM[0].Length, 820, 1e-9) || !SsAbs(ssM[2].Length, 820, 1e-9) || !SsAbs(ssM[1].Length, 1540, 1e-9)
+                || !SsAbs(ssM[1].Angles.Start, Math.PI / 4, 1e-12) || !SsAbs(ssM[1].Angles.End, Math.PI / 4, 1e-12))
+                return Fail($"structure: members {ssM[0]}, {ssM[1]}, {ssM[2]}");
+            using (var ssBeam = ss.Member(1))
+                if (!SsRel(ssBeam.Mass().Volume, SsHollow(40, 40, 3) * 1500, 1e-7)) return Fail($"structure: the beam's volume {ssBeam.Mass().Volume}");
+            var ssCut = ss.CutList();
+            var ssGroups = string.Join("; ", ssCut.Groups.Select(g => $"{string.Join(" ", g.Bodies.OrderBy(b => b))} {g.Tag}").OrderBy(x => x, StringComparer.Ordinal));
+            if (ssGroups != "0 2 column; 1 beam") return Fail($"structure cut list: {ssGroups}");
+        }
+        using (var ss = Portal())
+        {
+            int knee = CornerAt(ss, 0, 0, 800), foot = CornerAt(ss, 0, 0, 0), other = CornerAt(ss, 1500, 0, 800);
+            if (knee < 0 || foot < 0 || other < 0) return Fail($"structure: corners at {knee}, {foot}, {other}");
+            // The beam on top: it runs on to the column's far face, the column stops under it.
+            ss.SetCorner(knee, StructureRule.Butt, top: 1);
+            var ssM = ss.Members();
+            if (!SsAbs(ssM[0].Length, 780, 1e-9) || ssM[0].RestsOn.End != 1 || !SsAbs(ssM[1].Length, 1540, 1e-9) || !SsAbs(ssM[1].Angles.Start, 0, 1e-12))
+                return Fail($"structure butt: {ssM[0]}, {ssM[1]}");
+            if (ss.Corner(knee).Rule != StructureRule.Butt || ss.Corner(knee).Top != 1) return Fail($"structure butt: the knee reads {ss.Corner(knee)}");
+            // Square at the other knee: both stop square on the corner point.
+            ss.SetCorner(other, StructureRule.Square);
+            if (!SsAbs(ss.Info(1).Length, 1520, 1e-9) || !SsAbs(ss.Info(2).Length, 800, 1e-9)) return Fail($"structure square: {ss.Info(1)}, {ss.Info(2)}");
+            // A 6-thick cap under the left foot: the section's outline (outer radius 6) times 6.
+            ss.SetCorner(foot, StructureRule.EndCap, thickness: 6);
+            if (ss.Corner(foot).Cap != (6.0, 0.0, false) || ss.Corner(foot).Top is not null) return Fail($"structure end cap: the foot reads {ss.Corner(foot)}");
+            var ssBodies = ss.Bodies();
+            try
+            {
+                if (ssBodies.Count != 4 || !SsRel(ssBodies[3].Mass().Volume, 6 * (40 * 40 - (4 - Math.PI) * 36), 1e-7))
+                    return Fail($"structure end cap: {ssBodies.Count} bodies, the cap's volume {ssBodies[^1].Mass().Volume}");
+            }
+            finally { foreach (var b in ssBodies) b.Dispose(); }
+            if (!ss.CutList().Groups.Any(g => g.Tag == "end cap" && g.Bodies.SequenceEqual(new[] { 3 }))) return Fail("structure cut list: no end cap group of body 3");
+            // Refusals leave the system as it was.
+            var ssCapKnee = SsRefused(() => ss.SetCorner(knee, StructureRule.EndCap, thickness: 6));
+            if (!ssCapKnee.StartsWith("structure_set_corner: ")) return Fail($"structure set corner: a cap on the knee gave '{ssCapKnee}'");
+            var ssMiterFoot = SsRefused(() => ss.SetCorner(foot, StructureRule.Miter));
+            if (!ssMiterFoot.StartsWith("structure_set_corner: ")) return Fail($"structure set corner: a miter on the foot gave '{ssMiterFoot}'");
+            using (var ssShs = Profile.Section("SHS 40x40x3"))
+            {
+                var ssDot = SsRefused(() => ss.AddPoints(ssShs, new double[] { 5, 5, 5 }, new double[] { 5, 5, 5 }));
+                if (!ssDot.StartsWith("structure_add_points: ")) return Fail($"structure add points: a line of no length gave '{ssDot}'");
+                var z = (new double[] { 0, 0, 0 }, new double[] { 0, 0, 1 });
+                var ssParallel = SsRefused(() => ss.AddPlanes(ssShs, z, (new double[] { 0, 0, 9 }, new double[] { 0, 0, -1 }), z, z));
+                if (!ssParallel.StartsWith("structure_add_planes: ")) return Fail($"structure add planes: parallel planes gave '{ssParallel}'");
+            }
+            var ssPast = SsRefused(() => ss.Member(7).Dispose());
+            if (!ssPast.StartsWith("structure_member: ")) return Fail($"structure member: 7 gave '{ssPast}'");
+            var ssAfter = ss.Bodies();
+            var ssAfterCount = ssAfter.Count;
+            foreach (var b in ssAfter) b.Dispose();
+            if (ss.Count != 3 || ssAfterCount != 4) return Fail($"structure: {ss.Count} members and {ssAfterCount} bodies after the refusals");
+        }
+        // 2. nesting: on a grid of 1, a 100 x 50 part takes 101 x 51 cells: four across 420, four up 220
+        List<(int Sheet, double X0, double Y0, double X1, double Y1)> Boxes(Nest n, double w, double h) =>
+            n.Placements.Select(p =>
+            {
+                var corners = new[] { p.Apply(-w / 2, -h / 2), p.Apply(w / 2, -h / 2), p.Apply(-w / 2, h / 2), p.Apply(w / 2, h / 2) };
+                return (p.Sheet, corners.Min(c => c.X), corners.Min(c => c.Y), corners.Max(c => c.X), corners.Max(c => c.Y));
+            }).ToList();
+        bool Apart((int Sheet, double X0, double Y0, double X1, double Y1) a, (int Sheet, double X0, double Y0, double X1, double Y1) b, double gap) =>
+            a.Sheet != b.Sheet || a.X1 <= b.X0 - gap + 1e-9 || b.X1 <= a.X0 - gap + 1e-9 || a.Y1 <= b.Y0 - gap + 1e-9 || b.Y1 <= a.Y0 - gap + 1e-9;
+        using (var nsRect = Profile.Rect(100, 50))
+        {
+            var ns = Blacksmith.Nest(new[] { nsRect }, 420, 220, quantities: new[] { 20 }, maxSheets: 1, rotations: 1, resolution: 1);
+            if (ns.Placements.Count != 16 || ns.Sheets != 1 || !ns.Unplaced.SequenceEqual(new[] { (0, 16), (0, 17), (0, 18), (0, 19) }))
+                return Fail($"nest: {ns.Placements.Count} placed on {ns.Sheets} sheets, unplaced {string.Join(" ", ns.Unplaced)}");
+            if (!SsRel(ns.Utilisation, 16 * 5000.0 / (420 * 220), 1e-9) || ns.SheetUtilisation.Count != 1 || !SsRel(ns.SheetUtilisation[0], ns.Utilisation, 1e-12))
+                return Fail($"nest: utilisation {ns.Utilisation}, per sheet {string.Join(" ", ns.SheetUtilisation)}");
+            var nsBoxes = Boxes(ns, 100, 50);
+            foreach (var b in nsBoxes)
+                if (b.Sheet != 0 || b.X0 < -1e-9 || b.Y0 < -1e-9 || b.X1 > 420 + 1e-9 || b.Y1 > 220 + 1e-9) return Fail($"nest: a part off the sheet at {b}");
+            for (var i = 0; i < nsBoxes.Count; i++)
+                for (var j = 0; j < i; j++)
+                    if (!Apart(nsBoxes[i], nsBoxes[j], 0)) return Fail($"nest: parts {i} and {j} overlap");
+            var nsAgain = Blacksmith.Nest(new[] { nsRect }, 420, 220, quantities: new[] { 20 }, maxSheets: 1, rotations: 1, resolution: 1);
+            if (!nsAgain.Placements.SequenceEqual(ns.Placements) || !nsAgain.Unplaced.SequenceEqual(ns.Unplaced) || nsAgain.Utilisation != ns.Utilisation)
+                return Fail("nest: a second run gave another answer");
+            // Spacing and margin: with 10 apart and 10 in, three fit across, three up.
+            var nsSpaced = Blacksmith.Nest(new[] { nsRect }, 420, 220, quantities: new[] { 20 }, maxSheets: 1, rotations: 1, resolution: 1, spacing: 10, margin: 10);
+            if (nsSpaced.Placements.Count != 9) return Fail($"nest spaced: {nsSpaced.Placements.Count} placed");
+            var nsSpacedBoxes = Boxes(nsSpaced, 100, 50);
+            foreach (var b in nsSpacedBoxes)
+                if (b.X0 < 10 - 1e-9 || b.Y0 < 10 - 1e-9 || b.X1 > 410 + 1e-9 || b.Y1 > 210 + 1e-9) return Fail($"nest spaced: a part in the margin at {b}");
+            for (var i = 0; i < nsSpacedBoxes.Count; i++)
+                for (var j = 0; j < i; j++)
+                    if (!Apart(nsSpacedBoxes[i], nsSpacedBoxes[j], 10)) return Fail($"nest spaced: parts {i} and {j} closer than 10");
+            // No sheet limit: the rest open a second sheet.
+            var nsTwo = Blacksmith.Nest(new[] { nsRect }, 420, 220, quantities: new[] { 20 }, rotations: 1, resolution: 1);
+            if (nsTwo.Sheets != 2 || nsTwo.Unplaced.Count != 0 || nsTwo.Placements.Count != 20)
+                return Fail($"nest unlimited: {nsTwo.Placements.Count} placed on {nsTwo.Sheets} sheets, {nsTwo.Unplaced.Count} unplaced");
+        }
+        // A 205 sheet holds the ring alone; the square fits only in its hole.
+        using (var nsOuter = Profile.Rect(200, 200))
+        using (var nsInner = Profile.Rect(150, 150))
+        using (var nsRing = nsOuter.WithHole(nsInner))
+        using (var nsSquare = Profile.Rect(40, 40))
+        {
+            var ns = Blacksmith.Nest(new[] { nsSquare, nsRing }, 205, 205, maxSheets: 1, rotations: 1, resolution: 1);
+            if (ns.Placements.Count != 2 || ns.Unplaced.Count != 0 || ns.Placements[0].Part != 1 || ns.Placements[1].Part != 0)
+                return Fail($"nest hole: placed {string.Join(" ", ns.Placements.Select(p => p.Part))}, {ns.Unplaced.Count} unplaced");
+            var (r, q) = (ns.Placements[0].Transform, ns.Placements[1].Transform);
+            if (Math.Abs(q.C - r.C) > 75 - 20 + 1e-9 || Math.Abs(q.F - r.F) > 75 - 20 + 1e-9) return Fail($"nest hole: the square at {q} is not in the ring at {r}");
+            // Priority before area: the square first, and the ring no longer fits.
+            var nsFirst = Blacksmith.Nest(new[] { nsSquare, nsRing }, 205, 205, priorities: new[] { 1, 0 }, maxSheets: 1, rotations: 1, resolution: 1);
+            if (nsFirst.Placements[0].Part != 0 || !nsFirst.Unplaced.SequenceEqual(new[] { (1, 0) }))
+                return Fail($"nest priority: first {nsFirst.Placements[0].Part}, unplaced {string.Join(" ", nsFirst.Unplaced)}");
+            var nsNoTurn = SsRefused(() => Blacksmith.Nest(new[] { nsSquare }, 100, 100, rotations: 0));
+            if (!nsNoTurn.StartsWith("nest: ")) return Fail($"nest: rotations 0 gave '{nsNoTurn}'");
+            var nsMargin = SsRefused(() => Blacksmith.Nest(new[] { nsSquare }, 100, 100, margin: 60));
+            if (!nsMargin.StartsWith("nest: ")) return Fail($"nest: margin 60 gave '{nsMargin}'");
+            var nsCounts = SsRefused(() => Blacksmith.Nest(new[] { nsSquare }, 100, 100, quantities: new[] { 1, 2 }));
+            if (!nsCounts.Contains("quantities")) return Fail($"nest: two quantities for one profile gave '{nsCounts}'");
+        }
+        // 3. mesh silhouettes: the unit cube along its long diagonal, an open square face on
+        var slCorners = new List<double[]>();
+        foreach (var x in new[] { 0.0, 1.0 }) foreach (var y in new[] { 0.0, 1.0 }) foreach (var z in new[] { 0.0, 1.0 }) slCorners.Add(new[] { x, y, z });
+        var slTriangles = new uint[][]
+        {
+            new uint[] { 0, 1, 3 }, new uint[] { 0, 3, 2 }, new uint[] { 4, 6, 7 }, new uint[] { 4, 7, 5 }, new uint[] { 0, 4, 5 }, new uint[] { 0, 5, 1 },
+            new uint[] { 2, 3, 7 }, new uint[] { 2, 7, 6 }, new uint[] { 0, 2, 6 }, new uint[] { 0, 6, 4 }, new uint[] { 1, 5, 7 }, new uint[] { 1, 7, 3 },
+        };
+        void SlFree(List<Silhouette> rows) { foreach (var r in rows) r.Dispose(); }
+        using (var slCube = new TriangleMesh(slCorners.ToArray(), slTriangles))
+        {
+            // Along the long diagonal: the hexagon through the six corners off the diagonal.
+            var slRings = slCube.Silhouette(new double[] { 1, 1, 1 });
+            try
+            {
+                if (slRings.Count != 1 || !slRings[0].Closed) return Fail($"silhouette: {slRings.Count} chains along (1, 1, 1)");
+                var slPts = slRings[0].Points;
+                var slExpected = slCorners.Select(c => (c[0], c[1], c[2])).Where(c => c != (0.0, 0.0, 0.0) && c != (1.0, 1.0, 1.0)).OrderBy(c => c).ToList();
+                if (slPts.Length != 7 || slPts[0] != slPts[^1] || !slPts.Distinct().OrderBy(c => c).SequenceEqual(slExpected))
+                    return Fail($"silhouette: the hexagon is {string.Join(" ", slPts)}");
+            }
+            finally { SlFree(slRings); }
+            // Projected onto the plane through the origin square to the view: a regular hexagon of
+            // circumradius sqrt(2/3).
+            var slFlat = slCube.Silhouette(new double[] { 1, 1, 1 }, plane: (new double[] { 0, 0, 0 }, new double[] { 1, 1, 1 }));
+            try
+            {
+                foreach (var p in slFlat[0].Points)
+                    if (!SsAbs(p.X + p.Y + p.Z, 0, 1e-12) || !SsAbs(Math.Sqrt(p.X * p.X + p.Y * p.Y + p.Z * p.Z), Math.Sqrt(2.0 / 3), 1e-12))
+                        return Fail($"silhouette: a projected corner at {p}");
+            }
+            finally { SlFree(slFlat); }
+            // From an eye above the top face: the top square (the sides lean away).
+            var slTop = slCube.SilhouetteFrom(new double[] { 0.5, 0.5, 10 });
+            try
+            {
+                if (slTop.Count != 1 || slTop[0].Points.Any(p => p.Z != 1.0)) return Fail($"silhouette: from above {slTop.Count} chains");
+            }
+            finally { SlFree(slTop); }
+            var slZero = SsRefused(() => SlFree(slCube.Silhouette(new double[] { 0, 0, 0 })));
+            if (!slZero.StartsWith("mesh_silhouette: ")) return Fail($"silhouette: a zero direction gave '{slZero}'");
+            var slInPlane = SsRefused(() => SlFree(slCube.Silhouette(new double[] { 1, 0, 0 }, plane: (new double[] { 0, 0, 0 }, new double[] { 0, 0, 1 }))));
+            if (!slInPlane.StartsWith("mesh_silhouette: ")) return Fail($"silhouette: a view in the plane gave '{slInPlane}'");
+        }
+        using (var slSheet = new TriangleMesh(new double[] { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0 }, new uint[] { 0, 1, 2, 0, 2, 3 }))
+        {
+            // An open sheet seen face on: its rim, or nothing without it.
+            var slRim = slSheet.Silhouette(new double[] { 0, 0, -1 });
+            try
+            {
+                if (slRim.Count != 1 || !slRim[0].Closed || slRim[0].Points.Length != 5) return Fail($"silhouette: the sheet's rim is {slRim.Count} chains");
+            }
+            finally { SlFree(slRim); }
+            var slNone = slSheet.Silhouette(new double[] { 0, 0, -1 }, boundary: false);
+            if (slNone.Count != 0) { SlFree(slNone); return Fail($"silhouette: {slNone.Count} chains without the rim"); }
+        }
+        Console.WriteLine("structure: a portal of 3 members (points, sketch line, edge), 4 corners, butt/square/end cap, cut list; nest: 16 of 20 on one sheet, 2 sheets unlimited, a part in a hole, priority; silhouette: a cube's hexagon, an open sheet's rim; refusals");
     }
     // 5. containment, one-shot and classifier
     using (var box = Solid.Cuboid(2, 3, 4))
@@ -8337,7 +10865,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         if (!Within(c.Distance, 2 * Math.Sqrt(2) - 1, 2e-3)) return Fail($"closest: the box and ball read {c}");
         if (c.KindA != "edge" || c.EdgeA is null || c.KindB != "face" || c.EdgeB is not null) return Fail($"closest: the box and ball name {c}");
         using var edgeRounded = box.Fillet(new[] { (int)c.EdgeA.Value }, 0.2);
-        if (edgeRounded.Faces != box.Faces + 1) return Fail($"closest: filleting the named edge gave {edgeRounded.Faces} faces from {box.Faces}");
+        if (edgeRounded.FaceCount != box.FaceCount + 1) return Fail($"closest: filleting the named edge gave {edgeRounded.FaceCount} faces from {box.FaceCount}");
     }
     // 10. closest errors
     using (var s1 = Solid.Sphere(1))
@@ -8397,7 +10925,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!Refused(() => cube.ClosestPoint(new double[] { 0, 0, 0 }, null, tol)).StartsWith("closest_point: ")) return Fail($"closest_point: tolerance {tol} is not refused");
         if (!Refused(() => cube.ClosestPoint(new[] { double.NaN, 0, 0 })).StartsWith("closest_point: ")) return Fail("closest_point: a NaN point is not refused");
         // 4. one face alone, and the refusals of the face and edge calls
-        var top = Enumerable.Range(0, cube.Faces).First(f => cube.FaceRef(f)[6] > 0.5);
+        var top = Enumerable.Range(0, cube.FaceCount).First(f => cube.FaceRef(f)[6] > 0.5);
         var fromTop = cube.FaceClosestPoint(top, new double[] { 20, 0, 0 });
         if (!Near(fromTop.Point, new double[] { 5, 0, 5 }, 1e-9) || !Within(fromTop.Distance, 15.811388300841896, 1e-9) || fromTop.Kind != "edge" || !fromTop.Refined)
             return Fail($"face_closest_point: past the top face reads {fromTop}");
@@ -8740,6 +11268,195 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
     }
     Console.WriteLine("closest points against a triangle mesh: face, edge, vertex, crossing, max distance, solid's mesh and nearest object read back");
 }
+// Mesh repair: the unit cube missing its top checked, filled, repaired, shelled and smoothed;
+// two crossing triangles' self-intersection; the refusals, exactly (the C test mesh_repair.rs's
+// figures).
+{
+    string Refused(Action act)
+    {
+        try { act(); return "(no exception)"; }
+        catch (BuildException e) { return e.Message; }
+    }
+    double MeshVolume(TriangleMesh m)
+    {
+        var p = m.Positions();
+        var t = m.Indices();
+        var v = 0.0;
+        for (var i = 0; i < t.Length; i += 3)
+        {
+            double[] a = { p[3 * t[i]], p[3 * t[i] + 1], p[3 * t[i] + 2] };
+            double[] b = { p[3 * t[i + 1]], p[3 * t[i + 1] + 1], p[3 * t[i + 1] + 2] };
+            double[] c = { p[3 * t[i + 2]], p[3 * t[i + 2] + 1], p[3 * t[i + 2] + 2] };
+            v += a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
+        }
+        return v / 6;
+    }
+    double[] cubePositions = { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1 };
+    uint[] cubeIndices = { 0, 2, 1, 0, 3, 2, 0, 1, 5, 0, 5, 4, 3, 7, 6, 3, 6, 2, 0, 4, 7, 0, 7, 3, 1, 2, 6, 1, 6, 5 };
+    using (var open = new TriangleMesh(cubePositions, cubeIndices))
+    {
+        if (!open.Positions().SequenceEqual(cubePositions) || !open.Indices().SequenceEqual(cubeIndices))
+            return Fail("triangle mesh: positions or indices do not read back");
+        var check = open.Check();
+        if (check != new MeshCheck(8, 10, 0, 0, 0, 4, 1, 0, 0, 1, false, true)) return Fail($"triangle mesh check: the open cube reads {check}");
+        var (closed, filled) = open.HolesFilled();
+        using (closed)
+        {
+            var c = closed.Check();
+            if (filled != 1 || !c.Closed || !c.Oriented || c.BoundaryEdges != 0 || Math.Abs(MeshVolume(closed) - 1) > 1e-9)
+                return Fail($"triangle mesh holes_filled: {filled} filled, {c}, volume {MeshVolume(closed)}");
+            var (repaired, report) = closed.Repaired();
+            using (repaired)
+            {
+                if (report != new MeshRepairReport(0, 0, 0, 0, 0) || repaired.TriangleCount != 12)
+                    return Fail($"triangle mesh repaired: {report}, {repaired.TriangleCount} triangles");
+            }
+            using (var shell = closed.Shelled(0.1, MeshShellDirection.Inside))
+            {
+                var s = shell.Check();
+                if (!s.Closed || s.Components != 2 || Math.Abs(MeshVolume(shell) - 0.488) > 1e-9)
+                    return Fail($"triangle mesh shelled: {s}, volume {MeshVolume(shell)}");
+                if (shell.SelfIntersections().Count != 0) return Fail("triangle mesh self_intersections: the shelled cube crosses itself");
+            }
+            using (var smooth = closed.Smoothed(2, 0.5, MeshSmoothMethod.Taubin, false))
+                if (smooth.VertexCount != closed.VertexCount || smooth.TriangleCount != closed.TriangleCount)
+                    return Fail($"triangle mesh smoothed: {smooth}");
+        }
+        var bad = Refused(() => open.Smoothed(1, 0.5, (MeshSmoothMethod)7, true));
+        if (bad != "triangle_mesh_smooth: method 7 is neither 0 (Laplacian) nor 1 (Taubin)") return Fail($"triangle mesh smoothed: method 7 gave '{bad}'");
+        bad = Refused(() => open.Shelled(0, MeshShellDirection.Inside));
+        if (bad != "triangle_mesh_shell: thickness is not positive and finite") return Fail($"triangle mesh shelled: 0 gave '{bad}'");
+        bad = Refused(() => open.Repaired(-1));
+        if (bad != "triangle_mesh_repair: weld_tolerance is negative or infinite") return Fail($"triangle mesh repaired: -1 gave '{bad}'");
+    }
+    using (var crossing = new TriangleMesh(new double[] { 0, 0, 0, 2, 0, 0, 0, 2, 0, 0.5, 0.5, -1, 0.5, 0.5, 1, 1.5, 1.5, 0 }, new uint[] { 0, 1, 2, 3, 4, 5 }))
+    {
+        var hits = crossing.SelfIntersections();
+        if (hits.Count != 1 || hits[0].A != 0 || hits[0].B != 1 || hits[0].Overlap)
+            return Fail($"triangle mesh self_intersections: {hits.Count} pairs");
+        var ends = new[] { hits[0].P, hits[0].Q }.OrderBy(e => e[0]).ToArray();
+        if (!Near(ends[0], new[] { 0.5, 0.5, 0 }, 1e-9) || !Near(ends[1], new[] { 1.0, 1, 0 }, 1e-9))
+            return Fail($"triangle mesh self_intersections: the segment reads {string.Join(",", hits[0].P)} - {string.Join(",", hits[0].Q)}");
+    }
+    Console.WriteLine("mesh repair: check, holes filled, repaired, shelled, smoothed, self-intersections and refusals read back");
+}
+// mesh_toolbox: primitives, booleans, editing, evaluation and unwrap on the triangle mesh, at parity
+// with Python's mesh toolbox test (every figure exact).
+{
+    string Refused(Action act)
+    {
+        try { act(); return "(no exception)"; }
+        catch (BuildException e) { return e.Message; }
+    }
+    (double[] A, double[] B, double[] C) Corners(double[] p, uint[] t, int i) => (
+        new[] { p[3 * t[i]], p[3 * t[i] + 1], p[3 * t[i] + 2] },
+        new[] { p[3 * t[i + 1]], p[3 * t[i + 1] + 1], p[3 * t[i + 1] + 2] },
+        new[] { p[3 * t[i + 2]], p[3 * t[i + 2] + 1], p[3 * t[i + 2] + 2] });
+    double[] Cross(double[] u, double[] v) => new[] { u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0] };
+    double[] Sub(double[] u, double[] v) => new[] { u[0] - v[0], u[1] - v[1], u[2] - v[2] };
+    double MtVolume(TriangleMesh m)
+    {
+        var p = m.Positions();
+        var t = m.Indices();
+        var v = 0.0;
+        for (var i = 0; i < t.Length; i += 3)
+        {
+            var (a, b, c) = Corners(p, t, i);
+            var x = Cross(b, c);
+            v += a[0] * x[0] + a[1] * x[1] + a[2] * x[2];
+        }
+        return v / 6;
+    }
+    double Area(TriangleMesh m)
+    {
+        var p = m.Positions();
+        var t = m.Indices();
+        var s = 0.0;
+        for (var i = 0; i < t.Length; i += 3)
+        {
+            var (a, b, c) = Corners(p, t, i);
+            var x = Cross(Sub(b, a), Sub(c, a));
+            s += Math.Sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) / 2;
+        }
+        return s;
+    }
+
+    // 1. booleans and split of two overlapping unit boxes
+    using var a = TriangleMesh.Box(new double[] { 0, 0, 0 }, new double[] { 1, 1, 1 });
+    using var b = TriangleMesh.Box(new double[] { 0.5, 0.5, 0.5 }, new double[] { 1.5, 1.5, 1.5 });
+    using (var u = a.Union(b)) if (Math.Abs(MtVolume(u) - 1.875) > 1e-9) return Fail($"mesh_toolbox: union volume {MtVolume(u)}");
+    using (var d = a.Difference(b)) if (Math.Abs(MtVolume(d) - 0.875) > 1e-9) return Fail($"mesh_toolbox: difference volume {MtVolume(d)}");
+    using (var x = a.Intersection(b)) if (Math.Abs(MtVolume(x) - 0.125) > 1e-9) return Fail($"mesh_toolbox: intersection volume {MtVolume(x)}");
+    {
+        var (outside, inside) = a.Split(b);
+        using (outside)
+        using (inside)
+        {
+            if (outside is null || inside is null) return Fail("mesh_toolbox: split lost a part");
+            if (Math.Abs(MtVolume(outside) - 0.875) > 1e-9 || Math.Abs(MtVolume(inside) - 0.125) > 1e-9)
+                return Fail($"mesh_toolbox: split volumes {MtVolume(outside)}, {MtVolume(inside)}");
+        }
+    }
+    // 2. a box far away: the split keeps the whole, the intersection is refused
+    using var far = TriangleMesh.Box(new double[] { 5, 5, 5 }, new double[] { 6, 6, 6 });
+    {
+        var (outside, inside) = a.Split(far);
+        using (outside)
+        using (inside)
+        {
+            if (outside is null || inside is not null || Math.Abs(MtVolume(outside) - 1.0) > 1e-9)
+                return Fail($"mesh_toolbox: split apart gave {outside}, {inside}");
+        }
+    }
+    var empty = Refused(() => a.Intersection(far).Dispose());
+    if (!empty.StartsWith("triangle_mesh_boolean: the result is empty")) return Fail($"mesh_toolbox: apart intersection refused as '{empty}'");
+    // 3. containment
+    if (a.Contains(new[] { 0.5, 0.5, 0.5 }) != "inside" || a.Contains(new[] { 1.5, 0.5, 0.5 }) != "outside") return Fail("mesh_toolbox: contains");
+    // 4. primitives
+    using (var ico = TriangleMesh.IcoSphere(new double[] { 0, 0, 0 }, 1, 2))
+        if (ico.TriangleCount != 320) return Fail($"mesh_toolbox: ico_sphere has {ico.TriangleCount} triangles");
+    using (var quad = TriangleMesh.QuadSphere(new double[] { 0, 0, 0 }, 1, 3))
+        if (quad.TriangleCount != 108) return Fail($"mesh_toolbox: quad_sphere has {quad.TriangleCount} triangles");
+    using (var cyl = TriangleMesh.Cylinder(new double[] { 0, 0, 0 }, new double[] { 0, 0, 2 }, 1, 8))
+        if (Math.Abs(MtVolume(cyl) - 8 * Math.Sqrt(0.5)) > 1e-9) return Fail($"mesh_toolbox: cylinder volume {MtVolume(cyl)}");
+    // 5. a square with a square hole
+    using (var holed = TriangleMesh.FromPolylines(
+        new[] { new double[] { 0, 0, 0 }, new double[] { 1, 0, 0 }, new double[] { 1, 1, 0 }, new double[] { 0, 1, 0 } },
+        new[] { new[] { new[] { 0.25, 0.25, 0 }, new[] { 0.25, 0.75, 0 }, new[] { 0.75, 0.75, 0 }, new[] { 0.75, 0.25, 0 } } }))
+    {
+        if (holed.VertexCount != 8 || holed.TriangleCount != 8 || Math.Abs(Area(holed) - 0.75) > 1e-12)
+            return Fail($"mesh_toolbox: from_polylines {holed}, area {Area(holed)}");
+    }
+    // 6. a pipe along a straight curve
+    using (var axis = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (0, 0, 4) }, 1))
+    using (var pipe = TriangleMesh.Pipe(axis, 1, 8))
+        if (Math.Abs(MtVolume(pipe) - 16 * Math.Sqrt(0.5)) > 1e-9) return Fail($"mesh_toolbox: pipe volume {MtVolume(pipe)}");
+    // 7. editing, evaluation and unwrap on a 2-cube
+    using var cube = TriangleMesh.Box(new double[] { 0, 0, 0 }, new double[] { 2, 2, 2 });
+    using (var sub = cube.Subdivided(1, smooth: false))
+        if (sub.TriangleCount != 48 || Math.Abs(MtVolume(sub) - 8) > 1e-9) return Fail($"mesh_toolbox: subdivided {sub}, volume {MtVolume(sub)}");
+    using (var loose = cube.Unwelded())
+        if (loose.VertexCount != 36) return Fail($"mesh_toolbox: unwelded has {loose.VertexCount} vertices");
+    var (collapsedMesh, collapsed) = cube.CollapsedShortEdges(0.1);
+    using (collapsedMesh) if (collapsed != 0) return Fail($"mesh_toolbox: {collapsed} short edges collapsed");
+    var (healedMesh, healed) = cube.NakedEdgesHealed(0.1);
+    using (healedMesh) if (healed != 0) return Fail($"mesh_toolbox: {healed} naked edges healed");
+    var firstVertex = cube.Indices()[0];
+    var positions = cube.Positions();
+    var at = cube.PointAt(0, new double[] { 1, 0, 0 });
+    if (!Near(at, new[] { positions[3 * firstVertex], positions[3 * firstVertex + 1], positions[3 * firstVertex + 2] }, 0))
+        return Fail($"mesh_toolbox: point_at {string.Join(",", at)}");
+    var normal = cube.NormalAt(0, new double[] { 1, 1, 1 });
+    if (Math.Abs(Math.Sqrt(normal.Sum(c => c * c)) - 1) > 1e-12) return Fail($"mesh_toolbox: normal_at {string.Join(",", normal)}");
+    var unwrap = cube.Unwrapped();
+    if (unwrap.ChartCount != 6 || unwrap.Charts.Length != 12 || unwrap.Charts.Any(c => c >= 6) || unwrap.Uvs.Length != 72
+        || unwrap.Uvs.Any(v => v < 0 || v > 1))
+        return Fail($"mesh_toolbox: unwrapped {unwrap.ChartCount} charts, {unwrap.Charts.Length} entries");
+    // 8. a zero offset is refused
+    var zero = Refused(() => cube.Offset(0).Dispose());
+    if (!zero.StartsWith("triangle_mesh_offset: ")) return Fail($"mesh_toolbox: offset 0 refused as '{zero}'");
+    Console.WriteLine($"mesh toolbox: booleans, split, contains, primitives, polylines, pipe, editing, evaluation and unwrap ({unwrap.ChartCount} charts) read back");
+}
 // Closest points against an untrimmed NURBS surface: Python's test_a_surface_point_names_its_boundary_and_normal_in_closed_form
 // .. test_the_nearest_object_to_a_curve_takes_a_nurbs_surface, every figure a closed form written out
 // here (surface closest points P3), at the origin and shifted far out. The sheet is 2 x 2 points of
@@ -8839,7 +11556,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
     using (var own = surfaceSheet.FaceSurface(0))
     {
         if (wide.Domain != ((5.0, 9.0), (-1.0, 1.0))) return Fail($"nurbs surface: the knots read {wide.Domain}");
-        if (surfaceSheet.Faces != 1 || own.Domain != ((0.0, 1.0), (0.0, 1.0))) return Fail($"nurbs surface to_sheet: {surfaceSheet.Faces} faces over {own.Domain}");
+        if (surfaceSheet.FaceCount != 1 || own.Domain != ((0.0, 1.0), (0.0, 1.0))) return Fail($"nurbs surface to_sheet: {surfaceSheet.FaceCount} faces over {own.Domain}");
     }
     var badCount = Refused(() => new NurbsSurface(new[] { (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0) }, (2, 3), 1, 1));
     if (badCount != "nurbs_surface_new: 2 x 3 points take 18 numbers, got 12") return Fail($"nurbs surface: a bad grid count gave '{badCount}'");
@@ -8911,13 +11628,1086 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
 // System.Text.Json; Python's document tests, every assert this shape can make.
 if (InspectChecks() is string inspectWhy) return Fail(inspectWhy);
 if (NurbsToolboxChecks() is string toolboxWhy) return Fail(toolboxWhy);
+if (EquationCurvesChecks() is string equationWhy) return Fail(equationWhy);
+if (EquationSolidsChecks() is string equationSolidsWhy) return Fail(equationSolidsWhy);
+if (PartingChecks() is string partingWhy) return Fail(partingWhy);
+if (FaceGeometryReferencesChecks() is string faceGeometryWhy) return Fail(faceGeometryWhy);
+if (TopologyBuilderChecks() is string topologyBuilderWhy) return Fail(topologyBuilderWhy);
+if (TopologyWalkChecks() is string topologyWalkWhy) return Fail(topologyWalkWhy);
+if (FacesMassChecks() is string facesMassWhy) return Fail(facesMassWhy);
 if (DocumentChecks() is string documentWhy) return Fail(documentWhy);
+// Shape customisation, the healing pipeline, placements made rigid, the assembly editor, heal
+// on open and scaled placements baked: Python's TestShapeCustom, test_heal_on_open and
+// test_a_scaled_placement_is_baked_into_the_geometry.
+if (ShapeCustomChecks(sampleRoot) is string shapeCustomWhy) return Fail(shapeCustomWhy);
+// Queries: the shared fixture, the terminals, the verbs that take a query, the builder's JSON and refusals.
+if (QueryTests.Run(out var queryChecks) is string queryWhy) return Fail(queryWhy);
+Console.WriteLine($"queries: {queryChecks} checks");
+// Assembly mass by the parallel-axis theorem, the unit API and the rollback marker: Python's
+// test_assembly_mass_properties_*, test_units_* and test_document_rollback_marker.
+if (MassUnitsRollbackChecks() is string massUnitsWhy) return Fail(massUnitsWhy);
+// Part properties, the bill of materials and physical materials: Python's
+// test_part_properties_*, test_assembly_properties_and_bom and test_materials_*.
+if (PropertiesBomMaterialsChecks() is string propertiesWhy) return Fail(propertiesWhy);
+if (DrawingViewsChecks() is string drawingViewsWhy) return Fail(drawingViewsWhy);
+if (DrawingCompletionChecks() is string drawingCompletionWhy) return Fail(drawingCompletionWhy);
+if (CurveMeshExtrasChecks() is string curveMeshExtrasWhy) return Fail(curveMeshExtrasWhy);
+if (SurfaceContinuityChecks() is string surfaceContinuityWhy) return Fail(surfaceContinuityWhy);
+if (RecognizeProjectSampleHatchChecks() is string recognizeWhy) return Fail(recognizeWhy);
 return 0;
 
+// Curve recognition and degree reduction, points projected onto solids and meshes, mesh sampling and
+// profile hatch lines: Python's test_nurbs_curve_recognize_and_reduce_degree,
+// test_points_projected_onto_solids_and_meshes and test_mesh_sample_points_and_profile_hatch_lines.
+static string? RecognizeProjectSampleHatchChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Close(double a, double b) => Math.Abs(a - b) <= 1e-9 * Math.Max(1.0, Math.Abs(b));
+    const string what = "recognize_project_sample_hatch";
+
+    var h = Math.Sqrt(0.5);
+    using (var arc = new NurbsCurve(new[] { (2.0, 0.0, 0.0), (2.0, 2.0, 0.0), (0.0, 2.0, 0.0) }, 2, new[] { 1, h, 1 }))
+    {
+        var r = arc.Recognize(1e-9);
+        if (r.Kind != "arc" || !Close(r.Radius, 2) || !Close(r.Normal.Z, 1) || !Close(r.Angles.A1 - r.Angles.A0, Math.PI / 2))
+            return $"{what}: quarter arc recognised as {r}";
+        if (r.Plane is not { } plane || !Close(Math.Abs(plane.Normal.Z), 1)) return $"{what}: quarter arc plane {r.Plane}";
+    }
+    using (var line = new NurbsCurve(new[] { (0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (2.0, 0.0, 0.0), (3.0, 0.0, 0.0) }, 3))
+    {
+        var r = line.Recognize(1e-9);
+        if (r.Kind != "line" || !Close(r.Radius, 3)) return $"{what}: straight cubic recognised as {r}";
+    }
+    using (var free = new NurbsCurve(new[] { (0.0, 0.0, 0.0), (1.0, 2.0, 0.0), (2.0, -1.0, 1.0), (3.0, 0.0, 0.0) }, 3))
+    {
+        var r = free.Recognize(1e-6);
+        if (r.Kind != "none" || r.Deviation is not null || r.Plane is not null) return $"{what}: free cubic recognised as {r}";
+    }
+    using (var cubic = new NurbsCurve(new[] { (0.0, 0.0, 0.0), (2.0 / 3, 4.0 / 3, 0.0), (5.0 / 3, 4.0 / 3, 1.0 / 3), (3.0, 0.0, 1.0) }, 3))
+    {
+        using var q = cubic.ReduceDegree(2, 1e-9);
+        if (q.Degree != 2 || q.FitError is not double fit || fit >= 1e-9) return $"{what}: reduce_degree(2) gave degree {q.Degree}, fit {q.FitError}";
+        var same = Refused(() => cubic.ReduceDegree(3, 1e-9).Dispose());
+        if (!same.StartsWith("nurbs_curve_reduce_degree")) return $"{what}: reduce_degree(3) gave '{same}'";
+    }
+
+    using (var cube = Solid.Cuboid(2, 2, 2))
+    {
+        var hits = Blacksmith.ProjectPointsToSolids(new[] { cube }, new[] { (0.0, 0.0, 10.0), (5.0, 5.0, 10.0) }, (0, 0, -1));
+        if (hits.Count != 2 || hits.Any(p => p.Index != 0)) return $"{what}: project_points_to_solids {string.Join(", ", hits)}";
+        if (!Close(hits[0].T, 9) || !Close(hits[0].Point.Z, 1) || !Close(hits[1].T, 11) || !Close(hits[1].Point.Z, -1))
+            return $"{what}: project_points_to_solids {string.Join(", ", hits)}";
+        var zero = Refused(() => Blacksmith.ProjectPointsToSolids(new[] { cube }, new[] { (0.0, 0.0, 10.0) }, (0, 0, 0)));
+        if (!zero.StartsWith("project_points_to_solids")) return $"{what}: a zero direction gave '{zero}'";
+    }
+    using var square = new TriangleMesh(new double[] { 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0 }, new uint[] { 0, 1, 2, 0, 2, 3 });
+    var meshHits = Blacksmith.ProjectPointsToMeshes(new[] { square }, new[] { (0.25, 0.5, 5.0) }, (0, 0, 1));
+    if (meshHits.Count != 1 || meshHits[0].Target != 0 || !Close(meshHits[0].T, -5)) return $"{what}: project_points_to_meshes {string.Join(", ", meshHits)}";
+
+    var pts = square.SamplePoints(50, 7);
+    if (pts.Count != 50 || !pts.SequenceEqual(square.SamplePoints(50, 7))) return $"{what}: sample_points not 50 repeatable points";
+    if (pts.Any(p => p.Point.X < 0 || p.Point.X > 1 || p.Point.Y < 0 || p.Point.Y > 1 || (p.Triangle != 0 && p.Triangle != 1)))
+        return $"{what}: a sample off the square: {string.Join(", ", pts)}";
+    using (var rect = Profile.Rect(10, 10))
+    {
+        var lines = rect.HatchLines("ANSI31");
+        if (lines.Count <= 3) return $"{what}: ANSI31 hatch of a 10 square gave {lines.Count} segments";
+        var nope = Refused(() => rect.HatchLines("NOPE"));
+        if (!nope.StartsWith("profile_hatch_lines")) return $"{what}: pattern NOPE gave '{nope}'";
+    }
+    Console.WriteLine($"{what}: arc/line/none recognised, cubic reduced to 2, 2 solid + 1 mesh projections, 50 samples, ANSI31 hatch");
+    return null;
+}
+
+// Guided patch, matched loft and network, face curvature, slope, deviation, tangent plane at an
+// edge, dk/ds: Python's test_n_sided_patch_guided_*, test_a_loft_matched_*, test_face_curvature_*,
+// test_face_slope_deviation_* and test_curvature_rate_*. Null when every one passes.
+static string? SurfaceContinuityChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Close(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+    int FaceOfKind(Solid s, string kind) => Enumerable.Range(0, s.FaceCount).First(f => s.FaceKind(f) == kind);
+
+    // 1. the cylinder r=10 h=30: curvature, its map, slope, points and faces deviation, a rim's plane
+    using (var can = Solid.Cylinder(10, 30))
+    {
+        var wall = FaceOfKind(can, "cylinder");
+        var k = can.FaceCurvatureAt(wall, (20, 0, 12));
+        if (!Close(k.Max, 0.1, 1e-9) || !Close(k.Min, 0, 1e-9) || !Close(k.Mean, 0.05, 1e-9) || !Close(k.Point.X, 10, 1e-9))
+            return $"face_curvature_at: the wall reads {k}";
+        var m = can.FaceCurvatureMap(wall, 0);
+        if (!Close(m.Max.Min, 0.1, 1e-9) || !Close(m.Max.Max, 0.1, 1e-9) || !Close(m.Radius, 10, 1e-9) || m.Samples <= 0)
+            return $"face_curvature_map: the wall reads {m}";
+        var sl = can.FaceSlope(wall, (0, 0, 1));
+        if (!Close(sl.Angle.Min, Math.PI / 2, 1e-9) || !Close(sl.Angle.Max, Math.PI / 2, 1e-9)) return $"face_slope: the wall reads {sl}";
+        var d = can.PointsDeviation(wall, new[] { (10.5, 0.0, 5.0), (0.0, 9.5, 10.0) }, 0.1);
+        if (d.Count != 2 || d.Within != 0 || !Close(d.High, 0.5, 1e-9) || !Close(d.Low, -0.5, 1e-9)) return $"points_deviation: {d}";
+        using var wider = Solid.Cylinder(10.25, 30);
+        var g = can.FacesDeviation(wall, wider, FaceOfKind(wider, "cylinder"), 8);
+        if (!Close(g.Max, 0.25, 1e-9) || !Close(g.High, -0.25, 1e-9) || g.Angle > 1e-9) return $"faces_deviation: {g}";
+        EdgeTangentPlane? plane = null;
+        foreach (var e in can.EdgeRows)
+        {
+            try { plane = can.FaceTangentPlaneAtEdge(wall, e); break; }
+            catch (BuildException) { }
+        }
+        if (plane is null) return "face_tangent_plane_at_edge: no rim of the wall";
+        if (Math.Abs(plane.Normal.Z) > 1e-9 || Math.Abs(plane.Tangent.Z) > 1e-9 || !Close(Math.Abs(plane.Inward.Z), 1, 1e-9))
+            return $"face_tangent_plane_at_edge: {plane}";
+        if (!Refused(() => can.FaceSlope(wall, (0, 0, 0))).StartsWith("face_slope: ")) return "face_slope: a zero direction is not refused";
+        if (!Refused(() => can.PointsDeviation(wall, Array.Empty<(double, double, double)>())).StartsWith("points_deviation: "))
+            return "points_deviation: no points is not refused";
+    }
+
+    // 2. the torus (40, 10) at its outside
+    using (var ring = Solid.Torus(40, 10))
+    {
+        var outer = ring.FaceCurvatureAt(FaceOfKind(ring, "torus"), (60, 0, 0));
+        if (!Close(outer.Max, 0.1, 1e-9) || !Close(outer.Min, 1.0 / 50, 1e-9) || !Close(outer.Gaussian, 1.0 / 500, 1e-12))
+            return $"face_curvature_at: the torus reads {outer}";
+        if (!Refused(() => ring.FaceCurvatureAt(99, (0, 0, 0))).StartsWith("face_curvature_at: ")) return "face_curvature_at: face 99 is not refused";
+    }
+
+    // 3. dk/ds of y = x^2 at x = 0.5
+    using (var parabola = new NurbsCurve(new[] { (-1.0, 1.0, 0.0), (0.0, -1.0, 0.0), (1.0, 1.0, 0.0) }, 2))
+    {
+        var rate = parabola.CurvatureDerivative(0.75);
+        if (!Close(rate, -1.5, 1e-9)) return $"nurbs_curve_curvature_derivative: y = x^2 reads {rate}";
+        if (!Refused(() => parabola.CurvatureDerivative(99)).StartsWith("nurbs_curve_curvature_derivative: ")) return "curvature_derivative: 99 is not refused";
+    }
+
+    // 4. a loft matched at G2 to a sphere r=50
+    using (var ball = Solid.Sphere(50))
+    {
+        var face = FaceOfKind(ball, "sphere");
+        NurbsCurve Arc(double r, double z) =>
+            NurbsCurve.Through(Enumerable.Range(0, 25).Select(i => 2 * Math.PI / 3 * i / 24).Select(a => (r * Math.Cos(a), r * Math.Sin(a), z)));
+        var lat = Math.PI / 6;
+        var sections = new[] { Arc(50 * Math.Cos(lat), 50 * Math.Sin(lat)), Arc(28, 62), Arc(16, 85) };
+        using (var sheet = Solid.LoftMatched(sections, new FaceMatch(ball, face, 2)))
+        {
+            var start = sheet.MatchReport![0];
+            var end = sheet.MatchReport[1];
+            if (start.Gap >= 0.01 || start.Angle >= Math.PI / 1800 || start.Curvature >= 0.002) return $"loft_matched: the start reads {start}";
+            if (end.Samples != 0) return $"loft_matched: the free end reads {end}";
+        }
+        using (var free = Solid.LoftMatched(sections))
+            if (free.MatchReport!.Any(c => c.Samples != 0)) return "loft_matched: a free loft has matched ends";
+        if (!Refused(() => Solid.LoftMatched(sections, (ball, 99)).Dispose()).StartsWith("loft_matched: ")) return "loft_matched: face 99 is not refused";
+        foreach (var c in sections) c.Dispose();
+    }
+
+    // 5. a network matched to a cylinder r=40 along its first u curve
+    using (var can = Solid.Cylinder(40, 100))
+    {
+        var face = FaceOfKind(can, "cylinder");
+        double X(double y) => Math.Sqrt(40 * 40 - y * y);
+        var heights = new[] { 10.0, 50.0, 90.0 };
+        var vCurves = heights.Select(h => NurbsCurve.Through(Enumerable.Range(0, 9).Select(i => 25.0 * i / 8).Select(y => (X(y), y, h)))).ToArray();
+        var uCurves = new[] { 0.0, 12.5, 25.0 }.Select(y => NurbsCurve.Through(heights.Select(h => (X(y), y, h)), 2)).ToArray();
+        using (var sheet = Solid.NetworkSurfaceMatched(uCurves, vCurves, new FaceMatch?[] { new(can, face, 2) }, 1e-6))
+        {
+            var side = sheet.MatchReport![0];
+            if (side.Gap >= 0.01 || side.Angle >= Math.PI / 1800 || side.Curvature >= 0.1 / 40) return $"network_surface_matched: {side}";
+            if (sheet.MatchReport.Count != 4 || sheet.MatchReport.Skip(1).Any(c => c.Samples != 0) || sheet.SheetError is not < 0.01)
+                return $"network_surface_matched: the free sides or sheet error {sheet.SheetError}";
+        }
+        foreach (var c in uCurves.Concat(vCurves)) c.Dispose();
+    }
+
+    // 6. the guided patch through a point and a curve; the plain patch's report carries Guides 0
+    {
+        var corners = Enumerable.Range(0, 5).Select(k => 2 * Math.PI * k / 5 + 0.1 * Math.Sin(3 * k)).Select(a => (Math.Cos(a), Math.Sin(a), 0.0)).ToArray();
+        (double, double, double) Out((double X, double Y, double Z) p) => (1.6 * p.X, 1.6 * p.Y, 0.0);
+        var curves = new List<NurbsCurve>();
+        var strips = Enumerable.Range(0, 5).Select(i =>
+        {
+            var inner = new NurbsCurve(new[] { corners[i], corners[(i + 1) % 5] }, 1);
+            var outer = new NurbsCurve(new[] { Out(corners[i]), Out(corners[(i + 1) % 5]) }, 1);
+            curves.Add(inner);
+            curves.Add(outer);
+            return Solid.LoftCurves(new[] { inner, outer }, 1);
+        }).ToArray();
+        var boundaries = strips.Select(s => PatchBoundary.OfSide(s, "v0", 1)).ToArray();
+        var top = (0.0, 0.0, 0.2);
+        using (var fill = Solid.NSidedPatchGuided(boundaries, points: new[] { top }, tolerance: 1e-6))
+        {
+            var r = fill.PatchReport;
+            if (fill.FaceCount != 5 || r is null || r.Faces != 5 || r.Guides >= 1e-3 || r.Boundary.Angle >= Math.PI / 1800) return $"n_sided_patch_guided: {r}";
+            var near = Enumerable.Range(0, 5).Min(f => fill.PointsDeviation(f, new[] { top }, 1e-3).Max);
+            if (near >= 1e-3) return $"n_sided_patch_guided: the point is {near} off the patch";
+        }
+        using (var guide = NurbsCurve.Through(new[] { (-0.5, -0.1, 0.05), (0.0, 0.0, 0.2), (0.5, 0.1, 0.05) }, 2))
+        using (var fill2 = Solid.NSidedPatchGuided(boundaries, new[] { guide }, tolerance: 1e-6))
+            if (fill2.PatchReport is not { Guides: < 1e-3 }) return $"n_sided_patch_guided: the guide curve reads {fill2.PatchReport}";
+        using (var plain = Solid.NSidedPatchGuided(boundaries, tolerance: 1e-6))
+            if (plain.PatchReport is not { Guides: 0.0 }) return $"n_sided_patch_guided: no guides reads {plain.PatchReport}";
+        using (var plain = Solid.NSidedPatch(boundaries, tolerance: 1e-6))
+            if (plain.PatchReport is not { Guides: 0.0 }) return $"n_sided_patch: its report reads {plain.PatchReport}";
+        var nan = Refused(() => Solid.NSidedPatchGuided(boundaries, points: new[] { (double.NaN, 0.0, 0.0) }, tolerance: 1e-6).Dispose());
+        if (!nan.StartsWith("n_sided_patch_guided: ")) return $"n_sided_patch_guided: a NaN point gave '{nan}'";
+        foreach (var s in strips) s.Dispose();
+        foreach (var c in curves) c.Dispose();
+    }
+    Console.WriteLine("surface continuity: guided patch, matched loft and network, face curvature, slope, deviation, tangent plane, dk/ds");
+    return null;
+}
+
+// Ellipsoid, Hermite spline, torsion, rotation-minimising frames, mesh measure: Python's
+// test_curve_mesh_extras. Null when every one passes, else the first failure.
+static string? CurveMeshExtrasChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Near((double X, double Y, double Z) a, (double X, double Y, double Z) b, double tol) =>
+        Math.Abs(a.X - b.X) <= tol && Math.Abs(a.Y - b.Y) <= tol && Math.Abs(a.Z - b.Z) <= tol;
+    const string what = "curve_mesh_extras";
+
+    using (var ell = Solid.Ellipsoid(1, 2, 3))
+    {
+        var v = ell.Mass().Volume;
+        if (ell.FaceCount != 1 || Math.Abs(v - 8 * Math.PI) > 1e-6) return $"{what}: ellipsoid(1, 2, 3) gave {ell.FaceCount} faces, volume {v}";
+    }
+    var flat = Refused(() => Solid.Ellipsoid(1, 0, 1).Dispose());
+    if (!flat.StartsWith("ellipsoid: ")) return $"{what}: ellipsoid(1, 0, 1) gave '{flat}'";
+
+    using var c = NurbsCurve.Hermite(new[] { (0.0, 0.0, 0.0), (1.0, 1.0, 1.0) }, new[] { (1.0, 0.0, 0.0), (1.0, 2.0, 3.0) });
+    var mid = c.Point(0.5);
+    if (!Near(mid, (0.5, 0.25, 0.125), 1e-12)) return $"{what}: hermite point(0.5) = {mid}";
+    double t0 = c.Torsion(0), t1 = c.Torsion(1);
+    if (Math.Abs(t0 - 3) > 1e-12 || Math.Abs(t1 - 3.0 / 19) > 1e-12) return $"{what}: torsion {t0}, {t1}";
+    var beyond = Refused(() => c.Torsion(2));
+    if (!beyond.StartsWith("nurbs_curve_torsion: ")) return $"{what}: torsion(2) gave '{beyond}'";
+    var single = Refused(() => NurbsCurve.Hermite(new[] { (0.0, 0.0, 0.0) }, new[] { (1.0, 0.0, 0.0) }).Dispose());
+    if (!single.StartsWith("nurbs_curve_hermite: ")) return $"{what}: hermite of one point gave '{single}'";
+    var mismatched = Refused(() => NurbsCurve.Hermite(new[] { (0.0, 0.0, 0.0), (1.0, 1.0, 1.0) }, new[] { (1.0, 0.0, 0.0) }).Dispose());
+    if (!mismatched.StartsWith("nurbs_curve_hermite: ")) return $"{what}: hermite with one tangent gave '{mismatched}'";
+
+    var frames = c.PerpendicularFrames(new[] { 0.0, 0.3, 0.9 });
+    if (frames.Length != 3) return $"{what}: {frames.Length} frames for 3 parameters";
+    if (!Near(frames[1].Origin, c.Point(0.3), 1e-12)) return $"{what}: frame 1 origin {frames[1].Origin}";
+    var alone = c.PerpendicularFrames(new[] { 0.9 })[0];
+    if (!Near(frames[2].Y, alone.Y, 1e-9)) return $"{what}: frame at 0.9 y {frames[2].Y} vs alone {alone.Y}";
+    var outside = Refused(() => c.PerpendicularFrames(new[] { 1.5 }));
+    if (!outside.StartsWith("nurbs_curve_perpendicular_frames: ")) return $"{what}: perpendicular_frames([1.5]) gave '{outside}'";
+    if (c.PerpendicularFrames(Array.Empty<double>()).Length != 0) return $"{what}: no parameters gave frames";
+
+    var positions = new double[24];
+    for (var k = 0; k < 8; k++)
+    {
+        positions[3 * k] = 10 + (k & 1);
+        positions[3 * k + 1] = 20 + ((k >> 1) & 1);
+        positions[3 * k + 2] = 30 + ((k >> 2) & 1);
+    }
+    var quads = new uint[][] { new uint[] { 0, 2, 3, 1 }, new uint[] { 4, 5, 7, 6 }, new uint[] { 0, 1, 5, 4 },
+        new uint[] { 2, 6, 7, 3 }, new uint[] { 0, 4, 6, 2 }, new uint[] { 1, 3, 7, 5 } };
+    var indices = quads.SelectMany(q => new[] { q[0], q[1], q[2], q[0], q[2], q[3] }).ToArray();
+    using (var cube = new TriangleMesh(positions, indices))
+    {
+        var m = cube.Measure();
+        if (Math.Abs(m.Area - 6) > 1e-12 || Math.Abs(m.Volume - 1) > 1e-12 || !Near(m.Centroid, (10.5, 20.5, 30.5), 1e-12))
+            return $"{what}: cube mesh measure {m}";
+    }
+    using (var tri = new TriangleMesh(new double[] { 0, 0, 0, 3, 0, 0, 0, 3, 0 }, new uint[] { 0, 1, 2 }))
+    {
+        var m = tri.Measure();
+        if (Math.Abs(m.Area - 4.5) > 1e-12 || Math.Abs(m.Volume) > 1e-12 || !Near(m.Centroid, (1, 1, 0), 1e-12))
+            return $"{what}: triangle measure {m}";
+    }
+    Console.WriteLine($"{what}: ellipsoid 8 pi, hermite torsion 3 and 3/19, 3 perpendicular frames, cube mesh area 6 volume 1");
+    return null;
+}
+
+// Drawing sheets: paper and title block, a layer, annotations, the revision table, a parts list with
+// balloons and the PDF -- Python's test_drawing_sheets_paper_annotations_parts_list_and_pdf and the C test
+// drawing_completion_abi.rs. Null when every one passes, else the first failure.
+static string? DrawingCompletionChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Has(byte[] bytes, string text) => Encoding.Latin1.GetString(bytes).Contains(text);
+    using var plate = Solid.Cuboid(40, 20, 10);
+    using var hole1 = Solid.Cylinder(3, 20).Translate(-10, 0, -10);
+    using var hole2 = Solid.Cylinder(3, 20).Translate(10, 0, -10);
+    using var cut1 = plate.Cut(hole1, 1e-3);
+    using var cut2 = cut1.Cut(hole2, 1e-3);
+    using var named = cut2.WithProperty("name", "Bracket");
+    using var block = named.WithProperty("part_number", "BR-7");
+    using var page = new Page(PageUnits.Millimetres);
+    page.SetPaper("{\"size\":\"iso-a4\",\"title_block\":{\"fields\":{\"revision\":\"B\"}}}");
+    page.SetLayer("visible", "{\"colour\":[0,0,1],\"weight\":0.35}");
+    var v = page.AddModelView(new[] { block }, "{\"view\":\"top\",\"at\":[120,140],\"scale\":2,\"tolerance\":1e-4,\"centre_marks\":true}");
+    if (v != 0) return $"model view: {v}, not 0";
+    var note = page.AddAnnotation(v, "note", "{\"text\":\"2 HOLES THRU\",\"leader\":{\"point\":[10,3,5]}}");
+    if (note != 1) return $"note: {note}, not 1";
+    var gdt = page.AddAnnotation(v, "gdt", "{\"characteristic\":\"position\",\"tolerance\":0.1,\"diameter\":true,\"datums\":[\"A\"],\"leader\":{\"point\":[-10,3,5]}}");
+    if (gdt != 1) return $"gdt: {gdt}, not 1";
+    var rev = page.AddTable("revision", "{\"rows\":[{\"rev\":\"B\",\"description\":\"Holes moved\",\"date\":\"2026-11-30\",\"by\":\"RD\"}]}");
+    if (rev != 1) return $"revision table: {rev}, not 1";
+    var info = System.Text.Json.JsonDocument.Parse(page.Info()).RootElement;
+    var f = info.GetProperty("paper").GetProperty("fields");
+    var fields = new[] { "title", "number", "revision", "scale" }.Select(k => f.GetProperty(k).GetString()).ToArray();
+    if (!fields.SequenceEqual(new[] { "Bracket", "BR-7", "B", "2:1" })) return $"title block fields: {string.Join(", ", fields)}";
+    var kinds = info.GetProperty("annotations").EnumerateArray().Select(a => a.GetProperty("kind").GetString()).ToArray();
+    if (!kinds.SequenceEqual(new[] { "centre_mark", "centre_mark", "note", "gdt" })) return $"annotation kinds: {string.Join(", ", kinds)}";
+    using (var asm = new Assembly("top"))
+    {
+        asm.Place(block, new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+        var parts = page.AddPartsList(asm, "{\"balloons\":0,\"columns\":[\"part_number\",\"name\"]}");
+        if (parts != 1) return $"parts list: {parts}, not 1";
+    }
+    info = System.Text.Json.JsonDocument.Parse(page.Info()).RootElement;
+    var item = info.GetProperty("balloons")[0].GetProperty("item").GetString();
+    if (item != "1") return $"balloon item: {item}, not 1";
+    var row = info.GetProperty("tables")[1].GetProperty("rows")[1].EnumerateArray().Select(x => x.GetString()).ToArray();
+    if (!row.SequenceEqual(new[] { "1", "1", "BR-7", "Bracket" })) return $"parts list row: {string.Join(", ", row)}";
+    var svg = page.Svg();
+    if (!svg.Contains("viewBox=\"0 0 297 210\"")) return "svg: no A4 viewBox";
+    if (!svg.Contains("2 HOLES THRU")) return "svg: no note";
+    var one = page.Pdf();
+    if (!Encoding.Latin1.GetString(one, 0, Math.Min(8, one.Length)).StartsWith("%PDF-1.7")) return "pdf: no %PDF-1.7 header";
+    if (!Has(one, "/MediaBox [0 0 841.8898 595.2756]")) return "pdf: no A4 MediaBox";
+    using var second = new Page(PageUnits.Millimetres).SetPaper("{\"size\":\"ansi-b\"}");
+    var two = Blacksmith.PagesPdf(new[] { page, second });
+    if (!Has(two, "/Count 2")) return "pages_pdf: no /Count 2";
+    if (!Has(two, "/MediaBox [0 0 1224 792]")) return "pages_pdf: no ANSI B MediaBox";
+    var size = Refused(() => page.SetPaper("{\"size\":\"A9\"}"));
+    if (!size.StartsWith("page_set_paper: size")) return $"paper A9: '{size}'";
+    var noView = Refused(() => page.AddAnnotation(5, "note", "{\"text\":\"x\"}"));
+    if (!noView.Contains("no view 5")) return $"annotation on view 5: '{noView}'";
+    var none = Refused(() => Blacksmith.PagesPdf(Array.Empty<Page>()));
+    if (!none.Contains("no pages")) return $"pages_pdf of none: '{none}'";
+    return null;
+}
+
+// Drawing views, dimensions and the hole table on a page -- Python's test_drawing_views_sections_details_and_breaks
+// and test_drawing_dimensions_and_the_hole_table. Null when every one passes, else the first failure.
+static string? DrawingViewsChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Near(double a, double b, double rel, double abs = 0) => Math.Abs(a - b) <= Math.Max(abs, rel * Math.Abs(b));
+    using var plate = Solid.Cuboid(40, 20, 10);
+    using var hole1 = Solid.Cylinder(3, 20).Translate(-10, 0, -10);
+    using var hole2 = Solid.Cylinder(3, 20).Translate(10, 0, -10);
+    using var cut1 = plate.Cut(hole1, 1e-3);
+    using var block = cut1.Cut(hole2, 1e-3);
+    var blocks = new[] { block };
+    using (var page = new Page(PageUnits.Millimetres))
+    {
+        var top = page.AddModelView(blocks, "{\"view\":\"top\",\"at\":[100,150],\"tolerance\":1e-4}");
+        if (top != 0) return $"model view: {top}, not 0";
+        var a = page.AddDerivedView(top, "section", "{\"line\":[[-30,0],[30,0]],\"letter\":\"A\"}");
+        var views = System.Text.Json.JsonDocument.Parse(page.Info()).RootElement.GetProperty("views");
+        if (!Near(views[a].GetProperty("hatch_area").GetDouble(), 280, 1e-6)) return $"section: hatch_area {views[a].GetProperty("hatch_area")}";
+        if (views[a].GetProperty("label").GetString() != "SECTION A-A") return $"section: label {views[a].GetProperty("label")}";
+        var front = page.AddModelView(blocks, "{\"at\":[300,100],\"tolerance\":1e-4}");
+        var above = page.AddDerivedView(front, "projected", "{\"side\":\"above\"}");
+        var d = page.AddDerivedView(above, "detail", "{\"centre\":[-10,0],\"radius\":4,\"letter\":\"B\"}");
+        if (System.Text.Json.JsonDocument.Parse(page.Info()).RootElement.GetProperty("views")[d].GetProperty("label").GetString() != "DETAIL B SCALE 2:1")
+            return "detail: label";
+        if (page.AddViewBreak(front, -10, 10) != 0) return "view break: not 0";
+        var paper = System.Text.Json.JsonDocument.Parse(page.Info()).RootElement.GetProperty("views")[front].GetProperty("paper");
+        if (!Near(paper[2].GetDouble() - paper[0].GetDouble(), 26, 0, 1e-6)) return $"view break: width {paper[2].GetDouble() - paper[0].GetDouble()}, not 26";
+        if (!page.Svg().Contains("SECTION A-A")) return "svg: no SECTION A-A";
+        if (!page.Dxf().Contains("SECTION A-A")) return "dxf: no SECTION A-A";
+        var again = Refused(() => page.AddDerivedView(top, "section", "{\"line\":[[-30,0],[30,0]],\"letter\":\"A\"}"));
+        if (!again.Contains("already used")) return $"section again: '{again}'";
+        var typo = Refused(() => page.AddDerivedView(top, "projected", "{\"sid\":\"above\"}"));
+        if (!typo.Contains("unknown option")) return $"misspelt option: '{typo}'";
+    }
+    using (var page = new Page(PageUnits.Millimetres))
+    {
+        var front = page.AddModelView(blocks, "{\"at\":[100,100],\"tolerance\":1e-4}");
+        var top = page.AddDerivedView(front, "projected", "{\"side\":\"above\"}");
+        if (page.AddDimension(front, "horizontal", "{\"a\":[-20,-10,-5],\"b\":{\"point\":[20,-10,-5]}}") != 1) return "dimension horizontal: not 1";
+        if (page.AddDimension(front, "angular", "{\"vertex\":[-20,-10,-5],\"a\":[20,-10,-5],\"b\":[-20,-10,5]}") != 1) return "dimension angular: not 1";
+        var dims = System.Text.Json.JsonDocument.Parse(page.Info()).RootElement.GetProperty("dimensions");
+        var texts = dims.EnumerateArray().Select(x => x.GetProperty("text").GetString()).ToArray();
+        if (!texts.SequenceEqual(new[] { "40", "90°" })) return $"dimension texts: {string.Join(", ", texts)}";
+        var auto = page.AddDimension(top, "auto");
+        if (auto != 7) return $"dimension auto: {auto}, not 7";
+        var rows = page.AddHoleTable(top);
+        if (rows != 2) return $"hole table: {rows} rows, not 2";
+        var info = page.Info();
+        if (!info.Contains("Ø" + "6 THRU") || !info.Contains("A2")) return "hole table: rows not in info";
+        var table = System.Text.Json.JsonDocument.Parse(info).RootElement.GetProperty("tables")[0].GetProperty("rows");
+        var r1 = table[1].EnumerateArray().Select(x => x.GetString()).ToArray();
+        var r2 = table[2].EnumerateArray().Select(x => x.GetString()).ToArray();
+        if (!r1.SequenceEqual(new[] { "A1", "10", "10", "Ø6 THRU" }) || !r2.SequenceEqual(new[] { "A2", "30", "10", "Ø6 THRU" }))
+            return $"hole table rows: {string.Join(",", r1)} / {string.Join(",", r2)}";
+    }
+    using (var sketch = new Sketch())
+    {
+        var p0 = sketch.AddPoint(-20, -10);
+        var p1 = sketch.AddPoint(20, -10);
+        var p2 = sketch.AddPoint(20, 10);
+        var line = sketch.AddLine(p0, p1);
+        sketch.Length(line, 40);
+        sketch.VerticalDistance(p1, p2, 20);
+        sketch.Distance(p0, p2, 44.72135955, driving: false);
+        using var page = new Page(PageUnits.Millimetres);
+        var view = page.AddModelView(blocks, "{\"view\":\"top\",\"tolerance\":1e-4}");
+        var n = page.AddSketchDimensions(view, sketch);
+        if (n != 2) return $"sketch dimensions: {n}, not 2";
+        var m = page.AddSketchDimensions(view, sketch, "{\"driven\":true}");
+        if (m != 3) return $"sketch dimensions driven: {m}, not 3";
+    }
+    return null;
+}
 static int Fail(string why) { Console.Error.WriteLine(why); return 1; }
+// Face geometry, surface pairs, entity distance and reference geometry: Python's
+// test_face_geometry_surface_pairs_entity_distance_and_references. Null when every check passes,
+// else the first failure.
+static string? FaceGeometryReferencesChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Close(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+    bool Near3((double X, double Y, double Z) a, (double X, double Y, double Z) b, double tol) =>
+        Close(a.X, b.X, tol) && Close(a.Y, b.Y, tol) && Close(a.Z, b.Z, tol);
+    int FaceToward(Solid s, (double X, double Y, double Z) d) =>
+        Enumerable.Range(0, s.FaceCount).OrderByDescending(f => { var fr = s.FaceFrame(f); return fr[9] * d.X + fr[10] * d.Y + fr[11] * d.Z; }).First();
+    int LineEdge(Solid s, (double X, double Y, double Z) p, (double X, double Y, double Z) d)
+    {
+        for (var e = 0; e < s.EdgeRows.Count; e++)
+        {
+            Ray ax;
+            try { ax = s.AxisOfEdge(e); } catch (BuildException) { continue; }
+            bool On(double want, double got) => double.IsNaN(want) || Math.Abs(got - want) < 1e-9;
+            var dot = ax.Direction.X * d.X + ax.Direction.Y * d.Y + ax.Direction.Z * d.Z;
+            if (On(p.X, ax.Position.X) && On(p.Y, ax.Position.Y) && On(p.Z, ax.Position.Z) && Math.Abs(Math.Abs(dot) - 1) < 1e-9) return e;
+        }
+        throw new InvalidOperationException("no such edge");
+    }
+    var nan = double.NaN;
+    // 1. A face's surface as data.
+    using var cyl = Solid.Cylinder(2.5, 4);
+    var kinds = Enumerable.Range(0, cyl.FaceCount).Select(f => cyl.FaceGeometry(f).Kind).ToList();
+    if (!kinds.OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(new[] { "cylinder", "plane", "plane" })) return $"face_geometry: kinds {string.Join(",", kinds)}";
+    var wall = kinds.IndexOf("cylinder");
+    var g = cyl.FaceGeometry(wall);
+    if (!Close(g.Radius!.Value, 2.5, 1e-12) || !Close(Math.Abs(g.Frame!.Z.Z), 1, 1e-12) || g.HalfAngle is not null) return $"face_geometry: the wall reads {g}";
+    var ax = cyl.AxisOfFace(wall);
+    if (!Close(ax.Position.X, 0, 1e-12) || !Close(ax.Position.Y, 0, 1e-12) || !Close(Math.Abs(ax.Direction.Z), 1, 1e-12)) return $"axis_of_face: {ax}";
+    if (g.Axis is null || cyl.FaceGeometry(kinds.IndexOf("plane")).Axis is not null) return "face_geometry: axis wrong";
+    if (!Refused(() => cyl.FaceGeometry(99)).StartsWith("face_geometry: ")) return "face_geometry: 99 not refused";
+    if (!Refused(() => cyl.AxisOfFace(kinds.IndexOf("plane"))).StartsWith("axis_of_face: ")) return "axis_of_face: a plane not refused";
+
+    // 2. Exact surface pairs.
+    var xy = Frame.Xy();
+    var c45 = Math.Cos(Math.PI / 4);
+    var hits = Surface.Plane(xy).Intersect(Surface.Plane(Frame.Xz()), 1e-9);
+    if (hits.Count != 1 || hits[0].Kind != "line") return "surface_intersect: plane-plane is not one line";
+    if (!Close(Math.Abs(hits[0].Direction!.Value.X), 1, 1e-12) || !Near3(hits[0].Point!.Value, (0, 0, 0), 1e-9) || hits[0].Curve is null)
+        return $"surface_intersect: plane-plane line {hits[0]}";
+    var tilted = new Frame((0, 0, 0), (1, 0, 0), (0, c45, c45), (0, -c45, c45));
+    hits = Surface.Plane(tilted).Intersect(Surface.Cylinder(xy, 2), 1e-9);
+    if (hits.Count != 1 || hits[0].Kind != "ellipse") return "surface_intersect: tilted plane-cylinder is not one ellipse";
+    var (r1, r2) = (hits[0].R1!.Value, hits[0].R2!.Value);
+    if (!Close(Math.Max(r1, r2), 2 / c45, 1e-9) || !Close(Math.Min(r1, r2), 2, 1e-9)) return $"surface_intersect: ellipse radii {r1} {r2}";
+    var ball = Surface.Sphere(xy, 5);
+    hits = Surface.Plane(Frame.Xy((0, 0, 3))).Intersect(ball, 1e-9);
+    if (hits.Count != 1 || hits[0].Kind != "circle" || !Close(hits[0].Radius!.Value, 4, 1e-9) || !Close(hits[0].Frame!.Origin.Z, 3, 1e-9))
+        return "surface_intersect: plane z=3 against the ball";
+    hits = Surface.Plane(Frame.Xy((0, 0, 5))).Intersect(ball, 1e-9);
+    if (hits.Count != 1 || hits[0].Kind != "point" || !Near3(hits[0].Point!.Value, (0, 0, 5), 1e-6) || !hits[0].Tangent)
+        return "surface_intersect: plane z=5 is not a tangent point";
+    if (Surface.Plane(Frame.Xy((0, 0, 6))).Intersect(ball, 1e-9).Count != 0) return "surface_intersect: plane z=6 meets the ball";
+    hits = ball.Intersect(Surface.Sphere(Frame.Xy((0, 0, 6)), 5), 1e-9);
+    if (hits.Count != 1 || hits[0].Kind != "circle" || !Close(hits[0].Radius!.Value, 4, 1e-9)) return "surface_intersect: two spheres";
+    hits = Surface.Plane(xy).Intersect(Surface.Plane(xy), 1e-9);
+    if (hits.Count != 1 || hits[0].Kind != "coincident") return "surface_intersect: a plane on itself is not coincident";
+    if (!Refused(() => Surface.Sphere(xy, -1).Intersect(ball, 1e-9)).StartsWith("surface_intersect: ")) return "surface_intersect: radius -1 not refused";
+
+    // 3. Distance between chosen faces, edges and vertices.
+    using var a = Solid.Cuboid(2, 2, 2);
+    using var b = a.Translate(5, 0, 0);
+    int fa = FaceToward(a, (1, 0, 0)), fb = FaceToward(b, (-1, 0, 0));
+    var d = a.EntityDistance(EntityKind.Face, fa, b, EntityKind.Face, fb, 1e-6);
+    if (!Close(d.Distance, 3, 1e-6) || !Close(d.PointA.X, 1, 1e-9) || !Close(d.PointB.X, 4, 1e-9)) return $"entity_distance: face-face {d}";
+    if (double.IsNaN(d.ParametersA.U) || !d.Refined) return $"entity_distance: face-face parameters {d}";
+    if (!Close(a.EntityDistance(EntityKind.Face, fa, a, EntityKind.Face, FaceToward(a, (-1, 0, 0)), 1e-6).Distance, 2, 1e-6)) return "entity_distance: own faces";
+    var side = LineEdge(a, (1, nan, nan), (0, 0, 1));
+    d = a.EntityDistance(EntityKind.Edge, side, b, EntityKind.Face, fb, 1e-6);
+    if (!Close(d.Distance, 3, 1e-9) || double.IsNaN(d.ParametersA.U)) return $"entity_distance: edge-face {d}";
+    if (!Close(a.EntityDistance(EntityKind.Body, 0, b, EntityKind.Body, 0, 1e-6).Distance, 3, 1e-6)) return "entity_distance: body-body";
+    if (!Refused(() => a.EntityDistance(EntityKind.Face, 99, b, EntityKind.Body, 0)).StartsWith("entity_distance: ")) return "entity_distance: face 99 not refused";
+
+    // 4. Reference planes, axes and points off a cube.
+    var cube = a;
+    var top = FaceToward(a, (0, 0, 1));
+    var e = LineEdge(cube, (nan, 1, 1), (1, 0, 0));
+    var f = cube.FrameAtAngle(e, 0, top);
+    if (!Near3(f.Z, (0, 0, 1), 1e-12)) return $"frame_at_angle 0: z {f.Z}";
+    f = cube.FrameAtAngle(e, Math.PI / 2, top);
+    if (!Close(Math.Abs(f.Z.Y), 1, 1e-12) || !Close(f.Origin.Y, 1, 1e-12)) return $"frame_at_angle pi/2: {f.Origin} {f.Z}";
+    var t = cube.FrameTangent(top, (0.3, 0.2, 5));
+    if (!Close(t.Origin.Z, 1, 1e-12) || !Near3(t.Z, (0, 0, 1), 1e-12)) return "frame_tangent: top";
+    var other = LineEdge(cube, (nan, -1, 1), (1, 0, 0));
+    f = cube.FrameThroughEdges(e, other);
+    if (!Close(Math.Abs(f.Z.Z), 1, 1e-12) || !Close(f.Origin.Z, 1, 1e-12)) return "frame_through_edges";
+    if (!Close(Math.Abs(cube.FrameNormalToEdge(e, 0.5).Z.X), 1, 1e-12)) return "frame_normal_to_edge";
+    ax = Frame.AxisOfPlanes(Frame.Xy((0, 0, 1)), Frame.Xz((0, 2, 0)));
+    if (!Close(ax.Position.Y, 2, 1e-12) || !Close(ax.Position.Z, 1, 1e-12) || !Close(Math.Abs(ax.Direction.X), 1, 1e-12)) return $"axis_of_planes: {ax}";
+    if (!Refused(() => Frame.AxisOfPlanes(xy, Frame.Xy((0, 0, 1)))).StartsWith("axis_of_planes: ")) return "axis_of_planes: parallel not refused";
+    if (!Close(cube.AxisNormal(top, (0.1, 0.1, 9)).Direction.Z, 1, 1e-12)) return "axis_normal";
+    if (!Near3(Frame.PointThreePlanes(Frame.Xy((0, 0, 1)), Frame.Yz((2, 0, 0)), Frame.Xz((0, 3, 0))), (2, 3, 1), 1e-12)) return "point_three_planes";
+    if (!Near3(cube.PointEdgePlane(e, Frame.Yz((0.25, 0, 0))), (0.25, 1, 1), 1e-12)) return "point_edge_plane";
+    var across = LineEdge(cube, (1, nan, 1), (0, 1, 0));
+    if (!Near3(cube.PointEdgeEdge(e, across, 1e-9), (1, 1, 1), 1e-12)) return "point_edge_edge";
+    if (!Refused(() => cube.PointEdgeEdge(e, other, 1e-9)).Contains("parallel")) return "point_edge_edge: parallel not refused";
+    using var tube = Solid.Cylinder(2, 3);
+    var circle = tube.EdgeRows.First(x => x.Kind == "circle").Index;
+    var centre = tube.PointCentre(circle);
+    if (!Close(centre.X, 0, 1e-12) || !Close(centre.Y, 0, 1e-12)) return "point_centre";
+    if (!Close(Math.Abs(tube.AxisOfEdge(circle).Direction.Z), 1, 1e-12)) return "axis_of_edge: circle";
+    var tw = Enumerable.Range(0, tube.FaceCount).First(i => tube.FaceGeometry(i).Kind == "cylinder");
+    t = tube.FrameTangent(tw, (5, 0, 1));
+    if (!Close(t.Origin.X, 2, 1e-9) || !Near3(t.Z, (1, 0, 0), 1e-9)) return $"frame_tangent: tube {t.Origin} {t.Z}";
+    Console.WriteLine("face_geometry_references: face geometry, surface pairs, entity distance, reference planes, axes and points");
+    return null;
+}
+// Face set and edge set mass: a cylinder's wall as a thin shell, its two rims as one wire, and
+// the refusals -- Python's faces_mass tests, figures worked by hand. Null when every one passes,
+// else the first failure.
+static string? FacesMassChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Rel(double a, double b, double rel) => Math.Abs(a - b) <= rel * Math.Abs(b);
+    using var can = Solid.Cylinder(5, 8);
+    var wall = Enumerable.Range(0, can.FaceCount).Single(f => Math.Abs(can.FaceArea(f).Area - 80 * Math.PI) < 1e-6);
+    var shell = can.FacesMass(new[] { wall }, 1e-9);
+    if (!shell.AccuracyMet || !Rel(shell.Area, 80 * Math.PI, 1e-9)) return $"faces_mass: wall {shell}";
+    var side = 80 * Math.PI * (12.5 + 64.0 / 12);
+    var wantShell = new[] { side, side, 80 * Math.PI * 25 };
+    if (shell.PrincipalMoments.Zip(wantShell).Any(p => !Rel(p.First, p.Second, 1e-8)))
+        return $"faces_mass: wall moments {string.Join(", ", shell.PrincipalMoments)}";
+    if (!Rel(shell.Radii[2], 5, 1e-8)) return $"faces_mass: wall radius {shell.Radii[2]}";
+
+    var rims = can.EdgeRows.Where(e => Math.Abs(can.EdgeLength(e.Index).Value - 10 * Math.PI) < 1e-6).ToList();
+    if (rims.Count != 2) return $"edges_mass: {rims.Count} rims";
+    var wire = can.EdgesMass(rims, 1e-9);
+    if (!Rel(wire.Length, 20 * Math.PI, 1e-9)) return $"edges_mass: rims {wire}";
+    var wantWire = new[] { 20 * Math.PI * 25, 20 * Math.PI * 28.5, 20 * Math.PI * 28.5 };
+    if (wire.PrincipalMoments.Zip(wantWire).Any(p => !Rel(p.First, p.Second, 1e-9)))
+        return $"edges_mass: rim moments {string.Join(", ", wire.PrincipalMoments)}";
+    var byIndex = can.EdgesMass(rims.Select(e => e.Index), 1e-9);
+    if (!Rel(byIndex.Length, wire.Length, 1e-12)) return $"edges_mass: by index {byIndex}";
+
+    var none = Refused(() => can.FacesMass(Array.Empty<int>()));
+    if (!none.StartsWith("faces_mass: no faces to measure")) return $"faces_mass: no faces gave '{none}'";
+    var twice = Refused(() => can.FacesMass(new[] { 0, 0 }));
+    if (!twice.StartsWith("faces_mass: face 0 named twice")) return $"faces_mass: face 0 twice gave '{twice}'";
+    var past = Refused(() => can.EdgesMass(new[] { 99 }));
+    if (!past.StartsWith("edges_mass: edge 99 of ")) return $"edges_mass: edge 99 gave '{past}'";
+    Console.WriteLine("faces mass: a cylinder wall's shell, its rims' wire, refusals");
+    return null;
+}
+// Typed attributes on every holder, the topology walks and collections, coincidence, concavity
+// at a parameter and mesh topology: the C test topology_walk_abi.rs. Null when every check
+// passes, else the first failure.
+static string? TopologyWalkChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    var keep = new List<IDisposable>();
+    T Own<T>(T d) where T : IDisposable { keep.Add(d); return d; }
+    try
+    {
+        // 1. Typed attributes on the solid, a face, an edge and a vertex.
+        var b = Own(Solid.Cuboid(1, 2, 3));
+        var s1 = Own(b.WithAttribute("mass", 2.5));
+        if (s1.Attribute("mass") != "2.5") return $"attributes: the string reader reads {s1.Attribute("mass")}";
+        if (s1.AttributeValue("mass") is not { Kind: AttributeKind.Number, Number: 2.5 }) return $"attributes: typed solid value {s1.AttributeValue("mass")}";
+        var s2 = Own(s1.WithEdgeAttribute(11, "role", "datum"));
+        var s3 = Own(s2.WithVertexAttribute(7, "at", AttributeValue.Point(1, 2, 3)));
+        var s4 = Own(s3.WithFaceAttribute(2, "normal", AttributeValue.Vector(0, 0, 1)));
+        if (s4.EdgeAttribute(11, "role") is not { Kind: AttributeKind.Text, Text: "datum" } role || !double.IsNaN(role.Number)) return "attributes: edge 11's role";
+        if (s4.VertexAttribute(7, "at") is not { Kind: AttributeKind.Point, Text: "[1,2,3]", Triple: (1, 2, 3) }) return $"attributes: vertex 7's at {s4.VertexAttribute(7, "at")}";
+        if (s4.FaceAttribute(2, "normal") != "[0,0,1]" || s4.FaceAttributeValue(2, "normal") is not { Kind: AttributeKind.Vector }) return "attributes: face 2's normal";
+        if (s4.EdgeAttribute(0, "role") is not null) return "attributes: edge 0 has a role";
+        if (s4.EdgeAttributes(11).Count != 1 || !s4.EdgeAttributes(11).ContainsKey("role") || s4.VertexAttributes(7).Count != 1) return "attributes: the maps";
+        if (!s4.Edges().HasAttribute("role").All().SequenceEqual(new[] { 11 })) return $"attributes: has_attribute picks [{string.Join(",", s4.Edges().HasAttribute("role").All())}]";
+        if (!s4.Edges().HasAttribute("role", "datum").All().SequenceEqual(new[] { 11 }) || s4.Edges().HasAttribute("role", "other").All().Length != 0) return "attributes: has_attribute with a value";
+        var s5 = Own(s4.WithoutEdgeAttribute(11, "role"));
+        if (s5.EdgeAttributes(11).Count != 0) return "attributes: without_edge_attribute";
+        var s6 = Own(s4.WithoutVertexAttribute(7, "at"));
+        if (s6.VertexAttribute(7, "at") is not null) return "attributes: without_vertex_attribute";
+        if (Refused(() => b.WithEdgeAttribute(12, "role", "datum")) != "with_entity_attribute: edge 12 is not one of the solid's 12") return $"attributes: edge 12: {Refused(() => b.WithEdgeAttribute(12, "role", "datum"))}";
+        if (Refused(() => b.WithAttribute("mass", double.NaN)) != "with_entity_attribute: the number NaN is not finite") return "attributes: NaN not refused";
+        if (Refused(() => b.VertexAttributes(8)) != "entity_attribute_count: vertex 8 is not one of the solid's 8") return "attributes: vertex 8 not refused";
+
+        // 2. Walks round a 2x3x4 box.
+        var box = Own(Solid.Cuboid(2, 3, 4));
+        var top = box.Faces().Planar().Max(Directions.Z).One();
+        if (box.FaceAdjacentFaces(top).Count != 4 || box.FaceEdges(top).Count != 4 || box.VertexFaces(0).Count != 3) return "walks: the top's neighbours";
+        var partners = box.CoedgePartners(top, 0, 0);
+        if (partners.Count != 1 || partners[0].Face == top) return "walks: the top's first coedge's partner";
+        var back = box.CoedgePartners(partners[0].Face, partners[0].Loop, partners[0].Coedge);
+        if (back.Count != 1 || back[0] != (top, 0, 0)) return "walks: the partner's partner";
+        if (box.TopologyCollect(TopoKind.Edge, TopoKind.Solid).Count != 12 || box.TopologyCollect(TopoKind.Vertex, TopoKind.Face, top).Count != 4
+            || box.TopologyCollect(TopoKind.Coedge, TopoKind.Shell).Count != 24) return "walks: collect counts";
+        var loops = box.TopologyCollect(TopoKind.Loop, TopoKind.Lump);
+        if (loops.Count != 6 || loops.Select((l, i) => l.Length == 2 && l[0] == i && l[1] == 0).Any(ok => !ok)) return "walks: the lump's loops";
+        if (Refused(() => box.TopologyCollect(TopoKind.Face, TopoKind.Edge)) != "topology_collect: topology: an edge holds no faces") return "walks: collect under an edge";
+        if (Refused(() => box.FaceEdges(6)) != "face_edges: topology: no face 6 -- the solid has 6") return "walks: face 6";
+
+        // 3. Coincidence on translated boxes.
+        var half = Own(box.Translate(1, 0, 0));
+        var far = Own(box.Translate(10, 0, 0));
+        var up = Own(box.Translate(0, 0, 1));
+        int Top(Solid s) => s.Faces().Planar().Max(Directions.Z).One();
+        if (!box.FacesCoincident(top, half, Top(half))) return "coincidence: half overlap";
+        if (!box.FacesSameSurface(top, far, Top(far)) || box.FacesCoincident(top, far, Top(far))) return "coincidence: far";
+        if (box.FacesSameSurface(top, up, Top(up))) return "coincidence: moved up";
+        if (Refused(() => box.FacesCoincident(6, half, 0)) != "faces_coincident: the first face 6 is not one of the solid's 6") return "coincidence: face 6";
+
+        // 4. Concavity at the middle of edge 0, and smooth manifold.
+        var c = box.EdgeRows[0].Curve!;
+        var (kind, angle) = box.EdgeConvexityAt(0, 0.5 * (c.T0 + c.T1));
+        if (kind != "convex" || Math.Abs(angle - Math.PI / 2) > 1e-6) return $"edge_convexity_at: {kind} {angle}";
+        if (box.EdgeIsSmoothManifold(0)) return "edge_is_smooth_manifold: a box edge is smooth";
+        if (Refused(() => box.EdgeIsSmoothManifold(12)) != "edge_is_smooth_manifold: edge 12 of 12") return "edge_is_smooth_manifold: edge 12";
+
+        // 5. Mesh topology of an unwelded square and a lone triangle.
+        var m = Own(new TriangleMesh(new double[] { 0, 0, 0, 1, 0, 0, 1, 1, 0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 5, 0, 0, 6, 0, 0, 5, 1, 0 }, new uint[] { 0, 1, 2, 3, 4, 5, 6, 7, 8 }));
+        if (m.TopologyVertices().Count != 7) return $"mesh topology: {m.TopologyVertices().Count} vertices";
+        var of = m.TopologyVertexOf();
+        if (of.Count != 9 || of[2] != of[3] || of[5] != of[0]) return "mesh topology: vertex_of";
+        var edges = m.TopologyEdges();
+        if (edges.Count != 8) return $"mesh topology: {edges.Count} edges";
+        var diagonal = edges.Select((e, i) => (e, i)).First(x => x.e.Triangles == 2).i;
+        if (!m.EdgeTriangles(diagonal).SequenceEqual(new[] { 0, 1 })) return "mesh topology: the diagonal's triangles";
+        if (m.NakedEdges().Count != 7 || m.DisjointCount() != 2) return $"mesh topology: {m.NakedEdges().Count} naked, {m.DisjointCount()} pieces";
+        if (Refused(() => m.EdgeTriangles(8)) != "triangle_mesh_edge_triangles: edge 8 of 8") return "mesh topology: edge 8";
+        Console.WriteLine("topology walks: typed attributes, walks, collections, coincidence, concavity at t, mesh topology");
+        return null;
+    }
+    finally
+    {
+        foreach (var d in Enumerable.Reverse(keep)) d.Dispose();
+    }
+}
+// The topology readers and the B-rep builder: Python's test topology_builder. Null when every
+// check passes, else the first failure.
+static string? TopologyBuilderChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Close(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+    NurbsCurve Line((double, double, double) a, (double, double, double) b) => new(new[] { a, b }, 1);
+    var keep = new List<IDisposable>();
+    T Own<T>(T d) where T : IDisposable { keep.Add(d); return d; }
+    try
+    {
+        // 1. A plate with a hole: one outer shell, two loops on the top, caps, coedges, vertices.
+        var plate = Own(Solid.Extrude(Own(Profile.Rect(10, 6).WithHole(Profile.Circle(1))), Frame.Xy(), 2));
+        var shells = plate.Shells;
+        if (shells.Count != 1 || shells[0].Kind != "outer" || shells[0].Faces.Count != plate.FaceCount || plate.FaceShell(0) != 0)
+            return $"shells: {shells.Count} shells, kind {(shells.Count > 0 ? shells[0].Kind : "-")}";
+        var top = plate.Faces().Planar().Max(Directions.Z).One();
+        var bottom = plate.Faces().Planar().Min(Directions.Z).One();
+        var loops = plate.FaceLoops(top);
+        if (loops.Count != 2 || !loops.Select(l => l.Kind).OrderBy(k => k, StringComparer.Ordinal).SequenceEqual(new[] { "inner", "outer" }))
+            return $"face_loops: {loops.Count} loops on the top";
+        var inner = loops.First(l => l.Kind == "inner");
+        var outer = loops.First(l => l.Kind == "outer");
+        var viaQuery = plate.Edges().InnerLoops(plate.Faces().Planar().Max(Directions.Z)).All();
+        if (!inner.Edges.OrderBy(e => e).SequenceEqual(viaQuery) || viaQuery.Length == 0) return $"inner_loops: loop edges [{string.Join(",", inner.Edges)}] against the query [{string.Join(",", viaQuery)}]";
+        var outerViaQuery = plate.Edges().OuterLoop(plate.Faces().Planar().Max(Directions.Z)).All();
+        if (!outer.Edges.OrderBy(e => e).SequenceEqual(outerViaQuery) || outerViaQuery.Length != 4) return "outer_loop: the query disagrees with the loop";
+        if (plate.FaceFlags(top).Cap != "end" || plate.FaceFlags(bottom).Cap != "start") return $"face_flags: caps {plate.FaceFlags(top).Cap} {plate.FaceFlags(bottom).Cap}";
+        if (plate.Faces().Cap("any").All().Length != 2 || !plate.Faces().Cap("end").All().SequenceEqual(new[] { top })) return "cap: the query";
+        if (plate.Edges().Shell("outer").All().Length != plate.EdgeRows.Count || plate.Faces().Shell(0).All().Length != plate.FaceCount || plate.Faces().Shell("void").All().Length != 0)
+            return "shell: the query";
+        for (var k = 0; k < outer.Coedges.Count; k++)
+        {
+            var c = outer.Coedges[k];
+            var next = outer.Coedges[(k + 1) % outer.Coedges.Count];
+            if (c.Edge is null || c.TrimType != "mated" || c.End is null || c.End != next.Start) return $"coedges: outer coedge {k} reads {c} end {c.End} next start {next.Start}";
+        }
+        var topEdge = outer.Edges[0];
+        var ends = plate.EdgeVertices(topEdge);
+        if (ends.Count != 2 || ends.Any(v => !plate.VertexEdges(v).Contains(topEdge))) return "edge_vertices / vertex_edges: a top edge";
+        if (plate.EdgeFlags(topEdge).Faces != 2 || plate.EdgeFlags(topEdge).Closed) return $"edge_flags: {plate.EdgeFlags(topEdge)}";
+        if (!Refused(() => plate.FaceLoops(99)).StartsWith("face_loop_count: ") || !Refused(() => plate.FaceFlags(99)).StartsWith("face_flags: "))
+            return "face_loops / face_flags: face 99 not refused";
+
+        // 2. A cylinder's side is periodic and has a seam.
+        var cyl = Own(Solid.Cylinder(1, 2));
+        var side = cyl.Faces().Cylindrical().One();
+        var flags = cyl.FaceFlags(side);
+        if (!flags.PeriodicU || flags.PeriodU is not { } pu || !Close(pu, 2 * Math.PI, 1e-12) || flags.PeriodicV || flags.PeriodV is not null) return $"face_flags: cylinder {flags}";
+        if (!cyl.FaceLoops(side).Any(l => l.Coedges.Any(c => c.TrimType == "seam"))) return "coedges: the cylinder has no seam coedge";
+
+        // 3. A cone's apex is a singular, degenerate coedge with no edge.
+        var cone = Own(Solid.Cone(1, 2));
+        if (!cone.FaceLoops(cone.Faces().Conical().One()).Any(l => l.Coedges.Any(c => c.Degenerate && c.TrimType == "singular" && c.Edge is null))) return "coedges: the cone has no singular coedge";
+
+        // 4. A planar face from a surface and two loops.
+        (double, double, double) P(double x, double y) => (x, y, 0);
+        var rim = new[] { Own(Line(P(-2, -1), P(2, -1))), Own(Line(P(2, -1), P(2, 1))), Own(Line(P(2, 1), P(-2, 1))), Own(Line(P(-2, 1), P(-2, -1))) };
+        var r = 0.5;
+        var w = Math.Sqrt(0.5);
+        var ring = Own(new NurbsCurve(new[] { P(r, 0), P(r, r), P(0, r), P(-r, r), P(-r, 0), P(-r, -r), P(0, -r), P(r, -r), P(r, 0) }, 2,
+            new[] { 1, w, 1, w, 1, w, 1, w, 1 }, new[] { 0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1.0 }));
+        var surface = new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0 };
+        var face = Own(Solid.FaceFromSurface(0, surface, new[] { rim, new[] { ring } }));
+        var area = face.FaceArea(0).Area;
+        if (Math.Abs(area - (8 - Math.PI / 4)) > 1e-9 * 8) return $"face_from_surface: area {area}";
+        if (face.FaceLoops(0).Count != 2) return "face_from_surface: not two loops";
+        if (!Refused(() => Solid.FaceFromSurface(0, surface, new NurbsCurve[0][])).StartsWith("face_from")) return "face_from_surface: no loops not refused";
+
+        // 5. Take a cube apart and sew it back.
+        var box = Own(Solid.Cuboid(2, 2, 2));
+        var sheets = new List<Solid>();
+        for (var f = 0; f < box.FaceCount; f++)
+        {
+            var loopCurves = box.FaceLoops(f).Select(l => l.Coedges.Select(c => Own(c.Curve())).ToArray()).ToArray();
+            sheets.Add(Own(Solid.FaceFromFace(box, f, loopCurves)));
+        }
+        var rebuilt = Own(Solid.SolidFromFaces(sheets));
+        var volume = rebuilt.Mass().Volume;
+        if (rebuilt.FaceCount != 6 || rebuilt.EdgeRows.Count != 12 || rebuilt.VertexCount != 8 || rebuilt.Shells.Count != 1 || rebuilt.Shells[0].Kind != "outer" || Math.Abs(volume - 8) > 8e-9)
+            return $"solid_from_faces: {rebuilt.FaceCount} faces, {rebuilt.EdgeRows.Count} edges, {rebuilt.VertexCount} vertices, volume {volume}";
+
+        // 6. Five of the six faces leave edges unpaired.
+        if (!Refused(() => Solid.SolidFromFaces(sheets.Take(5))).StartsWith("solid_from_faces: 4 edges are unpaired")) return $"solid_from_faces: five sheets: {Refused(() => Solid.SolidFromFaces(sheets.Take(5)))}";
+
+        // 7. Wire bodies.
+        var wire = Own(Solid.WireFrom(new[] { Own(Line((-1, 0, 0), (0, 0, 0))), Own(Line((0, 0, 0), (1, 0, 0))), Own(Line((0, 0, 0), (0, 1, 0))) }));
+        if (wire.EdgeRows.Count != 3 || wire.VertexCount != 4 || wire.Shells.Count != 0 || wire.EdgeFlags(0).Faces != 0) return $"wire_from: {wire.EdgeRows.Count} edges, {wire.VertexCount} vertices, {wire.Shells.Count} shells";
+        if (!Refused(() => wire.Join(box)).Contains("a wire body (edges, no faces) cannot take part in a boolean")) return "wire_from: a boolean with a wire body not refused";
+        var piece = Own(Solid.EdgeFrom(Own(Line((0, 0, 0), (4, 0, 0))), 0.25, 0.75));
+        if (piece.EdgeRows.Count != 1 || piece.VertexCount != 2) return $"edge_from: {piece.EdgeRows.Count} edges, {piece.VertexCount} vertices";
+
+        // pcurve of a coedge, and shell_from_faces as join_sheets.
+        using (var pc = plate.FaceLoops(top)[0].Coedges[0].Pcurve()) { }
+        var (joined, _) = Solid.ShellFromFaces(sheets);
+        Own(joined);
+        if (joined.FaceCount != 6) return "shell_from_faces: not six faces";
+        Console.WriteLine("topology_builder: shells, loops, coedges, flags, face_from_surface / face / nurbs, solid_from_faces, wire bodies");
+        return null;
+    }
+    finally
+    {
+        foreach (var d in Enumerable.Reverse(keep)) d.Dispose();
+    }
+}
+// The parting-line tools: a face's exact area, curvature rates, split edges, isoclines, body
+// draft -- Python's "parting-line tools" tests and the C test parting_abi.rs's figures. Null when
+// every one passes, else the first failure.
+static string? PartingChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Close(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+    bool Near3((double X, double Y, double Z) a, (double X, double Y, double Z) b, double tol) =>
+        Close(a.X, b.X, tol) && Close(a.Y, b.Y, tol) && Close(a.Z, b.Z, tol);
+    double Dot((double X, double Y, double Z) a, (double X, double Y, double Z) b) => a.X * b.X + a.Y * b.Y + a.Z * b.Z;
+    List<int> EdgesAtZ(Solid s, double z) => s.EdgeRows.Where(e => e.Segments.All(g => Math.Abs(g.A[2] - z) < 1e-9 && Math.Abs(g.B[2] - z) < 1e-9))
+        .Select(e => e.Index).ToList();
+
+    // 1. face area
+    using var block = Solid.Cuboid(40, 30, 20);
+    var rows = Enumerable.Range(0, block.FaceCount).Select(f => block.FaceArea(f)).ToList();
+    if (rows.Any(r => !r.AccuracyMet || r.FromMesh)) return $"face_area: flags {string.Join(", ", rows)}";
+    var boxAreas = rows.Select(r => r.Area).OrderBy(a => a).ToArray();
+    var wantBox = new[] { 600.0, 600, 800, 800, 1200, 1200 };
+    if (boxAreas.Zip(wantBox).Any(p => !Close(p.First, p.Second, 1e-9))) return $"face_area: box areas {string.Join(", ", boxAreas)}";
+    using (var can = Solid.Cylinder(5, 8))
+    {
+        var canAreas = Enumerable.Range(0, can.FaceCount).Select(f => can.FaceArea(f, 1e-12).Area).OrderBy(a => a).ToArray();
+        var wantCan = new[] { 25 * Math.PI, 25 * Math.PI, 80 * Math.PI };
+        if (canAreas.Length != 3 || canAreas.Zip(wantCan).Any(p => !Close(p.First, p.Second, 1e-10 * p.Second)))
+            return $"face_area: cylinder areas {string.Join(", ", canAreas)}";
+    }
+    var six = Refused(() => block.FaceArea(6));
+    if (!six.StartsWith("face_area: ")) return $"face_area: face 6 gave '{six}'";
+
+    // 2. third derivatives and curvature rates on a torus
+    using (var ring = Solid.Torus(10, 3))
+    using (var s = ring.FaceSurface(0))
+    {
+        var ((u0, u1), (v0, v1)) = s.Domain;
+        double u = u0 + 0.37 * (u1 - u0), v = v0 + 0.21 * (v1 - v0);
+        var d3 = s.ThirdDerivatives(u, v);
+        var d2 = s.SecondDerivatives(u, v);
+        if (!Near3(d3.S, d2.S, 1e-9) || !Near3(d3.Su, d2.Su, 1e-9) || !Near3(d3.Sv, d2.Sv, 1e-9) || !Near3(d3.Suu, d2.Suu, 1e-9)
+            || !Near3(d3.Suv, d2.Suv, 1e-9) || !Near3(d3.Svv, d2.Svv, 1e-9))
+            return $"third_derivatives: {d3} against {d2}";
+        var most = 0.0;
+        foreach (var (du, dv, along) in new[] { (1e-5 * (u1 - u0), 0.0, d3.Su), (0.0, 1e-5 * (v1 - v0), d3.Sv) })
+        {
+            var n = Math.Sqrt(Dot(along, along));
+            var c = s.CurvatureDerivative(u, v, along);
+            if (c.Umbilic) return $"curvature_derivative: umbilic on a torus {c}";
+            if (!Near3(c.Direction, (along.X / n, along.Y / n, along.Z / n), 1e-12)) return $"curvature_derivative: direction {c.Direction}";
+            var h = du + dv;
+            SurfaceCurvature lo = s.Curvature(u - du, v - dv), hi = s.Curvature(u + du, v + dv);
+            var fdG = (hi.Gaussian - lo.Gaussian) / (2 * h * n);
+            var fdM = (hi.Mean - lo.Mean) / (2 * h * n);
+            if (!Close(c.DGaussian, fdG, 1e-5 * (1e-3 + Math.Abs(fdG)))) return $"curvature_derivative: d_gaussian {c.DGaussian}, differences {fdG}";
+            if (!Close(c.DMean, fdM, 1e-5 * (1e-3 + Math.Abs(fdM)))) return $"curvature_derivative: d_mean {c.DMean}, differences {fdM}";
+            if (!Close(Dot(c.GradGaussian, c.Direction), c.DGaussian, 1e-9 * (1 + Math.Abs(c.DGaussian)))) return $"curvature_derivative: grad_gaussian {c.GradGaussian}";
+            if (!Close(Dot(c.GradMean, c.Direction), c.DMean, 1e-9 * (1 + Math.Abs(c.DMean)))) return $"curvature_derivative: grad_mean {c.GradMean}";
+            most = Math.Max(most, Math.Abs(c.DGaussian));
+        }
+        if (!(most > 1e-4)) return $"curvature_derivative: the largest d_gaussian {most}";
+        var normal = Refused(() => s.CurvatureDerivative(u, v, s.NormalAt(u, v)));
+        if (!normal.StartsWith("nurbs_surface_curvature_derivative: ")) return $"curvature_derivative: the normal gave '{normal}'";
+        var past = Refused(() => s.ThirdDerivatives(u1 + 1, v));
+        if (!past.StartsWith("nurbs_surface_third_derivatives: ")) return $"third_derivatives: u past the end gave '{past}'";
+    }
+    using (var ballOf4 = Solid.Sphere(4))
+    using (var s = ballOf4.FaceSurface(0))
+    {
+        var ((u0, u1), (v0, v1)) = s.Domain;
+        var c = s.CurvatureDerivative((u0 + u1) / 2, v0 + 0.3 * (v1 - v0), (1, 1, 1));
+        if (!c.Umbilic || !Close(Math.Abs(c.K1), 0.25, 1e-9) || !Close(c.K1, c.K2, 1e-9)
+            || new[] { c.DK1, c.DK2, c.DGaussian, c.DMean }.Any(x => !(Math.Abs(x) < 1e-9)))
+            return $"curvature_derivative: a sphere {c}";
+    }
+
+    // 3. split edge
+    var longEdge = block.EdgeRows.First(e => Close(block.EdgeLength(e.Index).Value, 40, 1e-9));
+    using (var cut = block.SplitEdge(longEdge, new[] { 0.75, 0.25 }))
+    {
+        if (cut.EdgeRows.Count != 14 || cut.FaceCount != 6) return $"split_edge: {cut.EdgeRows.Count} edges, {cut.FaceCount} faces";
+        if (!Close(cut.Mass().Volume, 24000, 1e-9 * 24000)) return $"split_edge: volume {cut.Mass().Volume}";
+        var tens = Enumerable.Range(0, 14).Count(e => Close(cut.EdgeLength(e).Value, 10, 1e-9));
+        if (tens != 2) return $"split_edge: {tens} edges of length 10";
+    }
+    using (var half = block.SplitEdge(longEdge.Index, 0.5))
+        if (half.EdgeRows.Count != 13) return $"split_edge: one fraction gives {half.EdgeRows.Count} edges";
+    var twelve = Refused(() => block.SplitEdge(12, new[] { 0.5 }).Dispose());
+    if (!twelve.StartsWith("split_edge: edge 12 of 12")) return $"split_edge: edge 12 gave '{twelve}'";
+    var none = Refused(() => block.SplitEdge(0, Array.Empty<double>()).Dispose());
+    if (!none.StartsWith("split_edge: no fractions")) return $"split_edge: no fractions gave '{none}'";
+    var twice = Refused(() => block.SplitEdge(0, new[] { 0.5, 0.5 }).Dispose());
+    if (!twice.StartsWith("split_edge: the fraction 0.5 is given twice")) return $"split_edge: twice gave '{twice}'";
+
+    // 4. isoclines of a ball and the split along them
+    using (var ball = Solid.Sphere(10))
+    {
+        var curves = ball.Isoclines((0, 0, 1), Math.PI / 6);
+        try
+        {
+            if (curves.Count == 0) return "isoclines: none on a ball";
+            foreach (var c in curves)
+            {
+                if (!c.Exact || c.Error != 0 || c.Face < 0 || c.Face >= ball.FaceCount) return $"isoclines: {c}";
+                var (d0, d1) = c.Curve.Domain;
+                for (var k = 0; k < 9; k++)
+                {
+                    var p = c.Curve.Point(d0 + (d1 - d0) * k / 8);
+                    if (!Close(Math.Sqrt(Dot(p, p)), 10, 1e-9) || !Close(p.Z, 5, 1e-9)) return $"isoclines: point {p}";
+                }
+            }
+        }
+        finally { foreach (var c in curves) c.Dispose(); }
+        using var split = ball.SplitAlongIsocline((0, 0, 1), Math.PI / 6);
+        if (split.FaceCount <= ball.FaceCount) return $"split_along_isocline: {split.FaceCount} faces";
+        var vb = ball.Mass().Volume;
+        if (!Close(split.Mass().Volume, vb, 1e-8 * vb)) return $"split_along_isocline: volume {split.Mass().Volume}, not {vb}";
+        var zero = Refused(() => ball.Isoclines((0, 0, 0), 0.1));
+        if (!zero.StartsWith("isoclines: ")) return $"isoclines: a zero direction gave '{zero}'";
+        var square = Refused(() => ball.Isoclines((0, 0, 1), Math.PI / 2));
+        if (!square.StartsWith("isoclines: ")) return $"isoclines: pi/2 gave '{square}'";
+        var nan = Refused(() => ball.SplitAlongIsocline((0, 0, 1), double.NaN).Dispose());
+        if (!nan.StartsWith("split_along_isocline: ")) return $"split_along_isocline: NaN gave '{nan}'";
+    }
+
+    // 5. body draft of a box is the frustum
+    var bottom = EdgesAtZ(block, -10);
+    if (bottom.Count != 4) return $"body_draft: {bottom.Count} bottom edges";
+    var a = 5 * Math.PI / 180;
+    var t = 20 * Math.Tan(a);
+    var want = 20.0 / 6 * (40 * 30 + 4 * (40 - t) * (30 - t) + (40 - 2 * t) * (30 - 2 * t));
+    using (var drafted = block.BodyDraft(bottom, (0, 0, 1), a, a))
+        if (drafted.FaceCount != 6 || !Close(drafted.Mass().Volume, want, 1e-8 * want)) return $"body_draft: {drafted.FaceCount} faces, volume {drafted.Mass().Volume}, not {want}";
+    var edges = block.EdgeRows;
+    using (var byEdge = block.BodyDraft(bottom.Select(i => edges[i]), (0, 0, 1), a, a))
+        if (!Close(byEdge.Mass().Volume, want, 1e-8 * want)) return $"body_draft: by Edge, volume {byEdge.Mass().Volume}";
+    var noEdges = Refused(() => block.BodyDraft(Array.Empty<int>(), (0, 0, 1), a, a).Dispose());
+    if (!noEdges.StartsWith("body_draft: no parting edges")) return $"body_draft: no edges gave '{noEdges}'";
+    var stepped = Refused(() => block.BodyDraft(new[] { bottom[0], EdgesAtZ(block, 10)[0] }, (0, 0, 1), a, a).Dispose());
+    if (!stepped.StartsWith("body_draft: the parting edges do not lie in one plane")) return $"body_draft: a bottom and a top edge gave '{stepped}'";
+
+    Console.WriteLine("parting tools: face areas, third derivatives and curvature rates, split edge, isoclines and the split along them, body draft, refusals");
+    return null;
+}
 // The NURBS toolbox: knots, forms, greville, periodic, mean, conics, surface knots, derivatives,
 // curvature and the Hermite surface -- the C test nurbs_toolbox_abi.rs's figures, worked by hand.
 // Null when every one passes, else the first failure.
+// Equation surfaces and solids, implicit fields and lattice infill: Python's
+// test_solids_from_equations_hold_their_closed_forms and
+// test_implicit_fields_mesh_watertight_and_fill_a_lattice, figure for figure. Null when every one
+// passes, else the first failure.
+static string? EquationSolidsChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Rel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+    const string tx = "(R + r * cos(v)) * cos(u)", ty = "(R + r * cos(v)) * sin(u)", tz = "r * sin(v)";
+    var torus = new Dictionary<string, double> { ["R"] = 10, ["r"] = 3 };
+    var turn = (0.0, 2 * Math.PI);
+    // 1. a torus: closed and periodic both ways; its solid holds 2 pi^2 R r^2
+    var (sheet, fit) = NurbsSurface.FromEquation(tx, ty, tz, turn, turn, torus, 1e-4);
+    using (sheet)
+    {
+        if (fit.Closed != (true, true) || fit.Periodic != (true, true)) return $"nurbs_surface_from_equation: the torus closes {fit.Closed}, periodic {fit.Periodic}";
+        if (!(fit.Error <= 1e-4) || fit.Samples <= 100) return $"nurbs_surface_from_equation: the torus's error {fit.Error}, samples {fit.Samples}";
+        if (sheet.FitError != fit.Error) return $"nurbs_surface_from_equation: FitError {sheet.FitError}, the report's {fit.Error}";
+    }
+    var (body, bodyFit) = Solid.FromEquation(tx, ty, tz, turn, turn, torus, 1e-4);
+    using (body)
+    {
+        var want = 2 * Math.PI * Math.PI * 10 * 9;
+        if (!Rel(body.Mass().Volume, want, 1e-4)) return $"solid_from_equation: the torus holds {body.Mass().Volume:R}, want {want:R}";
+        if (body.FitError != bodyFit.Error) return $"solid_from_equation: FitError {body.FitError}, the report's {bodyFit.Error}";
+    }
+    // 2. a sphere: poles at v0 and v1
+    var (ball, ballFit) = Solid.FromEquation("4 * sin(v) * cos(u)", "4 * sin(v) * sin(u)", "4 * cos(v)", turn, (0, Math.PI));
+    using (ball)
+    {
+        if (ballFit.Poles != (false, false, true, true)) return $"solid_from_equation: the sphere's poles {ballFit.Poles}";
+        if (!Rel(ball.Mass().Volume, 4.0 / 3.0 * Math.PI * 64, 1e-3)) return $"solid_from_equation: the sphere holds {ball.Mass().Volume:R}";
+    }
+    // 3. an open sheet: refused with no thickness, a plate with one
+    var why = Refused(() => Solid.FromEquation("u", "v", "u * v / 4", (0, 4), (0, 3)).Solid.Dispose());
+    if (!why.StartsWith("solid_from_equation: the surface is open along u and v: give a thickness")) return $"solid_from_equation: open refusal '{why}'";
+    var (plate, _) = Solid.FromEquation("u", "v", "u * v / 4", (0, 4), (0, 3), thickness: 0.5);
+    using (plate)
+    {
+        // to first order in the thickness, the sheet's area (a midpoint sum of |r_u x r_v|) times the thickness
+        var area = 0.0;
+        for (var i = 0; i < 400; i++)
+            for (var j = 0; j < 400; j++)
+            {
+                double a = (i + 0.5) / 400, b = (j + 0.5) * 0.75 / 400;
+                area += Math.Sqrt(1 + a * a + b * b);
+            }
+        area *= 12.0 / 160000.0;
+        if (!Rel(plate.Mass().Volume, area * 0.5, 0.02)) return $"solid_from_equation: the plate holds {plate.Mass().Volume:R}, want {area * 0.5:R}";
+    }
+    // 4. height fields
+    var (field, fieldFit) = NurbsSurface.FromHeight("x^2 + x * y - y^3 / 4", (-1, 2), (0, 1));
+    using (field)
+        if (!(fieldFit.Error < 1e-9) || fieldFit.Closed != (false, false)) return $"nurbs_surface_from_height: error {fieldFit.Error}, closed {fieldFit.Closed}";
+    var (block, _) = Solid.FromHeight("3 + x * y / 10 + sin(x) * sin(y)", (0, Math.PI), (0, Math.PI), tolerance: 1e-5);
+    using (block)
+    {
+        var half = Math.PI * Math.PI / 2;
+        var want = 3 * Math.PI * Math.PI + half * half / 10 + 4;
+        if (Math.Abs(block.Mass().Volume - want) > 1e-3) return $"solid_from_height: the block holds {block.Mass().Volume:R}, want {want:R}";
+    }
+    why = Refused(() => Solid.FromHeight("sin(x)", (0, 6)).Solid.Dispose());
+    if (!why.StartsWith("solid_from_height: the surface reaches the base z = 0")) return $"solid_from_height: refusal '{why}'";
+    why = Refused(() => NurbsSurface.FromEquation("u", "sqrt(0.5 - v)").Surface.Dispose());
+    if (!why.StartsWith("nurbs_surface_from_equation: ")) return $"nurbs_surface_from_equation: refusal '{why}'";
+    // 5. an implicit sphere, r 10 at voxel 1: watertight, its volume within 1%
+    var (mesh, r) = TriangleMesh.FromImplicit("sqrt(x^2 + y^2 + z^2) - r", new double[] { -12, -12, -12, 12, 12, 12 }, 1.0,
+        new Dictionary<string, double> { ["r"] = 10 });
+    using (mesh)
+    {
+        if (!r.Closed || !(r.Deviation < 0.1) || r.Triangles <= 1000 || r.Samples <= 1000)
+            return $"triangle_mesh_from_implicit: the sphere's report {r}";
+        if (!Rel(r.Volume, 4.0 / 3.0 * Math.PI * 1000, 1e-2)) return $"triangle_mesh_from_implicit: the sphere holds {r.Volume:R}";
+        if (mesh.TriangleCount != r.Triangles) return $"triangle_mesh_from_implicit: {mesh.TriangleCount} triangles, the report's {r.Triangles}";
+        // written out: binary STL, fifty bytes a triangle after the 84-byte head; a 3MF zip
+        var stl = mesh.File("stl");
+        if (stl.Length != 84 + 50 * (long)r.Triangles) return $"triangle_mesh_file: an STL of {stl.Length} bytes";
+        var threeMf = mesh.File("3mf", "ball");
+        if (threeMf.Length < 4 || threeMf[0] != (byte)'P' || threeMf[1] != (byte)'K') return "triangle_mesh_file: the 3MF is not a zip";
+        why = Refused(() => mesh.File("step"));
+        if (!why.StartsWith("triangle_mesh_file: format \"step\"")) return $"triangle_mesh_file: refusal '{why}'";
+    }
+    // 6. a box cut from "-1", in planes: 6 faces, 192
+    var (cube, cubeReport) = Solid.FromImplicit("-1", new double[] { 0, 0, 0, 8, 6, 4 }, 0.7, mode: FromMeshMode.Planes);
+    using (cube)
+        if (cube.FaceCount != 6 || Math.Abs(cubeReport.Volume - 192) > 1e-6) return $"solid_from_implicit: the cube has {cube.FaceCount} faces, holds {cubeReport.Volume:R}";
+    var (gyroid, gyroidReport) = Solid.FromImplicit("gyroid(x, y, z, 10)", new double[] { -10, -10, -10, 10, 10, 10 }, 0.8);
+    using (gyroid)
+        if (Math.Abs(gyroidReport.Volume / 8000 - 0.5) > 5e-3) return $"solid_from_implicit: the gyroid fills {gyroidReport.Volume / 8000:R} of its box";
+    why = Refused(() => TriangleMesh.FromImplicit("-1", new double[] { 0, 0, 0, 100, 100, 100 }, 0.01, maxVoxels: 1000).Mesh.Dispose());
+    if (!why.StartsWith("triangle_mesh_from_implicit: ")) return $"triangle_mesh_from_implicit: refusal '{why}'";
+    // 7. a lattice infill of a 20 mm cube
+    using (var box = Solid.Cuboid(20, 20, 20))
+    {
+        var (infill, ir) = box.LatticeInfillMesh(1.5, 8, 1, 0.8);
+        using (infill)
+            if (!ir.Closed || !(ir.Volume > 2000 && ir.Volume < 8000)) return $"triangle_mesh_lattice_infill: {ir}";
+        var (filled, fr) = box.LatticeInfill(1.5, 8, 1, 0.8, Lattice.Diamond);
+        using (filled)
+            if (!fr.Closed || !Rel(filled.Mass().Volume, fr.Volume, 1e-6)) return $"solid_lattice_infill: holds {filled.Mass().Volume:R}, the report {fr}";
+        why = Refused(() => box.LatticeInfillMesh(0, 8, 1, 0.8).Mesh.Dispose());
+        if (!why.StartsWith("triangle_mesh_lattice_infill: wall 0 is not a positive length")) return $"triangle_mesh_lattice_infill: refusal '{why}'";
+    }
+    Console.WriteLine("equation solids: torus, sphere, plate, height fields, implicit sphere, cube, gyroid, lattice infill, refusals");
+    return null;
+}
+
+// Equation-driven curves: Python's equation-curve tests, closed form for closed form. Null when every
+// one passes, else the first failure.
+static string? EquationCurvesChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Near3((double X, double Y, double Z) a, (double X, double Y, double Z) b, double tol) =>
+        Math.Abs(a.X - b.X) <= tol && Math.Abs(a.Y - b.Y) <= tol && Math.Abs(a.Z - b.Z) <= tol;
+    // 1. a helix, r 5, pitch 3, two turns
+    using (var helix = NurbsCurve.FromEquation("r * cos(2 * pi * t)", "r * sin(2 * pi * t)", "pitch * t", (0, 2),
+        new Dictionary<string, double> { ["r"] = 5, ["pitch"] = 3 }))
+    {
+        if (helix.FitError is not { } fe || fe > 1e-4) return $"from_equation: the helix's fit error {helix.FitError}";
+        if (helix.Samples is not { } n || n <= 100) return $"from_equation: the helix took {helix.Samples} samples";
+        if (helix.Domain != (0, 2)) return $"from_equation: the helix's domain {helix.Domain}";
+        if (!Near3(helix.Point(0.25), (0, 5, 0.75), 1e-4)) return $"from_equation: the helix at 0.25 is {helix.Point(0.25)}";
+        var length = helix.Length().Value;
+        if (Math.Abs(length - 63.11768183667508) > 1e-6 * 63.11768183667508) return $"from_equation: the helix is {length:R} long";
+    }
+    // 2. a parabola, y = x^2: exact
+    using (var parabola = NurbsCurve.FromEquation("t", "t^2", t: (-1, 2)))
+    {
+        if (parabola.FitError is not { } fe || fe >= 1e-12) return $"from_equation: the parabola's fit error {parabola.FitError}";
+        if (!Near3(parabola.Point(1.5), (1.5, 2.25, 0), 1e-12)) return $"from_equation: the parabola at 1.5 is {parabola.Point(1.5)}";
+    }
+    // 3. a circle in degrees, closed on itself
+    using (var circle = NurbsCurve.FromEquation("4 * cos(deg(t))", "4 * sin(deg(t))", t: (0, 360)))
+    {
+        if (!Near3(circle.Point(90), (0, 4, 0), 1e-4)) return $"from_equation: the circle at 90 is {circle.Point(90)}";
+        if (!Near3(circle.Point(0), circle.Point(360), 1e-12)) return $"from_equation: the circle's ends {circle.Point(0)} {circle.Point(360)}";
+    }
+    // 4. a frame the formulas are read in
+    using (var framed = NurbsCurve.FromEquation("t", "t^2", t: (0, 2), frame: Frame.Of(new double[] { 10, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 })))
+    {
+        if (!Near3(framed.Point(2), (10, 2, 4), 1e-12)) return $"from_equation: the framed parabola at 2 is {framed.Point(2)}";
+        if (framed.Samples is null) return "from_equation: no samples";
+    }
+    using (var plain = NurbsCurve.Fit(new[] { (0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (2.0, 0.0, 0.0) }, 2))
+        if (plain.Samples is not null) return "from_equation: a fitted curve carries samples";
+    // 5. an ellipse profile, area 2 pi
+    var (ellipse, error) = Profile.Equation("2 * cos(deg(t))", "sin(deg(t))", (0, 360));
+    using (ellipse)
+    {
+        if (!(error <= 1e-4)) return $"profile_equation: error {error}";
+        var area = ellipse.AreaProperties().Area;
+        if (Math.Abs(Math.Abs(area) - 2 * Math.PI) > 1e-3) return $"profile_equation: area {area}";
+    }
+    // 6. a sketch's half circle, its start solving at (5, 0)
+    using (var sk = new Sketch())
+    {
+        var (start, end, curve) = sk.AddEquationCurveAt("r * cos(pi * t)", "r * sin(pi * t)", (0, 1), new Dictionary<string, object> { ["r"] = 5.0 });
+        if (sk.Kind(curve) != "equation_curve" || sk.Kind(start) != "point" || sk.Kind(end) != "point")
+            return $"add_equation_curve_at: kinds {sk.Kind(start)} {sk.Kind(end)} {sk.Kind(curve)}";
+        if (!sk.Solve().Converged) return "add_equation_curve_at: the sketch does not solve";
+        var p = sk.Point(start);
+        if (Math.Abs(p.X - 5) > 1e-6 || Math.Abs(p.Y) > 1e-6) return $"add_equation_curve_at: the start solves at {p}";
+    }
+    // 7. refusals, named
+    var why = Refused(() => NurbsCurve.FromEquation("t", "sqrt(0.5 - t)", t: (0, 1)).Dispose());
+    if (why != "nurbs_curve_from_equation: y at t = 0.5: sqrt of a negative number") return $"from_equation: sqrt refusal '{why}'";
+    why = Refused(() => NurbsCurve.FromEquation("30 deg", "t", t: (0, 1)).Dispose());
+    if (why != "nurbs_curve_from_equation: x at t = 0: expected a length, got an angle") return $"from_equation: angle refusal '{why}'";
+    why = Refused(() => Profile.Equation("t", "sqrt(t - 1)", (0, 2)).Profile.Dispose());
+    if (!why.StartsWith("profile_equation: y at t = 0: ")) return $"profile_equation: refusal '{why}'";
+    Console.WriteLine("equation curves: helix, parabola, circle, framed, ellipse profile, sketch curve, refusals");
+    return null;
+}
+
 static string? NurbsToolboxChecks()
 {
     string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
@@ -9080,7 +12870,7 @@ static string? InspectChecks()
 {
     string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
     bool Close(double a, double b, double tol) => Math.Abs(a - b) <= tol;
-    int TopFace(Solid s) => Enumerable.Range(0, s.Faces).OrderByDescending(f => s.FaceInnerPoint(f).Point.Z).First();
+    int TopFace(Solid s) => Enumerable.Range(0, s.FaceCount).OrderByDescending(f => s.FaceInnerPoint(f).Point.Z).First();
     // 1. a point on a face: inside, boundary, off; the face's size; the refusals
     using var cube = Solid.Cuboid(2, 2, 2);
     var top = TopFace(cube);
@@ -9107,7 +12897,7 @@ static string? InspectChecks()
     if (!Refused(() => cube.FaceInnerPoint(6)).StartsWith("face_inner_point: face 6 of 6")) return "face_inner_point: face 6 is not refused";
     if (!Refused(() => cube.FaceSize(6)).StartsWith("face_size: face 6 of 6")) return "face_size: face 6 is not refused";
     // 2. a point on an edge, and its parameter
-    var edge = cube.Edges[0];
+    var edge = cube.EdgeRows[0];
     var mid = cube.EdgeInnerPoint(edge);
     if (!mid.On || mid.Distance != 0.0) return $"edge_inner_point: {mid}";
     if (!cube.EdgePoint(0, new[] { mid.Point.X, mid.Point.Y, mid.Point.Z }).On) return "edge_point: the inner point is not on";
@@ -9121,15 +12911,15 @@ static string? InspectChecks()
     // 3. convexity: a box's twelve edges convex at pi/2, a pocket's eight concave
     var kinds = cube.EdgesConvexity();
     if (kinds.Count != 12 || kinds.Any(k => k != "convex")) return $"edges_convexity: {string.Join(",", kinds)}";
-    if (!cube.ConvexEdges().SequenceEqual(Enumerable.Range(0, 12)) || cube.ConcaveEdges().Count != 0) return "convex_edges / concave_edges on the cube";
-    var c = cube.EdgeConvexity(cube.Edges[3], angularTolerance: 0.0);
+    if (!cube.Edges().Convex().All().SequenceEqual(Enumerable.Range(0, 12)) || cube.Edges().Concave().All().Length != 0) return "convex / concave edge queries on the cube";
+    var c = cube.EdgeConvexity(cube.EdgeRows[3], angularTolerance: 0.0);
     if (c.Kind != "convex" || c.Samples != 16 || !Close(c.AngleMin, Math.PI / 2, 1e-12) || !Close(c.AngleMax, Math.PI / 2, 1e-12)) return $"edge_convexity: {c}";
     using var block0 = Solid.Cuboid(40, 30, 10);
     using var block = block0.Translate(0, 0, 5);
     using var pocket0 = Solid.Cuboid(20, 10, 8);
     using var pocket = pocket0.Translate(0, 0, 6);
     using var pocketed = block.Cut(pocket);
-    if (pocketed.ConcaveEdges().Count != 8) return $"concave_edges: the pocket reads {pocketed.ConcaveEdges().Count}";
+    if (pocketed.Edges().Concave().All().Length != 8) return $"concave edge query: the pocket reads {pocketed.Edges().Concave().All().Length}";
     var r3 = Refused(() => cube.EdgesConvexity(-0.1));
     if (!r3.StartsWith("edges_convexity: the angular tolerance -0.1 is not in [0, pi/2)")) return $"edges_convexity: -0.1 gave '{r3}'";
     if (!Refused(() => cube.EdgeConvexity(12)).StartsWith("edge_convexity: edge 12 of 12")) return "edge_convexity: edge 12 is not refused";
@@ -9137,11 +12927,11 @@ static string? InspectChecks()
     var groups = cube.TangentFaceGroups();
     if (groups.Count != 6 || Enumerable.Range(0, 6).Any(f => groups[f].Count != 1 || groups[f][0] != f)) return "tangent_face_groups: the cube is not six";
     if (!cube.TangentFaces(2).SequenceEqual(new[] { 2 })) return "tangent_faces: the cube's face 2";
-    if (!cube.TangentEdges(cube.Edges[4]).SequenceEqual(new[] { 4 })) return "tangent_edges: the cube's edge 4";
+    if (!cube.TangentEdges(cube.EdgeRows[4]).SequenceEqual(new[] { 4 })) return "tangent_edges: the cube's edge 4";
     using var rounded = cube.Fillet(Enumerable.Range(0, 12), 0.3);
     var rg = rounded.TangentFaceGroups();
-    if (rg.Count != 1 || !rg[0].SequenceEqual(Enumerable.Range(0, rounded.Faces))) return $"tangent_face_groups: the rounded cube reads {rg.Count} groups";
-    if (!rounded.TangentFaces(0).OrderBy(f => f).SequenceEqual(Enumerable.Range(0, rounded.Faces))) return "tangent_faces: the rounded cube";
+    if (rg.Count != 1 || !rg[0].SequenceEqual(Enumerable.Range(0, rounded.FaceCount))) return $"tangent_face_groups: the rounded cube reads {rg.Count} groups";
+    if (!rounded.TangentFaces(0).OrderBy(f => f).SequenceEqual(Enumerable.Range(0, rounded.FaceCount))) return "tangent_faces: the rounded cube";
     if (!Refused(() => cube.TangentFaces(6)).StartsWith("tangent_faces: face 6 of 6")) return "tangent_faces: face 6 is not refused";
     var r4 = Refused(() => cube.TangentFaceGroups(2));
     if (!r4.StartsWith("tangent_face_groups: the angular tolerance 2 is not in [0, pi/2)")) return $"tangent_face_groups: 2 gave '{r4}'";
@@ -9149,11 +12939,11 @@ static string? InspectChecks()
     var angles = Enumerable.Range(0, 6).Select(f => cube.AngleTo("face", 0, cube, "face", f).Value).OrderBy(a => a).ToArray();
     var want = new[] { 0, Math.PI / 2, Math.PI / 2, Math.PI / 2, Math.PI / 2, Math.PI };
     if (angles.Zip(want).Any(z => !Close(z.First, z.Second, 1e-12))) return $"angle_to: the cube's faces read {string.Join(",", angles)}";
-    var ef = cube.AngleTo("edge", cube.Edges[0].Index, cube, "face", 0);
+    var ef = cube.AngleTo("edge", cube.EdgeRows[0].Index, cube, "face", 0);
     if (ef.Kind != "line_plane") return $"angle_to: an edge to a face reads {ef}";
     using var rod = Solid.Cylinder(1, 3);
-    var side = Enumerable.Range(0, rod.Faces).First(f => rod.FaceMinimumRadius(f).Radius < double.PositiveInfinity);
-    var cap = Enumerable.Range(0, rod.Faces).First(f => f != side);
+    var side = Enumerable.Range(0, rod.FaceCount).First(f => rod.FaceMinimumRadius(f).Radius < double.PositiveInfinity);
+    var cap = Enumerable.Range(0, rod.FaceCount).First(f => f != side);
     var ra = rod.AngleTo("face", side, rod, "face", cap);
     if (ra.Kind != "line_plane" || !Close(ra.Value, Math.PI / 2, 1e-12)) return $"angle_to: the rod's axis to its cap reads {ra}";
     if (!Close(Blacksmith.Angle(new[] { 1.0, 0, 0 }, new[] { 0.0, 0, 0 }, new[] { 0.0, 3, 0 }), Math.PI / 2, 1e-15)) return "angle: a right angle";
@@ -9165,7 +12955,7 @@ static string? InspectChecks()
     var r6 = Refused(() => ball.AngleTo("face", 0, cube, "face", 0));
     if (!r6.StartsWith("angle_between: face 0 is neither planar nor has an axis")) return $"angle_to: a sphere gave '{r6}'";
     // 6. the minimum radius of a bore's wall and of a plane
-    var wall = Enumerable.Range(0, bored.Faces).First(f => bored.FaceMinimumRadius(f).Radius < double.PositiveInfinity);
+    var wall = Enumerable.Range(0, bored.FaceCount).First(f => bored.FaceMinimumRadius(f).Radius < double.PositiveInfinity);
     var mr = bored.FaceMinimumRadius(wall);
     if (!Close(mr.Radius, 0.5, 1e-9) || !Close(mr.Curvature, -2, 1e-9)) return $"face_minimum_radius: the bore reads {mr}";
     var flat = cube.FaceMinimumRadius(0);
@@ -9195,7 +12985,7 @@ static int CountOf(string haystack, string needle) => (haystack.Length - haystac
 // A profile's [x0, x1, y0, y1], read off the bounds of it extruded 1, at a fine tolerance.
 static double[] Footprint(Profile profile)
 {
-    using var solid = Workplane.Xy().Extrude(profile, 1).Solid();
+    using var solid = Solid.Extrude(profile, Frame.Xy(), 1);
     var (lo, hi) = solid.BoundsAt(0.001);
     return new[] { lo[0], hi[0], lo[1], hi[1] };
 }
@@ -9223,6 +13013,7 @@ static string? DocumentChecks()
         DocumentRefusals();
         DocumentValues();
         DocumentParams();
+        DocumentEval();
         DocumentBranches();
         DocumentBatchPreview();
         DocumentResultTypes();
@@ -9230,12 +13021,191 @@ static string? DocumentChecks()
         DocumentBim();
         DocumentLifetime();
         DocumentGraph();
+        DocumentLinks();
+        DocumentFeature();
+        DocumentJig();
         return null;
     }
     catch (DocCheckFailed e) { return $"document: {e.Message}"; }
     catch (Exception e) { return $"document: unexpected {e.GetType().Name}: {e.Message}"; }
 }
 static void Must(bool ok, string why) { if (!ok) throw new DocCheckFailed(why); }
+// The shape-customisation checks: null when every one passes, else the first failure.
+static string? ShapeCustomChecks(string? sampleRoot)
+{
+    try
+    {
+        ShapeCustomKernel();
+        ShapeCustomAssembly();
+        if (sampleRoot is not null) ShapeCustomFiles(sampleRoot);
+        else Console.WriteLine("shape custom: no sample root, heal on open and block instances skipped");
+        return null;
+    }
+    catch (DocCheckFailed e) { return $"shape custom: {e.Message}"; }
+    catch (Exception e) { return $"shape custom: unexpected {e.GetType().Name}: {e.Message}"; }
+}
+static void ShapeCustomKernel()
+{
+    static bool Near(double a, double b, double tol) => Math.Abs(a - b) <= tol;
+    static bool BoxIs((double[] Min, double[] Max) b, double lo, double hi, double tol) =>
+        b.Min.All(v => Near(v, lo, tol)) && b.Max.All(v => Near(v, hi, tol));
+    // 1. a sphere as NURBS restricted to degree 3, 64 spans, C1. No mass on the refit: the
+    // integrator is slow on 32 spans each way.
+    using (var ball = Solid.Sphere(3).ConvertToNurbs("all"))
+    {
+        var (restricted, r) = ball.RestrictBsplines(maxDegree: 3, maxSegments: 64, continuity: 1, tolerance: 1e-3);
+        using (restricted)
+        {
+            Must(r.Surfaces >= 1 && r.Refused == 0, $"restrict_bsplines: report {r}");
+            Must(r.MaxDeviation > 0 && r.MaxDeviation <= 1e-3 && r.Tolerance == 1e-3, $"restrict_bsplines: report {r}");
+            Must(BoxIs(restricted.Bounds, -3, 3, 2e-3), "restrict_bsplines: the ball's box moved");
+            var (twice, again) = restricted.RestrictBsplines(maxDegree: 3, maxSegments: 64, continuity: 1, tolerance: 1e-3);
+            twice.Dispose();
+            Must(again.Surfaces == 0 && again.Curves == 0 && again.Refused == 0, $"restrict_bsplines: a second pass {again}");
+        }
+        var why = DocRefused(() => ball.RestrictBsplines(maxDegree: 2, continuity: 2).Solid.Dispose());
+        Must(why.StartsWith("restrict_bsplines: the degree cap must be higher"), $"restrict_bsplines: degree 2 at C2 said '{why}'");
+    }
+    // 2. quadrics spun to revolutions, and recognized back through a pipeline.
+    using (var can = Solid.Cylinder(2, 5))
+    using (var spun = can.ConvertToRevolution())
+    {
+        Must(spun.Converted == 1, $"convert_to_revolution: converted {spun.Converted}");
+        Must(Enumerable.Range(0, spun.FaceCount).Count(f => spun.FaceKind(f) == "revolution") == 1, "convert_to_revolution: no revolution face");
+        Must(Near(spun.Mass().Volume, can.Mass().Volume, 1e-6), "convert_to_revolution: the volume changed");
+        var (back, report) = spun.Process("[{\"op\": \"recognize\", \"tolerance\": 1e-4, \"name\": \"elementary\"}]");
+        using (back)
+        {
+            Must(report.Count == 1 && report[0].GetProperty("op").GetString() == "recognize" &&
+                 report[0].GetProperty("name").GetString() == "elementary" && report[0].GetProperty("changed").GetInt32() == 1,
+                 $"process: recognize reported {string.Join(", ", report)}");
+            Must(Enumerable.Range(0, back.FaceCount).Count(f => back.FaceKind(f) == "cylinder") == 1, "process: no cylinder recognized back");
+        }
+    }
+    // 3. a pipeline runs in order and refuses by step.
+    using (var box = Solid.Cuboid(2, 2, 2))
+    {
+        var (piped, report) = box.Process("{\"name\": \"export\", \"steps\": [{\"op\": \"heal\"}, {\"op\": \"convert_to_nurbs\", \"level\": \"all\"}," +
+            " {\"op\": \"restrict_bsplines\", \"max_degree\": 3, \"continuity\": 1}]}");
+        using (piped)
+        {
+            Must(report.Select(r => r.GetProperty("op").GetString()).SequenceEqual(new[] { "heal", "convert_to_nurbs", "restrict_bsplines" }),
+                $"process: ops {string.Join(", ", report)}");
+            Must(report[1].GetProperty("changed").GetInt32() == 6 && report[0].GetProperty("changed").GetInt32() == 0,
+                $"process: changed {string.Join(", ", report)}");
+            Must(piped.FaceCount == 6 && BoxIs(piped.Bounds, -1, 1, 1e-6), "process: the box changed");
+        }
+        var why = DocRefused(() => box.Process("[{\"op\": \"heal\"}, {\"op\": \"melt\"}]").Solid.Dispose());
+        Must(why.StartsWith("process: step 1: no operator `melt`"), $"process: melt said '{why}'");
+        why = DocRefused(() => box.Process("[{\"op\": \"heal\", \"size\": 1}]").Solid.Dispose());
+        Must(why.StartsWith("process: step 0: `heal` has no parameter `size`"), $"process: size said '{why}'");
+    }
+    // 4. a scaled, mirrored placement purged to a rigid rest.
+    using (var box = Solid.Cuboid(1, 2, 3))
+    {
+        var (baked, rigid) = box.PurgePlacement(new double[] { 2, 0, 0, 1, 0, -1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1 });
+        using (baked)
+        {
+            Must(baked.InexactTrims == 0, $"purge_placement: lost {baked.InexactTrims} trims");
+            var r = rigid.Rows;
+            var det = r[0] * (r[5] * r[10] - r[6] * r[9]) - r[1] * (r[4] * r[10] - r[6] * r[8]) + r[2] * (r[4] * r[9] - r[5] * r[8]);
+            Must(rigid.IsRigid() && Near(det, 1, 1e-12), $"purge_placement: the rest {rigid} is not proper rigid");
+            using var placed = baked.Transform(rigid);
+            Must(Near(placed.Mass().Volume, 12, 1e-9), $"purge_placement: volume {placed.Mass().Volume}");
+        }
+        var (same, rest) = box.PurgePlacement(Transform.Translation((1, 2, 3)));
+        same.Dispose();
+        var want = new double[] { 1, 0, 0, 1, 0, 1, 0, 2, 0, 0, 1, 3, 0, 0, 0, 1 };
+        Must(rest.Rows.Zip(want).All(p => Near(p.First, p.Second, 1e-12)), $"purge_placement: a translation's rest {rest}");
+        var singular = DocRefused(() => box.PurgePlacement(new double[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }).Solid.Dispose());
+        Must(singular.StartsWith("purge_placement: "), $"purge_placement: a singular map said '{singular}'");
+    }
+    Console.WriteLine("shape custom: restrict_bsplines, convert_to_revolution, process, purge_placement: ok");
+}
+static void ShapeCustomAssembly()
+{
+    // 5. compound parts expanded, then the whole tree rescaled. The C# binding has no
+    // part_placements, so the placements' x origins are read through the assembly's scene.
+    static double[] Xs(Assembly a)
+    {
+        using var scene = a.ToScene();
+        return scene.Placements.Select(p => p.Transform[0, 3]).OrderBy(x => x).ToArray();
+    }
+    using var one = Solid.Cuboid(1, 1, 1);
+    using var moved = one.Translate(5, 0, 0);
+    using var two = one.Join(moved);
+    using var asm = new Assembly("top");
+    asm.Place(two, new double[] { 10, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "pair");
+    asm.Place(one, new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "one");
+    Must(asm.Expand("one") == 0, "expand: a part of one body expanded");
+    Must(asm.Expand() == 1, "expand: the pair did not expand");
+    Must(asm.Parts().SequenceEqual(new[] { "pair/pair 1", "pair/pair 2", "one" }), $"expand: parts {string.Join(", ", asm.Parts())}");
+    Must(asm.Expand() == 0, "expand: a second expand expanded");
+    var why = DocRefused(() => asm.Expand("nope"));
+    Must(why.StartsWith("expand: assembly 'top' has no placement named 'nope'"), $"expand: nope said '{why}'");
+    var before = Xs(asm);
+    asm.Rescale(10);
+    var after = Xs(asm);
+    // The scene may convert units: compare against the same read before the rescale.
+    Must(before.Length == 3 && before[0] == 0 && before[1] > 0 && Math.Abs(before[1] - before[2]) <= 1e-9 * before[1],
+        $"rescale: placements read {string.Join(", ", before)} before");
+    Must(after.Length == 3 && after[0] == 0 && after.Zip(before).Skip(1).All(p => Math.Abs(p.First - 10 * p.Second) <= 1e-9 * p.First),
+        $"rescale: x origins {string.Join(", ", before)} became {string.Join(", ", after)}");
+    why = DocRefused(() => asm.Rescale(0));
+    Must(why.StartsWith("rescale: the factor must be positive"), $"rescale: 0 said '{why}'");
+    Console.WriteLine("shape custom: assembly expand and rescale: ok");
+}
+static void ShapeCustomFiles(string sampleRoot)
+{
+    var rhino = System.IO.Path.Combine(sampleRoot, "crates", "cadaclysm-acis", "tests", "fixtures", "rhino");
+    // 6. heal on open: the box's NURBS planes recognized as it opens.
+    var busPath = System.IO.Path.Combine(rhino, "box-union-sphere.3dm");
+    if (File.Exists(busPath))
+    {
+        int PlanesRecognized(string? heal)
+        {
+            using var scene = Cadaclysm.Cadaclysm.Open(busPath, heal: heal);
+            var breps = scene.Nodes.Select(n => n.Brep).Where(b => b is not null).Select(b => b!).ToList();
+            try
+            {
+                var (back, report) = breps[0].Recognize(1e-6);
+                back.Dispose();
+                return report.Faces.Count(f => f.Kind == "plane");
+            }
+            finally
+            {
+                foreach (var b in breps) b.Dispose();
+            }
+        }
+        Must(PlanesRecognized(null) == 6, "heal on open: read, the box's planes are not NURBS");
+        Must(PlanesRecognized("[{\"op\": \"recognize\", \"tolerance\": 1e-6}]") == 0, "heal on open: the planes were not recognized");
+        Must(PlanesRecognized("{\"name\": \"import\", \"steps\": [{\"op\": \"recognize\"}]}") == 0, "heal on open: a named pipeline did not run");
+        var why = "";
+        try { Cadaclysm.Cadaclysm.Open(busPath, heal: "[{\"op\": \"shine\"}]").Dispose(); }
+        catch (CadaclysmException e) { why = e.Message; }
+        Must(why.Contains("heal: step 0: no operator `shine`"), $"heal on open: shine said '{why}'");
+        Console.WriteLine("shape custom: heal on open: ok");
+    }
+    else Console.WriteLine($"shape custom: {busPath} not to hand, heal on open skipped");
+    // 7. a scaled placement is baked into the geometry, not refused.
+    var blocks3dm = System.IO.Path.Combine(rhino, "block-instances.3dm");
+    var blocksSat = System.IO.Path.Combine(rhino, "block-instances.sat");
+    if (File.Exists(blocks3dm) && File.Exists(blocksSat))
+    {
+        static double[] Volumes(string path)
+        {
+            var solids = Solid.OpenAll(path);
+            try { return solids.Select(s => Math.Round(s.Mass().Volume, 3)).OrderBy(v => v).ToArray(); }
+            finally { foreach (var s in solids) s.Dispose(); }
+        }
+        var baked = Volumes(blocks3dm);
+        var sat = Volumes(blocksSat);
+        Must(baked.Length == 4, $"block instances: the .3dm opened {baked.Length} bodies");
+        Must(baked.SequenceEqual(sat), $"block instances: volumes {string.Join(", ", baked)} against the .sat's {string.Join(", ", sat)}");
+        Console.WriteLine("shape custom: a scaled placement baked: ok");
+    }
+    else Console.WriteLine($"shape custom: {blocks3dm} not to hand, scaled placement skipped");
+}
 static System.Text.Json.JsonElement Js(string text) => System.Text.Json.JsonDocument.Parse(text).RootElement.Clone();
 static string DocRefused(Action act)
 {
@@ -9283,14 +13253,14 @@ static void DocumentResults()
     Must(States(doc.Evaluate()).SequenceEqual(new[] { "ok", "ok" }), "results: the plate does not evaluate to two ok rows");
     Must(Js(doc.Errors()).GetArrayLength() == 0, "results: errors is not []");
     using var solid = doc.ResultSolid("x1");
-    Must(solid.Faces == 6, $"results: x1 has {solid.Faces} faces");
+    Must(solid.FaceCount == 6, $"results: x1 has {solid.FaceCount} faces");
     using var profile = doc.ResultProfile("r1");
     Must(doc.ResultKind("r1") == "profile" && doc.ResultKind("x1") == "solid", "results: the kinds are not profile and solid");
     Must(doc.ResultKind("nope") == "none", "results: a missing node is not none");
     Must(DocRefused(() => doc.Value("nope")).StartsWith("document_value: "), "results: value of a missing node is not refused");
     // A result is a handle of its own: it outlives the edit that replaced it.
     doc.Apply(DocSet("x1", "\"distance\": 20"));
-    Must(solid.Faces == 6 && Approx(solid.Mass().Volume, 1000), "results: the old result changed with the edit");
+    Must(solid.FaceCount == 6 && Approx(solid.Mass().Volume, 1000), "results: the old result changed with the edit");
     Must(Approx(Volume(doc, "x1"), 2000), $"results: x1 at distance 20 reads {Volume(doc, "x1")}");
     Console.WriteLine("document: evaluates, results outlive an edit");
 }
@@ -9332,7 +13302,7 @@ static void DocumentSaveLoad()
         Must(loaded.Save() == first, "save: save -> load -> save differs");
         Must(States(loaded.Evaluate()).SequenceEqual(new[] { "ok", "ok" }), "save: the loaded plate does not evaluate");
         using var solid = loaded.ResultSolid("x1");
-        Must(solid.Faces == 6, "save: the loaded x1 has not 6 faces");
+        Must(solid.FaceCount == 6, "save: the loaded x1 has not 6 faces");
     }
     var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cadaclysm-smoke-doc-{Guid.NewGuid():N}.json");
     try
@@ -9442,6 +13412,21 @@ static void DocumentParams()
     Must(DocRefused(() => doc.Apply("{\"op\": \"param\", \"name\": \"w\", \"value\": null}")).StartsWith("document_apply: "), "params: deleting a read parameter is not refused");
     Must(doc.Save() == before && Js(doc.Params()).GetProperty("w").GetDouble() == 300, "params: the refused delete changed the document");
     Console.WriteLine("document: parameters drive the extrusion");
+}
+
+// 6b. eval: a text against the document, with overrides; a param_rename passes through apply.
+static void DocumentEval()
+{
+    using var doc = new Document("mm");
+    doc.Apply("{\"op\": \"param\", \"name\": \"w\", \"value\": 10}");
+    Must(doc.Eval("=w / 2") == "5", $"eval: =w / 2 reads {doc.Eval("=w / 2")}");
+    Must(doc.Eval("=w / 2", "{\"w\": 20}") == "10", "eval: the override w = 20 does not give 10");
+    Must(Js(doc.Params()).GetProperty("w").GetDouble() == 10, $"eval: the override changed w: {doc.Params()}");
+    Must(DocRefused(() => doc.Eval("=nope")).StartsWith("document_eval: unknown name"), "eval: =nope is not refused as an unknown name");
+    var changed = Js(doc.Apply("{\"op\": \"param_rename\", \"from\": \"w\", \"to\": \"width\"}"));
+    Must(changed.GetProperty("params").EnumerateArray().Select(p => p.GetString()).ToHashSet().SetEquals(new[] { "w", "width" }), $"eval: the rename's changed set is {changed}");
+    Must(doc.Eval("=width") == "10", "eval: =width after the rename does not give 10");
+    Console.WriteLine("document: eval reads a text, overrides leave the parameters");
 }
 
 // 7. Branches and the log.
@@ -9690,7 +13675,7 @@ static void DocumentHeld()
     var segments = Js(path).GetProperty("segments").EnumerateArray().Select(s => s.GetProperty("type").GetString()).ToArray();
     Must(segments.Count(t => t == "arc") == 2 && Js(path).GetProperty("holes").GetArrayLength() == 1, $"held: the path reads {path}");
     using (var back = doc.ResultProfile(outline)) Must(back.DocumentPath() == path, "held: the path text differs");
-    using (var want = Workplane.Xy().Extrude(slot, 4).Solid())
+    using (var want = Solid.Extrude(slot, Frame.Xy(), 4))
         Must(Approx(Volume(doc, "x"), want.Mass().Volume, 1e-9), "held: the extruded slot's volume");
     Must(Volume(doc, "c") < part.Mass().Volume, "held: the cut did not cut");
     var text = doc.Save();
@@ -9698,7 +13683,7 @@ static void DocumentHeld()
     {
         Must(loaded.Save() == text, "held: save -> load -> save differs");
         using var back = loaded.ResultSolid(held);
-        Must(back.Faces == part.Faces, "held: the loaded body's faces");
+        Must(back.FaceCount == part.FaceCount, "held: the loaded body's faces");
     }
     using (var square = Profile.Rect(10, 10))
     using (var face = Solid.Face(square, Frame.Xy()))
@@ -9706,7 +13691,7 @@ static void DocumentHeld()
         var sheet = doc.AddSolid(face, sheet: true);
         Must(doc.ResultKind(sheet) == "sheet", $"held: a sheet goes in as {doc.ResultKind(sheet)}");
         using var back = doc.ResultSolid(sheet);
-        Must(back.Faces == 1, "held: the sheet has not one face");
+        Must(back.FaceCount == 1, "held: the sheet has not one face");
     }
     Must(DocRefused(() => doc.Apply(Op("solid.body", "\"body\": \"not a body\""))).Contains("must be a body"), "held: a bad body is not refused");
     // Colours, through save and load.
@@ -9808,7 +13793,7 @@ static void DocumentLifetime()
     doc.Dispose();
     GC.Collect();
     GC.WaitForPendingFinalizers();
-    Must(solid.Faces == 6 && Approx(solid.Mass().Volume, 1000), "lifetime: the solid died with its document");
+    Must(solid.FaceCount == 6 && Approx(solid.Mass().Volume, 1000), "lifetime: the solid died with its document");
     Must(profile.DocumentPath().Contains("segments") && curve.Degree == 3 && cage.Positions.Length > 0, "lifetime: a result died with its document");
     Must(doc.Closed, "lifetime: a disposed document is not closed");
     string closed = "";
@@ -9835,7 +13820,7 @@ static string[] StrList(string json) => Js(json).EnumerateArray().Select(v => v.
 static int Faces(Document doc, string id)
 {
     using var solid = doc.ResultSolid(id);
-    return solid.Faces;
+    return solid.FaceCount;
 }
 static void DocumentGraph()
 {
@@ -9959,6 +13944,268 @@ static void DocumentGraph()
         Must(DocRefused(() => Profile.FilletCorner(a, b, 50)).Length > 0, "fillet_corner: a radius of 50 is not refused");
     }
     Console.WriteLine("document: revision, nodes, inputs/readers, probe, result_beziers, meta; profile from_pieces, pieces_json, bounds, reversed, fillet_corner");
+}
+
+// Feature introspection: a cuboid cut by a cylinder, read back as feature, owners and definition,
+// and its arguments rewritten.
+static void DocumentFeature()
+{
+    using var doc = new Document("mm");
+    doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"b\", \"kind\": \"solid.cuboid\", \"x\": 10, \"y\": 10, \"z\": 10}}");
+    doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"cyl\", \"kind\": \"solid.cylinder\", \"r\": 2, \"h\": 30}}");
+    doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"c\", \"kind\": \"solid.cut\", \"target\": \"b\", \"tool\": \"cyl\"}}");
+    doc.Evaluate();
+    var feature = doc.Feature("c");
+    Must(feature.Contains("\"health\": \"ok\"") && feature.Contains("\"parents\": [\"b\", \"cyl\"]") && feature.Contains("\"traced\": true"), $"feature: c reads {feature}");
+    var owners = doc.Owners("c");
+    Must(owners.Contains("{\"created\": \"b\", \"modified\": \"b\"}") && owners.Contains("{\"created\": \"cyl\", \"modified\": \"c\"}"), $"feature: owners of c read {owners}");
+    var definition = doc.Definition("b");
+    Must(definition.Contains("\"kind\": \"solid.cuboid\"") && definition.Contains("\"name\": \"x\""), $"feature: definition of b reads {definition}");
+    var changed = doc.SetDefinition("b", "{\"x\": 12}", null);
+    Must(changed.Contains("\"changed\": [\"b\"]"), $"feature: set_definition changed {changed}");
+    var why = DocRefused(() => doc.SetDefinition("b", "{\"q\": 1}", null));
+    Must(why.Contains("has no argument"), $"feature: set_definition of q said '{why}'");
+    why = DocRefused(() => doc.Feature("zz"));
+    Must(why.Contains("no node"), $"feature: feature of zz said '{why}'");
+    Console.WriteLine("document: feature, owners, definition, set_definition");
+}
+
+// Python's test_document_links_check_update_relink_and_break: a component linked to a file,
+// checked against it, updated from it, and from sources handed in.
+static void DocumentLinks()
+{
+    static string Pin(int d) =>
+        "{\"units\": \"mm\", \"params\": {\"d\": " + d + "}, \"nodes\": [{\"id\": \"c\", \"kind\": \"solid.cylinder\", \"r\": \"=d / 2\", \"h\": 10}, " +
+        "{\"id\": \"b\", \"kind\": \"part.body\", \"body\": \"pin\", \"solids\": [\"c\"]}]}";
+    static string Status(string check) => Js(check)[0].GetProperty("status").GetString()!;
+    var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cadaclysm-smoke-links-{Environment.ProcessId}");
+    System.IO.Directory.CreateDirectory(folder);
+    var file = System.IO.Path.Combine(folder, "pin.blacksmith");
+    var nowhere = System.IO.Path.Combine(folder, "nowhere");
+    try
+    {
+        System.IO.File.WriteAllText(file, Pin(3));
+        using var doc = new Document("mm");
+        var changed = Js(doc.Apply("{\"op\": \"component\", \"name\": \"pin\", \"document\": " + Pin(3) + ", \"link\": {\"path\": \"pin.blacksmith\"}}"));
+        Must(changed.GetProperty("links").EnumerateArray().Select(l => l.GetString()).SequenceEqual(new[] { "pin" }), $"links: the component op changed {changed}");
+        var check = Js(doc.CheckLinks(folder));
+        Must(check.GetArrayLength() == 1, $"links: check_links answered {check}");
+        var r = check[0];
+        Must(r.GetProperty("name").GetString() == "pin" && r.GetProperty("path").GetString() == "pin.blacksmith" &&
+             r.GetProperty("status").GetString() == "up_to_date" && !r.GetProperty("auto_update").GetBoolean(), $"links: a fresh link reads {r}");
+        System.IO.File.WriteAllText(file, Pin(4));
+        Must(Status(doc.CheckLinks(folder)) == "changed", "links: an edited source is not changed");
+        Must(Status(doc.CheckLinks(nowhere)) == "missing", "links: a missing source is not missing");
+        var why = DocRefused(() => doc.UpdateLinks(nowhere, "pin"));
+        Must(why.StartsWith("document_update_links: ") && why.Contains("is missing"), $"links: updating from nowhere said '{why}'");
+        // auto_only takes only auto_update links; this one has none.
+        var none = Js(doc.UpdateLinks(folder, autoOnly: true));
+        Must(!none.GetProperty("links")[0].GetProperty("updated").GetBoolean(), $"links: auto_only updated a link without auto_update: {none}");
+        var outcome = Js(doc.UpdateLinks(folder, "pin", false, null));
+        Must(outcome.GetProperty("links")[0].GetProperty("updated").GetBoolean(), $"links: update_links did not update: {outcome}");
+        Must(outcome.GetProperty("changed").GetProperty("components").EnumerateArray().Select(c => c.GetString()).SequenceEqual(new[] { "pin" }),
+             $"links: update_links changed {outcome}");
+        Must(Status(doc.CheckLinks(folder)) == "up_to_date", "links: an updated link is not up to date");
+        // Sources handed in rather than read.
+        var sources = "{\"pin.blacksmith\": " + System.Text.Json.JsonSerializer.Serialize(Pin(5)) + "}";
+        Must(Status(doc.CheckLinksFrom(sources)) == "changed", "links: check_links_from d=5 is not changed");
+        var from = Js(doc.UpdateLinksFrom(sources, null, false, "pull"));
+        Must(from.GetProperty("links")[0].GetProperty("updated").GetBoolean(), $"links: update_links_from did not update: {from}");
+        Must(Message(Js(doc.Log())[0]) == "pull", $"links: update_links_from's commit is not 'pull': {doc.Log()}");
+        Must(Status(doc.CheckLinksFrom("{}")) == "missing", "links: check_links_from {} is not missing");
+    }
+    finally
+    {
+        try { System.IO.Directory.Delete(folder, true); } catch (System.IO.IOException) { }
+    }
+    Console.WriteLine("document: check_links, update_links, check_links_from, update_links_from");
+}
+
+// A jig registered with apply, instanced, evaluated; its instance's volume read back: holed(6, 5).
+static void DocumentJig()
+{
+    const string hole = "{\"units\": \"mm\", \"params\": {}, \"nodes\": [" +
+        "{\"id\": \"sample\", \"kind\": \"solid.cuboid\", \"x\": 40, \"y\": 40, \"z\": 10, \"anchor\": \"base\"}," +
+        "{\"id\": \"target\", \"kind\": \"jig.input\", \"type\": \"solid\", \"default\": \"sample\"}," +
+        "{\"id\": \"place\", \"kind\": \"jig.input\", \"type\": \"frame\", \"default\": {\"origin\": [0, 0, 10], \"x\": [1, 0, 0], \"y\": [0, 1, 0]}}," +
+        "{\"id\": \"d\", \"kind\": \"jig.input\", \"type\": \"length\", \"default\": 6}," +
+        "{\"id\": \"depth\", \"kind\": \"jig.input\", \"type\": \"length\", \"default\": \"=d * 2\"}," +
+        "{\"id\": \"low\", \"kind\": \"frame.offset\", \"base\": \"place\", \"offset\": \"=-depth\"}," +
+        "{\"id\": \"drill\", \"kind\": \"solid.cylinder\", \"r\": \"=d / 2\", \"h\": \"=depth + 1\", \"frame\": \"low\"}," +
+        "{\"id\": \"cut\", \"kind\": \"solid.cut\", \"target\": \"target\", \"tool\": \"drill\"}," +
+        "{\"id\": \"tool\", \"kind\": \"jig.output\", \"node\": \"drill\"}," +
+        "{\"id\": \"result\", \"kind\": \"jig.output\", \"node\": \"cut\", \"main\": true}]}";
+    using var doc = new Document("mm");
+    var changed = Js(doc.Apply("{\"op\": \"jig\", \"name\": \"hole\", \"document\": " + hole + "}"));
+    Must(changed.GetProperty("jigs").EnumerateArray().Select(j => j.GetString()).SequenceEqual(new[] { "hole" }), $"jig: the jig op changed {changed}");
+    doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"plate\", \"kind\": \"solid.cuboid\", \"x\": 100, \"y\": 60, \"z\": 10, \"anchor\": \"base\"}}");
+    doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"h1\", \"kind\": \"jig.hole\", \"target\": \"plate\", \"depth\": 5, \"place\": {\"origin\": [20, 10, 10], \"x\": [1, 0, 0], \"y\": [0, 1, 0]}}}");
+    doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"m\", \"kind\": \"measure.mass\", \"solid\": \"h1\"}}");
+    var status = doc.Evaluate();
+    Must(!status.Contains("\"state\": \"error\"") && !status.Contains("\"state\": \"blocked\""), $"jig: evaluate {status}");
+    var volume = double.Parse(doc.Eval("=m.volume"), System.Globalization.CultureInfo.InvariantCulture);
+    var want = 100.0 * 60.0 * 10.0 - Math.PI * 9.0 * 5.0;
+    Must(Approx(volume, want, 1e-6), $"jig: the instance's volume {volume}, not {want}");
+    Console.WriteLine("document: jig instance volume");
+}
+
+// Two 2 mm cubes at x = 0 ("a", density 7.85) and x = 10 ("b", the default 2.7): mass
+// 8 * 10.55, centroid x 10 * 2.7 / 10.55. Then the unit API, then the rollback marker on a
+// two-cuboid document. Null when every one passes, else the first failure.
+static string? MassUnitsRollbackChecks()
+{
+    static string Refused(Action act)
+    {
+        try { act(); return "(no exception)"; }
+        catch (BuildException e) { return e.Message; }
+    }
+    try
+    {
+        using (var cube = Solid.Cuboid(2, 2, 2))
+        using (var pair = new Assembly("pair"))
+        {
+            pair.Place(cube, new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "a");
+            pair.Place(cube, new double[] { 10, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "b");
+            var m = pair.MassProperties(2.7, new Dictionary<string, double> { ["a"] = 7.85 });
+            Must(Approx(m.Mass, 8 * (7.85 + 2.7)), $"assembly mass: mass {m.Mass}, not 84.4");
+            Must(Approx(m.Centroid[0], 10 * 2.7 / (7.85 + 2.7)), $"assembly mass: centroid x {m.Centroid[0]}");
+            Must(m.Parts.Count == 2 && m.Parts[0].Density == 7.85 && m.Parts[0].Path == "a" && m.Parts[1].Density == 2.7,
+                $"assembly mass: parts {string.Join(", ", m.Parts)}");
+            Must(m.AccuracyMet && m.MassError > 0 && m.PrincipalMoments[0] <= m.PrincipalMoments[2], $"assembly mass: {m}");
+            var why = Refused(() => pair.MassProperties(densities: new Dictionary<string, double> { ["c"] = 1 }));
+            Must(why.Contains("'c' names no placement or part"), $"assembly mass: a key naming nothing gave '{why}'");
+        }
+        Console.WriteLine("assembly: mass_properties by the parallel-axis theorem");
+
+        Must(Approx(Units.Convert(1, "in", "mm"), 25.4), "units: 1 in is not 25.4 mm");
+        var area = Refused(() => Units.Convert(1, "mm^2", "in"));
+        Must(area.Contains("convert: `mm^2` is an area, `in` a length"), $"units: mm^2 to in gave '{area}'");
+        Must(Approx(Units.Evaluate("1 in + 3 mm", "mm"), 28.4), "units: 1 in + 3 mm is not 28.4 mm");
+        Must(Units.Format(12.7, "mm", 2) == "12.70 mm", $"units: format reads '{Units.Format(12.7, "mm", 2)}'");
+        var list = Units.List();
+        var names = list.Select(u => u.Name).ToList();
+        Must(names.Take(7).SequenceEqual(new[] { "mm", "cm", "m", "in", "ft", "deg", "rad" }) && list[0].Quantity == "length"
+            && new[] { "kg", "s", "N" }.All(names.Contains), $"units: list reads {string.Join(", ", list)}");
+        Console.WriteLine("units: convert, evaluate, format, list");
+
+        // Masses, times, simplify, parse and quantities: Python's test_units_mass_time_and_quantities.
+        Must(Approx(Units.Convert(1, "kg", "g"), 1000), "units: 1 kg is not 1000 g");
+        Must(Approx(Units.Convert(1, "N*m", "J"), 1), "units: 1 N*m is not 1 J");
+        Must(Units.Simplify("mm*mm/s") == "mm^2/s", $"units: simplify(mm*mm/s) reads '{Units.Simplify("mm*mm/s")}'");
+        var parsed = Units.Parse("3 N*m/m");
+        Must(parsed.Value == 3 && parsed.Unit == "N", $"units: parse(3 N*m/m) is {parsed.Value} '{parsed.Unit}'");
+        var summed = Units.Parse("1 in + 3 mm");
+        Must(Approx(summed.Value, 28.4) && summed.Unit == "mm", $"units: parse(1 in + 3 mm) is {summed.Value} '{summed.Unit}'");
+        var badParse = Refused(() => Units.Parse("w + 1"));
+        Must(badParse.StartsWith("parse"), $"units: parse(w + 1) gave '{badParse}'");
+        var torque = new Quantity(10, "N") * new Quantity(2, "m");
+        Must(torque.Unit == "N*m" && torque.Value == 20 && torque.To("J").CloseTo(new Quantity(20, "J")), $"units: torque {torque.Value} '{torque.Unit}'");
+        var total = new Quantity(1, "in") + new Quantity(3, "mm");
+        Must(total.Unit == "in" && Approx(total.InUnit("mm"), 28.4), $"units: 1 in + 3 mm is {total.Value} '{total.Unit}'");
+        var crossed = Refused(() => _ = new Quantity(1, "kg") + new Quantity(1, "s"));
+        Must(crossed.StartsWith("convert"), $"units: kg + s gave '{crossed}'");
+        Must(new Quantity(12.5, "mm").ToString() == "12.5 mm", $"units: quantity reads '{new Quantity(12.5, "mm")}'");
+        Console.WriteLine("units: masses, simplify, parse, quantities");
+
+        using (var doc = new Document("mm"))
+        {
+            doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"a\", \"kind\": \"solid.cuboid\", \"x\": 1, \"y\": 1, \"z\": 1}}");
+            doc.Apply("{\"op\": \"add\", \"node\": {\"id\": \"b\", \"kind\": \"solid.cuboid\", \"x\": 2, \"y\": 2, \"z\": 2}}");
+            Must(doc.Rollback is null, $"rollback: a new document's marker is {doc.Rollback}");
+            doc.Apply("{\"op\": \"rollback\", \"at\": 1}");
+            Must(doc.Rollback == 1, $"rollback: the marker is {doc.Rollback}, not 1");
+            var states = Js(doc.Evaluate()).EnumerateArray().ToDictionary(r => r.GetProperty("id").GetString()!, r => r.GetProperty("state").GetString()!);
+            Must(states["a"] == "ok" && states["b"] == "rolled_back", $"rollback: states {string.Join(", ", states)}");
+            doc.Undo();
+            Must(doc.Rollback is null, $"rollback: undo left the marker at {doc.Rollback}");
+            doc.RollTo(after: "a");
+            Must(doc.Rollback == 1, $"rollback: roll_to(after a) put it at {doc.Rollback}");
+        }
+        Console.WriteLine("document: rollback marker");
+        return null;
+    }
+    catch (DocCheckFailed e) { return $"mass/units/rollback: {e.Message}"; }
+    catch (Exception e) { return $"mass/units/rollback: unexpected {e.GetType().Name}: {e.Message}"; }
+}
+
+// Part properties, the bill of materials and physical materials: Python's
+// test_part_properties_*, test_assembly_properties_and_bom, test_materials_table_* and
+// test_document_materials_*, with their hand-computed figures. Null when every one passes, else
+// the first failure.
+static string? PropertiesBomMaterialsChecks()
+{
+    static string Refused(Action act)
+    {
+        try { act(); return "(no exception)"; }
+        catch (BuildException e) { return e.Message; }
+    }
+    static string Show(IReadOnlyDictionary<string, object> d) => string.Join(", ", d.Select(kv => $"{kv.Key}={kv.Value}"));
+    try
+    {
+        using (var box = Solid.Cuboid(10, 10, 10))
+        using (var a = box.WithProperty("part_number", "BRKT-001"))
+        using (var b = a.WithProperty("qty", 2))
+        using (var c = b.WithoutProperty("qty"))
+        using (var d = box.WithProperty("released", new DateOnly(2026, 11, 29)))
+        {
+            Must(box.Properties.Count == 0, $"properties: a new cuboid has {Show(box.Properties)}");
+            var p = b.Properties;
+            Must(p.Count == 2 && (string)p["part_number"] == "BRKT-001" && (double)p["qty"] == 2, $"properties: {Show(p)}");
+            Must(c.Properties.Count == 1 && (string)c.Properties["part_number"] == "BRKT-001", $"properties: without qty {Show(c.Properties)}");
+            Must(d.Properties["released"] is DateOnly day && day == new DateOnly(2026, 11, 29), $"properties: the date reads {Show(d.Properties)}");
+            var why = Refused(() => box.WithPropertyJson("released", "{\"date\": \"2026-02-30\"}").Dispose());
+            Must(why.StartsWith("with_property"), $"properties: 30 February gave '{why}'");
+            why = Refused(() => box.WithProperty("", "x").Dispose());
+            Must(why.StartsWith("with_property"), $"properties: an empty key gave '{why}'");
+        }
+        Console.WriteLine("solid: part properties typed, removed and refused");
+
+        using (var block = Solid.Cuboid(10, 10, 10))
+        using (var p1 = block.WithProperty("part_number", "P-1"))
+        using (var steel = p1.WithProperty("material", "Steel S235"))
+        using (var top = new Assembly("top"))
+        {
+            top.Place(steel, new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+            top.Place(steel, new double[] { 20, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+            top.SetProperty("part_number", "ASM-1");
+            Must(top.Properties.Count == 1 && (string)top.Properties["part_number"] == "ASM-1", $"bom: assembly properties {Show(top.Properties)}");
+            top.RemoveProperty("part_number");
+            Must(top.Properties.Count == 0, $"bom: removal left {Show(top.Properties)}");
+            top.SetProperty("part_number", "ASM-1");
+            var flat = top.Bom("parts");
+            Must(flat.Rows.Count == 1 && flat.Rows[0].Quantity == 2 && flat.Rows[0].UnitMass is double um && Math.Abs(um - 7.85e-3) <= 7.85e-9,
+                $"bom: parts rows {string.Join("; ", flat.Rows)}");
+            var csv = top.BomCsv("top", columns: new[] { "part_number" });
+            Must(csv.Split("\r\n")[0] == "item,quantity,part_number,unit_mass,total_mass" && csv.EndsWith("\r\n"), $"bom: csv '{csv}'");
+            var why = Refused(() => top.Bom("sideways"));
+            Must(why.Contains("bom"), $"bom: sideways gave '{why}'");
+        }
+        Console.WriteLine("assembly: properties and bill of materials");
+
+        var all = Blacksmith.Materials();
+        Must(all.Count >= 20 && all[0].Name == "Steel S235", $"materials: {all.Count} rows, first {all.FirstOrDefault()}");
+        Must(Blacksmith.Material("steel").Density == 7850, $"materials: steel {Blacksmith.Material("steel")}");
+        Blacksmith.DefineMaterial("Test alloy C#", 5000);
+        Must(Blacksmith.Material("test alloy c#").Density == 5000, $"materials: test alloy {Blacksmith.Material("test alloy c#")}");
+        Must(Blacksmith.ForgetMaterial("Test alloy C#") && !Blacksmith.ForgetMaterial("Test alloy C#"), "materials: forget not true then false");
+        var bad = Refused(() => Blacksmith.DefineMaterial("Bad", -1));
+        Must(bad.Contains("define_material"), $"materials: a negative density gave '{bad}'");
+        Console.WriteLine("materials: table, user materials");
+
+        using (var doc = new Document("mm"))
+        {
+            Must(doc.Materials().Count == 0, "document materials: a new document has some");
+            doc.Apply("{\"op\": \"material\", \"name\": \"Mystery\", \"material\": {\"density\": 5000}}");
+            var m = doc.Materials();
+            Must(m.TryGetValue("Mystery", out var mystery) && mystery.Density == 5000, $"document materials: {string.Join(", ", m)}");
+            doc.Undo();
+            Must(doc.Materials().Count == 0, "document materials: undo left some");
+        }
+        Console.WriteLine("document: materials");
+        return null;
+    }
+    catch (DocCheckFailed e) { return $"properties/bom/materials: {e.Message}"; }
+    catch (Exception e) { return $"properties/bom/materials: unexpected {e.GetType().Name}: {e.Message}"; }
 }
 
 /// <summary>A document check that failed, with what it found.</summary>

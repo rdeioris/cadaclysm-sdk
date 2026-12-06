@@ -12,7 +12,7 @@
 #include <stdlib.h>
 
 /**
- * Returned by any lookup that found nothing (a face no selector matched).
+ * Returned by any lookup that found nothing (a face no query matched).
  */
 #define CADACLYSM_BLACKSMITH_NONE UINT32_MAX
 
@@ -22,7 +22,7 @@
 #define CADACLYSM_BLACKSMITH_CHANNEL_TRANSLATE 0
 
 /**
- * Degrees about the track's axis through its pivot (right-handed): 1 number a key.
+ * Radians about the track's axis through its pivot (right-handed): 1 number a key.
  */
 #define CADACLYSM_BLACKSMITH_CHANNEL_ROTATE 1
 
@@ -50,6 +50,32 @@
  * A number or vector the host reads as it likes: any dimension of at least 1.
  */
 #define CADACLYSM_BLACKSMITH_CHANNEL_VALUE 6
+
+/**
+ * Where a camera stands: 3 numbers a key. With a look track on the same target, a camera.
+ */
+#define CADACLYSM_BLACKSMITH_CHANNEL_EYE 7
+
+/**
+ * The point a camera looks at: 3 numbers a key.
+ */
+#define CADACLYSM_BLACKSMITH_CHANNEL_LOOK 8
+
+/**
+ * An explode step moves its components along its direction.
+ */
+#define CADACLYSM_BLACKSMITH_EXPLODE_TRANSLATE 0
+
+/**
+ * An explode step turns its components about its direction through its pivot.
+ */
+#define CADACLYSM_BLACKSMITH_EXPLODE_ROTATE 1
+
+/**
+ * An explode step moves each component straight away from the axis (its direction through
+ * its pivot).
+ */
+#define CADACLYSM_BLACKSMITH_EXPLODE_RADIAL 2
 
 /**
  * [`cadaclysm_blacksmith_hole`]'s `extent`: through everything ahead of the point.
@@ -158,6 +184,23 @@
 #define CADACLYSM_BLACKSMITH_THREAD_UNF 3
 
 /**
+ * Family: NPT (ASME B1.20.1), tapered 1 in 16 on the diameter, 60 degrees.
+ */
+#define CADACLYSM_BLACKSMITH_THREAD_NPT 4
+
+/**
+ * Family: BSPT (ISO 7-1, R), tapered 1 in 16 on the diameter, 55 degrees.
+ */
+#define CADACLYSM_BLACKSMITH_THREAD_BSPT 5
+
+/**
+ * Thread `flags`: bits 8 to 15 hold how many starts -- threads side by side, a pitch apart,
+ * the lead `starts x pitch` -- 0 meaning one: `flags | (2 << CADACLYSM_BLACKSMITH_THREAD_STARTS_SHIFT)`
+ * cuts a two-start thread.
+ */
+#define CADACLYSM_BLACKSMITH_THREAD_STARTS_SHIFT 8
+
+/**
  * Thread `flags`: a left-handed thread.
  */
 #define CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED 1
@@ -172,6 +215,83 @@
  * the thread on it as a cosmetic thread.
  */
 #define CADACLYSM_BLACKSMITH_THREAD_COSMETIC 4
+
+/**
+ * [`cadaclysm_blacksmith_dome`]'s `shape`: a spherical cap through the outline's furthest point.
+ */
+#define CADACLYSM_BLACKSMITH_DOME_SPHERICAL 0
+
+/**
+ * `shape`: a half ellipsoid of revolution, the outline's reach across and the height up.
+ */
+#define CADACLYSM_BLACKSMITH_DOME_ELLIPTICAL 1
+
+/**
+ * [`cadaclysm_blacksmith_fill_pattern`]'s `layout`: rows and columns `spacing` apart.
+ */
+#define CADACLYSM_BLACKSMITH_FILL_SQUARE 0
+
+/**
+ * `layout`: rows `spacing * sqrt(3) / 2` apart, every other one moved half a spacing -- each
+ * copy `spacing` from its six neighbours.
+ */
+#define CADACLYSM_BLACKSMITH_FILL_HEXAGONAL 1
+
+/**
+ * `layout`: rings `spacing` apart round the origin, each holding as many copies as fit
+ * `spacing` apart round it.
+ */
+#define CADACLYSM_BLACKSMITH_FILL_CIRCULAR 2
+
+/**
+ * [`cadaclysm_blacksmith_hole_series`]'s role of a body the axis misses (left as it was).
+ */
+#define CADACLYSM_BLACKSMITH_SERIES_MISSED 0
+
+/**
+ * The role of the first body the axis enters.
+ */
+#define CADACLYSM_BLACKSMITH_SERIES_START 1
+
+/**
+ * The role of a body between the first and the last.
+ */
+#define CADACLYSM_BLACKSMITH_SERIES_MIDDLE 2
+
+/**
+ * The role of the last body the axis enters.
+ */
+#define CADACLYSM_BLACKSMITH_SERIES_END 3
+
+/**
+ * Mapping: the face's own development, inverted (length-true).
+ */
+#define CADACLYSM_BLACKSMITH_WRAP_LENGTH_TRUE 0
+
+/**
+ * Mapping: points of a plane carried along a direction onto the face.
+ */
+#define CADACLYSM_BLACKSMITH_WRAP_PROJECTED 1
+
+/**
+ * Hole stack element kind: a straight bore (counterbore, clearance, plain).
+ */
+#define CADACLYSM_BLACKSMITH_ELEMENT_BORE 0
+
+/**
+ * Element kind: a countersink, a cone of an included angle down to the next element.
+ */
+#define CADACLYSM_BLACKSMITH_ELEMENT_COUNTERSINK 1
+
+/**
+ * Element kind: a taper, a cone narrowing by a half angle over its depth.
+ */
+#define CADACLYSM_BLACKSMITH_ELEMENT_TAPER 2
+
+/**
+ * Element kind: a tapped bore (a pipe thread's row: a pipe tap).
+ */
+#define CADACLYSM_BLACKSMITH_ELEMENT_TAPPED 3
 
 /**
  * How many `uint32_t`s [`cadaclysm_blacksmith_from_mesh`] writes to its `report`: closed (1
@@ -265,6 +385,37 @@
 #define CADACLYSM_BLACKSMITH_CLOTH_STATUS 8
 
 /**
+ * Fit map: the largest of the weft, warp and both bias strains (a fraction: 0.05 is 5 %).
+ */
+#define CADACLYSM_BLACKSMITH_STRAIN_MAP_STRAIN 1
+
+/**
+ * Fit map: the strain along the weft.
+ */
+#define CADACLYSM_BLACKSMITH_STRAIN_MAP_WEFT 2
+
+/**
+ * Fit map: the strain along the warp.
+ */
+#define CADACLYSM_BLACKSMITH_STRAIN_MAP_WARP 3
+
+/**
+ * Fit map: the larger of the two bias (45 degree) strains.
+ */
+#define CADACLYSM_BLACKSMITH_STRAIN_MAP_BIAS 4
+
+/**
+ * Fit map: the largest membrane force per width, in g/s^2 (mN/m; divide by 1000 for N/m).
+ */
+#define CADACLYSM_BLACKSMITH_STRAIN_MAP_STRESS 5
+
+/**
+ * The length of one trim placement (`cadaclysm_blacksmith_cloth_set_trims`): `{trim,
+ * pattern, x, y, angle, offset, template, mass}`.
+ */
+#define CADACLYSM_BLACKSMITH_CLOTH_TRIM_PLACEMENT 8
+
+/**
  * Notch kind: a slit cut into the seam allowance.
  */
 #define CADACLYSM_BLACKSMITH_GARMENT_NOTCH_SLIT 0
@@ -335,7 +486,8 @@
 #define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_ZERO_GRAIN 3
 
 /**
- * Issue kind: a fabric parameter is negative where it must not be.
+ * Issue kind: a fabric parameter is negative or not finite, or a buckling stiffness is above
+ * 1 (it is a ratio of the matching bending stiffness, not an absolute stiffness).
  */
 #define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_NEGATIVE_FABRIC_VALUE 4
 
@@ -375,11 +527,187 @@
 #define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_UNMEASURABLE 11
 
 /**
+ * Issue kind: a fold is set on an internal line that is not a fold line, or on an index the
+ * pattern has no internal line at.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_FOLD_NOT_ON_FOLD_LINE 12
+
+/**
+ * Issue kind: a simulation setting is out of its range (strengthen, pressure, shrinkage, fold
+ * angle or strength, elastic ratio or stiffness, seam strength, a saved option).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_SIM_VALUE_OUT_OF_RANGE 13
+
+/**
+ * Issue kind: a tack end or a saved pin is not on its piece.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_POINT_OUTSIDE_PIECE 14
+
+/**
+ * Issue kind: an elastic names a pattern or an internal line the garment does not have.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_UNKNOWN_ELASTIC_LINE 15
+
+/**
+ * Issue kind: a seam strength is set for a seam the garment does not have.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_UNKNOWN_SEAM 16
+
+/**
+ * Elastic kind: along a pattern's internal line.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ELASTIC_INTERNAL 0
+
+/**
+ * Elastic kind: along a stretch of a pattern's outline.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ELASTIC_OUTLINE 1
+
+/**
+ * Issue kind: an internal line asked to act as a dart is not one (two straight legs from the
+ * outline to an apex inside the piece). The dart operations' refusal.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_NOT_A_DART 17
+
+/**
+ * Issue kind: a dart operation was refused (a seam across the dart, a rotation target on the
+ * dart or on a seam, a line partly in the cut-away wedge, a pleat on the rotated stretch, an
+ * outline that would cross itself).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_DART_REFUSED 18
+
+/**
+ * Issue kind: a pleat operation was refused (an invalid spec, a mark off the piece or along
+ * its edge, crossing folds, uneven marks, an overlapping group, folds not parallel to the
+ * piece's pre-folded ones, no such group).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_PLEAT_REFUSED 19
+
+/**
+ * Issue kind: a pleat group names a pattern, a fold line or a tack the garment does not have.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_BAD_PLEAT_GROUP 20
+
+/**
+ * Issue kind: a trim operation was refused (no such pattern, line, seam or trim, a point or
+ * offset row off the piece, a collapsing offset, a buttonhole too small, already fastened, a
+ * bad value).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_TRIM_REFUSED 21
+
+/**
+ * Issue kind: a trim record no longer fits its garment (a point off its piece, an unknown line
+ * or seam).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_ISSUE_BAD_TRIM 22
+
+/**
+ * Pleat kind: a knife pleat, two folds, taking in twice the depth.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_PLEAT_KNIFE 0
+
+/**
+ * Pleat kind: a box pleat, four folds (two mirrored knife pleats), taking in four times the
+ * depth.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_PLEAT_BOX 1
+
+/**
+ * Pleat direction: a knife pleat's folded edge faces toward `across`'s start.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_PLEAT_LEFT 0
+
+/**
+ * Pleat direction: a knife pleat's folded edge faces toward `across`'s end.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_PLEAT_RIGHT 1
+
+/**
  * The length of every fabric-parameter array: stretch (warp, weft), shear (left, right),
  * bending (warp, weft, bias left, bias right), buckling ratio (the same four), buckling
  * stiffness (the same four), density, thickness, friction, internal damping.
+ *
+ * The four buckling stiffnesses are **ratios in [0, 1]** of the matching bending stiffness
+ * (a buckled hinge bends with `bending * buckling_stiffness`), not absolute stiffnesses:
+ * validation reports a value above 1 as `CADACLYSM_BLACKSMITH_GARMENT_ISSUE_NEGATIVE_FABRIC_VALUE`
+ * and the cloth solver refuses the garment.
  */
 #define CADACLYSM_BLACKSMITH_GARMENT_FABRIC_PARAMS 20
+
+/**
+ * Trim record kind: topstitch along an outline stretch or an internal line.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_TOPSTITCH 0
+
+/**
+ * Trim record kind: a rigid button.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_BUTTON 1
+
+/**
+ * Trim record kind: a buttonhole (a stitched bar ring).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_BUTTONHOLE 2
+
+/**
+ * Trim record kind: a button fastened through a buttonhole by a tack.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_FASTENING 3
+
+/**
+ * Trim record kind: a closed zipper along a seam.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_ZIPPER 4
+
+/**
+ * Topstitch path: a stretch of an outline loop, the rows offset inward.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_STITCH_OUTLINE 0
+
+/**
+ * Topstitch path: a pattern's internal line.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_STITCH_INTERNAL 1
+
+/**
+ * Trim template: one stitch; size `{length, thread diameter, 0}`.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_STITCH 0
+
+/**
+ * Trim template: a button; size `{diameter, thickness, hole count}`.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_BUTTON 1
+
+/**
+ * Trim template: a buttonhole's bar ring; size `{length, bar width, bar thickness}`.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_BUTTONHOLE_BAR 2
+
+/**
+ * Trim template: a zipper tooth; size `{pitch, depth across the seam, thickness}`.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_TOOTH 3
+
+/**
+ * Trim template: a strip of zipper tape; size `{width, length along the seam, thickness}`.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_TAPE 4
+
+/**
+ * Trim template: a zipper slider with its pull; size `{tape width, pitch, 0}`.
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_SLIDER 5
+
+/**
+ * The length of one trim record (`cadaclysm_blacksmith_garment_trims`).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_RECORD 15
+
+/**
+ * The length of one trim instance (`cadaclysm_blacksmith_garment_trim_instances`).
+ */
+#define CADACLYSM_BLACKSMITH_GARMENT_TRIM_INSTANCE 14
 
 /**
  * `CadaclysmBlacksmithHlrOptions::projection`: looking along `direction`, every sight
@@ -459,6 +787,87 @@
 #define CADACLYSM_BLACKSMITH_INTERPOLATE_CATMULL_ROM 4
 
 /**
+ * How many doubles a feature spec is.
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_SPEC_LEN 26
+
+/**
+ * Spec `[0]`, the operation: the tool alone, a body of its own.
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_NEW_BODY 0
+
+/**
+ * The operation: the tool joined to the target.
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_JOIN_BODY 1
+
+/**
+ * The operation: the tool cut from the target.
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_CUT_BODY 2
+
+/**
+ * The operation: what the tool and the target share.
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_INTERSECT_BODY 3
+
+/**
+ * Spec `[1]`, the start: on the profile's plane.
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_START_PROFILE 0
+
+/**
+ * The start: `[2]` along the sweep from the profile's plane (an extrusion only).
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_START_OFFSET 1
+
+/**
+ * The start: on face `[3]` of the bound body, moved `[2]` along the sweep (an extrusion only).
+ */
+#define CADACLYSM_BLACKSMITH_FEATURE_START_FACE 2
+
+/**
+ * A side's kind: none (side two absent; a sweep's side one, the whole path).
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_NONE 0
+
+/**
+ * A side's kind: the value's distance (a revolution: angle) from the start.
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_DISTANCE 1
+
+/**
+ * A side's kind: past the bound body's box (a revolution: a full turn, side one alone).
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_THROUGH_ALL 2
+
+/**
+ * A side's kind: up to the next change between air and material in the bound body.
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_TO_NEXT 3
+
+/**
+ * A side's kind: up to the bound body's face (a plane, cylinder, sphere or torus).
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_TO_FACE 4
+
+/**
+ * A side's kind: up to the bound body.
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_TO_BODY 5
+
+/**
+ * A side's kind: up to the plane through the point square to the sweep (a revolution: the
+ * half-plane through the axis and the point).
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_TO_POINT 6
+
+/**
+ * A side's kind: up to the plane through the point square to the normal.
+ */
+#define CADACLYSM_BLACKSMITH_BOUND_TO_PLANE 7
+
+/**
  * `cadaclysm_blacksmith_nurbs_curve_conic_type`: not a conic.
  */
 #define CADACLYSM_BLACKSMITH_CONIC_NONE 0
@@ -482,6 +891,50 @@
  * A parabola.
  */
 #define CADACLYSM_BLACKSMITH_CONIC_PARABOLA 4
+
+/**
+ * How many doubles an equation surface's `report` is: the largest deviation found, the grid
+ * samples, closed in u (1 or 0), periodic in u, closed in v, periodic in v, and the poles (the
+ * sides collapsed to a point: 1 `u = u0`, 2 `u = u1`, 4 `v = v0`, 8 `v = v1`, summed).
+ */
+#define CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN 7
+
+/**
+ * How many doubles an implicit mesh's `report` is: the mesh's volume, its deviation (the
+ * largest first-order distance `|f| / |grad f|` from its vertices and triangle centres to the
+ * field's surface), the grid samples, the triangles, and closed (1 or 0).
+ */
+#define CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN 5
+
+/**
+ * A lattice infill's `lattice`: the gyroid.
+ */
+#define CADACLYSM_BLACKSMITH_LATTICE_GYROID 0
+
+/**
+ * `lattice`: Schwarz's P surface.
+ */
+#define CADACLYSM_BLACKSMITH_LATTICE_SCHWARZ_P 1
+
+/**
+ * `lattice`: Schwarz's D (diamond) surface.
+ */
+#define CADACLYSM_BLACKSMITH_LATTICE_DIAMOND 2
+
+/**
+ * `cadaclysm_blacksmith_composite_curve_projected` `mode`: along the faces' normals.
+ */
+#define CADACLYSM_BLACKSMITH_PROJECT_NORMAL 0
+
+/**
+ * Along a direction (cylindrical): `vector` the direction.
+ */
+#define CADACLYSM_BLACKSMITH_PROJECT_ALONG 1
+
+/**
+ * From an eye (conical): `vector` the eye.
+ */
+#define CADACLYSM_BLACKSMITH_PROJECT_FROM_EYE 2
 
 /**
  * `CadaclysmBlacksmithSvgOptions::background`'s "none" value: no `<rect>`
@@ -636,6 +1089,13 @@
 #define CADACLYSM_BLACKSMITH_OFFSET_END_ROUND 2
 
 /**
+ * How many doubles [`cadaclysm_blacksmith_solid_restrict_bsplines`] writes to `report_out`:
+ * the tolerance used, surfaces refitted, edge curves refitted, the furthest a refit moved, and
+ * how many were outside a cap and left.
+ */
+#define CADACLYSM_BLACKSMITH_RESTRICT_REPORT 5
+
+/**
  * `CadaclysmBlacksmithSheetRule::relief`: no bend relief.
  */
 #define CADACLYSM_BLACKSMITH_RELIEF_NONE 0
@@ -737,6 +1197,105 @@
 #define CADACLYSM_BLACKSMITH_FLAT_FOLDED 32
 
 /**
+ * [`cadaclysm_blacksmith_sheet_jog`]'s offset: top face to top face.
+ */
+#define CADACLYSM_BLACKSMITH_JOG_FACES 0
+
+/**
+ * The jog's offset is the clear gap between the two walls.
+ */
+#define CADACLYSM_BLACKSMITH_JOG_INSIDE 1
+
+/**
+ * The jog's offset is overall, outside face to outside face.
+ */
+#define CADACLYSM_BLACKSMITH_JOG_OVERALL 2
+
+/**
+ * [`cadaclysm_blacksmith_sheet_close_corners`]: each wall runs on to the other's inner face.
+ */
+#define CADACLYSM_BLACKSMITH_CLOSURE_BUTT 0
+
+/**
+ * The first wall runs on to the other's outer face, covering its end.
+ */
+#define CADACLYSM_BLACKSMITH_CLOSURE_OVERLAP 1
+
+/**
+ * The second wall covers the first's end.
+ */
+#define CADACLYSM_BLACKSMITH_CLOSURE_UNDERLAP 2
+
+/**
+ * [`cadaclysm_blacksmith_flat_pattern_trim`]: the outline's corners left sharp.
+ */
+#define CADACLYSM_BLACKSMITH_BREAK_NONE 0
+
+/**
+ * The outline's corners rounded.
+ */
+#define CADACLYSM_BLACKSMITH_BREAK_FILLET 1
+
+/**
+ * The outline's corners chamfered.
+ */
+#define CADACLYSM_BLACKSMITH_BREAK_CHAMFER 2
+
+/**
+ * [`cadaclysm_blacksmith_sheet_form`]: a louvre, a hood lanced along one long side.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_LOUVRE 0
+
+/**
+ * A dimple, a spherical cap.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_DIMPLE 1
+
+/**
+ * An emboss, a rounded rectangle raised or sunk with square walls.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_EMBOSS 2
+
+/**
+ * A lance, a bridge lanced along both long sides.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_LANCE 3
+
+/**
+ * A rib, a round bead along a straight run, its ends rounded.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_RIB 4
+
+/**
+ * A flat pattern's outline of a gusset pressed across a bend
+ * ([`cadaclysm_blacksmith_sheet_gusset`]); no tool of `sheet_form`.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_GUSSET 5
+
+/**
+ * A form punched by a tool body ([`cadaclysm_blacksmith_sheet_punch`]); no tool of
+ * `sheet_form`.
+ */
+#define CADACLYSM_BLACKSMITH_FORM_PUNCH 6
+
+/**
+ * A bend table's or a bend override's value
+ * ([`cadaclysm_blacksmith_bend_table_kind`], [`CadaclysmBlacksmithBendOverride::kind`]):
+ * the bend allowance, the neutral layer's length through the bend.
+ */
+#define CADACLYSM_BLACKSMITH_BEND_ALLOWANCE 0
+
+/**
+ * The bend deduction: the two outer set-backs less the allowance.
+ */
+#define CADACLYSM_BLACKSMITH_BEND_DEDUCTION 1
+
+/**
+ * The K-factor itself.
+ */
+#define CADACLYSM_BLACKSMITH_BEND_K_FACTOR 2
+
+/**
  * Entity kind: a point.
  */
 #define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_POINT 0
@@ -760,6 +1319,61 @@
  * Entity kind: a free curve (Bezier, conic or NURBS) through its own points.
  */
 #define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_FREE_CURVE 4
+
+/**
+ * Entity kind: an ellipse (centre, major-radius end and minor-radius end points).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_ELLIPSE 5
+
+/**
+ * Entity kind: an elliptical arc (an ellipse's three points, then start and end).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_ELLIPTICAL_ARC 6
+
+/**
+ * Entity kind: a fitted spline (a cubic through its points, optional end handles).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_FITTED_SPLINE 7
+
+/**
+ * Entity kind: a line of text (anchor and top points, a string and a font).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_TEXT 8
+
+/**
+ * Entity kind: an equation curve, a rigid spline from formulas `x(t)`, `y(t)` (start and end points).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_EQUATION_CURVE 9
+
+/**
+ * Entity kind: a piece of a parabola (vertex, focus, start and end points).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_PARABOLA 10
+
+/**
+ * Entity kind: a model face's surface, fixed (no points), for the surface constraints.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_SURFACE 11
+
+/**
+ * Entity kind: text in lines inside a box (two corner points).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_TEXT_BOX 12
+
+/**
+ * Entity kind: text set along a curve of the sketch (no points of its own).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_TEXT_PATH 13
+
+/**
+ * Entity kind: a reference image (origin and bottom-edge end points).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ENTITY_IMAGE 14
+
+/**
+ * No entity: an absent fitted-spline handle, in and out.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_NO_ENTITY UINT32_MAX
 
 /**
  * Constraint kind: two points at one place.
@@ -915,6 +1529,99 @@
 #define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_ROTATED 29
 
 /**
+ * Dimension: circle or arc `b`'s radius less `a`'s, the two held concentric (refs: a,
+ * b; reads `value`, signed, and `driving`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_CONCENTRIC_DISTANCE 30
+
+/**
+ * Dimension: an ellipse's or elliptical arc's major radius (reads `value`, `driving`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_MAJOR_RADIUS 31
+
+/**
+ * Dimension: an ellipse's or elliptical arc's minor radius (reads `value`, `driving`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_MINOR_RADIUS 32
+
+/**
+ * Constraint kind: a point on a surface entity, or a line's both ends on a planar one
+ * (refs: point or line, surface).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_ON_SURFACE 33
+
+/**
+ * Constraint kind: a line parallel to a planar surface (refs: line, surface).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_PARALLEL_TO_SURFACE 34
+
+/**
+ * Constraint kind: a line along a planar surface's normal as the sketch plane sees it (refs:
+ * line, surface).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_PERPENDICULAR_TO_SURFACE 35
+
+/**
+ * Dimension: a point's distance from a surface, or a line's from a planar one (refs: point or
+ * line, surface; reads `value`, `driving`, `sense`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_SURFACE_DISTANCE 36
+
+/**
+ * Dimension: twice a point's distance from an axis line, a revolve's diameter (refs: point,
+ * line; reads `value`, `driving`, `sense`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_CENTRELINE_DISTANCE 37
+
+/**
+ * Dimension: a conic free curve's rho, `w / (1 + w)` of its weight, between 0 and 1 (refs:
+ * conic; reads `value`, `driving`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_RHO 38
+
+/**
+ * Dimension: a point's or a line's distance to a circle's near (`sense` positive) or far
+ * (negative) tangent (refs: point or line, circle or arc; reads `value`, `driving`, `sense`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_TANGENT_DISTANCE 39
+
+/**
+ * Constraint kind: a block hold, `b = at + R(a - base)` with `R` the turn of `at -> dir` (refs:
+ * a, b, base, at, dir; all points).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_CONSTRAINT_PLACED 40
+
+/**
+ * Text box alignment across: lines against the left side.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ALIGN_LEFT 0
+
+/**
+ * Text box alignment across: lines centred.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ALIGN_CENTRE 1
+
+/**
+ * Text box alignment across: lines against the right side.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ALIGN_RIGHT 2
+
+/**
+ * Text box alignment up: the lines from the top.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ALIGN_TOP 0
+
+/**
+ * Text box alignment up: the lines centred.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ALIGN_MIDDLE 1
+
+/**
+ * Text box alignment up: the lines down to the bottom.
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_ALIGN_BOTTOM 2
+
+/**
  * Sense: the solver picks the side the geometry is already on.
  */
 #define CADACLYSM_BLACKSMITH_SKETCH_SENSE_AUTO 0
@@ -1005,6 +1712,21 @@
 #define CADACLYSM_BLACKSMITH_SKETCH_PART_FREE_ENTITIES 3
 
 /**
+ * Feature kind: a circular pattern (one count, its instances).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_FEATURE_CIRCULAR 0
+
+/**
+ * Feature kind: a rectangular pattern (two counts, `n1` and `n2`).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_FEATURE_RECTANGULAR 1
+
+/**
+ * Feature kind: a regular polygon (one count, its sides).
+ */
+#define CADACLYSM_BLACKSMITH_SKETCH_FEATURE_POLYGON 2
+
+/**
  * `cadaclysm_blacksmith_squish`'s `deformation`: no preference for stretching or compressing.
  */
 #define CADACLYSM_BLACKSMITH_SQUISH_FREE 0
@@ -1047,6 +1769,47 @@
  * natural patch.
  */
 #define CADACLYSM_BLACKSMITH_UNTRIM_ALL 2
+
+/**
+ * [`cadaclysm_blacksmith_solid_divide_faces`]'s `how`: closed faces cut at their seams into
+ * `figure` pieces along each direction they close.
+ */
+#define CADACLYSM_BLACKSMITH_DIVIDE_CLOSED 0
+
+/**
+ * [`cadaclysm_blacksmith_solid_divide_faces`]'s `how`: faces turning further than `figure`
+ * radians round their axis cut into equal turns no wider.
+ */
+#define CADACLYSM_BLACKSMITH_DIVIDE_ANGLE 1
+
+/**
+ * [`cadaclysm_blacksmith_solid_divide_faces`]'s `how`: faces larger than `figure` in area cut
+ * into pieces no larger.
+ */
+#define CADACLYSM_BLACKSMITH_DIVIDE_AREA 2
+
+/**
+ * [`cadaclysm_blacksmith_solid_divide_faces`]'s `how`: faces whose surface is only C0 inside
+ * them cut at those knots into C1 pieces (`figure` unused).
+ */
+#define CADACLYSM_BLACKSMITH_DIVIDE_CONTINUITY 3
+
+/**
+ * [`cadaclysm_blacksmith_solid_heal_small_solids`]'s `mode`: every small solid removed.
+ */
+#define CADACLYSM_BLACKSMITH_SMALL_SOLIDS_REMOVE 0
+
+/**
+ * [`cadaclysm_blacksmith_solid_heal_small_solids`]'s `mode`: every small solid merged into the
+ * solid it touches; one touching none is kept.
+ */
+#define CADACLYSM_BLACKSMITH_SMALL_SOLIDS_MERGE 1
+
+/**
+ * [`cadaclysm_blacksmith_solid_heal_small_solids`]'s `mode`: merged where it touches a solid,
+ * else removed.
+ */
+#define CADACLYSM_BLACKSMITH_SMALL_SOLIDS_MERGE_ELSE_REMOVE 2
 
 /**
  * [`cadaclysm_blacksmith_solid_ruled_from_edges`]'s `kind`: square to the edge in its face's
@@ -1158,6 +1921,329 @@
 #define CADACLYSM_BLACKSMITH_VALUE_RAY 11
 
 /**
+ * `cadaclysm_blacksmith_section_custom`'s `kind`: a square hollow section (`h` = `b`
+ * outside, wall `t`, outer corner radius `r1`).
+ */
+#define CADACLYSM_BLACKSMITH_SECTION_SQUARE_TUBE 0
+
+/**
+ * A rectangular hollow section (`h` by `b`, wall `t`, outer corner radius `r1`).
+ */
+#define CADACLYSM_BLACKSMITH_SECTION_RECT_TUBE 1
+
+/**
+ * A circular hollow section (outside diameter `h`, wall `t`).
+ */
+#define CADACLYSM_BLACKSMITH_SECTION_ROUND_TUBE 2
+
+/**
+ * An angle (legs `h` and `b`, thickness `t`, root radius `r1`, toe radius `r2`).
+ */
+#define CADACLYSM_BLACKSMITH_SECTION_ANGLE 3
+
+/**
+ * A parallel-flange channel (depth `h`, flange width `b`, web `t`, flanges `tf`, root radius `r1`).
+ */
+#define CADACLYSM_BLACKSMITH_SECTION_CHANNEL 4
+
+/**
+ * An I-beam (depth `h`, flange width `b`, web `t`, flanges `tf`, root radius `r1`).
+ */
+#define CADACLYSM_BLACKSMITH_SECTION_I_BEAM 5
+
+/**
+ * `cadaclysm_blacksmith_weldment_add`'s `anchor`: the profile's own origin on the line.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_ORIGIN 0
+
+/**
+ * The centre of the profile's bounding box.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_CENTRE 1
+
+/**
+ * The bounding box's bottom left corner.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM_LEFT 2
+
+/**
+ * The middle of its bottom side.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM 3
+
+/**
+ * Its bottom right corner.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM_RIGHT 4
+
+/**
+ * The middle of its left side.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_LEFT 5
+
+/**
+ * The middle of its right side.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_RIGHT 6
+
+/**
+ * Its top left corner.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_TOP_LEFT 7
+
+/**
+ * The middle of its top side.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_TOP 8
+
+/**
+ * Its top right corner.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_TOP_RIGHT 9
+
+/**
+ * The centroid of the profile's area.
+ */
+#define CADACLYSM_BLACKSMITH_ANCHOR_CENTROID 10
+
+/**
+ * `cadaclysm_blacksmith_weldment_add`'s `corner`: two members meeting end to end are mitred.
+ */
+#define CADACLYSM_BLACKSMITH_FRAME_MITER 0
+
+/**
+ * The earlier member runs on to the later's far face, the later stops on its near face.
+ */
+#define CADACLYSM_BLACKSMITH_FRAME_BUTT 1
+
+/**
+ * Both end square at the corner's point.
+ */
+#define CADACLYSM_BLACKSMITH_FRAME_SQUARE 2
+
+/**
+ * `cadaclysm_blacksmith_weldment_trim`'s `kind`: both members end on the bisecting plane.
+ */
+#define CADACLYSM_BLACKSMITH_JOINT_MITER 0
+
+/**
+ * The first member runs on to the others' far faces, they stop on its near faces.
+ */
+#define CADACLYSM_BLACKSMITH_JOINT_BUTT 1
+
+/**
+ * The others stop on the first member's near faces, the first ends square where it is.
+ */
+#define CADACLYSM_BLACKSMITH_JOINT_TRIM_TO_MEMBER 2
+
+/**
+ * Every member ends square at the joint's point.
+ */
+#define CADACLYSM_BLACKSMITH_JOINT_SQUARE 3
+
+/**
+ * A plane: the frame, z its normal.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_PLANE 0
+
+/**
+ * A cylinder: z its axis, `a` its radius.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_CYLINDER 1
+
+/**
+ * A cone: z its axis, `a` the radius at the origin, `b` the half-angle.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_CONE 2
+
+/**
+ * A sphere: the origin its centre, `a` its radius.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_SPHERE 3
+
+/**
+ * A torus: z its axis, `a` the major radius, `b` the minor.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_TORUS 4
+
+/**
+ * A NURBS surface (`cadaclysm_blacksmith_solid_face_surface` gives it).
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_NURBS 5
+
+/**
+ * A profile swung about an axis: origin on the axis, z along it.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_REVOLUTION 6
+
+/**
+ * A profile slid along a direction: origin the profile's start, z the unit direction, `a` its
+ * length.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_EXTRUSION 7
+
+/**
+ * Any other surface (a sum of two curves).
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_OTHER 8
+
+/**
+ * A row of `surface_intersect`: a line, a point on it and its unit direction.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_HIT_LINE 0
+
+/**
+ * A circle: its frame and radius.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_HIT_CIRCLE 1
+
+/**
+ * An ellipse: its frame, `r1` along its x and `r2` along its y.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_HIT_ELLIPSE 2
+
+/**
+ * A contact point no curve passes through.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_HIT_POINT 3
+
+/**
+ * The two are one surface: the separation (a lower bound on the worst gap).
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_HIT_COINCIDENT 4
+
+/**
+ * Another curve (an open conic, a traced branch): `surface_intersect_curve` gives it.
+ */
+#define CADACLYSM_BLACKSMITH_SURFACE_HIT_CURVE 5
+
+/**
+ * `entity_distance`: the whole body (the index is ignored).
+ */
+#define CADACLYSM_BLACKSMITH_ENTITY_BODY 0
+
+/**
+ * `entity_distance`: a face.
+ */
+#define CADACLYSM_BLACKSMITH_ENTITY_FACE 1
+
+/**
+ * `entity_distance`: an edge.
+ */
+#define CADACLYSM_BLACKSMITH_ENTITY_EDGE 2
+
+/**
+ * `entity_distance`: a vertex.
+ */
+#define CADACLYSM_BLACKSMITH_ENTITY_VERTEX 3
+
+/**
+ * `cadaclysm_blacksmith_structure_set_corner`'s `rule`: a free end, left square.
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_OPEN 0
+
+/**
+ * Two member ends cut on the bisecting plane.
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_MITER 1
+
+/**
+ * The member `top` runs on to the others' far faces; the others stop on its near face.
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_BUTT 2
+
+/**
+ * Every member ends square at the corner's point.
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_SQUARE 3
+
+/**
+ * A free end closed by a plate (thickness, outline inset, outside or inward).
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_END_CAP 4
+
+/**
+ * `cadaclysm_blacksmith_structure_corner_members`' end code: the member's start is here.
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_START 0
+
+/**
+ * The member's end is here.
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_END 1
+
+/**
+ * The member passes through here (another member's end stands on it).
+ */
+#define CADACLYSM_BLACKSMITH_STRUCTURE_THROUGH 2
+
+/**
+ * `cadaclysm_blacksmith_evolved`: the spine's corners mitred at every offset.
+ */
+#define CADACLYSM_BLACKSMITH_EVOLVED_SHARP 0
+
+/**
+ * `cadaclysm_blacksmith_evolved`: the corners the offset pulls apart rounded by it.
+ */
+#define CADACLYSM_BLACKSMITH_EVOLVED_ROUND 1
+
+/**
+ * A PMI item's kind, for [`cadaclysm_blacksmith_pmi_kind`]: the reader library's
+ * `CadaclysmPmiKind` values, under this header's prefix. Returned as an `int32_t`.
+ */
+typedef enum CadaclysmBlacksmithPmiKind {
+  /**
+   * A datum feature: [`cadaclysm_blacksmith_pmi_label`] is its letter.
+   */
+  CADACLYSM_BLACKSMITH_PMI_DATUM = 0,
+  /**
+   * A datum target (from a file): the label is its id (`"A1"`).
+   */
+  CADACLYSM_BLACKSMITH_PMI_DATUM_TARGET = 1,
+  /**
+   * A dimension: a size or a location, with its nominal and its bounds.
+   */
+  CADACLYSM_BLACKSMITH_PMI_DIMENSION = 2,
+  /**
+   * A geometric tolerance: its zone, modifiers and datum reference frame.
+   */
+  CADACLYSM_BLACKSMITH_PMI_TOLERANCE = 3,
+  /**
+   * A note: [`cadaclysm_blacksmith_pmi_text`] is what it says.
+   */
+  CADACLYSM_BLACKSMITH_PMI_NOTE = 4,
+  /**
+   * A surface texture symbol (from a file).
+   */
+  CADACLYSM_BLACKSMITH_PMI_SURFACE_FINISH = 5,
+  /**
+   * Presentation with no semantic item (from a file).
+   */
+  CADACLYSM_BLACKSMITH_PMI_GRAPHICAL = 6,
+} CadaclysmBlacksmithPmiKind;
+
+/**
+ * What a PMI target names on the solid, for [`cadaclysm_blacksmith_pmi_target`]'s
+ * `element_kind` and the triples [`cadaclysm_blacksmith_with_pmi_item`] takes: the reader
+ * library's `CadaclysmPmiElement` values.
+ */
+typedef enum CadaclysmBlacksmithPmiElement {
+  /**
+   * A face: its index among the solid's faces.
+   */
+  CADACLYSM_BLACKSMITH_PMI_ELEMENT_FACE = 0,
+  /**
+   * An edge: on a solid, its index in the edge table; handed to `with_pmi_item`, the
+   * file's B-rep edge id (the reader's `cadaclysm_pmi_target` index).
+   */
+  CADACLYSM_BLACKSMITH_PMI_ELEMENT_EDGE = 1,
+  /**
+   * The solid as a whole: the index is 0.
+   */
+  CADACLYSM_BLACKSMITH_PMI_ELEMENT_BODY = 2,
+} CadaclysmBlacksmithPmiElement;
+
+/**
  * Keyframe tracks over named targets. Opaque; free with
  * [`cadaclysm_blacksmith_animation_free`].
  *
@@ -1231,12 +2317,28 @@ typedef struct CadaclysmBlacksmithCollider CadaclysmBlacksmithCollider;
 typedef struct CadaclysmBlacksmithCollisions CadaclysmBlacksmithCollisions;
 
 /**
+ * A chain of curves walked as one curve: its pieces laid end to end, each kept as it is (only
+ * reversed where it runs the other way), with one parameter -- piece `i` occupies
+ * `[start_i, start_i + its own span]`, the first starting at 0 (OpenCascade's
+ * `BRepAdaptor_CompCurve`, Fusion's `Path`). At a joint the piece starting there answers.
+ * Immutable; free with [`cadaclysm_blacksmith_composite_curve_free`].
+ */
+typedef struct CadaclysmBlacksmithCompositeCurve CadaclysmBlacksmithCompositeCurve;
+
+/**
  * An owned list of curves with their facts, from `cadaclysm_blacksmith_nurbs_curve_face_isocurves`,
- * `cadaclysm_blacksmith_solid_section_curves` and `cadaclysm_blacksmith_solid_contour_curves`.
+ * `cadaclysm_blacksmith_solid_section_curves`, `cadaclysm_blacksmith_solid_contour_curves` and
+ * `cadaclysm_blacksmith_composite_curve_projected`.
  * Read with `cadaclysm_blacksmith_curve_list_count`, `_curve` and `_info`; free with
  * `cadaclysm_blacksmith_curve_list_free`.
  */
 typedef struct CadaclysmBlacksmithCurveList CadaclysmBlacksmithCurveList;
+
+/**
+ * A cut list ([`cadaclysm_blacksmith_cut_list`]): groups of identical bodies. Immutable;
+ * free with [`cadaclysm_blacksmith_cut_list_free`].
+ */
+typedef struct CadaclysmBlacksmithCutList CadaclysmBlacksmithCutList;
 
 /**
  * A blacksmith document: nodes, parameters, history, branches and an evaluation cache. A
@@ -1330,10 +2432,35 @@ typedef struct CadaclysmBlacksmithIntersection CadaclysmBlacksmithIntersection;
 typedef struct CadaclysmBlacksmithJob CadaclysmBlacksmithJob;
 
 /**
+ * The candidates [`cadaclysm_blacksmith_infer_joints`] found, best first. Free with
+ * [`cadaclysm_blacksmith_joint_candidates_free`].
+ */
+typedef struct CadaclysmBlacksmithJointCandidates CadaclysmBlacksmithJointCandidates;
+
+/**
+ * The medial axis of a region, read one branch at a time; free with
+ * [`cadaclysm_blacksmith_medial_axis_free`]. Immutable.
+ */
+typedef struct CadaclysmBlacksmithMedialAxis CadaclysmBlacksmithMedialAxis;
+
+/**
  * The readings one [`cadaclysm_blacksmith_mesh_thickness`] call made.
  * Immutable; free with [`cadaclysm_blacksmith_mesh_thicknesses_free`].
  */
 typedef struct CadaclysmBlacksmithMeshThicknesses CadaclysmBlacksmithMeshThicknesses;
+
+/**
+ * A space morph: a map of space applied to points, meshes, curves, surfaces and solids, with
+ * its tolerance and options. Opaque and immutable; free with
+ * [`cadaclysm_blacksmith_morph_free`].
+ */
+typedef struct CadaclysmBlacksmithMorph CadaclysmBlacksmithMorph;
+
+/**
+ * A nesting's answer ([`cadaclysm_blacksmith_nest`]). Immutable; free with
+ * [`cadaclysm_blacksmith_nest_free`].
+ */
+typedef struct CadaclysmBlacksmithNest CadaclysmBlacksmithNest;
 
 /**
  * A curve in space, always a NURBS (lines, arcs and conics are exact rational NURBS).
@@ -1491,6 +2618,12 @@ typedef struct CadaclysmBlacksmithSquished CadaclysmBlacksmithSquished;
 typedef struct CadaclysmBlacksmithStock CadaclysmBlacksmithStock;
 
 /**
+ * A structure system ([`cadaclysm_blacksmith_structure_new`]). Free with
+ * [`cadaclysm_blacksmith_structure_free`].
+ */
+typedef struct CadaclysmBlacksmithStructure CadaclysmBlacksmithStructure;
+
+/**
  * A Catmull-Clark control cage: positions, faces, creased edges, pinned
  * vertices, an optional mirror plane, and the selection of the edit that made
  * it. Opaque and immutable, and safe to read from any number of threads at
@@ -1557,6 +2690,12 @@ typedef struct CadaclysmBlacksmithTriangleMesh CadaclysmBlacksmithTriangleMesh;
  * edges cut. Immutable; free with [`cadaclysm_blacksmith_unrolled_free`].
  */
 typedef struct CadaclysmBlacksmithUnrolled CadaclysmBlacksmithUnrolled;
+
+/**
+ * A weldment ([`cadaclysm_blacksmith_weldment_new`]): groups of structure members and their
+ * joints. Free with [`cadaclysm_blacksmith_weldment_free`].
+ */
+typedef struct CadaclysmBlacksmithWeldment CadaclysmBlacksmithWeldment;
 
 /**
  * A point at arc length: the point, the unit tangent there (zero where the curve stops), the
@@ -1902,7 +3041,7 @@ typedef struct CadaclysmBlacksmithFemMeshView {
    */
   bool from_mesh;
   /**
-   * The smallest interior angle of any triangle, in degrees.
+   * The smallest interior angle of any triangle, in radians.
    */
   double min_angle;
   /**
@@ -2355,6 +3494,22 @@ typedef struct CadaclysmBlacksmithOverlap {
 } CadaclysmBlacksmithOverlap;
 
 /**
+ * One proposed joint: the contact `frame` (origin, x, y, z, in the coordinates the two
+ * frames placed the solids in; the pair's rest values zero), its `score` in (0, 1] (higher is
+ * likelier), and the faces and edge-table edges of each solid it rests on (-1 none). Its kind
+ * and reason are read with [`cadaclysm_blacksmith_joint_candidate_kind`] and
+ * [`cadaclysm_blacksmith_joint_candidate_reason`]. 120 bytes.
+ */
+typedef struct CadaclysmBlacksmithJointCandidate {
+  double frame[12];
+  double score;
+  int32_t face_a;
+  int32_t face_b;
+  int32_t edge_a;
+  int32_t edge_b;
+} CadaclysmBlacksmithJointCandidate;
+
+/**
  * Where a point lies against a face: `point` its nearest point of the face (inside the trims or
  * on their boundary), `uv` that point's parameters on the face's surface, `distance` from the
  * asked point to it, and `where` 0 inside, 1 on the boundary (on an edge or a vertex of the
@@ -2447,6 +3602,94 @@ typedef struct CadaclysmBlacksmithAreaProperties {
 } CadaclysmBlacksmithAreaProperties;
 
 /**
+ * A face's bending at one point, signed about its outward normal (positive bending away from
+ * it, as a ball's outside does): the face's `point` and its surface parameters `uv`, the
+ * outward unit `normal`, the larger and smaller principal curvatures (`max`, `min`, 1/length)
+ * and their unit directions, `gaussian` (`max · min`) and `mean` (`(max + min) / 2`).
+ */
+typedef struct CadaclysmBlacksmithFaceCurvature {
+  double point[3];
+  double uv[2];
+  double normal[3];
+  double max;
+  double min;
+  double max_direction[3];
+  double min_direction[3];
+  double gaussian;
+  double mean;
+} CadaclysmBlacksmithFaceCurvature;
+
+/**
+ * The least and greatest of one figure over a face, and where each is.
+ */
+typedef struct CadaclysmBlacksmithRange {
+  double min;
+  double max;
+  double min_at[3];
+  double max_at[3];
+} CadaclysmBlacksmithRange;
+
+/**
+ * A face's curvature over all of it (Fusion's `CurvatureMapAnalyses`, NX's face curvature
+ * analysis): how many `samples` inside its trims were read; the range of the Gaussian, mean,
+ * larger (`max`) and smaller (`min`) principal curvature over them, signed as
+ * `CadaclysmBlacksmithFaceCurvature` signs them; and the smallest radius of curvature
+ * (`1 / max(|max|, |min|)`, infinite for a flat face) and where it is.
+ */
+typedef struct CadaclysmBlacksmithFaceCurvatureMap {
+  uint32_t samples;
+  struct CadaclysmBlacksmithRange gaussian;
+  struct CadaclysmBlacksmithRange mean;
+  struct CadaclysmBlacksmithRange max;
+  struct CadaclysmBlacksmithRange min;
+  double radius;
+  double radius_at[3];
+} CadaclysmBlacksmithFaceCurvatureMap;
+
+/**
+ * A face's slope against a direction (NX's slope analysis): how many `samples` were read, and
+ * the range of the angle in radians (0 to π) between the face's outward normal and the
+ * direction -- 0 facing along it, π/2 standing square to it.
+ */
+typedef struct CadaclysmBlacksmithFaceSlope {
+  uint32_t samples;
+  struct CadaclysmBlacksmithRange angle;
+} CadaclysmBlacksmithFaceSlope;
+
+/**
+ * How far points, or another face's samples, stand off a face (NX's deviation gauge), each
+ * measured to its nearest point of the trimmed face and signed by the face's outward normal
+ * (positive outside): `count` measured and `within` the tolerance; the largest distance and the
+ * point measured there; the `mean` and root-mean-square (`rms`) distance; the most negative
+ * (`low`) and most positive (`high`) signed one; and between two faces the largest `angle`
+ * (radians) between their outward normals and where (zero for points).
+ */
+typedef struct CadaclysmBlacksmithDeviation {
+  uint32_t count;
+  uint32_t within;
+  double max;
+  double max_at[3];
+  double mean;
+  double rms;
+  double low;
+  double high;
+  double angle;
+  double angle_at[3];
+} CadaclysmBlacksmithDeviation;
+
+/**
+ * A face's tangent plane at a point of one of its edges (Onshape's `evFaceTangentPlaneAtEdge`):
+ * the edge's `point`, the face's outward unit `normal`, the edge's unit `tangent` the way its
+ * curve runs, and the unit direction in the plane square to the edge `inward`, into the face.
+ */
+typedef struct CadaclysmBlacksmithEdgeTangentPlane {
+  double point[3];
+  double normal[3];
+  double tangent[3];
+  double inward[3];
+} CadaclysmBlacksmithEdgeTangentPlane;
+
+/**
  * A solid's mass properties, per unit density, each figure beside a bound on its own error.
  *
  * `closed`, `inverted`, `accuracy_met` and `from_mesh` are 1 or 0. The volume, the centroid and the
@@ -2476,6 +3719,75 @@ typedef struct CadaclysmBlacksmithMassProperties {
   double principal_moments[3];
   double principal_axes[9];
 } CadaclysmBlacksmithMassProperties;
+
+/**
+ * One face's exact area (`cadaclysm_blacksmith_face_area`), beside a bound on its own error:
+ * `accuracy_met` (1 or 0) says the error is inside the relative accuracy asked for (the area is
+ * honest either way, only less certain); `from_mesh` is 1 where the face had no exact surface
+ * form and its mesh was measured.
+ */
+typedef struct CadaclysmBlacksmithFaceArea {
+  double area;
+  double area_error;
+  int32_t accuracy_met;
+  int32_t from_mesh;
+} CadaclysmBlacksmithFaceArea;
+
+/**
+ * A set of faces' mass properties as a thin shell of unit areal density
+ * (`cadaclysm_blacksmith_faces_mass`), each figure beside a bound on its own error: the layout of
+ * `CadaclysmBlacksmithLengthMass` with the area for the length and no `from_polyline`.
+ *
+ * `inertia` is row-major and symmetric, about the centroid, with the products negated
+ * (`inertia[1] = -integral (x - gx)(y - gy) dA`), as `cadaclysm_blacksmith_mass_properties`' is.
+ * `principal_moments` ascend; `principal_axes` is row-major, unit and right-handed, row `i` the
+ * axis of moment `i`; `radii[i]` is the radius of gyration about it,
+ * `sqrt(principal_moments[i] / area)`. The first moment about the origin is `area * centroid`;
+ * the second moments about the centroid are `(trace / 2) * identity - inertia` with the
+ * products' signs restored. `accuracy_met` (1 or 0) says every error is inside the accuracy asked
+ * of its scale (the area; the set's diagonal for the centroid; area times diagonal squared for
+ * the inertia); the figures are honest either way, only less certain.
+ */
+typedef struct CadaclysmBlacksmithAreaMass {
+  double area;
+  double area_error;
+  double centroid[3];
+  double centroid_error;
+  double inertia[9];
+  double inertia_error;
+  double principal_moments[3];
+  double principal_axes[9];
+  double radii[3];
+  int32_t accuracy_met;
+} CadaclysmBlacksmithAreaMass;
+
+/**
+ * A curve's length mass properties, per unit length density (Rhino's `LengthMassProperties`),
+ * each figure beside an estimate of its own error.
+ *
+ * `inertia` is row-major and symmetric, about the centroid, with the products negated
+ * (`inertia[1] = -integral (x - gx)(y - gy) ds`), as `cadaclysm_blacksmith_mass_properties`'
+ * is. `principal_moments` ascend; `principal_axes` is row-major, unit and right-handed, row
+ * `i` the axis of moment `i`; `radii[i]` is the radius of gyration about it,
+ * `sqrt(principal_moments[i] / length)`. Where two moments agree within `inertia_error` any
+ * orthonormal pair spanning their plane is as right as another. The moments about another
+ * point follow by the parallel-axis rule from the centroid's. `accuracy_met` (1 or 0) says
+ * every error is within the accuracy asked of its scale; `from_polyline` is 1 for a sampled
+ * polyline (exact for its points).
+ */
+typedef struct CadaclysmBlacksmithLengthMass {
+  double length;
+  double length_error;
+  double centroid[3];
+  double centroid_error;
+  double inertia[9];
+  double inertia_error;
+  double principal_moments[3];
+  double principal_axes[9];
+  double radii[3];
+  int32_t accuracy_met;
+  int32_t from_polyline;
+} CadaclysmBlacksmithLengthMass;
 
 /**
  * A solid's box on its principal axes, per `cadaclysm_blacksmith_oriented_box`.
@@ -2733,6 +4045,32 @@ typedef struct CadaclysmBlacksmithSurfaceCurvature {
 } CadaclysmBlacksmithSurfaceCurvature;
 
 /**
+ * How a surface's bending changes at a point (`cadaclysm_blacksmith_nurbs_surface_curvature_derivative`):
+ * `k1 >= k2` the principal curvatures there, signed as `CadaclysmBlacksmithSurfaceCurvature`
+ * signs them (about `dS/du x dS/dv`); `direction` the unit tangent the rates are taken along
+ * (the direction asked for with its part along the normal taken out); `d_k1`, `d_k2`,
+ * `d_gaussian`, `d_mean` each curvature's rate of change per unit length along it; `grad_*`
+ * each one's gradient on the surface, the tangent vector whose dot product with a unit
+ * tangent is the rate along it. `umbilic` is 1 where the principal curvatures meet (every
+ * point of a sphere) and have no derivative of their own: their rates and gradients are then
+ * the mean curvature's.
+ */
+typedef struct CadaclysmBlacksmithCurvatureDerivative {
+  double k1;
+  double k2;
+  double direction[3];
+  double d_k1;
+  double d_k2;
+  double d_gaussian;
+  double d_mean;
+  double grad_k1[3];
+  double grad_k2[3];
+  double grad_gaussian[3];
+  double grad_mean[3];
+  int32_t umbilic;
+} CadaclysmBlacksmithCurvatureDerivative;
+
+/**
  * One region of a solid: `finite` 0 for region 0, the infinite one, and 1 for every other;
  * `min` / `max` the box round the faces bounding it; `sides` how many face sides bound it (read
  * them with `cadaclysm_blacksmith_regions_side_at`); `shells` how many connected boundaries it
@@ -2865,10 +4203,23 @@ typedef struct CadaclysmBlacksmithPatchReport {
 } CadaclysmBlacksmithPatchReport;
 
 /**
+ * A face a matched loft's end or a matched network's side meets: face `face` of `solid`, at
+ * G`level` (0, 1 or 2), the surface leaving it `weight` times as fast as it would unmatched (0
+ * or NaN: 1). A NULL `solid` leaves the end or side free.
+ */
+typedef struct CadaclysmBlacksmithFaceMatch {
+  const struct CadaclysmBlacksmithSolid *solid;
+  uint32_t face;
+  uint32_t level;
+  double weight;
+} CadaclysmBlacksmithFaceMatch;
+
+/**
  * The facts beside a curve in a [`CadaclysmBlacksmithCurveList`]: `plane` the contour plane
- * it lies in (0 for a single section and for isocurves); `closed` 1 where it comes back to its
- * start; `exact` 1 where every piece of it was an exact curve (a chain's line, circle, ellipse
- * or NURBS, a face's edge, a surface's own isocurve); `error` its fit error, 0 where exact.
+ * it lies in (0 for a single section and for isocurves), or for a projected wire the face it
+ * lies on; `closed` 1 where it comes back to its start; `exact` 1 where every piece of it was an
+ * exact curve (a chain's line, circle, ellipse or NURBS, a face's edge, a surface's own
+ * isocurve, a wire's image on a plane); `error` its fit error, 0 where exact.
  */
 typedef struct CadaclysmBlacksmithCurveInfo {
   uint32_t plane;
@@ -2876,34 +4227,6 @@ typedef struct CadaclysmBlacksmithCurveInfo {
   int32_t exact;
   double error;
 } CadaclysmBlacksmithCurveInfo;
-
-/**
- * A curve's length mass properties, per unit length density (Rhino's `LengthMassProperties`),
- * each figure beside an estimate of its own error.
- *
- * `inertia` is row-major and symmetric, about the centroid, with the products negated
- * (`inertia[1] = -integral (x - gx)(y - gy) ds`), as `cadaclysm_blacksmith_mass_properties`'
- * is. `principal_moments` ascend; `principal_axes` is row-major, unit and right-handed, row
- * `i` the axis of moment `i`; `radii[i]` is the radius of gyration about it,
- * `sqrt(principal_moments[i] / length)`. Where two moments agree within `inertia_error` any
- * orthonormal pair spanning their plane is as right as another. The moments about another
- * point follow by the parallel-axis rule from the centroid's. `accuracy_met` (1 or 0) says
- * every error is within the accuracy asked of its scale; `from_polyline` is 1 for a sampled
- * polyline (exact for its points).
- */
-typedef struct CadaclysmBlacksmithLengthMass {
-  double length;
-  double length_error;
-  double centroid[3];
-  double centroid_error;
-  double inertia[9];
-  double inertia_error;
-  double principal_moments[3];
-  double principal_axes[9];
-  double radii[3];
-  int32_t accuracy_met;
-  int32_t from_polyline;
-} CadaclysmBlacksmithLengthMass;
 
 /**
  * What [`cadaclysm_blacksmith_join_sheets`] did. `sewn`: edges sewn, each two naked edges
@@ -3015,15 +4338,15 @@ typedef struct CadaclysmBlacksmithSvgOptions {
    */
   uint32_t up;
   /**
-   * Degrees about the up axis from +X: -90 looks from -Y, the front. Default -50.
+   * Radians about the up axis from +X: -π/2 looks from -Y, the front. Default -50° (-0.8727).
    */
   double azimuth;
   /**
-   * Degrees above the horizon. Default 28 -- with -50, the viewer's `iso`.
+   * Radians above the horizon. Default 28° (0.4887) -- with -50°, the viewer's `iso`.
    */
   double elevation;
   /**
-   * Vertical field of view in degrees; 0 (the default) is orthographic.
+   * Vertical field of view in radians; 0 (the default) is orthographic.
    */
   double fov;
   /**
@@ -3256,6 +4579,18 @@ typedef struct CadaclysmBlacksmithBendInfo {
 } CadaclysmBlacksmithBendInfo;
 
 /**
+ * One bend's own allowance, deduction or K-factor for
+ * [`cadaclysm_blacksmith_flat_pattern_with`]: `face` either cylinder face of the bend (as
+ * [`cadaclysm_blacksmith_sheet_bends`] lists them), `kind` a `CADACLYSM_BLACKSMITH_BEND_*`
+ * code, `value` the number.
+ */
+typedef struct CadaclysmBlacksmithBendOverride {
+  uint32_t face;
+  uint32_t kind;
+  double value;
+} CadaclysmBlacksmithBendOverride;
+
+/**
  * One bend zone of a flat pattern, in the flat's own plane: the `centre` line and the zone's
  * `start` and `end` lines (each x0, y0, x1, y1), the signed `angle`, inner `radius`,
  * `k_factor`, `up` (1 when it bends up, seen from the flat's top), the `allowance` and the
@@ -3283,6 +4618,17 @@ typedef struct CadaclysmBlacksmithBend {
   double radius;
   double k_factor;
 } CadaclysmBlacksmithBend;
+
+/**
+ * One formed feature of a flat pattern: its `kind` (`CADACLYSM_BLACKSMITH_FORM_*`),
+ * `lanced` (1 when the press cuts the sheet there: louvres and lances) and its `centre` in
+ * the flat's plane.
+ */
+typedef struct CadaclysmBlacksmithFlatForm {
+  uint32_t kind;
+  uint32_t lanced;
+  double centre[2];
+} CadaclysmBlacksmithFlatForm;
 
 /**
  * A cage's parts, as views into its handle: valid until the handle is freed.
@@ -3338,8 +4684,8 @@ typedef struct CadaclysmBlacksmithSubdMesh {
  * neighbourhood, the Catmull-Clark `steps` taken first (1 or 2), and `levels`,
  * the deepest local refinement a patch took (0 when none was refined). The
  * largest `deviation` from the limit surface, as a fraction of the cage's
- * bounding-box diagonal, and the largest tangent break `g1_angle_deg` across a
- * side that is not creased, in degrees, with the world points they were
+ * bounding-box diagonal, and the largest tangent break `g1_angle` across a
+ * side that is not creased, in radians, with the world points they were
  * measured at.
  */
 typedef struct CadaclysmBlacksmithSubdReport {
@@ -3348,10 +4694,20 @@ typedef struct CadaclysmBlacksmithSubdReport {
   uint32_t steps;
   uint32_t levels;
   double deviation;
-  double g1_angle_deg;
+  double g1_angle;
   double deviation_at[3];
   double g1_at[3];
 } CadaclysmBlacksmithSubdReport;
+
+/**
+ * How [`cadaclysm_blacksmith_subd_to_solid_with`] packed the patches: the solid's
+ * `faces`, and how many of them (`packed_faces`) hold more than one patch merged
+ * into one surface.
+ */
+typedef struct CadaclysmBlacksmithSubdPacking {
+  uint32_t faces;
+  uint32_t packed_faces;
+} CadaclysmBlacksmithSubdPacking;
 
 /**
  * A body's measuring mesh, borrowed from the gauge (valid until it is freed):
@@ -3429,6 +4785,69 @@ typedef struct CadaclysmBlacksmithMeshThickness {
   bool knife;
 } CadaclysmBlacksmithMeshThickness;
 
+/**
+ * One structure member: the line it was swept along (`start`, `end`), its `frame` (origin,
+ * x, y, z: `z` along the member, `x` and `y` the profile's axes), the stock `length` it is
+ * cut from (long point to long point), each end's cut angle from square (`angle_start`,
+ * `angle_end`: 0 square, pi/4 a right-angle mitre), the `group` (`weldment_add` call) it
+ * came from and the member each end stops on (`rests_start`, `rests_end`; -1 none).
+ */
+typedef struct CadaclysmBlacksmithMemberInfo {
+  double start[3];
+  double end[3];
+  double frame[12];
+  double length;
+  double angle_start;
+  double angle_end;
+  uint32_t group;
+  int32_t rests_start;
+  int32_t rests_end;
+} CadaclysmBlacksmithMemberInfo;
+
+/**
+ * One group of a cut list: how many bodies (`count`), one body's stock `length` and
+ * `volume`, and the cut angle from square of each end along its axis in radians
+ * (`angle_low`, `angle_high`; NaN for an end that is no plane).
+ */
+typedef struct CadaclysmBlacksmithCutGroup {
+  double length;
+  double angle_low;
+  double angle_high;
+  double volume;
+  uint32_t count;
+} CadaclysmBlacksmithCutGroup;
+
+/**
+ * One placed copy: `transform` `[a, b, c, d, e, f]` takes the part's own point `(x, y)` to
+ * `(a x + b y + c, d x + e y + f)` on its sheet (the sheet's lower-left corner the origin),
+ * `angle` the rotation in radians (counter-clockwise), `part` the profile's index, `copy`
+ * which of its copies, `sheet` the sheet's index.
+ */
+typedef struct CadaclysmBlacksmithNestPlacement {
+  double transform[6];
+  double angle;
+  uint32_t part;
+  uint32_t copy;
+  uint32_t sheet;
+} CadaclysmBlacksmithNestPlacement;
+
+/**
+ * One record of a structure system's corner table: the corner's `point`, how many members
+ * are there (`member_count`; read them with `cadaclysm_blacksmith_structure_corner_members`),
+ * its `rule` (`CADACLYSM_BLACKSMITH_STRUCTURE_OPEN` .. `_END_CAP`), the member on `top` of a
+ * butt (-1 for other rules) and an end cap's `cap_thickness`, `cap_offset` and `cap_inward`
+ * (1 set into the bore, 0 outside; all 0 for other rules).
+ */
+typedef struct CadaclysmBlacksmithStructureCorner {
+  double point[3];
+  double cap_thickness;
+  double cap_offset;
+  uint32_t member_count;
+  uint32_t rule;
+  int32_t top;
+  int32_t cap_inward;
+} CadaclysmBlacksmithStructureCorner;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -3465,11 +4884,16 @@ bool cadaclysm_blacksmith_parse_colour(const char *text, double *out);
  * `"boolean.finest_tolerance"`, `"profile_boolean.point_budget"`,
  * `"measure.default_accuracy"`, `"tolerance.relative"`, `"tolerance.angular"`,
  * `"step.validation_properties"`, `"step.validation_accuracy"`,
- * `"intersect.free_form_exact"`; the error for a wrong value says what each takes;
- * the two tolerance options are explained at
+ * `"intersect.free_form_exact"`, `"boolean.free_form_exact"`, `"boolean.fuzzy_value"`; the error for a wrong
+ * value says what each takes; the two tolerance options are explained at
  * [`cadaclysm_blacksmith_effective_tolerance`]; `"intersect.free_form_exact"` (0 or
  * 1, default 0) makes [`cadaclysm_blacksmith_intersect`]'s exact route take
- * free-form faces too, at several times the mesh route's cost where it answers):
+ * free-form faces too, at several times the mesh route's cost where it answers, and
+ * `"boolean.free_form_exact"` (0 or 1, default 0) the booleans' exact route, the mesh
+ * route answering wherever it refuses; `"boolean.fuzzy_value"` (a length, default 0, off)
+ * is OpenCascade's fuzzy value: join, cut, common, split and
+ * [`cadaclysm_blacksmith_intersect`] work at the larger of their tolerance and it, so the two
+ * solids' faces, edges and vertices within it are taken as one):
  * one call for all of them, so an
  * option added later needs no new entry point -- which is how
  * [`cadaclysm_blacksmith_step`]'s validation properties reach every language
@@ -3480,7 +4904,8 @@ bool cadaclysm_blacksmith_parse_colour(const char *text, double *out);
  * # Safety
  * `name` a NUL-terminated string.
  */
-bool cadaclysm_blacksmith_option_set(const char *name, double value);
+bool cadaclysm_blacksmith_option_set(const char *name,
+                                     double value);
 
 /**
  * A kernel option's value, by its name, into `*out`: what was last set, else its
@@ -3528,7 +4953,7 @@ struct CadaclysmBlacksmithAnimation *cadaclysm_blacksmith_animation_clone(const 
  * the new track's index; a target named for the first time becomes the next target.
  *
  * -1 and `last_error`, the animation left as it was, for a null animation or target, a target
- * that is empty or not UTF-8, a channel that is not one of the seven, a mode that is not one of
+ * that is empty or not UTF-8, a channel that is not one of the nine, a mode that is not one of
  * the five, a `dimension` other than the channel's (or 0 for a value track), no keys (`count`
  * 0), more than 1 000 000 keys, a null `times` or `values` with keys to read, a time NaN,
  * infinite, negative or not after the one before (by its key), and a value NaN or infinite (by
@@ -3745,6 +5170,49 @@ bool cadaclysm_blacksmith_animation_placement_at(const struct CadaclysmBlacksmit
                                                  uint32_t target,
                                                  double t,
                                                  double *out16);
+
+/**
+ * The camera at `t` seconds into `out6`: the eye, then the point it looks at. The camera is
+ * the first target, in order of appearance, keying both `CADACLYSM_BLACKSMITH_CHANNEL_EYE` and
+ * `_LOOK`, each channel read from its last track on that target.
+ *
+ * `true` when written. `false` with an **empty** `last_error`, `out6` untouched, when no target
+ * keys a camera; `false` with `last_error` saying why, `out6` untouched, for a null animation or
+ * `out6`, and a `t` that is NaN or infinite.
+ *
+ * # Safety
+ * `animation` live; `out6` writable for 6 doubles.
+ */
+bool cadaclysm_blacksmith_animation_camera_at(const struct CadaclysmBlacksmithAnimation *animation,
+                                              double t,
+                                              double *out6);
+
+/**
+ * Keys a camera along `curve` from `start` to `end` seconds on `target`: an eye track of `keys`
+ * keys at even fractions of the curve's length (key `k` at `k / (keys - 1)` of it, at
+ * `start + (end - start) * k / (keys - 1)`), read by `mode`, so the camera moves at a constant
+ * speed. With a `look_ahead` above 0 (a fraction of the length, at most 1) a look track too,
+ * keyed at the same times at the point `look_ahead` further along: around again on a closed
+ * curve, on along the end tangent past an open curve's end. With 0, only the eye: key the look
+ * with `_add_track` (one key holds it on a fixed point). Answers the eye track's index; the look
+ * track, when added, is the next.
+ *
+ * -1 and `last_error`, the animation left as it was, for a null animation, target or curve, a
+ * target that is empty or not UTF-8, a mode that is not one of the five, fewer than 2 keys or
+ * more than 1 000 000, a start NaN, infinite or negative, an end NaN, infinite or not after the
+ * start, a look-ahead outside `[0, 1]`, and a curve that cannot be measured or has no length.
+ *
+ * # Safety
+ * `animation` and `curve` live; `target` a NUL-terminated string.
+ */
+int32_t cadaclysm_blacksmith_animation_add_camera_path(struct CadaclysmBlacksmithAnimation *animation,
+                                                       const char *target,
+                                                       const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                       double start,
+                                                       double end,
+                                                       uint32_t keys,
+                                                       double look_ahead,
+                                                       uint32_t mode);
 
 /**
  * Release an animation, and with it every name it lent. Null is a no-op.
@@ -4288,6 +5756,86 @@ char *cadaclysm_blacksmith_assembly_part_path(const struct CadaclysmBlacksmithAs
                                               uint32_t i);
 
 /**
+ * `assembly`'s mass properties at rest, as one JSON object: every solid under it -- a part placed
+ * twice, or under a sub-assembly placed twice, counts twice -- weighed by its density and summed
+ * by the parallel-axis theorem, each distinct body measured once to the relative `accuracy` (0 or
+ * less: the default, as `cadaclysm_blacksmith_mass_properties` takes it). A part's density is
+ * `densities_json`'s (null or an object of a key to a number) for its placement path (as
+ * [`cadaclysm_blacksmith_assembly_part_path`] gives it), else for its nearest ancestor
+ * placement's path, else for its solid's name, else `density`; a density of 0 lists the part and
+ * weighs nothing.
+ *
+ * `{"mass", "mass_error", "volume", "volume_error", "area", "area_error", "centroid": [x, y, z],
+ * "centroid_error", "inertia" (about the centroid, three rows, products negated as a solid's),
+ * "inertia_error", "inertia_origin" (about the assembly's origin), "inertia_origin_error",
+ * "principal_moments" (ascending), "principal_axes" (row `i` belongs to moment `i`),
+ * "accuracy_met", "from_mesh", "parts": [{"path", "name" (null when the solid has none),
+ * "density", "mass", "volume", "centroid"}]}`; each `*_error` a first-order bound built from
+ * the parts' own. Owned: free it with `cadaclysm_blacksmith_string_free`. Null and `last_error`
+ * (starting `assembly_mass: `) for a null or empty assembly, a density that is negative or not
+ * finite, a key naming no placement, ancestor or part, a weighed part that is not a closed
+ * solid, and a total mass of zero.
+ *
+ * # Safety
+ * `assembly` live; `densities_json` null or a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_assembly_mass_properties(const struct CadaclysmBlacksmithAssembly *assembly,
+                                                    double density,
+                                                    const char *densities_json,
+                                                    double accuracy);
+
+/**
+ * Set `assembly`'s own part property `key` to `value_json` (a JSON string, number or
+ * `{"date": "YYYY-MM-DD"}`), or remove it with a null `value_json`: the sub-assembly's part
+ * data, shared by every placement of it, written on its STEP product and read by its bill of
+ * materials. `false` and `last_error` (starting `assembly_set_property: `) for an empty key, a
+ * value that is not one of the three, a malformed date, or a null assembly or key.
+ *
+ * # Safety
+ * `assembly` live; `key` a NUL-terminated UTF-8 string; `value_json` null or one.
+ */
+bool cadaclysm_blacksmith_assembly_set_property(const struct CadaclysmBlacksmithAssembly *assembly,
+                                                const char *key,
+                                                const char *value_json);
+
+/**
+ * `assembly`'s own part properties as a JSON object, keys sorted. Owned: free it with
+ * `cadaclysm_blacksmith_string_free`. Null and `last_error` for a null assembly.
+ *
+ * # Safety
+ * `assembly` live.
+ */
+char *cadaclysm_blacksmith_assembly_properties(const struct CadaclysmBlacksmithAssembly *assembly);
+
+/**
+ * `assembly`'s bill of materials, as CSV when `csv` (header `item,quantity,<columns>,unit_mass,
+ * total_mass`, RFC 4180, lines ending CRLF) or else JSON (`{"mode", "columns", "rows": [{"item",
+ * "level", "quantity", "kind" ("part" or "assembly"), "properties", "unit_mass", "total_mass"}],
+ * "notes"}`). `mode` is `top` (this assembly's own placements, a sub-assembly one row),
+ * `indented` (each sub-assembly's rows under it, items `1`, `1.1`, `1.2`, `2`) or `parts`
+ * (every solid at any depth, quantities multiplied through). Rows group by part identity (the
+ * same solid, or the same sub-assembly), or by the value of property `group_by` when given;
+ * a part with property `bom` 0 or `"false"` is left out with everything under it. A row's
+ * unit mass is its `mass` property, else its volume by its `density` property or its
+ * `material`'s table density (kg for a model in millimetres), else unknown (`null`, an empty
+ * CSV cell, and a line in `notes`); a sub-assembly's is the sum of its rows. `columns_json`
+ * (null: `["part_number", "name", "description", "material"]`) lists the properties a CSV
+ * shows; `name` falls back to the solid's or assembly's own name. Owned: free it with
+ * `cadaclysm_blacksmith_string_free`. Null and `last_error` (starting `bom: `) for another
+ * mode, an empty `group_by` or column, columns that are not a JSON array of strings, or a
+ * null assembly or mode.
+ *
+ * # Safety
+ * `assembly` live; `mode` a NUL-terminated UTF-8 string; `group_by` and `columns_json` null
+ * or one.
+ */
+char *cadaclysm_blacksmith_assembly_bom(const struct CadaclysmBlacksmithAssembly *assembly,
+                                        const char *mode,
+                                        const char *group_by,
+                                        const char *columns_json,
+                                        bool csv);
+
+/**
  * Every pair of `assembly`'s solids (indexed as
  * [`cadaclysm_blacksmith_assembly_part_path`] lists them) that penetrates, touches or
  * comes within `clearance` anywhere while `assembly`'s own mechanism moves through
@@ -4346,9 +5894,129 @@ struct CadaclysmBlacksmithSweptClashes *cadaclysm_blacksmith_assembly_swept_clas
 uint32_t cadaclysm_blacksmith_pair_freedom_count(const char *kind);
 
 /**
+ * Expand compound parts into assemblies (OCCT's `XCAFDoc_Editor::Expand`): a placed part whose
+ * body is several bodies sharing no edge becomes a sub-assembly named as the placement, one
+ * part a body placed `<placement> 1`, `<placement> 2`, ... at the identity, so nothing moves.
+ * The placement keeps its name, frame and links. `placement` names one placement of
+ * `assembly`; NULL expands every compound part in the whole tree. Returns how many placements
+ * were expanded (a part of one body counts nothing), or -1 and `last_error` for a placement
+ * `assembly` does not have or one that places an assembly.
+ *
+ * # Safety
+ * `assembly` live; `placement` NULL or NUL-terminated UTF-8.
+ */
+int32_t cadaclysm_blacksmith_assembly_expand(struct CadaclysmBlacksmithAssembly *assembly,
+                                             const char *placement);
+
+/**
+ * Appends a step to `assembly`'s exploded view `explode` (made by its first step) and answers
+ * the step's index -- see `abi::Assembly::explode_step`. `components` are `count` placement
+ * paths as [`cadaclysm_blacksmith_assembly_part_path`] spells them (a part, or a
+ * sub-assembly's path for every part under it). `kind` one of
+ * [`CADACLYSM_BLACKSMITH_EXPLODE_TRANSLATE`] (move `amount` along `direction3`),
+ * [`CADACLYSM_BLACKSMITH_EXPLODE_ROTATE`] (turn `amount` radians about `direction3` through
+ * `pivot3`) or [`CADACLYSM_BLACKSMITH_EXPLODE_RADIAL`] (move each part `amount` straight away
+ * from the axis `direction3` through `pivot3`). A rotate's pivot is in assembled coordinates
+ * and rides the part's earlier moves. `pivot3` null for a translate.
+ *
+ * -1 (and `last_error`), the assembly unchanged, for a null `assembly`, `explode`,
+ * `components` (with a count), component or `direction3`, a kind that is not one, and in
+ * `explode_step:` words: an empty explode name, no components, a component naming no part, a
+ * zero or non-finite direction, a non-finite amount or pivot, a rotate or radial step with no
+ * pivot.
+ *
+ * # Safety
+ * `assembly` live; `explode` NUL-terminated UTF-8; `components` `count` NUL-terminated UTF-8
+ * strings; `direction3` 3 doubles; `pivot3` null or 3 doubles.
+ */
+int32_t cadaclysm_blacksmith_assembly_explode_step(struct CadaclysmBlacksmithAssembly *assembly,
+                                                   const char *explode,
+                                                   const char *const *components,
+                                                   size_t count,
+                                                   uint32_t kind,
+                                                   const double *direction3,
+                                                   const double *pivot3,
+                                                   double amount);
+
+/**
+ * Every length in `assembly` and every assembly placed under it times `factor`, about the
+ * origin (OCCT's `XCAFDoc_Editor::RescaleGeometry`): the parts' bodies (a part placed twice is
+ * still one), the placements' positions, the pairs' contact frames, sliding freedoms' ranges
+ * and state values, screw pitches, rack pinions, exploded views' distances and pivots, and gear radii. Angles are kept. False and
+ * `last_error` for a factor that is not positive and finite; nothing changes then.
+ *
+ * # Safety
+ * `assembly` live.
+ */
+bool cadaclysm_blacksmith_assembly_rescale(struct CadaclysmBlacksmithAssembly *assembly,
+                                           double factor);
+
+/**
+ * How many steps `assembly`'s exploded view `explode` has. 0 (and `last_error`) for a null
+ * input and an unknown explode (an explode has at least one step).
+ *
+ * # Safety
+ * `assembly` live; `explode` NUL-terminated UTF-8.
+ */
+uint32_t cadaclysm_blacksmith_assembly_explode_step_count(const struct CadaclysmBlacksmithAssembly *assembly,
+                                                          const char *explode);
+
+/**
+ * Every solid's world placement under `assembly` at `t` of its exploded view `explode`, in
+ * [`cadaclysm_blacksmith_assembly_part_path`]'s order, `out` and `out_len` as
+ * [`cadaclysm_blacksmith_assembly_part_placements`]: step `k` (from 0) runs over `[k, k+1]`,
+ * linearly in distance and angle; 0 is assembled, the step count fully exploded. False (and
+ * `last_error`), `out` untouched, for a null input, a bad `out` or `out_len`, an unknown
+ * explode and a `t` outside `[0, steps]`, in `exploded_placements:` words.
+ *
+ * # Safety
+ * `assembly` live; `explode` NUL-terminated UTF-8; `out` null or writable for `out_len` doubles.
+ */
+bool cadaclysm_blacksmith_assembly_exploded_placements(const struct CadaclysmBlacksmithAssembly *assembly,
+                                                       const char *explode,
+                                                       double t,
+                                                       double *out,
+                                                       size_t out_len);
+
+/**
+ * Solid `part`'s explode line in `assembly`'s exploded view `explode`: its reference point
+ * (the centre of its placed bounds) from assembled to fully exploded, a point at each end of
+ * every step that moves it, a turn sampled every 5 degrees or finer; one point for a part no
+ * step moves. Answers how many points the line has, writing `3 *` that many doubles to `out`
+ * when `out` is not null (ask with a null `out` first). 0 (and `last_error`) for a null
+ * input, an unknown explode or a part past the last (`explode_trail:` words), and a non-null
+ * `out` whose `out_len` is too short (nothing written).
+ *
+ * # Safety
+ * `assembly` live; `explode` NUL-terminated UTF-8; `out` null or writable for `out_len` doubles.
+ */
+size_t cadaclysm_blacksmith_assembly_explode_trail(const struct CadaclysmBlacksmithAssembly *assembly,
+                                                   const char *explode,
+                                                   uint32_t part,
+                                                   double *out,
+                                                   size_t out_len);
+
+/**
+ * `assembly`'s exploded view `explode` as an animation (free with
+ * [`cadaclysm_blacksmith_animation_free`](crate::cadaclysm_blacksmith_animation_free)): one
+ * target per part a step moves, named by its [`cadaclysm_blacksmith_assembly_part_path`]; a
+ * linear translate track per moving step and a linear rotate track (pivot and axis set) per
+ * turning step, step `k` over `[k, k+1] * seconds_per_step` seconds. Played on a View with
+ * each target bound to its shown part, it runs the explode; seeked back, it collapses. Null
+ * (and `last_error`) for a null input, an unknown explode and a `seconds_per_step` not
+ * positive and finite (`explode_animation:` words).
+ *
+ * # Safety
+ * `assembly` live; `explode` NUL-terminated UTF-8.
+ */
+struct CadaclysmBlacksmithAnimation *cadaclysm_blacksmith_assembly_explode_animation(const struct CadaclysmBlacksmithAssembly *assembly,
+                                                                                     const char *explode,
+                                                                                     double seconds_per_step);
+
+/**
  * A flat end mill: Grbl tool `number` (at least 1), `diameter` and
  * `flute_length` in mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed.
- * It ramps into its cuts at 3 degrees ([`cadaclysm_blacksmith_tool_with_ramp_angle`]
+ * It ramps into its cuts at 3° (0.05236 rad; [`cadaclysm_blacksmith_tool_with_ramp_angle`]
  * changes that). Null (and `last_error`) for a number of 0 or above 255, or a
  * size, feed or speed not positive and finite.
  */
@@ -4381,15 +6049,15 @@ struct CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_drill(uint32_t number,
                                                                 double rpm);
 
 /**
- * A new tool: `t`, ramping into its cuts at `degrees` from the horizontal. `t` is
- * left as it was. Null (and `last_error`) for a null tool or an angle outside
- * (0, 90].
+ * A new tool: `t`, ramping into its cuts at `angle` radians from the horizontal.
+ * `t` is left as it was. Null (and `last_error`) for a null tool or an angle
+ * outside (0, π/2].
  *
  * # Safety
  * `t` a live tool.
  */
 struct CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_with_ramp_angle(const struct CadaclysmBlacksmithTool *t,
-                                                                          double degrees);
+                                                                          double angle);
 
 /**
  * Release a tool. Null is a no-op. A job it was used in keeps its own copy.
@@ -4434,7 +6102,7 @@ double cadaclysm_blacksmith_tool_diameter(const struct CadaclysmBlacksmithTool *
 double cadaclysm_blacksmith_tool_flute_length(const struct CadaclysmBlacksmithTool *t);
 
 /**
- * A V-bit's included angle, in degrees. `NaN` for every other shape (check
+ * A V-bit's included angle, in radians. `NaN` for every other shape (check
  * [`cadaclysm_blacksmith_tool_shape`] first), and `NaN` with `last_error` for null.
  *
  * # Safety
@@ -5211,6 +6879,30 @@ uint8_t *cadaclysm_blacksmith_mesh_file(const struct CadaclysmBlacksmithSolid *c
                                         size_t *len);
 
 /**
+ * A triangle mesh -- one [`cadaclysm_blacksmith_triangle_mesh_from_implicit`](crate::cadaclysm_blacksmith_triangle_mesh_from_implicit),
+ * [`cadaclysm_blacksmith_triangle_mesh_lattice_infill`](crate::cadaclysm_blacksmith_triangle_mesh_lattice_infill)
+ * or [`cadaclysm_blacksmith_triangle_mesh_new`](crate::cadaclysm_blacksmith_triangle_mesh_new)
+ * made -- written to a file in `format`, one of the formats
+ * [`cadaclysm_blacksmith_mesh_file`] writes (`"stl"`, `"stl-ascii"`, `"obj"`, `"glb"`,
+ * `"gltf"`, `"3mf"`, `"ply"`, `"ply-ascii"`): the mesh as the file's one body, object or node,
+ * uncoloured (a light grey in a glTF), 3MF in millimetres. Each vertex carries the area-weighted
+ * mean of its triangles' normals where the format stores one. `name` NULL or empty: `Mesh`.
+ *
+ * The bytes are owned, their count written through `len`: release them with
+ * [`cadaclysm_blacksmith_bytes_free`](crate::cadaclysm_blacksmith_bytes_free). NULL and
+ * `last_error`, prefixed `triangle_mesh_file: `, for a null mesh, format or `len`, an unknown
+ * format, or a format or name not UTF-8.
+ *
+ * # Safety
+ * `mesh` live; `format` a NUL-terminated string; `name` NULL or a NUL-terminated string; `len` a
+ * writable `size_t`.
+ */
+uint8_t *cadaclysm_blacksmith_triangle_mesh_file(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                 const char *format,
+                                                 const char *name,
+                                                 size_t *len);
+
+/**
  * A rectangular pattern's placements: `count1` instances `spacing1` apart along `direction1`
  * (three doubles, normalised), times `count2` `spacing2` apart along `direction2` -- or one row
  * when `direction2` is NULL (`count2` then 1). Row-major, direction 1 fastest, instance 0 the
@@ -5550,8 +7242,24 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_web_tool(const struct Cada
                                                                double tolerance);
 
 /**
+ * Face `face`'s cosmetic thread record's lead and taper, beyond
+ * [`cadaclysm_blacksmith_thread_record`]'s seven numbers: `out` (when not NULL) gets two
+ * doubles -- the starts (1 for an ordinary thread) and the taper, how much the radius grows
+ * per unit along the span (0 parallel; a pipe thread's cone, signed). False (`last_error`
+ * clear) where the face carries no record; false and `last_error` for a face the solid does
+ * not have or a NULL solid.
+ *
+ * # Safety
+ * `solid` live; `out` two doubles or NULL.
+ */
+bool cadaclysm_blacksmith_thread_record_form(const struct CadaclysmBlacksmithSolid *solid,
+                                             uint32_t face,
+                                             double *out);
+
+/**
  * How many rows the thread size table has: ISO metric coarse M1 .. M64, ISO metric fine
- * M8x1 .. M64x4, UNC #1 .. 1-1/2", UNF #0 .. 1-1/2", in that order, each by ascending major.
+ * M8x1 .. M64x4, UNC #1 .. 1-1/2", UNF #0 .. 1-1/2", the tapered pipe threads NPT 1/16 .. 2
+ * and BSPT (R) 1/16 .. 2, in that order, each by ascending major.
  */
 uint32_t cadaclysm_blacksmith_thread_size_count(void);
 
@@ -5559,10 +7267,12 @@ uint32_t cadaclysm_blacksmith_thread_size_count(void);
  * Row `index` of the thread size table: its designation (`"M10"`, `"M10x1.25"`, `"1/4-20 UNC"`),
  * static and NUL-terminated, for the library's life -- never freed. `out`, when not NULL, gets
  * nine doubles: the family (`CADACLYSM_BLACKSMITH_THREAD_ISO_METRIC_COARSE` ..
- * `CADACLYSM_BLACKSMITH_THREAD_UNF`), the major diameter, the pitch, the basic minor diameter
- * `D - 1.082532 P`, the pitch diameter `D - 0.649519 P`, the tap drill `D - P` (the ~75 %
- * engagement rule, not a drill chart), and ISO 273's fine, medium and coarse clearance holes (0
- * for a UN row or a size ISO 273 has no row for). Millimetres throughout. NULL (and
+ * `CADACLYSM_BLACKSMITH_THREAD_BSPT`), the major diameter (a pipe thread's at the small end of
+ * its gauge length), the pitch, the basic minor diameter `D - 5/4 H`, the pitch diameter `D -
+ * 3/4 H` (`H` the profile's height: `0.866025 P` at 60 degrees, a BSPT row's at 55), the tap
+ * drill `D - P` (the ~75 % engagement rule, not a drill chart), and the clearance holes: ISO
+ * 273's fine, medium and coarse for a metric row, the inch chart's close, normal and loose for
+ * a UN row (0 for a pipe thread or a size with no row). Millimetres throughout. NULL (and
  * `last_error`) past the end.
  *
  * # Safety
@@ -5605,7 +7315,12 @@ int32_t cadaclysm_blacksmith_thread_size_find(const char *designation);
  * `CADACLYSM_BLACKSMITH_THREAD_REVERSE` the other -- after `offset`, for `length` (NaN: the
  * rest of the face). Where it ends at an open end the groove runs out through it; elsewhere
  * the coil stops on its own cap, under a pitch short. `CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED`
- * climbs the other way.
+ * climbs the other way. Starts in bits 8 to 15 of `flags`
+ * (`CADACLYSM_BLACKSMITH_THREAD_STARTS_SHIFT`, 0 one) cut that many threads a pitch apart, each
+ * of lead `starts x pitch`. A cone face under 45 degrees takes a tapered thread: its section
+ * moves out with the cone (a conical helix), the major read where the span starts; a pipe
+ * thread's row (NPT, BSPT) needs a cone tapering 1 in 16 on the diameter and always reads its
+ * major off the face.
  *
  * `report_out`, when not NULL, gets thirteen doubles: internal (1 or 0), major, minor, pitch,
  * the span's start on the axis (x, y, z), the unit direction into the span (x, y, z), its
@@ -5776,6 +7491,380 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_hole_threaded_tool(const s
                                                                          double tolerance);
 
 /**
+ * `solid` with a dome `height` high on planar face `face` (SOLIDWORKS `InsertDome`). The face's
+ * outer loop gives a centre (its area centroid) and a reach `R` (its furthest point from the
+ * centre); `shape` `CADACLYSM_BLACKSMITH_DOME_SPHERICAL` is the sphere through that furthest
+ * point whose top stands `height` above the centre, `..._ELLIPTICAL` the half ellipsoid of
+ * revolution with semi-axes `R` across and `height` along the normal -- both exact (a circular
+ * arc or a rational quarter ellipse revolved). On a disc the cap's rim is the face's edge; on any
+ * other face the cap is cut back to the face's prism, rising straight from its edges and meeting
+ * them in arches, the face's holes through it. `inward` false joins the cap (material added),
+ * true cuts the same cap turned into the body (a dish). Null and `last_error` (prefixed
+ * `dome: `) for a height not positive, a face past the end or not planar, another `shape`, or
+ * the booleans' own refusals.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` null or a live solid.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_dome(const struct CadaclysmBlacksmithSolid *solid,
+                                                           uint32_t face,
+                                                           double height,
+                                                           uint32_t shape,
+                                                           bool inward,
+                                                           double tolerance);
+
+/**
+ * `tool` (a closed solid) copied over planar face `face` of `solid` on a grid, as many copies as
+ * fit, and applied by `op` (`CADACLYSM_BLACKSMITH_FEATURE_CUT` or `_JOIN`) -- SOLIDWORKS' fill
+ * pattern. The grid lies in the face's plane through `origin` (three doubles, moved onto the
+ * plane; NULL the face's boundary centroid), its first axis the face frame's `x` (world X laid
+ * onto the face) turned `angle` radians about the outward normal; `layout` is
+ * `CADACLYSM_BLACKSMITH_FILL_*`, neighbours `spacing` apart. The tool as given is the copy at the
+ * origin; the others are it moved (never turned). A copy is kept when its footprint -- the circle
+ * round the tool seen along the normal, about the centre of its box -- lies inside the face,
+ * `margin` clear of every edge (holes included); the rest are skipped. The kept copies are one
+ * feature pattern ([`cadaclysm_blacksmith_pattern_feature`]): apart copies in one boolean.
+ * `counts_out`, when not NULL, gets four counts: copies placed, grid points skipped (inside the
+ * face but crossing its edges or margin), booleans run, copies missing the body. Null and
+ * `last_error` (prefixed `fill_pattern: `) for a face past the end or not planar, a spacing not
+ * positive, a margin negative, another `layout` or `op`, a tool that is not closed, or no copy
+ * that fits.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solid`, `tool` live solids; `origin` three doubles or NULL; `counts_out` four or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fill_pattern(const struct CadaclysmBlacksmithSolid *solid,
+                                                                   uint32_t face,
+                                                                   const struct CadaclysmBlacksmithSolid *tool,
+                                                                   uint32_t op,
+                                                                   uint32_t layout,
+                                                                   double spacing,
+                                                                   double margin,
+                                                                   double angle,
+                                                                   const double *origin,
+                                                                   double tolerance,
+                                                                   uint32_t *counts_out);
+
+/**
+ * The `count` bodies `solids` drilled along one axis by one hole series (SOLIDWORKS' hole
+ * series): the axis from `point` (three doubles) along `direction` (three). Each body's entry is
+ * where the axis first crosses it at or past the point; the bodies it enters, nearest first,
+ * are the series -- the first the start, the last the end, those between middle -- and each is
+ * drilled on its own ([`cadaclysm_blacksmith_hole`]) from its entry along the direction: the
+ * start through with `start_diameter` and the head (`head` `CADACLYSM_BLACKSMITH_HOLE_SIMPLE`,
+ * `_COUNTERBORE` `head_diameter` by `head_depth`, `_COUNTERSINK` `head_diameter` at
+ * `head_angle`, from the start body's entry), each middle body through with `middle_diameter`,
+ * the end with `end_diameter`, through when `end_depth` is NaN or 0, else blind `end_depth` deep
+ * from its entry with a drill point of `tip_angle` (0 or pi flat). Bodies the axis misses come
+ * back as they were. `out` gets the `count` bodies in the order given (new handles, each freed
+ * with [`cadaclysm_blacksmith_solid_free`](crate::cadaclysm_blacksmith_solid_free));
+ * `roles_out`, when not NULL, each one's role (`CADACLYSM_BLACKSMITH_SERIES_*`); `entries_out`,
+ * when not NULL, each one's entry distance along the axis (NaN for a body missed). `true` on
+ * success; `false` and `last_error` (prefixed `hole_series: `) otherwise, nothing written: a
+ * zero direction, a diameter not positive, fewer than two bodies on the axis, a body's own hole
+ * refusals (naming the body).
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solids` `count` live solids; `point`, `direction` three doubles; `out` room for `count`
+ * pointers; `roles_out` `count` or NULL; `entries_out` `count` or NULL.
+ */
+bool cadaclysm_blacksmith_hole_series(const struct CadaclysmBlacksmithSolid *const *solids,
+                                      size_t count,
+                                      const double *point,
+                                      const double *direction,
+                                      double start_diameter,
+                                      uint32_t head,
+                                      double head_diameter,
+                                      double head_depth,
+                                      double head_angle,
+                                      double middle_diameter,
+                                      double end_diameter,
+                                      double end_depth,
+                                      double tip_angle,
+                                      double tolerance,
+                                      struct CadaclysmBlacksmithSolid **out,
+                                      uint32_t *roles_out,
+                                      double *entries_out);
+
+/**
+ * The solid on `point`'s side (three doubles) of the surface of face `face` of `solid`, for use
+ * as a boolean tool (OCCT's `BRepPrimAPI_MakeHalfSpace`). **Bounded:** the kernel's solids are
+ * finite, so the half-space is a finite solid covering `reach` -- the other operand of the
+ * boolean it is made for -- with room to spare: every point of `reach` on that side is inside it
+ * and its other faces stand clear of `reach`, so a cut, join or common with `reach` is what the
+ * infinite half-space would give. The side is that of the face's whole surface, extended past
+ * the face: a plane gives a box standing on the plane; a cylinder inside a cylinder of its
+ * radius passing through `reach`, outside a box round `reach` less it; a sphere or torus inside
+ * itself, outside a box round `reach` less it. Null and `last_error` (prefixed `half_space: `)
+ * for a face past the end, a cone, a surface of revolution or a NURBS face, a point on the
+ * surface (within `tolerance`), or an outside the whole of `reach` lies within.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solid`, `reach` live solids; `point` three doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_half_space(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 uint32_t face,
+                                                                 const double *point,
+                                                                 const struct CadaclysmBlacksmithSolid *reach,
+                                                                 double tolerance);
+
+/**
+ * `solid`'s faces sampled as a point cloud (OCCT's `BRepLib_PointCloudShape`): points spread
+ * evenly by area over the faces, each on its face's exact surface with the face's outward unit
+ * normal there -- `count` points, or with `count` 0 `density` points per unit area (rounded up).
+ * The body is meshed at `tolerance`, each point picks a triangle by area and a place in it, and
+ * is moved onto the surface; the draws come from SplitMix64 seeded with `seed`, so the same body,
+ * count, tolerance and seed give the same points on every platform.
+ *
+ * Returns the count of points, writing seven doubles each to `out` -- x, y, z, the normal's
+ * three, the face index -- with the two-call convention: `out` NULL counts, then fills. 0 (and
+ * `last_error`, prefixed `point_cloud: `) when refused: neither or both of a count and a density,
+ * a density not positive, more than 10 000 000 points, a body with no area.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` a live solid; `out` NULL or `7 n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_solid_point_cloud(const struct CadaclysmBlacksmithSolid *solid,
+                                                uint32_t count,
+                                                double density,
+                                                uint64_t seed,
+                                                double tolerance,
+                                                double *out);
+
+/**
+ * How far each edge's exact 3D curve strays from each face it bounds (OCCT's
+ * `BRepLib_CheckCurveOnSurface` and `BRepLib_ValidateEdge`), one row an edge and face. Where the
+ * edge carries a curve in the face's parameters (a pcurve), the pcurve is lifted onto the
+ * surface and each lifted point's distance to the 3D curve taken; where it does not (the
+ * kernel's own builders and a STEP or IGES reader give edges as points in space), the 3D curve's
+ * own distance from the surface. The largest, found on 64 stations and refined, is the row's
+ * deviation. Five doubles a row: the edge (index into the list
+ * [`cadaclysm_blacksmith_edge`](crate::cadaclysm_blacksmith_edge) walks), the face, the
+ * deviation, the 3D curve's parameter where it is reached, and the pcurve's parameter there (NaN
+ * without a pcurve). The kernel does not keep edges *same parameter*, so the distance is to the
+ * nearest point of the 3D curve, never more than OCCT's same-parameter figure.
+ *
+ * Returns the count of rows, with the two-call convention: `out` NULL counts, then fills `5 n`
+ * doubles. 0 (and `last_error`) for a null solid; 0 with no error for a body with no edges.
+ *
+ * # Safety
+ * `solid` a live solid; `out` NULL or `5 n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_solid_edge_deviations(const struct CadaclysmBlacksmithSolid *solid,
+                                                    double *out);
+
+/**
+ * `curve`, drawn flat (its x, y; its z a height off the face), laid onto face `face` of
+ * `solid` by the mapping (see the module docs): a new curve, refitted within a quarter of the
+ * tolerance. NULL (and `last_error`) for a face past the end or with no surface, a mapping
+ * code that is not one of the two, the arrays of the other mapping given, a projection
+ * direction that is zero.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid`, `curve` live; `anchor`, `direction` 3 doubles or NULL; `plane` 12 doubles or NULL;
+ * `report_out` 5 doubles or NULL.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_wrap_curve(const struct CadaclysmBlacksmithSolid *solid,
+                                                                      uint32_t face,
+                                                                      const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                      uint32_t mode,
+                                                                      const double *anchor,
+                                                                      const double *plane,
+                                                                      const double *direction,
+                                                                      double tolerance,
+                                                                      double *report_out);
+
+/**
+ * `count` `profiles`, drawn flat, laid onto face `face` of `solid` by the mapping: one sheet,
+ * a face a profile, on the face's surface. Refused as [`cadaclysm_blacksmith_wrap_curve`], and
+ * for no profiles.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_wrap_curve`]; `profiles` `count` live profiles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_wrap_profiles(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    uint32_t face,
+                                                                    const struct CadaclysmBlacksmithProfile *const *profiles,
+                                                                    uint32_t count,
+                                                                    uint32_t mode,
+                                                                    const double *anchor,
+                                                                    const double *plane,
+                                                                    const double *direction,
+                                                                    double tolerance,
+                                                                    double *report_out);
+
+/**
+ * `solid` with face `face` split along `count` `curves`, drawn flat and laid onto it by the
+ * mapping -- SOLIDWORKS' scribe. Each laid curve must close on itself or cross the face from
+ * edge to edge. The volume is unchanged.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_wrap_curve`]; `curves` `count` live curves.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_scribe(const struct CadaclysmBlacksmithSolid *solid,
+                                                             uint32_t face,
+                                                             const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                             uint32_t count,
+                                                             uint32_t mode,
+                                                             const double *anchor,
+                                                             const double *plane,
+                                                             const double *direction,
+                                                             double tolerance,
+                                                             double *report_out);
+
+/**
+ * `solid` with `count` `profiles` embossed onto face `face`: laid on by the mapping, raised
+ * `height` along the face's outward normal and joined (`height` > 0), or recessed and cut
+ * (`height` < 0), the walls leaning in toward the far end by `draft` radians (0 to 60
+ * degrees) so the profile is kept where they meet the face. Text: `cadaclysm_blacksmith_text`'s
+ * profiles. `report_out`, when not NULL, gets 6 doubles: the wrap report's 5 and the faces
+ * added. Refused as [`cadaclysm_blacksmith_wrap_curve`], and for a height zero, a draft out of
+ * range, a tool that changes nothing.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_wrap_profiles`]; `report_out` 6 doubles or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_emboss(const struct CadaclysmBlacksmithSolid *solid,
+                                                             uint32_t face,
+                                                             const struct CadaclysmBlacksmithProfile *const *profiles,
+                                                             uint32_t count,
+                                                             double height,
+                                                             double draft,
+                                                             uint32_t mode,
+                                                             const double *anchor,
+                                                             const double *plane,
+                                                             const double *direction,
+                                                             double tolerance,
+                                                             double *report_out);
+
+/**
+ * The tool [`cadaclysm_blacksmith_emboss`] joins or cuts, from the same arguments; its report
+ * the wrap's 5 doubles.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_wrap_profiles`].
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_emboss_tool(const struct CadaclysmBlacksmithSolid *solid,
+                                                                  uint32_t face,
+                                                                  const struct CadaclysmBlacksmithProfile *const *profiles,
+                                                                  uint32_t count,
+                                                                  double height,
+                                                                  double draft,
+                                                                  uint32_t mode,
+                                                                  const double *anchor,
+                                                                  const double *plane,
+                                                                  const double *direction,
+                                                                  double tolerance,
+                                                                  double *report_out);
+
+/**
+ * `target` indented by `tool` (SOLIDWORKS' indent, NX's emboss body): the tool offset by
+ * `clearance` (0 or more) cut out, and where the tool pushes through the target, a wall of
+ * `thickness` following it joined on the far side -- the tool offset by `clearance +
+ * thickness`, its pieces outside the target but the one the tool comes in through. The press
+ * runs along `direction` (3 doubles; NULL or zero: from the tool's box centre to the
+ * target's). `report_out`, when not NULL, gets 5 doubles: the bulges joined, the pieces
+ * dropped, and the direction used. Refused for a clearance negative, a thickness not positive,
+ * a tool that does not offset (the offset's own refusal quoted), a tool that misses.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `target`, `tool` live; `direction` 3 doubles or NULL; `report_out` 5 doubles or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_indent(const struct CadaclysmBlacksmithSolid *target,
+                                                             const struct CadaclysmBlacksmithSolid *tool,
+                                                             double clearance,
+                                                             double thickness,
+                                                             const double *direction,
+                                                             double tolerance,
+                                                             double *report_out);
+
+/**
+ * `solid` drilled at each of `count` `points` (3 doubles each) with an advanced hole: a stack
+ * of `near_count` elements from the point along the axis and `far_count` back from where the
+ * axis last leaves the material (the far face). Each element is 7 doubles: kind
+ * (`CADACLYSM_BLACKSMITH_ELEMENT_BORE` .. `_TAPPED`), diameter (a tapped element's 0: the tap
+ * drill), depth (NaN: open, the near stack's last only, running to the far stack or the
+ * hole's end), angle (a countersink's included angle; a taper's half angle), the thread size
+ * table row (a tapped element's: `cadaclysm_blacksmith_thread_size_find`; a pipe thread's row
+ * taps a tapered bore with a tapered thread), the thread's length (NaN: the element's depth)
+ * and the thread's flags (`CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED`,
+ * `CADACLYSM_BLACKSMITH_THREAD_COSMETIC` for the bore alone, starts in bits 8 to 15). The
+ * axis is `direction` (NULL: each point's face normal, inward); `extent`, `depth`, `face` and
+ * `tip_angle` as [`cadaclysm_blacksmith_hole`](crate::cadaclysm_blacksmith_hole)'s (a far stack
+ * needs an extent that goes through). `report_out`, when not NULL, gets 2 doubles: the holes
+ * and the faces added; `exits_out`, when not NULL, `count` doubles: each hole's far face along
+ * its axis. Refused for an element out of range, stacks that overlap, a far stack on a blind
+ * hole, and [`cadaclysm_blacksmith_hole`](crate::cadaclysm_blacksmith_hole)'s refusals.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `points` `3 * count` doubles; `direction` 3 doubles or NULL; `near` and `far`
+ * 7 doubles an element (NULL for none); `report_out` 2 doubles or NULL; `exits_out` `count`
+ * doubles or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_hole_stack(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 const double *points,
+                                                                 uint32_t count,
+                                                                 const double *direction,
+                                                                 uint32_t extent,
+                                                                 double depth,
+                                                                 uint32_t face,
+                                                                 double tip_angle,
+                                                                 const double *near,
+                                                                 uint32_t near_count,
+                                                                 const double *far,
+                                                                 uint32_t far_count,
+                                                                 double tolerance,
+                                                                 double *report_out,
+                                                                 double *exits_out);
+
+/**
+ * The tool [`cadaclysm_blacksmith_hole_stack`] cuts with, from the same arguments: one lump a
+ * point, modelled threads joined in.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_hole_stack`].
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_hole_stack_tool(const struct CadaclysmBlacksmithSolid *solid,
+                                                                      const double *points,
+                                                                      uint32_t count,
+                                                                      const double *direction,
+                                                                      uint32_t extent,
+                                                                      double depth,
+                                                                      uint32_t face,
+                                                                      double tip_angle,
+                                                                      const double *near,
+                                                                      uint32_t near_count,
+                                                                      const double *far,
+                                                                      uint32_t far_count,
+                                                                      double tolerance);
+
+/**
  * The mesh of `positions` (`vertex_count` vertices, 3 doubles each) and `indices`
  * (`triangle_count` triangles, 3 vertex indices each) made a B-rep solid. Points within
  * `weld_tolerance` are welded into one vertex and degenerate triangles dropped; the
@@ -5832,7 +7921,7 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_from_mesh(const double *po
 /**
  * An involute spur gear of `teeth` teeth of `module`, tooth 0 centred on +X: its flanks
  * NURBS within `tolerance` of the involute, its tips, fillets and root arcs exact. NaN
- * defaults: `pressure_angle` 20 degrees, `shift` 0, `addendum` 1 and `dedendum` 1.25 (factors
+ * defaults: `pressure_angle` 20° (0.3491 rad), `shift` 0, `addendum` 1 and `dedendum` 1.25 (factors
  * of the module), `root_fillet` `0.38 module`, `backlash` 0 (taken off this gear's tooth),
  * `tolerance` `1e-4 module`. The report goes to `report_out` (null: not wanted). Null (and
  * `last_error`), the report untouched, for fewer than 4 or more than 10 000 teeth, a module
@@ -5902,7 +7991,7 @@ struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_gear_pinion_cycl
 /**
  * The centre distance of two involute gears of `module`, `teeth_first` and `teeth_second`
  * teeth, in mesh without backlash: `m (z1 + z2) / 2 cos(alpha) / cos(alpha_w)`. NaN defaults:
- * shifts 0, `pressure_angle` 20 degrees. NaN (and `last_error`) for a module not positive,
+ * shifts 0, `pressure_angle` 20° (0.3491 rad). NaN (and `last_error`) for a module not positive,
  * fewer than 4 teeth, a pressure angle outside (0, pi/4), or shifts that leave no working
  * pressure angle.
  */
@@ -5985,6 +8074,252 @@ struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_naca(const doubl
                                                                      bool closed_te,
                                                                      double tolerance,
                                                                      double *error_out);
+
+/**
+ * A twist: space turned about the axis `start -> end` (3 doubles each) by 0 at `start` and
+ * `angle` radians at `end` (right-handed about the axis), in proportion between. `infinite`
+ * keeps turning past both ends; otherwise space before `start` stays and space past `end` turns
+ * rigidly by the whole angle. Null (and `last_error`) for a null point, numbers that are not
+ * finite, or `start` equal to `end`.
+ *
+ * # Safety
+ * `start` and `end` 3 doubles each.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_twist(const double *start,
+                                                                  const double *end,
+                                                                  double angle,
+                                                                  bool infinite);
+
+/**
+ * A bend: the spine `start -> end` laid on a circle tangent to it at `start`, keeping its
+ * length. `angle` 0 bends through `point` (the circle passes through it); a positive `angle`
+ * bends toward `point` by that many radians over the spine. `straight` runs space past the
+ * spine's end on straight along the bent end's tangent (otherwise it keeps bending round the
+ * circle); `symmetric` bends space behind `start` the mirror way (otherwise it stays). Null (and
+ * `last_error`) for a null point, numbers that are not finite, `start` equal to `end`, a
+ * `point` on the spine's line, or a negative angle.
+ *
+ * # Safety
+ * `start`, `end` and `point` 3 doubles each.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_bend(const double *start,
+                                                                 const double *end,
+                                                                 const double *point,
+                                                                 double angle,
+                                                                 bool straight,
+                                                                 bool symmetric);
+
+/**
+ * A taper: space across the axis `start -> end` scaled from 1 at `start` to
+ * `end_radius / start_radius` at `end`, linearly between. `flat` (3 doubles: a direction across
+ * the axis, or zeros for a round taper) scales that direction only. `infinite` keeps tapering
+ * past both ends; otherwise space before `start` stays and space past `end` is scaled by the
+ * end's factor. Null (and `last_error`) for a null pointer, numbers that are not finite, `start`
+ * equal to `end`, a `start_radius` not positive or an `end_radius` negative, or a `flat` along
+ * the axis.
+ *
+ * # Safety
+ * `start`, `end` and `flat` 3 doubles each.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_taper(const double *start,
+                                                                  const double *end,
+                                                                  double start_radius,
+                                                                  double end_radius,
+                                                                  const double *flat,
+                                                                  bool infinite);
+
+/**
+ * A stretch: the span `start -> end` stretched (or squeezed) along it to `new_length`; space
+ * before `start` stays, space past `end` moves with it. Null (and `last_error`) for a null
+ * point, numbers that are not finite, `start` equal to `end`, or a `new_length` not positive.
+ *
+ * # Safety
+ * `start` and `end` 3 doubles each.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_stretch(const double *start,
+                                                                    const double *end,
+                                                                    double new_length);
+
+/**
+ * A flow: space along `from` carried to `to`. A point's nearest point on `from` and its offset
+ * there, in `from`'s rotation-minimising frame, are laid at the matching place on `to` in `to`'s
+ * frame; places match by the fraction of length, or with `prevent_stretching` by length itself
+ * (space past `to`'s end then runs on along its end tangent). Reverse a curve first
+ * ([`cadaclysm_blacksmith_nurbs_curve_reversed`](crate::cadaclysm_blacksmith_nurbs_curve_reversed))
+ * to flow the other way. The curves are copied. Null (and `last_error`) for a null curve or one
+ * with no length.
+ *
+ * # Safety
+ * `from` and `to` live curves.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_flow(const struct CadaclysmBlacksmithNurbsCurve *from,
+                                                                 const struct CadaclysmBlacksmithNurbsCurve *to,
+                                                                 bool prevent_stretching);
+
+/**
+ * A splop: the neighbourhood of `plane` (12 doubles: origin, x, y, z) laid on `surface` at its
+ * parameters `(u, v)`, turned by `angle` radians about the plane's normal and scaled by `scale`:
+ * the origin lands on the surface point, the x axis along the surface's u direction, lengths in
+ * the plane become lengths along the surface to first order, height above the plane height
+ * along the surface's normal. The surface is shared, not copied (it is immutable). Null (and
+ * `last_error`) for a null plane or surface, numbers that are not finite, a zero normal, a
+ * `scale` not positive, `(u, v)` outside the domain, or no tangent plane there.
+ *
+ * # Safety
+ * `plane` 12 doubles; `surface` a live surface.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_splop(const double *plane,
+                                                                  const struct CadaclysmBlacksmithNurbsSurface *surface,
+                                                                  double u,
+                                                                  double v,
+                                                                  double scale,
+                                                                  double angle);
+
+/**
+ * A sporph: space near `from` carried to `to`. A point's nearest point on `from` and its height
+ * along `from`'s normal there are laid at the same normalised parameters on `to`, at that height
+ * along `to`'s normal. Null (and `last_error`) for a null surface.
+ *
+ * # Safety
+ * `from` and `to` live surfaces.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_sporph(const struct CadaclysmBlacksmithNurbsSurface *from,
+                                                                   const struct CadaclysmBlacksmithNurbsSurface *to);
+
+/**
+ * A maelstrom: space turned about `plane`'s normal through its origin (12 doubles: origin, x, y,
+ * z), by `angle` radians within `radius0` of that axis, fading linearly to none at `radius1`.
+ * Null (and `last_error`) for a null plane, numbers that are not finite, a zero normal, or radii
+ * not `0 <= radius0 < radius1`.
+ *
+ * # Safety
+ * `plane` 12 doubles.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_maelstrom(const double *plane,
+                                                                      double radius0,
+                                                                      double radius1,
+                                                                      double angle);
+
+/**
+ * A copy of `morph` with its options (Rhino's `SpaceMorph` `Tolerance`, `QuickPreview` and
+ * `PreserveStructure`): `tolerance` how far a refitted curve, surface, face, or a mesh's chord
+ * may stray from the true morph (0 or NaN: a share of each object's size); `quick_preview`
+ * moves a mesh's vertices without splitting any edge, and curves, surfaces and solids by their
+ * control points; `preserve_structure` moves NURBS control points only, keeping degrees and
+ * knots (meshes and points are not affected). A new morph has tolerance 0 and both options off.
+ * Null (and `last_error`) for a null morph or a negative or infinite tolerance.
+ *
+ * # Safety
+ * `morph` live.
+ */
+struct CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_with_options(const struct CadaclysmBlacksmithMorph *morph,
+                                                                         double tolerance,
+                                                                         bool quick_preview,
+                                                                         bool preserve_structure);
+
+/**
+ * The morph's kind as Rhino names it, a static NUL-terminated string: `"twist"`, `"bend"`,
+ * `"taper"`, `"stretch"`, `"flow"`, `"splop"`, `"sporph"` or `"maelstrom"`. Null (and
+ * `last_error`) for a null morph.
+ *
+ * # Safety
+ * `morph` live or null.
+ */
+const char *cadaclysm_blacksmith_morph_kind(const struct CadaclysmBlacksmithMorph *morph);
+
+/**
+ * `count` points (`xyz`, three doubles each) morphed into `out` (`3 count` doubles; it may be
+ * `xyz` itself), exactly. False (and `last_error`), `out` untouched, for a null morph, a null
+ * `xyz` or `out` with `count` above 0, or a point that is not finite.
+ *
+ * # Safety
+ * `morph` live; `xyz` and `out` `3 count` doubles each (or null with 0).
+ */
+bool cadaclysm_blacksmith_morph_points(const struct CadaclysmBlacksmithMorph *morph,
+                                       const double *xyz,
+                                       size_t count,
+                                       double *out);
+
+/**
+ * A triangle mesh morphed (`positions` xyz triples, `position_count` doubles; `indices` three
+ * per triangle, `index_count` of them): returns the morphed mesh's vertex count, with the
+ * two-call convention -- `out` NULL counts, then `3 count` doubles are written (each call
+ * morphs the mesh). [`cadaclysm_blacksmith_morph_mesh_indices`] gives its triangles. Without
+ * quick preview, every edge whose morphed midpoint strays from its morphed chord by more than the
+ * tolerance is split first (both its triangles with it, up to eight rounds), so the vertices
+ * are the input's then the new midpoints; with it, the vertices are the input's, moved. 0 (and
+ * `last_error`) for a null morph, counts that are not triples, an index past the vertices, or a
+ * position that is not finite.
+ *
+ * # Safety
+ * `morph` live; `positions` and `indices` their counts' elements (or null with 0); `out` NULL
+ * or room for `3 count` doubles.
+ */
+uint32_t cadaclysm_blacksmith_morph_mesh(const struct CadaclysmBlacksmithMorph *morph,
+                                         const double *positions,
+                                         size_t position_count,
+                                         const uint32_t *indices,
+                                         size_t index_count,
+                                         double *out);
+
+/**
+ * The triangles of [`cadaclysm_blacksmith_morph_mesh`]'s mesh, from the same arguments: returns
+ * the triangle count, with the two-call convention -- `out` NULL counts, then `3 count` indices
+ * are written (each call morphs the mesh). 0 (and `last_error`) as `morph_mesh`.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_morph_mesh`]; `out` NULL or room for `3 count` indices.
+ */
+uint32_t cadaclysm_blacksmith_morph_mesh_indices(const struct CadaclysmBlacksmithMorph *morph,
+                                                 const double *positions,
+                                                 size_t position_count,
+                                                 const uint32_t *indices,
+                                                 size_t index_count,
+                                                 uint32_t *out);
+
+/**
+ * A NURBS curve morphed: a new curve, the deviation from the true morph written to
+ * `deviation_out` when it is not NULL (0 where exact). Null (and `last_error`) for a null morph
+ * or curve.
+ *
+ * # Safety
+ * `morph` and `curve` live; `deviation_out` null or one double.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_morph_curve(const struct CadaclysmBlacksmithMorph *morph,
+                                                                       const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                       double *deviation_out);
+
+/**
+ * A NURBS surface morphed over its own domain: a new surface, the deviation written to
+ * `deviation_out` when it is not NULL (0 where exact). Null (and `last_error`) for a null morph
+ * or surface.
+ *
+ * # Safety
+ * `morph` and `surface` live; `deviation_out` null or one double.
+ */
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_morph_surface(const struct CadaclysmBlacksmithMorph *morph,
+                                                                           const struct CadaclysmBlacksmithNurbsSurface *surface,
+                                                                           double *deviation_out);
+
+/**
+ * A solid morphed: a new solid, colours and name kept, the deviation written to `deviation_out`
+ * when it is not NULL (0 where the morph moved the whole body affinely and the result is exact).
+ * Null (and `last_error`) for a null morph or solid, or a surface that has no NURBS form.
+ *
+ * # Safety
+ * `morph` and `solid` live; `deviation_out` null or one double.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_morph_solid(const struct CadaclysmBlacksmithMorph *morph,
+                                                                  const struct CadaclysmBlacksmithSolid *solid,
+                                                                  double *deviation_out);
+
+/**
+ * Release a morph. Null is a no-op.
+ *
+ * # Safety
+ * `morph` from this library, not yet freed.
+ */
+void cadaclysm_blacksmith_morph_free(struct CadaclysmBlacksmithMorph *morph);
 
 /**
  * Where the follower comes to rest. `driver` (drawn in its own frame, the frame's origin at
@@ -6399,8 +8734,8 @@ char *cadaclysm_blacksmith_document_save(const struct CadaclysmBlacksmithDocumen
 /**
  * Applies one op (`op`, JSON: `{"op": "add", "node": {...}}` and the rest) and records it as one
  * commit, with `message` (null or empty: none). The changed set as JSON,
- * `{"added": [ids], "changed": [ids], "removed": [ids], "params": [names], "variants": bool,
- * "components": [names], "meta": [apps]}`: owned, release it with [`cadaclysm_blacksmith_string_free`]. Null
+ * `{"added": [ids], "changed": [ids], "removed": [ids], "params": [names], "configurations": bool,
+ * "components": [names], "links": [names], "meta": [apps]}`: owned, release it with [`cadaclysm_blacksmith_string_free`]. Null
  * and `last_error` (the reason) when the op is refused; the document is unchanged.
  *
  * # Safety
@@ -6494,7 +8829,8 @@ char *cadaclysm_blacksmith_document_params(const struct CadaclysmBlacksmithDocum
 
 /**
  * Evaluates the nodes that are stale (only the cheap ones when `cheap_only`). The status of every
- * node as JSON, `[{"id", "state": "ok"|"error"|"blocked"|"pending", "key", "error"?, "by"?, "hash"?}]`.
+ * node as JSON, `[{"id", "state": "ok"|"error"|"blocked"|"pending"|"suppressed", "key", "error"?, "by"?, "through"?, "hash"?}]`
+ * (`through`: the input a suppressed node passes on).
  * Owned.
  *
  * # Safety
@@ -6620,6 +8956,24 @@ char *cadaclysm_blacksmith_document_value(const struct CadaclysmBlacksmithDocume
                                           const char *id);
 
 /**
+ * `text` (an expression, its `=` optional: `w / 2`, `=i3.max.z`, `2.5`) evaluated against the
+ * document as it is -- an open batch's or preview's edits included -- with `params` (NULL, or a
+ * JSON object: name to a literal, an "=expression", or null to take one away) laid over its
+ * parameters. Parameters are evaluated from their literals; a node's output is read as the last
+ * evaluate left it, and only while it is current. The value as JSON, as
+ * [`cadaclysm_blacksmith_document_value`] writes it: owned. Changes nothing, so it is allowed while
+ * a batch, a preview or a probe is open. Null and `last_error` for a text that does not
+ * evaluate, an unknown name, a node changed or not evaluated since, or a node that reads a
+ * parameter `params` changes.
+ *
+ * # Safety
+ * `doc` a live document; `text` a NUL-terminated UTF-8 string; `params` null or one.
+ */
+char *cadaclysm_blacksmith_document_eval(const struct CadaclysmBlacksmithDocument *doc,
+                                         const char *text,
+                                         const char *params);
+
+/**
  * The nodes the last evaluate left in error or blocked, `[{"id", "state", "message"}]`. Owned.
  *
  * # Safety
@@ -6736,10 +9090,34 @@ char *cadaclysm_blacksmith_document_log(const struct CadaclysmBlacksmithDocument
 uint64_t cadaclysm_blacksmith_document_revision(const struct CadaclysmBlacksmithDocument *doc);
 
 /**
+ * The rollback marker: the nodes before this position are evaluated, the rest are rolled back
+ * (not evaluated, their `suppressed` flags untouched, status `rolled_back`). `-1` for no marker,
+ * and -1 (and `last_error`) for a null document. Moved by the `{"op": "rollback", "at": n | null}` (or `"after": id`) op,
+ * one undoable commit; an `add` without `at` lands at the marker.
+ *
+ * # Safety
+ * `doc` null or a live document.
+ */
+int64_t cadaclysm_blacksmith_document_rollback(const struct CadaclysmBlacksmithDocument *doc);
+
+/**
+ * The document's own physical materials as a JSON object by name (`{}` for none), each a
+ * material object (`name`, `density` in kg/m³, and the optional figures). Set by the
+ * `{"op": "material", "name": ..., "material": {...} | null}` op, one undoable commit; a
+ * `part.properties` node's `material` naming one of them (or a built-in) adds its density in
+ * kg per cubic document unit. Owned: free it with `cadaclysm_blacksmith_string_free`. Null and
+ * `last_error` for a null document.
+ *
+ * # Safety
+ * `doc` null or a live document.
+ */
+char *cadaclysm_blacksmith_document_materials(const struct CadaclysmBlacksmithDocument *doc);
+
+/**
  * The history started again from the document as it is: one root commit holding it, so undo has
  * nothing to take back and redo nothing to put back, every branch but `main` gone, the head
  * `c0`. The nodes, results and caches are untouched; the revision moves. A file saved after it
- * is format version 3. `false` and `last_error` while a batch, a preview or a probe is open.
+ * is format version 7. `false` and `last_error` while a batch, a preview or a probe is open.
  *
  * # Safety
  * `doc` a live document.
@@ -6857,6 +9235,152 @@ bool cadaclysm_blacksmith_document_result_beziers(const struct CadaclysmBlacksmi
  */
 char *cadaclysm_blacksmith_document_meta(const struct CadaclysmBlacksmithDocument *doc,
                                          const char *app);
+
+/**
+ * Every configuration (a name, parameter overrides, and the nodes it suppresses or
+ * hides) as a JSON list in document order, each as the file writes it: `[{"name", "params",
+ * "suppressed"?, "hidden"?, "label"?, "material"?, ...}]`. Set them with the `configurations` op
+ * (the same list), make one active with `{"op": "configuration", "name": ...}` (null: none).
+ * Owned.
+ *
+ * # Safety
+ * `doc` a live document.
+ */
+char *cadaclysm_blacksmith_document_configurations(const struct CadaclysmBlacksmithDocument *doc);
+
+/**
+ * The document as the active configuration makes it, as JSON: `{"name": <the active
+ * configuration or null>, "params": {every parameter, the overrides laid over}, "suppressed":
+ * [ids], "hidden": [ids], "material": <value or null>, "label": <value or null>}`, the ids in
+ * document order. What `evaluate` computes. Owned.
+ *
+ * # Safety
+ * `doc` a live document.
+ */
+char *cadaclysm_blacksmith_document_configuration(const struct CadaclysmBlacksmithDocument *doc);
+
+/**
+ * Every linked component and jig against its source file, as a JSON list (components first, each
+ * in name order): `[{"name", "what", "path", "auto_update", "status", "hash", "source_hash"?,
+ * "message"?, "version"?, "source_version"?}]`, `what` `"component"` or `"jig"` (the two share
+ * one name space), `version` and `source_version` a jig's `meta.jig.version` labels, `status` one
+ * of `"up_to_date"`, `"changed"` (the source's hash differs from the copy's), `"missing"` or
+ * `"unreadable"` (with `message`). A link's path is relative to `base_dir`, the folder the
+ * document is saved in (null or empty: the current folder). Reads the source files and changes
+ * nothing: loading a document never reads them. Set, relink or break a link with the `link` op
+ * (`{"op": "link", "name": ..., "path": ... | null, "auto_update": bool}`) or give one with the
+ * `component` or `jig` op (`"link": {"path": ...}`). Owned.
+ *
+ * # Safety
+ * `doc` a live document; `base_dir` null or a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_document_check_links(const struct CadaclysmBlacksmithDocument *doc,
+                                                const char *base_dir);
+
+/**
+ * Replaces linked component and jig copies from their source files (paths relative to `base_dir`, as
+ * [`cadaclysm_blacksmith_document_check_links`]), all in one commit with `message` (null or
+ * empty: "update links"); nothing to update makes no commit. `name`: that component's or jig's
+ * link only, refused (null, `last_error`, nothing changes) when it has no link or its source is
+ * missing or unreadable; null: every link whose source reads and differs, the missing and
+ * unreadable ones reported and left. `auto_only`: only links with `auto_update` set (what an
+ * app calls after opening a file). JSON: `{"links": [the check entries after the update, each
+ * with "updated": true|false], "changed": <the changed set, as apply>}`. Owned.
+ *
+ * # Safety
+ * `doc` a live document; `base_dir`, `name` and `message` null or NUL-terminated UTF-8 strings.
+ */
+char *cadaclysm_blacksmith_document_update_links(struct CadaclysmBlacksmithDocument *doc,
+                                                 const char *base_dir,
+                                                 const char *name,
+                                                 bool auto_only,
+                                                 const char *message);
+
+/**
+ * [`cadaclysm_blacksmith_document_check_links`] with the sources handed in rather than read
+ * from files: `sources` is a JSON object `{path: text | null}`, keyed by the links' paths as
+ * they are written; a path given null or absent reads as missing. For sources the caller
+ * holds (an archive, a download); the web build's only form. Owned; null and `last_error`
+ * when `sources` is not such an object.
+ *
+ * # Safety
+ * `doc` a live document; `sources` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_document_check_links_from(const struct CadaclysmBlacksmithDocument *doc,
+                                                     const char *sources);
+
+/**
+ * [`cadaclysm_blacksmith_document_update_links`] with the sources handed in, as
+ * [`cadaclysm_blacksmith_document_check_links_from`] takes them. Owned; null and `last_error`
+ * when refused.
+ *
+ * # Safety
+ * `doc` a live document; `sources` a NUL-terminated UTF-8 string; `name` and `message` null or
+ * the same.
+ */
+char *cadaclysm_blacksmith_document_update_links_from(struct CadaclysmBlacksmithDocument *doc,
+                                                      const char *sources,
+                                                      const char *name,
+                                                      bool auto_only,
+                                                      const char *message);
+
+/**
+ * Node `id` as a feature, as JSON: `{"id", "kind", "name"?, "health", "state", "message"?, "by"?,
+ * "warnings", "entities": {"of"?, "faces", "edges"}, "parents", "children", "bodies", "traced",
+ * "faces"?, "edges"?}`. `health` is `ok`, `warning`, `error` (failed, or blocked by the failed node
+ * `by`), `pending`, `suppressed`, `rolled_back` or `unknown`, from the last `evaluate`;
+ * `entities` the faces and edges of node `of`'s result its refusal names (or, where it names
+ * none, the picks of its edge or face list that fail alone); `parents` and `children` its direct
+ * inputs and readers; `bodies` one `{"item"?, "type", "faces", "edges", "name"?}` per solid or
+ * sheet it gives; `faces` and `edges`, where `traced`, `{"created", "modified", "kept",
+ * "deleted"}` -- indices into its result of the faces it made and changed, how many it kept, and
+ * by operand id the indices of those it took away. The faces are read on a tracked copy of the
+ * evaluation brought up to date for `id` first, so the call computes what changed upstream of it.
+ * Owned. Null and `last_error` for an unknown id.
+ *
+ * # Safety
+ * `doc` a live document; `id` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_document_feature(struct CadaclysmBlacksmithDocument *doc,
+                                            const char *id);
+
+/**
+ * Which node made each face and edge of node `id`'s result and which last changed it, as JSON:
+ * `{"faces": [{"created", "modified"}], "edges": [...]}`, one row per face and edge in the
+ * result's order. Owned. Null and `last_error` for an unknown id, a node that did not evaluate,
+ * or one whose result is no solid or sheet.
+ *
+ * # Safety
+ * `doc` a live document; `id` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_document_owners(struct CadaclysmBlacksmithDocument *doc, const char *id);
+
+/**
+ * Node `id`'s arguments as data, as JSON: `{"id", "kind", "name"?, "hidden"?, "suppressed"?,
+ * "args": [{"name", "role", "type", ..., "written", "value"}]}`, every parameter of its kind in
+ * order with what `document_kinds` says of it, whether the node writes it, and its literal (as
+ * written, else the default, else null). Owned. Null and `last_error` for an unknown id.
+ *
+ * # Safety
+ * `doc` a live document; `id` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_document_definition(const struct CadaclysmBlacksmithDocument *doc,
+                                               const char *id);
+
+/**
+ * Writes node `id`'s arguments back, one commit with `message` (null or empty: none): `args` a
+ * JSON object of argument name to literal (null: back to the default), or the `args` list (or
+ * the whole object) `document_definition` gave, edited. Only the arguments that differ are set;
+ * none differing commits nothing. The changed set, as `document_apply`'s. Owned. Null and
+ * `last_error` for an unknown id or an argument the kind does not have.
+ *
+ * # Safety
+ * `doc` a live document; `id` and `args` NUL-terminated UTF-8 strings; `message` null or the same.
+ */
+char *cadaclysm_blacksmith_document_set_definition(struct CadaclysmBlacksmithDocument *doc,
+                                                   const char *id,
+                                                   const char *args,
+                                                   const char *message);
 
 /**
  * Release a document. Null is a no-op.
@@ -7124,8 +9648,10 @@ char *cadaclysm_parts_kinds(void);
  * Meshes the garment `g` and builds a cloth on an avatar mesh: `avatar_positions` are xyz
  * triples (`position_count` doubles, a multiple of 3), `avatar_indices` index triples
  * (`index_count`, a multiple of 3). Both counts 0 means no avatar, whatever the pointers;
- * exactly one count 0 is refused (positions and indices come together). `options` is null
- * for the defaults, else `CADACLYSM_BLACKSMITH_CLOTH_OPTIONS` (20) doubles. The cloth
+ * exactly one count 0 is refused (positions and indices come together). `options` is
+ * `CADACLYSM_BLACKSMITH_CLOTH_OPTIONS` (20) doubles, or null for the garment's saved options
+ * (`cadaclysm_blacksmith_garment_set_sim_options`) over the defaults. The garment's piece
+ * settings, folds, tacks, elastics, seam strengths and saved pins are read as it is meshed. The cloth
  * does not keep `g`. Null and `last_error` on a refusal; free it with
  * [`cadaclysm_blacksmith_cloth_free`].
  *
@@ -7274,6 +9800,101 @@ bool cadaclysm_blacksmith_cloth_vertex_link(const struct CadaclysmBlacksmithClot
                                             double *out);
 
 /**
+ * The fit map `map` (`CADACLYSM_BLACKSMITH_STRAIN_MAP_*`) per sim vertex: the rest-area
+ * weighted mean over the vertex's triangles, NaN for a vertex with no live triangle. Strains
+ * are fractions (0.05 is 5 %), stress is g/s^2 (mN/m). `positions` (`position_count`
+ * doubles, 3 per sim vertex, read as floats: those from
+ * [`cadaclysm_blacksmith_cloth_positions`] convert exactly) replace the cloth's own; null
+ * with a zero count reads the cloth's. `count` is the number of doubles (1 per vertex).
+ * Borrowed: valid until the next call on the cloth or its free (callers copy). Null and
+ * `last_error` for an unknown map, a position count that is not 3 per sim vertex, or a null
+ * `positions` with a non-zero count.
+ *
+ * # Safety
+ * `c` a live cloth; `positions` `position_count` doubles (or null with 0); `count` null or
+ * room for one `size_t`.
+ */
+const double *cadaclysm_blacksmith_cloth_strain(struct CadaclysmBlacksmithCloth *c,
+                                                uint32_t map,
+                                                const double *positions,
+                                                size_t position_count,
+                                                size_t *count);
+
+/**
+ * The fit map `map` as colours on the ramp blue (`lo`), cyan, green, yellow, red (`hi`),
+ * clamped outside, grey for a vertex with no value: three doubles in 0..1 per sim vertex (r,
+ * g, b, each a byte over 255), the form a View's cloth and mesh colours take. `positions` as
+ * [`cadaclysm_blacksmith_cloth_strain`]. `count` is the number of doubles (3 per vertex).
+ * Borrowed: valid until the next call on the cloth or its free (callers copy). Null and
+ * `last_error` as `cloth_strain`, and for `lo >= hi` or a range that is not finite.
+ *
+ * # Safety
+ * `c` a live cloth; `positions` `position_count` doubles (or null with 0); `count` null or
+ * room for one `size_t`.
+ */
+const double *cadaclysm_blacksmith_cloth_strain_colours(struct CadaclysmBlacksmithCloth *c,
+                                                        uint32_t map,
+                                                        double lo,
+                                                        double hi,
+                                                        const double *positions,
+                                                        size_t position_count,
+                                                        size_t *count);
+
+/**
+ * A tape measure laid on a triangle mesh (`positions` xyz triples, `position_count` doubles;
+ * `indices` index triples, `index_count` of them) through `points` (xyz triples,
+ * `point_count` doubles, at least two points), each snapped to the mesh. Between two points
+ * the tape follows the mesh's section by the plane through both that holds the mean of their
+ * face normals. Vertices at exactly equal positions are welded; an open edge stops a path.
+ * With `closed` the tape also runs from the last point back to the first, and the first point
+ * is not repeated. The mesh needs no handle: an avatar's, or a cloth's
+ * ([`cadaclysm_blacksmith_cloth_positions`] and [`cadaclysm_blacksmith_cloth_triangles`]).
+ *
+ * Returns the path's point count, with the two-call convention: `out` NULL counts, then
+ * `3 count` doubles are written (each call computes the path). 0 (and `last_error`) when
+ * refused: fewer than two points, counts that are not triples, an index past the vertices, a
+ * value that is not finite, or no surface path between two points ("no surface path from
+ * point i to j").
+ *
+ * # Safety
+ * `positions`, `indices` and `points` their counts' elements (or null with 0); `out` NULL or
+ * room for `3 count` doubles.
+ */
+uint32_t cadaclysm_blacksmith_cloth_tape_path(const double *positions,
+                                              size_t position_count,
+                                              const uint32_t *indices,
+                                              size_t index_count,
+                                              const double *points,
+                                              size_t point_count,
+                                              bool closed,
+                                              double *out);
+
+/**
+ * The girth of a triangle mesh (as [`cadaclysm_blacksmith_cloth_tape_path`]'s) in the plane
+ * through `point` with `normal` (3 doubles each): the closed section loop through the
+ * triangle nearest `point`, or with `hull` its convex hull in the plane -- what a real tape
+ * round a body reads. The first point is not repeated.
+ *
+ * Returns the loop's point count, with the two-call convention: `out` NULL counts, then
+ * `3 count` doubles are written (each call computes the loop). 0 (and `last_error`) when
+ * refused: counts that are not triples, an index past the vertices, a value that is not
+ * finite, a zero normal, a plane that misses the mesh, or a loop that leaves through an open
+ * edge ("the section through the point is not closed").
+ *
+ * # Safety
+ * `positions` and `indices` their counts' elements (or null with 0); `point` and `normal` 3
+ * doubles each; `out` NULL or room for `3 count` doubles.
+ */
+uint32_t cadaclysm_blacksmith_cloth_tape_girth(const double *positions,
+                                               size_t position_count,
+                                               const uint32_t *indices,
+                                               size_t index_count,
+                                               const double *point,
+                                               const double *normal,
+                                               bool hull,
+                                               double *out);
+
+/**
  * Pins vertex `vertex` at `at` (3 doubles, mm), or where it is now when `at` is null. False
  * for a vertex that is not a sim vertex.
  *
@@ -7304,6 +9925,101 @@ bool cadaclysm_blacksmith_cloth_drag(struct CadaclysmBlacksmithCloth *c,
                                      const double *target);
 
 /**
+ * Freezes pattern `pattern` (`on`) or unfreezes it: a frozen piece's particles hold still and
+ * other pieces still collide with it; unfrozen, they move again (except pinned ones). False
+ * and `last_error` for a pattern the cloth does not have.
+ *
+ * # Safety
+ * `c` a live cloth.
+ */
+bool cadaclysm_blacksmith_cloth_freeze(struct CadaclysmBlacksmithCloth *c,
+                                       uint32_t pattern,
+                                       bool on);
+
+/**
+ * Whether pattern `pattern` is frozen (false for a pattern the cloth does not have, and for
+ * a null cloth, with `last_error`).
+ *
+ * # Safety
+ * `c` a live cloth.
+ */
+bool cadaclysm_blacksmith_cloth_is_frozen(const struct CadaclysmBlacksmithCloth *c,
+                                          uint32_t pattern);
+
+/**
+ * The tack pairs in the sim mesh (a tack whose two ends are one vertex has none).
+ * `CADACLYSM_BLACKSMITH_NONE` for a null cloth.
+ *
+ * # Safety
+ * `c` a live cloth.
+ */
+uint32_t cadaclysm_blacksmith_cloth_tack_pairs(const struct CadaclysmBlacksmithCloth *c);
+
+/**
+ * The tack pairs whose two vertices have welded into one particle: tacking is done when this
+ * equals [`cadaclysm_blacksmith_cloth_tack_pairs`]. `CADACLYSM_BLACKSMITH_NONE` for a null
+ * cloth.
+ *
+ * # Safety
+ * `c` a live cloth.
+ */
+uint32_t cadaclysm_blacksmith_cloth_welded_tacks(const struct CadaclysmBlacksmithCloth *c);
+
+/**
+ * Sets the cloth's trims, once, before the first step: rigid template meshes set on the cloth,
+ * whose mass weighs the particles under them and which ride the drape.
+ *
+ * `placements` are `CADACLYSM_BLACKSMITH_CLOTH_TRIM_PLACEMENT` (8) doubles each, `{trim,
+ * pattern, x, y, angle, offset, template, mass}`: the garment trim the placement lays out and
+ * the rest of a `cadaclysm_blacksmith_garment_trim_instances` record (pattern space, mm,
+ * radians, g), with `template` an index into `templates`. `templates` are one after another,
+ * `{n, positions[3n], normals[3n], m, indices[m]}`: a small mesh in its local frame (mm, +x
+ * along the placement's angle, +z out of the cloth's front), one normal per position, three
+ * indices per triangle. Counts are the numbers of doubles. A placement more than the particle
+ * distance off its piece is refused, naming it. False and `last_error` on a refusal (the cloth
+ * keeps no trims).
+ *
+ * # Safety
+ * `c` a live cloth; `placements` and `templates` their counts' doubles (or null with 0).
+ */
+bool cadaclysm_blacksmith_cloth_set_trims(struct CadaclysmBlacksmithCloth *c,
+                                          const double *placements,
+                                          size_t placement_count,
+                                          const double *templates,
+                                          size_t template_count);
+
+/**
+ * The trim vertices: placement by placement, each template's vertices in its order. 0
+ * without trims; `CADACLYSM_BLACKSMITH_NONE` for a null cloth.
+ *
+ * # Safety
+ * `c` a live cloth.
+ */
+uint32_t cadaclysm_blacksmith_cloth_trim_vertex_count(const struct CadaclysmBlacksmithCloth *c);
+
+/**
+ * Every trim vertex placed for the cloth's current positions: the `xyz` positions (3 floats
+ * per vertex), then the normals (3 floats per vertex), so `count` is 6 per vertex. Borrowed:
+ * valid until the next call on the cloth or its free (callers copy). Null on failure.
+ *
+ * # Safety
+ * `c` a live cloth; `count` null or writable.
+ */
+const float *cadaclysm_blacksmith_cloth_trim_vertices(struct CadaclysmBlacksmithCloth *c,
+                                                      size_t *count);
+
+/**
+ * The trims' triangles, index triples into [`cadaclysm_blacksmith_cloth_trim_vertices`]: each
+ * placement's template indices offset by its first vertex. Borrowed: valid until the next call
+ * on the cloth or its free (callers copy). Null on failure.
+ *
+ * # Safety
+ * `c` a live cloth; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_cloth_trim_indices(struct CadaclysmBlacksmithCloth *c,
+                                                        size_t *count);
+
+/**
  * Re-meshes pattern `pattern` after its outline changed in garment `g`. The vertex and
  * triangle counts may change, so every borrowed pointer lent before is dead and callers
  * re-read the lists.
@@ -7314,6 +10030,49 @@ bool cadaclysm_blacksmith_cloth_drag(struct CadaclysmBlacksmithCloth *c,
 bool cadaclysm_blacksmith_cloth_remesh_pattern(struct CadaclysmBlacksmithCloth *c,
                                                const struct CadaclysmBlacksmithGarment *g,
                                                uint32_t pattern);
+
+/**
+ * `cadaclysm_blacksmith_cloth_remesh_pattern` that also replaces every trim with `placements`
+ * and `templates`, laid out as for `cadaclysm_blacksmith_cloth_set_trims` (callers pass the
+ * edited garment's `cadaclysm_blacksmith_garment_trim_instances`), so the drawing and the mass
+ * follow outline edits and moved, added or removed trims. Valid at any frame. A placement off
+ * its piece by more than the particle distance is dropped with every placement of its trim and
+ * named by `cadaclysm_blacksmith_cloth_skipped_trims`; a bad record or template, or an unknown
+ * pattern, is refused (false and `last_error`), changing nothing. Every borrowed pointer lent
+ * before is dead.
+ *
+ * # Safety
+ * `c` a live cloth; `g` a live garment; `placements` and `templates` their counts' doubles
+ * (or null with 0).
+ */
+bool cadaclysm_blacksmith_cloth_remesh_pattern_trims(struct CadaclysmBlacksmithCloth *c,
+                                                     const struct CadaclysmBlacksmithGarment *g,
+                                                     uint32_t pattern,
+                                                     const double *placements,
+                                                     size_t placement_count,
+                                                     const double *templates,
+                                                     size_t template_count);
+
+/**
+ * The garment trims the latest re-mesh dropped because they no longer fit their piece, once
+ * each; borrowed, `count` set to their number. Empty after `cadaclysm_blacksmith_cloth_set_trims`
+ * and after a re-mesh that dropped none. Null for a null cloth.
+ *
+ * # Safety
+ * `c` a live cloth; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_cloth_skipped_trims(struct CadaclysmBlacksmithCloth *c,
+                                                         size_t *count);
+
+/**
+ * Why the `i`-th of `cadaclysm_blacksmith_cloth_skipped_trims` was dropped. Owned: free it
+ * with `cadaclysm_blacksmith_string_free`. Null and `last_error` when `i` is past them.
+ *
+ * # Safety
+ * `c` a live cloth.
+ */
+char *cadaclysm_blacksmith_cloth_skipped_trim_reason(const struct CadaclysmBlacksmithCloth *c,
+                                                     uint32_t i);
 
 /**
  * Fill `options` with `size` set and every default in place: a chordal tolerance and no size
@@ -7551,7 +10310,9 @@ void cadaclysm_blacksmith_garment_free(struct CadaclysmBlacksmithGarment *g);
 
 /**
  * Adds a fabric called `name` with `CADACLYSM_BLACKSMITH_GARMENT_FABRIC_PARAMS` (20)
- * parameters: its id, or `CADACLYSM_BLACKSMITH_NONE`.
+ * parameters: its id, or `CADACLYSM_BLACKSMITH_NONE`. The four buckling stiffnesses
+ * (`params[12..16]`) are ratios in [0, 1] of the matching bending stiffness, not absolute
+ * stiffnesses; a value above 1 fails validation.
  *
  * # Safety
  * `g` a live garment; `name` a NUL-terminated UTF-8 string; `params` 20 doubles.
@@ -7705,6 +10466,26 @@ const double *cadaclysm_blacksmith_garment_pattern_notches(struct CadaclysmBlack
                                                            size_t *count);
 
 /**
+ * Pattern `id`'s notches as drawn: each notch's mark as one polyline in pattern
+ * coordinates, cut inward from the sew line and `depth` deep, in the notches' order, flat:
+ * per notch a point count `n`, then `n` `x y` pairs. A slit is 2 points along the inward
+ * normal; a V 3 (2 mm apart at the sew line, meeting at the depth); a T 4 (the slit, then a
+ * 4 mm bar across its inner end); a castle 4 (a 3 mm-wide rectangular cut); a U its two sides
+ * and a 3 mm-wide half-round end, within `tolerance`. The widths are our own choice.
+ * Borrowed, `count` set to the number of doubles. Null for an unknown id, a `tolerance` not
+ * positive, an outline enclosing no area, or a notch depth not positive.
+ *
+ * Borrowed: valid until the next call on this garment or its free; copy it.
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_pattern_notch_lines(struct CadaclysmBlacksmithGarment *g,
+                                                               uint32_t id,
+                                                               double tolerance,
+                                                               size_t *count);
+
+/**
  * Adds an internal line to pattern `id`: `kind` is one of the
  * `CADACLYSM_BLACKSMITH_GARMENT_INTERNAL_*` codes, `path` a profile read as an open path:
  * the profile's segments are copied as given (a closed profile keeps its closing segment);
@@ -7717,6 +10498,41 @@ bool cadaclysm_blacksmith_garment_pattern_add_internal(struct CadaclysmBlacksmit
                                                        uint32_t id,
                                                        uint32_t kind,
                                                        const struct CadaclysmBlacksmithProfile *path);
+
+/**
+ * The number of pattern `id`'s internal lines, or `CADACLYSM_BLACKSMITH_NONE` for an
+ * unknown id.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_pattern_internal_count(const struct CadaclysmBlacksmithGarment *g,
+                                                             uint32_t id);
+
+/**
+ * Pattern `id`'s internal line `i`'s kind, one of the
+ * `CADACLYSM_BLACKSMITH_GARMENT_INTERNAL_*` codes (0 line, 1 fold, 2 dart), or
+ * `CADACLYSM_BLACKSMITH_NONE` for an unknown id or an `i` past the count.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_pattern_internal_kind(const struct CadaclysmBlacksmithGarment *g,
+                                                            uint32_t id,
+                                                            uint32_t i);
+
+/**
+ * Pattern `id`'s internal line `i` as a new profile, read as an open path: its start and
+ * segments, with no closing side and no holes (the form
+ * `cadaclysm_blacksmith_garment_pattern_add_internal` takes). Free it with
+ * `cadaclysm_blacksmith_profile_free`. Null for an unknown id or an `i` past the count.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_garment_pattern_internal(const struct CadaclysmBlacksmithGarment *g,
+                                                                                 uint32_t id,
+                                                                                 uint32_t i);
 
 /**
  * Sews pattern `pa` between arc lengths `a_from` and `a_to` to pattern `pb` between `b_from`
@@ -7736,11 +10552,33 @@ uint32_t cadaclysm_blacksmith_garment_add_seam(struct CadaclysmBlacksmithGarment
                                                bool reversed);
 
 /**
- * Writes seam `id` as `{pa, a_from, a_to, pb, b_from, b_to, reversed}` to `out[0..7]`
- * (`reversed` is 0 or 1). False for an unknown id.
+ * [`cadaclysm_blacksmith_garment_add_seam`] with each side on a loop of its pattern's
+ * outline: `a_loop`/`b_loop` 0 for the outer loop, `k` for hole `k - 1`, whose arc length
+ * runs along that hole's own direction of travel from its own start (a sleeve sewn into an
+ * armhole cut as a hole). A loop past the pattern's holes is refused. The seam's id, or
+ * `CADACLYSM_BLACKSMITH_NONE`.
  *
  * # Safety
- * `g` a live garment; `out` room for 7 doubles.
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_seam_loops(struct CadaclysmBlacksmithGarment *g,
+                                                     uint32_t pa,
+                                                     double a_from,
+                                                     double a_to,
+                                                     uint32_t a_loop,
+                                                     uint32_t pb,
+                                                     double b_from,
+                                                     double b_to,
+                                                     uint32_t b_loop,
+                                                     bool reversed);
+
+/**
+ * Writes seam `id` as `{pa, a_from, a_to, pb, b_from, b_to, reversed, a_loop, b_loop}` to
+ * `out[0..9]` (`reversed` is 0 or 1; a loop is 0 for the outer loop, `k` for hole `k - 1`).
+ * False for an unknown id.
+ *
+ * # Safety
+ * `g` a live garment; `out` room for 9 doubles.
  */
 bool cadaclysm_blacksmith_garment_seam(const struct CadaclysmBlacksmithGarment *g,
                                        uint32_t id,
@@ -7833,6 +10671,575 @@ bool cadaclysm_blacksmith_garment_issue(const struct CadaclysmBlacksmithGarment 
  */
 char *cadaclysm_blacksmith_garment_issue_message(const struct CadaclysmBlacksmithGarment *g,
                                                  uint32_t i);
+
+/**
+ * Sets pattern `pattern`'s piece settings: `frozen` (the piece holds still, others still
+ * collide with it), `strengthen` (multiplies its stretch and bending stiffness, at least 1)
+ * and `pressure` (Pa on its front side, the arrangement frame's +z; negative pulls inward).
+ * The defaults (`false`, 1, 0) clear them. False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_set_piece_sim(struct CadaclysmBlacksmithGarment *g,
+                                                uint32_t pattern,
+                                                bool frozen,
+                                                double strengthen,
+                                                double pressure);
+
+/**
+ * Writes pattern `pattern`'s `{frozen (0 or 1), strengthen, pressure}` to `out[0..3]` (the
+ * defaults when unset). False for an unknown pattern.
+ *
+ * # Safety
+ * `g` a live garment; `out` room for 3 doubles.
+ */
+bool cadaclysm_blacksmith_garment_piece_sim(const struct CadaclysmBlacksmithGarment *g,
+                                            uint32_t pattern,
+                                            double *out);
+
+/**
+ * Sets fabric `fabric`'s shrinkage: the rest length ratios along the warp and the weft, each
+ * in [0.5, 2] (0.95 shrinks by 5 %); (1, 1) clears it. False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_set_shrinkage(struct CadaclysmBlacksmithGarment *g,
+                                                uint32_t fabric,
+                                                double warp,
+                                                double weft);
+
+/**
+ * Writes fabric `fabric`'s shrinkage `{warp, weft}` to `out[0..2]` ((1, 1) when unset).
+ * False for an unknown fabric.
+ *
+ * # Safety
+ * `g` a live garment; `out` room for 2 doubles.
+ */
+bool cadaclysm_blacksmith_garment_shrinkage(const struct CadaclysmBlacksmithGarment *g,
+                                            uint32_t fabric,
+                                            double *out);
+
+/**
+ * Sets the fold on pattern `pattern`'s internal line `index`, which must be a fold line
+ * (`CADACLYSM_BLACKSMITH_GARMENT_INTERNAL_FOLD`): `angle` in radians in [0, 2π] (π is
+ * flat), `strength` at least 0 (multiplies the hinge bending along the line). A NaN `angle`
+ * clears the fold. False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_set_fold(struct CadaclysmBlacksmithGarment *g,
+                                           uint32_t pattern,
+                                           uint32_t index,
+                                           double angle,
+                                           double strength);
+
+/**
+ * Writes the fold on pattern `pattern`'s internal line `index` as `{angle, strength}` to
+ * `out[0..2]`: true when one is set. False with an empty `last_error` when none is; false and
+ * `last_error` for an unknown pattern.
+ *
+ * # Safety
+ * `g` a live garment; `out` room for 2 doubles.
+ */
+bool cadaclysm_blacksmith_garment_fold(const struct CadaclysmBlacksmithGarment *g,
+                                       uint32_t pattern,
+                                       uint32_t index,
+                                       double *out);
+
+/**
+ * Adds a tack joining the point `(ua, va)` of pattern `pa` to `(ub, vb)` of pattern `pb`
+ * (pattern space; `pa == pb` joins two points of one piece): its id (never reused), or
+ * `CADACLYSM_BLACKSMITH_NONE`. The cloth sews and welds it as a seam pair.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_tack(struct CadaclysmBlacksmithGarment *g,
+                                               uint32_t pa,
+                                               double ua,
+                                               double va,
+                                               uint32_t pb,
+                                               double ub,
+                                               double vb);
+
+/**
+ * Removes tack `id`. False for an unknown id.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_remove_tack(struct CadaclysmBlacksmithGarment *g, uint32_t id);
+
+/**
+ * The tacks as septuples `{id, pa, ua, va, pb, ub, vb}`, by ascending id; borrowed, `count`
+ * set to the number of doubles (a multiple of 7). Null on failure.
+ *
+ * Borrowed: valid until the next call on this garment or its free; copy it. Never null on
+ * success (`count` 0 when empty).
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_tacks(struct CadaclysmBlacksmithGarment *g,
+                                                 size_t *count);
+
+/**
+ * Adds an elastic along pattern `pattern`'s internal line `index`: its rest length is
+ * `ratio` (in (0, 1]; 0.7 gathers the line to 70 %) of the line's, pulled with `stiffness`
+ * (above 0, g mm/s^2). Its id (never reused), or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_elastic_internal(struct CadaclysmBlacksmithGarment *g,
+                                                           uint32_t pattern,
+                                                           uint32_t index,
+                                                           double ratio,
+                                                           double stiffness);
+
+/**
+ * As [`cadaclysm_blacksmith_garment_add_elastic_internal`], along pattern `pattern`'s outline
+ * between the arc lengths `from` and `to`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_elastic_outline(struct CadaclysmBlacksmithGarment *g,
+                                                          uint32_t pattern,
+                                                          double from,
+                                                          double to,
+                                                          double ratio,
+                                                          double stiffness);
+
+/**
+ * Removes elastic `id`. False for an unknown id.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_remove_elastic(struct CadaclysmBlacksmithGarment *g, uint32_t id);
+
+/**
+ * The elastics as septuples `{id, kind, pattern, a, b, ratio, stiffness}`, by ascending id:
+ * `kind` is `CADACLYSM_BLACKSMITH_GARMENT_ELASTIC_INTERNAL` (`a` the internal line index, `b`
+ * NaN) or `_ELASTIC_OUTLINE` (`a`, `b` the arc-length range); borrowed, `count` set to the
+ * number of doubles (a multiple of 7). Null on failure.
+ *
+ * Borrowed: valid until the next call on this garment or its free; copy it. Never null on
+ * success (`count` 0 when empty).
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_elastics(struct CadaclysmBlacksmithGarment *g,
+                                                    size_t *count);
+
+/**
+ * Sets seam `seam`'s strength (multiplies its cross-seam hinges, at least 1); 1 clears it.
+ * False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_set_seam_strength(struct CadaclysmBlacksmithGarment *g,
+                                                    uint32_t seam,
+                                                    double strength);
+
+/**
+ * Seam `seam`'s strength, 1 when unset. NaN and `last_error` for an unknown seam.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+double cadaclysm_blacksmith_garment_seam_strength(const struct CadaclysmBlacksmithGarment *g,
+                                                  uint32_t seam);
+
+/**
+ * Replaces the saved pins: `count` doubles (a multiple of 3), triples `{pattern, u, v}` of
+ * points in pattern space a new cloth holds still. `count` 0 clears them (`pins` may then be
+ * null). False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment; `pins` `count` doubles, or null with `count` 0.
+ */
+bool cadaclysm_blacksmith_garment_set_pins(struct CadaclysmBlacksmithGarment *g,
+                                           const double *pins,
+                                           size_t count);
+
+/**
+ * The saved pins as triples `{pattern, u, v}`, in the order set; borrowed, `count` set to the
+ * number of doubles. Null on failure.
+ *
+ * Borrowed: valid until the next call on this garment or its free; copy it. Never null on
+ * success (`count` 0 when empty).
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_pins(struct CadaclysmBlacksmithGarment *g,
+                                                size_t *count);
+
+/**
+ * Saves the cloth options a cloth built from this garment without an options array starts
+ * from (`cadaclysm_blacksmith_cloth_new` with null `options`): `options` is
+ * `CADACLYSM_BLACKSMITH_CLOTH_OPTIONS` (20) doubles in the cloth options array's order, NaN
+ * for unset (that option's default). The set ones are checked over the defaults as the
+ * options array is. All NaN, or null, clears them. False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment; `options` null or 20 doubles.
+ */
+bool cadaclysm_blacksmith_garment_set_sim_options(struct CadaclysmBlacksmithGarment *g,
+                                                  const double *options);
+
+/**
+ * Writes the saved cloth options to `out` (20 doubles, the cloth options array's order),
+ * NaN where unset. False for a null garment or `out`.
+ *
+ * # Safety
+ * `g` a live garment; `out` room for 20 doubles.
+ */
+bool cadaclysm_blacksmith_garment_sim_options(const struct CadaclysmBlacksmithGarment *g,
+                                              double *out);
+
+/**
+ * Closes pattern `pattern`'s dart (internal line `internal`, kind
+ * `CADACLYSM_BLACKSMITH_GARMENT_INTERNAL_DART`, drawn `a`, apex, `b`) by cutting it out: the
+ * outline between `a` and `b` is replaced by the two legs, the mark is removed (later internal
+ * lines move down one), seams, notches and elastics re-anchor, and a seam sewing the legs
+ * together (reversed, apex to apex) is added. That seam's id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_close_dart_cut(struct CadaclysmBlacksmithGarment *g,
+                                                     uint32_t pattern,
+                                                     uint32_t internal,
+                                                     double accuracy);
+
+/**
+ * Closes pattern `pattern`'s dart `internal` by folding it under; the outline is unchanged.
+ * The mark becomes leg apex-to-`a` (a plain line, at its index); leg apex-to-`b` (a plain
+ * line) and the centre line (a fold at 2π radians) are appended; tacks pair the legs every
+ * particle spacing from the apex, then `a` with `b`. The number of tacks made (the newest
+ * ids, the `a`-`b` tack last), or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_close_dart_folded(struct CadaclysmBlacksmithGarment *g,
+                                                        uint32_t pattern,
+                                                        uint32_t internal,
+                                                        double accuracy);
+
+/**
+ * Moves pattern `pattern`'s dart `internal` to the outline arc length `to`, pivoting on its
+ * apex: the outline between the dart and `to` rotates about the apex by the dart's angle,
+ * closing the old dart and opening a new one at `to` (same index, apex and angle). Notches,
+ * internal lines and pins on the rotated stretch move with it. False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_rotate_dart(struct CadaclysmBlacksmithGarment *g,
+                                              uint32_t pattern,
+                                              uint32_t internal,
+                                              double to,
+                                              double accuracy);
+
+/**
+ * Pleats pattern `pattern` (pattern space, mm). The line `(lx0, ly0)`-`(lx1, ly1)` is the first
+ * pleat's first mark, usually waist to hem (an end on or past the edge runs the marks to the
+ * edge); `(ax0, ay0)`-`(ax1, ay1)` gives the direction the pleats repeat in and, by its extent
+ * across the line, the width they finish at. `count` pleats (at least 1) `depth` deep;
+ * `kind` `CADACLYSM_BLACKSMITH_GARMENT_PLEAT_KNIFE` or `_PLEAT_BOX`; `direction` `_PLEAT_LEFT`
+ * or `_PLEAT_RIGHT` (knife only); `top_tack` tacks each outer fold to its placement line at
+ * the line's start edge. The fold lines (2π radians outer, 0 inner, pre-folded) are appended
+ * to the pattern's internal lines and recorded as a pleat group: its id, or
+ * `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_pleats(struct CadaclysmBlacksmithGarment *g,
+                                                 uint32_t pattern,
+                                                 double lx0,
+                                                 double ly0,
+                                                 double lx1,
+                                                 double ly1,
+                                                 double ax0,
+                                                 double ay0,
+                                                 double ax1,
+                                                 double ay1,
+                                                 uint32_t count,
+                                                 double depth,
+                                                 uint32_t kind,
+                                                 uint32_t direction,
+                                                 bool top_tack,
+                                                 double accuracy);
+
+/**
+ * Removes pleat group `group`: exactly its fold lines (later internal lines move down, and
+ * everything naming them follows), its tacks and the group. False on a refusal (an unknown
+ * group, or one whose indices went stale).
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_remove_pleats(struct CadaclysmBlacksmithGarment *g,
+                                                uint32_t group);
+
+/**
+ * The pleat groups, by ascending id, one variable-length record after another:
+ * `{id, pattern, lx0, ly0, lx1, ly1, ax0, ay0, ax1, ay1, count, depth, kind, direction,
+ * top_tack (0 or 1), n_internal, internal[n_internal], n_tacks, tacks[n_tacks]}`: the spec
+ * `add_pleats` took, the group's fold lines by internal line index (pleat by pleat, in order
+ * across) and its top tacks' ids. A record is `17 + n_internal + n_tacks` doubles. Borrowed,
+ * `count` set to the number of doubles. Null on failure.
+ *
+ * Borrowed: valid until the next call on this garment or its free; copy it. Never null on
+ * success (`count` 0 when empty).
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_pleats(struct CadaclysmBlacksmithGarment *g,
+                                                  size_t *count);
+
+/**
+ * Turns the pre-folded start on or off for the fold on pattern `pattern`'s internal line
+ * `index` (the cloth starts with the line already folded; pleats are made with it on). The
+ * line must have a fold set (`cadaclysm_blacksmith_garment_set_fold`, which keeps it). False
+ * on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_set_fold_prefold(struct CadaclysmBlacksmithGarment *g,
+                                                   uint32_t pattern,
+                                                   uint32_t index,
+                                                   bool on);
+
+/**
+ * True when the fold on pattern `pattern`'s internal line `index` starts pre-folded. False
+ * with an empty `last_error` when it does not or no fold is set; false and `last_error` for
+ * an unknown pattern.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_fold_prefold(const struct CadaclysmBlacksmithGarment *g,
+                                               uint32_t pattern,
+                                               uint32_t index);
+
+/**
+ * Topstitch along pattern `pattern`'s outline loop `loop_index` (0 the outer loop, `k` hole
+ * `k - 1`) between the arc lengths `from` and `to`: the first row `offset` in from the edge (at
+ * least 0), one stitch every `stitch_length` (at least `thread`, the thread's diameter), `rows`
+ * 1 or 2, the second `gap` further in. Stitching is drawn only: it does not change the drape.
+ * The trim's id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_topstitch_outline(struct CadaclysmBlacksmithGarment *g,
+                                                            uint32_t pattern,
+                                                            double from,
+                                                            double to,
+                                                            uint32_t loop_index,
+                                                            double offset,
+                                                            double stitch_length,
+                                                            double thread,
+                                                            uint32_t rows,
+                                                            double gap,
+                                                            double red,
+                                                            double green,
+                                                            double blue,
+                                                            double accuracy);
+
+/**
+ * Topstitch along pattern `pattern`'s internal line `index` (no offset; with 2 `rows` the
+ * second runs `gap` to the line's left). The trim's id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_topstitch_internal(struct CadaclysmBlacksmithGarment *g,
+                                                             uint32_t pattern,
+                                                             uint32_t index,
+                                                             double stitch_length,
+                                                             double thread,
+                                                             uint32_t rows,
+                                                             double gap,
+                                                             double red,
+                                                             double green,
+                                                             double blue,
+                                                             double accuracy);
+
+/**
+ * A rigid button on pattern `pattern`, centred at `(x, y)` (on the piece, at least its radius
+ * in): `diameter`, `thickness`, `holes` 0, 2 or 4, `mass` above 0 (a 15 mm plastic button is
+ * about 0.6 g, scaling with area). Its mass weighs the cloth under it. The trim's id, or
+ * `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_button(struct CadaclysmBlacksmithGarment *g,
+                                                 uint32_t pattern,
+                                                 double x,
+                                                 double y,
+                                                 double diameter,
+                                                 double thickness,
+                                                 uint32_t holes,
+                                                 double red,
+                                                 double green,
+                                                 double blue,
+                                                 double mass,
+                                                 double accuracy);
+
+/**
+ * A buttonhole on pattern `pattern` centred at `(x, y)`, `length` long along `angle`; both ends
+ * on the piece. The trim's id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_buttonhole(struct CadaclysmBlacksmithGarment *g,
+                                                     uint32_t pattern,
+                                                     double x,
+                                                     double y,
+                                                     double angle,
+                                                     double length,
+                                                     double red,
+                                                     double green,
+                                                     double blue,
+                                                     double accuracy);
+
+/**
+ * Fastens button `button` through buttonhole `hole` (at least the button's diameter plus 2 mm
+ * long): a tack joins their centres, which the cloth sews closed. The fastening's id (its tack
+ * is in its record), or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_fasten(struct CadaclysmBlacksmithGarment *g,
+                                             uint32_t button,
+                                             uint32_t hole,
+                                             double accuracy);
+
+/**
+ * A closed zipper along seam `seam`: each side's tape `tape_width` wide, teeth alternating
+ * sides every `tooth_pitch`, each `tooth_mass` (a #5 metal tooth is about 0.05 g);
+ * `stiffness` (at least 1) multiplies the seam's strength in the cloth. One zipper per seam.
+ * The trim's id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+uint32_t cadaclysm_blacksmith_garment_add_zipper(struct CadaclysmBlacksmithGarment *g,
+                                                 uint32_t seam,
+                                                 double tape_width,
+                                                 double tooth_pitch,
+                                                 double tooth_mass,
+                                                 double stiffness,
+                                                 double red,
+                                                 double green,
+                                                 double blue,
+                                                 double accuracy);
+
+/**
+ * Removes trim `id`: a fastening takes its tack; a button or buttonhole its fastening (and
+ * that tack). False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_remove_trim(struct CadaclysmBlacksmithGarment *g, uint32_t id);
+
+/**
+ * Moves button or buttonhole `id`'s centre to `(x, y)`; its fastening's tack end follows.
+ * False on a refusal.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_move_trim(struct CadaclysmBlacksmithGarment *g,
+                                            uint32_t id,
+                                            double x,
+                                            double y,
+                                            double accuracy);
+
+/**
+ * The trims, by ascending id, `CADACLYSM_BLACKSMITH_GARMENT_TRIM_RECORD` (15) doubles each,
+ * NaN past the kind's own fields:
+ * - `{id, TRIM_TOPSTITCH, pattern, STITCH_OUTLINE, from, to, loop, offset, stitch_length,
+ *   thread, rows, gap, r, g, b}`; with `STITCH_INTERNAL` the internal line's index stands in
+ *   for `from`, and `to` and `loop` are NaN;
+ * - `{id, TRIM_BUTTON, pattern, x, y, diameter, thickness, holes, r, g, b, mass}`;
+ * - `{id, TRIM_BUTTONHOLE, pattern, x, y, angle, length, r, g, b}`;
+ * - `{id, TRIM_FASTENING, button, hole, tack}`;
+ * - `{id, TRIM_ZIPPER, seam, tape_width, tooth_pitch, tooth_mass, stiffness, r, g, b}`.
+ *
+ * Borrowed, `count` set to the number of doubles: valid until the next call on this garment
+ * or its free; copy it. Never null on success (`count` 0 when empty).
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_trims(struct CadaclysmBlacksmithGarment *g,
+                                                 size_t *count);
+
+/**
+ * Every trim that fits laid out as instances, rigid copies of a template mesh set on a piece:
+ * `CADACLYSM_BLACKSMITH_GARMENT_TRIM_INSTANCE` (14) doubles each, `{trim, pattern, x, y,
+ * angle, offset, template, size0, size1, size2, r, g, b, mass}`: the pattern-space point, the
+ * template's +x direction, the offset along the cloth's normal (positive on the front), a
+ * `CADACLYSM_BLACKSMITH_GARMENT_TEMPLATE_*` code and its size key, the colour and the mass
+ * (g). In trim id order, and within a trim along its path (a zipper's slider first, then at
+ * each station its tooth and two tape strips). A trim that no longer fits its garment is left
+ * out: [`cadaclysm_blacksmith_garment_trim_skipped`] lists it.
+ *
+ * Borrowed, `count` set to the number of doubles: valid until the next call on this garment
+ * or its free; copy it. Never null on success.
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_trim_instances(struct CadaclysmBlacksmithGarment *g,
+                                                          double accuracy,
+                                                          size_t *count);
+
+/**
+ * The trims [`cadaclysm_blacksmith_garment_trim_instances`] leaves out, as pairs of doubles
+ * `{trim, issue}`: `issue` `CADACLYSM_BLACKSMITH_GARMENT_ISSUE_BAD_TRIM`, or
+ * `_ISSUE_UNMEASURABLE` for every trim when `accuracy` is not in (0, 1).
+ *
+ * Borrowed, `count` set to the number of doubles: valid until the next call on this garment
+ * or its free; copy it. Never null on success.
+ *
+ * # Safety
+ * `g` a live garment; `count` null or writable.
+ */
+const double *cadaclysm_blacksmith_garment_trim_skipped(struct CadaclysmBlacksmithGarment *g,
+                                                        double accuracy,
+                                                        size_t *count);
+
+/**
+ * True when trim `id` still lays out, what `cadaclysm_blacksmith_garment_trim_instances` checks
+ * per trim (after a point edit, say). False for an unknown id or an `accuracy` not in (0, 1);
+ * false and `last_error` for a null garment.
+ *
+ * # Safety
+ * `g` a live garment.
+ */
+bool cadaclysm_blacksmith_garment_trim_fits(const struct CadaclysmBlacksmithGarment *g,
+                                            uint32_t id,
+                                            double accuracy);
 
 /**
  * A pattern's cut line (its sew line grown by the allowance) as `xy` pairs, flattened to
@@ -9123,6 +12530,102 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_without_face_attribute(con
                                                                              const char *key);
 
 /**
+ * `solid` with attribute `key` of a holder set to a typed value: a new solid, tracked if
+ * `solid` was not. The holder is `kind` 0 the solid (`index` ignored), 1 face, 2 edge, 3
+ * vertex, `index` its row (faces of the face table, edges of the edge table, vertices of
+ * the vertex table). `value_type` 1 text (`text`, `numbers` ignored), 2 number
+ * (`numbers[0]`), 3 point, 4 vector (`numbers[0..3]`; `text` ignored). Every value has a
+ * text form the string readers (`cadaclysm_blacksmith_attribute`,
+ * `cadaclysm_blacksmith_face_attribute`, `cadaclysm_blacksmith_entity_attribute_text`) and
+ * the STEP and 3dm writers use: a number as JSON writes it (`2.5`), a point or vector as a
+ * JSON list (`[1,2,3]`). Edge and vertex attributes ride through verbs as face attributes
+ * do: each piece of a split edge has its parent's, an edge merged from several keeps the
+ * one its id came from, a vertex's go to the output vertex at its place and are dropped
+ * where no vertex is there any more. Null and `last_error` (`with_entity_attribute: `) for a
+ * holder the solid does not have, an empty key, a bad type, a value that is not finite,
+ * text that is not UTF-8 or a null argument.
+ *
+ * # Safety
+ * `solid` live; `key` a NUL-terminated string; `text` null or a NUL-terminated string;
+ * `numbers` null or 1 (number) or 3 (point, vector) doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_entity_attribute(const struct CadaclysmBlacksmithSolid *solid,
+                                                                            uint32_t kind,
+                                                                            uint32_t index,
+                                                                            const char *key,
+                                                                            uint32_t value_type,
+                                                                            const char *text,
+                                                                            const double *numbers);
+
+/**
+ * `solid` without a holder's attribute `key` (the holder as
+ * [`cadaclysm_blacksmith_with_entity_attribute`] codes it): a new solid, equal to `solid`
+ * where it had none. Null and `last_error` for a holder the solid does not have, a key that
+ * is not UTF-8 or a null argument.
+ *
+ * # Safety
+ * `solid` live; `key` a NUL-terminated string.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_without_entity_attribute(const struct CadaclysmBlacksmithSolid *solid,
+                                                                               uint32_t kind,
+                                                                               uint32_t index,
+                                                                               const char *key);
+
+/**
+ * How many attributes a holder has. `CADACLYSM_BLACKSMITH_NONE` and `last_error` for a holder
+ * the solid does not have or a null solid.
+ *
+ * # Safety
+ * `solid` live.
+ */
+uint32_t cadaclysm_blacksmith_entity_attribute_count(const struct CadaclysmBlacksmithSolid *solid,
+                                                     uint32_t kind,
+                                                     uint32_t index);
+
+/**
+ * The key of a holder's attribute `i`, in key order (byte order). Borrowed: it lives as long
+ * as `solid` and must not be freed. Null and `last_error` for a bad holder, an `i` not below
+ * the count, or a null solid.
+ *
+ * # Safety
+ * `solid` live.
+ */
+const char *cadaclysm_blacksmith_entity_attribute_key_at(const struct CadaclysmBlacksmithSolid *solid,
+                                                         uint32_t kind,
+                                                         uint32_t index,
+                                                         uint32_t i);
+
+/**
+ * A holder's attribute `key`: its type into `value_type` (0 where it has none, no error; 1
+ * text, 2 number, 3 point, 4 vector) and three doubles into `numbers` (a number's then two
+ * NaN, a point's or vector's three, NaN for text or none). `false` and `last_error`
+ * (`entity_attribute: `) for a bad holder or a null argument.
+ *
+ * # Safety
+ * `solid` live; `key` a NUL-terminated string; `value_type` one `uint32_t`; `numbers` 3
+ * doubles.
+ */
+bool cadaclysm_blacksmith_entity_attribute(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t kind,
+                                           uint32_t index,
+                                           const char *key,
+                                           uint32_t *value_type,
+                                           double *numbers);
+
+/**
+ * A holder's attribute `key` in its text form, or null where it has none (no `last_error`).
+ * Borrowed: it lives as long as `solid` and must not be freed. Null and `last_error` for a
+ * bad holder or a null argument.
+ *
+ * # Safety
+ * `solid` live; `key` a NUL-terminated string.
+ */
+const char *cadaclysm_blacksmith_entity_attribute_text(const struct CadaclysmBlacksmithSolid *solid,
+                                                       uint32_t kind,
+                                                       uint32_t index,
+                                                       const char *key);
+
+/**
  * Face `face`'s attribute `key`, or null where it has none (no `last_error`). Borrowed:
  * it lives as long as `solid` and must not be freed. Null and `last_error` for a face
  * the solid does not have or a null argument.
@@ -9314,6 +12817,83 @@ bool cadaclysm_blacksmith_history_deleted_at(const struct CadaclysmBlacksmithHis
                                              uint32_t i,
                                              uint32_t *operand,
                                              uint64_t *id);
+
+/**
+ * The joints `a` and `b` suggest, best first: each solid placed by its frame (`frame_a12`,
+ * `frame_b12`: twelve doubles, null the identity), each kept to those resting on its pick
+ * (`pick_a`, `pick_b`: a face index, or an edge-table index when `pick_a_edge` /
+ * `pick_b_edge`; -1 the whole body). Concentric cylinders or circular edges that fit (radii
+ * within 10%) give `revolute` and `cylindrical` (revolute first when a shoulder stops the
+ * slide), a pin between two facing walls `pin_slot`, matching spheres `spherical`, coplanar
+ * faces facing each other `planar`. An empty list where nothing fits. Null (and `last_error`)
+ * for a null solid, a frame that is not twelve finite numbers or not rigid, and a pick past the
+ * last face or edge (`infer_joints:` words).
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `a` and `b` live; `frame_a12` and `frame_b12` null or 12 doubles.
+ */
+struct CadaclysmBlacksmithJointCandidates *cadaclysm_blacksmith_infer_joints(const struct CadaclysmBlacksmithSolid *a,
+                                                                             const double *frame_a12,
+                                                                             int32_t pick_a,
+                                                                             bool pick_a_edge,
+                                                                             const struct CadaclysmBlacksmithSolid *b,
+                                                                             const double *frame_b12,
+                                                                             int32_t pick_b,
+                                                                             bool pick_b_edge,
+                                                                             double tolerance);
+
+/**
+ * How many candidates the list has. 0 (and `last_error`) for null.
+ *
+ * # Safety
+ * `l` live.
+ */
+uint32_t cadaclysm_blacksmith_joint_candidates_count(const struct CadaclysmBlacksmithJointCandidates *l);
+
+/**
+ * Candidate `i` into `out`. False (and `last_error`, `out` untouched) for a null input and
+ * `i` out of range.
+ *
+ * # Safety
+ * `l` live; `out` one `CadaclysmBlacksmithJointCandidate`.
+ */
+bool cadaclysm_blacksmith_joint_candidate(const struct CadaclysmBlacksmithJointCandidates *l,
+                                          uint32_t i,
+                                          struct CadaclysmBlacksmithJointCandidate *out);
+
+/**
+ * Candidate `i`'s kind: a name `cadaclysm_blacksmith_assembly_pair` takes (`revolute`,
+ * `cylindrical`, `pin_slot`, `spherical`, `planar`). Free with
+ * `cadaclysm_blacksmith_string_free`; null (and `last_error`) for a null input and `i` out of
+ * range.
+ *
+ * # Safety
+ * `l` live.
+ */
+char *cadaclysm_blacksmith_joint_candidate_kind(const struct CadaclysmBlacksmithJointCandidates *l,
+                                                uint32_t i);
+
+/**
+ * Candidate `i`'s reason, one line naming the geometry it rests on. Free with
+ * `cadaclysm_blacksmith_string_free`; null (and `last_error`) for a null input and `i` out of
+ * range.
+ *
+ * # Safety
+ * `l` live.
+ */
+char *cadaclysm_blacksmith_joint_candidate_reason(const struct CadaclysmBlacksmithJointCandidates *l,
+                                                  uint32_t i);
+
+/**
+ * Release a candidate list. Null is a no-op.
+ *
+ * # Safety
+ * `l` must have come from this library and not have been freed already.
+ */
+void cadaclysm_blacksmith_joint_candidates_free(struct CadaclysmBlacksmithJointCandidates *l);
 
 /**
  * Where `p` (3 doubles) lies against face `face` of `solid`, into `out`: its nearest point of the
@@ -9558,6 +13138,143 @@ bool cadaclysm_blacksmith_profile_area_properties(const struct CadaclysmBlacksmi
                                                   struct CadaclysmBlacksmithAreaProperties *out);
 
 /**
+ * How edge `edge`'s faces meet at parameter `t` of its curve's range (the range
+ * `cadaclysm_blacksmith_edge_curve` gives) -- Rhino's `BrepEdge.ConcavityAt` -- two doubles
+ * into `out`: the kind (0 smooth, within `angular_tolerance` of tangent; 1 convex; 2 concave;
+ * 4 open, not between two faces) and the signed turn between the faces' normals there in
+ * radians (positive convex). `false` and `last_error` (`edge_convexity_at: `) for a null solid
+ * or `out`, an edge out of range, a `t` outside the range, a bad angular tolerance or an edge
+ * whose faces' sides cannot be told. `angular_tolerance` 0 or NaN: the solid's declared angle.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 2 doubles.
+ */
+bool cadaclysm_blacksmith_edge_convexity_at(const struct CadaclysmBlacksmithSolid *solid,
+                                            uint32_t edge,
+                                            double t,
+                                            double angular_tolerance,
+                                            double *out);
+
+/**
+ * Whether edge `edge` is a smooth manifold edge (Rhino's `BrepEdge.IsSmoothManifoldEdge`):
+ * between exactly two faces (or a face's own seam) and smooth all along at
+ * `angular_tolerance` (0 or NaN: the solid's declared angle). 1 yes, 0 no, -1 (and
+ * `last_error`, `edge_is_smooth_manifold: `) for a null solid, an edge out of range or a bad
+ * angular tolerance.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+int32_t cadaclysm_blacksmith_edge_is_smooth_manifold(const struct CadaclysmBlacksmithSolid *solid,
+                                                     uint32_t edge,
+                                                     double angular_tolerance);
+
+/**
+ * Face `face` of `solid`'s curvature at its nearest point to `point` (3 doubles), into `out` --
+ * see `CadaclysmBlacksmithFaceCurvature`: exact, from the face's own surface (a NURBS, a plane or
+ * a quadric; a swept surface's derivatives differenced), a parametric pole read just beside it.
+ * False and `last_error` (`face_curvature_at: ...`), `out` untouched, for a null solid, point or
+ * `out`, a face out of range or without a surface, a point not finite, or a place with no
+ * normal (an apex).
+ *
+ * # Safety
+ * `solid` null or live; `point` null or 3 doubles; `out` null or one
+ * `CadaclysmBlacksmithFaceCurvature`.
+ */
+bool cadaclysm_blacksmith_face_curvature_at(const struct CadaclysmBlacksmithSolid *solid,
+                                            uint32_t face,
+                                            const double *point,
+                                            struct CadaclysmBlacksmithFaceCurvature *out);
+
+/**
+ * Face `face` of `solid`'s curvature over all of it, into `out` -- see
+ * `CadaclysmBlacksmithFaceCurvatureMap`: a `samples × samples` grid (4 to 512; 0 the usual 32)
+ * over the uv box the face's trims span, each sample inside the trims read exactly from the
+ * face's surface. False and `last_error` (`face_curvature_map: ...`), `out` untouched, for a
+ * null solid or `out`, a face out of range or without a surface, trims that cannot be read, or
+ * no sample inside the face with a normal.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or one `CadaclysmBlacksmithFaceCurvatureMap`.
+ */
+bool cadaclysm_blacksmith_face_curvature_map(const struct CadaclysmBlacksmithSolid *solid,
+                                             uint32_t face,
+                                             uint32_t samples,
+                                             struct CadaclysmBlacksmithFaceCurvatureMap *out);
+
+/**
+ * Face `face` of `solid`'s slope against `direction` (3 doubles, any length) over a
+ * `samples × samples` grid (0: 32), into `out` -- see `CadaclysmBlacksmithFaceSlope`. False and
+ * `last_error` (`face_slope: ...`), `out` untouched, for a null solid, direction or `out`, a face
+ * out of range, a direction with no length, or no sample with a normal.
+ *
+ * # Safety
+ * `solid` null or live; `direction` null or 3 doubles; `out` null or one
+ * `CadaclysmBlacksmithFaceSlope`.
+ */
+bool cadaclysm_blacksmith_face_slope(const struct CadaclysmBlacksmithSolid *solid,
+                                     uint32_t face,
+                                     const double *direction,
+                                     uint32_t samples,
+                                     struct CadaclysmBlacksmithFaceSlope *out);
+
+/**
+ * How far `count` points (`points`, three doubles each) stand off face `face` of `solid`, into
+ * `out` -- see `CadaclysmBlacksmithDeviation`; `within` counts those within `tolerance`. False
+ * and `last_error` (`points_deviation: ...`), `out` untouched, for a null solid, points or
+ * `out`, no points, a point not finite, or a face out of range.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solid` null or live; `points` `3 * count` doubles; `out` null or one
+ * `CadaclysmBlacksmithDeviation`.
+ */
+bool cadaclysm_blacksmith_points_deviation(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t face,
+                                           const double *points,
+                                           size_t count,
+                                           double tolerance,
+                                           struct CadaclysmBlacksmithDeviation *out);
+
+/**
+ * How far face `face_a` of `a` stands off face `face_b` of `b`, into `out` -- see
+ * `CadaclysmBlacksmithDeviation`: a `samples × samples` grid (0: 32) of `face_a` inside its
+ * trims, each sample measured to `face_b` and the normals compared there. False and
+ * `last_error` (`faces_deviation: ...`), `out` untouched, for a null solid or `out`, a face out
+ * of range or without a surface, or trims that cannot be read.
+ *
+ * `tolerance` 0 or NaN: the bodies' effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` null or live; `out` null or one `CadaclysmBlacksmithDeviation`.
+ */
+bool cadaclysm_blacksmith_faces_deviation(const struct CadaclysmBlacksmithSolid *a,
+                                          uint32_t face_a,
+                                          const struct CadaclysmBlacksmithSolid *b,
+                                          uint32_t face_b,
+                                          uint32_t samples,
+                                          double tolerance,
+                                          struct CadaclysmBlacksmithDeviation *out);
+
+/**
+ * Face `face` of `solid`'s tangent plane at `t` (0 to 1) along its edge `edge` (the index
+ * `cadaclysm_blacksmith_edge_count` counts), into `out` -- see
+ * `CadaclysmBlacksmithEdgeTangentPlane`. False and `last_error` (`face_tangent_plane_at_edge:
+ * ...`), `out` untouched, for a null solid or `out`, a face or edge out of range, an edge that
+ * does not bound the face, a `t` outside [0, 1], or a point with no tangent or normal.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or one `CadaclysmBlacksmithEdgeTangentPlane`.
+ */
+bool cadaclysm_blacksmith_face_tangent_plane_at_edge(const struct CadaclysmBlacksmithSolid *solid,
+                                                     uint32_t face,
+                                                     uint32_t edge,
+                                                     double t,
+                                                     struct CadaclysmBlacksmithEdgeTangentPlane *out);
+
+/**
  * Measure `solid` to a relative `accuracy`, into `out`. `false` and `last_error` if it cannot be
  * measured; `accuracy` of 0 or less asks for the default, a part in ten million.
  *
@@ -9570,6 +13287,63 @@ bool cadaclysm_blacksmith_profile_area_properties(const struct CadaclysmBlacksmi
 bool cadaclysm_blacksmith_mass_properties(const struct CadaclysmBlacksmithSolid *solid,
                                           double accuracy,
                                           struct CadaclysmBlacksmithMassProperties *out);
+
+/**
+ * Face `face` of `solid`'s exact area to a relative `accuracy` (0 or less: the default, as
+ * `cadaclysm_blacksmith_mass_properties` takes it) into `out` (Onshape's `evArea`, SOLIDWORKS's
+ * `IFace2.GetArea`, Fusion's `BRepFace.area`): the face taken out alone and measured as
+ * `cadaclysm_blacksmith_mass_properties` measures a body, so a body's face areas add up to its
+ * area within their errors. Not `cadaclysm_blacksmith_face_size` (the face's flattened width
+ * and height), and not the display mesh's area, a little inside a curved boundary. `false` and
+ * `last_error` (starting `face_area: `), `out` untouched, for a null solid or `out`, a face
+ * past the end, and an accuracy that is a NaN or infinite.
+ *
+ * # Safety
+ * `solid` live; `out` one `CadaclysmBlacksmithFaceArea`.
+ */
+bool cadaclysm_blacksmith_face_area(const struct CadaclysmBlacksmithSolid *solid,
+                                    uint32_t face,
+                                    double accuracy,
+                                    struct CadaclysmBlacksmithFaceArea *out);
+
+/**
+ * The `count` faces at `faces` of `solid` as one thin shell of unit areal density, to a relative
+ * `accuracy` (0 or less: the default, as `cadaclysm_blacksmith_mass_properties` takes it), into
+ * `out` (NX's `CreateMeasureFaceBuilder`, SOLIDWORKS's mass properties of selected faces, OCCT's
+ * `BRepGProp::SurfaceProperties` over a face set): area, centroid, inertia, principal moments,
+ * axes and radii of gyration, each beside a bound on its error. The faces are taken out as one
+ * sheet and measured as `cadaclysm_blacksmith_mass_properties` measures a body, so their senses
+ * do not matter and they need not close; one face's area is `cadaclysm_blacksmith_face_area`'s.
+ * `false` and `last_error` (starting `faces_mass: `), `out` untouched, for a null solid or `out`,
+ * no faces, a face past the end or named twice, an accuracy that is a NaN or infinite, and a
+ * merge's body.
+ *
+ * # Safety
+ * `solid` live; `faces` holds `count` indices; `out` one `CadaclysmBlacksmithAreaMass`.
+ */
+bool cadaclysm_blacksmith_faces_mass(const struct CadaclysmBlacksmithSolid *solid,
+                                     const uint32_t *faces,
+                                     size_t count,
+                                     double accuracy,
+                                     struct CadaclysmBlacksmithAreaMass *out);
+
+/**
+ * The `count` edges at `edges` of `solid` (the indices `cadaclysm_blacksmith_edge_length` takes)
+ * as one wire of unit length density, each over its `cadaclysm_blacksmith_edge_curve` range, to
+ * a relative `accuracy` (0 or less: the default), into `out`: the figures
+ * `cadaclysm_blacksmith_nurbs_curve_mass` gives a curve, for a set of edges. `false` and
+ * `last_error` (starting `edges_mass: `), `out` untouched, for a null solid or `out`, no edges, an
+ * edge past the end or named twice, an edge with no exact curve, and an accuracy that is a NaN
+ * or infinite.
+ *
+ * # Safety
+ * `solid` live; `edges` holds `count` indices; `out` one `CadaclysmBlacksmithLengthMass`.
+ */
+bool cadaclysm_blacksmith_edges_mass(const struct CadaclysmBlacksmithSolid *solid,
+                                     const uint32_t *edges,
+                                     size_t count,
+                                     double accuracy,
+                                     struct CadaclysmBlacksmithLengthMass *out);
 
 /**
  * `solid`'s box on its principal axes, to a relative `accuracy`, into `out`. `false` and
@@ -9973,6 +13747,20 @@ uint32_t cadaclysm_blacksmith_triangle_mesh_vertex_count(const struct CadaclysmB
 uint32_t cadaclysm_blacksmith_triangle_mesh_triangle_count(const struct CadaclysmBlacksmithTriangleMesh *mesh);
 
 /**
+ * The mesh's measures into `out` as `area, volume, centroid x, y, z`: the triangles' total area;
+ * the volume they enclose, signed by the winding (positive for a closed mesh wound outward;
+ * meaningful only for a closed one -- `cadaclysm_blacksmith_triangle_mesh_check`); and that
+ * volume's centroid, or the area-weighted centroid of the triangles where the volume is zero
+ * to rounding (an open or flat mesh). False (and `last_error`, `out` untouched) for a null
+ * `mesh` or `out`.
+ *
+ * # Safety
+ * `mesh` null or live; `out` null or room for 5 doubles.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_measure(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                double *out);
+
+/**
  * The box of every vertex, into `out` as `min x, min y, min z, max x, max y, max z`. False
  * (and `last_error`, `out` untouched) for a null `mesh` or `out`.
  *
@@ -10368,6 +14156,39 @@ bool cadaclysm_blacksmith_nurbs_surface_curvature(const struct CadaclysmBlacksmi
                                                   struct CadaclysmBlacksmithSurfaceCurvature *out);
 
 /**
+ * `S, Su, Sv, Suu, Suv, Svv, Suuu, Suuv, Suvv, Svvv` at `(u, v)` into `out`, 30 doubles (the
+ * point and every partial derivative to order 3; Fusion's `SurfaceEvaluator` third
+ * derivatives). False and `last_error` (prefixed `nurbs_surface_third_derivatives: `) for a
+ * null surface or `out`, or a parameter outside the domain or not finite.
+ *
+ * # Safety
+ * `surface` null or live; `out` null or room for 30 doubles.
+ */
+bool cadaclysm_blacksmith_nurbs_surface_third_derivatives(const struct CadaclysmBlacksmithNurbsSurface *surface,
+                                                          double u,
+                                                          double v,
+                                                          double *out);
+
+/**
+ * How the principal, Gaussian and mean curvatures change at `(u, v)` along `direction` (3
+ * doubles, any vector not along the normal) into `out` (Onshape's `evFaceCurvatureDerivative`),
+ * exactly, from the third derivatives. A trimmed face's surface comes from
+ * `cadaclysm_blacksmith_solid_face_surface`. False and `last_error` (prefixed
+ * `nurbs_surface_curvature_derivative: `) for a null surface, direction or `out`, a parameter
+ * outside the domain or not finite, a place with no normal (a pole), and a direction zero,
+ * not finite or along the normal.
+ *
+ * # Safety
+ * `surface` null or live; `direction` null or three doubles; `out` null or one writable
+ * `CadaclysmBlacksmithCurvatureDerivative`.
+ */
+bool cadaclysm_blacksmith_nurbs_surface_curvature_derivative(const struct CadaclysmBlacksmithNurbsSurface *surface,
+                                                             double u,
+                                                             double v,
+                                                             const double *direction,
+                                                             struct CadaclysmBlacksmithCurvatureDerivative *out);
+
+/**
  * The bicubic Hermite surface through an `n_u` x `n_v` grid (Rhino's `HermiteSurface`): `u`
  * (`n_u >= 2`) and `v` (`n_v >= 2`) the grid's parameters, strictly rising; `points`, `du`,
  * `dv` and `twists` (each `3 * n_u * n_v` doubles, node `(i, j)` at `3 * (i * n_v + j)`) its
@@ -10411,6 +14232,34 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_merge(const struct Cadacly
                                                             double tolerance,
                                                             CadaclysmBlacksmithProgress progress,
                                                             void *user);
+
+/**
+ * Solids from bounding sheets (OCCT's `BOPAlgo_MakerVolume`; Fusion's boundary fill with sheets
+ * as tools): the `count` `bodies` -- sheets, and closed solids -- cut through one another, each
+ * split along where the others meet it, and the closed cells their pieces bound built as solids.
+ * `points` (`point_count` x, y, z triples; none for every cell) picks the cells a point lies
+ * inside. The cells come side by side in one solid, in cell order, one lump each (read them with
+ * `cadaclysm_blacksmith_lumps`), or -- `fuse` -- made one, the walls between picked cells gone.
+ * Faces keep the colours and ids of the faces they are pieces of.
+ *
+ * Built on the exact route: every section is the exact curve where two faces meet (free-form
+ * faces included). Null and `last_error` (`fill_cells: ...`) for no bodies, a body that is not a
+ * manifold, faces the exact route cannot meet, faces of two bodies lying on one another, bodies
+ * that bound no closed cell, a point in no cell or on a wall, and a `tolerance` negative or
+ * infinite.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `bodies` holds `count` live solids; `points` `3 point_count` doubles (NULL when 0).
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fill_cells(const struct CadaclysmBlacksmithSolid *const *bodies,
+                                                                 size_t count,
+                                                                 const double *points,
+                                                                 size_t point_count,
+                                                                 bool fuse,
+                                                                 double tolerance);
 
 /**
  * The regions of space `solid`'s faces bound, region 0 the infinite one: two for an ordinary
@@ -10474,6 +14323,617 @@ void cadaclysm_blacksmith_regions_free(struct CadaclysmBlacksmithRegions *region
  */
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_region_solid(const struct CadaclysmBlacksmithSolid *solid,
                                                                    uint32_t region);
+
+/**
+ * The mid-surface of a thin body (SOLIDWORKS' mid-surface): the sheet halfway between its
+ * paired opposite faces. Two faces pair where one is an offset of the other laid behind it
+ * across the material -- parallel planes; coaxial cylinders, cones, spheres and tori; free
+ * forms by sampling -- each the other's nearest. Paired faces are grouped by thickness, one
+ * side of each group offset half the thickness inward as one sheet (walls meet sharp on their
+ * mid-planes, a bend's mid-cylinder runs on into its flanges), a one-face planar group (a rib)
+ * carried down to the mid-plane of the face it stands on, and the groups joined and sewn.
+ * Faces with no partner are sides where they lie within a wall's thickness of it, else
+ * unmatched -- see [`cadaclysm_blacksmith_solid_mid_surface_patches`].
+ *
+ * `max_thickness` bounds how far apart two paired faces may lie (0 or NaN: a quarter of the
+ * body's diagonal). Null (and `last_error`, prefixed `mid_surface: `) where no two faces pair
+ * or no paired face offsets.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` a live solid.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_mid_surface(const struct CadaclysmBlacksmithSolid *solid,
+                                                                        double max_thickness,
+                                                                        double tolerance);
+
+/**
+ * The patches of [`cadaclysm_blacksmith_solid_mid_surface`]'s sheet for the same arguments,
+ * five doubles a row: the sheet's face, the body's face offset to make it, the first body face
+ * facing it across the wall, the wall thickness and the patch's area. After them, one row per
+ * body face that is neither paired nor a side (a face it could not match, reported rather than
+ * guessed): `-1`, the face, `-1`, NaN, NaN.
+ *
+ * Returns the count of rows, with the two-call convention: `out` NULL counts, then fills `5 n`
+ * doubles. 0 (and `last_error`, prefixed `mid_surface_patches: `) when refused.
+ *
+ * # Safety
+ * `solid` a live solid; `out` NULL or `5 n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_solid_mid_surface_patches(const struct CadaclysmBlacksmithSolid *solid,
+                                                        double max_thickness,
+                                                        double tolerance,
+                                                        double *out);
+
+/**
+ * The middle path of a pipe-like body (OCCT's `BRepOffsetAPI_MiddlePath`): the spine curve
+ * from planar face `start` to planar face `end` through the centroids of sections cut square
+ * to it, marched from the start face, interpolated by a cubic B-spline. A prism's is the
+ * straight line between its end faces' centroids, a tube's its bore's centre line.
+ * `error_out` (NULL to skip) receives the largest distance from the curve to a section
+ * centroid between the marched ones.
+ *
+ * Null (and `last_error`, prefixed `middle_path: `) where a face is missing or not a plane, the
+ * faces are one, or the march does not reach the end face.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` a live solid; `error_out` NULL or one double.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_solid_middle_path(const struct CadaclysmBlacksmithSolid *solid,
+                                                                             uint32_t start,
+                                                                             uint32_t end,
+                                                                             double tolerance,
+                                                                             double *error_out);
+
+/**
+ * Edges that coincide across faces that are not sewn (OCCT's
+ * `BRepOffsetAPI_FindContigousEdges`): the free edges (bordered by one face) of `count` solids
+ * that run along one another within `tolerance`. Nine doubles a row: the first edge's solid
+ * (index into `solids`), its index into that solid's edge list (the one
+ * [`cadaclysm_blacksmith_edge`](crate::cadaclysm_blacksmith_edge) walks) and the face it
+ * borders; the second edge's likewise; the widest gap over the stretch they share; that
+ * stretch's length; and 1 where each lies along the whole of the other (sewable as it is), 0
+ * where they only partly overlap (a T a sew must cut first). Whole pairs come first. Nothing
+ * is changed.
+ *
+ * Returns the count of rows, with the two-call convention: `out` NULL counts, then fills `9 n`
+ * doubles. 0 (and `last_error`, prefixed `contiguous_edges: `) for no solids or a null one;
+ * 0 with no error where nothing coincides.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solids` `count` live solids; `out` NULL or `9 n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_contiguous_edges(const struct CadaclysmBlacksmithSolid *const *solids,
+                                               size_t count,
+                                               double tolerance,
+                                               double *out);
+
+/**
+ * `profile` on `frame` extruded as a feature along the frame's `z` (side one; side two the
+ * other way): `spec` [`CADACLYSM_BLACKSMITH_FEATURE_SPEC_LEN`] doubles (see the module docs),
+ * combined with `target` by its operation (null for a new body), its faces and bodies read off
+ * `bound` (null: the target). Null (and `last_error`, starting `extrude_feature: `) for a join,
+ * cut or intersect with no target; an extent reading a body with none; a face past the end; a
+ * distance not positive; a plane holding the sweep direction; a curved start with two sides; a
+ * face on a surface other than a plane, cylinder, sphere or torus; a bound the feature never
+ * meets, or that leaves nothing; an open chain without thin walls. `tolerance` 0 or NaN: the
+ * inputs' effective tolerance.
+ *
+ * # Safety
+ * `profile` live; `frame` 12 doubles; `spec` 26; `target` and `bound` null or live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_extrude_feature(const struct CadaclysmBlacksmithProfile *profile,
+                                                                      const double *frame,
+                                                                      const double *spec,
+                                                                      const struct CadaclysmBlacksmithSolid *target,
+                                                                      const struct CadaclysmBlacksmithSolid *bound,
+                                                                      double tolerance);
+
+/**
+ * `profile` on `frame` revolved as a feature about the axis through the sketch points
+ * (`axis[0]`, `axis[1]`) and (`axis[2]`, `axis[3]`), as `cadaclysm_blacksmith_revolve_in_plane`:
+ * side one turns right-handed about the axis, side two the other way, distances angles in
+ * radians. Through all is a full turn; a vertex, or a plane or planar face holding the axis,
+ * ends it at the exact angle; any other end is side one's, side two then an angle or none.
+ * Offsets and start options are refused. Null (and `last_error`, starting `revolve_feature: `)
+ * besides as [`cadaclysm_blacksmith_extrude_feature`].
+ *
+ * # Safety
+ * `profile` live; `frame` 12 doubles; `axis` 4; `spec` 26; `target` and `bound` null or live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_revolve_feature(const struct CadaclysmBlacksmithProfile *profile,
+                                                                      const double *frame,
+                                                                      const double *axis,
+                                                                      const double *spec,
+                                                                      const struct CadaclysmBlacksmithSolid *target,
+                                                                      const struct CadaclysmBlacksmithSolid *bound,
+                                                                      double tolerance);
+
+/**
+ * `profile` on `frame` swept along `path` as a feature, as `cadaclysm_blacksmith_sweep`: side
+ * one `CADACLYSM_BLACKSMITH_BOUND_NONE` for the whole path, or up to a face, a body, the next
+ * change or a plane; no second side, start option or offset. Null (and `last_error`, starting
+ * `sweep_feature: `) besides as [`cadaclysm_blacksmith_extrude_feature`].
+ *
+ * # Safety
+ * `profile` and `path` live; `frame` 12 doubles; `spec` 26; `target` and `bound` null or live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sweep_feature(const struct CadaclysmBlacksmithProfile *profile,
+                                                                    const double *frame,
+                                                                    const struct CadaclysmBlacksmithSweepPath *path,
+                                                                    const double *spec,
+                                                                    const struct CadaclysmBlacksmithSolid *target,
+                                                                    const struct CadaclysmBlacksmithSolid *bound,
+                                                                    double tolerance);
+
+/**
+ * The mesh's vertices into `out`, x, y, z in turn: `3 * vertex_count` doubles (see
+ * `cadaclysm_blacksmith_triangle_mesh_vertex_count`). False (and `last_error`, prefixed
+ * `triangle_mesh_positions: `) for a null `mesh` or `out`.
+ *
+ * # Safety
+ * `mesh` null or live; `out` null or room for `3 * vertex_count` doubles.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_positions(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                  double *out);
+
+/**
+ * The mesh's triangles into `out`, three vertex indices each: `3 * triangle_count` values (see
+ * `cadaclysm_blacksmith_triangle_mesh_triangle_count`). False (and `last_error`, prefixed
+ * `triangle_mesh_indices: `) for a null `mesh` or `out`.
+ *
+ * # Safety
+ * `mesh` null or live; `out` null or room for `3 * triangle_count` `uint32_t`s.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_indices(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                uint32_t *out);
+
+/**
+ * The mesh's defects (Rhino's `Mesh.Check`), counted on its own vertex indices -- nothing is
+ * welded first -- as twelve `uint32_t` into `counts`: vertices, triangles, unused vertices,
+ * degenerate triangles (a repeated vertex or no area), duplicate triangles (the same three
+ * vertices as an earlier one), boundary edges (of one triangle), boundary loops (holes),
+ * non-manifold edges (of three or more), disoriented edges (two triangles walking it the same
+ * way), edge-connected components, closed (1: no boundary, non-manifold, degenerate or
+ * duplicate, and oriented) and oriented (1: no disoriented edge). False (and `last_error`,
+ * prefixed `triangle_mesh_check: `) for a null `mesh` or `counts`.
+ *
+ * # Safety
+ * `mesh` null or live; `counts` null or room for 12 `uint32_t`s.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_check(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                              uint32_t *counts);
+
+/**
+ * The mesh repaired (Rhino's `Weld`, `CullDegenerateFaces`, `CullUnusedVertices`,
+ * `UnifyNormals`; Fusion's mesh repair "rebuild"): points within `weld_tolerance` welded
+ * (transitively; 0 or NaN: a millionth of the box diagonal), degenerate and duplicate
+ * triangles and unused vertices dropped, each edge-connected component oriented consistently
+ * (a non-orientable one left as it was) and each closed one pointed outward, a void inside
+ * another inward. Non-manifold edges are kept. `report`, when not null, receives five
+ * `uint32_t`: welded vertices, unused vertices, degenerate triangles, duplicate triangles,
+ * flipped triangles. Null (and `last_error`, prefixed `triangle_mesh_repair: `) for a null
+ * `mesh`, a negative or infinite tolerance, or a mesh left with no triangle.
+ *
+ * # Safety
+ * `mesh` null or live; `report` null or room for 5 `uint32_t`s.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_repair(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                  double weld_tolerance,
+                                                                                  uint32_t *report);
+
+/**
+ * The mesh with each boundary loop of at most `max_edges` edges (0: every loop) closed by a
+ * fair patch (Rhino's `FillHoles`, Fusion's mesh repair "close holes"): the loop's
+ * minimum-weight triangulation (the smallest largest dihedral angle, then the smallest area;
+ * a loop of more than 160 edges is fanned to its centroid), refined to the length of the edges
+ * round the hole and faired so it continues the surface's slope across its rim. Each patch
+ * triangle walks its rim edge against the mesh, so an oriented mesh stays oriented. Weld an
+ * STL mesh first (`cadaclysm_blacksmith_triangle_mesh_repair`): unwelded, every triangle is a
+ * hole. `filled`, when not null, receives the number of loops filled. Null (and `last_error`,
+ * prefixed `triangle_mesh_fill_holes: `) for a null `mesh`.
+ *
+ * # Safety
+ * `mesh` null or live; `filled` null or one `uint32_t`.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_fill_holes(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                      uint32_t max_edges,
+                                                                                      uint32_t *filled);
+
+/**
+ * The mesh smoothed (Rhino's `Mesh.Smooth`, Fusion's mesh smooth) by `iterations` passes of
+ * `method` -- 0 Laplacian (each point moves `factor` of the way to its edge neighbours' mean;
+ * shrinks), 1 Taubin (a Laplacian pass by `factor`, then one back by μ with 1/λ + 1/μ = 0.1;
+ * does not shrink) -- `factor` in (0, 1]. With `keep_boundary` the points on a boundary edge
+ * stay put; otherwise they move along the boundary only. Points on a non-manifold edge always
+ * stay. Null (and `last_error`, prefixed `triangle_mesh_smooth: `) for a null `mesh`, another
+ * method or a factor outside (0, 1].
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_smooth(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                  uint32_t iterations,
+                                                                                  double factor,
+                                                                                  uint32_t method,
+                                                                                  bool keep_boundary);
+
+/**
+ * The mesh made a wall `thickness` thick (Fusion's mesh shell; Rhino's `Mesh.Offset` with
+ * solidify): the mesh and its offset by the triangles' normals, `direction` 0 inside (the
+ * mesh is the outer face, its offset by `-thickness` turned over the inner one), 1 outside
+ * (offset by `thickness` the outer face, the mesh turned over the inner one) or 2 half each
+ * way. Each vertex moves so its triangles' planes move by the offset (a box's walls come out
+ * exactly `thickness` thick, corners included). An open mesh's rims are joined to their
+ * offsets by a wall, so a sheet comes back closed. Orient the mesh first
+ * (`cadaclysm_blacksmith_triangle_mesh_repair`); where the thickness exceeds the local radius
+ * of curvature the offset crosses itself
+ * (`cadaclysm_blacksmith_triangle_mesh_self_intersections` finds it). Null (and `last_error`,
+ * prefixed `triangle_mesh_shell: `) for a null `mesh`, another direction or a thickness not
+ * positive and finite.
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_shell(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                 double thickness,
+                                                                                 uint32_t direction);
+
+/**
+ * Every pair of the mesh's triangles that cross or overlap (Rhino's
+ * `Mesh.GetSelfIntersections`), ascending: the count is returned and `min(count, capacity)`
+ * pairs written, each as three `uint32_t` into `pairs` -- the two triangles `a < b` and 1 where
+ * they overlap in one plane, 0 where they cross -- and six doubles into `points`: the crossing
+ * segment's two ends, or for an overlap two far-apart points of it. Triangles sharing a vertex
+ * count only where they cross away from it, two sharing an edge only where they fold onto each
+ * other; a crossing no larger than a billionth of the mesh's size is not one. NULL arrays with
+ * a capacity of 0 ask for the count alone. -1 (and `last_error`, prefixed
+ * `triangle_mesh_self_intersections: `) for a null `mesh` or a null array behind a non-zero
+ * capacity.
+ *
+ * # Safety
+ * `mesh` null or live; `pairs` room for `3 * capacity` `uint32_t`s and `points` for
+ * `6 * capacity` doubles, or NULL with `capacity` 0.
+ */
+int64_t cadaclysm_blacksmith_triangle_mesh_self_intersections(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                              uint32_t *pairs,
+                                                              double *points,
+                                                              uint32_t capacity);
+
+/**
+ * A closed box from `min` to `max` (Rhino's `Mesh.CreateFromBox`), each face a grid of
+ * `nx` × `ny`, `ny` × `nz` or `nx` × `nz` cells (each 1..=1024), two triangles a cell, facing
+ * outward. Null (and `last_error`, prefixed `triangle_mesh_box: `) for a null or non-finite
+ * corner, `min` not below `max` on every axis, or a division out of range.
+ *
+ * # Safety
+ * `min`, `max` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_box(const double *min,
+                                                                               const double *max,
+                                                                               uint32_t nx,
+                                                                               uint32_t ny,
+                                                                               uint32_t nz);
+
+/**
+ * An open grid of `nx` × `ny` cells (each 1..=1024) over `origin + s x_axis + t y_axis`, `s`
+ * and `t` in [0, 1], facing `x_axis × y_axis` (Rhino's `Mesh.CreateFromPlane`). Null (and
+ * `last_error`, prefixed `triangle_mesh_plane: `) for a null or non-finite argument, axes zero
+ * or parallel, or a division out of range.
+ *
+ * # Safety
+ * `origin`, `x_axis`, `y_axis` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_plane(const double *origin,
+                                                                                 const double *x_axis,
+                                                                                 const double *y_axis,
+                                                                                 uint32_t nx,
+                                                                                 uint32_t ny);
+
+/**
+ * A UV sphere (Rhino's `Mesh.CreateFromSphere`): `segments` (3..=4096) round the z axis,
+ * `rings` (2..=4096) from pole to pole, each pole one vertex -- `segments (rings - 1) + 2`
+ * vertices, `2 segments (rings - 1)` triangles. Null (and `last_error`, prefixed
+ * `triangle_mesh_sphere: `) for a null or non-finite centre, a radius not positive and finite,
+ * or a count out of range.
+ *
+ * # Safety
+ * `centre` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_sphere(const double *centre,
+                                                                                  double radius,
+                                                                                  uint32_t segments,
+                                                                                  uint32_t rings);
+
+/**
+ * An icosphere (Rhino's `Mesh.CreateIcoSphere`): an icosahedron whose triangles are each split
+ * in four `subdivisions` times (0..=7), the new points pushed onto the sphere -- `20 4^n`
+ * triangles, `10 4^n + 2` vertices. Null (and `last_error`, prefixed
+ * `triangle_mesh_ico_sphere: `) as the UV sphere.
+ *
+ * # Safety
+ * `centre` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_ico_sphere(const double *centre,
+                                                                                      double radius,
+                                                                                      uint32_t subdivisions);
+
+/**
+ * A quad sphere (Rhino's `Mesh.CreateQuadSphere`): a cube of `subdivisions` × `subdivisions`
+ * cells a face (1..=256), spaced at equal angles and pushed onto the sphere, each cell two
+ * triangles -- `12 n²` triangles, `6 n² + 2` vertices. Null (and `last_error`, prefixed
+ * `triangle_mesh_quad_sphere: `) as the UV sphere.
+ *
+ * # Safety
+ * `centre` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_quad_sphere(const double *centre,
+                                                                                       double radius,
+                                                                                       uint32_t subdivisions);
+
+/**
+ * A cylinder from `base` to `top` (Rhino's `Mesh.CreateFromCylinder`), `segments` (3..=4096)
+ * round, closed by a fan round a centre point at each end where `caps`, else an open tube.
+ * Null (and `last_error`, prefixed `triangle_mesh_cylinder: `) for a null or non-finite point,
+ * `base` at `top`, a radius not positive and finite, or a count out of range.
+ *
+ * # Safety
+ * `base`, `top` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_cylinder(const double *base,
+                                                                                    const double *top,
+                                                                                    double radius,
+                                                                                    uint32_t segments,
+                                                                                    bool caps);
+
+/**
+ * A cone from the circle of `radius` round `base` to `apex` (Rhino's `Mesh.CreateFromCone`),
+ * `segments` (3..=4096) round, its base closed by a fan where `cap`. Null (and `last_error`,
+ * prefixed `triangle_mesh_cone: `) as the cylinder.
+ *
+ * # Safety
+ * `base`, `apex` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_cone(const double *base,
+                                                                                const double *apex,
+                                                                                double radius,
+                                                                                uint32_t segments,
+                                                                                bool cap);
+
+/**
+ * A torus round `axis` through `centre` (Rhino's `Mesh.CreateFromTorus`): its core circle of
+ * radius `major`, `segments` (3..=4096) round it, and a tube of radius `minor` (below `major`),
+ * `tube_segments` (3..=4096) round. Null (and `last_error`, prefixed `triangle_mesh_torus: `)
+ * for a null or non-finite argument, a zero axis, radii not positive or `minor` not below
+ * `major`, or a count out of range.
+ *
+ * # Safety
+ * `centre`, `axis` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_torus(const double *centre,
+                                                                                 const double *axis,
+                                                                                 double major,
+                                                                                 double minor,
+                                                                                 uint32_t segments,
+                                                                                 uint32_t tube_segments);
+
+/**
+ * The planar region inside closed polylines (Rhino's `Mesh.CreateFromClosedPolyline` and
+ * `CreateFromTessellation`): `points` (x, y, z each) cut into `loop_count` loops of
+ * `loop_counts[i]` points, the first the outline and the rest holes; a repeated closing point
+ * is dropped. Triangulated in the outline's best-fit plane by a constrained Delaunay
+ * triangulation, every loop edge kept, no point added; the mesh faces the way the outline
+ * winds (right-hand rule). Null (and `last_error`, prefixed `triangle_mesh_from_polylines: `)
+ * for null arrays, counts that do not add up, a loop of fewer than three distinct points,
+ * loops crossing or touching, a hole outside the outline or inside another hole, or points off
+ * the plane.
+ *
+ * # Safety
+ * `points` null or `3 * sum(loop_counts)` doubles; `loop_counts` null or `loop_count` values.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_from_polylines(const double *points,
+                                                                                          const uint32_t *loop_counts,
+                                                                                          size_t loop_count);
+
+/**
+ * A tube of `radius` along `curve` (Rhino's `Mesh.CreateFromCurvePipe`): rings of `segments`
+ * (3..=4096) points on rotation-minimising frames, at stations where the curve sags no more
+ * than `tolerance` (0 or NaN: a thousandth of its box diagonal) from its chords. A closed curve
+ * gives a tube closed on itself, the frames' leftover twist spread along it; an open one is
+ * closed by fans where `caps`. Null (and `last_error`, prefixed `triangle_mesh_pipe: `) for a
+ * null or invalid curve, a radius not positive and finite, a negative tolerance, or a count
+ * out of range.
+ *
+ * # Safety
+ * `curve` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_pipe(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                double radius,
+                                                                                uint32_t segments,
+                                                                                double tolerance,
+                                                                                bool caps);
+
+/**
+ * The open strip `curve` sweeps moved by `direction` (Rhino's `Mesh.CreateFromCurveExtrusion`),
+ * at the pipe's stations (`tolerance` as there), two triangles a station interval, facing
+ * tangent × direction; a closed curve gives a band. Null (and `last_error`, prefixed
+ * `triangle_mesh_extrusion: `) for a null or invalid curve, a null, zero or non-finite
+ * direction, or a negative tolerance.
+ *
+ * # Safety
+ * `curve` null or live; `direction` null or 3 doubles.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_extrusion(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                     const double *direction,
+                                                                                     double tolerance);
+
+/**
+ * The boolean `op` of two closed meshes (Rhino's `Mesh.CreateBooleanUnion`, `Difference` and
+ * `Intersection`): 0 union, 1 difference `mesh − other`, 2 intersection. Each mesh is welded
+ * at its default tolerance and must then be closed; the two are cut along each other
+ * (corefinement), a face they share in one plane cut along both outlines and kept once or not
+ * at all as the op needs, and the pieces kept by inside/outside. The result is welded, closed
+ * and oriented outward. Self-intersecting meshes give no defined result
+ * (`cadaclysm_blacksmith_triangle_mesh_self_intersections` finds them). Null (and
+ * `last_error`, prefixed `triangle_mesh_boolean: `) for a null mesh, another op, a mesh that
+ * is not closed, or an empty result (an intersection of meshes apart, a difference removing
+ * everything).
+ *
+ * # Safety
+ * `mesh`, `other` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_boolean(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                   const struct CadaclysmBlacksmithTriangleMesh *other,
+                                                                                   uint32_t op);
+
+/**
+ * `mesh` split by `other` (Rhino's `Mesh.CreateBooleanSplit`): `*outside` receives the part
+ * outside `other` and `*inside` the part inside it, each closed by `other`'s surface (the
+ * difference and the intersection from one cut), or null where that part is empty. True on
+ * success; false (and `last_error`, prefixed `triangle_mesh_split: `) for a null mesh or
+ * output, or a mesh that is not closed, both outputs then null.
+ *
+ * # Safety
+ * `mesh`, `other` null or live; `outside`, `inside` null or one pointer each.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_split(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                              const struct CadaclysmBlacksmithTriangleMesh *other,
+                                              struct CadaclysmBlacksmithTriangleMesh **outside,
+                                              struct CadaclysmBlacksmithTriangleMesh **inside);
+
+/**
+ * The mesh subdivided `levels` times (1..=6), each triangle into four (Rhino's
+ * `Mesh.CreateRefinedLoopMesh` where `smooth`, else `Subdivide` with flat midpoints): Loop's
+ * rules inside, the cubic B-spline curve rules along boundary and non-manifold edges so a
+ * rim stays a curve. Null (and `last_error`, prefixed `triangle_mesh_subdivide: `) for a null
+ * mesh or levels out of range.
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_subdivide(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                     uint32_t levels,
+                                                                                     bool smooth);
+
+/**
+ * The mesh reduced to at most `target_triangles` (Rhino's `Mesh.Reduce`) by quadric edge
+ * collapse, unused vertices dropped; a target at or above its count gives it back. Null (and
+ * `last_error`, prefixed `triangle_mesh_reduce: `) for a null mesh or a target of 0.
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_reduce(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                  uint32_t target_triangles);
+
+/**
+ * The mesh with every edge shorter than `min_length` collapsed (Rhino's
+ * `CollapseFacesByEdgeLength`), shortest first, to its midpoint or onto its boundary end; a
+ * collapse that would make the mesh non-manifold, turn a triangle over or leave one of no
+ * area is skipped. `collapsed`, when not null, receives the number of collapses. Null (and
+ * `last_error`, prefixed `triangle_mesh_collapse_short_edges: `) for a null mesh or a length
+ * not positive and finite.
+ *
+ * # Safety
+ * `mesh` null or live; `collapsed` null or one `uint32_t`.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_collapse_short_edges(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                                double min_length,
+                                                                                                uint32_t *collapsed);
+
+/**
+ * The lone offset surface `distance` along the normals (Rhino's `Mesh.Offset` without
+ * solidify; negative against them): the same triangles, each vertex moved so the planes of
+ * its triangles move by `distance` (exact at a box's corners), a rim vertex along its normal.
+ * Null (and `last_error`, prefixed `triangle_mesh_offset: `) for a null mesh or a distance 0
+ * or not finite.
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_offset(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                  double distance);
+
+/**
+ * The mesh with its naked edges healed (Rhino's `HealNakedEdges`, `MatchEdges`): naked
+ * vertices within `distance` of each other welded at their midpoint, and a naked vertex
+ * within `distance` of another naked edge splitting that edge's triangle at its foot and
+ * welded there, until nothing changes; two vertices of one triangle are never joined.
+ * `healed`, when not null, receives the naked edges closed (before minus after). Null (and
+ * `last_error`, prefixed `triangle_mesh_heal_naked_edges: `) for a null mesh or a distance
+ * not positive and finite.
+ *
+ * # Safety
+ * `mesh` null or live; `healed` null or one `uint32_t`.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_heal_naked_edges(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                            double distance,
+                                                                                            uint32_t *healed);
+
+/**
+ * The mesh unwelded (Rhino's `Mesh.Unweld`, `CreateUnweldedMesh`): an edge stays shared only
+ * where the angle between its two triangles' normals is below `angle` (radians, 0..=π), each
+ * fan round a vertex between unshared edges getting its own copy; 0 gives every triangle its
+ * own corners. Triangle order is kept. Null (and `last_error`, prefixed
+ * `triangle_mesh_unweld: `) for a null mesh or an angle outside [0, π].
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_unweld(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                  double angle);
+
+/**
+ * The point at `barycentric` (three weights, divided by their sum) on `triangle` into `out`
+ * (Rhino's `Mesh.PointAt`). False (and `last_error`, prefixed `triangle_mesh_point_at: `) for
+ * a null argument, a triangle past the count, or weights not finite or summing to 0.
+ *
+ * # Safety
+ * `mesh` null or live; `barycentric` null or 3 doubles; `out` null or room for 3.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_point_at(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                 uint32_t triangle,
+                                                 const double *barycentric,
+                                                 double *out);
+
+/**
+ * The unit normal at `barycentric` on `triangle` into `out` (Rhino's `Mesh.NormalAt`): the
+ * angle-weighted vertex normals blended by the weights, the face normal where the blend
+ * vanishes. False (and `last_error`, prefixed `triangle_mesh_normal_at: `) as the point, or
+ * for a triangle of no area whose blend vanishes.
+ *
+ * # Safety
+ * `mesh` null or live; `barycentric` null or 3 doubles; `out` null or room for 3.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_normal_at(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                  uint32_t triangle,
+                                                  const double *barycentric,
+                                                  double *out);
+
+/**
+ * The mesh unwrapped (Rhino's `MeshUnwrapper`, LSCM): charts grown over neighbouring
+ * triangles while their normals stay within `max_angle` (radians, 0..=π; 0 or NaN: 60°) of the
+ * chart's, cut until each is a disk, each flattened by least-squares conformal maps and scaled
+ * to its true area, all packed without overlap in 0..1 at one texel density. `uvs` receives
+ * six doubles a triangle (u, v of its corners in index order), `charts` (when not null) each
+ * triangle's chart, and `chart_count` (when not null) the number of charts. False (and
+ * `last_error`, prefixed `triangle_mesh_unwrap: `) for a null mesh or `uvs`, or an angle out of
+ * range.
+ *
+ * # Safety
+ * `mesh` null or live; `uvs` null or room for `6 * triangle_count` doubles; `charts` null or
+ * room for `triangle_count` `uint32_t`s; `chart_count` null or one `uint32_t`.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_unwrap(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                               double max_angle,
+                                               double *uvs,
+                                               uint32_t *charts,
+                                               uint32_t *chart_count);
 
 /**
  * A curve from `count` control points (`xyz`, three doubles each) of `degree` (1 to 7), with
@@ -10593,7 +15053,9 @@ struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_from_face
 /**
  * The curve bridging `a` (at its end when `a_end`, else its start) to `b` (at its end when
  * `b_end`, else its start): `continuity` 1 matches position and tangent (a cubic), 2 also the
- * curvature (a quintic). `bulge` (positive; 1 is usual) scales how far the tangents reach.
+ * curvature (a quintic), 3 also the curvature's rate of change along the curve and so the
+ * torsion (G3, a septic; Onshape's `bridgingCurve` G3, Rhino's `CreateBlendCurve` G3). `bulge`
+ * (positive; 1 is usual) scales how far the tangents reach.
  *
  * # Safety
  * `a`, `b` live.
@@ -10927,9 +15389,16 @@ struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_joined(co
  * `cadaclysm_blacksmith_nurbs_curve_free`). `method` 0 is plain: control point by control
  * point, the curves of one structure (degree, control-point count, knots) or refused. 1 is
  * matching: made compatible exactly (degree elevation, knot merging), blended in homogeneous
- * coordinates. 2 is sampling: both divided by arc length into `samples` pieces (read only
- * here), a cubic interpolated through the blended samples. `align` turns `b`, and moves a
- * closed one's seam, to line it up with `a` first (Rhino's calls leave that to the caller).
+ * coordinates. 2 is sampling: both divided by arc length into `samples` pieces, a cubic
+ * interpolated through the blended samples. 3 is corresponded: `b`'s start and direction
+ * searched first -- 64 starts evenly spaced on a closed `b`, each both ways round, or an open
+ * `b` both ways -- for the blend that bends least, then blended as sampling. 4 is rigid: the
+ * same search, then each piece between the samples turned and scaled rather than moved
+ * straight, so the tweens keep their length (an open one ends where its pieces reach). Both
+ * avoid the pinch a mismatched start or direction causes; flat curves that wind differently,
+ * a circle into a figure-eight, still pass through a cusp.
+ * `samples` is read only by 2, 3 and 4. `align` turns `b`, and moves a closed one's seam, to
+ * line it up with `a` first (Rhino's calls leave that to the caller); 3 and 4 ignore it.
  *
  * `tolerance` 0 or NaN: the inputs' effective tolerance (see
  * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
@@ -11074,6 +15543,91 @@ bool cadaclysm_blacksmith_nurbs_curve_derivatives(const struct CadaclysmBlacksmi
                                                   double t,
                                                   uint32_t order,
                                                   double *out);
+
+/**
+ * The torsion at `t` into `out`: how fast the osculating plane turns about the tangent, per unit
+ * length, positive for a right-handed helix -- the triple product of `C'`, `C''` and `C'''` over
+ * `|C' x C''|^2`. Zero where the curve is straight or planar. False and `last_error`
+ * (`nurbs_curve_torsion: ...`) for a `t` outside the domain or where the curve has no tangent.
+ *
+ * # Safety
+ * `curve` live; `out` one double.
+ */
+bool cadaclysm_blacksmith_nurbs_curve_torsion(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                              double t,
+                                              double *out);
+
+/**
+ * Rotation-minimising frames at the `count` parameters `ts` (each in the domain, any order),
+ * twelve doubles each into `out` -- origin, x, y, z: the origin on the curve, `x` the unit
+ * tangent, `y` and `z` turned about it no more than the curve turns them (Rhino's
+ * `GetPerpendicularFrames`, with the tangent as `x`). The frames are propagated from the
+ * curve's start, so each one is the same whichever others are asked for. False and
+ * `last_error` (`nurbs_curve_perpendicular_frames: ...`) for a parameter outside the domain or
+ * where the curve has no tangent.
+ *
+ * # Safety
+ * `curve` live; `ts` `count` doubles; `out` room for `12 * count` doubles (both may be NULL when
+ * `count` is 0).
+ */
+bool cadaclysm_blacksmith_nurbs_curve_perpendicular_frames(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                           const double *ts,
+                                                           size_t count,
+                                                           double *out);
+
+/**
+ * `curve` as an analytic curve within `tolerance` (Rhino's `TryGetLine/Arc/Circle/Ellipse`,
+ * `TryGetPlane`; OCCT's `GeomConvert_CurveToAnaCurve`), 28 doubles into `out`: the kind -- 0
+ * none, 1 a line segment, 2 a whole circle, 3 an arc, 4 a whole ellipse, 5 an arc of one; the
+ * worst deviation (NaN for none); the centre (a line's start, 3); `x` (a line's unit direction,
+ * a circle's towards the curve's start, an ellipse's major axis; 3); `z`, the normal the curve
+ * runs counter-clockwise about (zero for a line; 3); `r1` (a line's length, the radius, the
+ * major semi-axis) and `r2` (the minor; the radius again for a circle; 0 for a line); the
+ * angles from `x` the curve runs between, `a0 <= a1` (0 and 0 for a line); the curve's start
+ * and end points (3 + 3); then 1 or 0 for whether the curve lies in a plane within
+ * `tolerance`, that plane's point and unit normal (3 + 3; a straight curve: one plane through
+ * it). `tolerance` 0 or NaN: the curve's effective tolerance. False and `last_error`
+ * (`nurbs_curve_recognize: ...`), `out` untouched, for a null curve or output or a negative
+ * tolerance.
+ *
+ * # Safety
+ * `curve` live; `out` room for 28 doubles.
+ */
+bool cadaclysm_blacksmith_nurbs_curve_recognize(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                double tolerance,
+                                                double *out);
+
+/**
+ * `curve` lowered to `degree` within `tolerance`: a new non-rational B-spline over the same
+ * domain, from the same start to the same end, its knots the curve's breakpoints (each kept at
+ * most `degree` times) with spans split where the least-squares fit misses. The largest
+ * distance between the two curves at equal parameters -- an upper bound on the geometric
+ * deviation -- is written to `deviation_out` when not null. `tolerance` 0 or NaN: the curve's
+ * effective tolerance. Null and `last_error` (`nurbs_curve_reduce_degree: ...`) for a null
+ * curve, a `degree` of 0 or not below the curve's, or a tolerance no fit reaches.
+ *
+ * # Safety
+ * `curve` live; `deviation_out` null or one double.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_reduce_degree(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                     uint32_t degree,
+                                                                                     double tolerance,
+                                                                                     double *deviation_out);
+
+/**
+ * The cubic Hermite spline through `count` points (`points`, three doubles each) with the first
+ * derivatives `tangents` there (three doubles each, one per point): the parameter runs 0, 1, 2,
+ * ... from point to point, and each span is the cubic Bézier `P_i, P_i + T_i / 3,
+ * P_(i+1) - T_(i+1) / 3, P_(i+1)` (Revit's `HermiteSpline` with its tangents). Null and
+ * `last_error` (`nurbs_curve_hermite: ...`) for fewer than two points or a coordinate that is
+ * not finite.
+ *
+ * # Safety
+ * `points` and `tangents` `3 * count` doubles each.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_hermite(const double *points,
+                                                                               const double *tangents,
+                                                                               size_t count);
 
 /**
  * The curvature and Frenet frame at `t` into `out`. Refused where the curve has no tangent.
@@ -11433,6 +15987,108 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_n_sided_patch(const struct
                                                                     struct CadaclysmBlacksmithPatchReport *report_out);
 
 /**
+ * `cadaclysm_blacksmith_n_sided_patch` passing through interior guides too: `guide_count`
+ * curves (`guides`) and `point_count` points (`points`, three doubles each) the patch must pass
+ * through, each boundary still met at its level (Fusion's patch with interior rails and points,
+ * Onshape's fill with guides, OCCT's `MakeFilling` with curve and point constraints). The
+ * patch is solved, each guide sample's foot found on it, and solved again through the feet,
+ * four rounds. The report goes to `report_out` as the plain patch's does, and the largest
+ * distance from the guides (each curve sampled densely) to the patch to `guide_deviation_out`,
+ * each when not NULL. Null and `last_error` (`n_sided_patch_guided: ...`) as the plain patch
+ * refuses, and for a guide curve that is not valid or a point that is not finite.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `boundaries` holds `count` entries, each `sheet` live or NULL with `curve` live; `guides`
+ * holds `guide_count` live curves (NULL with 0); `points` `3 * point_count` doubles (NULL with
+ * 0); `report_out` one `CadaclysmBlacksmithPatchReport` or NULL; `guide_deviation_out` one
+ * double or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_n_sided_patch_guided(const struct CadaclysmBlacksmithPatchBoundary *boundaries,
+                                                                           size_t count,
+                                                                           const struct CadaclysmBlacksmithNurbsCurve *const *guides,
+                                                                           size_t guide_count,
+                                                                           const double *points,
+                                                                           size_t point_count,
+                                                                           double bulge,
+                                                                           double tolerance,
+                                                                           struct CadaclysmBlacksmithPatchReport *report_out,
+                                                                           double *guide_deviation_out);
+
+/**
+ * The sheet lofted through `count` section curves (`degree` across them, lowered to fit, as
+ * `cadaclysm_blacksmith_loft_curves` lofts them), its first section meeting `start`'s face and
+ * its last `end`'s at their levels (NULL, or a NULL `solid`: that end free) -- Onshape's loft
+ * with `MATCH_TANGENT` / `MATCH_CURVATURE`, NX's through curves with G1/G2 to faces. Each
+ * matched end's curve lies on its face; the rows next to it are bent so the loft leaves the
+ * face in its tangent plane (G1) with its normal curvature across the end (G2), reaching no
+ * further than the next section, which the loft still passes through. Each end's figures
+ * against its face (gap, angle between the tangent planes in radians, normal-curvature jump;
+ * zero at a free end) to `start_out` / `end_out` when not NULL. Null and `last_error`
+ * (`loft_matched: ...`) for fewer than two sections, a face out of range or without a
+ * surface, a level above 2, a negative or infinite weight, a matched end's rational section,
+ * and as the loft refuses.
+ *
+ * # Safety
+ * `sections` holds `count` live curves; `start`, `end` NULL or one `CadaclysmBlacksmithFaceMatch`
+ * each (its `solid` NULL or live); `start_out`, `end_out` one `CadaclysmBlacksmithContinuity`
+ * each or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_loft_matched(const struct CadaclysmBlacksmithNurbsCurve *const *sections,
+                                                                   size_t count,
+                                                                   uint32_t degree,
+                                                                   const struct CadaclysmBlacksmithFaceMatch *start,
+                                                                   const struct CadaclysmBlacksmithFaceMatch *end,
+                                                                   struct CadaclysmBlacksmithContinuity *start_out,
+                                                                   struct CadaclysmBlacksmithContinuity *end_out);
+
+/**
+ * The Gordon sheet of a curve network (as `cadaclysm_blacksmith_network_surface` builds it) with
+ * its four sides meeting faces: `sides` four `CadaclysmBlacksmithFaceMatch`es in the order the
+ * first `u` curve, the last `u` curve, the first `v` curve, the last `v` curve (a NULL `solid`,
+ * or `sides` NULL: free) -- NX's through curve mesh with G0/G1/G2 per boundary. Each matched
+ * side's curve lies on its face; the rows next to it are bent the least that puts the sheet in
+ * the face's tangent plane (G1) with its normal curvature (G2), reaching no further than the
+ * next curve across, and the side's two end columns (the curves across) are kept, so a corner
+ * meets the face only as well as the curve across does. The largest distance from the matched
+ * sheet to every curve to `error_out`, and each side's figures against its face (zero where
+ * free) to `sides_out` (four), when not NULL. Null and `last_error`
+ * (`network_surface_matched: ...`) as `cadaclysm_blacksmith_network_surface` refuses, and for a
+ * face out of range, a level above 2, a bad weight or a rational network.
+ *
+ * `tolerance` 0 or NaN: the curves' effective tolerance.
+ *
+ * # Safety
+ * `u_curves` holds `u_count` and `v_curves` `v_count` live curves; `sides` NULL or four
+ * `CadaclysmBlacksmithFaceMatch`es; `error_out` one double or NULL; `sides_out` four
+ * `CadaclysmBlacksmithContinuity` or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_network_surface_matched(const struct CadaclysmBlacksmithNurbsCurve *const *u_curves,
+                                                                              size_t u_count,
+                                                                              const struct CadaclysmBlacksmithNurbsCurve *const *v_curves,
+                                                                              size_t v_count,
+                                                                              const struct CadaclysmBlacksmithFaceMatch *sides,
+                                                                              double tolerance,
+                                                                              double *error_out,
+                                                                              struct CadaclysmBlacksmithContinuity *sides_out);
+
+/**
+ * How fast the curve's curvature changes along it at `t`, per unit length (`dκ/ds`; Onshape's
+ * `evEdgeCurvatureDerivative`), into `out`: exact, from the first three derivatives; at a
+ * point where the curve is straight (an inflection) the rate the curvature's size grows from
+ * zero. False and `last_error` (`nurbs_curve_curvature_derivative: ...`) for a null curve or
+ * `out`, a `t` outside the domain, or where the curve has no tangent.
+ *
+ * # Safety
+ * `curve` null or live; `out` null or one double.
+ */
+bool cadaclysm_blacksmith_nurbs_curve_curvature_derivative(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                           double t,
+                                                           double *out);
+
+/**
  * The rolling-ball fillet between face `face_a` of `a` and face `face_b` of `b` (their whole
  * NURBS surfaces): the ball on the side of each face's normal (`flip_*`: the other side), its
  * radius `radius_start` at the fillet's first end running linearly to `radius_end` at its last,
@@ -11637,6 +16293,428 @@ int32_t cadaclysm_blacksmith_nurbs_curve_conic_type(const struct CadaclysmBlacks
                                                     double tolerance);
 
 /**
+ * The curve of the formulas `x`, `y`, `z` over `t0` to `t1` (SOLIDWORKS' equation-driven curve,
+ * NX's law curve by equation), sampled adaptively, fitted in the formulas' own parameter -- so the
+ * curve's domain is `[t0, t1]` and its point at `t` lies within the fit's error of the formulas'
+ * point at `t` -- and checked against the formulas between the samples too. The largest
+ * deviation found goes to `error_out` and the number of samples to `samples_out`, each when not
+ * NULL.
+ *
+ * The formulas are text in the document's expression language (`"r * cos(2 * pi * t)"`; a
+ * leading `=` is allowed): its functions, units and dimension checks. **Angles are radians**:
+ * `sin`, `cos` and `tan` read a plain number as radians, so `cos(2 * pi * t)` over `t` in 0..1
+ * is one turn; `cos(deg(t))` reads `t` as degrees (over 0..360 one turn); `pi` is the number
+ * 3.14159.... Each coordinate must be a length or a plain number (a length with a unit converts
+ * to millimetres). `x = "t"` gives the explicit `y = f(x)` form. `y` and `z` NULL are `"0"`; `var` NULL is `"t"`, the
+ * sampling variable's name; `params_json` NULL or a JSON object `{"name": number, ...}` of the
+ * other names the formulas read.
+ *
+ * `tolerance` 0 or NaN: 1e-4. `degree` 1 to 7. `closed` -1 closes the curve where its ends meet
+ * within the tolerance (periodic where the seam is smooth), 0 never, 1 always (refused if the ends
+ * are further apart). `max_points` 0: 5000, the most samples spent before the tolerance is called
+ * unreachable. `frame` NULL or twelve numbers (origin, x, y, z axes) the formulas' coordinates
+ * are read in.
+ *
+ * NULL and `last_error` (starting `nurbs_curve_from_equation: `) for a formula that does not
+ * parse or reads an unknown name, a formula that fails or is not finite at some `t` (named: "y
+ * at t = 0.5: sqrt of a negative number"), a coordinate that is not a length, bad params or
+ * settings, and a tolerance not reached within `max_points`.
+ *
+ * # Safety
+ * `x` NUL-terminated UTF-8; `y`, `z`, `var`, `params_json` NUL-terminated UTF-8 or NULL;
+ * `frame` NULL or 12 doubles; `error_out` NULL or one double; `samples_out` NULL or one
+ * `uint32_t`.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_from_equation(const char *x,
+                                                                                     const char *y,
+                                                                                     const char *z,
+                                                                                     const char *var,
+                                                                                     double t0,
+                                                                                     double t1,
+                                                                                     const char *params_json,
+                                                                                     double tolerance,
+                                                                                     uint32_t degree,
+                                                                                     int32_t closed,
+                                                                                     uint32_t max_points,
+                                                                                     const double *frame,
+                                                                                     double *error_out,
+                                                                                     uint32_t *samples_out);
+
+/**
+ * The planar curve of the formulas `x`, `y` over `t0` to `t1` as a one-segment profile, closed
+ * on itself where its ends meet; the fit's largest deviation from the formulas to `error_out`
+ * when not NULL. Everything else as
+ * [`cadaclysm_blacksmith_nurbs_curve_from_equation`]; refused starting `profile_equation: `.
+ *
+ * # Safety
+ * `x` NUL-terminated UTF-8; `y`, `var`, `params_json` NUL-terminated UTF-8 or NULL;
+ * `error_out` NULL or one double.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_equation(const char *x,
+                                                                         const char *y,
+                                                                         const char *var,
+                                                                         double t0,
+                                                                         double t1,
+                                                                         const char *params_json,
+                                                                         double tolerance,
+                                                                         uint32_t degree,
+                                                                         int32_t closed,
+                                                                         uint32_t max_points,
+                                                                         double *error_out);
+
+/**
+ * The surface of the formulas `x`, `y`, `z` over `u` in `u0..u1` and `v` in `v0..v1` (NX's
+ * body by equation, as a sheet): sampled on a grid that refines itself where the fit misses,
+ * interpolated in the formulas' own parameters -- so the surface's domain is the rectangle and
+ * its point at `(u, v)` lies within the fit's error of the formulas' point there -- and checked
+ * between the samples.
+ *
+ * The formulas are text in the document's expression language, as
+ * [`crate::equation_curve::cadaclysm_blacksmith_nurbs_curve_from_equation`]'s: its functions,
+ * units and dimension checks; **angles are radians** (`cos(u)` over `0..2 * pi` is one turn).
+ * Each coordinate is a length or a plain number. `y` and `z` NULL are `"0"`; `u_var` and `v_var`
+ * NULL are `"u"` and `"v"`, the variables' names; `params_json` NULL or a JSON object `{"name":
+ * number, ...}` of the other names the formulas read.
+ *
+ * `tolerance` 0 or NaN: 1e-3. `degree` 1 to 7 each way (the next odd degree in a periodic
+ * direction). `closed_u` and `closed_v` -1 close a direction where its opposite sides meet
+ * within the tolerance (periodic where the seam is smooth), 0 never, 1 always (refused if the
+ * sides are further apart). `max_points` 0: 250000, the most grid samples spent before the
+ * tolerance is called unreachable. `frame` NULL or twelve numbers (origin, x, y, z axes) the
+ * formulas' coordinates are read in. A side whose samples all meet in one point is a pole (a
+ * sphere's ends), made exactly degenerate.
+ *
+ * `report`, unless NULL, receives `CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN` doubles:
+ * error, samples, closed u, periodic u, closed v, periodic v, poles.
+ *
+ * NULL and `last_error` (starting `nurbs_surface_from_equation: `) for a formula that does not
+ * parse or reads an unknown name, one that fails or is not finite at some `(u, v)` (named: "z
+ * at u = 0.5, v = 1: sqrt of a negative number"), a coordinate that is not a length, bad params
+ * or settings, no surface (every sample on one curve), a tolerance not reached within
+ * `max_points`, and a surface that passes through itself where its sample grid shows it.
+ *
+ * # Safety
+ * `x` NUL-terminated UTF-8; `y`, `z`, `u_var`, `v_var`, `params_json` NUL-terminated UTF-8 or
+ * NULL; `frame` NULL or 12 doubles; `report` NULL or
+ * `CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN` doubles. Free the result with
+ * `cadaclysm_blacksmith_nurbs_surface_free`.
+ */
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_from_equation(const char *x,
+                                                                                         const char *y,
+                                                                                         const char *z,
+                                                                                         const char *u_var,
+                                                                                         const char *v_var,
+                                                                                         double u0,
+                                                                                         double u1,
+                                                                                         double v0,
+                                                                                         double v1,
+                                                                                         const char *params_json,
+                                                                                         double tolerance,
+                                                                                         uint32_t degree,
+                                                                                         int32_t closed_u,
+                                                                                         int32_t closed_v,
+                                                                                         uint32_t max_points,
+                                                                                         const double *frame,
+                                                                                         double *report);
+
+/**
+ * The height field `z = f(x, y)` over `x` in `x0..x1` and `y` in `y0..y1` as a surface: the
+ * formula `z` reads `x` and `y` (and `params_json`'s names); the surface's domain is the
+ * rectangle and its point at `(x, y)` lies over `(x, y)`. Everything else as
+ * [`cadaclysm_blacksmith_nurbs_surface_from_equation`] (never closed); refused starting
+ * `nurbs_surface_from_height: `.
+ *
+ * # Safety
+ * `z` NUL-terminated UTF-8; `params_json` NUL-terminated UTF-8 or NULL; `report` NULL or
+ * `CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN` doubles.
+ */
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_from_height(const char *z,
+                                                                                       double x0,
+                                                                                       double x1,
+                                                                                       double y0,
+                                                                                       double y1,
+                                                                                       const char *params_json,
+                                                                                       double tolerance,
+                                                                                       uint32_t degree,
+                                                                                       uint32_t max_points,
+                                                                                       double *report);
+
+/**
+ * The solid the formulas' surface bounds (arguments as
+ * [`cadaclysm_blacksmith_nurbs_surface_from_equation`]). A surface that closes on itself --
+ * closed both ways (a torus, a twisted ring, a closed tube), or closed one way with both other
+ * sides poles (a sphere) -- is the solid's one face, turned to face out. An open surface is
+ * thickened by `thickness` along its normals (`d/du x d/dv`; against them when negative): its
+ * offset fitted from the formulas, the open rims walled; `thickness` 0 refuses it.
+ *
+ * NULL and `last_error` (starting `solid_from_equation: `) as the surface refuses, and for an
+ * open surface with no thickness.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_nurbs_surface_from_equation`]. Free the result with
+ * `cadaclysm_blacksmith_solid_free`.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_from_equation(const char *x,
+                                                                          const char *y,
+                                                                          const char *z,
+                                                                          const char *u_var,
+                                                                          const char *v_var,
+                                                                          double u0,
+                                                                          double u1,
+                                                                          double v0,
+                                                                          double v1,
+                                                                          const char *params_json,
+                                                                          double tolerance,
+                                                                          uint32_t degree,
+                                                                          int32_t closed_u,
+                                                                          int32_t closed_v,
+                                                                          uint32_t max_points,
+                                                                          const double *frame,
+                                                                          double thickness,
+                                                                          double *report);
+
+/**
+ * The solid between the height field `z = f(x, y)` (as
+ * [`cadaclysm_blacksmith_nurbs_surface_from_height`]) and the plane `z = base`: the surface, a
+ * flat base and four walls. NULL and `last_error` (starting `solid_from_height: `) as the
+ * surface refuses, and where the surface reaches the base.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_nurbs_surface_from_height`]. Free the result with
+ * `cadaclysm_blacksmith_solid_free`.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_from_height(const char *z,
+                                                                        double x0,
+                                                                        double x1,
+                                                                        double y0,
+                                                                        double y1,
+                                                                        const char *params_json,
+                                                                        double tolerance,
+                                                                        uint32_t degree,
+                                                                        uint32_t max_points,
+                                                                        double base,
+                                                                        double *report);
+
+/**
+ * The implicit field `f(x, y, z)` -- inside where it is below 0 -- over the box `bounds` (min x,
+ * y, z, then max x, y, z), meshed watertight at `voxel` by dual contouring: the field is cut to
+ * the box (`max(f, box)`), sampled at the voxel corners, its crossings found on the field itself
+ * and joined into loops round each voxel, one vertex per loop placed where the crossings'
+ * tangent planes meet -- so sharp edges and corners survive -- and kept in its voxel.
+ *
+ * The formula reads `x`, `y`, `z` (millimetres) and `params_json`'s names; besides the
+ * language's functions it has the field helpers `gyroid(x, y, z, cell)`, `schwarz_p(...)`,
+ * `diamond(...)`, `smin(a, b, k)`, `smax(a, b, k)` and `metaballs(x, y, z, centres, radii)`.
+ * Presets: a sphere `sqrt(x^2 + y^2 + z^2) - r`; a gyroid sheet `abs(gyroid(x, y, z, 10)) -
+ * 0.3`; metaballs `1 - metaballs(x, y, z, [[0, 0, 0], [12, 0, 0]], 7)`. A coarse voxel is a
+ * fast preview.
+ *
+ * `max_voxels` 0: 256³, the most grid samples. `report`, unless NULL, receives
+ * `CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN` doubles: volume, deviation, samples, triangles,
+ * closed.
+ *
+ * NULL and `last_error` (starting `triangle_mesh_from_implicit: `) for a formula that does not
+ * parse or reads an unknown name, one that fails or is not finite at a sample (named: "f at x =
+ * 1, y = 0, z = 0: sqrt of a negative number"), a result that is not a length or number, a box
+ * whose min is not below its max, a voxel that is not a positive length, a grid past
+ * `max_voxels` (naming the voxel that would fit), and a field inside nowhere.
+ *
+ * # Safety
+ * `f` NUL-terminated UTF-8; `params_json` NUL-terminated UTF-8 or NULL; `bounds` 6 doubles;
+ * `report` NULL or `CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN` doubles. Free the result with
+ * `cadaclysm_blacksmith_triangle_mesh_free`.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_from_implicit(const char *f,
+                                                                                         const char *params_json,
+                                                                                         const double *bounds,
+                                                                                         double voxel,
+                                                                                         uint32_t max_voxels,
+                                                                                         double *report);
+
+/**
+ * [`cadaclysm_blacksmith_triangle_mesh_from_implicit`]'s mesh made a solid, as
+ * `cadaclysm_blacksmith_from_mesh` makes one in `mode` (a `CADACLYSM_BLACKSMITH_FROM_MESH_MODE_*`
+ * code: faceted, merged planes -- the box's flat cuts one face each -- or prismatic). NULL and
+ * `last_error` (starting `solid_from_implicit: `) as the mesh refuses, for a bad `mode`, and
+ * for a mesh that does not close.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_triangle_mesh_from_implicit`]. Free the result with
+ * `cadaclysm_blacksmith_solid_free`.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_from_implicit(const char *f,
+                                                                          const char *params_json,
+                                                                          const double *bounds,
+                                                                          double voxel,
+                                                                          uint32_t max_voxels,
+                                                                          uint32_t mode,
+                                                                          double *report);
+
+/**
+ * `solid` with its skin kept `wall` thick and a lattice inside it -- `lattice` a
+ * `CADACLYSM_BLACKSMITH_LATTICE_*` code, one period every `cell`, its sheet `thickness` thick
+ * -- all on the field side (the solid's signed distance measured to its exact surfaces), meshed
+ * once at `voxel` as [`cadaclysm_blacksmith_triangle_mesh_from_implicit`] meshes. `max_voxels`
+ * and `report` as there.
+ *
+ * NULL and `last_error` (starting `triangle_mesh_lattice_infill: `) for a null or open solid, a
+ * wall, cell, thickness or voxel that is not a positive length, a bad `lattice`, and a grid past
+ * `max_voxels`.
+ *
+ * # Safety
+ * `solid` a live solid; `report` NULL or `CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN` doubles.
+ * Free the result with `cadaclysm_blacksmith_triangle_mesh_free`.
+ */
+struct CadaclysmBlacksmithTriangleMesh *cadaclysm_blacksmith_triangle_mesh_lattice_infill(const struct CadaclysmBlacksmithSolid *solid,
+                                                                                          double wall,
+                                                                                          uint32_t lattice,
+                                                                                          double cell,
+                                                                                          double thickness,
+                                                                                          double voxel,
+                                                                                          uint32_t max_voxels,
+                                                                                          double *report);
+
+/**
+ * [`cadaclysm_blacksmith_triangle_mesh_lattice_infill`]'s mesh made a solid in `mode` (a
+ * `CADACLYSM_BLACKSMITH_FROM_MESH_MODE_*` code). NULL and `last_error` (starting
+ * `solid_lattice_infill: `) as the mesh refuses, for a bad `mode`, and for a mesh that does
+ * not close.
+ *
+ * # Safety
+ * As [`cadaclysm_blacksmith_triangle_mesh_lattice_infill`]. Free the result with
+ * `cadaclysm_blacksmith_solid_free`.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_lattice_infill(const struct CadaclysmBlacksmithSolid *solid,
+                                                                           double wall,
+                                                                           uint32_t lattice,
+                                                                           double cell,
+                                                                           double thickness,
+                                                                           double voxel,
+                                                                           uint32_t max_voxels,
+                                                                           uint32_t mode,
+                                                                           double *report);
+
+/**
+ * `count` sections swept along `rail` (OCCT's `MakePipeShell`, Rhino's `CreateFromSweep`,
+ * Fusion's sweep): each carried by a trihedron from the rail point nearest its centre, turned
+ * by a twist law and scaled by a scale law (or a taper), blended between, and fitted within
+ * `tolerance`; the error reached to `error_out` when not NULL. A solid where the sections close
+ * and the end sections are plane curves (capped flat), else the sheet.
+ *
+ * `options` JSON (NULL or empty: every default): `frame` `"corrected_frenet"` (default),
+ * `"frenet"`, `"fixed"`, `"binormal"` (with `up`, three numbers), `"spine"` (the normal points
+ * at `guide`; `curvilinear` true matches by length, false by the rail's normal plane) or
+ * `"guide"` (the normal points where the normal plane crosses `guide`; `guide_scaling`
+ * `"none"`, `"scale"` or `"stretch"`); `twist` radians by the end or a law object; `scale` the
+ * end's scale or a law object; `taper` radians (replaces `scale`); `blend` `"linear"` or
+ * `"smooth"`; `solid` true, false or absent (a solid where it can be). A law object is
+ * `{"law": "constant", "value"}`, `{"law": "linear" | "s", "start", "end"}` or `{"law":
+ * "interpolated", "values": [[s, v], ...], "smooth"}`, `s` the fraction of the rail's length.
+ * NULL and `last_error` for options that do not parse or do not fit, and as the sweep refuses.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `rail` live; `sections` holds `count` live curves; `guide` live or NULL; `options`
+ * NUL-terminated UTF-8 or NULL; `error_out` one double or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sweep_along(const struct CadaclysmBlacksmithNurbsCurve *rail,
+                                                                  const struct CadaclysmBlacksmithNurbsCurve *const *sections,
+                                                                  size_t count,
+                                                                  const struct CadaclysmBlacksmithNurbsCurve *guide,
+                                                                  const char *options_json,
+                                                                  double tolerance,
+                                                                  double *error_out);
+
+/**
+ * A pipe along `rail` (OCCT's `MakePipe`, Rhino's `CreatePipe`/`CreateThickPipe`, Fusion's
+ * pipe): a section of `radius` -- hollow, its walls `thickness` thick, where `thickness` is above
+ * zero -- swept by the rail's frame, fitted within `tolerance`; the error to `error_out` when
+ * not NULL. `options` JSON (NULL or empty: every default): `section` `"circle"` (default),
+ * `"square"` (sides `radius` from the rail) or `"triangle"` (equilateral, sides `radius` from
+ * the rail); `caps` `"flat"` (default: a solid) or `"none"` (the open wall, a solid pipe
+ * only); `frame`, `up`, `twist`, `scale`, `taper` as
+ * [`cadaclysm_blacksmith_sweep_along`] (no spine or guide). A rail that closes makes a ring
+ * with no caps. NULL and `last_error` for a radius not positive, a thickness negative or
+ * reaching the radius, bad options, and as the sweep refuses.
+ *
+ * # Safety
+ * `rail` live; `options` NUL-terminated UTF-8 or NULL; `error_out` one double or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_pipe_along(const struct CadaclysmBlacksmithNurbsCurve *rail,
+                                                                 double radius,
+                                                                 double thickness,
+                                                                 const char *options_json,
+                                                                 double tolerance,
+                                                                 double *error_out);
+
+/**
+ * `count` sections lofted (OCCT's `ThruSections`, Rhino's `CreateFromLoft`, Fusion's loft):
+ * their control columns interpolated across them, ruled or smooth, through `rail_count` rails
+ * (each touching every section) or round `centreline` (the loft's centre following it), with
+ * end conditions and point ends; the error the steered fit reached (0 for an unsteered loft,
+ * which is exact) to `error_out` when not NULL. A solid where the sections close and each end
+ * is a plane curve or a point, else the sheet.
+ *
+ * `options` JSON (NULL or empty: every default): `degree` 1 (ruled) to 7, default 3;
+ * `closed` (periodic across the sections, free ends only); `start` and `end` each `"free"`,
+ * `"normal"` or `{"condition": "free" | "normal" | "direction" | "point", "weight",
+ * "direction": [x, y, z], "point": [x, y, z], "tangent", "axis": [x, y, z]}` (a point end runs
+ * the loft to that point, sharp, or smooth with `tangent` true, square to `axis`); `solid`
+ * true, false or absent. NULL and `last_error` for rails and a centreline both, a rail missing
+ * a section by more than `tolerance`, bad options, and as the loft refuses.
+ *
+ * # Safety
+ * `sections` holds `count` live curves; `rails` holds `rail_count` live curves (NULL with 0);
+ * `centreline` live or NULL; `options` NUL-terminated UTF-8 or NULL; `error_out` one double or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_loft_along(const struct CadaclysmBlacksmithNurbsCurve *const *sections,
+                                                                 size_t count,
+                                                                 const struct CadaclysmBlacksmithNurbsCurve *const *rails,
+                                                                 size_t rail_count,
+                                                                 const struct CadaclysmBlacksmithNurbsCurve *centreline,
+                                                                 const char *options_json,
+                                                                 double tolerance,
+                                                                 double *error_out);
+
+/**
+ * A variational sweep (NX's `VarsweepBuilder`, SOLIDWORKS' and Fusion's sweeps whose section
+ * follows guide curves): the section sketch `section_json` (a sketch's JSON, as
+ * [`cadaclysm_blacksmith_sketch_to_json`](crate::cadaclysm_blacksmith_sketch_to_json) writes
+ * it) drawn in the plane square to `path` -- its origin on the path, its x axis along the
+ * frame's first normal -- and solved again at every station along it, then skinned within
+ * `tolerance`; the error reached to `error_out` when not NULL. The sketch's `"=expressions"`
+ * read `s` (the fraction of the path's length travelled, 0 to 1) and `distance` (the length
+ * travelled), so a dimension can follow a law along the path; guide `i` pins the sketch point
+ * `guide_points[i]` names where it crosses the station's plane. One closed loop (holes inside it
+ * swept with it) makes a solid, capped flat, or a ring where the path closes; one open chain a
+ * sheet.
+ *
+ * `options` JSON (NULL or empty: every default): `frame` `"corrected_frenet"` (default),
+ * `"frenet"`, `"fixed"` or `"binormal"` (with `up`, three numbers); `x_axis` (three numbers: the
+ * section's x axis at the path's start); `guide_points` (a list of sketch point ids, one per
+ * guide); `stations` (the fewest stations, 2 to 2048, default 32); `solid` true, false or
+ * absent. NULL and `last_error`, starting `varsweep: `, for bad options or a bad sketch, and
+ * where a station fails -- a solve that conflicts or diverges, loops that change, a section that
+ * jumps to another solution, a guide that misses the plane -- naming its `s`.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `path` live; `section_json` NUL-terminated UTF-8; `guides` holds `guide_count` live curves
+ * (NULL when 0); `options` NUL-terminated UTF-8 or NULL; `error_out` one double or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_varsweep(const struct CadaclysmBlacksmithNurbsCurve *path,
+                                                               const char *section_json,
+                                                               const struct CadaclysmBlacksmithNurbsCurve *const *guides,
+                                                               size_t guide_count,
+                                                               const char *options_json,
+                                                               double tolerance,
+                                                               double *error_out);
+
+/**
  * How many curves `list` holds; 0 (and `last_error`) for a null list.
  *
  * # Safety
@@ -11826,6 +16904,27 @@ int32_t cadaclysm_blacksmith_nurbs_curve_is_isoparametric(const struct Cadaclysm
                                                           double *at_out);
 
 /**
+ * The space curve(s) whose projection along `direction_a` is `a` and along `direction_b` is `b`
+ * -- where the sheets each curve sweeps along its direction cross (FeatureScript's
+ * `projectCurves`: pass each sketch's normal). Each a cubic within `tolerance` of the exact
+ * crossing (`error` says how far; `exact` 0, `plane` 0), running as `a` runs; stretches that
+ * meet end to end are one curve, `closed` where it comes back to its start. Pieces of either
+ * curve flat along `direction_a × direction_b` are left out. No overlap is an empty list.
+ * Refused for a direction zero or not finite, or the two parallel.
+ *
+ * `tolerance` 0 or NaN: both curves' effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` live curves; `direction_a`, `direction_b` three doubles. Free the list with
+ * `cadaclysm_blacksmith_curve_list_free`.
+ */
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_nurbs_curve_from_two_views(const struct CadaclysmBlacksmithNurbsCurve *a,
+                                                                                     const double *direction_a,
+                                                                                     const struct CadaclysmBlacksmithNurbsCurve *b,
+                                                                                     const double *direction_b,
+                                                                                     double tolerance);
+
+/**
  * `solid` cut by the plane through `origin` square to `normal`, as curves in space (Rhino's
  * `Intersection.BrepPlane`): each closed section loop one closed curve, an open sheet's
  * crossing one open curve. A crossing on a line, circle, ellipse or NURBS is that curve
@@ -11859,6 +16958,309 @@ struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_solid_contour_curves(c
                                                                                const double *to,
                                                                                double interval,
                                                                                double tolerance);
+
+/**
+ * `count` curves laid end to end into one chain: in whatever order and direction makes their
+ * ends meet within `tolerance` -- the first keeps its direction, each other is attached at the
+ * end of the chain it meets (the nearest where several do), reversed where it runs the other
+ * way. The curves are copied. Null (and `last_error`) for no curves, an invalid one, and a curve
+ * meeting neither end of the chain (named, with its gap).
+ *
+ * `tolerance` 0 or NaN: the curves' effective tolerance.
+ *
+ * # Safety
+ * `curves` holds `count` live curves.
+ */
+struct CadaclysmBlacksmithCompositeCurve *cadaclysm_blacksmith_composite_curve_new(const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                                                   size_t count,
+                                                                                   double tolerance);
+
+/**
+ * Edges `edges` (`count` of them) of `solid` laid end to end into one chain, as
+ * [`cadaclysm_blacksmith_composite_curve_new`] lays curves: each edge's exact curve over its
+ * range (Fusion's `Path.create` over edges). Null (and `last_error`) for an edge past the end
+ * or with no exact curve, and a gap past `tolerance`.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `edges` holds `count` values.
+ */
+struct CadaclysmBlacksmithCompositeCurve *cadaclysm_blacksmith_composite_curve_from_edges(const struct CadaclysmBlacksmithSolid *solid,
+                                                                                          const uint32_t *edges,
+                                                                                          size_t count,
+                                                                                          double tolerance);
+
+/**
+ * Release `curve`; null is a no-op.
+ *
+ * # Safety
+ * `curve` from this library, not freed before.
+ */
+void cadaclysm_blacksmith_composite_curve_free(struct CadaclysmBlacksmithCompositeCurve *curve);
+
+/**
+ * How many pieces the chain holds; 0 (and `last_error`) for a null chain.
+ *
+ * # Safety
+ * `curve` live or null.
+ */
+uint32_t cadaclysm_blacksmith_composite_curve_piece_count(const struct CadaclysmBlacksmithCompositeCurve *curve);
+
+/**
+ * A copy of piece `i`, running the way the chain does, owned by the caller (free it with
+ * `cadaclysm_blacksmith_nurbs_curve_free`). Null (and `last_error`) for `i` past the count.
+ *
+ * # Safety
+ * `curve` live.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_composite_curve_piece(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                                                 uint32_t i);
+
+/**
+ * The range piece `i` occupies in the chain's parameter, into `out[0..2]`.
+ *
+ * # Safety
+ * `curve` live; `out` two doubles.
+ */
+bool cadaclysm_blacksmith_composite_curve_piece_range(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                      uint32_t i,
+                                                      double *out);
+
+/**
+ * The chain's parameter range, `0` and the pieces' spans summed, into `out[0..2]`.
+ *
+ * # Safety
+ * `curve` live; `out` two doubles.
+ */
+bool cadaclysm_blacksmith_composite_curve_domain(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                 double *out);
+
+/**
+ * Whether the chain's end comes back to its start within the tolerance it was made at. False
+ * (and `last_error`) for a null chain too.
+ *
+ * # Safety
+ * `curve` live or null.
+ */
+bool cadaclysm_blacksmith_composite_curve_is_closed(const struct CadaclysmBlacksmithCompositeCurve *curve);
+
+/**
+ * The point at the chain's parameter `t` (clamped to the domain) into `out[0..3]`.
+ *
+ * # Safety
+ * `curve` live; `out` three doubles.
+ */
+bool cadaclysm_blacksmith_composite_curve_point(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                double t,
+                                                double *out);
+
+/**
+ * The point and its first `order` derivatives (at most 8) with respect to the chain's parameter
+ * at `t`, into `out` (`3 * (order + 1)` doubles): the piece's own, a piece only being shifted
+ * along the chain's parameter. At a joint, the piece starting there.
+ *
+ * # Safety
+ * `curve` live; `out` `3 * (order + 1)` doubles.
+ */
+bool cadaclysm_blacksmith_composite_curve_derivatives(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                      double t,
+                                                      uint32_t order,
+                                                      double *out);
+
+/**
+ * The chain's length into `out`: each piece's at `accuracy` (relative; 0 or NaN the default),
+ * summed, the error estimates summed and `accuracy_met` where every piece met it.
+ *
+ * # Safety
+ * `curve` live; `out` one `CadaclysmBlacksmithLength`.
+ */
+bool cadaclysm_blacksmith_composite_curve_length(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                 double accuracy,
+                                                 struct CadaclysmBlacksmithLength *out);
+
+/**
+ * The nearest point of the chain to `p` (3 doubles), as six doubles into `out`:
+ * `t x y z distance piece`, `t` the chain's parameter and `piece` the piece it lies on (the
+ * earlier on a tie). Returns 1, or -1 (and `last_error`, `out` untouched) for a null chain, `p`
+ * or `out`, or a point not finite.
+ *
+ * # Safety
+ * `curve` live or null; `p` three doubles or null; `out` room for six doubles or null.
+ */
+int32_t cadaclysm_blacksmith_composite_curve_closest_point(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                           const double *p,
+                                                           double *out);
+
+/**
+ * The chain joined into one NURBS curve (Rhino's `JoinCurves` of its pieces): C0 at the
+ * joints, every piece raised to the highest degree among them, exact; its parameter is the
+ * join's, each piece over `[k, k + 1]`. Owned by the caller.
+ *
+ * # Safety
+ * `curve` live.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_composite_curve_to_nurbs(const struct CadaclysmBlacksmithCompositeCurve *curve);
+
+/**
+ * The sweep path the chain runs along, for `cadaclysm_blacksmith_sweep`, `_sweep_open` and
+ * `_pipe`: a straight piece a straight piece of the path, a piece on a circle (within
+ * `tolerance`) an exact arc, and any other piece fitted with 3D biarcs -- pairs of arcs tangent
+ * to each other and to the curve at both ends -- halved until each is within `tolerance`.
+ * Corners are the chain's own (a sweep mitres one between two straight pieces and refuses one
+ * beside a curved piece). Free the path with `cadaclysm_blacksmith_sweep_path_free`.
+ *
+ * `tolerance` 0 or NaN: the tolerance the chain was made at.
+ *
+ * # Safety
+ * `curve` live.
+ */
+struct CadaclysmBlacksmithSweepPath *cadaclysm_blacksmith_sweep_path_along_composite(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                                                     double tolerance);
+
+/**
+ * The chain projected onto faces `faces` (`face_count` of them; every face where 0) of `solid`
+ * (OpenCascade's `BRepAlgo_NormalProjection` and `BRepProj_Projection`): `mode`
+ * `CADACLYSM_BLACKSMITH_PROJECT_NORMAL` along the faces' normals -- each point to its nearest
+ * point on a face's surface, kept within `max_distance` (no limit where not positive) --,
+ * `_ALONG` along the direction `vector` both ways (cylindrical), `_FROM_EYE` along the rays from
+ * the eye at `vector` (conical), beyond the eye. A face receives the stretches whose image lies
+ * inside its trims, cut at its edges; a ray crossing a face twice gives both.
+ *
+ * One curve per stretch, in chain order: each row's `plane` the face it lies on, `exact` 1 onto a
+ * plane (every mode is exact there: the image carried through the control points) and 0
+ * elsewhere (fitted, `error` the largest distance found from the exact image, within
+ * `tolerance`). A chain missing every face gives an empty list. Null (and `last_error`) for an
+ * unknown mode, a `vector` NULL or not finite where the mode needs it, a zero direction, a face
+ * past the end.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `curve`, `solid` live; `faces` `face_count` values or NULL with 0; `vector` three doubles or
+ * NULL. Free the list with `cadaclysm_blacksmith_curve_list_free`.
+ */
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_composite_curve_projected(const struct CadaclysmBlacksmithCompositeCurve *curve,
+                                                                                    const struct CadaclysmBlacksmithSolid *solid,
+                                                                                    const uint32_t *faces,
+                                                                                    size_t face_count,
+                                                                                    uint32_t mode,
+                                                                                    const double *vector,
+                                                                                    double max_distance,
+                                                                                    double tolerance);
+
+/**
+ * `solid` split by the open `sheet` -- flat or curved -- into every piece it cuts the solid
+ * into, side by side in one solid (take them apart with [`cadaclysm_blacksmith_lump_count`]
+ * and [`cadaclysm_blacksmith_lump`]). `extend` true first runs a one-face sheet on past the
+ * solid, so a sheet that stops short still cuts through; false, a sheet that stops inside the
+ * solid cuts only where it goes all the way through. Null and `last_error`
+ * (`split_by_sheet: ...`) for a body that is not closed, a tool that is not an open sheet, a
+ * sheet that cuts nothing through (it misses the solid, only touches it, or stops inside it --
+ * the message says to pass `extend`), a tool face lying on a face of the solid, and pieces
+ * that fail the checks.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solid`, `sheet` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split_by_sheet(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const struct CadaclysmBlacksmithSolid *sheet,
+                                                                     bool extend,
+                                                                     double tolerance);
+
+/**
+ * `sheet` trimmed by the open `tool` (flat or curved): its faces cut where the tool crosses
+ * them, and the pieces on one side of the tool kept -- `side` 1 those in front of the tool's
+ * faces (where their normals point), -1 those behind, 0 those on the side `point` (three
+ * doubles) lies on. `extend` true first runs a one-face tool on past the sheet. Null and
+ * `last_error` (`trim_by_sheet: ...`) for a tool that is not an open sheet, one that cuts
+ * nothing through, nothing on the side kept, a `point` on the tool or missing for side 0.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `sheet`, `tool` live; `point` three doubles or null.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_trim_by_sheet(const struct CadaclysmBlacksmithSolid *sheet,
+                                                                    const struct CadaclysmBlacksmithSolid *tool,
+                                                                    int32_t side,
+                                                                    const double *point,
+                                                                    bool extend,
+                                                                    double tolerance);
+
+/**
+ * `a` and `b` trimmed against each other: `a` keeps `side_a`'s side of `b` (1 front, -1 back,
+ * 0 the side `point_a` lies on), `b` keeps `side_b`'s side of `a`, as
+ * [`cadaclysm_blacksmith_trim_by_sheet`] reads them. Each must cut the other through. The
+ * trimmed `a` goes to `out[0]`, the trimmed `b` to `out[1]`; they meet along the crossing,
+ * each with its own copy of the edge ([`cadaclysm_blacksmith_join_sheets`] sews them). `true`
+ * on success; `false` and `last_error` (`mutual_trim: ...`) otherwise, nothing written.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` live; `point_a`, `point_b` three doubles or null; `out` holds two pointers.
+ */
+bool cadaclysm_blacksmith_mutual_trim(const struct CadaclysmBlacksmithSolid *a,
+                                      const struct CadaclysmBlacksmithSolid *b,
+                                      int32_t side_a,
+                                      const double *point_a,
+                                      int32_t side_b,
+                                      const double *point_b,
+                                      double tolerance,
+                                      struct CadaclysmBlacksmithSolid **out);
+
+/**
+ * `solid` with its faces split where `tool` -- an open sheet, flat or curved, or a closed body
+ * -- crosses them, nothing taken away: one body, closed if it was, its volume unchanged, with
+ * more faces. Each piece keeps the paint and attributes of the face it is a piece of; the
+ * first keeps its id. A stretch the tool leaves hanging inside a face is not laid. Null and
+ * `last_error` (`split_faces_by_sheet: ...`) for a tool that crosses no face all the way, a
+ * tool face lying on a face, and a split that would open the body.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solid`, `tool` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split_faces_by_sheet(const struct CadaclysmBlacksmithSolid *solid,
+                                                                           const struct CadaclysmBlacksmithSolid *tool,
+                                                                           double tolerance);
+
+/**
+ * `solid` with its faces split along the plane through `plane`'s origin square to its z (a
+ * frame, twelve doubles), nothing taken away -- as [`cadaclysm_blacksmith_split_faces_by_sheet`]
+ * (`split_faces_by_plane: ...`).
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `plane` twelve doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split_faces_by_plane(const struct CadaclysmBlacksmithSolid *solid,
+                                                                           const double *plane,
+                                                                           double tolerance);
+
+/**
+ * `a` and `b` imprinted on each other, neither fused into the other: each one's faces split
+ * where the other crosses them, each still the body it was (closed if it was, its volume
+ * unchanged), the two with matching edges along every crossing. Solids and sheets alike. The
+ * imprinted `a` goes to `out[0]`, `b` to `out[1]`. `true` on success; `false` and `last_error`
+ * (`imprint_bodies: ...`) for bodies that do not cross, faces lying on one another, and an
+ * imprint that would change a body; nothing written.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` live; `out` holds two pointers.
+ */
+bool cadaclysm_blacksmith_imprint_bodies(const struct CadaclysmBlacksmithSolid *a,
+                                         const struct CadaclysmBlacksmithSolid *b,
+                                         double tolerance,
+                                         struct CadaclysmBlacksmithSolid **out);
 
 /**
  * `sheet` cut along `curve` and nothing removed: every face comes back in its pieces outside
@@ -12362,14 +17764,17 @@ bool cadaclysm_blacksmith_bounds64(const struct CadaclysmBlacksmithSolid *solid,
                                    double *max);
 
 /**
- * The solid's axis-aligned box, in `double`, at a cost that does not grow with the
- * solid's size: its mesh at a tolerance of a thousandth of its own extent, so the box
- * is inside the exact one and short of it by at most that. What a wrapper's `bounds`
- * reads. [`cadaclysm_blacksmith_bounds`] meshes at a tolerance the caller names --
- * an absolute one, which on a part tens of metres long in millimetres is millions of
- * triangles. Worked out once per solid, and apart from the tessellation `mesh` and
- * `bounds` share: asking it never invalidates their arrays. `false` on a null solid
- * or null output.
+ * The solid's **exact** axis-aligned box, in `double`, with no mesh: the extremes of its
+ * edges and of its curved faces themselves (`cadaclysm_brep::measure::exact_bounds`) --
+ * tight, not padded: a cylinder of radius 3 boxes to exactly ±3. Faces straight along one
+ * parameter (cylinders, cones, extrusions) are boxed by their edges alone, so a part of
+ * such faces costs a walk of its edges. A body with a curved face whose trims cannot be
+ * drawn in its parameters falls back to its mesh at a thousandth of its own extent, whose
+ * box is inside the exact one by at most that. What a wrapper's `bounds` reads.
+ * [`cadaclysm_blacksmith_bounds`] is the box of the tessellation at a tolerance the
+ * caller names (a wrapper's `boundsAt`). Worked out once per solid, and apart from the
+ * tessellation `mesh` and `bounds` share: asking it never invalidates their arrays.
+ * `false` on a null solid or null output.
  *
  * # Safety
  * `solid` live; `min`, `max` three doubles each.
@@ -12515,7 +17920,8 @@ bool cadaclysm_blacksmith_3dm(const struct CadaclysmBlacksmithSolid *const *soli
 /**
  * Release bytes this library handed over as owned ([`cadaclysm_blacksmith_3dm_bytes`],
  * [`cadaclysm_blacksmith_assembly_3dm_bytes`], [`cadaclysm_blacksmith_mesh_file`](crate::cadaclysm_blacksmith_mesh_file),
- * [`cadaclysm_bim_sheet_pdf`](crate::cadaclysm_bim_sheet_pdf), [`cadaclysm_bim_sheets_pdf`](crate::cadaclysm_bim_sheets_pdf)). Null is
+ * [`cadaclysm_bim_sheet_pdf`](crate::cadaclysm_bim_sheet_pdf), [`cadaclysm_bim_sheets_pdf`](crate::cadaclysm_bim_sheets_pdf),
+ * [`cadaclysm_blacksmith_page_pdf`](crate::cadaclysm_blacksmith_page_pdf)). Null is
  * a no-op. `len` must be the
  * length that same call wrote through its own `len` -- the bytes carry no NUL or
  * length of their own to read it back from.
@@ -12842,12 +18248,301 @@ char *cadaclysm_blacksmith_page_svg_text(const struct CadaclysmBlacksmithPage *p
 char *cadaclysm_blacksmith_page_dxf_text(const struct CadaclysmBlacksmithPage *page);
 
 /**
+ * A model view of `count` solids (each where it stands) on the page: their hidden-line
+ * view, its origin -- where the solids' box centre projects -- at `at` on the page. Returns
+ * the view's number (0, 1, ... in the order views are added), which derived views,
+ * breaks, dimensions and hole tables name; -1 and `last_error` on refusal.
+ *
+ * `options_json` (null or empty: the defaults) is one JSON object:
+ * `"view"` `front` (default: looking along +Y, Z up), `back`, `top`, `bottom`, `right`,
+ * `left` or `iso`; or `"direction"` `[x, y, z]` and `"up"` `[x, y, z]`; `"at"` `[x, y]`
+ * (default `[0, 0]`); `"scale"` page units per model unit (default 1); `"hidden"` draw
+ * hidden lines dashed (default false); `"smooth"` draw tangent edges thin (default true);
+ * `"label"` a text under the view; `"tolerance"` model units (default 0: the solids'
+ * effective tolerance). An unknown key is refused naming the known ones.
+ *
+ * The page composes its views on every write: `cadaclysm_blacksmith_page_svg_text`,
+ * `cadaclysm_blacksmith_page_dxf_text` and `cadaclysm_blacksmith_page_entity_count` see
+ * them with every break, dimension and table added since.
+ *
+ * # Safety
+ * `page` null or live; `solids` `count` live solids; `options_json` null or
+ * NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_model_view(struct CadaclysmBlacksmithPage *page,
+                                                 const struct CadaclysmBlacksmithSolid *const *solids,
+                                                 size_t count,
+                                                 const char *options_json);
+
+/**
+ * A view derived from view `parent`, its kind and words one JSON object. Returns the new
+ * view's number; -1 and `last_error` on refusal.
+ *
+ * `"kind"`:
+ * - `projected`: `"side"` `right`, `left`, `above` or `below` -- the parent seen from
+ *   that side (third angle) or the opposite one (`"angle": "first"`), folded, aligned with
+ *   the parent.
+ * - `auxiliary`: `"line"` `[[x, y], [x, y]]` in the parent's view coordinates (an edge
+ *   seen edge-on) and `"side"` `left` (default) or `right` of it: the view looking square
+ *   to the line, folded about it.
+ * - `section`: `"line"` two or more `[x, y]` points in the parent's view coordinates; the
+ *   material on the line's right (looking from its first point) is removed and the view
+ *   looks toward its left, the cut hatched. Two points: a full section; each further
+ *   segment along the first (it cuts) or square to it (a step): stepped and half
+ *   sections. `"aligned": true` with three points (a leg's end, the axis, the other
+ *   leg's end): the second leg turned onto the first (an aligned / revolved section).
+ *   `"letter"` (default `A`), `"hatch"` a pattern (`ANSI31` default, `ANSI37`,
+ *   `ANSI32`/`STEEL`) or a list of them, one a solid; `"uncut"` a list of solid numbers
+ *   drawn whole and unhatched. The parent shows the section line, arrows and letters.
+ * - `detail`: `"centre"` `[x, y]` and `"radius"` in the parent's view coordinates,
+ *   `"letter"` (default `B`): the circle's content enlarged (`"scale"` default twice the
+ *   parent's), the circle and letter on the parent.
+ *
+ * Every kind also takes `"at"` `[x, y]` (default: aligned with the parent, clear of it),
+ * `"distance"` (page units from the parent's origin), `"scale"` (default the parent's),
+ * `"angle"` `third` (default) or `first`, `"hidden"`, `"smooth"`, `"label"`.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_derived_view(struct CadaclysmBlacksmithPage *page,
+                                                   int32_t parent,
+                                                   const char *options_json);
+
+/**
+ * A break on view `view`: the band `"from"` < q < `"to"` along the view's `"axis"` (`x`,
+ * the default, or `y`; view coordinates, model units) left out, `"gap"` page units shown
+ * (default 6), two break lines across it; everything past it moves up. Dimensions keep
+ * their true values. Returns the band's number on that view; -1 and `last_error` for a
+ * band that does not lie across the view or overlaps another.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_view_break(struct CadaclysmBlacksmithPage *page,
+                                                 int32_t view,
+                                                 const char *options_json);
+
+/**
+ * A drawing dimension on view `view`, measured from the exact model in the view's own
+ * coordinates (model units, so the view's scale and breaks never change it). The options
+ * name `"kind"`:
+ *
+ * - `horizontal`, `vertical`, `aligned`: between `"a"` and `"b"`, or the ends of `"edge"`;
+ * - `radius`, `diameter`: of the circular `"edge"`;
+ * - `angular`: at `"vertex"` between the rays to `"a"` and `"b"`, or between two straight
+ *   `"edges"` that share an end;
+ * - `ordinate_x`, `ordinate_y`: feature `"a"` from `"datum"`;
+ * - `auto`: the view's overall extents, its holes grouped by size and their ordinates from
+ *   the view's lower-left corner.
+ *
+ * A point is `[x, y, z]`, `{"point": [x, y, z]}`, `{"vertex": i}` or `{"edge": i, "at":
+ * "start" | "end" | "middle" | "centre"}`; `"solid"` picks which of the view's solids
+ * (default 0). Style: `"offset"` (page units, default 10), `"prefix"`, `"suffix"`, `"text"`
+ * (`<>` stands for the value), `"value"` (shown instead of the measured one; radians for
+ * an angle, still shown in degrees), `"leader_angle"` (radians counter-clockwise from the
+ * view's x, default π/4), `"text_height"` (default 3.5). Returns how many
+ * dimensions were added; -1 and `last_error` for geometry the view sees edge-on.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_dimension(struct CadaclysmBlacksmithPage *page,
+                                                int32_t view,
+                                                const char *options_json);
+
+/**
+ * `sketch`'s dimensional constraints placed on view `view` as drawing dimensions, showing
+ * the constraints' values: distances and lengths aligned (horizontal and vertical ones
+ * along the view's axes where the sketch's axes show that way), radii, diameters and
+ * angles. The sketch lies in the plane through `"origin"` (default the model origin) with
+ * normal `"normal"` (default +Z) and x axis `"x"` (default +X). Driven (reference)
+ * constraints are left out unless `"driven"` is true. Also `"offset"` and `"text_height"`.
+ * Constraints the view sees edge-on are skipped. Returns how many were placed; -1 and
+ * `last_error` for a bad view, sketch or option.
+ *
+ * # Safety
+ * `page` and `sketch` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_sketch_dimensions(struct CadaclysmBlacksmithPage *page,
+                                                        int32_t view,
+                                                        const struct CadaclysmBlacksmithSketch *sketch,
+                                                        const char *options_json);
+
+/**
+ * A hole table for view `view`: the holes of its solids seen end-on (found by
+ * recognition: through, blind and counterbored), tagged A1, A2, ... on the view
+ * (`"tags"`, default true), positioned from `"datum"` (a model point; default the view's
+ * lower-left corner) and listed TAG, X, Y, SIZE -- `Ø6 THRU`, `Ø6 ↓10`,
+ * `Ø11 ↓3, Ø6.6 THRU` -- grouped by size. `"at"` `[x, y]` places the table's top-left
+ * corner (default right of the view); `"text_height"` default 2.5. Returns how many
+ * holes it lists (a view that sees none adds no table and returns 0); -1 and `last_error`
+ * for a bad view or option.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_hole_table(struct CadaclysmBlacksmithPage *page,
+                                                 int32_t view,
+                                                 const char *options_json);
+
+/**
+ * The page's views, dimensions and tables as one JSON object: `"views"` (each `index`,
+ * `kind`, `parent`, `label`, `letter`, `scale`, `paper` `[x0, y0, x1, y1]`, `direction`,
+ * `up`, `lines`, `hatches`, `hatch_area` in model units squared), `"dimensions"` (each
+ * `view`, `kind`, `value` -- model units, radians for an angle -- and `text`, an
+ * angle's in degrees as `45°`) and
+ * `"tables"` (each `view` and `rows`, the first the header), `"paper"` (null, or `size`,
+ * `width`, `height` mm and the resolved title-block `fields`), `"annotations"` (each `kind`,
+ * `view` -- null loose -- and `text`), `"balloons"` (each `item` and `view`) and `"layers"`
+ * (each `name`, `colour` `[r, g, b]`, `weight` mm or null, `linetype`). Owned: release it with
+ * `cadaclysm_blacksmith_string_free`. Null and `last_error` for a null page.
+ *
+ * # Safety
+ * `page` null or live.
+ */
+char *cadaclysm_blacksmith_page_info_json(const struct CadaclysmBlacksmithPage *page);
+
+/**
+ * Gives the page a sheet of paper (drawing completion spec, Ruling P1), replacing any it
+ * had: `"size"` `iso-a0` ... `iso-a4`, `ansi-a` ... `ansi-e` or `[width, height]` mm (default
+ * `iso-a3`), `"orientation"` `landscape` (default) or `portrait`, `"margin"` a number or
+ * `[left, right, top, bottom]` mm (default ISO 5457's 20, 10, 10, 10), `"border"` (default
+ * true), `"zones"` true (ISO 5457, about 50 mm each), false or `[columns, rows]`,
+ * `"projection"` `first` or `third` (default), `"title_block"` true (default: the built-in
+ * ISO 7200 layout), false, or `{"template": "iso" | {"width", "height", "cells": [{"x", "y",
+ * "w", "h", "label", "field", "size"}]}, "fields": {...}}`. The paper's bottom-left corner is
+ * the page origin; the sizes are mm, converted for a page in other units. The title block's
+ * fields fill from the first model view's first solid -- `title` from its `name` or
+ * `description`, `number` from `part_number`, `material`, `revision`, `author`, `date`,
+ * `company`, and `mass` from its `mass` or its volume and its material's density -- with
+ * `scale` from the model views and `sheet` `1 / 1`; the caller's `fields` win. With paper,
+ * SVG and PDF are the paper's size. False and `last_error` for a bad option.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+bool cadaclysm_blacksmith_page_set_paper(struct CadaclysmBlacksmithPage *page,
+                                         const char *options_json);
+
+/**
+ * Defines or restyles layer `"name"` (Ruling P13): `"colour"` `[r, g, b]` (0 to 1) or a
+ * colour index 1 to 255, `"weight"` mm, `"linetype"` `continuous`, `hidden`, `center` or
+ * `phantom`. A built-in layer (`visible`, `hidden`, `annotation`, `dimensions`,
+ * `centre_line`, ...) restyled this way keeps its new style: the page makes its own layers
+ * only where missing. SVG, DXF and PDF all draw it. False and `last_error` for a bad name or
+ * option.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+bool cadaclysm_blacksmith_page_set_layer(struct CadaclysmBlacksmithPage *page,
+                                         const char *options_json);
+
+/**
+ * Annotations on view `view`, or loose on the sheet with `view` -1 (Rulings P7-P10).
+ * `"kind"`: `note` (`"text"` or `"lines"`, leaders `"leader"`/`"leaders"`, `"end"` `arrow` or
+ * `dot`), `balloon` (`"item"`), `gdt` (`"characteristic"` -- straightness, flatness,
+ * circularity, cylindricity, profile_line, profile_surface, angularity, perpendicularity,
+ * parallelism, position, concentricity, symmetry, circular_runout, total_runout --
+ * `"tolerance"`, `"diameter"`, `"modifier"` `M`/`L`, up to three `"datums"`), `datum`
+ * (`"letter"`, `"leader"` the feature), `surface_finish` (`"process"` `any`, `removal` or
+ * `no_removal`, `"ra"` or `"text"`, `"angle"` radians, `"leader"` the tip), `centre_marks` /
+ * `centre_lines` (every circle the view sees end-on / cylinder side-on; `"arcs"`, `"size"`,
+ * `"extension"`), `centre_mark` (`"edge"`, or `"centre"` and `"radius"`), `centre_line`
+ * (`"a"`, `"b"`), `pmi` (the view's solids' PMI, `"items"` to pick some). On a view a point
+ * is a model reference -- `[x, y, z]`, `{"point"}`, `{"vertex"}`, `{"face"}`, `{"edge",
+ * "at"}` (with `"solid"`) -- and follows the view's breaks; loose, a paper `[x, y]`.
+ * `"at"` is where the label goes on paper (default a little up and right of the leader).
+ * Also `"layer"` and `"text_height"` (3.5). Returns how many annotations were added; -1 and
+ * `last_error` for a bad view or option.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_annotation(struct CadaclysmBlacksmithPage *page,
+                                                 int32_t view,
+                                                 const char *options_json);
+
+/**
+ * A table on the sheet (Ruling P11): `"kind"` `revision` (REV, DESCRIPTION, DATE, BY from
+ * `"rows"`, each `{"rev", "description", "date", "by"}` or a list; placed in the frame's
+ * top-right corner) or `general` (default; `"rows"`, the first the header). `"at"` the
+ * top-left corner on paper; `"text_height"` default 2.5. Returns its row count, the header
+ * not counted; -1 and `last_error` for a bad option, or no `"at"` on a page with neither
+ * paper nor views.
+ *
+ * # Safety
+ * `page` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_table(struct CadaclysmBlacksmithPage *page,
+                                            const char *options_json);
+
+/**
+ * A parts list from `assembly`'s bill of materials (Rulings P11, P12): ITEM, QTY and the
+ * `"columns"` (property keys, default `part_number`, `name`, `material`), `"mode"` (`parts`
+ * default, `top`, `indented`) and `"group_by"` as `assembly_bom` takes them; placed above the
+ * title block (without paper, right of the views) or at `"at"`; `"text_height"` 2.5.
+ * `"balloons"` a view number: a balloon on that view for each row one of its solids matches
+ * (by its properties, or by `"group_by"`), numbered with the row's item, on a ring outside
+ * the view (`"balloon_height"` 3.5, `"layer"`). Returns the row count; -1 and `last_error`
+ * for a bad option or BOM.
+ *
+ * # Safety
+ * `page` and `assembly` null or live; `options_json` null or NUL-terminated.
+ */
+int32_t cadaclysm_blacksmith_page_add_parts_list(struct CadaclysmBlacksmithPage *page,
+                                                 const struct CadaclysmBlacksmithAssembly *assembly,
+                                                 const char *options_json);
+
+/**
+ * The page as a one-page PDF (Ruling P5): the paper's size when it has paper, else its
+ * extents and a 10 mm margin; each layer an optional content group with its colour, weight
+ * and linetype; text in Helvetica. The bytes are owned, their count written through `len`:
+ * release them with `cadaclysm_blacksmith_bytes_free`, passing that `len` back. Null and
+ * `last_error` for a null page or `len`.
+ *
+ * # Safety
+ * `page` null or live; `len` a writable `size_t`.
+ */
+uint8_t *cadaclysm_blacksmith_page_pdf(const struct CadaclysmBlacksmithPage *page, size_t *len);
+
+/**
+ * `count` pages as one PDF, a page each in order (Ruling P6): each title block's `sheet`
+ * reads `n / count` unless its own fields set it. Owned bytes as
+ * `cadaclysm_blacksmith_page_pdf`'s. Null and `last_error` for a null `len`, no pages or a
+ * null page.
+ *
+ * # Safety
+ * `pages` null or `count` live page pointers; `len` a writable `size_t`.
+ */
+uint8_t *cadaclysm_blacksmith_pages_pdf(const struct CadaclysmBlacksmithPage *const *pages,
+                                        size_t count,
+                                        size_t *len);
+
+/**
  * Release a page. Null is a no-op.
  *
  * # Safety
  * `page` must have come from this library and not have been freed already.
  */
 void cadaclysm_blacksmith_page_free(struct CadaclysmBlacksmithPage *page);
+
+/**
+ * An SVG file's closed shapes as profiles: its paths (lines, cubic and quadratic Beziers and
+ * elliptical arcs, absolute and relative), rectangles (rounded too), circles, ellipses and
+ * polygons, each with the transforms of its groups, every curve exact (an arc as rational
+ * quadratic pieces), y flipped so the drawing reads upright -- chained and nested as
+ * `cadaclysm_blacksmith_dxf_profiles` does, in the file's user units. `tolerance` 0 or NaN:
+ * the effective tolerance over the drawing's extents. Free the list with
+ * `cadaclysm_blacksmith_profile_list_free`. Null and `last_error` for null or non-UTF-8 text,
+ * text with no `<svg>` element, a path or transform that cannot be read.
+ *
+ * # Safety
+ * `text` null or NUL-terminated.
+ */
+struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_svg_profiles(const char *text,
+                                                                         double tolerance);
 
 /**
  * A DXF file's closed loops as profiles: its lines, arcs, circles, ellipses, polylines
@@ -12865,6 +18560,591 @@ void cadaclysm_blacksmith_page_free(struct CadaclysmBlacksmithPage *page);
  */
 struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_dxf_profiles(const char *text,
                                                                          double tolerance);
+
+/**
+ * `solid` with edge `edge` (an index into the list `cadaclysm_blacksmith_edge` walks, as
+ * `cadaclysm_blacksmith_fillet` takes) split at each of the `count` `fractions` of its length,
+ * measured from the start of its `cadaclysm_blacksmith_edge_curve` range (where
+ * `cadaclysm_blacksmith_edge_point_at_length` measures from): one edge more per fraction, the
+ * pieces each an edge of their own (a line's or a circle's too), every face as it was --
+ * same surfaces, order, area, colours and marks. Where the edge already ran through a vertex
+ * its pieces there come apart too (a primitive's rim is two half circles, so one fraction
+ * gives three arcs). The fractions may come in any order.
+ *
+ * Null and `last_error` (starting `split_edge: `) for a null solid, an edge past the end, no
+ * fractions, a fraction not finite or not strictly between 0 and 1 or given twice, an edge
+ * whose uses carry no edge id to cut by (some readers' edges), and a point the edge's own
+ * points do not reach.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `fractions` `count` doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split_edge(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 uint32_t edge,
+                                                                 const double *fractions,
+                                                                 size_t count,
+                                                                 double tolerance);
+
+/**
+ * `solid`'s isoclines against the pull `direction` (3 doubles, normalised here) at the draft
+ * angle `angle` (radians, inside (-pi/2, pi/2)): the curves on its faces where the draft
+ * angle `asin(n . d)` is `angle` (Onshape's isoclines), trimmed to their faces, each curve's
+ * `plane` in `cadaclysm_blacksmith_curve_list_info` the face it lies on. Exact circles and
+ * lines on spheres, cylinders and cones (`exact` 1); a cubic fitted at `tolerance` through
+ * the traced points elsewhere (`error` its fit error). An angle of 0 is the silhouette seen
+ * along `direction`. A face leaning at `angle` all over (a plane) gives no curve -- the whole
+ * face is not a curve -- and a body with none gives an empty list.
+ *
+ * Null and `last_error` (starting `isoclines: `) for a null solid or direction, a direction
+ * zero or not finite, and an angle not finite or not inside (-pi/2, pi/2).
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `direction` three doubles. Free the list with `cadaclysm_blacksmith_curve_list_free`.
+ */
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_isoclines(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const double *direction,
+                                                                    double angle,
+                                                                    double tolerance);
+
+/**
+ * `solid` with its faces split along its isoclines against `direction` (3 doubles) at the
+ * draft angle `angle` (radians), as `cadaclysm_blacksmith_isoclines` traces them: every face
+ * the curve crosses cut into the part leaning more than `angle` and the part leaning less,
+ * the body still one closed body. Every piece keeps the colour and marks of the face it is a
+ * piece of, as `cadaclysm_blacksmith_split_faces` gives them (`split_along_silhouette` is this
+ * at 0).
+ *
+ * Null and `last_error` (starting `split_along_isocline: `) for what
+ * `cadaclysm_blacksmith_isoclines` refuses, isoclines crossing no face, and a split the
+ * imprint cannot make.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `direction` three doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split_along_isocline(const struct CadaclysmBlacksmithSolid *solid,
+                                                                           const double *direction,
+                                                                           double angle,
+                                                                           double tolerance);
+
+/**
+ * The whole of `solid` drafted about a planar parting line (Onshape's body draft): the
+ * `count` parting edges `edges` (indices as `cadaclysm_blacksmith_fillet` takes) must lie in
+ * one plane square to `pull` (3 doubles); every wall -- every face but the planes square to
+ * the pull -- is turned about that plane, those above it (along `+pull`) to `above` against
+ * `+pull` and those below to `below` against `-pull` (radians, inside (-pi/2, pi/2)), so for
+ * positive angles both sides narrow away from the parting line and the part leaves a
+ * two-part mould. A parting line round the body's bottom drafts every wall one way, to
+ * `above`. Walls may be planes, and cylinders and cones running along the pull, as
+ * `cadaclysm_blacksmith_draft_two_sided` drafts them. The faces are coloured by where they
+ * lie, as a boolean's are.
+ *
+ * Null and `last_error` (starting `body_draft: `) for a null solid, edges or pull, no parting
+ * edges, an edge the solid does not have, parting edges not in one plane square to the pull
+ * (a stepped or slanted parting line, which is not drafted), a pull zero or not finite, an
+ * angle outside (-pi/2, pi/2), a wall that is a sphere, torus or free-form surface or a
+ * cylinder or cone across the pull (named by its face), and what
+ * `cadaclysm_blacksmith_draft_two_sided` refuses.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `edges` `count` indices; `pull` three doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_body_draft(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 const uint32_t *edges,
+                                                                 size_t count,
+                                                                 const double *pull,
+                                                                 double above,
+                                                                 double below,
+                                                                 double tolerance);
+
+/**
+ * `solid` with datum `label` (capital letters: `"A"`, `"AB"`) on face `face`, tracked if
+ * it was not. Null and `last_error` past the faces, for a label not capital letters, and
+ * for a letter the solid's datums already use.
+ *
+ * # Safety
+ * `solid` live; `label` a NUL-terminated UTF-8 string.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_datum(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 uint32_t face,
+                                                                 const char *label);
+
+/**
+ * `solid` with a dimension of class `type` (a size: `"diameter"`, `"radius"`,
+ * `"thickness"`, `"angular_size"`, ...; a location: `"linear_distance"`,
+ * `"angular_location"`, ...) on faces `faces` and edges `edges` (edge-table indices),
+ * nominal `value` with the signed deviations `lower` and `upper` (NaN: no bound) --
+ * lengths in the solid's units, an angular class's in radians. A location's first
+ * `origin_count` targets (faces, then edges) are its origin, side 0, the rest side 1; 0
+ * leaves every target side 0, as a size's are. Tracks the solid. Null and `last_error`
+ * for an unknown class, no target, a face or edge past the solid's, an `origin_count`
+ * past the targets or given for a size, a value not finite or negative, `lower` above
+ * `upper`.
+ *
+ * # Safety
+ * `solid` live; `type` a NUL-terminated string; `faces` `face_count` indices and `edges`
+ * `edge_count` (either null with a count of 0).
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_dimension(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const char *type_name,
+                                                                     const uint32_t *faces,
+                                                                     size_t face_count,
+                                                                     const uint32_t *edges,
+                                                                     size_t edge_count,
+                                                                     size_t origin_count,
+                                                                     double value,
+                                                                     double lower,
+                                                                     double upper);
+
+/**
+ * `solid` with a geometric tolerance of class `type` (`"flatness"`, `"position"`,
+ * `"perpendicularity"`, `"surface_profile"`, ...) on faces `faces` and edges `edges`: zone
+ * `value` in the solid's units, its datum reference frame `datums` comma-joined in
+ * compartment order (`"A,B,C"`; a common datum `"A-B"`; a reference's modifiers in
+ * parentheses, `"A(M),B"`; null or `""` for none), and its `modifiers` comma-joined
+ * (`"M"`, `"diameter_zone,M"`; null or `""` for none). Tracks the solid. Null and
+ * `last_error` for an unknown class, no target, a face or edge past the solid's, a datum
+ * letter the solid defines no datum for, a blank modifier, a zone not finite or negative.
+ *
+ * # Safety
+ * `solid` live; `type` a NUL-terminated string, `datums` and `modifiers` null or one;
+ * `faces` `face_count` indices and `edges` `edge_count`.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_tolerance(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const char *type_name,
+                                                                     const uint32_t *faces,
+                                                                     size_t face_count,
+                                                                     const uint32_t *edges,
+                                                                     size_t edge_count,
+                                                                     double value,
+                                                                     const char *datums,
+                                                                     const char *modifiers);
+
+/**
+ * `solid` with a note saying `text` on faces `faces` and edges `edges`; with neither, on
+ * the solid as a whole. Tracks the solid. Null and `last_error` for a blank text and a
+ * face or edge past the solid's.
+ *
+ * # Safety
+ * `solid` live; `text` a NUL-terminated string; `faces` `face_count` indices and `edges`
+ * `edge_count`.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_note(const struct CadaclysmBlacksmithSolid *solid,
+                                                                const uint32_t *faces,
+                                                                size_t face_count,
+                                                                const uint32_t *edges,
+                                                                size_t edge_count,
+                                                                const char *text);
+
+/**
+ * `solid` without PMI item `index`. Null and `last_error` past the items, and for a datum
+ * a tolerance of the solid still names (remove the tolerance first).
+ *
+ * # Safety
+ * `solid` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_without_pmi(const struct CadaclysmBlacksmithSolid *solid,
+                                                                  uint32_t index);
+
+/**
+ * `solid` with tolerance `index`'s zone held per unit (`Solid::with_pmi_unit`): per unit
+ * length where `area` is null or `""`, else per unit area -- `"square"` (`size` its side),
+ * `"rectangular"` (`size` by `second`) or `"circular"` (`size` its diameter) -- in the
+ * solid's units; `size` NaN makes the zone the whole feature's again, `second` NaN for
+ * none. How a wrapper's `Solid.from_node` carries a file's per-unit tolerance after
+ * [`cadaclysm_blacksmith_with_pmi_item`]. Null and `last_error`: an item past the solid's
+ * or not a tolerance, an unknown area, a size not finite and positive, a `second` for
+ * anything but a rectangle or none for one.
+ *
+ * # Safety
+ * `solid` live; `area` null or NUL-terminated.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_pmi_unit(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    uint32_t index,
+                                                                    const char *area,
+                                                                    double size,
+                                                                    double second);
+
+/**
+ * `solid` with one PMI item of the file its body came from: how a wrapper's
+ * `Solid.from_node` keeps the file's PMI across the two libraries, a field at a time.
+ * `kind` is the reader's word (`cadaclysm_pmi_kind_name`: `"datum"`, `"tolerance"`, ...);
+ * `type`, `name`, `label`, `text` and `fit` the reader's strings (null for `""`);
+ * `value`, `lower` and `upper` its numbers (NaN for none); `modifiers` comma-joined and
+ * `datums` comma-joined with each datum's modifiers in parentheses (`"A(M),B"`), null or
+ * `""` for none. `targets` holds `target_count` triples (element kind, index, side) as
+ * the reader's `cadaclysm_pmi_target` gives them for the node: a face by its index in the
+ * node's B-rep -- this solid's own order, as `from_brep` keeps it -- and an edge by the
+ * B-rep's id, taken here to the edge table's row.
+ *
+ * The item is the file's, so nothing is refused but a malformed call: a target past the
+ * solid (a face it does not have, an edge id no row holds) is dropped, and the item with
+ * it when none is left, and a datum whose letter the solid already has is dropped too --
+ * the solid comes back unchanged then, as a new handle. Tracks the solid. Null and
+ * `last_error` for an unknown kind, an element kind past 2 or a side past 1, a null
+ * `targets` with a positive count, a string not UTF-8.
+ *
+ * # Safety
+ * `solid` live; each string null or NUL-terminated; `targets` null or `3 * target_count`
+ * readable `uint32_t`s.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_pmi_item(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const char *kind,
+                                                                    const char *type_name,
+                                                                    const char *name,
+                                                                    const char *label,
+                                                                    const char *text,
+                                                                    double value,
+                                                                    double lower,
+                                                                    double upper,
+                                                                    const char *fit,
+                                                                    const char *modifiers,
+                                                                    const char *datums,
+                                                                    const uint32_t *targets,
+                                                                    size_t target_count);
+
+/**
+ * `solid` with a saved view added after its others: a camera named `name` (null for
+ * `""`) in the solid's own frame and units, given as the 14 doubles of `camera` -- the
+ * eye (x, y, z), the direction it looks in (x, y, z), up (x, y, z), the view-plane
+ * distance, the view window's width and height, the front and back clipping distances
+ * from the eye (NaN where the view does not clip) -- the reader's
+ * `cadaclysm_pmi_view_camera` row; `perspective` for a central projection; `plane_count`
+ * section planes in `planes`, six doubles each (a point on the plane, its normal: the
+ * model is kept on the side the normal points away from); and the `item_count` items it
+ * shows, as indices into the solid's PMI (`cadaclysm_blacksmith_pmi_*`). How a wrapper's
+ * `Solid.from_node` keeps a file's views after its items. Written to STEP as an AP242
+ * saved view. Tracks the solid. Null and `last_error`: a null `camera`, a null array
+ * with a positive count, a name not UTF-8 or holding a NUL, a number not finite, a zero
+ * direction, up or normal, up along the direction, a negative view-plane distance or
+ * window side, an item past the solid's.
+ *
+ * # Safety
+ * `solid` live; `name` null or NUL-terminated; `camera` null or 14 readable doubles;
+ * `planes` null or `6 * plane_count` readable doubles; `items` null or `item_count`
+ * readable `uint32_t`s.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_with_pmi_view(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const char *name,
+                                                                    const double *camera,
+                                                                    bool perspective,
+                                                                    const double *planes,
+                                                                    size_t plane_count,
+                                                                    const uint32_t *items,
+                                                                    size_t item_count);
+
+/**
+ * `solid` without saved view `index`. Null and `last_error` past the views.
+ *
+ * # Safety
+ * `solid` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_without_pmi_view(const struct CadaclysmBlacksmithSolid *solid,
+                                                                       uint32_t index);
+
+/**
+ * How many PMI items the solid carries. 0 for none and for a null solid.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_count(const struct CadaclysmBlacksmithSolid *solid);
+
+/**
+ * What item `item` is, a [`CadaclysmBlacksmithPmiKind`] value, or -1 past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+int32_t cadaclysm_blacksmith_pmi_kind(const struct CadaclysmBlacksmithSolid *solid, uint32_t item);
+
+/**
+ * What item `item` is as the lower-case word every wrapper uses (`"datum"`,
+ * `"dimension"`, `"tolerance"`, `"note"`, ...). Null past the end. Static.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_kind_name(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t item);
+
+/**
+ * A tolerance's or a dimension's class (`"flatness"`, `"diameter"`), `""` for the other
+ * kinds. Null past the end. Borrowed from the solid's handle.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_type(const struct CadaclysmBlacksmithSolid *solid,
+                                          uint32_t item);
+
+/**
+ * The item's name (a file's own; `""` for an authored item). Null past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_name(const struct CadaclysmBlacksmithSolid *solid,
+                                          uint32_t item);
+
+/**
+ * A datum's letter, `""` for the other kinds. Null past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_label(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t item);
+
+/**
+ * A note's text, `""` where there is none. Null past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_text(const struct CadaclysmBlacksmithSolid *solid,
+                                          uint32_t item);
+
+/**
+ * The item as a drawing writes it, in UTF-8 with the standard symbols (a feature control
+ * frame, a dimension's text, a datum's letter, a note's text): the reader's
+ * `cadaclysm_pmi_callout`, built from the same fields. Null past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_callout(const struct CadaclysmBlacksmithSolid *solid,
+                                             uint32_t item);
+
+/**
+ * A dimension's nominal or a tolerance's zone (radians for an angular dimension). NaN
+ * where there is none, and past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+double cadaclysm_blacksmith_pmi_value(const struct CadaclysmBlacksmithSolid *solid, uint32_t item);
+
+/**
+ * A dimension's lower deviation, signed. NaN where there is none, and past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+double cadaclysm_blacksmith_pmi_lower(const struct CadaclysmBlacksmithSolid *solid, uint32_t item);
+
+/**
+ * A dimension's upper deviation, signed. NaN where there is none, and past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+double cadaclysm_blacksmith_pmi_upper(const struct CadaclysmBlacksmithSolid *solid, uint32_t item);
+
+/**
+ * A dimension's limits-and-fits class (`"H7"`), `""` where it has none. Null past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_fit(const struct CadaclysmBlacksmithSolid *solid,
+                                         uint32_t item);
+
+/**
+ * A per-unit tolerance's unit, in the solid's units: the length its zone holds over, or a
+ * unit area's side or diameter. NaN for none, and past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+double cadaclysm_blacksmith_pmi_unit_size(const struct CadaclysmBlacksmithSolid *solid,
+                                          uint32_t item);
+
+/**
+ * A rectangular unit area's second side; NaN otherwise, and past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+double cadaclysm_blacksmith_pmi_unit_second_size(const struct CadaclysmBlacksmithSolid *solid,
+                                                 uint32_t item);
+
+/**
+ * A per-unit tolerance's unit area: `"square"`, `"rectangular"` or `"circular"`; `""`
+ * for a unit length or no unit. Null past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_unit_area(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t item);
+
+/**
+ * How many modifiers the item has. 0 past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_modifier_count(const struct CadaclysmBlacksmithSolid *solid,
+                                                 uint32_t item);
+
+/**
+ * One modifier (`"M"`, `"diameter_zone"`, ...). Null past either end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_modifier(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t item,
+                                              uint32_t modifier);
+
+/**
+ * How many datums a tolerance's datum reference frame has, in compartment order. 0 for
+ * the other kinds, and past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_datum_count(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t item);
+
+/**
+ * One datum of the frame: its letter (`"A"`), or a common datum's (`"A-B"`). Null past
+ * either end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_datum_label(const struct CadaclysmBlacksmithSolid *solid,
+                                                 uint32_t item,
+                                                 uint32_t datum);
+
+/**
+ * That datum's modifiers, comma-joined (`"M"`, `"M,P"`), `""` where it has none. Null
+ * past either end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_datum_modifiers(const struct CadaclysmBlacksmithSolid *solid,
+                                                     uint32_t item,
+                                                     uint32_t datum);
+
+/**
+ * How many elements the item annotates now. 0 past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_target_count(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t item);
+
+/**
+ * One element the item annotates, faces first then edges, each once: writes its kind (a
+ * [`CadaclysmBlacksmithPmiElement`] value), its index -- a face's among the solid's
+ * faces, an edge's in the edge table, 0 for the body -- and its side (0, or 1 for a
+ * location dimension's second side). Returns true; false past either end, with every
+ * out-parameter set to `CADACLYSM_BLACKSMITH_NONE`. Any out-parameter may be null.
+ *
+ * # Safety
+ * `solid` null or live; each out-parameter null or a writable `uint32_t`.
+ */
+bool cadaclysm_blacksmith_pmi_target(const struct CadaclysmBlacksmithSolid *solid,
+                                     uint32_t item,
+                                     uint32_t target,
+                                     uint32_t *element_kind,
+                                     uint32_t *index,
+                                     uint32_t *side);
+
+/**
+ * How many saved views the solid carries (`cadaclysm_blacksmith_with_pmi_view`, or a
+ * file's through `Solid.from_node`). 0 for none and for a null solid.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_view_count(const struct CadaclysmBlacksmithSolid *solid);
+
+/**
+ * A saved view's name, `""` for none. Null past the end. Borrowed from the solid's
+ * handle.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+const char *cadaclysm_blacksmith_pmi_view_name(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t view_index);
+
+/**
+ * A saved view's camera, as the 14 doubles `cadaclysm_blacksmith_with_pmi_view` takes,
+ * written to `out`, in the solid's own frame and units. Returns true; false past the end,
+ * writing nothing.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or room for 14 doubles.
+ */
+bool cadaclysm_blacksmith_pmi_view_camera(const struct CadaclysmBlacksmithSolid *solid,
+                                          uint32_t view_index,
+                                          double *out);
+
+/**
+ * 1 for a saved view with a perspective (central) projection, 0 for a parallel one, -1
+ * past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+int32_t cadaclysm_blacksmith_pmi_view_perspective(const struct CadaclysmBlacksmithSolid *solid,
+                                                  uint32_t view_index);
+
+/**
+ * How many items a saved view shows. 0 past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_view_item_count(const struct CadaclysmBlacksmithSolid *solid,
+                                                  uint32_t view_index);
+
+/**
+ * One item a saved view shows, as the index `cadaclysm_blacksmith_pmi_kind` and the
+ * other item calls take; ascending. `CADACLYSM_BLACKSMITH_NONE` past either end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_view_item(const struct CadaclysmBlacksmithSolid *solid,
+                                            uint32_t view_index,
+                                            uint32_t item);
+
+/**
+ * How many section planes a saved view cuts the model with. 0 past the end.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_pmi_view_clip_plane_count(const struct CadaclysmBlacksmithSolid *solid,
+                                                        uint32_t view_index);
+
+/**
+ * One of a saved view's section planes, as 6 doubles written to `out`: a point on the
+ * plane, then its unit normal, in the solid's own frame. The view keeps the model on the
+ * side the normal points away from. Returns true; false past either end, writing nothing.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or room for 6 doubles.
+ */
+bool cadaclysm_blacksmith_pmi_view_clip_plane(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t view_index,
+                                              uint32_t plane,
+                                              double *out);
 
 /**
  * A rectangle `w` by `h` centred on the origin. Null (and `last_error`) unless
@@ -13260,6 +19540,18 @@ uint32_t cadaclysm_blacksmith_profile_bezier_count(const struct CadaclysmBlacksm
 bool cadaclysm_blacksmith_profile_beziers(const struct CadaclysmBlacksmithProfile *profile,
                                           const double *frame,
                                           double *out);
+
+/**
+ * For each Bézier [`cadaclysm_blacksmith_profile_beziers`] writes for `profile`, the
+ * index of the segment it came from -- the outline's segments from 0, then each hole's,
+ * numbered on -- into `out`, sized from [`cadaclysm_blacksmith_profile_bezier_count`].
+ * `false` and `last_error` for a null argument.
+ *
+ * # Safety
+ * `profile` live; `out` `bezier_count` u32s.
+ */
+bool cadaclysm_blacksmith_profile_bezier_segments(const struct CadaclysmBlacksmithProfile *profile,
+                                                  uint32_t *out);
 
 /**
  * The closed loops among `count` profiles (`pieces`), each read by its outline's
@@ -13840,7 +20132,7 @@ struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_with_seam(const 
 
 /**
  * Faces in the solid's own order; indices into this are what
- * [`cadaclysm_blacksmith_select_face`] returns and `shell` takes.
+ * [`cadaclysm_blacksmith_query_faces`] returns and `shell` takes.
  *
  * # Safety
  * `solid` live.
@@ -13848,25 +20140,10 @@ struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_with_seam(const 
 uint32_t cadaclysm_blacksmith_face_count(const struct CadaclysmBlacksmithSolid *solid);
 
 /**
- * The face a selector picks, or `CADACLYSM_BLACKSMITH_NONE` (and `last_error`)
- * if none does. `kind` 0 = the face furthest along axis `index` (0 x, 1 y, 2 z);
- * 1 = furthest against it; 2 = the face whose outward normal is nearest the
- * direction in `v` (three doubles, need not be unit); 3 = the face at `index`.
- * `v` is read only for kind 2, `index` only for kinds 0, 1 and 3.
- *
- * # Safety
- * `solid` live; `v` three doubles when `kind` is 2.
- */
-uint32_t cadaclysm_blacksmith_select_face(const struct CadaclysmBlacksmithSolid *solid,
-                                          uint32_t kind,
-                                          const double *v,
-                                          uint32_t index);
-
-/**
- * The workplane on a face, twelve doubles into `out`: origin at the face's
+ * The frame on a face, twelve doubles into `out`: origin at the face's
  * boundary centroid, z its outward normal, x world X laid onto the face
- * (world Y on a face facing close to X) -- what `Workplane::workplane`
- * adopts. `false` if the face's boundary or normal cannot be read.
+ * (world Y on a face facing close to X) -- the frame to build the next
+ * feature on. `false if the face's boundary or normal cannot be read.
  *
  * # Safety
  * `solid` live; `out` twelve doubles.
@@ -14169,6 +20446,66 @@ uint32_t cadaclysm_blacksmith_unpaired_edges(const struct CadaclysmBlacksmithSol
  * `solid` live; `out` eight `uint32_t`.
  */
 bool cadaclysm_blacksmith_manifold(const struct CadaclysmBlacksmithSolid *solid, uint32_t *out);
+
+/**
+ * The faces a faces query picks, as ascending ids into `out` (room for `face_count`
+ * `uint32_t`s). `query` is UTF-8 JSON whose root is `{"faces": [...steps]}`. Returns how many
+ * ids were written (0 or more), or -1 on a refusal (negative: test `< 0`), with `last_error` set
+ * (starting `query_faces: `) and `out` untouched, for a null solid, query or `out`, invalid
+ * UTF-8, invalid JSON or query, or a query of another entity kind.
+ *
+ * # Safety
+ * `solid` null or live; `query` null or a NUL-terminated string; `out` null or room for
+ * `face_count` `uint32_t`s.
+ */
+int32_t cadaclysm_blacksmith_query_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                         const char *query,
+                                         uint32_t *out);
+
+/**
+ * The edges an edges query picks, as ascending ids into `out` (room for `edge_count`
+ * `uint32_t`s). `query` is UTF-8 JSON whose root is `{"edges": [...steps]}`. Returns how many
+ * ids were written (0 or more), or -1 on a refusal (negative: test `< 0`), with `last_error` set
+ * (starting `query_edges: `) and `out` untouched, for a null solid, query or `out`, invalid
+ * UTF-8, invalid JSON or query, or a query of another entity kind.
+ *
+ * # Safety
+ * `solid` null or live; `query` null or a NUL-terminated string; `out` null or room for
+ * `edge_count` `uint32_t`s.
+ */
+int32_t cadaclysm_blacksmith_query_edges(const struct CadaclysmBlacksmithSolid *solid,
+                                         const char *query,
+                                         uint32_t *out);
+
+/**
+ * The vertices a vertices query picks, as ascending ids into `out` (room for `vertex_count`
+ * `uint32_t`s). `query` is UTF-8 JSON whose root is `{"vertices": [...steps]}`. Returns how many
+ * ids were written (0 or more), or -1 on a refusal (negative: test `< 0`), with `last_error` set
+ * (starting `query_vertices: `) and `out` untouched, for a null solid, query or `out`, invalid
+ * UTF-8, invalid JSON or query, or a query of another entity kind.
+ *
+ * # Safety
+ * `solid` null or live; `query` null or a NUL-terminated string; `out` null or room for
+ * `vertex_count` `uint32_t`s.
+ */
+int32_t cadaclysm_blacksmith_query_vertices(const struct CadaclysmBlacksmithSolid *solid,
+                                            const char *query,
+                                            uint32_t *out);
+
+/**
+ * Face `face` of `solid`'s area and area centroid, five doubles into `out`: the area, the
+ * centroid's x y z, and a bound on the distance from that centroid to the true one. `accuracy` is
+ * relative to the area and the face's size (0 or less: the default, as `cadaclysm_blacksmith_face_area`
+ * takes it). `false` and `last_error` (starting `face_area_properties: `), `out` untouched, for a
+ * null solid or `out`, a face past the end, or an accuracy that is a NaN or infinite.
+ *
+ * # Safety
+ * `solid` live; `out` five doubles.
+ */
+bool cadaclysm_blacksmith_face_area_properties(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t face,
+                                               double accuracy,
+                                               double *out);
 
 /**
  * A set from flat rings: `ring_count` rings of `ring_sizes[r]` points each, read from `xy`, in
@@ -14501,6 +20838,20 @@ struct CadaclysmBlacksmithPolygonSet *cadaclysm_blacksmith_profile_polygon_set(c
 struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_polygon_set_profiles(const struct CadaclysmBlacksmithPolygonSet *set);
 
 /**
+ * `cadaclysm_blacksmith_polygon_set_profiles` with the arcs found again: each run of three or
+ * more sides whose corners lie on one circle within `arc_tolerance` (a buffer's round ends and
+ * joins, a ring sampled from a circle) becomes one exact arc through the run's ends, so an
+ * extrusion has one cylinder face where it had a wall a side. A polygon whose arcs would make
+ * its loops cross keeps its sides. 0 finds no arcs. Null and `last_error`
+ * (`polygon_set_profiles_arcs: ...`) for a null set or a tolerance negative or not finite.
+ *
+ * # Safety
+ * `set` live. Free the list with `cadaclysm_blacksmith_profile_list_free`.
+ */
+struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_polygon_set_profiles_arcs(const struct CadaclysmBlacksmithPolygonSet *set,
+                                                                                      double arc_tolerance);
+
+/**
  * Free polylines. Null is a no-op.
  *
  * # Safety
@@ -14767,6 +21118,84 @@ bool cadaclysm_blacksmith_rtree_pairs_at(const struct CadaclysmBlacksmithRTreePa
 void cadaclysm_blacksmith_rtree_pairs_free(struct CadaclysmBlacksmithRTreePairs *pairs);
 
 /**
+ * `solid` with every NURBS face and edge curve outside the caps refitted within them (OCCT's
+ * `ShapeCustom_BSplineRestriction`): a degree no higher than `max_degree` (`0`: no cap), no
+ * more than `max_segments` spans either way (`0`: no cap), and `continuity` (0 C0, 1 C1, 2 C2)
+ * at every interior knot, each refit within `tolerance` of the old geometry (NaN or not
+ * positive: `1e-4` of the body's diagonal). The domain is kept, so every trim still reads its
+ * face; a surface or curve no fit within the caps brings within the tolerance is left and
+ * counted as refused. Colours and name kept. The report (five doubles, see
+ * [`CADACLYSM_BLACKSMITH_RESTRICT_REPORT`]) to `report_out` when it is not NULL. NULL and
+ * `last_error` for a continuity past 2 or a degree cap not above it.
+ *
+ * # Safety
+ * `solid` a live solid or NULL; `report_out` five writable doubles or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_restrict_bsplines(const struct CadaclysmBlacksmithSolid *solid,
+                                                                              uint32_t max_degree,
+                                                                              uint32_t max_segments,
+                                                                              uint32_t continuity,
+                                                                              double tolerance,
+                                                                              double *report_out);
+
+/**
+ * `solid` with every cylinder, cone, sphere and torus rewritten as the exact surface of
+ * revolution it is (OCCT's `ShapeCustom_ConvertToRevolution`) -- a line or an arc spun about
+ * the axis, the parameters kept so no trim changes -- colours and name kept; how many surfaces
+ * were converted to `converted_out` when it is not NULL.
+ * [`cadaclysm_blacksmith_recognized`](crate::cadaclysm_blacksmith_recognized) takes them back
+ * (`ShapeCustom_SweptToElementary`).
+ *
+ * # Safety
+ * `solid` a live solid or NULL; `converted_out` one writable `uint32_t` or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_convert_to_revolution(const struct CadaclysmBlacksmithSolid *solid,
+                                                                                  uint32_t *converted_out);
+
+/**
+ * `solid` through a healing pipeline (OCCT's `ShapeProcess`): `steps` is JSON, a list of
+ * steps or `{"name": ..., "steps": [...]}`, each step `{"op": ..., "name"?: ..., parameters}`
+ * with `op` one of `sew` (`tolerance`, `vertex`), `heal` (`tolerance`, `edges`, `faces`,
+ * `holes`), `recognize` (`tolerance`), `convert_to_nurbs` (`level`: `"procedural"`,
+ * `"analytic"`, `"all"`), `convert_to_revolution`, `restrict_bsplines` (`max_degree`,
+ * `max_segments`, `continuity`, `tolerance`), run in order. The per-step report -- a JSON
+ * list, one object a step: `op`, `name` where given, `changed` and the operator's own figures
+ * -- to `report_out` when it is not NULL, owned: free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free). NULL and
+ * `last_error` naming the step for JSON that does not parse, an unknown operator or parameter,
+ * a value of the wrong kind, or a step that refuses (a conversion with no exact form); nothing
+ * is written to `report_out` then.
+ *
+ * # Safety
+ * `solid` a live solid or NULL; `steps` NUL-terminated UTF-8 or NULL; `report_out` one
+ * writable `char *` or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_process(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const char *steps,
+                                                                    char **report_out);
+
+/**
+ * `solid` placed by `matrix` (16 doubles, row-major, bottom row `0 0 0 1`) made rigid (OCCT's
+ * `BRepTools_PurgeLocations`): the part of `matrix` that scales, shears or mirrors baked into
+ * the returned solid's geometry, and the proper rigid rest (a rotation with no reflection, and
+ * the translation) written to `rigid_out` (16 doubles, row-major) -- placing the result by
+ * `rigid_out` is placing `solid` by `matrix`. A uniform scale or a mirror keeps every surface's
+ * kind; a non-uniform scale or a shear turns the curved ones into their exact NURBS, and the
+ * trims it lost to `inexact_out` when it is not NULL (as
+ * [`cadaclysm_blacksmith_solid_transform`](crate::cadaclysm_blacksmith_solid_transform) counts
+ * them). A rigid right-handed `matrix` comes back as itself and the solid unchanged. NULL and
+ * `last_error` for a singular, non-finite or non-affine matrix.
+ *
+ * # Safety
+ * `solid` a live solid or NULL; `matrix` 16 doubles; `rigid_out` 16 writable doubles or NULL;
+ * `inexact_out` one writable `uint32_t` or NULL.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_purge_placement(const struct CadaclysmBlacksmithSolid *solid,
+                                                                            const double *matrix,
+                                                                            double *rigid_out,
+                                                                            uint32_t *inexact_out);
+
+/**
  * The default rule for sheet `thickness` thick into `out`: bend radius the thickness,
  * K-factor 0.44, rectangular bend reliefs, round corner reliefs, every size from the
  * thickness. `false` and `last_error` (starting `sheet_rule_default: `), `out` untouched,
@@ -15004,6 +21433,130 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sheet_chamfer(const struct
                                                                     double tolerance);
 
 /**
+ * A jog on flat broad face `face` along the line through two points (`line`, six doubles):
+ * the material beyond the line (away from the part's largest face) set `offset` off the
+ * wall -- towards the side `face` looks to when positive -- by two bends of the rule's
+ * radius turned `angle` (0: a right angle; at most a right angle) and back. `dimension`
+ * (`CADACLYSM_BLACKSMITH_JOG_*`) says what the offset measures. With `fixed_length` the far
+ * wall's end stays where it was, seen square to the wall, and the flat grows by what the
+ * jog takes; otherwise the flat keeps its length. Null and `last_error` (starting
+ * `sheet_jog: `) for a face that is not a flat broad face, a bend, a hole or a form in the
+ * jog, and an offset less than the two bends need.
+ *
+ * # Safety
+ * `solid` live; `line` six doubles; `rule` one rule.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sheet_jog(const struct CadaclysmBlacksmithSolid *solid,
+                                                                uint32_t face,
+                                                                const double *line,
+                                                                double offset,
+                                                                double angle,
+                                                                uint32_t dimension,
+                                                                bool fixed_length,
+                                                                const struct CadaclysmBlacksmithSheetRule *rule,
+                                                                double tolerance);
+
+/**
+ * Closed corners: where two right-angle flanges off one wall meet square, each flange's
+ * wall runs on along its edge to meet the other as `closure` says
+ * (`CADACLYSM_BLACKSMITH_CLOSURE_*`), `gap` apart (0: the rule's miter gap). With `count`
+ * 0 every such corner is closed, the earlier bend's flange the first wall; otherwise only
+ * the corners of the flanges whose broad faces are among the `count` at `faces`, each
+ * listed flange the first wall. Null and `last_error` (starting `sheet_close_corners: `)
+ * for no corner to close, a flange that carries further bends, and walls that would run
+ * into each other.
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices; `rule` one rule.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sheet_close_corners(const struct CadaclysmBlacksmithSolid *solid,
+                                                                          const uint32_t *faces,
+                                                                          size_t count,
+                                                                          uint32_t closure,
+                                                                          double gap,
+                                                                          const struct CadaclysmBlacksmithSheetRule *rule,
+                                                                          double tolerance);
+
+/**
+ * A formed feature from the library (`kind`, `CADACLYSM_BLACKSMITH_FORM_*`) pressed into
+ * flat broad face `face`, centred at `point` (three doubles), its length along `direction`
+ * (three doubles, in the face's plane). `length`: a louvre's, an emboss's and a lance's
+ * length, a rib's straight run (unused by a dimple); `width`: across (a dimple's diameter, a
+ * rib's chord); `depth`: how far it stands out of the face (> 0) or into it (< 0), at least
+ * the thickness for a louvre, an emboss and a lance; `radius`: an emboss's corner radius
+ * (0 square) or a lance's leg run (0: the depth). The form unfolds with its wall and the
+ * flat pattern draws its footprint. Null and `last_error` (starting `sheet_form: `) for a
+ * face that is not a flat broad face, a size the sheet cannot make, and a form that crosses
+ * a bend, a hole, the outline or another form.
+ *
+ * # Safety
+ * `solid` live; `point` and `direction` three doubles each; `rule` one rule.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sheet_form(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 uint32_t face,
+                                                                 const double *point,
+                                                                 const double *direction,
+                                                                 uint32_t kind,
+                                                                 double length,
+                                                                 double width,
+                                                                 double depth,
+                                                                 double radius,
+                                                                 const struct CadaclysmBlacksmithSheetRule *rule,
+                                                                 double tolerance);
+
+/**
+ * Gussets pressed across a bend from its outside: `face` either face of the bend (a cylinder
+ * `sheet_info` lists); the first gusset centred `at` along the bend's centre line from its
+ * start (as `sheet_info`'s bend line runs), then `count - 1` more `spacing` apart. `width`:
+ * the crest's width along the bend (a flat web's at its inner face, a rounded crest's
+ * diameter), more than twice the thickness; `depth`: how far the web's outer face stands in
+ * from the outer virtual sharp (where the two walls' outer faces meet), along the bend's
+ * bisector; `draft`: the side walls' lean out, radians in [0, pi/4), a flat gusset only;
+ * `rounded`: a half-round crest across the bend rather than a flat web. The part stays sheet
+ * metal; its flat pattern keeps the plain blank and outlines each gusset
+ * (`CADACLYSM_BLACKSMITH_FORM_GUSSET`). Null and `last_error` (starting `sheet_gusset: `) for
+ * a face that is no bend's, a bend of a half turn or more, a gusset too shallow to push the
+ * bend in, legs that leave the walls, one past the bend's end, and overlapping gussets.
+ *
+ * # Safety
+ * `solid` live; `rule` one rule.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sheet_gusset(const struct CadaclysmBlacksmithSolid *solid,
+                                                                   uint32_t face,
+                                                                   double at,
+                                                                   double width,
+                                                                   double depth,
+                                                                   double draft,
+                                                                   bool rounded,
+                                                                   uint32_t count,
+                                                                   double spacing,
+                                                                   const struct CadaclysmBlacksmithSheetRule *rule,
+                                                                   double tolerance);
+
+/**
+ * A form punched by a tool body: `tool`, a closed solid placed against flat broad face
+ * `face` and standing out of it (on the side the face looks to), presses the sheet into its
+ * own shape -- inside the tool's footprint the face follows the tool's surface and the
+ * sheet's other side runs the thickness in from it. `removal`: `count` planar faces of the
+ * tool where the formed sheet is opened (0 for none). The form refolds with the part, comes
+ * back from an unfold and is outlined in the flat pattern (`CADACLYSM_BLACKSMITH_FORM_PUNCH`
+ * where it has a face the library never makes). Null and `last_error` (starting
+ * `sheet_punch: `) for a face that is not a flat broad face, a tool that does not stand on
+ * it or cannot be shrunk by the thickness, a removal face out of range or not planar, and a
+ * form that crosses a bend, a hole, the outline or another form.
+ *
+ * # Safety
+ * `solid` and `tool` live; `removal` `count` indices; `rule` one rule.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sheet_punch(const struct CadaclysmBlacksmithSolid *solid,
+                                                                  uint32_t face,
+                                                                  const struct CadaclysmBlacksmithSolid *tool,
+                                                                  const uint32_t *removal,
+                                                                  size_t count,
+                                                                  const struct CadaclysmBlacksmithSheetRule *rule,
+                                                                  double tolerance);
+
+/**
  * Whether `solid` is sheet metal: two broad sides of constant thickness, flat faces and
  * cylindrical bends, side faces one thickness wide. `false` for null.
  *
@@ -15066,6 +21619,101 @@ struct CadaclysmBlacksmithFlatPattern *cadaclysm_blacksmith_flat_pattern(const s
                                                                          double tolerance);
 
 /**
+ * [`cadaclysm_blacksmith_flat_pattern`] with a bend table deciding each bend's K-factor and
+ * per-bend overrides winning over it. `bend_table`: null for none, else the table's CSV or
+ * JSON text (see [`cadaclysm_blacksmith_bend_table_kind`]); `overrides`: `count` bends' own
+ * values (0 for none). No table and no overrides lay exactly what `flat_pattern` lays. Null
+ * and `last_error` (starting `flat_pattern_with: `) for what `flat_pattern` refuses, a table
+ * that does not read, a bend the table does not cover (its thickness, radius or angle past
+ * what it lists), an override face out of range or kind not 0..2, and a value that puts a
+ * bend's neutral layer outside the sheet.
+ *
+ * # Safety
+ * `solid` live; `rule` one rule; `bend_table` null or a NUL-terminated UTF-8 string;
+ * `overrides` `count` overrides. Free the result with `cadaclysm_blacksmith_flat_pattern_free`.
+ */
+struct CadaclysmBlacksmithFlatPattern *cadaclysm_blacksmith_flat_pattern_with(const struct CadaclysmBlacksmithSolid *solid,
+                                                                              uint32_t fixed_face,
+                                                                              const struct CadaclysmBlacksmithSheetRule *rule,
+                                                                              const char *bend_table,
+                                                                              const struct CadaclysmBlacksmithBendOverride *overrides,
+                                                                              size_t count,
+                                                                              double tolerance);
+
+/**
+ * The kind of bend table `table` holds, read from its CSV or JSON text:
+ * `CADACLYSM_BLACKSMITH_BEND_ALLOWANCE`, `_DEDUCTION` or `_K_FACTOR`, or -1 and
+ * `last_error` (starting `bend_table_kind: `) where it does not read.
+ *
+ * The table: a header row naming the columns, then a row per entry (commas, semicolons or
+ * tabs; `#` comments). Columns `thickness`, `radius` (the inner radius), `angle` (radians;
+ * or `angle_deg` in degrees; optional in a K-factor table) and one value column named
+ * `allowance`, `deduction` or `k_factor`. JSON: `{"kind": "deduction", "rows": [...]}`, each
+ * row an object keyed as the columns (the value as `value` or its kind's name) or an array
+ * `[thickness, radius, angle, value]`. A lookup interpolates linearly over thickness, radius
+ * and angle (below the smallest angle listed a bend keeps that angle's K-factor) and refuses
+ * past what the table lists.
+ *
+ * # Safety
+ * `table` a NUL-terminated UTF-8 string.
+ */
+int32_t cadaclysm_blacksmith_bend_table_kind(const char *table);
+
+/**
+ * What bend table `table` (as [`cadaclysm_blacksmith_bend_table_kind`] reads it) gives a bend
+ * turned `angle` (radians, either sign) at inner `radius` in sheet `thickness` thick, into
+ * `out`: the allowance, the deduction and the K-factor. `false` and `last_error` (starting
+ * `bend_table_lookup: `), `out` untouched, for a null input, a table that does not read, a
+ * bend past what it lists and a value that puts the neutral layer outside the sheet.
+ *
+ * # Safety
+ * `table` a NUL-terminated UTF-8 string; `out` three doubles.
+ */
+bool cadaclysm_blacksmith_bend_table_lookup(const char *table,
+                                            double thickness,
+                                            double radius,
+                                            double angle,
+                                            double *out);
+
+/**
+ * How many gauges gauge table `table` lists, or -1 and `last_error` (starting
+ * `gauge_count: `) where it does not read. `table`: a built-in material -- `"steel"`
+ * (Manufacturers' Standard Gauge, bend radius `T`, K 0.44), `"stainless"` (US Standard,
+ * radius `T`, K 0.45) or `"aluminium"` / `"aluminum"` (Brown & Sharpe, radius `1.5 T`, K
+ * 0.43), each gauges 3 to 30 in millimetres -- or a table's CSV (columns `gauge`,
+ * `thickness`, optional `bend_radius` and `k_factor`; `# material: ...` names it) or JSON
+ * (`{"material": ..., "gauges": [...]}`).
+ *
+ * # Safety
+ * `table` a NUL-terminated UTF-8 string.
+ */
+int32_t cadaclysm_blacksmith_gauge_count(const char *table);
+
+/**
+ * The name of gauge `index` of `table` (as [`cadaclysm_blacksmith_gauge_count`] reads it),
+ * owned: free it with `cadaclysm_blacksmith_string_free`. Null and `last_error` (starting
+ * `gauge_name: `) where the table does not read or `index` is out of range.
+ *
+ * # Safety
+ * `table` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_gauge_name(const char *table, uint32_t index);
+
+/**
+ * The rule for gauge `gauge` of `table` (as [`cadaclysm_blacksmith_gauge_count`] reads it)
+ * into `out`: the gauge's thickness, bend radius and K-factor, the rest the default rule's
+ * ([`cadaclysm_blacksmith_sheet_rule_default`]). `"16"`, `"16ga"` and `"16 gauge"` name the
+ * same gauge. `false` and `last_error` (starting `gauge_rule: `), `out` untouched, for a
+ * null input, a table that does not read and a gauge it does not list.
+ *
+ * # Safety
+ * `table` and `gauge` NUL-terminated UTF-8 strings; `out` one `CadaclysmBlacksmithSheetRule`.
+ */
+bool cadaclysm_blacksmith_gauge_rule(const char *table,
+                                     const char *gauge,
+                                     struct CadaclysmBlacksmithSheetRule *out);
+
+/**
  * The flat body: the outline extruded the thickness down from the frame. A new solid; null
  * (and `last_error`) for null.
  *
@@ -15073,6 +21721,21 @@ struct CadaclysmBlacksmithFlatPattern *cadaclysm_blacksmith_flat_pattern(const s
  * `fp` live.
  */
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_flat_pattern_body(const struct CadaclysmBlacksmithFlatPattern *fp);
+
+/**
+ * The flat blank with formed features left standing on it -- the forms marked
+ * non-flattening: `forms` lists `count` indices of the flat pattern's forms (0 for every
+ * form but the gussets). A new solid; the flat pattern's own body stays the plain blank. Null and
+ * `last_error` (starting `flat_pattern_formed_body: `) for a null input, an index out of
+ * range and a gusset (it crosses a bend and cannot stand on the flat).
+ *
+ * # Safety
+ * `fp` live; `forms` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_flat_pattern_formed_body(const struct CadaclysmBlacksmithFlatPattern *fp,
+                                                                               const uint32_t *forms,
+                                                                               size_t count,
+                                                                               double tolerance);
 
 /**
  * The flat's outline, in the frame's plane. A new profile; null (and `last_error`) for null.
@@ -15130,6 +21793,66 @@ uint32_t cadaclysm_blacksmith_flat_pattern_fold_bend_count(const struct Cadaclys
 bool cadaclysm_blacksmith_flat_pattern_fold_bend(const struct CadaclysmBlacksmithFlatPattern *fp,
                                                  uint32_t i,
                                                  struct CadaclysmBlacksmithBend *out);
+
+/**
+ * How many formed features the flat pattern draws. 0 (and `last_error`) for null.
+ *
+ * # Safety
+ * `fp` live.
+ */
+uint32_t cadaclysm_blacksmith_flat_pattern_form_count(const struct CadaclysmBlacksmithFlatPattern *fp);
+
+/**
+ * Formed feature `i` into `out`. `false` (and `last_error`, `out` untouched) for a null
+ * input or `i` out of range.
+ *
+ * # Safety
+ * `fp` live; `out` one `CadaclysmBlacksmithFlatForm`.
+ */
+bool cadaclysm_blacksmith_flat_pattern_form(const struct CadaclysmBlacksmithFlatPattern *fp,
+                                            uint32_t i,
+                                            struct CadaclysmBlacksmithFlatForm *out);
+
+/**
+ * How many points formed feature `i`'s footprint has (a closed ring, the first not
+ * repeated). 0 (and `last_error`) for a null input or `i` out of range.
+ *
+ * # Safety
+ * `fp` live.
+ */
+uint32_t cadaclysm_blacksmith_flat_pattern_form_point_count(const struct CadaclysmBlacksmithFlatPattern *fp,
+                                                            uint32_t i);
+
+/**
+ * Formed feature `i`'s footprint seen from the flat's top into `out` (x, y a point), in the
+ * flat's plane. `false` (and `last_error`, `out` untouched) for a null input or `i` out of
+ * range.
+ *
+ * # Safety
+ * `fp` live; `out` room for twice `flat_pattern_form_point_count` doubles.
+ */
+bool cadaclysm_blacksmith_flat_pattern_form_outline(const struct CadaclysmBlacksmithFlatPattern *fp,
+                                                    uint32_t i,
+                                                    double *out);
+
+/**
+ * The flat pattern trimmed for the blank, as a new flat pattern: a corner relief (`relief`,
+ * `CADACLYSM_BLACKSMITH_CORNER_*`, `relief_size` across, 0 the rule's corner size) cut
+ * wherever two bend zones end at a corner, and every convex corner between two straight
+ * sides off the bend zones broken (`corner_break`, `CADACLYSM_BLACKSMITH_BREAK_*`,
+ * `break_size` the radius or the chamfer's leg). The bends, the forms and the folded part
+ * are kept. Null and `last_error` (starting `flat_pattern_trim: `) for a null input, a code
+ * out of range and a size not positive.
+ *
+ * # Safety
+ * `fp` live. Free the result with `cadaclysm_blacksmith_flat_pattern_free`.
+ */
+struct CadaclysmBlacksmithFlatPattern *cadaclysm_blacksmith_flat_pattern_trim(const struct CadaclysmBlacksmithFlatPattern *fp,
+                                                                              uint32_t relief,
+                                                                              double relief_size,
+                                                                              uint32_t corner_break,
+                                                                              double break_size,
+                                                                              double tolerance);
 
 /**
  * The flat pattern alone on a page in `units` (as `cadaclysm_blacksmith_page_new`), as DXF
@@ -15451,12 +22174,50 @@ uint32_t cadaclysm_blacksmith_sketch_add_nurbs(struct CadaclysmBlacksmithSketch 
  * # Safety
  * `s` must be a live sketch; `count` null or writable.
  */
-const uint32_t *cadaclysm_blacksmith_sketch_add_rect(struct CadaclysmBlacksmithSketch *s,
-                                                     double x0,
-                                                     double y0,
-                                                     double x1,
-                                                     double y1,
-                                                     size_t *count);
+const uint32_t *cadaclysm_blacksmith_sketch_add_rect_at(struct CadaclysmBlacksmithSketch *s,
+                                                        double x0,
+                                                        double y0,
+                                                        double x1,
+                                                        double y1,
+                                                        size_t *count);
+
+/**
+ * A circle of radius `r` (positive, finite) about a new point at (`cx`, `cy`): 2 ids,
+ * `[centre, circle]`; borrowed, `count` set to 2. Null on failure; the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_circle_at(struct CadaclysmBlacksmithSketch *s,
+                                                          double cx,
+                                                          double cy,
+                                                          double r,
+                                                          size_t *count);
+
+/**
+ * A counter-clockwise arc about a new point at (`cx`, `cy`) from a new point at (`sx`,
+ * `sy`) to a new point at (`ex`, `ey`); the ends need not be equidistant yet, the solver
+ * makes them so. 4 ids, `[centre, start, end, arc]`; borrowed, `count` set to 4. Null on
+ * failure (a point not finite, two points at one place); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_arc_at(struct CadaclysmBlacksmithSketch *s,
+                                                       double cx,
+                                                       double cy,
+                                                       double sx,
+                                                       double sy,
+                                                       double ex,
+                                                       double ey,
+                                                       size_t *count);
 
 /**
  * A regular polygon of `sides` (3 to 1024) about (`cx`, `cy`), corner 0 at (`vx`,
@@ -15471,13 +22232,13 @@ const uint32_t *cadaclysm_blacksmith_sketch_add_rect(struct CadaclysmBlacksmithS
  * # Safety
  * `s` must be a live sketch; `count` null or writable.
  */
-const uint32_t *cadaclysm_blacksmith_sketch_add_polygon(struct CadaclysmBlacksmithSketch *s,
-                                                        double cx,
-                                                        double cy,
-                                                        double vx,
-                                                        double vy,
-                                                        uint32_t sides,
-                                                        size_t *count);
+const uint32_t *cadaclysm_blacksmith_sketch_add_polygon_at(struct CadaclysmBlacksmithSketch *s,
+                                                           double cx,
+                                                           double cy,
+                                                           double vx,
+                                                           double vy,
+                                                           uint32_t sides,
+                                                           size_t *count);
 
 /**
  * Cuts the corner where the lines `a` and `b` meet with a new line, `da` along `a`
@@ -15519,6 +22280,32 @@ const uint32_t *cadaclysm_blacksmith_sketch_chamfer_angle(struct CadaclysmBlacks
                                                           double da,
                                                           double angle,
                                                           size_t *count);
+
+/**
+ * Rounds the corner where the lines `a` and `b` meet with an arc of `radius` tangent
+ * to both: each line is trimmed back to its tangent point, the arc runs between them,
+ * TANGENT constraints hold it at both joints and a driving RADIUS dimension sizes it;
+ * the old corner point stays on both lines' extensions as the virtual sharp.
+ * `radius_expr` (null or empty for the number `radius`) is an `"=expression"` the
+ * radius dimension holds, evaluated again before every solve. 8 ids, `[arc, point_a,
+ * point_b, centre, corner, tangent_a, tangent_b, radius_dimension]`; borrowed, `count`
+ * set to 8. Null on failure (a radius whose tangent points would not fall inside both
+ * lines, parallel lines, lines that do not meet, a tangent held at that corner, ...);
+ * the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `radius_expr` null or a NUL-terminated UTF-8 string;
+ * `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_fillet(struct CadaclysmBlacksmithSketch *s,
+                                                   uint32_t a,
+                                                   uint32_t b,
+                                                   double radius,
+                                                   const char *radius_expr,
+                                                   size_t *count);
 
 /**
  * Copies the `n` entities in `ids` into an `n1` by `n2` grid (both counts include the
@@ -15569,6 +22356,171 @@ const uint32_t *cadaclysm_blacksmith_sketch_pattern_circular(struct CadaclysmBla
                                                              uint32_t count,
                                                              double step,
                                                              size_t *out_count);
+
+/**
+ * As [`cadaclysm_blacksmith_sketch_add_polygon_at`], with `sides_expr` (null or empty for the
+ * number `sides`) an `"=expression"` (the `=` optional) for the side count, evaluated again
+ * before every solve: a change rebuilds the corners and sides. The polygon is kept as a
+ * feature. The list is `[feature, centre, circumcircle, incircle, corners..., sides...]`
+ * (the side count is `(count - 4) / 2`); borrowed, `count` set. Null on failure; the
+ * sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `sides_expr` null or a NUL-terminated UTF-8 string; `count`
+ * null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_polygon_at_expr(struct CadaclysmBlacksmithSketch *s,
+                                                                double cx,
+                                                                double cy,
+                                                                double vx,
+                                                                double vy,
+                                                                uint32_t sides,
+                                                                const char *sides_expr,
+                                                                size_t *count);
+
+/**
+ * As [`cadaclysm_blacksmith_sketch_pattern_rectangular`], with `n1_expr` and `n2_expr` (null
+ * or empty for the numbers `n1`, `n2`) `"=expression"`s for the counts, evaluated again
+ * before every solve: a change rebuilds the copies. The pattern is kept as a feature. The
+ * list is the same with the feature id first: `[feature, k, m, s, d, copies...,
+ * steps..., dimensions...]`; borrowed, `count` set. Null on failure; the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `ids` must hold `n` ids; `n1_expr`, `n2_expr` null or
+ * NUL-terminated UTF-8 strings; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_pattern_rectangular_expr(struct CadaclysmBlacksmithSketch *s,
+                                                                     const uint32_t *ids,
+                                                                     size_t n,
+                                                                     double d1x,
+                                                                     double d1y,
+                                                                     uint32_t n1,
+                                                                     const char *n1_expr,
+                                                                     double d2x,
+                                                                     double d2y,
+                                                                     uint32_t n2,
+                                                                     const char *n2_expr,
+                                                                     size_t *count);
+
+/**
+ * As [`cadaclysm_blacksmith_sketch_pattern_circular`], with `count_expr` (null or empty for
+ * the number `count`) an `"=expression"` for the count and `step_expr` (null or empty for
+ * `step` radians) one for the step, in radians, which the angle dimension then holds:
+ * `"=deg(360) / holes"` (or `"=2 * pi / holes"`) keeps the copies spread round the full
+ * circle as `holes` changes. Both are evaluated again before every solve; a count change
+ * rebuilds the copies. The pattern is kept as a feature. The list is `[feature, k, m, s, d, copies..., steps...,
+ * dimensions...]`; borrowed, `out_count` set. Null on failure; the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `ids` must hold `n` ids; `count_expr`, `step_expr` null or
+ * NUL-terminated UTF-8 strings; `out_count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_pattern_circular_expr(struct CadaclysmBlacksmithSketch *s,
+                                                                  const uint32_t *ids,
+                                                                  size_t n,
+                                                                  uint32_t centre,
+                                                                  uint32_t count,
+                                                                  const char *count_expr,
+                                                                  double step,
+                                                                  const char *step_expr,
+                                                                  size_t *out_count);
+
+/**
+ * Every live feature's id (the patterns and polygons the `_expr` verbs and their plain
+ * forms made, those not dissolved by a removal), in the order they were made; borrowed,
+ * `count` set. Null on failure.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_features(struct CadaclysmBlacksmithSketch *s,
+                                                     size_t *count);
+
+/**
+ * A feature's kind (`CADACLYSM_BLACKSMITH_SKETCH_FEATURE_*`); `CADACLYSM_BLACKSMITH_NONE`
+ * with the reason for an unknown id.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+uint32_t cadaclysm_blacksmith_sketch_feature_kind(const struct CadaclysmBlacksmithSketch *s,
+                                                  uint32_t feature);
+
+/**
+ * A feature as it is now (its copies, corners and sides follow its counts), in its `_expr`
+ * verb's list: a pattern's `[feature, k, m, s, d, copies..., steps..., dimensions...]`, a
+ * polygon's `[feature, centre, circumcircle, incircle, corners..., sides...]`; borrowed,
+ * `count` set. Null on failure.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_feature_ids(struct CadaclysmBlacksmithSketch *s,
+                                                        uint32_t feature,
+                                                        size_t *count);
+
+/**
+ * A feature's count now: `which` 0 (a circular pattern's instances, a polygon's sides, a
+ * rectangular pattern's `n1`) or 1 (a rectangular pattern's `n2`).
+ * `CADACLYSM_BLACKSMITH_NONE` with the reason for an unknown feature or count.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+uint32_t cadaclysm_blacksmith_sketch_count(const struct CadaclysmBlacksmithSketch *s,
+                                           uint32_t feature,
+                                           uint32_t which);
+
+/**
+ * A count's expression, without its `=`, owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null with
+ * no error when the count is a number; null with the reason for an unknown feature or
+ * count.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_count_expression(const struct CadaclysmBlacksmithSketch *s,
+                                                   uint32_t feature,
+                                                   uint32_t which);
+
+/**
+ * Sets a feature's count (`which` as [`cadaclysm_blacksmith_sketch_count`]) and re-solves:
+ * with `expression` null (or empty) to the number `value`, else to that expression's text
+ * (`=` optional; `value` is not read). A change rebuilds the copies: those past the new
+ * count go with their constraints (the ones added to them by hand too), new ones are held
+ * as the verb holds them, and their ids are new (read them with
+ * [`cadaclysm_blacksmith_sketch_feature_ids`]). `report` gets `{status, iterations,
+ * max_residual}`. False on failure (a count out of range or not whole, an unknown name, a
+ * copy point another entity uses): nothing changes.
+ *
+ * # Safety
+ * `s` must be a live sketch; `expression` null or a NUL-terminated UTF-8 string; `report`
+ * room for 3 doubles.
+ */
+bool cadaclysm_blacksmith_sketch_set_count(struct CadaclysmBlacksmithSketch *s,
+                                           uint32_t feature,
+                                           uint32_t which,
+                                           uint32_t value,
+                                           const char *expression,
+                                           double *report);
 
 /**
  * Mirrors the `n` entities in `ids` across the line `line`: each point reflected (a
@@ -15927,6 +22879,132 @@ bool cadaclysm_blacksmith_sketch_set_driving(struct CadaclysmBlacksmithSketch *s
 double cadaclysm_blacksmith_sketch_measure(const struct CadaclysmBlacksmithSketch *s, uint32_t id);
 
 /**
+ * Names the dimension `id` so expressions can read it; `name` null (or empty) takes
+ * its name away. A name is an identifier, not a unit or a function name, unique among
+ * the sketch's dimensions and parameters; a name an expression reads is changed with
+ * [`cadaclysm_blacksmith_sketch_rename`]. False on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `name` null or a NUL-terminated UTF-8 string.
+ */
+bool cadaclysm_blacksmith_sketch_set_dimension_name(struct CadaclysmBlacksmithSketch *s,
+                                                    uint32_t id,
+                                                    const char *name);
+
+/**
+ * The name of the dimension `id`, owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null
+ * with no error when it has none or is not a dimension; null with the reason for an
+ * unknown id.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_dimension_name(const struct CadaclysmBlacksmithSketch *s,
+                                                 uint32_t id);
+
+/**
+ * Gives the driving dimension `id` an expression and re-solves: `text` in the
+ * sketch's units (an angle in radians: `deg(30)` or `30 deg` for degrees), the leading `=`
+ * optional, reading sketch parameters and named dimensions; it is evaluated again before every solve. Null (or
+ * empty) clears it, keeping the value. `report` gets `{status, iterations,
+ * max_residual}`. False on failure (a cycle, an unknown name, a driven dimension, a
+ * wrong dimension, a conflict): nothing changes.
+ *
+ * # Safety
+ * `s` must be a live sketch; `text` null or a NUL-terminated UTF-8 string; `report`
+ * room for 3 doubles.
+ */
+bool cadaclysm_blacksmith_sketch_set_expression(struct CadaclysmBlacksmithSketch *s,
+                                                uint32_t id,
+                                                const char *text,
+                                                double *report);
+
+/**
+ * The expression of the dimension `id`, without its `=`, owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null
+ * with no error when it has none or is not a dimension; null with the reason for an
+ * unknown id.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_expression(const struct CadaclysmBlacksmithSketch *s,
+                                             uint32_t id);
+
+/**
+ * Sets the sketch parameter `name` and re-solves: with `expression` null (or empty) to
+ * the number `value`, else to that expression's text (`=` optional; `value` is not
+ * read). A new name follows [`cadaclysm_blacksmith_sketch_set_dimension_name`]'s rules.
+ * `report` gets `{status, iterations, max_residual}`. False on failure: nothing
+ * changes.
+ *
+ * # Safety
+ * `s` must be a live sketch; `name` a NUL-terminated UTF-8 string; `expression` null or
+ * one; `report` room for 3 doubles.
+ */
+bool cadaclysm_blacksmith_sketch_param_set(struct CadaclysmBlacksmithSketch *s,
+                                           const char *name,
+                                           double value,
+                                           const char *expression,
+                                           double *report);
+
+/**
+ * Takes the sketch parameter `name` away. False on failure (no such parameter, or an
+ * expression reads it).
+ *
+ * # Safety
+ * `s` must be a live sketch; `name` a NUL-terminated UTF-8 string.
+ */
+bool cadaclysm_blacksmith_sketch_param_remove(struct CadaclysmBlacksmithSketch *s,
+                                              const char *name);
+
+/**
+ * The sketch parameters as a JSON object in name order, each a number or an
+ * expression's text with its `=` (`{"r": 5, "s": "=r * 2"}`), owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null
+ * on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_params(const struct CadaclysmBlacksmithSketch *s);
+
+/**
+ * Renames a dimension or a sketch parameter `from` to `to`, and every expression that
+ * reads it. Nothing is solved. False on failure (`from` unknown, `to` taken or
+ * invalid, or `to` already read as an outside name).
+ *
+ * # Safety
+ * `s` must be a live sketch; `from` and `to` NUL-terminated UTF-8 strings.
+ */
+bool cadaclysm_blacksmith_sketch_rename(struct CadaclysmBlacksmithSketch *s,
+                                        const char *from,
+                                        const char *to);
+
+/**
+ * The sketch as JSON: its entities, constraints (with their names and expressions)
+ * and parameters, owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null
+ * on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_to_json(const struct CadaclysmBlacksmithSketch *s);
+
+/**
+ * A sketch from [`cadaclysm_blacksmith_sketch_to_json`]'s text, solved. Entities and
+ * constraints are numbered in the text's order: a sketch saved after removals comes
+ * back with other ids (find its dimensions again by name). Null on failure. Free it
+ * with [`cadaclysm_blacksmith_sketch_free`].
+ *
+ * # Safety
+ * `text` must be a NUL-terminated UTF-8 string.
+ */
+struct CadaclysmBlacksmithSketch *cadaclysm_blacksmith_sketch_from_json(const char *text);
+
+/**
  * Solves; `report` gets `{status, iterations, max_residual}` with the status one
  * of `CADACLYSM_BLACKSMITH_SKETCH_STATUS_CONVERGED`, `_STATUS_CONFLICTING` or
  * `_STATUS_DIVERGED`. False only for a null sketch or `report`.
@@ -15954,8 +23032,8 @@ bool cadaclysm_blacksmith_sketch_drag(struct CadaclysmBlacksmithSketch *s,
 
 /**
  * The ids the last call that can fail with ids or returns a report named:
- * `constrain`, `remove_entity`, `set_value`, `set_driving`, `update_reference`,
- * `solve`, `drag`, `add_polygon`, `chamfer`, `chamfer_angle`, `pattern_rectangular`,
+ * `constrain`, `remove_entity`, `set_value`, `set_driving`, `set_expression`,
+ * `param_set`, `update_reference`, `solve`, `drag`, `add_polygon_at`, `chamfer`, `chamfer_angle`, `fillet`, `pattern_rectangular`,
  * `pattern_circular`, `mirror` and `auto_constrain` each set it -- the constraints a refusal clashes with or a
  * report names, or the entities holding a point for an in-use refusal; empty when
  * that call named none. Every other call leaves it as it was (the readers, the list
@@ -16055,6 +23133,791 @@ struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_sketch_profiles(cons
  */
 struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_sketch_open_chains(const struct CadaclysmBlacksmithSketch *s,
                                                                                double tolerance);
+
+/**
+ * An ellipse about the point `centre`: `major` is the end of its major radius, `minor`
+ * the end of its minor radius, held square to the major by the solver. The id, or
+ * `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_ellipse(struct CadaclysmBlacksmithSketch *s,
+                                                 uint32_t centre,
+                                                 uint32_t major,
+                                                 uint32_t minor);
+
+/**
+ * An elliptical arc on the ellipse of `centre`, `major` and `minor` (see
+ * [`cadaclysm_blacksmith_sketch_add_ellipse`]), counter-clockwise from the point `start`
+ * to the point `end`, both held on the ellipse. The id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_elliptical_arc(struct CadaclysmBlacksmithSketch *s,
+                                                        uint32_t centre,
+                                                        uint32_t major,
+                                                        uint32_t minor,
+                                                        uint32_t start,
+                                                        uint32_t end);
+
+/**
+ * A fitted spline: a cubic interpolating the `n` points `points` (at least 2) in order.
+ * `start_handle` and `end_handle` are tangent handles at its ends (points the curve
+ * leaves toward and arrives from), or [`CADACLYSM_BLACKSMITH_SKETCH_NO_ENTITY`] for a
+ * natural end. The id, or `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `s` must be a live sketch; `points` must hold `n` ids.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_fitted_spline(struct CadaclysmBlacksmithSketch *s,
+                                                       const uint32_t *points,
+                                                       size_t n,
+                                                       uint32_t start_handle,
+                                                       uint32_t end_handle);
+
+/**
+ * A line of text from the point `anchor` (the baseline's start) with the point `top`
+ * above it (the anchor-to-top distance is the text height, its direction the text's
+ * up). `font` null or empty for the built-in font. The id, or
+ * `CADACLYSM_BLACKSMITH_NONE`.
+ *
+ * # Safety
+ * `s` must be a live sketch; `text` a NUL-terminated UTF-8 string; `font` null or one.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_text(struct CadaclysmBlacksmithSketch *s,
+                                              uint32_t anchor,
+                                              uint32_t top,
+                                              const char *text,
+                                              const char *font);
+
+/**
+ * An ellipse about a new point at (`cx`, `cy`) whose major radius runs to a new point at
+ * (`mx`, `my`), its minor radius `minor` (positive) square to it on its left. 4 ids,
+ * `[centre, major, minor, ellipse]`; borrowed, `count` set to 4. Null on failure; the
+ * sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_ellipse_at(struct CadaclysmBlacksmithSketch *s,
+                                                           double cx,
+                                                           double cy,
+                                                           double mx,
+                                                           double my,
+                                                           double minor,
+                                                           size_t *count);
+
+/**
+ * An elliptical arc on the ellipse of [`cadaclysm_blacksmith_sketch_add_ellipse_at`],
+ * counter-clockwise from (`sx`, `sy`) to (`ex`, `ey`), each projected onto the ellipse.
+ * 6 ids, `[centre, major, minor, start, end, arc]`; borrowed, `count` set to 6. Null on
+ * failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_elliptical_arc_at(struct CadaclysmBlacksmithSketch *s,
+                                                                  double cx,
+                                                                  double cy,
+                                                                  double mx,
+                                                                  double my,
+                                                                  double minor,
+                                                                  double sx,
+                                                                  double sy,
+                                                                  double ex,
+                                                                  double ey,
+                                                                  size_t *count);
+
+/**
+ * A fitted spline through new points at the `n` (at least 2) x, y pairs in `xy` (`2 *
+ * n` doubles), with a tangent handle at new points (`shx`, `shy`) and (`ehx`, `ehy`) --
+ * NaN in either coordinate for a natural end. The list is `[spline, start_handle,
+ * end_handle, points...]`, a missing handle
+ * [`CADACLYSM_BLACKSMITH_SKETCH_NO_ENTITY`]; borrowed, `count` set to `3 + n`. Null on
+ * failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `xy` must hold `2 * n` doubles; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_fitted_spline_at(struct CadaclysmBlacksmithSketch *s,
+                                                                 const double *xy,
+                                                                 size_t n,
+                                                                 double shx,
+                                                                 double shy,
+                                                                 double ehx,
+                                                                 double ehy,
+                                                                 size_t *count);
+
+/**
+ * A line of text at a new anchor point (`x`, `y`), `size` high (positive), its baseline
+ * (a capital's height) turned `angle` radians counter-clockwise from +x; `font` null or empty for the
+ * built-in font. 3 ids, `[anchor, top, text]`; borrowed, `count` set to 3. Null on
+ * failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `text` a NUL-terminated UTF-8 string; `font` null or one;
+ * `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_text_at(struct CadaclysmBlacksmithSketch *s,
+                                                        double x,
+                                                        double y,
+                                                        double size,
+                                                        double angle,
+                                                        const char *text,
+                                                        const char *font,
+                                                        size_t *count);
+
+/**
+ * A rigid curve from the formulas `x`, `y` over `t0` to `t1`, in the document's expression
+ * language (angles in radians: `cos(2 * pi * t)` is one turn over `t` in 0..1), fitted within
+ * `tolerance` (0 or NaN: 1e-4). `var` null or empty is `"t"`; `params_json` null or a JSON
+ * object `{"name": number or "=sketch parameter expression"}` of the other names the formulas
+ * read, re-evaluated before each solve. Constraints move and turn the curve, never bend it.
+ * 3 ids, `[start, end, curve]`; borrowed, `count` set to 3. Null on failure (starting
+ * `sketch_add_equation_curve_at: `); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `x`, `y` NUL-terminated UTF-8 strings; `var`, `params_json`
+ * null or one; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_equation_curve_at(struct CadaclysmBlacksmithSketch *s,
+                                                                  const char *x,
+                                                                  const char *y,
+                                                                  const char *var,
+                                                                  double t0,
+                                                                  double t1,
+                                                                  const char *params_json,
+                                                                  double tolerance,
+                                                                  size_t *count);
+
+/**
+ * A fitted spline's tangent handles: 2 ids, `[start, end]`, a missing handle
+ * [`CADACLYSM_BLACKSMITH_SKETCH_NO_ENTITY`]; borrowed, `count` set to 2. Null on failure
+ * (not a fitted spline).
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_spline_handles(struct CadaclysmBlacksmithSketch *s,
+                                                           uint32_t id,
+                                                           size_t *count);
+
+/**
+ * The string of the text entity `id`, owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null
+ * on failure (not a text).
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_text(const struct CadaclysmBlacksmithSketch *s, uint32_t id);
+
+/**
+ * The font of the text entity `id` (empty for the built-in font), owned (free it with
+ * [`cadaclysm_blacksmith_string_free`](crate::cadaclysm_blacksmith_string_free)). Null
+ * on failure (not a text).
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_text_font(const struct CadaclysmBlacksmithSketch *s, uint32_t id);
+
+/**
+ * Replaces the string of the text entity `id`. False on failure (not a text).
+ *
+ * # Safety
+ * `s` must be a live sketch; `text` a NUL-terminated UTF-8 string.
+ */
+bool cadaclysm_blacksmith_sketch_set_text(struct CadaclysmBlacksmithSketch *s,
+                                          uint32_t id,
+                                          const char *text);
+
+/**
+ * A straight slot `width` wide between arc centres at new points (`ax`, `ay`) and
+ * (`bx`, `by`): two half-circle caps joined tangent to two sides, the caps' radii held
+ * equal. The list is `[centre_a, centre_b, centreline, arc_a, arc_b, side_0, side_1,
+ * points...]` (the centreline is construction; side 0 on its right; no `points`);
+ * borrowed, `count` set. Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_slot_at(struct CadaclysmBlacksmithSketch *s,
+                                                        double ax,
+                                                        double ay,
+                                                        double bx,
+                                                        double by,
+                                                        double width,
+                                                        size_t *count);
+
+/**
+ * A straight slot about its centre: [`cadaclysm_blacksmith_sketch_add_slot_at`]'s slot
+ * centred on a new point at (`cx`, `cy`) with one arc centre at (`ex`, `ey`), the
+ * centre held at the centreline's midpoint. The same list, the centre point among
+ * `points`; borrowed, `count` set. Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_slot_centre_at(struct CadaclysmBlacksmithSketch *s,
+                                                               double cx,
+                                                               double cy,
+                                                               double ex,
+                                                               double ey,
+                                                               double width,
+                                                               size_t *count);
+
+/**
+ * A straight slot by its overall length: [`cadaclysm_blacksmith_sketch_add_slot_at`]'s
+ * slot whose caps' tips are new points at (`ax`, `ay`) and (`bx`, `by`), held on the
+ * centreline and on the caps. The same list, the tips among `points`; borrowed,
+ * `count` set. Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_slot_overall_at(struct CadaclysmBlacksmithSketch *s,
+                                                                double ax,
+                                                                double ay,
+                                                                double bx,
+                                                                double by,
+                                                                double width,
+                                                                size_t *count);
+
+/**
+ * An arc slot `width` wide whose centreline is the counter-clockwise arc about a new
+ * point at (`cx`, `cy`) from (`sx`, `sy`) to (`ex`, `ey`): outer and inner arcs about
+ * that centre joined by half-circle caps at the centreline's ends. 8 ids, `[centre,
+ * start, end, centreline, outer, inner, cap_start, cap_end]` (the centreline is
+ * construction); borrowed, `count` set to 8. Null on failure; the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_arc_slot_at(struct CadaclysmBlacksmithSketch *s,
+                                                            double cx,
+                                                            double cy,
+                                                            double sx,
+                                                            double sy,
+                                                            double ex,
+                                                            double ey,
+                                                            double width,
+                                                            size_t *count);
+
+/**
+ * [`cadaclysm_blacksmith_sketch_add_arc_slot_at`]'s slot with its centreline the arc
+ * through (`sx`, `sy`), (`mx`, `my`) and (`ex`, `ey`). The same 8 ids; borrowed,
+ * `count` set to 8. Null on failure (the three points in a line); the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_arc_slot_through_at(struct CadaclysmBlacksmithSketch *s,
+                                                                    double sx,
+                                                                    double sy,
+                                                                    double mx,
+                                                                    double my,
+                                                                    double ex,
+                                                                    double ey,
+                                                                    double width,
+                                                                    size_t *count);
+
+/**
+ * A circle of radius `r` tangent to the curves `a` and `b` (lines, circles or arcs),
+ * on the sides of them the hint point (`hx`, `hy`) is on (left or right of a line,
+ * inside or outside a circle); held by
+ * TANGENT constraints and a RADIUS dimension. 5 ids, `[centre, circle, tangent_a,
+ * tangent_b, radius]` (the last three constraint ids); borrowed, `count` set to 5. Null
+ * on failure (no such circle); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_circle_two_tangents(struct CadaclysmBlacksmithSketch *s,
+                                                                    uint32_t a,
+                                                                    uint32_t b,
+                                                                    double r,
+                                                                    double hx,
+                                                                    double hy,
+                                                                    size_t *count);
+
+/**
+ * A circle tangent to the curves `a`, `b` and `c` (lines, circles or arcs) on the sides
+ * of them the hint point (`hx`, `hy`) is on; held by TANGENT constraints. 5
+ * ids, `[centre, circle, tangent_a, tangent_b, tangent_c]` (the last three constraint
+ * ids); borrowed, `count` set to 5. Null on failure (no such circle); the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_add_circle_three_tangents(struct CadaclysmBlacksmithSketch *s,
+                                                                      uint32_t a,
+                                                                      uint32_t b,
+                                                                      uint32_t c,
+                                                                      double hx,
+                                                                      double hy,
+                                                                      size_t *count);
+
+/**
+ * Splits the curve `curve` (a line, an arc or an elliptical arc) at the point on it
+ * nearest (`x`, `y`), inside it: the curve keeps its first piece, a new curve of the
+ * same kind takes the rest; two line pieces are held collinear, a tangent or smooth
+ * join at the old end moves to the new piece. 2 ids, `[point, second]` (the new joint point and the new curve);
+ * borrowed, `count` set to 2. Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_split(struct CadaclysmBlacksmithSketch *s,
+                                                  uint32_t curve,
+                                                  double x,
+                                                  double y,
+                                                  size_t *count);
+
+/**
+ * Breaks the curve `curve` (a line, an arc or a circle) where the other curves cross
+ * it either side of the point picked at (`x`, `y`), each cut point held on the curve
+ * that cut it; a circle needs two crossings and becomes two arcs. Every piece's id, in order
+ * along the curve; borrowed, `count` set. Null on failure (nothing crosses it); the
+ * sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_break(struct CadaclysmBlacksmithSketch *s,
+                                                  uint32_t curve,
+                                                  double x,
+                                                  double y,
+                                                  size_t *count);
+
+/**
+ * Trims the curve `curve` (a line, an arc or a circle): the stretch nearest (`x`, `y`)
+ * between the crossings of other curves (or the curve's own ends) is taken away, the
+ * rest kept with its cut points held on the cutting curves; a curve nothing crosses
+ * (or a circle crossed once) is deleted whole. The ids of the pieces left (none, one or two); borrowed, `count`
+ * set. Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success (`count` 0 when nothing is left).
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_trim(struct CadaclysmBlacksmithSketch *s,
+                                                 uint32_t curve,
+                                                 double x,
+                                                 double y,
+                                                 size_t *count);
+
+/**
+ * Extends the line or arc `curve` from its end `end`
+ * ([`CADACLYSM_BLACKSMITH_SKETCH_END_START`] or [`CADACLYSM_BLACKSMITH_SKETCH_END_END`])
+ * along its line or round its circle to the nearest curve it meets, the end held there.
+ * 3 ids, `[point, target, constraint]` (the moved end, the curve it reached, the
+ * constraint holding it on that curve); borrowed, `count` set to 3. Null on failure
+ * (nothing ahead); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_extend(struct CadaclysmBlacksmithSketch *s,
+                                                   uint32_t curve,
+                                                   uint32_t end,
+                                                   size_t *count);
+
+/**
+ * Offsets the `n` curves `curves` -- a chain of lines and arcs in order, each joined to
+ * the next, or one circle -- `distance` to the left of the chain's travel (negative: to
+ * its right; a circle runs counter-clockwise), or to both sides with `two_sided`.
+ * Copies are held parallel or concentric to their sources and meet where the chain
+ * meets; an open chain's copied ends are held square by construction connectors; one
+ * dimension, named `offsetN`, holds the distance and every other offset dimension
+ * reads it. The list is `[k, m, copies (k * m)..., c, connectors (c)..., d, dimensions
+ * (d)...]`: `k` chains (1, or 2 with `two_sided`, the positive side first) of `m`
+ * copies each, in `curves`' order; the first dimension is the named one. Borrowed,
+ * `count` set. Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `curves` must hold `n` ids; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_offset(struct CadaclysmBlacksmithSketch *s,
+                                                   const uint32_t *curves,
+                                                   size_t n,
+                                                   double distance,
+                                                   bool two_sided,
+                                                   size_t *count);
+
+/**
+ * Each of `solid`'s `n` edges `edges` (edge-table indices, as `cadaclysm_blacksmith_edge`'s)
+ * projected onto the plane of `frame` (twelve doubles: origin, x, y, z; z is not read, the
+ * normal is `x × y`) as fixed geometry (SOLIDWORKS' convert entities, Fusion's
+ * `Sketch.project`): one entity an edge, in order. A line stays a line (a point where it runs
+ * along the normal); a circle or an ellipse is a circle or an arc where its plane is parallel
+ * to the sketch, a line where it is square to it, an ellipse or an elliptical arc otherwise; a
+ * NURBS (a parabola or hyperbola as its exact NURBS) a NURBS on its projected control points:
+ * exact. Fixed entities are held where they are and constrained against as references
+ * (`is_reference` reads true); they bound profiles unless `construction`. Borrowed, `count`
+ * set. Null on failure (an index past the end, an edge with no exact curve, a frame not finite
+ * or with x and y parallel); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` a live sketch, `solid` a live solid; `edges` holds `n` ids; `frame` twelve doubles;
+ * `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_project_edges(struct CadaclysmBlacksmithSketch *s,
+                                                          const struct CadaclysmBlacksmithSolid *solid,
+                                                          const uint32_t *edges,
+                                                          size_t n,
+                                                          const double *frame,
+                                                          bool construction,
+                                                          size_t *count);
+
+/**
+ * Every boundary edge of `solid`'s `n` faces `faces` -- an edge shared by two of them once,
+ * in edge-table order -- projected as `cadaclysm_blacksmith_sketch_project_edges` projects
+ * them. Null on failure (a face past the end, or as that call); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * As `cadaclysm_blacksmith_sketch_project_edges`, `faces` holding `n` ids.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_project_faces(struct CadaclysmBlacksmithSketch *s,
+                                                          const struct CadaclysmBlacksmithSolid *solid,
+                                                          const uint32_t *faces,
+                                                          size_t n,
+                                                          const double *frame,
+                                                          bool construction,
+                                                          size_t *count);
+
+/**
+ * Face `face` of `solid` as a fixed surface entity (`CADACLYSM_BLACKSMITH_SKETCH_ENTITY_SURFACE`)
+ * in the plane of `frame` (twelve doubles: origin, x, y, z; z unread), for the surface
+ * constraints (`ON_SURFACE`, `PARALLEL_TO_SURFACE`, `PERPENDICULAR_TO_SURFACE`,
+ * `SURFACE_DISTANCE`): a planar, cylindrical, conical, spherical or toroidal face. Its id;
+ * `CADACLYSM_BLACKSMITH_NONE` on failure (another kind of face, a face past the end).
+ *
+ * # Safety
+ * `s` a live sketch, `solid` a live solid; `frame` twelve doubles.
+ */
+uint32_t cadaclysm_blacksmith_sketch_reference_face(struct CadaclysmBlacksmithSketch *s,
+                                                    const struct CadaclysmBlacksmithSolid *solid,
+                                                    uint32_t face,
+                                                    const double *frame);
+
+/**
+ * The outline of `solid`'s `n` faces `faces` (`n` 0: every face) seen along the normal of
+ * `frame` -- where each face turns away from the eye -- projected onto its plane as fixed
+ * geometry: lines and circles where the surface gives them exactly, else the outline's
+ * polyline within `tolerance` (0 or NaN: the solid's own). A body of flat faces adds nothing
+ * (`count` 0). Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` a live sketch, `solid` a live solid; `faces` holding `n` ids; `frame` twelve doubles;
+ * `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_project_silhouette(struct CadaclysmBlacksmithSketch *s,
+                                                               const struct CadaclysmBlacksmithSolid *solid,
+                                                               const uint32_t *faces,
+                                                               size_t n,
+                                                               const double *frame,
+                                                               bool construction,
+                                                               double tolerance,
+                                                               size_t *count);
+
+/**
+ * Where each of `solid`'s `n` edges `edges` passes through the plane of `frame`, as fixed
+ * points (SOLIDWORKS' and FeatureScript's pierce): every crossing, in order along each edge;
+ * none for an edge missing the plane or lying in it. Null on failure; the sketch is then
+ * unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * As `cadaclysm_blacksmith_sketch_project_edges`.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_pierce_edges(struct CadaclysmBlacksmithSketch *s,
+                                                         const struct CadaclysmBlacksmithSolid *solid,
+                                                         const uint32_t *edges,
+                                                         size_t n,
+                                                         const double *frame,
+                                                         size_t *count);
+
+/**
+ * A piece of the parabola with vertex `vertex` and focus `focus` from `start` to `end`: four
+ * different existing points; the solver puts the ends on it. Its id;
+ * `CADACLYSM_BLACKSMITH_NONE` on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_parabola(struct CadaclysmBlacksmithSketch *s,
+                                                  uint32_t vertex,
+                                                  uint32_t focus,
+                                                  uint32_t start,
+                                                  uint32_t end);
+
+/**
+ * `text` in lines inside the box with corners `corner` and `opposite` (two existing points),
+ * set in `font` (null or empty: the bundled Liberation Sans) at capital height `height`: each
+ * newline starts a paragraph, words wrap to the box's width, the lines aligned by `halign`
+ * (`CADACLYSM_BLACKSMITH_SKETCH_ALIGN_LEFT`, `_CENTRE`, `_RIGHT`) and `valign` (`_TOP`,
+ * `_MIDDLE`, `_BOTTOM`). Its glyphs are profiles. Its id; `CADACLYSM_BLACKSMITH_NONE` on
+ * failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `text` a NUL-terminated UTF-8 string; `font` null or one.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_text_box(struct CadaclysmBlacksmithSketch *s,
+                                                  uint32_t corner,
+                                                  uint32_t opposite,
+                                                  const char *text,
+                                                  const char *font,
+                                                  double height,
+                                                  uint32_t halign,
+                                                  uint32_t valign);
+
+/**
+ * `text` set in `font` (null or empty: the bundled face) at capital height `height` along the
+ * sketch curve `curve`, on its left: from its start at the font's spacing, or spread over the
+ * whole curve where `fit`. It follows the curve as it moves. Its id;
+ * `CADACLYSM_BLACKSMITH_NONE` on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `text` a NUL-terminated UTF-8 string; `font` null or one.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_text_path(struct CadaclysmBlacksmithSketch *s,
+                                                   uint32_t curve,
+                                                   const char *text,
+                                                   const char *font,
+                                                   double height,
+                                                   bool fit);
+
+/**
+ * A reference image `width` x `height` pixels (`rgba`: four bytes a pixel, rows top first,
+ * copied in) with its bottom edge from point `origin` to point `along`, its height in
+ * proportion: never in a profile, saved in the sketch's JSON. Its id;
+ * `CADACLYSM_BLACKSMITH_NONE` on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `rgba` `width * height * 4` bytes.
+ */
+uint32_t cadaclysm_blacksmith_sketch_add_image(struct CadaclysmBlacksmithSketch *s,
+                                               uint32_t origin,
+                                               uint32_t along,
+                                               const uint8_t *rgba,
+                                               uint32_t width,
+                                               uint32_t height);
+
+/**
+ * An image's size in pixels into `out` (2 u32: width, height). False on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `out` room for 2 u32.
+ */
+bool cadaclysm_blacksmith_sketch_image_size(const struct CadaclysmBlacksmithSketch *s,
+                                            uint32_t id,
+                                            uint32_t *out);
+
+/**
+ * An image's pixels, `width * height * 4` bytes (rows top first), owned: `len` set to the
+ * count; free them with `cadaclysm_blacksmith_bytes_free`. Null on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `len` writable.
+ */
+uint8_t *cadaclysm_blacksmith_sketch_image_rgba(const struct CadaclysmBlacksmithSketch *s,
+                                                uint32_t id,
+                                                size_t *len);
+
+/**
+ * An image's four corners on the plane of `frame` in space -- bottom-left, bottom-right,
+ * top-right, top-left; 12 doubles into `out` -- as the View's `show_image` places a reference
+ * image. False on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch; `frame` twelve doubles; `out` room for 12 doubles.
+ */
+bool cadaclysm_blacksmith_sketch_image_corners(const struct CadaclysmBlacksmithSketch *s,
+                                               uint32_t id,
+                                               const double *frame,
+                                               double *out);
+
+/**
+ * A block named `name` of the `n` entities `entities`, placed about the point `base`; the
+ * entities stay where they are, the definition every instance copies. Its id;
+ * `CADACLYSM_BLACKSMITH_NONE` on failure (an empty or used name, a surface, an image or a
+ * text on a curve among the entities).
+ *
+ * # Safety
+ * `s` must be a live sketch; `name` a NUL-terminated UTF-8 string; `entities` `n` ids.
+ */
+uint32_t cadaclysm_blacksmith_sketch_define_block(struct CadaclysmBlacksmithSketch *s,
+                                                  const char *name,
+                                                  const uint32_t *entities,
+                                                  size_t n,
+                                                  uint32_t base);
+
+/**
+ * An instance of `block` with its base at (`x`, `y`), turned by `angle` (radians,
+ * counter-clockwise), solved: `[at, dir, copies...]` -- its insertion point, its direction
+ * point and a copy of each of the definition's entities, in order, each point held to its
+ * original by a `PLACED` constraint (so the definition's edits flow to it). Null on failure
+ * (`report_ids` names a conflict); the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_insert_block(struct CadaclysmBlacksmithSketch *s,
+                                                         uint32_t block,
+                                                         double x,
+                                                         double y,
+                                                         double angle,
+                                                         size_t *count);
+
+/**
+ * The live blocks' ids, in the order they were defined.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_blocks(struct CadaclysmBlacksmithSketch *s,
+                                                   size_t *count);
+
+/**
+ * A block's name, owned (free it with `cadaclysm_blacksmith_string_free`). Null on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+char *cadaclysm_blacksmith_sketch_block_name(const struct CadaclysmBlacksmithSketch *s,
+                                             uint32_t block);
+
+/**
+ * A block's definition: `[base, entities...]`. Null on failure.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_block_definition(struct CadaclysmBlacksmithSketch *s,
+                                                             uint32_t block,
+                                                             size_t *count);
+
+/**
+ * How many instances `block` has; `CADACLYSM_BLACKSMITH_NONE` on failure.
+ *
+ * # Safety
+ * `s` must be a live sketch.
+ */
+uint32_t cadaclysm_blacksmith_sketch_block_instance_count(const struct CadaclysmBlacksmithSketch *s,
+                                                          uint32_t block);
+
+/**
+ * A block's `index`th instance: `[at, dir, copies...]`. Null on failure.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` must be a live sketch; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_block_instance(struct CadaclysmBlacksmithSketch *s,
+                                                           uint32_t block,
+                                                           uint32_t index,
+                                                           size_t *count);
+
+/**
+ * Where the plane of `frame` cuts `solid` (Fusion's `intersectWithSketchPlane`, SOLIDWORKS'
+ * intersection curves), as fixed geometry: each section curve split at its corners, each piece
+ * a line where it is straight, a circle or an arc where it lies on one, else a NURBS.
+ * `tolerance` 0 or NaN: the solid's own. A plane missing the solid adds nothing (`count` 0).
+ * Null on failure; the sketch is then unchanged.
+ *
+ * Borrowed: valid until the next call on this sketch or its free; copy it. Never
+ * null on success.
+ *
+ * # Safety
+ * `s` a live sketch, `solid` a live solid; `frame` twelve doubles; `count` null or writable.
+ */
+const uint32_t *cadaclysm_blacksmith_sketch_intersect_plane(struct CadaclysmBlacksmithSketch *s,
+                                                            const struct CadaclysmBlacksmithSolid *solid,
+                                                            const double *frame,
+                                                            bool construction,
+                                                            double tolerance,
+                                                            size_t *count);
 
 /**
  * The `face_count` faces at `faces` of `solid` (none: all) laid flat in the xy plane with the
@@ -16199,6 +24062,13 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_cone(double r, double h);
  * A sphere of radius `r` about the origin.
  */
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_sphere(double r);
+
+/**
+ * An ellipsoid of semi-axes `rx`, `ry`, `rz` along x, y and z, about the origin: the unit sphere
+ * stretched, exact (one rational NURBS face; equal radii give the sphere itself). Null and
+ * `last_error` (`ellipsoid: ...`) for a radius that is not positive and finite.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_ellipsoid(double rx, double ry, double rz);
 
 /**
  * A torus of ring radius `major` and tube radius `minor`, about z.
@@ -16612,6 +24482,111 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_untrim(const struct 
                                                                    double tolerance);
 
 /**
+ * `solid` with its faces divided along their own isolines, the body still one closed body with
+ * more faces (OCCT's `ShapeUpgrade_ShapeDivide*`). `how` `CADACLYSM_BLACKSMITH_DIVIDE_CLOSED`
+ * cuts every face that goes all the way round its surface into `figure` pieces (a whole 2 to 64)
+ * along each direction it closes (`ShapeDivideClosed`, whose `SetNbSplitPoints(n)` is `n + 1`
+ * pieces): a cylinder's wall in halves, a torus in quarters; `..._ANGLE` cuts every face of a
+ * cylinder, cone, sphere, torus or surface of revolution turning further than `figure` radians
+ * round its axis into equal turns (`ShapeDivideAngle`); `..._AREA` cuts every face larger than
+ * `figure` into a grid of pieces no larger, as square as the face allows (`ShapeDivideArea`);
+ * `..._CONTINUITY` cuts every face whose surface is only C0 inside it (a NURBS knot of full
+ * multiplicity) at those knots, so each piece is C1 (`ShapeDivideContinuity` for faces). Every
+ * cut is the surface's exact isoline; an edge a cut ends on is split on both its faces. A face
+ * whose cuts would run into a pole of its surface (a sphere's meridians, a cone's rulings to its
+ * apex) is left whole. Each piece keeps its face's colour and attributes; the first keeps its
+ * id, the others get new ids whose origin is the face. A body with nothing to divide comes back
+ * as it was. Null and `last_error` (prefixed `divide_faces: `) for another `how`, a `figure`
+ * out of range, or a body that is not a manifold.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` null or a live solid.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_divide_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         uint32_t how,
+                                                                         double figure,
+                                                                         double tolerance);
+
+/**
+ * `solid` with its small solids healed away (OCCT's `ShapeFix_FixSmallSolid`): each closed lump
+ * (edge-connected run of faces) with less volume than `volume`, or narrower than `width` --
+ * twice its volume over its area, a slab's thickness -- removed or merged as `mode` says
+ * (`CADACLYSM_BLACKSMITH_SMALL_SOLIDS_*`). A merge is the exact union with the solid, not small
+ * itself, whose boundary comes within `tolerance` of the small one's (the nearest, then the
+ * largest), and must come out one closed solid. An open sheet is never small. A threshold NaN or
+ * not positive is not asked; one of the two must be. `counts`, when not NULL, receives three
+ * counts of small solids: removed, merged, kept. The kept faces keep their colours, ids and
+ * attributes. Null and `last_error` (prefixed `heal_small_solids: `) for no threshold, another
+ * `mode`, or a body whose every solid is small.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` null or a live solid; `counts` NULL or room for 3.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_heal_small_solids(const struct CadaclysmBlacksmithSolid *solid,
+                                                                              double volume,
+                                                                              double width,
+                                                                              uint32_t mode,
+                                                                              double tolerance,
+                                                                              uint32_t *counts);
+
+/**
+ * `solid` rebuilt with sub-shapes replaced or removed, every face that uses one rebuilt with it
+ * so the shared topology stays one (OCCT's `BRepTools_ReShape`). Every index names a sub-shape
+ * of `solid` as it is: faces by index, edges by index into the list
+ * [`cadaclysm_blacksmith_edge`] walks, vertices by index into the list
+ * `cadaclysm_blacksmith_vertex_ref` reads.
+ *
+ * - The `remove_face_count` faces `remove_faces` are removed: their edges are left open on
+ *   their neighbours.
+ * - Face `replace_faces[i]` is replaced by the faces of the sheet `sheets[i]`: each edge of the
+ *   sheet's rim that runs where an edge of the face ran (the same ends, the same middle) becomes
+ *   that edge, so the neighbour stays joined; the face's other edges are left open.
+ * - The edges `remove_edges` are removed, each joining the two faces either side of it into one
+ *   -- only two faces on one surface (a split put back); a seam, faces on two surfaces or faces
+ *   meeting along more than the edge are refused.
+ * - Edge `replace_edges[i]` takes `curves[i]` as its curve on every face, which must run
+ *   between its two vertices and lie on those faces.
+ * - The vertices `remove_vertices` are removed, each joining its two edges into one -- only two
+ *   edges on one curve (two lines on one line, two arcs of one circle, two splines meeting
+ *   tangent).
+ * - Vertex `replace_vertices[i]` moves to (`points[3i]`, `points[3i+1]`, `points[3i+2]`), every
+ *   edge ending at it moving with it; a vertex moved off one of its faces is refused.
+ *
+ * Vertices are applied first, then edges, then faces. A sub-shape named twice, or an edge
+ * changed whose vertex also changes, is refused. Kept faces keep their colours, ids and
+ * attributes; a replacing sheet's faces and a joined face take those of the face they replace.
+ * Null and `last_error` (prefixed `reshape: `) for nothing asked, an index out of range, and
+ * each refusal above.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` a live solid; every array NULL with a zero count, or as long as its count; `sheets`
+ * and `curves` live handles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_reshape(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const uint32_t *remove_faces,
+                                                                    size_t remove_face_count,
+                                                                    const uint32_t *replace_faces,
+                                                                    const struct CadaclysmBlacksmithSolid *const *sheets,
+                                                                    size_t replace_face_count,
+                                                                    const uint32_t *remove_edges,
+                                                                    size_t remove_edge_count,
+                                                                    const uint32_t *replace_edges,
+                                                                    const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                                    size_t replace_edge_count,
+                                                                    const uint32_t *remove_vertices,
+                                                                    size_t remove_vertex_count,
+                                                                    const uint32_t *replace_vertices,
+                                                                    const double *points,
+                                                                    size_t replace_vertex_count,
+                                                                    double tolerance);
+
+/**
  * `solid` taken apart along its edges into bodies (Fusion's `UnstitchFeatures`, Rhino's
  * `UnjoinEdges`; OCCT has no single call): every face kept as it is, the edges between faces
  * of one body still shared, those between bodies left free on each side. `faces` NULL (or
@@ -16715,6 +24690,57 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_merge_surfaces(const
                                                                            double tolerance);
 
 /**
+ * `solid` with the faces at `faces` (`count` indices) replaced by face `target_face` of
+ * `target` -- its surface, trimmed to fit (Fusion's `ReplaceFaceFeatures`). The faces go;
+ * every face beside them is grown or cut back on its own surface until it meets the target's
+ * surface -- the edge it shared with them becomes the exact curve the two surfaces meet on,
+ * and each straight edge running up to that edge is carried along its line, out past its old
+ * end or back short of it (for one face replaced, a curved edge too: its end found where the
+ * target and the two faces along it meet) -- and the target's surface, trimmed by those new edges, closes the
+ * solid, facing the way the replaced faces faced. A box's top replaced by a slanted plane is
+ * the box cut (or grown) to the plane; by a sphere, a domed box. A NURBS face beside them
+ * too small to reach the target is grown past its side first. The new face is the last face
+ * of the result and takes the first replaced face's colour, id and attributes; the others
+ * keep theirs, in their order. Null and `last_error` (prefixed `replace_faces: `) for no
+ * faces or one the solid has not, a solid that is not closed, a target face the target has
+ * not, an edge to carry that is not straight (several faces replaced), an edge the target cuts back past its far end,
+ * a target the faces beside never reach or meet in no curve, a target cutting through any
+ * other edge of the solid, and a result that does not close.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solid`, `target` live solids; `faces` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_replace_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                          const uint32_t *faces,
+                                                                          size_t count,
+                                                                          const struct CadaclysmBlacksmithSolid *target,
+                                                                          uint32_t target_face,
+                                                                          double tolerance);
+
+/**
+ * `solid` with faces `face_a` and `face_b` extended -- or cut back -- until they meet (Rhino's
+ * `Brep.ExtendBrepFacesToConnect`): on each, the free edge nearest the other face's surface is
+ * moved onto that surface, the straight edges beside it carried along their lines to it, the
+ * edge itself the exact curve the two surfaces meet on; where the two new edges have the same
+ * ends the faces share one edge there, joined. Every face keeps its index, colour, id and
+ * attributes. Null and `last_error` (prefixed `extend_faces_to_connect: `) for a face the
+ * solid has not, the same face twice, a face with no free edge, an edge beside the moved one
+ * that another face shares or that is not straight, an edge cut back past its far end, and
+ * surfaces that meet in no curve through the moved corners.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` a live solid.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_extend_faces_to_connect(const struct CadaclysmBlacksmithSolid *solid,
+                                                                                    uint32_t face_a,
+                                                                                    uint32_t face_b,
+                                                                                    double tolerance);
+
+/**
  * `solid` without the faces at `faces` (`count` indices; repeats allowed): the
  * rest keep their surfaces, loops and curves, in their order, so an index into
  * the result is the input's with the dropped ones closed up. Refused for an
@@ -16729,8 +24755,8 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_drop_faces(const struct Ca
 
 /**
  * `solid`, built about the origin, moved onto `frame`: its origin to the
- * frame's origin, its axes to the frame's. What `Workplane::cuboid` and
- * `::cylinder` do after building the primitive.
+ * frame's origin, its axes to the frame's: a primitive built about the
+ * origin, placed on a face frame or any other plane.
  *
  * # Safety
  * `solid` a live solid; `frame` twelve doubles.
@@ -16796,6 +24822,45 @@ struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_mirror(const str
  */
 struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_transform2d(const struct CadaclysmBlacksmithProfile *profile,
                                                                             const double *m);
+
+/**
+ * `profile` with a vertex inserted at arc length `s` along its outer loop (or open path),
+ * from its start: the segment there split exactly into two of its own kind (a line two lines,
+ * an arc two arcs, a Bézier two Béziers, a conic two conics, a NURBS two NURBS). Holes and
+ * colour kept. NULL and `last_error` within 0.01 of an existing vertex or past an open
+ * path's end.
+ *
+ * # Safety
+ * `profile` a live profile.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_insert_vertex(const struct CadaclysmBlacksmithProfile *profile,
+                                                                              double s);
+
+/**
+ * `profile` with vertex `i` removed (vertex `i` is where segment `i` starts), the segments on
+ * each side merged into one: two lines into a line, otherwise one cubic Bézier keeping the
+ * outer handles' directions. Holes and colour kept. NULL and `last_error` for an arc, conic
+ * or NURBS neighbour, an end of an open path, and a loop that would drop under 3 segments.
+ *
+ * # Safety
+ * `profile` a live profile.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_remove_vertex(const struct CadaclysmBlacksmithProfile *profile,
+                                                                              uint32_t i);
+
+/**
+ * `profile` with vertex `i` made a smooth curve point (`smooth`: both neighbours cubics, the
+ * two handles at `i` on one line parallel to the chord from the previous vertex to the next,
+ * each a third of its own segment's chord) or a corner (the two handles at `i` moved onto the
+ * vertex; a cubic left with both handles on its chord becomes a line). Holes and colour kept.
+ * NULL and `last_error` for an arc, conic or NURBS neighbour and an end of an open path.
+ *
+ * # Safety
+ * `profile` a live profile.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_smooth_vertex(const struct CadaclysmBlacksmithProfile *profile,
+                                                                              uint32_t i,
+                                                                              bool smooth);
 
 /**
  * `solid` moved by (`dx`, `dy`, `dz`).
@@ -16918,6 +24983,20 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_edges_coloured(const struc
 /**
  * `a ∪ b`, an exact B-rep whose faces are pieces of the inputs' own faces; only
  * the new edges, where the two meet, are found on the meshes at `tolerance`.
+ *
+ * **A sheet on either side** (an open face or shell, or a body with open lumps beside
+ * closed ones) follows OpenCascade's rules for arguments of mixed dimension: a join keeps
+ * the solids joined and each sheet's pieces outside the other's solid, side by side in
+ * one body (not stitched to the solid); a cut takes a sheet's pieces outside the tool,
+ * or **splits** a solid along a sheet tool, flat or curved (OpenCascade's `Splitter`: the
+ * pieces either side, each a lump -- see [`cadaclysm_blacksmith_split_by_sheet`]); a common
+ * keeps a sheet's pieces inside the other's solid. Two sheets with no solid between them
+ * are refused (`join_sheets`, `split_sheet` and `trim_by_sheet` are those verbs). Curves (edges, wires) go
+ * through `cadaclysm_blacksmith_curves_boolean`.
+ *
+ * The kernel option `boolean.fuzzy_value` (see `cadaclysm_blacksmith_option_set`) is
+ * OpenCascade's fuzzy value: the join, cut and common work at the larger of `tolerance`
+ * and it, so two solids' faces, edges and vertices within it are one.
  *
  * `tolerance` 0 or NaN: the inputs' effective tolerance (see
  * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
@@ -17090,6 +25169,29 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_law(const struct Ca
                                                                  const double *radii,
                                                                  size_t station_count,
                                                                  double tolerance);
+
+/**
+ * [`cadaclysm_blacksmith_fillet`] with the cross-section's shape chosen: `shape` 0 circular (the
+ * fillet itself), 1 a conic of `rho` (strictly between 0 and 1: a parabola at 0.5, flatter below,
+ * fuller above), 2 curvature-continuous (G2: the section meets each face at that face's own
+ * curvature across the edge). The setbacks are the rolling ball's of `radius` whatever the shape.
+ * The conic and G2 shapes round each picked edge between any two faces -- planar, analytic or
+ * NURBS -- an open edge ending against the one face at each of its ends, a closed one running
+ * round; edges meeting at a corner are refused. A seam among `edges` is skipped.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solid` live; `edges` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_shaped(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const uint32_t *edges,
+                                                                    size_t count,
+                                                                    double radius,
+                                                                    uint32_t shape,
+                                                                    double rho,
+                                                                    double tolerance);
 
 /**
  * [`cadaclysm_blacksmith_fillet`] sized by the chord: the straight distance between the two lines
@@ -17310,7 +25412,8 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_push_pull_faces(const stru
  * whole plane it lies on. Every connected part is a body, and the bodies come
  * back side by side in one solid: take them apart with
  * [`cadaclysm_blacksmith_lump_count`] and [`cadaclysm_blacksmith_lump`]. Null and
- * `last_error` for a tool that does not cross the solid, or a curved sheet.
+ * `last_error` for a tool that does not cross the solid, or a curved sheet
+ * ([`cadaclysm_blacksmith_split_by_sheet`] splits by one).
  *
  * `tolerance` 0 or NaN: the inputs' effective tolerance (see
  * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
@@ -17415,6 +25518,32 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_shell(const struct Cadacly
                                                             void *user);
 
 /**
+ * [`cadaclysm_blacksmith_shell`] with walls of more than one thickness: face
+ * `faces[i]` `thicknesses[i]` thick, every other face `thickness` -- a multi-thickness
+ * shell. Each thickness goes the same way as `thickness` (all positive, inward, or all
+ * negative, outward) and names a face that is not open, once. Neighbours of different
+ * thicknesses meet where their offsets meet; faces tangent along an edge (a fillet and the
+ * walls it rounds) must share one thickness, and a tangent chain given two is refused.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solid` live; `open_faces` `open_count` indices; `faces` and `thicknesses` `count`
+ * entries each; `progress` null or valid.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_shell_varied(const struct CadaclysmBlacksmithSolid *solid,
+                                                                   double thickness,
+                                                                   const uint32_t *open_faces,
+                                                                   size_t open_count,
+                                                                   const uint32_t *faces,
+                                                                   const double *thicknesses,
+                                                                   size_t count,
+                                                                   double tolerance,
+                                                                   CadaclysmBlacksmithProgress progress,
+                                                                   void *user);
+
+/**
  * `solid`, a sheet, made a solid `thickness` thick: its faces,
  * their twins moved `thickness` along the faces' normals (against them for a negative
  * thickness), and a wall round every open edge. Two faces of a folded sheet meet on
@@ -17433,6 +25562,61 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_thicken(const struct Cadac
                                                               double tolerance,
                                                               CadaclysmBlacksmithProgress progress,
                                                               void *user);
+
+/**
+ * `profile` revolved once about `axis` (six doubles: a point and a direction) while `rail`
+ * scales it (Rhino's `CreateRailRevolvedSurface`): at each angle the profile is scaled about
+ * the axis so that its end nearer the rail rides on the rail; with `scale_height` its heights
+ * along the axis scale the same way. Exact (the two curves' tensor product). Null and
+ * `last_error` (prefixed `nurbs_surface_rail_revolve: `) for an axis with no direction, a
+ * reference end on the axis, or (with `scale_height`) a reference end at the axis's height.
+ *
+ * # Safety
+ * `profile`, `rail` live; `axis` six doubles.
+ */
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_rail_revolve(const struct CadaclysmBlacksmithNurbsCurve *profile,
+                                                                                        const struct CadaclysmBlacksmithNurbsCurve *rail,
+                                                                                        const double *axis,
+                                                                                        bool scale_height);
+
+/**
+ * The surface of [`cadaclysm_blacksmith_nurbs_surface_rail_revolve`] as a one-face sheet, or
+ * with `solid` a closed body: the profile must be closed, and an open rail is capped by a plane
+ * at each end. Refused as that call, and (`solid`) for an open profile or a body that does not
+ * close.
+ *
+ * # Safety
+ * `profile`, `rail` live; `axis` six doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_rail_revolve(const struct CadaclysmBlacksmithNurbsCurve *profile,
+                                                                   const struct CadaclysmBlacksmithNurbsCurve *rail,
+                                                                   const double *axis,
+                                                                   bool scale_height,
+                                                                   bool solid);
+
+/**
+ * The spun profile of `count` solids about `axis` (six doubles; Fusion's
+ * `createSpunProfile`): the region every point of the bodies sweeps when spun about the axis,
+ * cut by the half plane through the axis toward `toward` (three doubles, not along the axis).
+ * Profile x is the distance from the axis, y the height along it from the axis point; outer
+ * loops counter-clockwise, holes clockwise. Plane, cylinder, cone, sphere and torus faces and
+ * line and circle edges give exact lines, arcs and hyperbolas; free-form folds are fitted
+ * within `tolerance` (0 or NaN: a millionth of the outline's size), the worst distance of a
+ * fitted piece to `deviation_out` and how many were fitted to `fitted_out`, each when not
+ * NULL. Read the list with `cadaclysm_blacksmith_profile_list_count` / `_get`; free it with
+ * `cadaclysm_blacksmith_profile_list_free`.
+ *
+ * # Safety
+ * `solids` holds `count` live solids; `axis` six doubles; `toward` three doubles;
+ * `deviation_out` one double or NULL; `fitted_out` one `uint32_t` or NULL.
+ */
+struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_spun_profile(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                                         size_t count,
+                                                                         const double *axis,
+                                                                         const double *toward,
+                                                                         double tolerance,
+                                                                         double *deviation_out,
+                                                                         uint32_t *fitted_out);
 
 /**
  * A box of `sx` x `sy` x `sz`, centred on the origin, with `nx`, `ny`, `nz`
@@ -17712,23 +25896,45 @@ bool cadaclysm_blacksmith_subd_pick(const struct CadaclysmBlacksmithSubd *subd,
                                     uint32_t *out);
 
 /**
- * The cage as an exact solid, one NURBS face per patch of its conversion, that
- * every solid call takes; `report`, when not null, says what the conversion did
- * and how close it came. `tolerance <= 0`, `g1_angle_deg <= 0` and `max_levels`
- * 0 take the defaults (1e-4 of the diagonal, 0.1 degrees, 6 levels). Null (and
- * `last_error`) for a null `subd`, options out of range (`max_levels` from 2 to
- * 6, a NaN), or a cage the conversion cannot hold within them, refused with the
- * figures it measured (`subd: outside tolerance after ... levels: deviation
- * ..., tangent break ... deg`).
+ * The cage as an exact solid that every solid call takes: one NURBS face per
+ * packed face of its conversion (a regular, uncreased stretch of patches merged
+ * into one surface, so a box cage is six faces). `report`, when not null, says
+ * what the conversion did and how close it came. `g1_angle` is the largest
+ * tangent break allowed, in radians. `tolerance <= 0`, `g1_angle <= 0` and
+ * `max_levels` 0 take the defaults (1e-4 of the diagonal, 0.1° = 0.001745 rad,
+ * 7 levels). Null (and `last_error`) for a null `subd`,
+ * options out of range (`max_levels` from 2 to 7, a NaN), or a cage the
+ * conversion cannot hold within them, refused with the figures it measured
+ * (`subd: outside tolerance after ... levels: deviation ..., tangent break ...
+ * rad`). [`cadaclysm_blacksmith_subd_to_solid_with`] makes packing a choice and
+ * reports it.
  *
  * # Safety
  * `subd` live; `report` null or a valid struct.
  */
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_subd_to_solid(const struct CadaclysmBlacksmithSubd *subd,
                                                                     double tolerance,
-                                                                    double g1_angle_deg,
+                                                                    double g1_angle,
                                                                     uint32_t max_levels,
                                                                     struct CadaclysmBlacksmithSubdReport *report);
+
+/**
+ * [`cadaclysm_blacksmith_subd_to_solid`] with packing a choice: `pack` false
+ * gives one face per patch of the conversion (four per cage quad after the first
+ * Catmull-Clark step), true merges them as that call does. `packing`, when not
+ * null, gets the solid's face count and how many faces hold more than one patch.
+ * The patches, and the figures in `report`, are the same either way.
+ *
+ * # Safety
+ * `subd` live; `report` and `packing` null or valid structs.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_subd_to_solid_with(const struct CadaclysmBlacksmithSubd *subd,
+                                                                         double tolerance,
+                                                                         double g1_angle,
+                                                                         uint32_t max_levels,
+                                                                         bool pack,
+                                                                         struct CadaclysmBlacksmithSubdReport *report,
+                                                                         struct CadaclysmBlacksmithSubdPacking *packing);
 
 /**
  * Start a sweep path at (`x`, `y`, `z`): where the first piece begins. Free it
@@ -17754,7 +25960,8 @@ bool cadaclysm_blacksmith_sweep_path_line_to(struct CadaclysmBlacksmithSweepPath
  * A circular piece turning `angle` radians about the axis through (`cx`, `cy`,
  * `cz`) with direction (`ax`, `ay`, `az`) (need not be unit) -- the axis's own
  * sense is which way it turns, `axis × radial` the direction of travel.
- * `angle` must lie in `(0, 2π]`; the sweep that reads the path is what checks
+ * `angle` must lie in `[-2π, 0)` or `(0, 2π]`: a negative angle turns the other
+ * way, as `-axis` by `-angle` does. The sweep that reads the path is what checks
  * and reports that, not this call.
  *
  * # Safety
@@ -18704,6 +26911,2520 @@ bool cadaclysm_blacksmith_frame_fit(const double *xyz,
                                     size_t count,
                                     double *out,
                                     double *deviation_out);
+
+/**
+ * The table's designations ("SHS 40x40x3", ...), one per line, each line ending in `\n`.
+ * Free with `cadaclysm_blacksmith_string_free`.
+ */
+char *cadaclysm_blacksmith_section_names(void);
+
+/**
+ * The table's section `designation` (matched ignoring case and spaces): its kind code into
+ * `kind` and `h, b, t, tf, r1, r2` into `out`. `false` and `last_error` (starting
+ * `section_dimensions: `), outputs untouched, for a null input and a designation the table
+ * does not hold.
+ *
+ * # Safety
+ * `designation` NUL-terminated UTF-8; `kind` one `uint32_t`; `out` six doubles.
+ */
+bool cadaclysm_blacksmith_section_dimensions(const char *designation, uint32_t *kind, double *out);
+
+/**
+ * The table's section `designation` as an exact profile centred on its bounding box (`h`
+ * along y, `b` along x, corners exact arcs). Null and `last_error` (starting
+ * `section_profile: `) for a null input and a designation the table does not hold.
+ *
+ * # Safety
+ * `designation` NUL-terminated UTF-8.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_section_profile(const char *designation);
+
+/**
+ * A section of `kind` (`CADACLYSM_BLACKSMITH_SECTION_*`) from its dimensions as a profile,
+ * laid out as `section_profile`'s. Null and `last_error` (starting `section_custom: `) for
+ * a kind out of range, a dimension not positive, a wall too thick and a radius that does
+ * not fit.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_section_custom(uint32_t kind,
+                                                                       double h,
+                                                                       double b,
+                                                                       double t,
+                                                                       double tf,
+                                                                       double r1,
+                                                                       double r2);
+
+/**
+ * An empty weldment. `tolerance`: how near two line ends must be to meet (0 or NaN: 1e-6 of
+ * the lines' extent). Free with `cadaclysm_blacksmith_weldment_free`.
+ */
+struct CadaclysmBlacksmithWeldment *cadaclysm_blacksmith_weldment_new(double tolerance);
+
+/**
+ * Release a weldment. Null is a no-op.
+ *
+ * # Safety
+ * `w` must have come from this library and not have been freed already.
+ */
+void cadaclysm_blacksmith_weldment_free(struct CadaclysmBlacksmithWeldment *w);
+
+/**
+ * Adds a group of members: `profile` swept along each of the `count` lines at `lines` (six
+ * doubles each: start, end). The profile's `anchor` (`CADACLYSM_BLACKSMITH_ANCHOR_*`) goes
+ * on the line; the profile is then mirrored across its y axis (`mirror`), turned by
+ * `rotation` radians and moved by (`offset_x`, `offset_y`); its y points along `up` (three
+ * doubles; null: +Z) laid square to the member (+Y for a member along `up`, +X if that is
+ * along it too). `corner` (`CADACLYSM_BLACKSMITH_FRAME_*`) is how two of the group's members
+ * meeting end to end are trimmed. Every joint is re-solved and every member rebuilt.
+ * Returns the index of the group's first member; -1 and `last_error` (starting
+ * `weldment_add: `), the weldment unchanged, for a null input, a code out of range, a line
+ * shorter than the tolerance, a corner too sharp for the profile and a profile that does
+ * not extrude.
+ *
+ * # Safety
+ * `w` and `profile` live; `lines` `6 * count` doubles; `up` null or three doubles.
+ */
+int32_t cadaclysm_blacksmith_weldment_add(struct CadaclysmBlacksmithWeldment *w,
+                                          const struct CadaclysmBlacksmithProfile *profile,
+                                          const double *lines,
+                                          size_t count,
+                                          uint32_t anchor,
+                                          double offset_x,
+                                          double offset_y,
+                                          double rotation,
+                                          bool mirror,
+                                          const double *up,
+                                          uint32_t corner);
+
+/**
+ * Sets how the joint where members `a` and `b` meet is trimmed (`kind`,
+ * `CADACLYSM_BLACKSMITH_JOINT_*`; `a` the primary of a butt or a trim to member) and
+ * rebuilds. `false` and `last_error` (starting `weldment_trim: `), the weldment unchanged,
+ * for members that do not meet, a mitre at a joint of other than two ends and a rebuild
+ * that fails.
+ *
+ * # Safety
+ * `w` live.
+ */
+bool cadaclysm_blacksmith_weldment_trim(struct CadaclysmBlacksmithWeldment *w,
+                                        uint32_t a,
+                                        uint32_t b,
+                                        uint32_t kind);
+
+/**
+ * How many members the weldment has. 0 (and `last_error`) for null.
+ *
+ * # Safety
+ * `w` live.
+ */
+uint32_t cadaclysm_blacksmith_weldment_member_count(const struct CadaclysmBlacksmithWeldment *w);
+
+/**
+ * Member `i`'s solid. A new solid; null (and `last_error`, starting `weldment_member: `) for
+ * null and `i` out of range.
+ *
+ * # Safety
+ * `w` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_weldment_member(const struct CadaclysmBlacksmithWeldment *w,
+                                                                      uint32_t i);
+
+/**
+ * Member `i` as numbers into `out`. `false` (and `last_error`, `out` untouched) for a null
+ * input and `i` out of range.
+ *
+ * # Safety
+ * `w` live; `out` one `CadaclysmBlacksmithMemberInfo`.
+ */
+bool cadaclysm_blacksmith_weldment_member_info(const struct CadaclysmBlacksmithWeldment *w,
+                                               uint32_t i,
+                                               struct CadaclysmBlacksmithMemberInfo *out);
+
+/**
+ * A plate closing member `member`'s end `end` (0 start, 1 end), `thickness` thick: outside
+ * (`inward` false) the member's outline less `offset` all round, standing on the end;
+ * inside (`inward` true) the member's bore less `offset`, set into the end flush. A new
+ * solid; null and `last_error` (starting `weldment_end_cap: `) for an end that is not
+ * square, a thickness not positive, a negative offset and an inward cap on a section with
+ * no bore.
+ *
+ * # Safety
+ * `w` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_weldment_end_cap(const struct CadaclysmBlacksmithWeldment *w,
+                                                                       uint32_t member,
+                                                                       uint32_t end,
+                                                                       double thickness,
+                                                                       double offset,
+                                                                       bool inward);
+
+/**
+ * A triangular plate in the corner where members `a` and `b` meet, in the plane of their
+ * lines: legs `leg_a` and `leg_b` along each member's inner face from where those faces
+ * meet, that corner cut off by `chamfer` along each leg, `thickness` thick, centred on the
+ * lines' plane moved by `offset` along its normal (`a`'s direction cross `b`'s). For a
+ * member passing through the joint a negative leg takes the corner on the other side. A new
+ * solid; null and `last_error` (starting `weldment_gusset: `) for members that do not meet,
+ * members in line, a leg or thickness not positive and a chamfer not shorter than both legs.
+ *
+ * # Safety
+ * `w` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_weldment_gusset(const struct CadaclysmBlacksmithWeldment *w,
+                                                                      uint32_t a,
+                                                                      uint32_t b,
+                                                                      double leg_a,
+                                                                      double leg_b,
+                                                                      double thickness,
+                                                                      double chamfer,
+                                                                      double offset);
+
+/**
+ * The fillet weld round member `b`'s end where it stops on member `a`'s face: a bead of
+ * right-triangle section, legs `size`, swept round `b`'s outline; its length (the outline's
+ * perimeter) into `out_length` when not null. A new solid; null and `last_error` (starting
+ * `weldment_weld: `) for members that do not meet, `b` not stopping on `a`, `b` not square
+ * to `a`'s face and a size not positive.
+ *
+ * # Safety
+ * `w` live; `out_length` null or one double.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_weldment_weld(const struct CadaclysmBlacksmithWeldment *w,
+                                                                    uint32_t a,
+                                                                    uint32_t b,
+                                                                    double size,
+                                                                    double *out_length);
+
+/**
+ * A fillet weld bead in the concave corner along edge `edge` of `solid`: a right-triangle
+ * section, legs `size` along the edge's two faces, swept along the edge (a line or a
+ * circle); its length into `out_length` when not null. A new solid, a body of its own;
+ * null and `last_error` (starting `weld_bead: `) for an edge out of range, a convex edge,
+ * an edge that is no corner and an edge that is not a line or a circle.
+ *
+ * # Safety
+ * `solid` live; `out_length` null or one double.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_weld_bead(const struct CadaclysmBlacksmithSolid *solid,
+                                                                      uint32_t edge,
+                                                                      double size,
+                                                                      double *out_length);
+
+/**
+ * Whether `a` and `b` are the same body moved (a rotation and a translation, no
+ * reflection), matched by their mass properties, vertices and edge midpoints within
+ * `tolerance` (0 or NaN: 1e-6 of their size): 1 and the motion into `out` as a frame
+ * (twelve doubles: where the world's origin and x, y, z axes go), 0 when they are not, -1
+ * and `last_error` (starting `coincidence_transform: `) for a null input or a body that
+ * cannot be measured.
+ *
+ * # Safety
+ * `a`, `b` live; `out` twelve doubles.
+ */
+int32_t cadaclysm_blacksmith_solid_coincidence_transform(const struct CadaclysmBlacksmithSolid *a,
+                                                         const struct CadaclysmBlacksmithSolid *b,
+                                                         double tolerance,
+                                                         double *out);
+
+/**
+ * The cut list of the `count` solids at `solids`: grouped by tag (`tags`, `count` strings,
+ * or null for none) and by matching up to a rigid motion within `tolerance` (0 or NaN: 1e-6
+ * of each body's size), each group's stock length and end angles read off its first body.
+ * Null and `last_error` (starting `cut_list: `) for a null solid or tag and a body that
+ * cannot be measured.
+ *
+ * # Safety
+ * `solids` `count` live solids; `tags` null or `count` NUL-terminated UTF-8 strings. Free
+ * the result with `cadaclysm_blacksmith_cut_list_free`.
+ */
+struct CadaclysmBlacksmithCutList *cadaclysm_blacksmith_cut_list(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                                 size_t count,
+                                                                 const char *const *tags,
+                                                                 double tolerance);
+
+/**
+ * How many groups the cut list has. 0 (and `last_error`) for null.
+ *
+ * # Safety
+ * `l` live.
+ */
+uint32_t cadaclysm_blacksmith_cut_list_group_count(const struct CadaclysmBlacksmithCutList *l);
+
+/**
+ * Group `g` into `out`. `false` (and `last_error`, `out` untouched) for a null input and `g`
+ * out of range.
+ *
+ * # Safety
+ * `l` live; `out` one `CadaclysmBlacksmithCutGroup`.
+ */
+bool cadaclysm_blacksmith_cut_list_group(const struct CadaclysmBlacksmithCutList *l,
+                                         uint32_t g,
+                                         struct CadaclysmBlacksmithCutGroup *out);
+
+/**
+ * The bodies of group `g` (indices into the solids given, ascending) into `out` (room for
+ * the group's `count`). `false` (and `last_error`) for a null input and `g` out of range.
+ *
+ * # Safety
+ * `l` live; `out` room for the group's `count` `uint32_t`s.
+ */
+bool cadaclysm_blacksmith_cut_list_group_bodies(const struct CadaclysmBlacksmithCutList *l,
+                                                uint32_t g,
+                                                uint32_t *out);
+
+/**
+ * Group `g`'s tag. Free with `cadaclysm_blacksmith_string_free`; null (and `last_error`)
+ * for a null input and `g` out of range.
+ *
+ * # Safety
+ * `l` live.
+ */
+char *cadaclysm_blacksmith_cut_list_group_tag(const struct CadaclysmBlacksmithCutList *l,
+                                              uint32_t g);
+
+/**
+ * The cut list as CSV: a row per group under `item,quantity,tag,length,angle1,angle2,volume,bodies`
+ * (angles in degrees, a shop sheet's unit, unlike the radians of
+ * [`CadaclysmBlacksmithCutGroup`]; an end that is no plane left empty; bodies space-separated from 0),
+ * lines ending `\n`. Free with `cadaclysm_blacksmith_string_free`; null (and `last_error`)
+ * for null.
+ *
+ * # Safety
+ * `l` live.
+ */
+char *cadaclysm_blacksmith_cut_list_csv(const struct CadaclysmBlacksmithCutList *l);
+
+/**
+ * Release a cut list. Null is a no-op.
+ *
+ * # Safety
+ * `l` must have come from this library and not have been freed already.
+ */
+void cadaclysm_blacksmith_cut_list_free(struct CadaclysmBlacksmithCutList *l);
+
+/**
+ * The silhouette of `mesh` seen along `v` (`perspective` false: a parallel view looking along
+ * the direction `v`) or from the eye at the point `v` (`perspective` true): every edge between
+ * a triangle facing the eye and one facing away (a triangle seen exactly edge on, or of no
+ * area, faces away), and with `boundary` every edge of only one triangle (an open mesh's rim),
+ * chained into polylines through every vertex where exactly two such edges meet. Vertices at
+ * exactly the same position count as one. Each polyline is a degree-1 curve through its points
+ * in the list; its info has `closed` 1 when it comes back to its start (the first point
+ * repeated at its end), `exact` 1, `plane` 0 and `error` 0. The order is fixed: chains from
+ * the lowest-numbered end or branch vertex first, then the closed rings.
+ *
+ * With `plane` (six doubles: a point and a normal; null for none) every point is projected
+ * onto that plane along the view direction (parallel) or from the eye (perspective).
+ *
+ * Null and `last_error` (starting `mesh_silhouette: `) for a null mesh or `v`, a direction of
+ * zero length or not finite, an eye not finite, a plane with a zero normal, a view direction
+ * lying in the plane, an eye on the plane, and a point whose ray from the eye runs parallel to
+ * the plane or away from it. A mesh with no silhouette gives an empty list.
+ *
+ * # Safety
+ * `mesh` live; `v` three doubles; `plane` null or six doubles. Free the list with
+ * `cadaclysm_blacksmith_curve_list_free`.
+ */
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_mesh_silhouette(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                          bool perspective,
+                                                                          const double *v,
+                                                                          bool boundary,
+                                                                          const double *plane);
+
+/**
+ * Where curves `a` and `b` meet within `tolerance` (`Intersection.CurveCurve`): points
+ * (crossings and touches) and overlaps, in order along `a`, with the parameters on both.
+ * Nineteen doubles a row: `overlap` (1 or 0), `touch` (1 or 0: a point where the tangents are
+ * parallel, within 1e-3 in sine), `a0`, `a1`, `b0`, `b1`, the points on `a` at `a0` and `a1`
+ * (3 + 3), the points on `b` at `b0` and `b1` (3 + 3), the least distance. A point has
+ * `a0 == a1` and `b0 == b1`; an overlap's `b` runs down where the curves run opposite ways.
+ * Exact search: spans of `a` are dropped only where their Bézier hulls prove them farther than
+ * `tolerance` from `b`; an overlap is a stretch within `tolerance` and flat (not a shallow
+ * crossing), its ends where the distance passes a thousandth of the tolerance (or twice the
+ * least, for curves offset within it). Meetings closer than the tolerance merge.
+ *
+ * `tolerance` 0 or NaN: the effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ * 0 rows with `last_error` (starting `nurbs_curve_curve_hits: `) for a null or invalid curve.
+ *
+ * # Safety
+ * `a`, `b` null or live; `out` null or `19 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_nurbs_curve_curve_hits(const struct CadaclysmBlacksmithNurbsCurve *a,
+                                                     const struct CadaclysmBlacksmithNurbsCurve *b,
+                                                     double tolerance,
+                                                     double *out);
+
+/**
+ * How far apart curves `a` and `b` run (`Curve.GetDistancesBetweenCurves`), into `out`
+ * (eighteen doubles): the largest distance from a point of either curve to the other (within
+ * `tolerance` of the true one), its parameter on `a`, on `b`, the point on `a`, the point on
+ * `b`; then the same five for the smallest distance (exact). `false` and `last_error`
+ * (starting `nurbs_curve_deviation: `) for a null or invalid curve or a null `out`.
+ *
+ * `tolerance` 0 or NaN: the effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` null or live; `out` null or 18 doubles.
+ */
+bool cadaclysm_blacksmith_nurbs_curve_deviation(const struct CadaclysmBlacksmithNurbsCurve *a,
+                                                const struct CadaclysmBlacksmithNurbsCurve *b,
+                                                double tolerance,
+                                                double *out);
+
+/**
+ * Where `curve` meets the faces of `solid` (`Intersection.CurveBrep`; with `face` >= 0 only
+ * that face, `CurveBrepFace`), within `tolerance`, in order along the curve: crossings, touches
+ * and overlaps (stretches where the curve runs along a face; the overlap curve is the curve
+ * trimmed to the stretch). Each face is read as the exact distance to the trimmed face (the
+ * nearest point [`cadaclysm_blacksmith_face_closest_point`](crate::cadaclysm_blacksmith_face_closest_point)
+ * gives), no mesh: a span of the curve is dropped only where its Bézier hull proves it farther
+ * than `tolerance` from the face. A crossing changes side of the face along its outward normal;
+ * a meeting within the tolerance that does not is a touch. A crossing through an edge two
+ * faces share is reported once, on the lower face.
+ *
+ * Eighteen doubles a row: `kind` (0 cross, 1 touch, 2 overlap), `face`, `t0`, `t1` (equal for
+ * a cross or touch), the curve's points at `t0` and `t1` (3 + 3), the face's `u0`, `v0`, `u1`,
+ * `v1` (NaN where the foot lies on the face's boundary), the least distance, and the face's
+ * unit outward normal at the first point.
+ *
+ * `face` -1 (any negative): every face. `tolerance` 0 or NaN: the solid's effective tolerance.
+ * 0 rows with `last_error` (starting `solid_curve_hits: `) for a null solid or curve, a face
+ * past the solid's, an invalid curve or a search past its work cap.
+ *
+ * # Safety
+ * `solid`, `curve` null or live; `out` null or `18 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_solid_curve_hits(const struct CadaclysmBlacksmithSolid *solid,
+                                               const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                               int32_t face,
+                                               double tolerance,
+                                               double *out);
+
+/**
+ * Where the ray from `origin` along `direction` (three doubles each; `t >= 0`) meets the faces
+ * of `solid`, in increasing `t`: rows as [`cadaclysm_blacksmith_solid_curve_hits`]'s, `t` the
+ * ray's parameter in units of `direction`'s length. 0 rows with `last_error` (starting
+ * `solid_ray_hits: `) for a null input, a non-finite origin or a direction with no length.
+ *
+ * # Safety
+ * `solid` null or live; `origin`, `direction` null or three doubles; `out` null or `18 n`.
+ */
+uint32_t cadaclysm_blacksmith_solid_ray_hits(const struct CadaclysmBlacksmithSolid *solid,
+                                             const double *origin,
+                                             const double *direction,
+                                             double tolerance,
+                                             double *out);
+
+/**
+ * Points projected onto bodies along a direction (`Intersection.ProjectPointsToBreps`): where
+ * the whole line through each of the `point_count` points (`points`, three doubles each) along
+ * `direction` -- ahead of the point and behind it -- meets the faces of `solids` (`count` of
+ * them). Seven doubles a row: the point's index, the body's (into `solids`), the face, `t`
+ * (signed, in units of `direction`'s length: the hit is `point + t direction`), the hit point;
+ * rows by point, then by `t`. A point on a face is one hit at `t` 0. Call with `out` null for
+ * the row count, then again with room for `7 n` doubles. 0 rows with `last_error` (starting
+ * `project_points_to_solids: `) for no or a null solid, a point that is not finite or a
+ * direction with no length.
+ *
+ * `tolerance` 0 or NaN: the solids' effective tolerance.
+ *
+ * # Safety
+ * `solids` null (with `count` 0) or `count` solids, each null or live; `points` null (with
+ * `point_count` 0) or `3 point_count` doubles; `direction` three doubles; `out` null or `7 n`.
+ */
+uint32_t cadaclysm_blacksmith_project_points_to_solids(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                       size_t count,
+                                                       const double *points,
+                                                       size_t point_count,
+                                                       const double *direction,
+                                                       double tolerance,
+                                                       double *out);
+
+/**
+ * Points projected onto triangle meshes along a direction (`Intersection.ProjectPointsToMeshes`):
+ * where the whole line through each point along `direction` passes through the triangles of
+ * `meshes` (`count` of them). Rows as [`cadaclysm_blacksmith_project_points_to_solids`]'s, the
+ * mesh's index and the triangle in place of the body and the face; a hit on an edge or corner
+ * shared by triangles of one mesh once. 0 rows with `last_error` (starting
+ * `project_points_to_meshes: `) for no or a null mesh, a point that is not finite or a direction
+ * with no length.
+ *
+ * # Safety
+ * `meshes` null (with `count` 0) or `count` meshes, each null or live; `points` null (with
+ * `point_count` 0) or `3 point_count` doubles; `direction` three doubles; `out` null or `7 n`.
+ */
+uint32_t cadaclysm_blacksmith_project_points_to_meshes(const struct CadaclysmBlacksmithTriangleMesh *const *meshes,
+                                                       size_t count,
+                                                       const double *points,
+                                                       size_t point_count,
+                                                       const double *direction,
+                                                       double *out);
+
+/**
+ * `count` points spread at random over the triangles of `mesh`, each triangle getting its
+ * share by area (`evMeshPoints`): four doubles a point into `out` -- the point, then the
+ * triangle it lies on. The same `seed` gives the same points on every platform. False and
+ * `last_error` (starting `triangle_mesh_sample_points: `), `out` untouched, for a null mesh or
+ * output and a mesh with no area.
+ *
+ * # Safety
+ * `mesh` null or live; `out` null (with `count` 0) or room for `4 count` doubles.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_sample_points(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                      uint32_t count,
+                                                      uint32_t seed,
+                                                      double *out);
+
+/**
+ * The line segments a pattern hatch of `profile` draws (`Hatch_Hatcher`, `Geom2dHatch`): its
+ * outline filled, its holes left out, `pattern` (`ANSI31` -- lines at 45 degrees, `ANSI37`
+ * crossed, `ANSI32` / `STEEL` paired; any case) turned `angle` radians counter-clockwise, its
+ * spacing multiplied by `scale` and read in the profile's units as millimetres (ANSI31's lines
+ * are 3.175 apart). Four doubles a segment, its two ends `x0 y0 x1 y1` in the profile's plane:
+ * what a page's `add_hatch` draws, unmoved. Call with `out` null for the count, then again with
+ * room for `4 n` doubles. 0 with `last_error` (starting `profile_hatch_lines: `) for a null
+ * profile or pattern, an unknown pattern (`SOLID` has no lines), a scale not positive and
+ * finite or an angle not finite.
+ *
+ * # Safety
+ * `profile` null or live; `pattern` null or NUL-terminated; `out` null or `4 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_profile_hatch_lines(const struct CadaclysmBlacksmithProfile *profile,
+                                                  const char *pattern,
+                                                  double angle,
+                                                  double scale,
+                                                  double *out);
+
+/**
+ * A ray shot from `origin` along `direction` through `solids` (`count` of them), reflected off
+ * each face it strikes about the face's outward normal (`Intersection.RayShoot`): the points it
+ * strikes, in order, at most `max_reflections`, ending early where it leaves every body. Eight
+ * doubles a row: the point, the body (index into `solids`), the face, the face's unit outward
+ * normal there. 0 rows with `last_error` (starting `ray_shoot: `) for no or a null solid, a
+ * non-finite origin, a direction with no length or `max_reflections` 0.
+ *
+ * `tolerance` 0 or NaN: the solids' effective tolerance.
+ *
+ * # Safety
+ * `solids` null (with `count` 0) or `count` solids, each null or live; `origin`, `direction`
+ * three doubles; `out` null or `8 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_ray_shoot(const struct CadaclysmBlacksmithSolid *const *solids,
+                                        size_t count,
+                                        const double *origin,
+                                        const double *direction,
+                                        uint32_t max_reflections,
+                                        double tolerance,
+                                        double *out);
+
+/**
+ * Where two untrimmed NURBS surfaces meet (`Intersection.SurfaceSurface`): each surface as its
+ * one-face sheet ([`cadaclysm_blacksmith_nurbs_surface_to_sheet`](crate::cadaclysm_blacksmith_nurbs_surface_to_sheet)),
+ * intersected as [`cadaclysm_blacksmith_intersect`](crate::cadaclysm_blacksmith_intersect)
+ * intersects two bodies -- read and freed the same way; every chain's `face_a` and `face_b`
+ * are 0. A body against a surface is that surface's sheet given to `intersect`. Null and
+ * `last_error` (starting `nurbs_surface_intersect: `) for a null surface or what
+ * `nurbs_surface_to_sheet` or `intersect` refuse.
+ *
+ * # Safety
+ * `a`, `b` null or live; `progress` null or a callback valid with `user`.
+ */
+struct CadaclysmBlacksmithIntersection *cadaclysm_blacksmith_nurbs_surface_intersect(const struct CadaclysmBlacksmithNurbsSurface *a,
+                                                                                     const struct CadaclysmBlacksmithNurbsSurface *b,
+                                                                                     double tolerance,
+                                                                                     CadaclysmBlacksmithProgress progress,
+                                                                                     void *user);
+
+/**
+ * Where the line `origin + t direction` with `t` in `[t0, t1]` passes through the triangles of
+ * `mesh` (`Intersection.MeshRay` with `t0` 0 and `t1` +inf, `MeshLine` with 0 and 1 and the
+ * direction the segment, a whole line with -inf and +inf), in increasing `t`. Each triangle the
+ * line's box walk reaches in the mesh's tree is tested exactly; a line lying in a triangle's
+ * plane does not hit it; hits at one `t` on triangles sharing an edge or a vertex are one, the
+ * lowest triangle kept. Eight doubles a row: `t`, the triangle, its three barycentric weights
+ * (corners in index order), the point. 0 rows with `last_error` (starting
+ * `triangle_mesh_line_hits: `) for a null input, a non-finite origin or direction, a direction
+ * with no length, or `t1 < t0`.
+ *
+ * # Safety
+ * `mesh` null or live; `origin`, `direction` null or three doubles; `out` null or `8 n`.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_line_hits(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                      const double *origin,
+                                                      const double *direction,
+                                                      double t0,
+                                                      double t1,
+                                                      double *out);
+
+/**
+ * Where the polyline through `points` (`count` points, three doubles each) passes through the
+ * triangles of `mesh` (`Intersection.MeshPolyline`), in order along it: rows as
+ * [`cadaclysm_blacksmith_triangle_mesh_line_hits`]'s, `t` the segment index plus the fraction
+ * along that segment; a hit at a corner of the polyline is reported once. 0 rows with
+ * `last_error` (starting `triangle_mesh_polyline_hits: `) for a null input, fewer than two
+ * points or a point that is not finite.
+ *
+ * # Safety
+ * `mesh` null or live; `points` null or `3 count` doubles; `out` null or `8 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_polyline_hits(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                          const double *points,
+                                                          size_t count,
+                                                          double *out);
+
+/**
+ * The triangles of `mesh` cut by the plane `plane` (six doubles: a point and a normal),
+ * `Intersection.MeshPlane`: each polyline a degree-1 curve through its points in the list, its
+ * info `closed` 1 where it comes back to its start (the first point repeated at its end),
+ * `exact` 1, `plane` 0, `error` 0. A triangle lying in the plane gives nothing inside its
+ * region but its region's outline is kept; an edge in the plane whose triangles lie on one side
+ * is a touch and gives nothing. Order: chains from their ends, then closed rings. Null and
+ * `last_error` (starting `triangle_mesh_plane_section: `) for a null input or a normal of zero
+ * length; a plane missing the mesh gives an empty list.
+ *
+ * # Safety
+ * `mesh` null or live; `plane` null or six doubles. Free with `cadaclysm_blacksmith_curve_list_free`.
+ */
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_triangle_mesh_plane_section(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                                                      const double *plane);
+
+/**
+ * Where `point` (three doubles) lies against `mesh` (`Mesh.IsPointInside`), into `out`:
+ * `CADACLYSM_BLACKSMITH_ON` within `tolerance` of a triangle (0 or NaN: to rounding), else
+ * `CADACLYSM_BLACKSMITH_INSIDE` where the mesh's winding number about the point is more than
+ * one half (a closed outward mesh: inside), else `CADACLYSM_BLACKSMITH_OUTSIDE`. `false` and
+ * `last_error` (starting `triangle_mesh_contains: `) for a null input, a point that is not
+ * finite or a negative or infinite tolerance.
+ *
+ * # Safety
+ * `mesh` null or live; `point` null or three doubles; `out` null or one `uint32_t`.
+ */
+bool cadaclysm_blacksmith_triangle_mesh_contains(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                 const double *point,
+                                                 double tolerance,
+                                                 uint32_t *out);
+
+/**
+ * A point strictly inside the closed `solid` (`Brep.GetPointInside`), into `out` (three
+ * doubles): a ray shot inward from a point inside one of its faces (the first face, then the
+ * next, each tried on a 7 x 7 lattice of its trims' uv box), the midpoint between that point
+ * and the ray's next hit, kept where the solid classifies it inside at `tolerance` (0 or NaN:
+ * the solid's effective tolerance). `false` and `last_error` (starting `solid_point_inside: `)
+ * for a null input or where no face gives such a point (an open body).
+ *
+ * # Safety
+ * `solid` null or live; `out` null or three doubles.
+ */
+bool cadaclysm_blacksmith_solid_point_inside(const struct CadaclysmBlacksmithSolid *solid,
+                                             double tolerance,
+                                             double *out);
+
+/**
+ * `mesh`'s topological vertices (Rhino's `Mesh.TopologyVertices`): mesh vertices at exactly
+ * one position are one. Two-call, three doubles a row (x, y, z). 0 and `last_error`
+ * (`triangle_mesh_topology_vertices: `) for a null mesh. Each topology call works the
+ * topology out afresh.
+ *
+ * # Safety
+ * `mesh` null or live; `out` NULL or `3 * n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_topology_vertices(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                              double *out);
+
+/**
+ * The topological vertex of each mesh vertex, in mesh-vertex order: two-call, one double a
+ * row. 0 and `last_error` (`triangle_mesh_topology_vertex_of: `) for a null mesh.
+ *
+ * # Safety
+ * `mesh` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_topology_vertex_of(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                               double *out);
+
+/**
+ * `mesh`'s topological edges (Rhino's `Mesh.TopologyEdges`): each pair of topological
+ * vertices a triangle side joins, in the order first met. Two-call, three doubles a row: the
+ * two topological vertices (lower first) and how many triangles meet along the edge (1 naked,
+ * 2 manifold, more non-manifold). 0 and `last_error` (`triangle_mesh_topology_edges: `) for a
+ * null mesh.
+ *
+ * # Safety
+ * `mesh` null or live; `out` NULL or `3 * n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_topology_edges(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                           double *out);
+
+/**
+ * The triangles round topological edge `edge` (`GetConnectedFaces`), ascending: two-call, one
+ * double a row. 0 and `last_error` (`triangle_mesh_edge_triangles: `) for a null mesh or an
+ * edge out of range.
+ *
+ * # Safety
+ * `mesh` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_edge_triangles(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                           uint32_t edge,
+                                                           double *out);
+
+/**
+ * The naked topological edges -- one triangle each (`GetNakedEdges`) -- ascending: two-call,
+ * one double (a topological edge) a row; a closed mesh has none. 0 and `last_error`
+ * (`triangle_mesh_naked_edges: `) for a null mesh.
+ *
+ * # Safety
+ * `mesh` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_naked_edges(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                        double *out);
+
+/**
+ * How many disjoint pieces `mesh` is (`DisjointMeshCount`): its triangles grouped where they
+ * share a topological vertex. `CADACLYSM_BLACKSMITH_NONE` and `last_error`
+ * (`triangle_mesh_disjoint_count: `) for a null mesh.
+ *
+ * # Safety
+ * `mesh` null or live.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_disjoint_count(const struct CadaclysmBlacksmithTriangleMesh *mesh);
+
+/**
+ * Face `face`'s surface as data, sixteen doubles into `out`: its kind
+ * (`CADACLYSM_BLACKSMITH_SURFACE_*`), a frame (12), `a`, `b` and `reversed` (1 where the face's
+ * outward side is against the surface's own normal). Plane: its frame. Cylinder: z the axis,
+ * `a` the radius. Cone: z the axis, `a` the radius at the origin, `b` the half-angle (radians;
+ * the radius grows by `tan b` per unit of z). Sphere: the centre, `a` the radius. Torus: z the
+ * axis, `a` the major radius, `b` the minor. Revolution: origin on the axis, z along it (the
+ * profile: `face_geometry_profile`). Extrusion: origin the profile's start, z the unit
+ * direction, `a` the direction's length. NURBS (`solid_face_surface` gives it) and other: NaN
+ * but the kind and `reversed`. `false` and `last_error` (`face_geometry: `) for a null solid or
+ * `out`, a face out of range and a face with no surface.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 16 doubles.
+ */
+bool cadaclysm_blacksmith_face_geometry(const struct CadaclysmBlacksmithSolid *solid,
+                                        uint32_t face,
+                                        double *out);
+
+/**
+ * The profile of revolution or extrusion face `face` as an exact NURBS over its own domain, in
+ * world coordinates: an extrusion's points are `profile(u) + direction v`, a revolution's the
+ * profile swung about its axis. Null and `last_error` (`face_geometry_profile: `) for any other
+ * kind.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_face_geometry_profile(const struct CadaclysmBlacksmithSolid *solid,
+                                                                                 uint32_t face);
+
+/**
+ * Where analytic surfaces `kind_a`/`a` and `kind_b`/`b` (kinds 0-4, fourteen doubles each: a
+ * frame, `a`, `b` as `face_geometry` writes them) meet, within `tolerance`. Two-call: `out`
+ * null returns the row count; then `16 n` doubles. A row: `kind`
+ * (`CADACLYSM_BLACKSMITH_SURFACE_HIT_*`), `tangent` (1 where the normals agree along the
+ * branch to a sine of 1e-3), then fourteen doubles -- a line's point (where it comes nearest
+ * `a`'s origin) and unit direction; a circle's frame and radius; an ellipse's frame, `r1`,
+ * `r2`; a point's x y z; a coincident pair's separation; nothing (NaN) for another curve, whose
+ * NURBS `surface_intersect_curve` gives. Lines, circles and ellipses are the closed forms,
+ * exact; other curves are traced within the tolerance. 0 rows is "they do not meet"; on 0 read
+ * `last_error` (`surface_intersect: `) to tell a refusal: a kind past the analytic ones (a
+ * NURBS, revolution or extrusion: `nurbs_surface_intersect` takes those), a radius not
+ * positive, a half-angle out of `(-pi/2, pi/2)` or 0, a frame with no axes, a bad tolerance.
+ *
+ * `tolerance` 0 or NaN: the effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` null or 14 doubles; `out` null or `16 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_surface_intersect(int32_t kind_a,
+                                                const double *a,
+                                                int32_t kind_b,
+                                                const double *b,
+                                                double tolerance,
+                                                double *out);
+
+/**
+ * Row `index` of `cadaclysm_blacksmith_surface_intersect`'s answer (the same arguments) as an
+ * exact NURBS curve: a line over the reach the answer was taken at, a circle or an ellipse
+ * whole, another curve as traced. Null and `last_error` (`surface_intersect_curve: `) for an
+ * index past the rows, a point or coincident row, and `surface_intersect`'s refusals.
+ *
+ * # Safety
+ * `a`, `b` null or 14 doubles.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_surface_intersect_curve(int32_t kind_a,
+                                                                                   const double *a,
+                                                                                   int32_t kind_b,
+                                                                                   const double *b,
+                                                                                   double tolerance,
+                                                                                   uint32_t index);
+
+/**
+ * The least distance between entity `kind_a`/`index_a` of `a` and `kind_b`/`index_b` of `b`
+ * (`CADACLYSM_BLACKSMITH_ENTITY_*`: body (index ignored), face, edge, vertex; `a` and `b` may
+ * be one solid), into `out`, thirteen doubles: the distance, the point on `a` (3), the point on
+ * `b` (3), `a`'s two parameters and `b`'s (a face's `u v`, an edge's `t` -- `edge_curve`'s --
+ * and NaN, NaN NaN for a vertex or a body), `error` and `refined`. `error` bounds how far the
+ * distance may lie above the true least one: 0 for the exact pairs (a vertex against a vertex,
+ * an edge or a face; two edges), the tolerance where a mesh seeds the search (a body, or an
+ * edge or face against a face) -- and there `refined` 0 says the search fell back to the mesh's
+ * answer, within `[d - 2/3 tolerance, d + tolerance]` of the true `d`. A face is measured as its
+ * own trimmed sheet; an edge on its exact curve over its range. `false` and `last_error`
+ * (`entity_distance: `) for a null solid or `out`, an unknown kind, an index out of range, an
+ * edge with no exact curve and a bad tolerance.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `a`, `b` null or live; `out` null or 13 doubles.
+ */
+bool cadaclysm_blacksmith_entity_distance(const struct CadaclysmBlacksmithSolid *a,
+                                          uint32_t kind_a,
+                                          uint32_t index_a,
+                                          const struct CadaclysmBlacksmithSolid *b,
+                                          uint32_t kind_b,
+                                          uint32_t index_b,
+                                          double tolerance,
+                                          double *out);
+
+/**
+ * The plane through straight edge `edge` at `angle` radians to the plane of flat face `face`
+ * (negative: the first flat face meeting on the edge), turned about the edge by the right-hand
+ * rule (0 is the face's own plane), twelve doubles into `out`: origin the edge's start, x along
+ * the edge. `false` and `last_error` (`frame_at_angle: `) for an edge that is not straight, a
+ * face that is not flat and an edge not in the face's plane.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 12 doubles.
+ */
+bool cadaclysm_blacksmith_frame_at_angle(const struct CadaclysmBlacksmithSolid *solid,
+                                         uint32_t edge,
+                                         double angle,
+                                         int32_t face,
+                                         double *out);
+
+/**
+ * The plane tangent to face `face` where it comes nearest `point` (3 doubles), twelve doubles
+ * into `out`: origin there, z the face's outward normal, x world X laid onto the plane (world Y
+ * near X). `false` and `last_error` (`frame_tangent: `) for a face out of range and a point not
+ * finite.
+ *
+ * # Safety
+ * `solid` null or live; `point` null or 3 doubles; `out` null or 12 doubles.
+ */
+bool cadaclysm_blacksmith_frame_tangent(const struct CadaclysmBlacksmithSolid *solid,
+                                        uint32_t face,
+                                        const double *point,
+                                        double *out);
+
+/**
+ * The plane through straight edges `edge_a` and `edge_b`, which cross or run parallel (within
+ * the solid's effective tolerance), twelve doubles into `out`: origin `edge_a`'s start, x along
+ * it. `false` and `last_error` (`frame_through_edges: `) for a curved edge, edges on one line
+ * and skew edges.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 12 doubles.
+ */
+bool cadaclysm_blacksmith_frame_through_edges(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t edge_a,
+                                              uint32_t edge_b,
+                                              double *out);
+
+/**
+ * The plane square to edge `edge` at arc length `length` along it from its start, twelve
+ * doubles into `out`: origin there, z the edge's tangent. `false` and `last_error`
+ * (`frame_normal_to_edge: `) for an edge out of range or with no exact curve and a length past
+ * the edge.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 12 doubles.
+ */
+bool cadaclysm_blacksmith_frame_normal_to_edge(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t edge,
+                                               double length,
+                                               double *out);
+
+/**
+ * The axis of face `face` -- a cylinder's, cone's, torus's or revolution's -- six doubles into
+ * `out`: a point on it and its unit direction. `false` and `last_error` (`axis_of_face: `) for
+ * any other kind.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 6 doubles.
+ */
+bool cadaclysm_blacksmith_axis_of_face(const struct CadaclysmBlacksmithSolid *solid,
+                                       uint32_t face,
+                                       double *out);
+
+/**
+ * The axis of edge `edge`, six doubles into `out`: a straight edge's line (its start and unit
+ * direction), a circle's or an ellipse's normal through its centre. `false` and `last_error`
+ * (`axis_of_edge: `) for any other curve.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 6 doubles.
+ */
+bool cadaclysm_blacksmith_axis_of_edge(const struct CadaclysmBlacksmithSolid *solid,
+                                       uint32_t edge,
+                                       double *out);
+
+/**
+ * The line the planes of frames `a` and `b` (twelve doubles each) meet on, six doubles into
+ * `out`: its point nearest the world origin and its unit direction `a.z x b.z`. `false` and
+ * `last_error` (`axis_of_planes: `) for parallel planes.
+ *
+ * # Safety
+ * `a`, `b` null or 12 doubles; `out` null or 6 doubles.
+ */
+bool cadaclysm_blacksmith_axis_of_planes(const double *a, const double *b, double *out);
+
+/**
+ * The outward normal of face `face` where it comes nearest `point` (3 doubles), as an axis, six
+ * doubles into `out`. `false` and `last_error` (`axis_normal: `) for a face out of range and a
+ * point not finite.
+ *
+ * # Safety
+ * `solid` null or live; `point` null or 3 doubles; `out` null or 6 doubles.
+ */
+bool cadaclysm_blacksmith_axis_normal(const struct CadaclysmBlacksmithSolid *solid,
+                                      uint32_t face,
+                                      const double *point,
+                                      double *out);
+
+/**
+ * The point where edges `edge_a` and `edge_b` meet, three doubles into `out`: two straight
+ * edges' infinite lines, within `tolerance` of each other (the middle of their nearest points);
+ * any other pair where the edges themselves meet within the tolerance, the first along
+ * `edge_a`. `false` and `last_error` (`point_edge_edge: `) for parallel lines and edges that do
+ * not meet.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 3 doubles.
+ */
+bool cadaclysm_blacksmith_point_edge_edge(const struct CadaclysmBlacksmithSolid *solid,
+                                          uint32_t edge_a,
+                                          uint32_t edge_b,
+                                          double tolerance,
+                                          double *out);
+
+/**
+ * The point where edge `edge` crosses the plane of `frame` (twelve doubles), three doubles into
+ * `out`: a straight edge's infinite line; any other edge's first crossing along it. `false` and
+ * `last_error` (`point_edge_plane: `) for a line parallel to the plane and an edge that does
+ * not reach it.
+ *
+ * # Safety
+ * `solid` null or live; `frame` null or 12 doubles; `out` null or 3 doubles.
+ */
+bool cadaclysm_blacksmith_point_edge_plane(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t edge,
+                                           const double *frame,
+                                           double *out);
+
+/**
+ * The point the planes of frames `a`, `b` and `c` (twelve doubles each) share, three doubles
+ * into `out`. `false` and `last_error` (`point_three_planes: `) for planes that meet in no
+ * single point.
+ *
+ * # Safety
+ * `a`, `b`, `c` null or 12 doubles; `out` null or 3 doubles.
+ */
+bool cadaclysm_blacksmith_point_three_planes(const double *a,
+                                             const double *b,
+                                             const double *c,
+                                             double *out);
+
+/**
+ * The centre of circular or elliptical edge `edge`, three doubles into `out`. `false` and
+ * `last_error` (`point_centre: `) for any other curve.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 3 doubles.
+ */
+bool cadaclysm_blacksmith_point_centre(const struct CadaclysmBlacksmithSolid *solid,
+                                       uint32_t edge,
+                                       double *out);
+
+/**
+ * How many shells the solid has: sets of faces connected through shared edges, numbered by
+ * their lowest face. `CADACLYSM_BLACKSMITH_NONE` and `last_error` (`solid_shell_count: `) for a
+ * null solid.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_solid_shell_count(const struct CadaclysmBlacksmithSolid *solid);
+
+/**
+ * Shell `shell`, two doubles into `out`: its `kind` -- 0 outer (closed, enclosing positive
+ * volume: the outside of a lump), 1 void (closed, enclosing negative volume: a cavity), 2 open
+ * (with a naked edge: a sheet, or a body with a hole in its skin) -- and its `face_count`.
+ * `false` and `last_error` (`solid_shell: `) for a null solid or `out`, or a shell out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 2 doubles.
+ */
+bool cadaclysm_blacksmith_solid_shell(const struct CadaclysmBlacksmithSolid *solid,
+                                      uint32_t shell,
+                                      double *out);
+
+/**
+ * Shell `shell`'s faces, ascending: two-call, one double (a face row) a row. 0 and
+ * `last_error` (`solid_shell_faces: `) for a null solid or a shell out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_solid_shell_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                uint32_t shell,
+                                                double *out);
+
+/**
+ * The shell face `face` is on. `CADACLYSM_BLACKSMITH_NONE` and `last_error` (`face_shell: `)
+ * for a null solid or a face out of range.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_face_shell(const struct CadaclysmBlacksmithSolid *solid,
+                                         uint32_t face);
+
+/**
+ * How many loops bound face `face`, in the brep's order (the first is not always the outer:
+ * `face_loop` says which). `CADACLYSM_BLACKSMITH_NONE` and `last_error` (`face_loop_count: `)
+ * for a null solid or a face out of range.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+uint32_t cadaclysm_blacksmith_face_loop_count(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t face);
+
+/**
+ * Loop `loop_index` of face `face`, two doubles into `out`: its `kind` -- 0 outer (it bounds the
+ * face; a band's two rims are both outer), 1 inner (a hole) -- and its `coedge_count`. `false`
+ * and `last_error` (`face_loop: `) for a null solid or `out`, or a face or loop out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 2 doubles.
+ */
+bool cadaclysm_blacksmith_face_loop(const struct CadaclysmBlacksmithSolid *solid,
+                                    uint32_t face,
+                                    uint32_t loop_index,
+                                    double *out);
+
+/**
+ * Loop `loop_index` of face `face`'s coedges along the loop's walk (the face's material on the
+ * left): two-call, seven doubles a row --
+ *
+ * * `edge`: the edge-table row the coedge lies on, -1 for none (no exact curve, or a singular
+ *   coedge collapsed to a point);
+ * * `sense`: 1 where the coedge runs along its edge's curve direction, 0 against;
+ * * `start`, `end`: the vertex rows of its ends in its own direction, -1 where none;
+ * * `degenerate`: 1 for a coedge collapsed to a point in space (a cone's apex, a sphere's pole);
+ * * `trim_type`: 0 unknown, 1 boundary (its edge borders one face), 2 mated (two faces), 3 seam
+ *   (both sides of its edge on this face), 4 singular;
+ * * `iso`: where it lies in the face's parameter box -- 0 none, 1 u-iso (u constant), 2 v-iso,
+ *   3 west (u = u min), 4 south (v = v min), 5 east (u = u max), 6 north (v = v max).
+ *
+ * 0 and `last_error` (`loop_coedges: `) for a null solid or a face or loop out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `7 n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_loop_coedges(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t face,
+                                           uint32_t loop_index,
+                                           double *out);
+
+/**
+ * The edges round loop `loop_index` of face `face` in the loop's order: two-call, one double (an
+ * edge row) a row. Consecutive coedges on one edge (a circle stored as arcs) give it once, the
+ * loop's last and first too; singular coedges and coedges with no edge are left out. 0 and
+ * `last_error` (`loop_edges: `) for a null solid or a face or loop out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_loop_edges(const struct CadaclysmBlacksmithSolid *solid,
+                                         uint32_t face,
+                                         uint32_t loop_index,
+                                         double *out);
+
+/**
+ * Coedge `coedge` of loop `loop_index` of face `face` as a curve in the face's surface parameters,
+ * `(u, v)` as x and y with z = 0, in the coedge's direction: the brep's own 2D curve where it
+ * has one (exact), else its space edge inverted onto the surface as a degree-1 curve through
+ * those points. Free with `cadaclysm_blacksmith_nurbs_curve_free`. Null and `last_error`
+ * (`coedge_pcurve: `) for a null solid, a face, loop or coedge out of range, or a coedge with
+ * no points.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_coedge_pcurve(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         uint32_t face,
+                                                                         uint32_t loop_index,
+                                                                         uint32_t coedge);
+
+/**
+ * Coedge `coedge` of loop `loop_index` of face `face`'s piece of curve in space, in the coedge's
+ * direction: its exact curve cut to the coedge where the brep has one, else a degree-1 curve
+ * through its points. Free with `cadaclysm_blacksmith_nurbs_curve_free`. Null and `last_error`
+ * (`coedge_curve: `) for a null solid, a face, loop or coedge out of range, or a coedge with no
+ * points.
+ *
+ * # Safety
+ * `solid` null or live.
+ */
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_coedge_curve(const struct CadaclysmBlacksmithSolid *solid,
+                                                                        uint32_t face,
+                                                                        uint32_t loop_index,
+                                                                        uint32_t coedge);
+
+/**
+ * The vertices on edge `edge` in order along it -- its start, any joints where it is stored as
+ * pieces, its end (a closed edge's one vertex given once): two-call, one double (a vertex row) a
+ * row. 0 and `last_error` (`edge_vertices: `) for a null solid or an edge out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_edge_vertices(const struct CadaclysmBlacksmithSolid *solid,
+                                            uint32_t edge,
+                                            double *out);
+
+/**
+ * The edges with vertex `vertex` on them, ascending: two-call, one double (an edge row) a row
+ * -- the incidence the queries' `of` step reads. 0 and `last_error` (`vertex_edges: `) for a
+ * null solid or a vertex out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_vertex_edges(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t vertex,
+                                           double *out);
+
+/**
+ * Face `face`'s flags, eight doubles into `out`: `periodic_u` (1 where the surface closes on
+ * itself in u: a cylinder, cone, sphere or torus, a NURBS whose net closes periodically),
+ * `period_u` (NaN where not periodic), `periodic_v`, `period_v` (a torus is periodic in both),
+ * `reversed` (1 where the face's outward side is against its surface's normal), `cap` (0 none,
+ * 1 start, 2 end: the face lies on a cap plane the building extrude or partial revolve
+ * recorded, which moves with the solid and survives edits of it alone but not booleans),
+ * `singular_u`, `singular_v` (1 where a side of the face's parameter box collapses to a point:
+ * a cone's apex, a sphere's pole). `false` and `last_error` (`face_flags: `) for a null solid
+ * or `out`, or a face out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 8 doubles.
+ */
+bool cadaclysm_blacksmith_face_flags(const struct CadaclysmBlacksmithSolid *solid,
+                                     uint32_t face,
+                                     double *out);
+
+/**
+ * Edge `edge`'s flags, four doubles into `out`: `closed` (1 where its two ends are one
+ * vertex: a whole circle), `seam` (1 where both its sides are one face), `faces` (how many
+ * faces it borders: 0 a wire edge, 1 naked, 2 mated, more non-manifold), `degenerate` (always
+ * 0 for an edge-table row; a collapsed coedge is reported by `loop_coedges`). `false` and
+ * `last_error` (`edge_flags: `) for a null solid or `out`, or an edge out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` null or 4 doubles.
+ */
+bool cadaclysm_blacksmith_edge_flags(const struct CadaclysmBlacksmithSolid *solid,
+                                     uint32_t edge,
+                                     double *out);
+
+/**
+ * The edges bounding face `face`, ascending (Rhino's `BrepFace.AdjacentEdges`): two-call, one
+ * double (an edge row) a row. 0 and `last_error` (`face_edges: `) for a null solid or a face out
+ * of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_face_edges(const struct CadaclysmBlacksmithSolid *solid,
+                                         uint32_t face,
+                                         double *out);
+
+/**
+ * The faces sharing an edge with face `face`, ascending, the face itself left out (Rhino's
+ * `BrepFace.AdjacentFaces`): two-call, one double a row. 0 and `last_error`
+ * (`face_adjacent_faces: `) for a null solid or a face out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_face_adjacent_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                  uint32_t face,
+                                                  double *out);
+
+/**
+ * The faces with vertex `vertex` on one of their edges, ascending: two-call, one double a row.
+ * 0 and `last_error` (`vertex_faces: `) for a null solid or a vertex out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_vertex_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                           uint32_t vertex,
+                                           double *out);
+
+/**
+ * The coedges partnering coedge `(face, loop_index, coedge)` -- the other coedges on its edge
+ * (ACIS's `COEDGE::partner`, OCCT's mated `TopoDS_Edge` uses): two-call, three doubles a row
+ * (`face`, `loop`, `coedge`), in face, loop and coedge order. A mated edge's coedge has one
+ * partner, running the other way (a seam's is on its own face); a naked edge's and a singular
+ * coedge's none; a non-manifold edge's several. 0 and `last_error` (`coedge_partners: `) for a
+ * null solid or a face, loop or coedge out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `3 * n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_coedge_partners(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t face,
+                                              uint32_t loop_index,
+                                              uint32_t coedge,
+                                              double *out);
+
+/**
+ * Every `what` under `under` numbered `index` (OCCT's `TopExp::MapShapes`, ACIS's `get_*`):
+ * kinds coded 0 solid, 1 lump, 2 shell, 3 face, 4 loop, 5 coedge, 6 edge, 7 vertex; `under` the
+ * solid (`index` ignored), a lump (`cadaclysm_blacksmith_lump`'s numbering), a shell or a face,
+ * `what` below it. Two-call, each row the entity's address: one double for a lump, shell,
+ * face, edge or vertex, two for a loop (`face`, `loop`), three for a coedge (`face`, `loop`,
+ * `coedge`); ascending, each once. 0 and `last_error` (`topology_collect: `) for a null solid,
+ * a kind past 7, a `what` not below `under`, an `under` that is a loop, coedge, edge or vertex,
+ * or an `index` out of range.
+ *
+ * # Safety
+ * `solid` null or live; `out` NULL or `width * n` doubles for `n` the count.
+ */
+uint32_t cadaclysm_blacksmith_topology_collect(const struct CadaclysmBlacksmithSolid *solid,
+                                               uint32_t what,
+                                               uint32_t under,
+                                               uint32_t index,
+                                               double *out);
+
+/**
+ * Whether face `face_a` of `a` and face `face_b` of `b` lie on the same surface (a plane
+ * either way round, a cylinder by its axis and radius, whatever the seam), overlapping or
+ * not: 1 yes, 0 no, -1 (and `last_error`, `faces_same_surface: `) for a null solid or a face
+ * out of range.
+ *
+ * # Safety
+ * `a`, `b` null or live.
+ */
+int32_t cadaclysm_blacksmith_faces_same_surface(const struct CadaclysmBlacksmithSolid *a,
+                                                uint32_t face_a,
+                                                const struct CadaclysmBlacksmithSolid *b,
+                                                uint32_t face_b);
+
+/**
+ * Whether face `face_a` of `a` and face `face_b` of `b` are coincident (SOLIDWORKS'
+ * `IFace2.IsCoincident`): on the same surface and overlapping over some area -- faces of one
+ * plane that only touch along an edge, or lie apart, are not. 1 yes, 0 no, -1 (and
+ * `last_error`, `faces_coincident: `) for a null solid or a face out of range.
+ *
+ * # Safety
+ * `a`, `b` null or live.
+ */
+int32_t cadaclysm_blacksmith_faces_coincident(const struct CadaclysmBlacksmithSolid *a,
+                                              uint32_t face_a,
+                                              const struct CadaclysmBlacksmithSolid *b,
+                                              uint32_t face_b);
+
+/**
+ * A one-face sheet on the analytic surface `kind` (`CADACLYSM_BLACKSMITH_SURFACE_PLANE`,
+ * `_CYLINDER`, `_CONE`, `_SPHERE` or `_TORUS`), given in fourteen doubles as
+ * `cadaclysm_blacksmith_surface_intersect` takes it and `cadaclysm_blacksmith_face_geometry`
+ * writes it -- a frame (origin, x, y, z: twelve doubles), then `a` and `b` (a cylinder's or a
+ * sphere's radius and 0; a cone's radius at the origin and half-angle; a torus's major and
+ * minor radii; a plane's two 0) -- bounded by the `loop_count` loops in `loops` (see the module
+ * notes: the outer loop first, `loop_sizes[i]` curves in loop `i`, each loop closed, every
+ * curve on the surface within `tolerance`).
+ *
+ * Null and `last_error` for: no loops (`face_from: no loops: ...`), an empty loop, a loop that
+ * does not close (`face_from: loop 0 is open: curve 2 ends 0.5 from curve 3`), a curve off the
+ * surface (`face_from: loop 1 curve 0 is 0.25 off the surface`), a loop that encloses no area or
+ * winds round the surface's closed direction (split such a face at a seam first), a hole outside
+ * the outer loop or two loops crossing, a negative or infinite tolerance; and, prefixed
+ * `face_from_surface: `, a null pointer, a kind past the analytic ones, a radius not positive
+ * or a frame with no axes.
+ *
+ * # Safety
+ * `surface` null or 14 doubles; `loop_sizes` null or `loop_count` values; `loops` null or as
+ * many live curves as `loop_sizes` adds up to.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_face_from_surface(int32_t kind,
+                                                                        const double *surface,
+                                                                        const struct CadaclysmBlacksmithNurbsCurve *const *loops,
+                                                                        const uint32_t *loop_sizes,
+                                                                        uint32_t loop_count,
+                                                                        double tolerance);
+
+/**
+ * [`cadaclysm_blacksmith_face_from_surface`] on the NURBS surface `surface`: the loops are
+ * curves in space on it. Null and `last_error` as there; a null surface is
+ * `face_from_nurbs: null surface`.
+ *
+ * # Safety
+ * `surface` null or live; `loops` and `loop_sizes` as for
+ * [`cadaclysm_blacksmith_face_from_surface`].
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_face_from_nurbs(const struct CadaclysmBlacksmithNurbsSurface *surface,
+                                                                      const struct CadaclysmBlacksmithNurbsCurve *const *loops,
+                                                                      const uint32_t *loop_sizes,
+                                                                      uint32_t loop_count,
+                                                                      double tolerance);
+
+/**
+ * [`cadaclysm_blacksmith_face_from_surface`] on the surface face `face` of `solid` lies on,
+ * whatever its kind -- a revolution, an extrusion, an offset, a NURBS included: the way to take
+ * a solid apart and rebuild it face by face (each loop's coedges'
+ * `cadaclysm_blacksmith_coedge_curve`s are curves on that surface). The new face's bounds are
+ * the loops given, not the old face's. Null and `last_error` as there; `face_from_face: no face
+ * 9 -- the solid has 6` for a face out of range.
+ *
+ * # Safety
+ * `solid` null or live; `loops` and `loop_sizes` as for
+ * [`cadaclysm_blacksmith_face_from_surface`].
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_face_from_face(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     uint32_t face,
+                                                                     const struct CadaclysmBlacksmithNurbsCurve *const *loops,
+                                                                     const uint32_t *loop_sizes,
+                                                                     uint32_t loop_count,
+                                                                     double tolerance);
+
+/**
+ * A wire body of one edge: `curve` from parameter `t0` to `t1` (either order), within its
+ * domain. Its edge is edge row 0, its ends vertex rows 0 and 1 (one vertex where the piece
+ * closes). Null and `last_error` (`edge_from: `) for a null curve, parameters not finite, equal
+ * or outside the domain, and a piece of no length.
+ *
+ * # Safety
+ * `curve` null or live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_edge_from(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                double t0,
+                                                                double t1);
+
+/**
+ * A wire body of the `count` `curves`, one edge each over its whole domain; ends within
+ * `tolerance` of each other are welded into one vertex. The curves need not chain: a wire body
+ * may branch (a T is three edges with one vertex on all three) or be several pieces. Null and
+ * `last_error` (`wire_from: `) for no curves, a null curve, a curve of no length, and a
+ * negative or infinite tolerance.
+ *
+ * # Safety
+ * `curves` null or `count` live curves.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_wire_from(const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                                uint32_t count,
+                                                                double tolerance);
+
+/**
+ * The `count` `sheets` sewn into one closed solid: each sheet turned first where its sense
+ * disagrees with the sheets it borders, then `cadaclysm_blacksmith_join_sheets` at `tolerance`;
+ * the result must close. Faces keep their colours. Null and `last_error` (`solid_from_faces: `)
+ * for no sheets, a null sheet, a wire body among them, what `join_sheets` refuses, and a result
+ * that does not close, naming each edge left unpaired by the sheet it came from and that
+ * sheet's edge row, at most ten then `...`: `solid_from_faces: 3 edges are unpaired: (sheet 0
+ * edge 2), (sheet 1 edge 0), (sheet 3 edge 1)`. For an open result (a shell) call
+ * `cadaclysm_blacksmith_join_sheets` itself.
+ *
+ * # Safety
+ * `sheets` null or `count` live solids.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_from_faces(const struct CadaclysmBlacksmithSolid *const *sheets,
+                                                                       uint32_t count,
+                                                                       double tolerance);
+
+/**
+ * Nests `count` closed `profiles` (holes kept) onto sheets `sheet_width` x `sheet_height`:
+ * `quantities` copies of each (null: one each), `priorities` (null: 0 each; higher placed
+ * first, then larger area, then profile order), at most `max_sheets` sheets (0: as many as
+ * needed), parts at least `spacing` apart and `margin` inside the sheet's edges, turned in
+ * `rotations` equal steps (1 none, 4 every 90 degrees, N steps of 360/N degrees), on a grid of
+ * `resolution` (0 or NaN: the larger sheet side / 400), curved sides chorded within
+ * `tolerance` (0 or NaN: resolution / 10). A copy that fits no sheet is listed unplaced. The
+ * answer is the same on every run and platform.
+ *
+ * Null and `last_error` (starting `nest: `) for no profiles, a null profile, a sheet size,
+ * spacing, margin, resolution or tolerance negative or not finite, `rotations` 0, a margin
+ * leaving no room, a grid of more than 4000 cells a side, and a profile whose outline does
+ * not close or has no area.
+ *
+ * # Safety
+ * `profiles` `count` live profiles; `quantities` null or `count` `uint32_t`s; `priorities`
+ * null or `count` `int32_t`s.
+ */
+struct CadaclysmBlacksmithNest *cadaclysm_blacksmith_nest(const struct CadaclysmBlacksmithProfile *const *profiles,
+                                                          size_t count,
+                                                          const uint32_t *quantities,
+                                                          const int32_t *priorities,
+                                                          double sheet_width,
+                                                          double sheet_height,
+                                                          uint32_t max_sheets,
+                                                          double spacing,
+                                                          double margin,
+                                                          uint32_t rotations,
+                                                          double resolution,
+                                                          double tolerance);
+
+/**
+ * How many copies were placed; 0 (and `last_error`) for a null nest.
+ *
+ * # Safety
+ * `n` live or null.
+ */
+uint32_t cadaclysm_blacksmith_nest_placement_count(const struct CadaclysmBlacksmithNest *n);
+
+/**
+ * Placement `i` (in placing order) into `out`. `false` (and `last_error`, starting
+ * `nest_placement: `) for a null nest or `out`, or `i` past the count.
+ *
+ * # Safety
+ * `n` live or null; `out` one `CadaclysmBlacksmithNestPlacement` or null.
+ */
+bool cadaclysm_blacksmith_nest_placement(const struct CadaclysmBlacksmithNest *n,
+                                         uint32_t i,
+                                         struct CadaclysmBlacksmithNestPlacement *out);
+
+/**
+ * How many copies fit no sheet; 0 (and `last_error`) for a null nest.
+ *
+ * # Safety
+ * `n` live or null.
+ */
+uint32_t cadaclysm_blacksmith_nest_unplaced_count(const struct CadaclysmBlacksmithNest *n);
+
+/**
+ * Unplaced copy `i` as `out[0]` its part, `out[1]` which copy. `false` (and `last_error`,
+ * starting `nest_unplaced: `) for a null nest or `out`, or `i` past the count.
+ *
+ * # Safety
+ * `n` live or null; `out` two `uint32_t`s or null.
+ */
+bool cadaclysm_blacksmith_nest_unplaced(const struct CadaclysmBlacksmithNest *n,
+                                        uint32_t i,
+                                        uint32_t *out);
+
+/**
+ * How many sheets were used; 0 (and `last_error`) for a null nest.
+ *
+ * # Safety
+ * `n` live or null.
+ */
+uint32_t cadaclysm_blacksmith_nest_sheet_count(const struct CadaclysmBlacksmithNest *n);
+
+/**
+ * Sheet `sheet`'s utilisation: its parts' area over the sheet's. NaN (and `last_error`,
+ * starting `nest_sheet_utilisation: `) for a null nest or a sheet past the count.
+ *
+ * # Safety
+ * `n` live or null.
+ */
+double cadaclysm_blacksmith_nest_sheet_utilisation(const struct CadaclysmBlacksmithNest *n,
+                                                   uint32_t sheet);
+
+/**
+ * The placed parts' area over every used sheet's area (0 when no sheet was used). NaN (and
+ * `last_error`) for a null nest.
+ *
+ * # Safety
+ * `n` live or null.
+ */
+double cadaclysm_blacksmith_nest_utilisation(const struct CadaclysmBlacksmithNest *n);
+
+/**
+ * Release `n`; null is a no-op.
+ *
+ * # Safety
+ * `n` from `cadaclysm_blacksmith_nest`, not freed before.
+ */
+void cadaclysm_blacksmith_nest_free(struct CadaclysmBlacksmithNest *n);
+
+/**
+ * An empty structure system. `tolerance` is how near member ends must be to meet (0 or NaN:
+ * 1e-6 of the extent of every member line, at least 1e-9).
+ */
+struct CadaclysmBlacksmithStructure *cadaclysm_blacksmith_structure_new(double tolerance);
+
+/**
+ * Release `s`; null is a no-op.
+ *
+ * # Safety
+ * `s` from `cadaclysm_blacksmith_structure_new`, not freed before.
+ */
+void cadaclysm_blacksmith_structure_free(struct CadaclysmBlacksmithStructure *s);
+
+/**
+ * Adds a member from `line[0..3]` to `line[3..6]`: `profile` laid as `weldment_add` lays it
+ * (`anchor`, a `CADACLYSM_BLACKSMITH_ANCHOR_*`; mirrored, turned by `rotation` radians, moved
+ * by `offset_x`, `offset_y`; its y along `up`, three doubles, null +Z), tagged `tag` (null:
+ * empty) for the cut list. The corners are found again and every member rebuilt. Returns the
+ * member's index; -1 and `last_error` (starting `structure_add_points: `), the system
+ * unchanged, for a null input, a code out of range, a member shorter than the tolerance, a
+ * corner too sharp for the profile and a profile that does not extrude.
+ *
+ * # Safety
+ * `s` and `profile` live; `line` six doubles; `up` null or three doubles; `tag` null or a
+ * NUL-terminated UTF-8 string.
+ */
+int32_t cadaclysm_blacksmith_structure_add_points(struct CadaclysmBlacksmithStructure *s,
+                                                  const struct CadaclysmBlacksmithProfile *profile,
+                                                  const double *line,
+                                                  uint32_t anchor,
+                                                  double offset_x,
+                                                  double offset_y,
+                                                  double rotation,
+                                                  bool mirror,
+                                                  const double *up,
+                                                  const char *tag);
+
+/**
+ * Adds a member along the line where two planes meet, from where it crosses a third plane to
+ * where it crosses a fourth: `planes` 24 doubles, four planes of six (a point, a normal) in
+ * that order. Laid and tagged as `cadaclysm_blacksmith_structure_add_points`. -1 and
+ * `last_error` (starting `structure_add_planes: `) as that call, and for two parallel
+ * planes, an end plane the line runs along and a zero normal.
+ *
+ * # Safety
+ * `s` and `profile` live; `planes` 24 doubles; `up` null or three doubles; `tag` null or a
+ * NUL-terminated UTF-8 string.
+ */
+int32_t cadaclysm_blacksmith_structure_add_planes(struct CadaclysmBlacksmithStructure *s,
+                                                  const struct CadaclysmBlacksmithProfile *profile,
+                                                  const double *planes,
+                                                  uint32_t anchor,
+                                                  double offset_x,
+                                                  double offset_y,
+                                                  double rotation,
+                                                  bool mirror,
+                                                  const double *up,
+                                                  const char *tag);
+
+/**
+ * Adds a member along edge `edge` of `solid` (an index into its edge table), from the edge's
+ * start to its end; the edge must be straight (members are straight). Laid and tagged as
+ * `cadaclysm_blacksmith_structure_add_points`. -1 and `last_error` (starting
+ * `structure_add_edge: `) as that call, and for an edge past the count or not straight.
+ *
+ * # Safety
+ * `s`, `profile` and `solid` live; `up` null or three doubles; `tag` null or a NUL-terminated
+ * UTF-8 string.
+ */
+int32_t cadaclysm_blacksmith_structure_add_edge(struct CadaclysmBlacksmithStructure *s,
+                                                const struct CadaclysmBlacksmithProfile *profile,
+                                                const struct CadaclysmBlacksmithSolid *solid,
+                                                uint32_t edge,
+                                                uint32_t anchor,
+                                                double offset_x,
+                                                double offset_y,
+                                                double rotation,
+                                                bool mirror,
+                                                const double *up,
+                                                const char *tag);
+
+/**
+ * Adds a member along line entity `line` of `sketch`, the sketch's plane laid in space by
+ * `frame` (twelve doubles: origin, x, y, z; the sketch point `(u, v)` lands at
+ * `origin + u x + v y`). Laid and tagged as `cadaclysm_blacksmith_structure_add_points`. -1
+ * and `last_error` (starting `structure_add_sketch_line: `) as that call, and for an entity
+ * that is not a line of the sketch.
+ *
+ * # Safety
+ * `s`, `profile` and `sketch` live; `frame` twelve doubles; `up` null or three doubles; `tag`
+ * null or a NUL-terminated UTF-8 string.
+ */
+int32_t cadaclysm_blacksmith_structure_add_sketch_line(struct CadaclysmBlacksmithStructure *s,
+                                                       const struct CadaclysmBlacksmithProfile *profile,
+                                                       const struct CadaclysmBlacksmithSketch *sketch,
+                                                       uint32_t line,
+                                                       const double *frame,
+                                                       uint32_t anchor,
+                                                       double offset_x,
+                                                       double offset_y,
+                                                       double rotation,
+                                                       bool mirror,
+                                                       const double *up,
+                                                       const char *tag);
+
+/**
+ * How many members; 0 (and `last_error`) for a null system.
+ *
+ * # Safety
+ * `s` live or null.
+ */
+uint32_t cadaclysm_blacksmith_structure_member_count(const struct CadaclysmBlacksmithStructure *s);
+
+/**
+ * Member `i`'s solid, owned by the caller. Null and `last_error` (starting
+ * `structure_member: `) for a null system or `i` past the count.
+ *
+ * # Safety
+ * `s` live or null.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_structure_member(const struct CadaclysmBlacksmithStructure *s,
+                                                                       uint32_t i);
+
+/**
+ * Member `i` as numbers into `out`, as `cadaclysm_blacksmith_weldment_member_info` gives a
+ * weldment's (`group` is the member's own index: each member is its own group). `false` and
+ * `last_error` (starting `structure_member_info: `) for a null system or `out`, or `i` past
+ * the count.
+ *
+ * # Safety
+ * `s` live or null; `out` one `CadaclysmBlacksmithMemberInfo` or null.
+ */
+bool cadaclysm_blacksmith_structure_member_info(const struct CadaclysmBlacksmithStructure *s,
+                                                uint32_t i,
+                                                struct CadaclysmBlacksmithMemberInfo *out);
+
+/**
+ * Member `i`'s tag, owned by the caller (free with `cadaclysm_blacksmith_string_free`); with
+ * `source` non-null, how its path was given there: 0 two points, 1 two planes, 2 an edge, 3 a
+ * sketch line. Null and `last_error` (starting `structure_member_tag: `) for a null system or
+ * `i` past the count.
+ *
+ * # Safety
+ * `s` live or null; `source` null or one `uint32_t`.
+ */
+char *cadaclysm_blacksmith_structure_member_tag(const struct CadaclysmBlacksmithStructure *s,
+                                                uint32_t i,
+                                                uint32_t *source);
+
+/**
+ * How many corners the table has; 0 (and `last_error`) for a null system.
+ *
+ * # Safety
+ * `s` live or null.
+ */
+uint32_t cadaclysm_blacksmith_structure_corner_count(const struct CadaclysmBlacksmithStructure *s);
+
+/**
+ * Corner `i`'s record into `out`. Corners are numbered in the order they are first met,
+ * member by member, start then end. `false` and `last_error` (starting `structure_corner: `)
+ * for a null system or `out`, or `i` past the count.
+ *
+ * # Safety
+ * `s` live or null; `out` one `CadaclysmBlacksmithStructureCorner` or null.
+ */
+bool cadaclysm_blacksmith_structure_corner(const struct CadaclysmBlacksmithStructure *s,
+                                           uint32_t i,
+                                           struct CadaclysmBlacksmithStructureCorner *out);
+
+/**
+ * Corner `i`'s members into `out`, two `uint32_t`s each in member order: the member's index
+ * and which of it is here (`CADACLYSM_BLACKSMITH_STRUCTURE_START`, `_END` or `_THROUGH`).
+ * `false` and `last_error` (starting `structure_corner_members: `) for a null system or
+ * `out`, or `i` past the count.
+ *
+ * # Safety
+ * `s` live or null; `out` null or `2 * member_count` `uint32_t`s (the corner record's count).
+ */
+bool cadaclysm_blacksmith_structure_corner_members(const struct CadaclysmBlacksmithStructure *s,
+                                                   uint32_t i,
+                                                   uint32_t *out);
+
+/**
+ * Sets corner `i`'s `rule` (`CADACLYSM_BLACKSMITH_STRUCTURE_*`): `top` the member on top of a
+ * butt (ignored otherwise); `thickness`, `offset` and `inward` an end cap's plate (ignored
+ * otherwise). Rebuilds. `false` and `last_error` (starting `structure_set_corner: `), the
+ * system unchanged, for a null system, a corner past the count, a rule code out of range,
+ * open or an end cap on other than a free end, a mitre on other than two member ends, a butt
+ * whose top is not at the corner or is not the member passing through a T, a square cut or a
+ * butt on a free end, an end cap whose thickness is not positive or offset negative, and a
+ * rebuild that fails.
+ *
+ * # Safety
+ * `s` live or null.
+ */
+bool cadaclysm_blacksmith_structure_set_corner(struct CadaclysmBlacksmithStructure *s,
+                                               uint32_t i,
+                                               uint32_t rule,
+                                               int32_t top,
+                                               double thickness,
+                                               double offset,
+                                               bool inward);
+
+/**
+ * How many bodies: the members, then one per end cap; 0 (and `last_error`) for a null system.
+ *
+ * # Safety
+ * `s` live or null.
+ */
+uint32_t cadaclysm_blacksmith_structure_body_count(const struct CadaclysmBlacksmithStructure *s);
+
+/**
+ * Body `i`, owned by the caller: the members in order, then the end caps in corner order.
+ * Null and `last_error` (starting `structure_body: `) for a null system or `i` past the count.
+ *
+ * # Safety
+ * `s` live or null.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_structure_body(const struct CadaclysmBlacksmithStructure *s,
+                                                                     uint32_t i);
+
+/**
+ * The cut list of every body (as `cadaclysm_blacksmith_cut_list` groups them), each tagged
+ * with its member's tag and each end cap "end cap"; `tolerance` as that call's. Null and
+ * `last_error` (starting `structure_cut_list: `) for a null system and a body that cannot be
+ * measured.
+ *
+ * # Safety
+ * `s` live or null. Free the list with `cadaclysm_blacksmith_cut_list_free`.
+ */
+struct CadaclysmBlacksmithCutList *cadaclysm_blacksmith_structure_cut_list(const struct CadaclysmBlacksmithStructure *s,
+                                                                           double tolerance);
+
+/**
+ * The planar spline of `degree` (1 to 7) through the `count` points at `xy` (x0, y0, x1,
+ * y1, ...) in order, chord-length parameters, as a one-segment profile. `closed` makes it
+ * periodic -- smooth through its own start -- and the profile closes on itself; open, it
+ * starts on the first point and ends on the last, and `start` / `end` (2 doubles each, or
+ * null) are the directions it leaves and arrives along, their length not mattering. Null
+ * (and `last_error`, starting `profile_through: `) for a degree out of range, too few
+ * points, a point not finite or repeating the one before, end tangents on a closed curve.
+ *
+ * # Safety
+ * `xy` `2 * count` doubles; `start` and `end` null or 2 doubles each.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_through(const double *xy,
+                                                                        size_t count,
+                                                                        uint32_t degree,
+                                                                        bool closed,
+                                                                        const double *start,
+                                                                        const double *end);
+
+/**
+ * A planar spline of `degree` (1 to 7) within `tolerance` of each of the `count` points at
+ * `xy`, through the first and the last -- least squares, as few control points as reach the
+ * tolerance -- as a one-segment open profile; the largest distance from a point to it into
+ * `out_error` (if not null). Null (and `last_error`, starting `profile_fit: `) for a degree
+ * out of range, a tolerance not positive, a point not finite, too few points, a tolerance
+ * that cannot be reached.
+ *
+ * # Safety
+ * `xy` `2 * count` doubles; `out_error` null or one double.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_fit(const double *xy,
+                                                                    size_t count,
+                                                                    uint32_t degree,
+                                                                    double tolerance,
+                                                                    double *out_error);
+
+/**
+ * The medial axis of the closed `profile` (holes allowed): the points inside it with two or
+ * more nearest boundary points, as branches running between junctions and ends -- a convex
+ * corner (radius 0), a junction, or the centre of a boundary arc curving round the material.
+ * Every point handed back lies on the axis to rounding, with its radius (its distance to the
+ * boundary); free-form sides are first fitted with arcs within `tolerance`, and each branch's
+ * spline is fitted to its points within it. Null (and `last_error`, starting
+ * `profile_medial_axis: `) for a null profile, a tolerance negative or infinite, a region
+ * whose loops cross. `tolerance` 0 or NaN: the profile's effective tolerance.
+ *
+ * # Safety
+ * `profile` live. Free the result with `cadaclysm_blacksmith_medial_axis_free`.
+ */
+struct CadaclysmBlacksmithMedialAxis *cadaclysm_blacksmith_profile_medial_axis(const struct CadaclysmBlacksmithProfile *profile,
+                                                                               double tolerance);
+
+/**
+ * How many branches. 0 (and `last_error`) for null.
+ *
+ * # Safety
+ * `axis` live.
+ */
+uint32_t cadaclysm_blacksmith_medial_axis_count(const struct CadaclysmBlacksmithMedialAxis *axis);
+
+/**
+ * Branch `branch`'s points, end to end, as `x, y, radius` triples: the count is returned and
+ * `min(count, capacity)` triples written to `out` (`3 * capacity` doubles; NULL with a
+ * capacity of 0 asks for the count alone). A branch that closes on itself repeats its first
+ * point last. -1 (and `last_error`) for a null axis or a branch past the end.
+ *
+ * # Safety
+ * `axis` live; `out` room for `3 * capacity` doubles, or NULL with `capacity` 0.
+ */
+int32_t cadaclysm_blacksmith_medial_axis_branch_points(const struct CadaclysmBlacksmithMedialAxis *axis,
+                                                       uint32_t branch,
+                                                       double *out,
+                                                       uint32_t capacity);
+
+/**
+ * Branch `branch` as a cubic spline through its points within the axis's tolerance (a line
+ * for two points), a one-segment open profile; the largest distance from a point to it into
+ * `out_error` (if not null). Null (and `last_error`) for a null axis or a branch past the end.
+ *
+ * # Safety
+ * `axis` live; `out_error` null or one double.
+ */
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_medial_axis_branch_curve(const struct CadaclysmBlacksmithMedialAxis *axis,
+                                                                                 uint32_t branch,
+                                                                                 double *out_error);
+
+/**
+ * Release a medial axis. Null is a no-op.
+ *
+ * # Safety
+ * `axis` must have come from this library and not have been freed already.
+ */
+void cadaclysm_blacksmith_medial_axis_free(struct CadaclysmBlacksmithMedialAxis *axis);
+
+/**
+ * The draft sheet of `profile` drawn on `frame` (`BRepOffsetAPI_MakeDraft`): the curve, open
+ * or closed, swept along the frame's `z` while leaning `angle` radians out of it to the right
+ * of its walk (outward for a closed curve walked counter-clockwise; in, when negative) --
+ * exact walls, a plane off a line and a cone off an arc, straight corners mitred. With `stop`
+ * null the walls run `length` (back along `-z` when negative); with a closed `stop` body they
+ * run along `z` (back when `length` is negative, its size ignored) until they enter it, and
+ * only the walls still reaching back to the curve are kept. Null (and `last_error`, starting
+ * `draft_sheet: `) for a null profile or frame, an angle of a right angle or more, a length
+ * of zero (without a stop), a draft closing the curve, a stop body behind the curve's plane
+ * or never reached. `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `profile` live; `frame` 12 doubles; `stop` null or live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_draft_sheet(const struct CadaclysmBlacksmithProfile *profile,
+                                                                  const double *frame,
+                                                                  double angle,
+                                                                  double length,
+                                                                  const struct CadaclysmBlacksmithSolid *stop,
+                                                                  double tolerance);
+
+/**
+ * `spine` (a closed profile on `frame`, holes allowed) evolved by `profile`
+ * (`BRepOffsetAPI_MakeEvolved`): `profile` is drawn in the spine's offset plane, its `x` the
+ * distance out from the spine's boundary (negative inside; into a hole, round a hole) and its
+ * `y` the height along the frame's `z`, its sides straight. Every side sweeps a band -- the
+ * spine offset to the side's start ruled to the spine offset to its end, a plane off each line
+ * and a cone off each arc, a flat ring where the side is level -- and `closed` reads the
+ * profile as a closed region (its closing side implicit) and returns the closed solid; open,
+ * the bands come back as a shell. `join` `CADACLYSM_BLACKSMITH_EVOLVED_SHARP` mitres the
+ * spine's corners, `_ROUND` rounds the ones the offset pulls apart (that needs the profile
+ * wholly on one side of a spine with corners). Null (and `last_error`, starting `evolved: `)
+ * for a null input, a profile side that is not a line, an unknown join, an offset along the
+ * profile that changes the spine's shape. `tolerance` 0 or NaN: the inputs' effective
+ * tolerance.
+ *
+ * # Safety
+ * `spine` and `profile` live; `frame` 12 doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_evolved(const struct CadaclysmBlacksmithProfile *spine,
+                                                              const double *frame,
+                                                              const struct CadaclysmBlacksmithProfile *profile,
+                                                              bool closed,
+                                                              uint32_t join,
+                                                              double tolerance);
+
+/**
+ * The `count` `solids` glued into one solid with no boolean run (OCCT's `BOPAlgo_GlueFull`
+ * option and `LocOpe_Gluer`): every whole face two of them share -- the same surface, the same
+ * edges, facing opposite ways, to `tolerance` -- dropped from both and its edges joined, every
+ * other face kept as it was, in the solids' order. Faces keep their colours. The solids are
+ * trusted to touch nowhere but along those faces, as OpenCascade's glue trusts them.
+ *
+ * Null and `last_error` (`glue: ...`) for fewer than two solids, a null or open one, solids
+ * that share no whole face, a face shared only in part (`cadaclysm_blacksmith_join` imprints
+ * one on the other), two faces that are one but face the same way, and a result that does not
+ * close.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solids` holds `count` live solids.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_glue(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                           size_t count,
+                                                           double tolerance);
+
+/**
+ * The `count` `solids` as one compsolid (OCCT's `TopoDS_CompSolid`): a body whose cells are the
+ * solids, every whole face two of them share kept once as the wall between them (the second
+ * solid's copy dropped), every other face as it was, in the solids' order. Faces keep their
+ * colours. Read the cells with [`cadaclysm_blacksmith_cell_count`] and
+ * [`cadaclysm_blacksmith_cell`]; the verbs that need a manifold solid refuse the body, and
+ * `cadaclysm_blacksmith_step` writes it as one solid per cell sharing the wall faces. One solid
+ * is a compsolid of one cell.
+ *
+ * Null and `last_error` (`compsolid: ...`) for no solids, a null or open one, solids that share
+ * no whole face, a face shared only in part, and two faces that are one but face the same way.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solids` holds `count` live solids.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_compsolid(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                                size_t count,
+                                                                double tolerance);
+
+/**
+ * The `count` `solids` side by side as one solid (OCCT's `TopoDS_Compound`,
+ * `BRep_Builder::MakeCompound`): no boolean run and nothing compared, so disjoint, touching
+ * and overlapping bodies are all taken as they are, each keeping its faces, edges and colours,
+ * in the solids' order. Its bodies are its lumps ([`cadaclysm_blacksmith_lump_count`](crate::cadaclysm_blacksmith_lump_count),
+ * [`cadaclysm_blacksmith_lump`](crate::cadaclysm_blacksmith_lump)) -- one per connected body
+ * given, two touching face to face staying two -- and its volume, area and box are the
+ * solids' sums and union. It displays as one item; `cadaclysm_blacksmith_step` writes one
+ * `MANIFOLD_SOLID_BREP` per body in one shape and `cadaclysm_blacksmith_brep` one solid per
+ * body under one compound. One solid gives a copy.
+ *
+ * Null and `last_error` (`compound: ...`) for no solids, a null one and a wire body.
+ *
+ * # Safety
+ * `solids` holds `count` live solids.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_compound(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                               size_t count);
+
+/**
+ * How many cells `solid` holds -- its finite regions: 1 for an ordinary solid, one per solid of
+ * a compsolid, one per cell of a merge. 0 and `last_error` (`cell_count: ...`) for a null solid
+ * and a body whose regions cannot be read.
+ *
+ * # Safety
+ * `solid` live.
+ */
+uint32_t cadaclysm_blacksmith_cell_count(const struct CadaclysmBlacksmithSolid *solid);
+
+/**
+ * Cell `index` of `solid` (`0 .. cadaclysm_blacksmith_cell_count`, in region order) as a closed
+ * solid of its own: the faces bounding it, each turned to point out of it, each keeping its
+ * colour. Null and `last_error` (`cell: ...`) for a null solid and an index past the cells.
+ *
+ * # Safety
+ * `solid` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_cell(const struct CadaclysmBlacksmithSolid *solid,
+                                                           uint32_t index);
+
+/**
+ * The pieces of the `count` `curves` (edges, a wire's curves) against the closed `solid`,
+ * following OpenCascade's rules for a solid and an edge: `op` 2 (common) keeps the pieces inside
+ * the solid or on its boundary; `op` 1 (cut, the curves less the solid) and `op` 0 (join: the
+ * pieces that sit beside the unchanged solid in a fuse) the pieces outside it. Each piece is its
+ * curve between two crossings, exactly, in curve order and along each curve. The crossings are
+ * found by classifying 256 points along each curve and bisecting each change of side to the
+ * tolerance, so a dip into the solid and out between two samples is missed.
+ *
+ * Null and `last_error` (`curves_boolean: ...`) for a null or open solid, no curves, a null
+ * curve, an `op` past 2, and nothing kept.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `curves` holds `count` live curves. Free the list with
+ * `cadaclysm_blacksmith_curve_list_free`.
+ */
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_curves_boolean(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                                         size_t count,
+                                                                         uint32_t op,
+                                                                         double tolerance);
+
+/**
+ * `solid` made periodic (OCCT's `BOPAlgo_MakePeriodic`, trimmed): along x, y and z wherever
+ * `period` (three doubles) is above 0, trimmed to one period from `first` (three doubles) in
+ * that direction; a direction whose period is 0 is left as it is, and one along which the solid
+ * already lies within its period is not cut. Faces keep their colours.
+ *
+ * Null and `last_error` (`make_periodic: ...`) for a null or open solid, null arrays, no period
+ * above 0, a period negative or not finite, and a period that leaves nothing of the solid.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `period`, `first` three doubles each.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_make_periodic(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const double *period,
+                                                                    const double *first,
+                                                                    double tolerance);
+
+/**
+ * `counts[k]` copies of `solid` along x, y and z (OCCT's `MakePeriodic::XRepeat`, `YRepeat`,
+ * `ZRepeat`), copy `i` moved by `i * period[k]`, the original the first: glued where they share
+ * whole faces (a periodic cell's opposite sides), side by side where they do not touch, joined
+ * by the boolean where they overlap. A count of 1 is no repetition. Faces keep their colours.
+ *
+ * Null and `last_error` (`repeat: ...`) for a null or open solid, null arrays, a count of 0, a
+ * direction repeated with no period above 0, and more than 4096 copies.
+ *
+ * `tolerance` 0 or NaN: the solid's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `period` three doubles; `counts` three unsigned integers.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_repeat(const struct CadaclysmBlacksmithSolid *solid,
+                                                             const double *period,
+                                                             const uint32_t *counts,
+                                                             double tolerance);
+
+/**
+ * `solid` with part property `key` set to `value_json` (a JSON string, number, or
+ * `{"date": "YYYY-MM-DD"}`), over any it had: a new solid, tracked if `solid` was not (a
+ * property rides with the faces' ids, as an attribute does). Properties are the part's
+ * identity -- `part_number`, `name`, `description`, `revision`, `material`, `vendor` or any
+ * key -- kept through every verb (a boolean takes its first operand's) and written to STEP on
+ * the part's product and to `.3dm` as user text. `bom` (0 or `"false"`) leaves the part out of
+ * a bill of materials, `mass` declares its mass there, `density` (or a known `material`) is
+ * its density. Null and `last_error` (starting `with_property: `) for an empty key, a value
+ * that is not one of the three, a malformed date, or a null argument.
+ *
+ * # Safety
+ * `solid` live; `key` and `value_json` NUL-terminated UTF-8 strings.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_with_property(const struct CadaclysmBlacksmithSolid *solid,
+                                                                          const char *key,
+                                                                          const char *value_json);
+
+/**
+ * `solid` without part property `key`: a new solid, equal to `solid` where it had none. Null
+ * and `last_error` for a null argument or a key that is not UTF-8.
+ *
+ * # Safety
+ * `solid` live; `key` a NUL-terminated UTF-8 string.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_without_property(const struct CadaclysmBlacksmithSolid *solid,
+                                                                             const char *key);
+
+/**
+ * `solid`'s part properties as a JSON object, keys sorted (`{}` for none). Owned: free it with
+ * `cadaclysm_blacksmith_string_free`. Null and `last_error` for a null solid.
+ *
+ * # Safety
+ * `solid` live.
+ */
+char *cadaclysm_blacksmith_solid_properties(const struct CadaclysmBlacksmithSolid *solid);
+
+/**
+ * `solid` with the part properties a file reader found on its node: `pairs_json` a JSON array
+ * of `[name, text]` pairs (the node's text properties); those named `part:<key>` (with a
+ * `:number` or `:date` suffix for the type, as the STEP and `.3dm` writers name them) become
+ * properties, the rest are ignored. A new solid. Null and `last_error` (starting
+ * `with_file_properties: `) for JSON that is not such an array, or a null argument.
+ *
+ * # Safety
+ * `solid` live; `pairs_json` a NUL-terminated UTF-8 string.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_with_file_properties(const struct CadaclysmBlacksmithSolid *solid,
+                                                                                 const char *pairs_json);
+
+/**
+ * Every physical material as a JSON array: the built-in table (steels, aluminiums, titanium,
+ * brass, copper, ABS, PLA, PETG, nylons, woods; typical handbook values) less any a user
+ * material shadows, then the user materials in the order they were defined. Owned: free it
+ * with `cadaclysm_blacksmith_string_free`.
+ */
+char *cadaclysm_blacksmith_materials(void);
+
+/**
+ * The physical material called `name` (any case; `steel`, `aluminium`, `stainless steel`,
+ * `titanium`, `nylon`, `brass`, `copper` name a representative built-in), a user one before a
+ * built-in, as a JSON object. Owned: free it with `cadaclysm_blacksmith_string_free`. Null and
+ * `last_error` (starting `material: `) for an unknown name or a null argument.
+ *
+ * # Safety
+ * `name` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_material(const char *name);
+
+/**
+ * Define (or redefine) a user material, process-wide, from `material_json` (`name` and
+ * `density` in kg/m³ required, the other figures optional): it shadows a built-in of the same
+ * name. `false` and `last_error` (starting `define_material: `) for an unknown key, a missing
+ * name or density, a figure out of range, or a null argument.
+ *
+ * # Safety
+ * `material_json` a NUL-terminated UTF-8 string.
+ */
+bool cadaclysm_blacksmith_define_material(const char *material_json);
+
+/**
+ * Remove the user material `name`; whether there was one (a built-in it shadowed shows
+ * again; a built-in cannot be removed). `false` and `last_error` for a null argument.
+ *
+ * # Safety
+ * `name` a NUL-terminated UTF-8 string.
+ */
+bool cadaclysm_blacksmith_forget_material(const char *name);
+
+/**
+ * `value` in unit `from` as a number in unit `to`, written to `out` (`1` `in` to `mm` is 25.4).
+ * `false` and `last_error` (starting `convert: `), `out` untouched, for a null argument, a unit
+ * text that does not read, two units of different dimensions (`mm^2` and `in`), and a value that
+ * is not finite.
+ *
+ * # Safety
+ * `from`, `to` NUL-terminated UTF-8 strings; `out` one double.
+ */
+bool cadaclysm_blacksmith_units_convert(double value,
+                                        const char *from,
+                                        const char *to,
+                                        double *out);
+
+/**
+ * `text`, a unit expression with no names (`1 in + 3 mm`, `2 mm * 3 mm`, `pi * 1 rad`, an `=`
+ * optional), as a number in `unit`, written to `out`. A bare number is in `unit` already
+ * (`2 + 1 in` in `in` is 3); the result must have `unit`'s dimension, or none. `false` and
+ * `last_error` (starting `evaluate: `), `out` untouched, with the parser's words, an unknown
+ * name, or the two dimensions.
+ *
+ * # Safety
+ * `text`, `unit` NUL-terminated UTF-8 strings; `out` one double.
+ */
+bool cadaclysm_blacksmith_units_evaluate(const char *text, const char *unit, double *out);
+
+/**
+ * `value` (a number in `unit`) as text with `precision` decimals and the unit: `12.70 mm`. A
+ * `precision` below zero writes the shortest text that reads back to the same number. Owned:
+ * free it with `cadaclysm_blacksmith_string_free`. Null and `last_error` (starting `format: `)
+ * for a null or unreadable unit and a value that is not finite.
+ *
+ * # Safety
+ * `unit` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_units_format(double value, const char *unit, int32_t precision);
+
+/**
+ * The unit words a unit text is made of, as JSON: `[{"name": "mm", "quantity": "length",
+ * "si": 0.001}, ...]` -- the seven lengths and angles first (`mm cm m in ft deg rad`), then
+ * more lengths, masses, times, forces, pressures, energies and powers; `quantity` one of
+ * `length angle mass time force pressure energy power`, `si` how many of its SI unit (metres,
+ * radians, kilograms, seconds, newtons, pascals, joules, watts) one is. Owned: free it with
+ * `cadaclysm_blacksmith_string_free`.
+ */
+char *cadaclysm_blacksmith_units_list(void);
+
+/**
+ * `unit` written plainly: each word once with its total power, the raised ones first, then `/`
+ * each lowered one (`mm*mm/s` is `mm^2/s`, `(N*m)/(N)` is `m`), `1` where nothing is left. The
+ * words are kept, so the text is worth the same (`in*mm` stays). What a value-with-unit type
+ * builds a product's or a quotient's unit with: `(a)*(b)`, `(a)/(b)`. Owned: free it with
+ * `cadaclysm_blacksmith_string_free`. Null and `last_error` (starting `simplify: `) for a null
+ * or unreadable unit.
+ *
+ * # Safety
+ * `unit` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_units_simplify(const char *unit);
+
+/**
+ * The number of a value with its unit read from `text`, written to `out` (its unit is
+ * [`cadaclysm_blacksmith_units_parse_unit`]'s): a number then a unit text (`12.5 mm`, `3
+ * N*m/m`) keeps that unit, so the number is the one written (12.5, 3); any other expression
+ * with no names (`1 in + 3 mm`, `2 kg * 9.81 m / 1 s^2`) is counted in its dimension's base
+ * unit -- `mm`, `rad`, `kg` and `s` to their powers (28.4; 19620) -- and a bare number is
+ * itself. `false` and `last_error` (starting `parse: `), `out` untouched, with the parser's
+ * words or an unknown name.
+ *
+ * # Safety
+ * `text` a NUL-terminated UTF-8 string; `out` one double.
+ */
+bool cadaclysm_blacksmith_units_parse_value(const char *text, double *out);
+
+/**
+ * The unit of a value with its unit read from `text` ([`cadaclysm_blacksmith_units_parse_value`]
+ * has its number): the text's own unit, simplified (`3 N*m/m` is `N`), or the base unit of the
+ * expression's dimension (`1 in + 3 mm` is `mm`, `2 kg * 9.81 m / 1 s^2` is `mm*kg/s^2`), `1`
+ * for a bare number. Owned: free it with `cadaclysm_blacksmith_string_free`. Null and
+ * `last_error` (starting `parse: `) with the parser's words or an unknown name.
+ *
+ * # Safety
+ * `text` a NUL-terminated UTF-8 string.
+ */
+char *cadaclysm_blacksmith_units_parse_unit(const char *text);
+
+/**
+ * `solid` with the `count` faces `faces` turned the other side out -- every face when `count` is
+ * 0 (`faces` may then be NULL): a sheet's normal flipped (Fusion's `ReverseNormalFeatures`,
+ * FeatureScript's `opFlipOrientation`), some faces of it, or a closed solid turned inside out
+ * (SOLIDWORKS' `IBody2.Negate`), which then reads as inverted. Each face's loops are reversed
+ * with it; flipping twice gives back the same faces.
+ *
+ * Null and `last_error` (`flip: ...`) for a face past the end, a face listed twice, or a merge's
+ * body (one with region walls).
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices (or NULL when `count` is 0).
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_flip_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                 const uint32_t *faces,
+                                                                 size_t count);
+
+/**
+ * [`cadaclysm_blacksmith_chamfer`] with two distances: every picked edge cut back `distance`
+ * along face `face` (an index into the solid's faces, which every picked edge must border) and
+ * `distance_other` along its other face, the cut a plane through the two cut-back lines (a cone
+ * round a circular edge). The edges `chamfer` takes: straight edges between planes (ending
+ * against planes or curved faces, running on into each other, or meeting at a mitre), partial
+ * arcs between a plane and a cylinder in chains with them, and whole rims against a cylinder,
+ * cone, sphere or torus (`face` the cap or the wall). Equal distances are `chamfer`, bit for bit.
+ *
+ * Null and `last_error` (`chamfer: ...`) for a distance not positive, a picked edge not bordering
+ * `face`, a spline edge, three chamfers at a corner, or `chamfer`'s own refusals.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solid` live; `edges` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_two_distances(const struct CadaclysmBlacksmithSolid *solid,
+                                                                            const uint32_t *edges,
+                                                                            size_t count,
+                                                                            uint32_t face,
+                                                                            double distance,
+                                                                            double distance_other,
+                                                                            double tolerance);
+
+/**
+ * [`cadaclysm_blacksmith_chamfer`] by a distance and an angle: every picked edge cut back
+ * `distance` along face `face` (which each must border), the bevel leaving `face` at `angle`
+ * (radians, strictly between 0 and pi, measured inside the material). Across faces opening at
+ * `theta` the other set-back is `distance * sin(angle) / sin(theta + angle)` -- `distance *
+ * tan(angle)` on a box edge. The edges of [`cadaclysm_blacksmith_chamfer_two_distances`] but
+ * rims against a sphere or a torus.
+ *
+ * Null and `last_error` (`chamfer: ...`) as `chamfer_two_distances`, and for an angle out of
+ * range or one so wide the bevel never meets the other face (`theta + angle >= pi`).
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `edges` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_angle(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    const uint32_t *edges,
+                                                                    size_t count,
+                                                                    uint32_t face,
+                                                                    double distance,
+                                                                    double angle,
+                                                                    double tolerance);
+
+/**
+ * `solid` with every edge's and vertex's tolerance worked out from its geometry (SOLIDWORKS'
+ * `IBody2.ResetEdgeTolerances`, ACIS tolerance repair): an edge's tolerance is the worst of its
+ * rows in [`cadaclysm_blacksmith_solid_edge_deviations`](crate::cadaclysm_blacksmith_solid_edge_deviations)
+ * (its exact curve against each face it bounds), a vertex's the largest of its edges' and of its
+ * distances to their curve ends. Rounding noise (a billionth of the body's extent) counts as
+ * exact and is recorded as nothing, so a body built here comes back with no tolerant edges and
+ * one read loose from a file with its true deviations. Read them with
+ * [`cadaclysm_blacksmith_edge_is_tolerant`], `cadaclysm_blacksmith_edge_tolerance` and
+ * `cadaclysm_blacksmith_vertex_tolerance`.
+ *
+ * Null and `last_error` (`reset_tolerances: ...`) for a null solid.
+ *
+ * # Safety
+ * `solid` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_reset_tolerances(const struct CadaclysmBlacksmithSolid *solid);
+
+/**
+ * Whether edge `edge` of `solid` (an index into the list `cadaclysm_blacksmith_fillet` takes) is
+ * tolerant (Fusion's `BRepEdge.isTolerant`, SOLIDWORKS' `IEdge.IsTolerant`): its recorded
+ * tolerance above `threshold` (0, negative or NaN: the solid's effective tolerance). An edge with
+ * no record is exact. 1 tolerant, 0 not; -1 and `last_error` (`edge_is_tolerant: ...`) for a null
+ * solid or an edge past the end.
+ *
+ * # Safety
+ * `solid` live.
+ */
+int32_t cadaclysm_blacksmith_edge_is_tolerant(const struct CadaclysmBlacksmithSolid *solid,
+                                              uint32_t edge,
+                                              double threshold);
+
+/**
+ * The `target_count` `targets` combined with the `tool_count` `tools` by `op` in one call (ACIS's
+ * `api_unite`/`api_subtract` on lists, Fusion's cut feature on many bodies, FeatureScript's
+ * `NewBodyOperationType`): `op` 0 joins every target and tool into one body, piece by piece (only
+ * bodies that come near each other meet in a boolean); 1 cuts every tool from each target (the tools that reach it joined first, the target cut
+ * once); 2 keeps what each target shares with every tool. Sheets take the mixed-argument rules of
+ * `cadaclysm_blacksmith_join`.
+ *
+ * Returns how many bodies were written to `out` -- 1 for a join, `target_count` for a cut or a
+ * common, in the targets' order; each a new handle, freed with
+ * [`cadaclysm_blacksmith_solid_free`](crate::cadaclysm_blacksmith_solid_free). **Failure is per
+ * body:** a target whose boolean failed gets NULL in `out`, and `last_error` names every failed
+ * one (`boolean_many: target 2: cut: ...; target 5: ...`) -- set only when some body failed. 0 and
+ * `last_error` for the arguments: no targets, no tools for a cut or a common, a null solid, an
+ * unknown op, a null `out`.
+ *
+ * `tolerance` 0 or NaN: each boolean at the effective tolerance of the bodies it reads, so a
+ * large body elsewhere in the list does not coarsen the mesh of small ones.
+ *
+ * # Safety
+ * `targets` `target_count` live solids; `tools` `tool_count` live solids (NULL when 0); `out`
+ * room for `target_count` pointers (one for a join).
+ */
+uint32_t cadaclysm_blacksmith_boolean_many(const struct CadaclysmBlacksmithSolid *const *targets,
+                                           size_t target_count,
+                                           const struct CadaclysmBlacksmithSolid *const *tools,
+                                           size_t tool_count,
+                                           uint32_t op,
+                                           double tolerance,
+                                           struct CadaclysmBlacksmithSolid **out);
+
+/**
+ * The box of least volume found holding `solid`, in any orientation (OCCT's `Bnd_OBB` optimal,
+ * Rhino's `Box`, Fusion's `orientedMinimumBoundingBox`), written to `out`: `centre`, three unit
+ * `axes` (largest extent first, right-handed) and the `half` extents; its volume is
+ * `8 * half[0] * half[1] * half[2]`. Sampled at a share `accuracy` of the solid's diagonal (0 or
+ * less: 1e-4) -- its faces' rings and mesh -- and grown by that much. Found on the sample's
+ * convex hull: the principal axes, every hull face with its least-area rectangle by rotating
+ * calipers, the best refined by small rotations. **A numerical optimum**: exact when the minimal
+ * box has a face flush with a face of the hull (boxes, prisms, cylinders, most machined parts),
+ * otherwise a local optimum near the best such box, never larger than the principal-axes box.
+ * Open bodies too.
+ *
+ * `false` and `last_error` (`minimal_box: ...`) for a null solid or output, a NaN or infinite
+ * accuracy, or a body with nothing to box.
+ *
+ * # Safety
+ * `solid` live; `out` one `CadaclysmBlacksmithOrientedBox`.
+ */
+bool cadaclysm_blacksmith_minimal_box(const struct CadaclysmBlacksmithSolid *solid,
+                                      double accuracy,
+                                      struct CadaclysmBlacksmithOrientedBox *out);
+
+/**
+ * `solid` with the `count` faces `faces` taken away and the gap they leave dealt with as `mode`
+ * says (OCCT's `BRepAlgoAPI_Defeaturing`, Fusion's `DeleteFaceFeatures`, FeatureScript's
+ * `opDeleteFace`, SOLIDWORKS' `DeleteFaces5`, NX's `DeleteFaceBuilder`, ACIS's
+ * `api_remove_faces`):
+ * - 0, heal: the faces round the gap grown on their own surfaces until they close it -- a
+ *   boss, a pocket, a blind or a through hole taken off (holes in a face filled), a round or a
+ *   chamfer taken back (the faces beside it meeting again), a step or a slot open at the side
+ *   closed. Each new edge is the exact curve the faces meet on, each new corner where their
+ *   surfaces cross;
+ * - 1, patch: each ring of edges round the gap filled with a flat face of its own;
+ * - 2, open: the gap left open, the body a sheet.
+ *
+ * The faces left keep their order, colour, id and attributes; a patch comes after them with the
+ * first deleted face's. Null and `last_error` (prefixed `delete_faces: `) for no faces or one
+ * the solid has not, every face, a mode not 0 to 2, a solid that is not closed (to heal or
+ * patch), and a gap the faces round it cannot close -- parallel faces, surfaces that never
+ * meet, a face touching the deleted ones at a corner only, a ring that is not flat (to patch)
+ * -- each named.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_delete_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         const uint32_t *faces,
+                                                                         size_t count,
+                                                                         uint32_t mode,
+                                                                         double tolerance);
+
+/**
+ * `solid` with the `count` faces `faces` carried through the rigid map `matrix` (16 doubles,
+ * row-major, bottom row `0 0 0 1`; a rotation and a translation) and the faces round them
+ * following -- each grown or cut back on its own surface to meet them, its edges with them made
+ * again as the exact curves they now meet on (FeatureScript's `opMoveFace`, SOLIDWORKS' move
+ * face, NX's `MoveFaceBuilder`, ACIS's `api_move_faces`, Rhino's `TransformComponent` on faces):
+ * a hole moved across its face, a boss slid or turned on its base, a wall leaned. A free-form
+ * face moves with its control points. Every face keeps its index, colour, id and attributes.
+ * Null and `last_error` (prefixed `move_faces: `) for no faces or one the solid has not, a
+ * matrix that is not rigid, faces round them that do not meet the moved ones, and a move too
+ * large for the body's edges to follow (an edge that would shrink away or turn round, a flat
+ * face's edges crossing).
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices; `matrix` 16 doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_move_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                       const uint32_t *faces,
+                                                                       size_t count,
+                                                                       const double *matrix,
+                                                                       double tolerance);
+
+/**
+ * `solid` with each of the `count` faces `faces` moved `distance` out along its own normal (in
+ * where negative) and the faces round them following (FeatureScript's `opOffsetFace`, Fusion's
+ * `OffsetFacesFeature`, NX's `OffsetRegionBuilder` / `OffsetFaceBuilder`, ACIS's
+ * `api_offset_faces`): a plane slid, a cylinder's, a cone's, a sphere's or a torus's radius
+ * grown or shrunk about the same axis, a free-form face offset within the tolerance. Unlike
+ * [`cadaclysm_blacksmith_offset`](crate::cadaclysm_blacksmith_offset), only these faces move.
+ * Every face keeps its index, colour, id and attributes. Null and `last_error` (prefixed
+ * `offset_faces: `) for no faces or one the solid has not, a distance zero or not finite, a
+ * surface that cannot be offset that far, and the refusals of
+ * [`cadaclysm_blacksmith_solid_move_faces`].
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_offset_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         const uint32_t *faces,
+                                                                         size_t count,
+                                                                         double distance,
+                                                                         double tolerance);
+
+/**
+ * `solid` with each of the `count` faces `faces` -- on a cylinder, a cone, a sphere or a torus
+ * -- given the radius `radius` about the same axis or centre (a cone the radius at its frame,
+ * its half-angle kept; a torus its tube radius) and the faces round them following: a hole's
+ * or a boss's diameter changed in place (NX's `ResizeFaceBuilder`). Every face keeps its index,
+ * colour, id and attributes. Null and `last_error` (prefixed `resize_faces: `) for no faces or
+ * one the solid has not, a radius not positive and finite, a face on another kind of surface,
+ * and the refusals of [`cadaclysm_blacksmith_solid_move_faces`].
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_resize_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         const uint32_t *faces,
+                                                                         size_t count,
+                                                                         double radius,
+                                                                         double tolerance);
+
+/**
+ * The holes, rounds, chamfers, bosses and pockets of `solid` (ACIS's `api_detect_features`,
+ * FeatureScript's `qFilletFaces`): those whose kind is in `kinds` -- a mask of 1 (a round hole,
+ * blind or through; its size the diameter), 2 (a round; its radius), 4 (a chamfer; its
+ * distance), 8 (a boss: faces standing out of one face; its largest extent) and 16 (a pocket
+ * sunk into one face; its largest extent), 0 for all -- no larger than `max_size` (0 for any
+ * size). A face belongs to one feature at most: a round inside a boss is part of the boss.
+ * Writes each face's feature (its index, or `0xFFFFFFFF` for none) to `face_feature`, and each
+ * feature's kind bit and size to `feature_kinds` and `feature_sizes`; returns the number of
+ * features, or -1 on a refusal (negative: test `< 0`), with `last_error` set and the outputs
+ * untouched, for a null solid or output, a mask with other bits, or a size negative or not
+ * finite.
+ *
+ * # Safety
+ * `solid` null or live; `face_feature`, `feature_kinds` null or room for
+ * `cadaclysm_blacksmith_face_count` `uint32_t`s; `feature_sizes` null or room for that many
+ * doubles.
+ */
+int32_t cadaclysm_blacksmith_solid_detect_features(const struct CadaclysmBlacksmithSolid *solid,
+                                                   uint32_t kinds,
+                                                   double max_size,
+                                                   uint32_t *face_feature,
+                                                   uint32_t *feature_kinds,
+                                                   double *feature_sizes);
+
+/**
+ * `solid` with the features [`cadaclysm_blacksmith_solid_detect_features`] finds of `kinds` no
+ * larger than `max_size` deleted and healed (ACIS's `api_remove_features`, NX's label-and-remove
+ * blends): all in one edit where they heal together, else one at a time, each that does not
+ * heal left as it was. A body with none comes back as it is. The faces left keep their colour,
+ * id and attributes. Null and `last_error` (prefixed `remove_features: `) for a null solid, a
+ * mask with other bits, or a size negative or not finite.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` live.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_remove_features(const struct CadaclysmBlacksmithSolid *solid,
+                                                                            uint32_t kinds,
+                                                                            double max_size,
+                                                                            double tolerance);
+
+/**
+ * `solid` with the feature its `count` faces `faces` make -- a boss, a rib, a pocket, a hole:
+ * faces whose border with the rest is one or more flat rings -- copied through each of the
+ * `transform_count` maps `transforms` (16 doubles each, row-major; rotations, translations or
+ * reflections -- a reflection mirrors it, as
+ * [`cadaclysm_blacksmith_transform_mirror`](crate::cadaclysm_blacksmith_transform_mirror) makes
+ * one): the feature closed by flat patches over its rings into a tool, each copy joined on (a
+ * boss) or cut away (a pocket, a hole) -- NX's pattern and mirror face, FeatureScript's
+ * `opPattern` of faces. The original stays. Null and `last_error` (prefixed `pattern_faces: `)
+ * for no faces or one the solid has not, faces that do not close into a feature, no
+ * transforms, a map that stretches or shears, and the boolean's own refusals.
+ *
+ * `tolerance` 0 or NaN: the input's effective tolerance.
+ *
+ * # Safety
+ * `solid` live; `faces` `count` indices; `transforms` `16 * transform_count` doubles.
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_pattern_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                          const uint32_t *faces,
+                                                                          size_t count,
+                                                                          const double *transforms,
+                                                                          size_t transform_count,
+                                                                          double tolerance);
+
+/**
+ * The convex solid enclosing `solids` (`count` of them, any bodies), its faces pushed out by
+ * `offset` (NX's wrap geometry): every body lies inside it, and each face plane stands between
+ * `offset` and `offset + tolerance` off the bodies' convex hull -- exactly `offset` where every
+ * body is planar. Curved bodies are followed by their mesh at `tolerance`. `planes`
+ * (`plane_count` of them, six doubles each: an origin and a normal; at most 8) split the
+ * geometry first, each side wrapped on its own and the wraps united, which follows a bent or
+ * L-shaped part more closely. Null and `last_error` (starting `wrap: `) for no or a null solid,
+ * an `offset` negative or not finite, a bad tolerance, a plane with a zero normal, more than 8
+ * planes, and bodies that span no volume.
+ *
+ * `tolerance` 0 or NaN: the inputs' effective tolerance (see
+ * [`cadaclysm_blacksmith_effective_tolerance`](crate::cadaclysm_blacksmith_effective_tolerance)).
+ *
+ * # Safety
+ * `solids` null (with `count` 0) or `count` solids, each null or live; `planes` null (with
+ * `plane_count` 0) or `6 plane_count` doubles. Free the result with
+ * [`cadaclysm_blacksmith_solid_free`](crate::cadaclysm_blacksmith_solid_free).
+ */
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_wrap(const struct CadaclysmBlacksmithSolid *const *solids,
+                                                           uint32_t count,
+                                                           double offset,
+                                                           double tolerance,
+                                                           const double *planes,
+                                                           uint32_t plane_count);
+
+/**
+ * The pairs of triangle meshes that penetrate, touch or come within `clearance` of one another
+ * (Rhino's `MeshClash` / `MeshInterference`): `a` (`a_count` meshes) against itself when `b` is
+ * null with `b_count` 0, else against `b` (only pairs across the two; a row's `b` indexes `b`).
+ * `allowed` is `allowed_count` index pairs (`2 * allowed_count` numbers) never asked -- designed
+ * contacts. A pair penetrates where an edge of one passes through a triangle of the other with
+ * its ends more than `tolerance` either side, or where a vertex of one lies inside the other by
+ * more than `tolerance` (containment; closed meshes); else it touches within `tolerance` and is
+ * too close within `clearance`. Fourteen doubles a row, in pair order: `a`, `b`, the kind (0
+ * penetrating, 1 touching, 2 too close), the gap (0 penetrating), the point on `a` and on `b`
+ * (3 + 3: the closest pair; penetrating, the deepest vertex inside the other mesh and its foot,
+ * else the first crossing point twice), the triangle on `a` and on `b` (-1 where a vertex stands
+ * for its mesh), the depth (penetrating: the deepest vertex's distance inside the other, 0 where
+ * none is inside), the number of crossing triangle pairs.
+ *
+ * Two-call: `out` null returns the row count, then `out` with room for `14 n` doubles is filled
+ * (the search runs again). 0 rows with `last_error` (starting `triangle_mesh_clash: `) for an
+ * empty set, a null mesh, an `allowed` pair out of range, a `clearance` negative or not finite,
+ * a `tolerance` negative or infinite. `tolerance` 0 or NaN: rounding (`1e-9` of the pair's extent).
+ *
+ * # Safety
+ * `a` and `b` readable for their counts, each entry null or a live mesh; `allowed` null (with
+ * `allowed_count` 0) or `2 * allowed_count` entries; `out` null or `14 n` doubles.
+ */
+uint32_t cadaclysm_blacksmith_triangle_mesh_clash(const struct CadaclysmBlacksmithTriangleMesh *const *a,
+                                                  uint32_t a_count,
+                                                  const struct CadaclysmBlacksmithTriangleMesh *const *b,
+                                                  uint32_t b_count,
+                                                  double clearance,
+                                                  double tolerance,
+                                                  const uint32_t *allowed,
+                                                  uint32_t allowed_count,
+                                                  double *out);
 
 #ifdef __cplusplus
 }  // extern "C"

@@ -1,18 +1,22 @@
 {
   "name": "cadaclysm",
-  "version": "0.1.0",
-  "description": "The cadaclysm C ABIs -- CAD readers and the blacksmith B-rep builder -- for Node.js, over the shipped shared libraries.",
-  "license": "Apache-2.0",
+  "version": "0.0.0",
+  "description": "The cadaclysm CAD readers, the blacksmith B-rep kernel and the View, for Node.js and the browser.",
+  "license": "SEE LICENSE IN EULA.txt",
+  "type": "module",
   "main": "cadaclysm.js",
   "types": "cadaclysm.d.ts",
   "exports": {
     ".": { "types": "./cadaclysm.d.ts", "default": "./cadaclysm.js" },
     "./blacksmith": { "types": "./cadaclysm_blacksmith.d.ts", "default": "./cadaclysm_blacksmith.js" },
-    "./view": { "types": "./cadaclysm_view.d.ts", "default": "./cadaclysm_view.js" }
+    "./view": { "types": "./cadaclysm_view.d.ts", "default": "./cadaclysm_view.js" },
+    "./blacksmith/remote": { "types": "./cadaclysm_blacksmith_remote.d.ts", "default": "./cadaclysm_blacksmith_remote.js" },
+    "./blacksmith/async": { "types": "./cadaclysm_blacksmith_async.d.ts", "default": "./cadaclysm_blacksmith_async.js" },
+    "./cadaclysm_materials_web.js": "./cadaclysm_materials_web.js"
   },
-  "files": ["cadaclysm.js", "cadaclysm_blacksmith.js", "cadaclysm_view.js", "cadaclysm_blacksmith_remote.js", "worker.js", "cadaclysm.d.ts", "cadaclysm_blacksmith.d.ts", "cadaclysm_view.d.ts", "cadaclysm_blacksmith_remote.d.ts", "README.md", "smoke.js"],
+  "files": ["cadaclysm.js", "cadaclysm_blacksmith.js", "cadaclysm_view.js", "cadaclysm_view_wasm.js", "cadaclysm_materials_web.js", "cadaclysm_canvas_controls.js", "cadaclysm_blacksmith_remote.js", "cadaclysm_blacksmith_async.js", "cadaclysm_blacksmith_async_worker.js", "host.js", "load.js", "wasm-adapter.js", "worker.js", "cadaclysm.d.ts", "cadaclysm_blacksmith.d.ts", "cadaclysm_view.d.ts", "cadaclysm_blacksmith_remote.d.ts", "cadaclysm_blacksmith_async.d.ts", "README.md", "EULA.txt"],
   "engines": { "node": ">=18" },
   "scripts": { "test": "node --test" },
-  "dependencies": { "koffi": "^2.16.0" },
+  "optionalDependencies": { "koffi": "^2.16.0" },
   "devDependencies": { "typescript": "^5.4.0", "@types/node": "^18.19.0" }
 }

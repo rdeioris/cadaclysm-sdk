@@ -1,6 +1,6 @@
 # Cadaclysm blacksmith: a modelling guide for language models
 
-**For cadaclysm 0.16.1.** The API below is this release's: use it with the wrappers and libraries of 0.16.1.
+**For cadaclysm 0.17.0.** The API below is this release's: use it with the wrappers and libraries of 0.17.0.
 
 > This file teaches a language model (ChatGPT, Gemini, Claude or any other) to write Python
 > that builds exact solid CAD parts with the cadaclysm modelling kernel, the *blacksmith*,
@@ -28,7 +28,8 @@ file), their request wins over rules 1 and 6:
    borrow names from CadQuery, build123d, OpenSCAD, FreeCAD or OCCT: they are different APIs.
 3. Build the part the way a designer would: a base solid, then features added (`join`) and
    removed (`cut`), then edge finishing (`fillet`, `chamfer`) and hollowing (`shell`) last.
-4. Pick faces and edges by their geometry (a `Selector`, or filtering `Solid.edges` by kind,
+4. Pick faces and edges by their geometry (a query such as
+   `solid.faces().planar().facing(Z).one()`, or filtering `Solid.edge_rows` by kind,
    direction, radius or position), never by a hard-coded index.
 5. Say in a sentence or two how the part is built and which choices you made where the
    request left something open. Ask first only when the choice would change what the part
@@ -63,12 +64,17 @@ file), their request wins over rules 1 and 6:
   `pipe`, `coil`). Solids are **immutable**: every operation returns a new solid, so write
   `part = part.cut(hole)`.
 - **Booleans** are explicit: `a.join(b)`, `a.cut(b)`, `a.common(b)`.
-- **Finishing** works on edges and faces of the finished shape: `solid.edges` lists `Edge`
-  records to filter and hand to `fillet(edges, r)` or `chamfer(edges, d)`; `shell(t, open=[face])`
-  hollows; `push_pull(face, d)` moves a face.
-- The **`Workplane`** chain is an optional sketch-and-extrude shorthand: start on a plane,
-  build, pick a face with a `Selector`, move onto it, build the next feature there. Each build
-  step *replaces* the chain's solid, so take `.solid()` and `join` the pieces yourself.
+- **Finishing** works on edges and faces of the finished shape: `solid.edges()` is a query whose
+  `.all()` gives ids to hand to `fillet(edges, r)` or `chamfer(edges, d)` (`solid.edge_rows` lists
+  the `Edge` records to filter by hand); `shell(t, open=[face])` hollows; `push_pull(face, d)`
+  moves a face.
+- **Picking by geometry**: `solid.faces()`, `solid.edges()` and `solid.vertices()` start a query
+  (`kind`, `planar()`, `radius(3)`, `facing(Z)`, `parallel(Z)`, `convex()`, `of(q)`, `adjacent(q)`,
+  `max(Z)`, `largest()`, ...), and `.all()`, `.one()` or `.first()` answer ids. `Z` is the
+  world's Z direction; `-Z` is down. Verbs that take ids take a query too.
+- **Building on a face**: pick it with a query (`i = solid.faces().planar().facing(Z).one()`),
+  take its frame (`frame = solid.face_frame(i)`), build the next feature on that frame
+  (`Solid.extrude(profile, frame, h)`, `Solid.cylinder(r, h).place(frame)`), then `join` it.
 - A failure raises **`BuildError`** at the call that failed, with the kernel's reason:
   a profile that crosses itself, a fillet too large for its faces, a boolean with nothing left.
 
@@ -78,7 +84,7 @@ file), their request wins over rules 1 and 6:
 | --- | --- |
 | Units | Plain numbers. Treat them as millimetres: `step()` writes `unit="mm"` unless told `"m"` or `"in"`. |
 | Axes | Right-handed, Z up. `Frame.xy()`: sketch x = X, sketch y = Y, extrude along +Z. `Frame.xz()`: x = X, y = Z, extrude along **-Y**. `Frame.yz()`: x = Y, y = Z, extrude along +X. |
-| Angles | **Radians** everywhere in modelling (`revolve`, `rotate`, `extrude_tapered`, `arc`, `regular_polygon`). Use `math.radians(deg)`, `math.pi`, `math.tau`. The one exception is a CAM `Tool`'s `ramp_angle`, in degrees. |
+| Angles | **Radians** everywhere in modelling (`revolve`, `rotate`, `extrude_tapered`, `arc`, `regular_polygon`). Use `math.radians(deg)`, `math.pi`, `math.tau`. Documents and their `"=expression"`s are radians too (`sin`/`cos`/`tan` read radians; `deg(30)` or `30 deg` is pi/6). The one exception is a CAM `Tool`'s `ramp_angle`, in degrees. |
 | An axis | A point and a direction: `((0, 0, 0), (0, 0, 1))` is the Z axis. |
 | `Solid.cuboid(x, y, z)` | **Centred on the origin** in all three directions: it spans z from `-z/2` to `z/2`. |
 | `Solid.cylinder(r, h)`, `Solid.cone(r, h)` | Centred on the Z axis, standing on z = 0, up to z = `h`. |
@@ -86,8 +92,8 @@ file), their request wins over rules 1 and 6:
 | `Solid.extrude(profile, frame, h)` | From the frame's plane `h` along its z. The profile sits where it was drawn in the sketch. |
 | `Profile.rect(w, h)`, `Profile.circle(r)` | Centred on the sketch origin; `.translate(dx, dy)` moves them. |
 | `Solid.revolve(profile, axis, angle)` | The sketch x is the distance from the axis and the sketch y the height along it, so the profile must keep x >= 0. |
-| `Workplane.cuboid` | Centred on the workplane origin, so on a face you picked it sinks half into the solid. `Workplane.cylinder` and `Workplane.extrude` stand on the face. |
-| Face frames | `face_frame` and `Workplane.workplane()` put the origin at the face's centre, z along the outward normal. |
+| `Solid.cuboid(...).place(frame)` | Centred on the frame's origin, so on a face frame it sinks half into the solid. `Solid.cylinder(...).place(frame)` and `Solid.extrude(profile, frame, h)` stand on the face. |
+| Face frames | `face_frame` puts the origin at the face's centre, z along the outward normal. |
 | Lists | `fillet`, `chamfer`, `shell(open=...)` and `drop_faces` take a **list**, even of one edge or face. |
 
 ## Mistakes to avoid
@@ -215,7 +221,7 @@ section = Profile.polygon([(bore_r, 0), (flange_r, 0), (flange_r, flange_t),
 part = Solid.revolve(section, ((0, 0, 0), (0, 0, 1)), 2 * math.pi)
 
 # The hub-to-disc joint: circular edges of the hub's radius, lying at the disc's top.
-joint = [e for e in part.edges
+joint = [e for e in part.edge_rows
          if e.kind == "circle" and abs(e.curve.radius - hub_r) < 1e-6
          and abs(e.curve.origin[2] - flange_t) < 1e-6]
 part = part.fillet(joint, joint_r)
@@ -303,20 +309,19 @@ The parts on https://cadaclysm.blitter.studio/examples.html, each a whole progra
 A 120 × 80 × 14 plate, a boss joined on its top face, an 11 mm bore cut through both, the four vertical corners rounded at 12. Every face is a plane or a cylinder, the corner fillets included; the STEP says so.
 
 ```python
-from cadaclysm_blacksmith import Axis, Profile, Selector, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid, Z
 
-plate = Workplane.xy().extrude(Profile.rect(120, 80), 14).solid()
-boss = (Workplane.from_solid(plate)
-        .faces(Selector.max(Axis.Z)).workplane()
-        .extrude(Profile.circle(22), 26).solid())
+plate = Solid.extrude(Profile.rect(120, 80), Frame.xy(), 14)
+top = plate.face_frame(plate.faces().planar().facing(Z).one())
+boss = Solid.extrude(Profile.circle(22), top, 26)
 part = plate.join(boss)
 
-bore = Workplane.xy().extrude(Profile.circle(11), 60).solid().translate(0, 0, -10)
+bore = Solid.extrude(Profile.circle(11), Frame.xy(), 60).translate(0, 0, -10)
 part = part.cut(bore)
 
 # The plate's four vertical corners: the lines along Z between two planes
 # (the boss has vertical seams too, but those lie on its cylinder).
-corners = [e for e in part.edges
+corners = [e for e in part.edge_rows
            if e.is_line and abs(e.direction[2]) > 0.99
            and all(part.face_kind(f) == "plane" for f in e.faces)]
 part = part.fillet(corners, 12)
@@ -331,7 +336,7 @@ A 20 mm cube with its twelve edges rounded at 2 in one call, which is the whole 
 from cadaclysm_blacksmith import Solid
 
 box = Solid.cuboid(20, 20, 20)
-part = box.fillet(box.edges, 2)
+part = box.fillet(box.edge_rows, 2)
 part.step("box-fillet-all.stp")
 ```
 
@@ -343,7 +348,7 @@ The same cube with every edge cut back 2 along both its faces. Twelve bevels and
 from cadaclysm_blacksmith import Solid
 
 box = Solid.cuboid(20, 20, 20)
-part = box.chamfer(box.edges, 2)
+part = box.chamfer(box.edge_rows, 2)
 part.step("box-chamfer-all.stp")
 ```
 
@@ -352,14 +357,14 @@ part.step("box-chamfer-all.stp")
 A 60 × 40 × 4 plate with a grid of six by four holes, each a short cylinder cut in its turn from an ordinary Python loop. The solid stays closed through every cut, and the STEP carries each hole as two half-cylinders between the plate's faces.
 
 ```python
-from cadaclysm_blacksmith import Profile, Solid, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid
 
 plate = Solid.cuboid(60, 40, 4).translate(30, 20, 2)
 
 # Six by four holes of radius 2.5, each a short cylinder cut through the plate.
 for i in range(6):
     for j in range(4):
-        hole = Workplane.xy().extrude(Profile.circle(2.5), 6).solid()
+        hole = Solid.extrude(Profile.circle(2.5), Frame.xy(), 6)
         plate = plate.cut(hole.translate(7 + 9.2 * i, 7 + 8.7 * j, -1))
 
 plate.step("plate-holes.stp")
@@ -406,7 +411,7 @@ bottle.step("revolve-bottle.stp")
 A closed degree-3 spline drawn on the XY plane and pulled up 15. Three faces: the spline's wall, exact in the STEP as the surface it is, and the two flat caps.
 
 ```python
-from cadaclysm_blacksmith import Profile, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid
 
 # A closed degree-3 spline: the control points after the start, the start last.
 points = [(3.427, -2.292), (12.491, -5.040), (23.139, 3.080), (14.951, 16.721),
@@ -414,7 +419,7 @@ points = [(3.427, -2.292), (12.491, -5.040), (23.139, 3.080), (14.951, 16.721),
 knots = [0, 0, 0, 0, 1, 2, 3, 4, 5, 5, 5, 5]
 profile = Profile.path((0, 0)).nurbs_to(points, knots, 3).end()
 
-prism = Workplane.xy().extrude(profile, 15).solid()
+prism = Solid.extrude(profile, Frame.xy(), 15)
 prism.step("spline-prism.stp")
 ```
 
@@ -440,17 +445,16 @@ ring.step("sweep-ring.stp")
 A round pillar raised from the top face of a 30 × 30 × 5 base and joined to it, then the circle where they meet rounded at 2. The fillet is a torus band, tangent to the base's plane on one side and to the pillar's cylinder on the other.
 
 ```python
-from cadaclysm_blacksmith import Axis, Profile, Selector, Solid, Workplane
+from cadaclysm_blacksmith import Profile, Solid, Z
 
 base = Solid.cuboid(30, 30, 5)
-pillar = (Workplane.from_solid(base)
-          .faces(Selector.max(Axis.Z)).workplane()
-          .extrude(Profile.circle(6), 12).solid())
+on_top = base.face_frame(base.faces().planar().facing(Z).one())
+pillar = Solid.extrude(Profile.circle(6), on_top, 12)
 part = base.join(pillar)
 
 # The joint: the one round edge at the top of the base.
 top = base.bounds[1][2]
-joint = [e for e in part.edges
+joint = [e for e in part.edge_rows
          if not e.is_line and abs(e.segments[0][0][2] - top) < 1e-6]
 part = part.fillet(joint, 2)
 part.step("pillar-fillet.stp")
@@ -465,33 +469,31 @@ The example notebooks of https://cadaclysm.blitter.studio/notebook/, cell by cel
 Extrude, join, cut, fillet — and the colours the cuts keep.
 
 ```python
-from cadaclysm_blacksmith import Axis, Profile, Selector, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid, Z
 
-plate = Workplane.xy().extrude(Profile.rect(120, 80), 14).solid()
-print("faces:", plate.faces, "bounds:", plate.bounds)
+plate = Solid.extrude(Profile.rect(120, 80), Frame.xy(), 14)
+print("faces:", plate.face_count, "bounds:", plate.bounds)
 plate
 ```
 
 ```python
-boss = (Workplane.from_solid(plate)
-        .faces(Selector.max(Axis.Z)).workplane()
-        .extrude(Profile.circle(22), 26).solid()
+top = plate.face_frame(plate.faces().facing(Z).one())
+boss = (Solid.extrude(Profile.circle(22), top, 26)
         .coloured("#c8a060"))           # a brass boss: the join keeps its faces brass
 part = plate.join(boss)
 part
 ```
 
 ```python
-bore = (Workplane.xy().extrude(Profile.circle(11), 60).solid()
+bore = (Solid.extrude(Profile.circle(11), Frame.xy(), 60)
         .translate(0, 0, -10).coloured("#378add"))
 part = part.cut(bore)                   # the hole's wall takes the tool's blue
 show(part, bore.translate(150, 0, 0))   # the part, and the tool beside it
 ```
 
 ```python
-corners = [e for e in part.edges
-           if e.is_line and abs(e.direction[2]) > 0.99
-           and all(part.face_kind(f) == "plane" for f in e.faces)]
+# The plate's own corners: the vertical lines that lie between planes.
+corners = part.edges().linear().parallel(Z).of(part.faces().planar())
 rounded = part.fillet(corners, 12.0)
 print(rounded.step_text()[:120])
 rounded
@@ -502,7 +504,7 @@ rounded
 A profile drawn in pieces, closed, or through control points.
 
 ```python
-from cadaclysm_blacksmith import Profile, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid
 
 # An outline drawn in pieces, shuffled, the sides drawn against the arc: Profile.chain
 # joins them in any order and either way round, and closes the loop.
@@ -511,7 +513,7 @@ left = Profile.path((-30, 40)).line_to(-30, 0).end_open()
 base = Profile.path((-30, 0)).line_to(30, 0).end_open()
 right = Profile.path((30, 0)).line_to(30, 40).end_open()
 arch = Profile.chain([top, base, left, right])
-tile = Workplane.xy().extrude(arch, 6).solid()
+tile = Solid.extrude(arch, Frame.xy(), 6)
 show(arch, tile.translate(90, 0, 0))    # the outline, and the tile it extrudes to
 ```
 
@@ -522,7 +524,7 @@ show(arch, tile.translate(90, 0, 0))    # the outline, and the tile it extrudes 
 hook = (Profile.path((0, 0)).line_to(40, 0).arc_to(60, 20, centre=(40, 20), ccw=True)
         .line_to(60, 40).end_open())
 shut = hook.close_loop()
-show(hook, shut.translate(80, 0), Workplane.xy().extrude(shut, 5).solid().translate(160, 0, 0))
+show(hook, shut.translate(80, 0), Solid.extrude(shut, Frame.xy(), 5).translate(160, 0, 0))
 ```
 
 ```python
@@ -532,9 +534,9 @@ hexagon = Profile.regular_polygon((0, 0), 30, 6)
 blob = Profile.spline([(-30, -20), (30, -20), (30, 20), (-30, 20)], closed=True)
 washer = Profile.rect(60, 40).with_hole(Profile.circle(12))
 show(hexagon, blob.translate(0, 70), washer.translate(0, 140),
-     Workplane.xy().extrude(hexagon, 8).solid().translate(90, 0, 0),
-     Workplane.xy().extrude(blob, 8).solid().translate(90, 70, 0),
-     Workplane.xy().extrude(washer, 8).solid().translate(90, 140, 0))
+     Solid.extrude(hexagon, Frame.xy(), 8).translate(90, 0, 0),
+     Solid.extrude(blob, Frame.xy(), 8).translate(90, 70, 0),
+     Solid.extrude(washer, Frame.xy(), 8).translate(90, 140, 0))
 ```
 
 ### Press-pull, re-round, re-chamfer
@@ -542,18 +544,16 @@ show(hexagon, blob.translate(0, 70), washer.translate(0, 140),
 Faces pushed and pulled, rounds and bevels made again.
 
 ```python
-from cadaclysm_blacksmith import Axis, Profile, Selector, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid, X, Z
 
 # The plate of the first example in one go: a brass boss joined, a blue bore cut, the
 # four upright corners rounded.
-plate = Workplane.xy().extrude(Profile.rect(120, 80), 14).solid()
-boss = (Workplane.from_solid(plate).faces(Selector.max(Axis.Z)).workplane()
-        .extrude(Profile.circle(22), 26).solid().coloured("#c8a060"))
-bore = Workplane.xy().extrude(Profile.circle(11), 60).solid().translate(0, 0, -10).coloured("#378add")
+plate = Solid.extrude(Profile.rect(120, 80), Frame.xy(), 14)
+top = plate.face_frame(plate.faces().facing(Z).one())
+boss = Solid.extrude(Profile.circle(22), top, 26).coloured("#c8a060")
+bore = Solid.extrude(Profile.circle(11), Frame.xy(), 60).translate(0, 0, -10).coloured("#378add")
 part = plate.join(boss).cut(bore)
-corners = [e for e in part.edges
-           if e.is_line and abs(e.direction[2]) > 0.99
-           and all(part.face_kind(f) == "plane" for f in e.faces)]
+corners = part.edges().linear().parallel(Z).of(part.faces().planar())
 rounded = part.fillet(corners, 12.0)
 rounded
 ```
@@ -562,7 +562,7 @@ rounded
 # A face of a solid pushed out, as a face extrude does it: the plate's flat right
 # side raised 20 along its normal into a tab, its top and bottom merged with the plate's.
 # A negative distance pulls the face in instead.
-side = rounded.select_face(Selector.max(Axis.X))
+side = rounded.faces().facing(X).one()
 rounded.push_pull(side, 20)
 ```
 
@@ -573,8 +573,7 @@ rounded.push_pull(side, 20)
 # 8 narrower. Each wall's two halves move, and come back, as one.
 def wall(solid, colour):
     """The face of `solid` on a cylinder, painted `colour`."""
-    return next(f for f in range(solid.faces)
-                if solid.face_kind(f) == "cylinder" and solid.face_colour(f) == colour)
+    return next(f for f in solid.faces().cylindrical().all() if solid.face_colour(f) == colour)
 
 fatter = rounded.push_pull(wall(rounded, boss.colour), 6)
 fatter.push_pull(wall(fatter, bore.colour), 4)
@@ -584,8 +583,7 @@ fatter.push_pull(wall(fatter, bore.colour), 4)
 # A round made again, as a press-pull on a fillet face does it: one of the plate's
 # rounded corners taken from 12 to 4 -- taken back to its sharp corner, rounded again --
 # and, beside it, another taken off altogether, square again.
-corners = [f for f in range(rounded.faces)
-           if rounded.face_kind(f) == "cylinder" and rounded.face_colour(f) is None]
+corners = [f for f in rounded.faces().cylindrical().all() if rounded.face_colour(f) is None]
 show(rounded.refillet(corners[0], 4), rounded.unfillet(corners[1]).translate(150, 0, 0))
 ```
 
@@ -593,12 +591,10 @@ show(rounded.refillet(corners[0], 4), rounded.unfillet(corners[1]).translate(150
 # A chamfer cut again, and one taken off, as a press-pull and a delete do it on a
 # chamfer's face: the part's upright corners bevelled 8 -- one bevel cut again at 3, and
 # beside it another taken off, its corner square again.
-uprights = [e for e in part.edges
-            if e.is_line and abs(e.direction[2]) > 0.99
-            and all(part.face_kind(f) == "plane" for f in e.faces)]
+uprights = part.edges().linear().parallel(Z).of(part.faces().planar())
 bevelled = part.chamfer(uprights, 8)
-bevels = [f for f in range(bevelled.faces)
-          if bevelled.face_kind(f) == "plane" and all(abs(n) > 0.1 for n in bevelled.face_frame(f)[9:11])]
+bevels = [f for f in bevelled.faces().planar().all()
+          if all(abs(n) > 0.1 for n in bevelled.face_frame(f)[9:11])]
 show(bevelled.rechamfer(bevels[0], 3), bevelled.unchamfer(bevels[1]).translate(150, 0, 0))
 ```
 
@@ -669,11 +665,11 @@ Solid.extrude_tapered(Profile.slot((0, 0), 40, 10), Frame.xy(), 25, math.radians
 A hollow box, a sheet punched and thickened, open walls given thickness.
 
 ```python
-from cadaclysm_blacksmith import Axis, Frame, Profile, Selector, Solid
+from cadaclysm_blacksmith import Frame, Profile, Solid, Z
 
 # A block shelled into an open box: walls 2 thick, its top face taken off so the hollow shows.
 block = Solid.cuboid(40, 40, 30)
-block.shell(2, open=[block.select_face(Selector.max(Axis.Z))])
+block.shell(2, open=block.faces().facing(Z))
 ```
 
 ```python
@@ -730,13 +726,13 @@ A sketch on any plane or face, a face as a sheet.
 
 ```python
 import math
-from cadaclysm_blacksmith import Axis, Frame, Profile, Selector, Solid, Workplane
+from cadaclysm_blacksmith import Frame, Profile, Solid, Y, Z
 
 # A frame is where a sketch lives: Frame.at is the plane through a point square to a
 # normal, and a solid's face has a frame of its own. A peg grows out of the block's front
 # face along that face's normal; a plate sits on a frame leaning 20 degrees off the top.
-block = Workplane.xy().extrude(Profile.rect(60, 40), 30).solid()
-front = block.select_face(Selector.min(Axis.Y))
+block = Solid.extrude(Profile.rect(60, 40), Frame.xy(), 30)
+front = block.faces().min(Y).one()
 peg = Solid.extrude(Profile.circle(6), block.face_frame(front), 15)
 lean = Frame.at((0, 0, 30), (math.sin(math.radians(20)), 0, math.cos(math.radians(20))))
 show(block.join(peg), Solid.extrude(Profile.rect(24, 24), lean, 6).translate(100, 0, 0))
@@ -745,7 +741,7 @@ show(block.join(peg), Solid.extrude(Profile.rect(24, 24), lean, 6).translate(100
 ```python
 # A face on its own: the block's top as a sheet -- its surface, its edges' exact curves
 # -- and the prism over it, the sheet raised 10 along its normal.
-top = block.select_face(Selector.max(Axis.Z))
+top = block.faces().max(Z).one()
 cap = block.face_sheet(top)
 show(block, cap.translate(80, 0, 0), cap.extrude_faces(10).translate(160, 0, 0))
 ```
@@ -762,7 +758,7 @@ from cadaclysm_blacksmith import Solid, Subd
 # surface it stands for.
 cage = Subd.cuboid((40, 30, 16), (3, 2, 1))
 pebble, report = cage.to_solid()
-print("cage faces:", len(cage.faces), "solid faces:", pebble.faces)
+print("cage faces:", len(cage.faces), "solid faces:", pebble.face_count)
 print(f"patches: {report.regular} exact, {report.refined} refined, deviation {report.deviation:.1e} of the diagonal")
 pebble
 ```
@@ -799,7 +795,7 @@ ship = ship.crease(rim(ship, ship.selection[1]))
 # The canopy: the deck ahead of the wings raised 2.5, a smooth bubble.
 ship = ship.transform(("faces", where(ship, lambda x, y, z: x < 3 and -12 < y < 0 and z > 3)), scale(1, 1, 1, 0, 0, 2.5))
 fighter, fired = ship.to_solid()
-print("half cage faces:", len(ship.faces), "solid faces:", fighter.faces, "refined patches:", fired.refined)
+print("half cage faces:", len(ship.faces), "solid faces:", fighter.face_count, "refined patches:", fired.refined)
 fighter
 ```
 
@@ -856,7 +852,7 @@ A wedge hull, saw damage as cuts, a hollow shell and its mass; wheels, a spinner
 
 ```python
 import math
-from cadaclysm_blacksmith import Frame, Mass, Profile, Solid
+from cadaclysm_blacksmith import Frame, Mass, Profile, Solid, X, Y, Z
 
 # SPARKY-01, in millimetres. The hull: a wedge side profile, extruded across the width.
 W = 260.0
@@ -864,9 +860,7 @@ side = Profile.polygon([(-190, 18), (238, 18), (238, 34), (110, 112), (-190, 112
 hull = Solid.extrude(side, Frame.at((0, W / 2, 0), (0, -1, 0), (1, 0, 0)), W)
 
 # The top rear edge rounded, a slot through the nose for the weapon, four wheel wells.
-rear = [e for e in hull.edges
-        if e.is_line and abs(e.direction[1]) > 0.99 and e.segments[0][0][0] < -189
-        and e.segments[0][0][2] > 100]
+rear = hull.edges().linear().parallel(Y).min(X).max(Z)
 hull = hull.fillet(rear, 14.0)
 hull = hull.cut(Solid.cuboid(190, 44, 260).translate(160, 0, 100))
 # Every strip the wells leave -- behind the rear pair, above all four -- stays thicker
@@ -1071,9 +1065,24 @@ projected_outline(solids: 'Sequence[Solid]', *, direction=None, up=(0.0, 0.0, 1.
 The boundary of the union of the solids' projections, as closed `Profile`s in `hlr`'s view coordinates: each outer loop counter-clockwise with its holes clockwise inside it, so a through hole seen along its axis is a hole. The silhouette a part casts — what a laser cuts or a pocket clears — ready to extrude. `hlr`'s view words, bar `iso` and `smooth_angle`.
 
 ```python
+spun_profile(solids: 'Sequence[Solid]', axis, toward: 'Point3', tolerance: 'float | None' = None) -> SpunProfile
+```
+The spun profile of `solids` about `axis`, as Fusion's: the region every point of the bodies sweeps when spun about the axis, cut by the half plane through the axis toward `toward`, as closed `Profile`s — x the distance from the axis, y the height along it from the axis point; outer loops counter-clockwise, holes clockwise. A turned part's outline, ready to revolve again. Planes, cylinders, cones, spheres and tori and line and circle edges give exact lines, arcs and hyperbolas; free-form folds are traced and fitted within `tolerance` (`None`: a millionth of the outline's size). Answers a `SpunProfile`. No solids, an axis with no direction or a `toward` along the axis raises `BuildError`.
+
+```python
+pages_pdf(pages: 'Sequence[Page]', path: 'FilePath | None' = None) -> bytes
+```
+Several `Page`s as one PDF, a page each in order; each title block's sheet field reads `1 / n`, `2 / n`, ... unless its own fields set it. No pages raises `BuildError`.
+
+```python
 dxf_profiles(text: str, tolerance: 'float | None' = None) -> list[Profile]
 ```
 A DXF file's closed loops as `Profile`s, the way back from a drawing: its lines, arcs, circles, ellipses, polylines and splines (blocks inserted) chained end to end within `tolerance` (`None` or 0: the effective tolerance over the drawing's extents) into closed loops, each hole nested in the loop around it. Text that is not DXF raises `BuildError`, naming the line it stopped at.
+
+```python
+svg_profiles(text: str, tolerance: 'float | None' = None) -> list[Profile]
+```
+An SVG file's closed shapes as `Profile`s: its paths (lines, cubic and quadratic Béziers and elliptical arcs, absolute and relative), rectangles (rounded too), circles, ellipses and polygons, each with its groups' transforms, every curve exact (an arc as rational quadratic pieces), in the file's user units with y flipped so the drawing reads upright — chained and nested as `dxf_profiles` does. `tolerance` `None` or 0: the effective tolerance over the drawing's extents. Text with no `<svg>`, or a path or transform that cannot be read, raises `BuildError`.
 
 ```python
 HLR_KINDS = ('sharp', 'smooth', 'outline', 'iso', 'boundary')
@@ -1084,6 +1093,21 @@ The kinds of a hidden-line view's lines, in the C API's numbering from 0: `"shar
 SQUISH_DEFORMATIONS = {'free': 0, 'stretch_mostly': 1, 'stretch_only': 2, 'compress_mostly': 3, 'compress_only': 4}
 ```
 The deformations `Solid.squish()` takes, by name, and their C API codes: `free` 0, `stretch_mostly` 1, `stretch_only` 2, `compress_mostly` 3 and `compress_only` 4.
+
+```python
+EXPLODE_KINDS = ('translate', 'rotate', 'radial')
+```
+The step kinds `Assembly.explode_step()` takes, by name, and their C API codes: `translate` 0, `rotate` 1 and `radial` 2.
+
+```python
+BEND_KINDS = ('allowance', 'deduction', 'k_factor')
+```
+What a `BendTable`'s values and a bend override are, by name, and their C API codes: `allowance` 0, `deduction` 1 and `k_factor` 2.
+
+```python
+FORM_KINDS = ('louvre', 'dimple', 'emboss', 'lance', 'rib', 'gusset', 'punch')
+```
+The formed features' kinds, by name, and their C API codes: the tools `Solid.sheet_form()` takes, `louvre` 0, `dimple` 1, `emboss` 2, `lance` 3 and `rib` 4; then `gusset` 5 (`Solid.sheet_gusset()`) and `punch` 6 (`Solid.sheet_punch()`), which a `FlatForm` reads back but `sheet_form` refuses.
 
 ```python
 PAGE_UNITS = {'unitless': 0, 'in': 1, 'ft': 2, 'mm': 4, 'cm': 5, 'm': 6}
@@ -1098,7 +1122,7 @@ The version of the kernel library actually loaded.
 ```python
 flavour() -> str
 ```
-Which library the kernel loaded: `"full"`, `"kernel-reader"` or `"kernel"` for a flavour of the single `cadaclysm` library, and `"kernel"` for the separate `cadaclysm_blacksmith` of earlier releases. Loading the kernel from the reader flavour raises `BuildError` at once, naming the flavours that have a kernel; a call the loaded flavour does not have (a writer or a part on `"kernel"`) raises `BuildError` when it is made.
+Which library the kernel loaded: `"full"` or `"kernel"` for a flavour of the single `cadaclysm` library, and `"kernel"` for the separate `cadaclysm_blacksmith` of earlier releases. Loading the kernel from the reader flavour raises `BuildError` at once, naming the flavours that have a kernel; a call the loaded flavour does not have (a writer or a part on `"kernel"`) raises `BuildError` when it is made.
 
 ```python
 features() -> str
@@ -1136,7 +1160,9 @@ Set a kernel option, by its name, for the whole process from the next call on �
 
 `tolerance.angular` (default one degree, in radians): the angle that stands in where nothing declares one. Above 0 and below a right angle.
 
-`intersect.free_form_exact` (default 0): whether `Solid.intersect()`'s exact route takes free-form faces too — NURBS, extrusion, revolution and sum faces, each held as its exact NURBS — rather than only planes, cylinders, cones, spheres, tori and certified helical walls. Where it answers, every chain lies on its exact curve, certified to have missed no branch. 1 to take them, 0 not to. Off by default because an exact answer on a free-form body costs several times the mesh route's (a median 3.9 s against 0.7 s on corpus bodies against their turned copies), and where the exact route refuses — a near-tangent pair it cannot certify, a face with no exact NURBS form — the mesh route still runs after it. There is no work budget. The booleans and the section verbs never read it.
+`intersect.free_form_exact` (default 0): whether `Solid.intersect()`'s exact route takes free-form faces too — NURBS, extrusion, revolution and sum faces, each held as its exact NURBS — rather than only planes, cylinders, cones, spheres, tori and certified helical walls. Where it answers, every chain lies on its exact curve, certified to have missed no branch. 1 to take them, 0 not to. Off by default because an exact answer on a free-form body costs several times the mesh route's (a median 3.9 s against 0.7 s on corpus bodies against their turned copies), and where the exact route refuses — a near-tangent pair it cannot certify, a face with no exact NURBS form — the mesh route still runs after it. There is no work budget. The booleans read `boolean.free_form_exact` instead, and the section verbs never read it.
+
+`boolean.free_form_exact` (default 0): whether the booleans' exact route takes free-form faces too, as `intersect.free_form_exact` does for `Solid.intersect()`: NURBS, extrusion, revolution and sum faces, each held as its exact NURBS, in `Solid.join()`, `Solid.cut()`, `Solid.common()`, `Solid.split_sheet()` and the verbs built on them. 1 to take them, 0 not to. Where the exact route cannot certify a step — a pair, a ray or a measurement on a free-form face, a face with no exact NURBS form — it refuses and the mesh route answers, as with the option off. Off by default: on a free-form body the attempt costs time the mesh route does not, and there is no work budget. `Solid.intersect()` never reads it.
 
 A name that is not an option, or a value the option does not take, raises `BuildError` and changes nothing, saying which and what it takes.
 
@@ -1154,6 +1180,86 @@ The whole thread size table as `ThreadSize`s: ISO metric coarse M1 .. M64, ISO m
 thread_size(designation: str) -> ThreadSize
 ```
 The `ThreadSize` `designation` names: the exact designation first, then forgiven — case and spaces ignored, `"M10"` the coarse row, `"M10x1.25"` the fine one, `"1/4-20"` the UNC or UNF row of that TPI. A designation no row matches raises `BuildError`.
+
+```python
+contiguous_edges(solids: 'Iterable[Solid]', tolerance: 'float | None' = None) -> list[ContiguousPair]
+```
+Edges that coincide across faces that are not sewn (OCCT's `BRepOffsetAPI_FindContigousEdges`): the free edges of `solids` — bordered by one face — that run along one another within `tolerance`, one `ContiguousPair` each, whole pairs first, then those that only partly overlap. Nothing is changed: the report says what sewing would join. No solids raises `BuildError`.
+
+```python
+ray_shoot(solids: 'Iterable[Solid]', origin: Point3, direction: Point3, max_reflections: int = 10, tolerance: 'float | None' = None) -> list[RayBounce]
+```
+A ray shot from `origin` along `direction` through `solids`, reflected off each face it strikes about the face's outward normal (Rhino's `Intersection.RayShoot`): the strikes in order, one `RayBounce` each, at most `max_reflections` (10 by default), ending early where the ray leaves every body. `tolerance` `None` is the bodies' effective tolerance. No solids, a direction with no length or `max_reflections` 0 raises `BuildError`.
+
+```python
+project_points_to_solids(solids: 'Iterable[Solid]', points: 'Iterable[Point3]', direction: Point3, tolerance: 'float | None' = None) -> list[ProjectedPoint]
+```
+Points projected onto bodies along `direction` (Rhino's `Intersection.ProjectPointsToBreps`): where the whole line through each of `points` along `direction` — ahead of the point and behind it — meets the faces of `solids`, one `ProjectedPoint` each, by point then by `t`. A point on a face is one hit at `t` 0. `tolerance` `None` is the bodies' effective tolerance. No solids or a direction with no length raises `BuildError`.
+
+```python
+project_points_to_meshes(meshes: 'Iterable[TriangleMesh]', points: 'Iterable[Point3]', direction: Point3) -> list[ProjectedPoint]
+```
+Points projected onto triangle meshes along `direction` (Rhino's `Intersection.ProjectPointsToMeshes`): where the whole line through each of `points` along `direction` passes through the triangles of `meshes`, one `ProjectedPoint` each (`target` the mesh, `element` the triangle), by point then by `t`. No meshes or a direction with no length raises `BuildError`.
+
+```python
+wrap(solids: 'Iterable[Solid]', offset: float = 0.0, tolerance: 'float | None' = None, planes: 'Iterable[tuple[Point3, Point3]] | None' = None) -> Solid
+```
+The convex solid around `solids` (NX's wrap geometry), its faces pushed `offset` out: planar faces only, a box round a box. Curved geometry is followed by its mesh within `tolerance` — every face stands between `offset` and `offset` plus `tolerance` off the bodies' convex hull, exactly at `offset` for planar bodies — and `tolerance` `None` is the bodies' effective tolerance. Each of `planes` (at most 8, each an origin and a normal) splits the bodies first, each side wrapped on its own and the wraps joined, which follows an L or a bent part more closely. No solids, a negative `offset`, a plane with no normal or bodies that span no volume raises `BuildError`.
+
+```python
+mesh_clash(meshes: 'Iterable[TriangleMesh]', others: 'Iterable[TriangleMesh] | None' = None, clearance: float = 0.0, tolerance: 'float | None' = None, allowed: 'Iterable[tuple[int, int]]' = ()) -> list[MeshClash]
+```
+Which triangle meshes interfere or come within `clearance` (Rhino's `MeshClash` and `MeshInterference`): `meshes` against one another, or against `others` where given, pairs in `allowed` (designed contacts, index pairs) skipped, one `MeshClash` a clashing pair. A pair penetrates where an edge of one passes through a triangle of the other by more than `tolerance` either side, or one closed mesh holds the other; else it touches where the gap is within `tolerance`, or is too close within `clearance`; farther pairs are not reported. `tolerance` `None` is rounding (1e-9 of the pair's extent). An empty set, a negative `clearance` or an `allowed` pair out of range raises `BuildError`.
+
+```python
+hole_series(bodies: 'Iterable[Solid]', point: 'Point3', direction: 'Point3', start_diameter: float, middle_diameter: float, end_diameter: float, *, head=None, head_diameter=0.0, head_depth=0.0, head_angle=math.radians(90), end_depth=None, tip_angle=math.radians(118), tolerance=None) -> HoleSeriesResult
+```
+`bodies` drilled along one axis by one hole series (SOLIDWORKS' hole series), as a `HoleSeriesResult`: the axis from `point` along `direction`; the bodies it enters, nearest first, are the series — the first (the start) drilled through with `start_diameter` and the head (`None`, `"counterbore"` `head_diameter` by `head_depth`, `"countersink"` `head_diameter` at `head_angle`, from its entry), each middle one through with `middle_diameter`, the last (the end) with `end_diameter`, through, or blind `end_depth` deep from its entry with a drill point of `tip_angle`. Bodies the axis misses come back as they were. Another `head`, a zero direction, a diameter not positive, fewer than two bodies on the axis, or a body's own hole refusals raises `BuildError`.
+
+```python
+section_names() -> list[str]
+```
+The section table's designations, in table order: square and rectangular hollow sections (`SHS`, `RHS`, EN 10219), round tube (`CHS`), equal angles (`L`, EN 10056), parallel-flange channels (`UPE`) and I-beams (`IPE`), each by ascending size — what `Profile.section()` draws.
+
+```python
+section(designation: str) -> Section
+```
+The table's section `designation` (case and spaces ignored: `"shs 40x40x3"`) as a `Section`: its kind and dimensions. A designation the table does not hold raises `BuildError`.
+
+```python
+cut_list(solids: 'Iterable[Solid]', tags: 'Iterable[str] | None' = None, tolerance: 'float | None' = None) -> CutList
+```
+A weldment's cut list: `solids` grouped where they are the same body up to a rigid motion (as `Solid.coincidence_transform()` decides; a mirror image is another body), as a `CutList`. Each group gives its bodies, its tag (the first body's of `tags`, one per solid or none), its stock length along the body's axis (the direction of its straight edges), its end cut angles and one body's volume. No solids, or a tag count not the solids', raises `BuildError`.
+
+```python
+infer_joints(a: 'Solid', b: 'Solid', frame_a: 'FrameLike | None' = None, frame_b: 'FrameLike | None' = None, pick_a=None, pick_b=None, tolerance: 'float | None' = None) -> list[JointCandidate]
+```
+The joints solids `a` and `b` suggest, best first, as `JointCandidate`s — Fusion's inferred and as-built joints. Each solid is placed by its frame (none: where it is), so two parts can be asked where an assembly holds them. Coaxial cylinders or circular edges whose radii fit (within 10% of the smaller) give `revolute` and `cylindrical` — revolute first, 0.95 to 0.7, where a facing shoulder stops the slide, else cylindrical 0.9, revolute 0.8; a cylinder between two parallel walls of the other body `2r` apart gives `pin_slot` 0.9, x along the slot; two spheres on one centre `spherical` 0.95; two coplanar faces facing each other `planar` 0.6. `pick_a` / `pick_b` keep only the candidates resting on one face, or one edge (an edge-table index), of that body. Apply one with `Assembly.pair_candidate()`. Nothing that fits is an empty list; a pick past the last face or edge, or a frame that is not rigid, raises `BuildError`.
+
+```python
+nest(profiles: 'Iterable[Profile]', sheet: 'Point2', quantities: 'Iterable[int] | None' = None, priorities: 'Iterable[int] | None' = None, max_sheets: int = 0, spacing: float = 0.0, margin: float = 0.0, rotations: int = 4, resolution: 'float | None' = None, tolerance: 'float | None' = None) -> Nest
+```
+2D true-shape nesting — Fusion's arrange, 2D: closed `profiles` (holes kept, so small parts drop into them) packed onto sheets `sheet_width` by `sheet_height`, as a `Nest`. `quantities` copies of each (none: one), higher `priorities` placed first, then larger area, then profile order; at most `max_sheets` sheets (0: as many as needed); every part at least `spacing` from the next and `margin` inside the sheet's edges; each copy turned in `rotations` equal steps (1 none, 4 every 90 degrees). A deterministic raster bottom-left fill on a grid of `resolution` (none: the larger sheet side / 400), curves chorded within `tolerance` (none: resolution / 10): the grid is conservative, so the spacing and margin always hold and it costs only density, and the answer is the same on every run and platform. One sheet size, no mirroring, a greedy order. No profiles, a size, spacing, margin or resolution negative, `rotations` 0, a margin leaving no room, a grid over 4000 cells a side, or a profile that does not close raises `BuildError`.
+
+```python
+materials() -> list[dict[str, Any]]
+```
+Every physical material: the built-in table — steels, stainless steels, aluminiums, titaniums, brass, copper, ABS, PLA, PETG, nylons and woods, typical handbook figures — less any a user material shadows, then the user materials in the order they were defined. Each has a `name`, a `density` in kg/m^3, and `youngs_modulus` and `yield_strength` in Pa, `poisson_ratio` and `thermal_expansion` in 1/K, each `None` where unknown. Physical only: a part's look is its colour and style. The moduli are data: nothing in the SDK analyses with them yet.
+
+```python
+material(name: str) -> dict[str, Any]
+```
+The physical material called `name`, any case, a user one before a built-in: `steel`, `aluminium`, `stainless steel`, `titanium`, `nylon`, `brass` and `copper` name a representative built-in. An unknown name raises `BuildError`, starting `material:`.
+
+```python
+define_material(name: str, density: float, youngs_modulus: 'float | None' = None, poisson_ratio: 'float | None' = None, yield_strength: 'float | None' = None, thermal_expansion: 'float | None' = None) -> None
+```
+Defines (or redefines) a user material for the whole process: `density` in kg/m^3, the moduli and yield strength in Pa, `thermal_expansion` in 1/K, the optional figures unknown when left out. It shadows a built-in of the same name, and a part whose `material` property names it weighs by its density. A density not positive, or a figure out of range, raises `BuildError`, starting `define_material:`.
+
+```python
+forget_material(name: str) -> bool
+```
+Removes the user material `name`; whether there was one. A built-in it shadowed shows again; a built-in cannot be removed.
 
 ```python
 gear_centre_distance_involute(module: float, teeth_first: int, teeth_second: int, *, shift_first=None, shift_second=None, pressure_angle=None) -> float
@@ -1266,6 +1372,26 @@ Profile.spline(points: Iterable[Point2], degree: int = 3, weights: Iterable[floa
 A spline of `degree` (3 by default) through the control polygon `points`, `weights` one per point or `None`. Open, it starts on the first point and ends on the last: an open chain, for `Solid.extrude_open()` or `Profile.chain()`. Closed, it is periodic — smooth through its own start, no corner there — and a closed profile. The degree is lowered to fit the points; a degree of zero, too few points (two open, three closed) or a weight not positive raises `BuildError`.
 
 ```python
+Profile.through(points: Iterable[Point2], degree: int = 3, closed: bool = False, start_tangent: 'Point2 | None' = None, end_tangent: 'Point2 | None' = None) -> Profile
+```
+The planar curve of `degree` (1 to 7, 3 by default) through `points` in order, chord-length parameters (OCCT's `Geom2dAPI_Interpolate`), as a one-segment profile — the interpolation of `NurbsCurve.through()`, in the plane. `closed` makes it periodic, smooth through its own start, and the profile closes on itself; open, it starts on the first point and ends on the last, and `start_tangent` / `end_tangent` (`None` by default) are the directions it leaves and arrives along, their length not mattering. A degree out of range, too few points, a point not finite or repeating the one before, or end tangents on a closed curve raises `BuildError`.
+
+```python
+Profile.fit(points: Iterable[Point2], degree: int = 3, tolerance: float = 0.001) -> tuple[Profile, float]
+```
+A planar curve of `degree` (1 to 7, 3 by default) within `tolerance` (1e-3 by default) of every point, through the first and the last — least squares with as few control points as reach the tolerance (OCCT's `Geom2dAPI_PointsToBSpline`), the algorithm of `NurbsCurve.fit()` — as a one-segment open profile, beside the largest distance from a point to it: `(profile, error)`. A degree out of range, a tolerance not positive, too few points, or a tolerance that cannot be reached raises `BuildError`.
+
+```python
+Profile.equation(x: str, y: str = '0', t: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float] | None' = None, tolerance: 'float | None' = 0.0001, degree: int = 3, closed: 'bool | None' = None, max_points: 'int | None' = None, var: str = 't') -> tuple[Profile, float]
+```
+The planar curve of the formulas `x`, `y` over `t` = (`t0`, `t1`) as a one-segment profile — closed on itself where its ends meet — beside the fit's largest deviation from the formulas: `(profile, error)`. The formulas, units (angles in radians), `params`, `var`, `tolerance`, `degree`, `closed` and `max_points` are `NurbsCurve.from_equation()`'s, and so are its refusals raises `BuildError`.
+
+```python
+profile.medial_axis(tolerance: 'float | None' = None) -> list[MedialBranch]
+```
+The medial axis of this closed region, holes allowed (OCCT's `BRepMAT2d`): the points inside it with two or more nearest boundary points, as `MedialBranch`es running between junctions and ends — a convex corner (radius 0), a junction, or the centre of a boundary arc curving round the material. Every point lies on the axis to rounding, with its radius, its distance to the boundary; free-form sides are fitted with arcs within `tolerance` first (`None`: the profile's effective tolerance), and each branch's spline is fitted to its points within it. A region whose loops cross raises `BuildError`.
+
+```python
 Profile.path(start: Point2) -> Path
 ```
 Start drawing an outline segment by segment at `start`; see `Path`.
@@ -1306,6 +1432,16 @@ Profile.arc_through(start: Point2, through: Point2, end: Point2) -> Profile
 The arc from `start` through `through` to `end`: one exact arc leaving the start, open — the circle through the three points, swept the way round that passes `through`. Three points in a line raises `BuildError`.
 
 ```python
+Profile.section(designation: str) -> Profile
+```
+The section table's `designation` (see `section_names`; case and spaces ignored) as an exact profile centred on its bounding box, its depth `h` along y: tubes with their hole, every root and toe radius a true arc. A designation the table does not hold raises `BuildError`.
+
+```python
+Profile.section_custom(kind: str, h: float, b: float, t: float, tf: float = 0.0, r1: float = 0.0, r2: float = 0.0) -> Profile
+```
+A section of `kind` (`square_tube`, `rect_tube`, `round_tube`, `angle`, `channel` or `i_beam`) from its dimensions, drawn as `Profile.section()` draws the table's: depth `h`, width `b`, wall or web `t`, flange `tf` (channels and I-beams), root radius `r1` and toe radius `r2` (a tube's outer corner radius is `r1`, its inner `r1 - t`). Dimensions that draw no section raises `BuildError`.
+
+```python
 Profile.gear_involute(module: float, teeth: int, *, pressure_angle=None, shift=None, addendum=None, dedendum=None, root_fillet=None, backlash=None, tolerance=None) -> GearProfile
 ```
 An involute spur gear of `teeth` teeth of `module`, tooth 0 centred on the sketch's x axis, as a `GearProfile`: the flanks NURBS within `tolerance` of the true involute, the tips, root fillets and root arcs exact — one closed outline that extrudes, cuts and exports as any other. `None` is the default: `pressure_angle` 20 degrees (radians), `shift` 0, `addendum` 1 and `dedendum` 1.25 (factors of the module), `root_fillet` `0.38 module`, `backlash` 0 (taken off this gear's tooth), `tolerance` `1e-4 module`. Undercut is flagged in the report, not drawn. Fewer than 4 teeth, a module not positive, a pressure angle outside (0, pi/4), a pointed tooth or a root fillet that does not fit raises `BuildError`; `gear_centre_distance_involute` places its mate.
@@ -1334,6 +1470,11 @@ Rational cubic Béziers end to end as one open profile — sixteen numbers each,
 profile.beziers(frame: 'FrameLike | None' = None) -> tuple[float, ...]
 ```
 This profile as rational cubic Béziers, sixteen numbers each — `x y z w` per control point, the point and its weight: a line one straight Bézier, an arc exact conic pieces of a quarter turn or less, a free-form side its own decomposition; the outline from its start, then each hole's. On the sketch plane (z = 0), or with `frame` carried onto that frame's plane — what a page draws a curve with.
+
+```python
+profile.bezier_segments() -> tuple[int, ...]
+```
+For each Bézier `Profile.beziers()` gives, the index of the segment it came from: the outline's segments from 0, then each hole's numbered on. What a click on a profile the View shows names.
 
 ```python
 Profile.loops(pieces: Iterable[Profile], tolerance: 'float | None' = 1e-06) -> list[list[int]]
@@ -1390,6 +1531,21 @@ This curve with piece `piece` of `Profile.pieces()` taken away — the sketch tr
 profile.with_hole(hole: 'Profile') -> Profile
 ```
 This outline with `hole` cut out of it.
+
+```python
+profile.insert_vertex(s: float) -> Profile
+```
+This outline with a vertex inserted at arc length `s` along its outer loop (or open path) from its start: the segment there split exactly into two of its own kind (a line two lines, an arc two arcs, a Bezier two Beziers, a conic two conics, a NURBS two NURBS). Holes and colour kept. Within 0.01 of an existing vertex or past an open path's end raises `BuildError`.
+
+```python
+profile.remove_vertex(i: int) -> Profile
+```
+This outline with vertex `i` (where segment `i` starts) removed, the segments on each side merged: two lines into a line, otherwise one cubic Bezier keeping the outer handles' directions. Holes and colour kept. An arc, conic or NURBS neighbour, an end of an open path, or a loop that would drop under 3 segments raises `BuildError`.
+
+```python
+profile.smooth_vertex(i: int, smooth: bool = True) -> Profile
+```
+This outline with vertex `i` made a smooth curve point (both neighbours cubics, the handles at `i` on one line parallel to the chord from the previous vertex to the next, each a third of its own segment's chord) or, with `smooth` false, a corner (the handles at `i` moved onto the vertex; a cubic left straight becomes a line). Holes and colour kept. An arc, conic or NURBS neighbour or an end of an open path raises `BuildError`.
 
 ```python
 profile.common(other: Profile, tolerance: 'float | None' = 1e-06) -> list[Profile]
@@ -1465,6 +1621,11 @@ The region of this outline that `other` does not cover, as zero or more profiles
 Profile.regions(profiles: 'Iterable[Profile]', tolerance: 'float | None' = 1e-06) -> list[Profile]
 ```
 Every region the closed `profiles` split the plane into, each once, exact: two overlapping squares are three regions. Which inputs hold a region: those it `Profile.relationship()`s as inside or equal. A boolean's refusal raises `BuildError` naming the input.
+
+```python
+profile.hatch_lines(pattern: str = 'ANSI31', angle: float = 0.0, scale: float = 1.0) -> list[tuple[tuple[float, float], tuple[float, float]]]
+```
+The segments a pattern hatch of this outline draws (OCCT's `Hatch_Hatcher`, `Geom2dHatch`): the region filled, holes left out, `pattern` (`ANSI31`, `ANSI37`, `ANSI32` or its alias `STEEL`) turned `angle` radians with its spacing times `scale`, read in the profile's units as millimetres (ANSI31's lines are 3.175 apart); each segment as its two ends. What `Page.add_hatch()` draws. An unknown pattern or a scale not positive raises `BuildError`.
 
 ```python
 profile.contains(point: Point2, tolerance: 'float | None' = 1e-06) -> Literal["inside", "outside", "on"]
@@ -1638,6 +1799,11 @@ SweepPath.along(curve: Profile, frame: FrameLike, tolerance: 'float | None' = 0.
 The path a 2D chain (usually from `Path.end_open()`) draws on `frame`: a line a straight piece, an arc a circular one, a Bézier or spline fitted with biarcs — arcs tangent to each other and to the curve — within `tolerance`, so the path is tangent throughout and the sweep exact along it. `open` false closes the path back to its start.
 
 ```python
+SweepPath.along_composite(chain: 'CompositeCurve', tolerance: 'float | None' = None) -> SweepPath
+```
+The path a `CompositeCurve` runs along: a straight piece a straight piece, a piece on a circle (within `tolerance`) an exact arc, and any other piece fitted with 3D biarcs — arcs tangent to each other and to the curve at both ends — halved until each is within `tolerance` (none: the tolerance the chain was made at). Corners are the chain's own: a sweep mitres one between two straight pieces and refuses one beside a curved piece.
+
+```python
 sweepPath.line_to(point: Point3) -> SweepPath
 ```
 A straight piece to a 3D point.
@@ -1645,7 +1811,7 @@ A straight piece to a 3D point.
 ```python
 sweepPath.arc(centre: Point3, axis: Point3, angle: float) -> SweepPath
 ```
-Turn `angle` radians (in (0, 2π]) about the axis through `centre` along `axis`.
+Turn `angle` radians (in [-2π, 0) or (0, 2π]; a negative angle turns the other way) about the axis through `centre` along `axis`.
 
 ```python
 sweepPath.close() -> None
@@ -1680,6 +1846,62 @@ Slant.of_plane(frame: FrameLike, point: Point3, normal: Point3) -> Slant
 ```
 The plane through `point` square to `normal`, as heights over `frame`. A plane that contains the extrusion direction has no height and raises `BuildError`.
 
+### FeatureBound
+
+```python
+class FeatureBound(NamedTuple)
+```
+
+Where one side of a feature ends (`Solid.extrude_feature()`, `Solid.revolve_feature()`, `Solid.sweep_feature()`): `kind` none (no second side; a sweep's whole path), distance, through all (past the bound body's box; a revolution's full turn), to next (the next change between air and material), to face, to body, to point (the plane through it square to the sweep; a revolution's half-plane through the axis and it) or to plane; `offset` runs past the bound along the sweep (negative, short of it). The default is none; build the others with the constructors.
+
+```python
+FeatureBound.distance(value: float) -> FeatureBound
+```
+A side `value` long.
+
+```python
+FeatureBound.through_all() -> FeatureBound
+```
+Past the bound body's box.
+
+```python
+FeatureBound.to_next() -> FeatureBound
+```
+Up to the next change between air and material.
+
+```python
+FeatureBound.to_face(face: int, offset: float = 0.0) -> FeatureBound
+```
+Up to the bound body's `face` (a plane, cylinder, sphere or torus), moved `offset`.
+
+```python
+FeatureBound.to_body(offset: float = 0.0) -> FeatureBound
+```
+Up to the bound body, moved `offset`.
+
+```python
+FeatureBound.to_point(point: 'Point3', offset: float = 0.0) -> FeatureBound
+```
+Up to the plane through `point` square to the sweep, moved `offset`.
+
+```python
+FeatureBound.to_plane(point: 'Point3', normal: 'Point3', offset: float = 0.0) -> FeatureBound
+```
+Up to the plane through `point` square to `normal`, moved `offset`.
+
+### FeatureSpec
+
+```python
+class FeatureSpec(NamedTuple)
+```
+
+One feature for `Solid.extrude_feature()`, `Solid.revolve_feature()` and `Solid.sweep_feature()`: `side1` along the sweep and `side2` the other way (each a `FeatureBound`, side two none by default); `operation` new body, join, cut or intersect against the target; `start` profile, offset (`start_offset` along the sweep) or face (on the bound body's `start_face`, moved `start_offset`) — an extrusion's only; thin walls `thin_inside` in from a closed profile's loops and `thin_outside` out (left and right of an open chain), both 0 for a full section.
+
+```python
+FeatureSpec.symmetric(total: float, operation: str = 'new_body') -> FeatureSpec
+```
+A mid-plane feature: `total` split evenly either side of the profile.
+
 ### Frame
 
 ```python
@@ -1692,17 +1914,17 @@ A frame built for you instead of twelve numbers typed out: an origin and three u
 ```python
 Frame.xy(origin: Point3 = (0, 0, 0)) -> Frame
 ```
-The world XY plane through `origin`: z up, as `Workplane.xy()`.
+The world XY plane through `origin`: z up.
 
 ```python
 Frame.xz(origin: Point3 = (0, 0, 0)) -> Frame
 ```
-The world XZ plane through `origin`: x along X, y along Z, so z is -Y, as `Workplane.xz()`.
+The world XZ plane through `origin`: x along X, y along Z, so z is -Y.
 
 ```python
 Frame.yz(origin: Point3 = (0, 0, 0)) -> Frame
 ```
-The world YZ plane through `origin`: x along Y, y along Z, so z is +X, as `Workplane.yz()`.
+The world YZ plane through `origin`: x along Y, y along Z, so z is +X.
 
 ```python
 Frame.at(origin: Point3, normal: Point3, x: Point3 | None = None) -> Frame
@@ -1712,7 +1934,7 @@ The plane through `origin` square to `normal`, which becomes the frame's z (it n
 ```python
 Frame.of(frame: FrameLike) -> Frame
 ```
-Twelve numbers — what `Solid.face_frame()` and `Workplane.frame` hand back — as a checked frame, to read its axes or move it.
+Twelve numbers — what `Solid.face_frame()` hands back — as a checked frame, to read its axes or move it.
 
 ```python
 Frame.midplane(a: FrameLike, b: FrameLike) -> Frame
@@ -1771,6 +1993,16 @@ The point `p` dropped onto the frame's plane along its z.
 frame.distance_to(p: Point3) -> float
 ```
 How far `p` lies above the frame's plane, along its z: negative below.
+
+```python
+Frame.axis_of_planes(a: FrameLike, b: FrameLike) -> Ray
+```
+The line where the planes of frames `a` and `b` meet, as a `Ray`: its point nearest the world origin and its direction `a.z × b.z`, unit. Parallel planes raises `BuildError`.
+
+```python
+Frame.point_three_planes(a: FrameLike, b: FrameLike, c: FrameLike) -> tuple[float, float, float]
+```
+The point the planes of frames `a`, `b` and `c` share. Planes that meet in no single point raises `BuildError`.
 
 ### Transform
 
@@ -2020,6 +2252,82 @@ interval.parameter_at(s: float) -> float
 interval.normalized_parameter_at(t: float) -> float | None
 ```
 The fraction of the way `t` lies from `t0` toward `t1`; `None` for a singleton.
+
+### Units
+
+```python
+class Units
+```
+
+The units a document's expressions understand — lengths `mm cm m in ft um km yd`, angles `deg rad`, masses `mg g kg t lb oz`, times `ms s min h`, forces `N kN lbf`, pressures `Pa kPa MPa GPa bar psi`, energies `J kJ` and powers `W kW`, with their products, powers and brackets (`mm^2`, `kg/m^3`, `N*m`, `mm/(s*s)`) — as free-standing calls on the same parser `Document.eval()` uses, for a tool that reads, converts or shows a value the way the user typed it. Units are checked by dimension, so `N*m` converts to `J`. The numbers the SDK's other calls take carry no unit of their own; a `Quantity` carries one.
+
+```python
+Units.convert(value: float, from_unit: str, to_unit: str) -> float
+```
+`value` in unit `from` as a number in unit `to`: `convert(1, "in", "mm")` is 25.4. Units of two different quantities (an area and a length, an angle and a length), an unknown unit or a value that is not finite raises `BuildError`, naming both units and their quantities.
+
+```python
+Units.evaluate(text: str, unit: str) -> float
+```
+An expression, `1 in + 3 mm`, as a number in `unit` (28.4 in `mm`). A bare number is read in `unit`, as a document reads it in its own units. An expression of another quantity than `unit`, an unknown name or unit, or one that does not parse raises `BuildError`, in the parser's words.
+
+```python
+Units.format(value: float, unit: str, precision: int = 3) -> str
+```
+`value` in `unit` as text: `format(12.7, "mm", 2)` is `12.70 mm`. `precision` digits after the point; a negative `precision` gives the shortest text that reads back to the same number. An unknown unit raises `BuildError`.
+
+```python
+Units.list() -> list[dict[str, Any]]
+```
+Every unit word: rows of `name`, `quantity` (`length`, `angle`, `mass`, `time`, `force`, `pressure`, `energy`, `power`) and `si`, the factor to its quantity's SI unit, `mm` first and the seven lengths and angles of earlier releases before the rest.
+
+```python
+Units.simplify(unit: str) -> str
+```
+`unit` written plainly: each word once with its total power, the raised ones first, then `/` each lowered one (`mm*mm/s` is `mm^2/s`, `(N*m)/(N)` is `m`), `1` where nothing is left. The words are kept, not converted. A unit that does not read raises `BuildError`.
+
+```python
+Units.parse(text: str) -> Quantity
+```
+A `Quantity` read from `text`: a number then a unit (`12.5 mm`, `3 N*m/m`) keeps that unit, simplified (3 `N`); any other expression with no names (`1 in + 3 mm`) comes back in its dimension's base unit, `mm`, `rad`, `kg` and `s` to their powers (28.4 `mm`); a bare number has the unit `1` (FeatureScript's `evaluateExpression`). Text that does not parse or names a parameter raises `BuildError`.
+
+### Quantity
+
+```python
+class Quantity
+```
+
+A number with its unit (FeatureScript's `ValueWithUnits`), from `Units.parse()` or built from a value and a unit text. Where the language has operators (Python, C#) a sum or a difference is in the left operand's unit with the right one converted, two dimensions refused; a product or a quotient multiplies or divides the units (`10 N` times `2 m` is `20 N*m`); a plain number scales.
+
+```python
+quantity.value  (attribute)
+```
+The number, in `Quantity.unit`.
+
+```python
+quantity.unit  (attribute)
+```
+The unit text, simplified as `Units.simplify()` writes it.
+
+```python
+quantity.to(unit: str) -> Quantity
+```
+This quantity in `unit`. A unit of another dimension raises `BuildError`.
+
+```python
+quantity.in_unit(unit: str) -> float
+```
+The number this quantity is in `unit`. A unit of another dimension raises `BuildError`.
+
+```python
+quantity.close_to(other: 'Quantity', tolerance: float = 1e-09) -> bool
+```
+Whether `other`, converted to this unit, is within `tolerance` of this value (FeatureScript's `tolerantEquals`).
+
+```python
+quantity.format(precision: int = -1) -> str
+```
+`12.50 mm`: `Units.format()` with this value and unit.
 
 ### Tolerances
 
@@ -2902,123 +3210,378 @@ ray.transform(t: 'Transform | Sequence[float]')
 ```
 This ray under `t` (a `Transform`, or 16 numbers): any affine map, the position as a point and the direction as a vector. One that kills the direction raises `BuildError`.
 
-### Workplane
+### Query
 
 ```python
-class Workplane
+class Query(_Steps)
 ```
 
-The fluent chain: a frame, the solid built so far, and the face last picked. A build step **replaces** the solid rather than adding to it — combine solids explicitly with `Solid.join()`. Every step raises `BuildError` at once rather than holding the error for later.
+Faces, edges and vertices picked by data. A query is a rule, not a list of ids: it starts from every face, edge or vertex of a solid, and each step narrows the set, left to right. The roots are `Query.faces()`, `Query.edges()` and `Query.vertices()`; a solid's own `Solid.faces()`, `Solid.edges()` and `Solid.vertices()` are bound to it, so the terminals need no argument. A bound query handed to another solid's verb is resolved on that verb's solid.
+
+`s.faces().planar().facing(Z).one()` is the top of a box, and `s.edges().of(s.faces().planar().facing(Z).max(Z)).convex().all()` the convex edges around it. Every verb that takes face or edge ids takes a query where it takes ids, and resolves it on its own solid: `s.face_frame(s.faces().planar().facing(Z).one())`.
+
+A query is also plain data. `Query.to_json()` writes it as `{"faces": [{"kind": "plane"}, {"facing": {"dir": [0, 0, 1]}}]}` — the root key names the kind, each step is a one-key object — and `Query.from_json()` reads one back, so a query can be saved with a file, sent over a wire or written by hand. An unknown key, a step that does not apply to the kind, or a malformed value is refused before anything runs, naming the step's path: `query: faces[2].facing: "dir" must be 3 numbers`. An empty step list is everything.
+
+Ids are what the kernel's own tables use: a face is its index in the solid's face list, an edge its row in the edge table (`Solid.edge_rows`), a vertex its row in the vertex table, and `all()` answers them ascending. An angle is in radians and, left out, is the angle the solid declares (else 1 degree). `radius`, `area` and `length` compare with `eq` (and `tol`), or with `lo` and `hi`, either optional.
+
+Ranking steps are steps like any other, so the order reads left to right: `faces().planar().max(Z)` is the highest planar face, `faces().max(Z).planar()` the highest faces that happen to be planar. Ties are kept; `one()` is what fails loudly on one.
+
+#### Roots
 
 ```python
-Workplane.xy() -> Workplane
+Query.faces() -> Query
 ```
-Start on the XY plane at the origin (Z up). `Workplane.xz()` and `Workplane.yz()` start on the other two.
+Every face, as a query. On the class it is unbound, and its terminals take the solid (`Query.faces().planar().all(solid)`); `Solid.faces()` is the same query bound to a solid.
 
 ```python
-Workplane.xz() -> Workplane
+Query.edges() -> Query
 ```
-Start on the XZ plane.
+Every edge, as a query; edges are the rows of `Solid.edge_rows`. `Solid.edges()` is bound to a solid.
 
 ```python
-Workplane.yz() -> Workplane
+Query.vertices() -> Query
 ```
-Start on the YZ plane.
+Every vertex, as a query. `Solid.vertices()` is bound to a solid.
 
 ```python
-Workplane.on(frame: FrameLike) -> Workplane
+query.to_json() -> str
 ```
-Start on any frame (see Frames).
+The query as JSON text, the form above.
 
 ```python
-Workplane.from_solid(solid: Solid) -> Workplane
+Query.from_json(text: 'str | dict') -> Query
 ```
-Start from an existing solid, on the XY plane — the usual way to pick one of its faces and build on it.
+A query from its JSON text, or from the parsed value. A malformed one is refused with the path of the step at fault.
+
+#### Terminals
 
 ```python
-workplane.frame  (attribute)
+query.all(solid: 'Solid | None' = None) -> list[int]
 ```
-The current frame, 12 numbers.
+Every id the query keeps, ascending; none if it keeps none. Never fails on a valid query.
 
 ```python
-workplane.cuboid(x: float, y: float, z: float) -> Workplane
+query.one(solid: 'Solid | None' = None) -> int
 ```
-A box `x` × `y` × `z` centred on the current frame's origin and aligned to its axes — on a picked face, half of it below the face; replaces the solid.
+The single id. No match fails (`query: matched no faces`), and so do several (`query: matched 3 faces: 4, 7, 9`): the message lists them.
 
 ```python
-workplane.cylinder(r: float, h: float) -> Workplane
+query.first(solid: 'Solid | None' = None) -> int
 ```
-A cylinder of radius `r` and height `h` standing on the current frame; replaces the solid.
+The lowest id; no match fails. Deterministic, but it does not survive a change of topology.
+
+#### Filters
 
 ```python
-workplane.face(profile: Profile) -> Workplane
+query.kind(*words)
+filter.kind(*words)
+kind(*words) -> Filter
 ```
-The planar sheet the profile bounds on this frame — see `Solid.face()`; replaces the solid.
+Faces whose surface kind, or edges whose curve kind, is one of `words`. Faces: `plane`, `cylinder`, `cone`, `sphere`, `torus`, `nurbs`, `revolution`, `extrusion`, `sum`. Edges: `line`, `circle`, `ellipse`, `parabola`, `hyperbola`, `nurbs` — the words `Solid.face_kind()` and `Solid.edge_rows` report.
 
 ```python
-workplane.extrude(profile: Profile, height: float) -> Workplane
+query.planar()
+filter.planar()
+planar() -> Filter
 ```
-The profile extruded `height` along the frame's z; replaces the solid.
+Planes: `kind("plane")`.
 
 ```python
-workplane.revolve(profile: Profile, angle: float) -> Workplane
+query.cylindrical()
+filter.cylindrical()
+cylindrical() -> Filter
 ```
-The profile revolved `angle` radians about the frame's y axis; replaces the solid.
+Cylinders: `kind("cylinder")`.
 
 ```python
-workplane.translate(dx: float, dy: float, dz: float) -> Workplane
+query.conical()
+filter.conical()
+conical() -> Filter
 ```
-Slide the current solid. Keeps the face selection — a rigid move keeps every face's index.
+Cones: `kind("cone")`.
 
 ```python
-workplane.faces(selector: Selector) -> Workplane
+query.spherical()
+filter.spherical()
+spherical() -> Filter
 ```
-Pick a face of the current solid with a `Selector`.
+Spheres: `kind("sphere")`.
 
 ```python
-workplane.workplane() -> Workplane
+query.toroidal()
+filter.toroidal()
+toroidal() -> Filter
 ```
-Move the frame onto the face last picked (outward normal as z), so the next step builds on it.
+Tori: `kind("torus")`.
 
 ```python
-workplane.solid() -> Solid
+query.linear()
+filter.linear()
+linear() -> Filter
 ```
-The solid built so far. On an empty chain it raises `BuildError`.
-
-### Selector
+Straight edges: `kind("line")`.
 
 ```python
-class Selector
+query.circular()
+filter.circular()
+circular() -> Filter
 ```
-
-Which face to pick: the one furthest along an axis, furthest against it, the one facing a direction, or by index. Used by `Workplane.faces()` and `Solid.select_face()`.
-
-```python
-Selector.max(axis: Axis) -> Selector
-```
-The face furthest along `axis`.
+Circle edges: `kind("circle")`.
 
 ```python
-Selector.min(axis: Axis) -> Selector
+query.radius(eq=None, *, lo=None, hi=None, tol=None)
+filter.radius(eq=None, *, lo=None, hi=None, tol=None)
+radius(eq=None, *, lo=None, hi=None, tol=None) -> Filter
 ```
-The face furthest against `axis`.
+Cylinders and spheres by their radius, circles (and arcs of them) by theirs; every other kind is dropped. `eq` with an optional `tol` (default `1e-6 * max(1, |eq|)`), or `lo` and `hi`, inclusive and either optional. A negative `tol`, or `lo` above `hi`, is refused.
 
 ```python
-Selector.normal(direction: Point3) -> Selector
+query.area(eq=None, *, lo=None, hi=None, tol=None)
+filter.area(eq=None, *, lo=None, hi=None, tol=None)
+area(eq=None, *, lo=None, hi=None, tol=None) -> Filter
 ```
-The face whose outward normal is nearest `direction` (need not be unit).
+Faces by exact area, compared as `Query.radius()` is.
 
 ```python
-Selector.index(i: int) -> Selector
+query.length(eq=None, *, lo=None, hi=None, tol=None)
+filter.length(eq=None, *, lo=None, hi=None, tol=None)
+length(eq=None, *, lo=None, hi=None, tol=None) -> Filter
 ```
-The face with this index.
+Edges by exact length, compared as `Query.radius()` is.
 
 ```python
-Axis.X = 0
-Axis.Y = 1
-Axis.Z = 2
+query.facing(dir, angle=None)
+filter.facing(dir, angle=None)
+facing(dir, angle=None) -> Filter
 ```
-`X`, `Y`, `Z`: the axes `Selector.max()` and `Selector.min()` take.
+**Planar** faces whose outward normal lies within `angle` of `dir`. `facing(Z)` is the tops only; a curved face has no single normal and is never kept — pick those with `Query.parallel()`, `Query.perpendicular()` or `Query.max()`.
+
+```python
+query.parallel(dir, angle=None)
+filter.parallel(dir, angle=None)
+parallel(dir, angle=None) -> Filter
+```
+Entities parallel to `dir` in the geometric sense: a line edge along it, a circle or an ellipse whose plane's normal is perpendicular to it, a plane face whose normal is perpendicular to it, a cylinder, cone, torus or revolution whose axis is along it, an extrusion swept along it. Spheres and NURBS are never kept. `faces().parallel(Z)` is the vertical walls, planes and cylinders both.
+
+```python
+query.perpendicular(dir, angle=None)
+filter.perpendicular(dir, angle=None)
+perpendicular(dir, angle=None) -> Filter
+```
+The same, perpendicular to `dir`: `faces().perpendicular(Z)` is the horizontal planes, tops and bottoms alike, where `Query.facing()` is signed.
+
+```python
+query.convex(angle=None)
+filter.convex(angle=None)
+convex(angle=None) -> Filter
+```
+Edges whose faces meet convex all along (the kind `Solid.edges_convexity()` reports), within `angle`.
+
+```python
+query.concave(angle=None)
+filter.concave(angle=None)
+concave(angle=None) -> Filter
+```
+Edges whose faces meet concave all along.
+
+```python
+query.smooth(angle=None)
+filter.smooth(angle=None)
+smooth(angle=None) -> Filter
+```
+Edges whose faces meet smoothly, within `angle`.
+
+#### Relations
+
+```python
+query.of(q: 'Query')
+filter.of(q: 'Query')
+```
+The entities incident to any the sub-query `q` gives — of another kind: the edges bounding some faces, the faces meeting on some edges, the vertices on some edges, and so on through every pair of kinds.
+
+```python
+query.adjacent(q: 'Query')
+filter.adjacent(q: 'Query')
+```
+The entities that share a boundary with one the same-kind sub-query `q` gives, and are not in it: faces sharing an edge, edges sharing a vertex. It never includes the sub-query's own; `or` it with the sub-query for both.
+
+```python
+query.between(q1: 'Query', q2: 'Query')
+filter.between(q1: 'Query', q2: 'Query')
+```
+Edges with one face in the first face query and another in the second.
+
+```python
+query.shell(which: 'str | int')
+filter.shell(which: 'str | int')
+shell(which: 'str | int') -> Filter
+```
+Entities on a shell: of kind `"outer"`, `"void"` or `"open"` (the words `Solid.shells` reports), or shell number `n`. Applies to faces, edges and vertices. `faces().shell("void")` is the walls of every cavity; a bad word raises `BuildError`.
+
+```python
+query.outer_loop(q: 'Query')
+filter.outer_loop(q: 'Query')
+outer_loop(q: 'Query') -> Filter
+```
+Edges, or vertices, on the outer loop of some face the faces query `q` gives. `q` must be a query of faces. Loops are as `Solid.face_loops()` reads them.
+
+```python
+query.inner_loops(q: 'Query')
+filter.inner_loops(q: 'Query')
+inner_loops(q: 'Query') -> Filter
+```
+Edges, or vertices, on a hole loop of some face `q` gives: `s.edges().inner_loops(s.faces().planar().max(Z))` is the rims of the holes in the top. A loop kind only means something against given faces, so `q` is required, and must be a query of faces.
+
+```python
+query.cap(which: str)
+filter.cap(which: str)
+cap(which: str) -> Filter
+```
+Faces on the cap plane of the extrusion or partial revolution that built the solid: `"start"`, `"end"` or `"any"` (the caps `Solid.face_flags()` reports). Booleans do not carry the record, so the caps of an extrusion cut into another solid are not known afterwards.
+
+```python
+query.ref(r)
+filter.ref(r)
+```
+The one entity a recorded reference finds, none if nothing is found; the reference must be of the root's kind.
+
+#### Places
+
+```python
+query.within(to, radius: float)
+filter.within(to, radius: float)
+within(to, radius: float) -> Filter
+```
+Entities within `radius` of the point `to`, by exact distance: a face's nearest point to it, an edge's, a vertex itself. Distances are measured with a millionth of the solid's bounding-box diagonal to spare. A negative radius raises `BuildError`.
+
+```python
+query.contains_point(point)
+filter.contains_point(point)
+contains_point(point) -> Filter
+```
+The entities through point `p`: `Query.within()` at radius 0.
+
+```python
+query.intersects_line(origin, dir, tol=None)
+filter.intersects_line(origin, dir, tol=None)
+intersects_line(origin, dir, tol=None) -> Filter
+```
+Entities the infinite line through `origin` along `dir` crosses or touches, within `tol` (left out, a millionth of the solid's bounding-box diagonal). A zero `dir` raises `BuildError`.
+
+```python
+query.intersects_plane(origin, normal, tol=None)
+filter.intersects_plane(origin, normal, tol=None)
+intersects_plane(origin, normal, tol=None) -> Filter
+```
+Entities the plane through `origin` square to `normal` crosses or touches: some of the entity reaches the plane, within `tol` (left out, a millionth of the solid's bounding-box diagonal). A zero `normal` raises `BuildError`.
+
+```python
+query.on_plane(origin, normal, tol=None)
+filter.on_plane(origin, normal, tol=None)
+on_plane(origin, normal, tol=None) -> Filter
+```
+Entities lying in that plane, all of them within `tol` of it: `faces().on_plane(o, Z)` is the planar faces in the plane through `o`, `edges().on_plane(o, Z)` the edges drawn in it.
+
+```python
+query.in_front_of(origin, normal, tol=None)
+filter.in_front_of(origin, normal, tol=None)
+in_front_of(origin, normal, tol=None) -> Filter
+```
+Entities wholly on the side of that plane its normal points to; touching the plane, within `tol`, is allowed.
+
+```python
+query.on_axis(origin, dir, tol=None)
+filter.on_axis(origin, dir, tol=None)
+on_axis(origin, dir, tol=None) -> Filter
+```
+Entities coaxial with the line through `origin` along `dir`, within `tol`: cylinders, cones, tori and revolutions about it and spheres centred on it; circle edges round it; vertices on it. Every other kind is dropped. A zero `dir` raises `BuildError`.
+
+```python
+query.matching(q: 'Query')
+filter.matching(q: 'Query')
+matching(q: 'Query') -> Filter
+```
+Entities on the same geometry as one the same-kind sub-query `q` gives: faces on the same surface, edges on the same curve, vertices at the same point — the sub-query's own included. `faces().matching(s.faces().planar().max(Z))` is every face on the plane of the top, split or not.
+
+#### Attributes
+
+```python
+query.has_attribute(key: str, value=None)
+filter.has_attribute(key: str, value=None)
+has_attribute(key: str, value=None) -> Filter
+```
+Entities holding an attribute under `key` — face, edge and vertex attributes, as `Solid.with_face_attribute()`, `Solid.with_edge_attribute()` and `Solid.with_vertex_attribute()` set them — whatever its value. Given a `value` (text, a number, a point or a vector, or an `AttributeValue`), only those whose value equals it: text exactly, numbers within `1e-9` of the larger of 1 and their size, a point and a vector alike by their coordinates.
+
+```python
+query.has_attribute_matching(key: str, pattern: str)
+filter.has_attribute_matching(key: str, pattern: str)
+has_attribute_matching(key: str, pattern: str) -> Filter
+```
+Entities whose attribute `key` has a text form matching the glob `pattern`: `*` any run of characters (none too), `?` any one character, every other character itself. `edges().has_attribute_matching("role", "weld*")`.
+
+#### Composition
+
+```python
+query.not_(f: 'Filter')
+filter.not_(f: 'Filter')
+```
+What the current set holds less what the free filter `f` keeps. The free filters are bare steps with no root yet — `planar()`, `radius(3)` — which is what lets them be passed in.
+
+```python
+query.and_(*fs)
+filter.and_(*fs)
+```
+What every one of the free filters keeps, each applied to the current set. Two queries of one root combine as `q1 & q2` where the language has the operator.
+
+```python
+query.or_(*fs)
+filter.or_(*fs)
+```
+What any of the free filters keeps. Two queries of one root combine as `q1 | q2` where the language has the operator.
+
+#### Ranking
+
+```python
+query.max(dir, tol=None)
+filter.max(dir, tol=None)
+```
+The entities whose centroid lies furthest along `dir` (non-zero, normalised), with every entity within `tol` of the best. A face's centroid is its area centroid, an edge's its length centroid, a vertex's its point. `tol` defaults to a millionth of the solid's bounding-box diagonal.
+
+```python
+query.min(dir, tol=None)
+filter.min(dir, tol=None)
+```
+The same, furthest against `dir`.
+
+```python
+query.largest(tol=None)
+filter.largest(tol=None)
+```
+The largest face by area or edge by length, with ties within `tol`.
+
+```python
+query.smallest(tol=None)
+filter.smallest(tol=None)
+```
+The smallest, with ties within `tol`.
+
+```python
+query.nearest(point, tol=None)
+filter.nearest(point, tol=None)
+```
+The entities nearest the point, by exact distance, with ties within `tol`.
+
+#### Directions
+
+```python
+```
+A direction: three numbers. Anywhere a query takes a direction, any three numbers do. Python, Node and Rust export `X`, `Y` and `Z` as the world's axes, which negate (`-Z`); the other wrappers have their own spelling, below.
+
+```python
+```
+Bare steps with no root yet: what `Query.not_()`, `Query.and_()` and `Query.or_()` take. The free filters make them — `planar()`, `radius(3)`, `facing(Z)` and the rest of the filter steps above — and the step methods chain on one the way they do on a query. A query converts to its filter where one is wanted.
+
+The free filters are module functions: `cadaclysm_blacksmith.planar()`.
 
 ### Solid
 
@@ -3049,6 +3612,11 @@ A cone of base radius `r` and height `h`, apex up.
 Solid.sphere(r: float) -> Solid
 ```
 A sphere of radius `r` about the origin.
+
+```python
+Solid.ellipsoid(rx: float, ry: float, rz: float) -> Solid
+```
+An ellipsoid of semi-axes `rx`, `ry`, `rz` along x, y and z about the origin: the unit sphere stretched, exact, its one face a rational NURBS (equal radii give the sphere). A radius that is not positive and finite raises `BuildError`.
 
 ```python
 Solid.torus(major: float, minor: float) -> Solid
@@ -3086,6 +3654,16 @@ Extrude with a draft: the walls lean out by `taper` radians as they rise (in, wh
 Solid.extrude_open_tapered(profile: Profile, frame: FrameLike, height: float, taper: float) -> Solid
 ```
 The tapered walls without caps.
+
+```python
+Solid.draft_sheet(profile: Profile, frame: FrameLike, angle: float, length: float = 0.0, stop: 'Solid | None' = None, tolerance: 'float | None' = None) -> Solid
+```
+The draft sheet of `profile` drawn on `frame` (OCCT's `BRepOffsetAPI_MakeDraft`): the curve, open or closed, swept along the frame's z while leaning `angle` radians out of it to the right of its walk (outward for a closed curve walked counter-clockwise; in, when negative) — exact walls, a plane off a line and a cone off an arc, straight corners mitred. Without `stop` the walls run `length` along the z (back along it when negative); with a closed `stop` body they run along the z (back when `length` is negative) until they enter it, and only the walls still reaching back to the curve are kept. An angle of a right angle or more, a length of zero without a stop, a draft that closes the curve, or a stop body behind the curve's plane or never reached raises `BuildError`.
+
+```python
+Solid.evolved(spine: Profile, frame: FrameLike, profile: Profile, closed: bool = True, join: str = 'sharp', tolerance: 'float | None' = None) -> Solid
+```
+`spine` (a closed profile on `frame`, holes allowed) evolved by `profile` (OCCT's `BRepOffsetAPI_MakeEvolved`): `profile` is drawn in the spine's offset plane, its x the distance out from the spine's boundary (negative inside; into a hole, round a hole) and its y the height along the frame's z, its sides straight. Every side sweeps a band — the spine offset to the side's start ruled to the spine offset to its end, a plane off each line and a cone off each arc, a flat ring where the side is level. `closed` (the default) reads the profile as a closed region and gives the closed solid; otherwise the bands come back as a shell. `join` sharp (the default) mitres the spine's corners at every offset, round rounds the ones the offset pulls apart, which needs the profile wholly on one side of a spine with corners. A profile side that is not a line, or an offset along the profile that changes the spine's shape, raises `BuildError`.
 
 ```python
 Solid.extrude_between(profile: Profile, frame: FrameLike, bottom: Slant | float, top: Slant | float) -> Solid
@@ -3153,6 +3731,21 @@ Solid.sweep_open(profile: Profile, frame: FrameLike, path: SweepPath) -> Solid
 The swept walls without caps: an open sheet.
 
 ```python
+Solid.extrude_feature(profile: Profile, frame: FrameLike, spec: 'FeatureSpec', target: 'Solid | None' = None, bound: 'Solid | None' = None, tolerance: 'float | None' = None) -> Solid
+```
+The profile on `frame` extruded as a CAD feature (Fusion's extents, SOLIDWORKS' end conditions, OCCT's prism feature), as one `FeatureSpec` says: each side — side one along the frame's z, side two the other way — ends at a distance, through all, up to next, a face of the bound body, the bound body, a vertex or a plane, each moved by an offset past the bound (negative, short of it); it may start off the profile's plane or on a face, have thin walls, and join, cut or intersect `target` in the same call, the result taking the target's colour. Faces and bodies are read off `bound` (`None`: the target). Ends on planes — a distance, a vertex, a plane, a planar face's whole plane, through all — are exact caps; a cylinder, sphere or torus face, a body or the next change between air and material runs a longer tool and trims it by booleans, keeping the piece holding the start. An operation with no target, an extent with no body to read, a face past the end, a plane holding the sweep direction, a face on another surface, a bound never met or an open chain without thin walls raises `BuildError`.
+
+```python
+Solid.revolve_feature(profile: Profile, frame: FrameLike, a: Point2, b: Point2, spec: 'FeatureSpec', target: 'Solid | None' = None, bound: 'Solid | None' = None, tolerance: 'float | None' = None) -> Solid
+```
+The profile on `frame` revolved as a feature about the axis through the sketch points `a` and `b` (as `Solid.revolve_in_plane()`): side one turns right-handed about `b - a`, side two the other way, a distance an angle in radians. Through all is a full turn; a vertex, or a plane or planar face holding the axis, ends it at the exact angle; any other end is side one's, side two then an angle or none. Offsets and start options raises `BuildError`.
+
+```python
+Solid.sweep_feature(profile: Profile, frame: FrameLike, path: SweepPath, spec: 'FeatureSpec', target: 'Solid | None' = None, bound: 'Solid | None' = None, tolerance: 'float | None' = None) -> Solid
+```
+The profile on `frame` swept along a `SweepPath` as a feature (as `Solid.sweep()`): side one none for the whole path, or up to a face, a body, the next change or a plane along it — OCCT's pipe feature up to a face. A second side, a start option or an offset raises `BuildError`.
+
+```python
 Solid.pipe(path: SweepPath, radius: float, thickness: float = 0.0) -> Solid
 ```
 A circle of `radius` carried along a `SweepPath`, square to where it starts: a solid rod, or with a positive `thickness` a tube whose walls are that thick. The path is only borrowed, as by `Solid.sweep()`, and refused the same way.
@@ -3205,9 +3798,39 @@ solid.convert_to_nurbs(level: str = 'all') -> Solid
 Every surface `level` selects rewritten as its exact NURBS: `"procedural"` the revolutions, extrusions and sums; `"analytic"` those and the cylinders, cones, spheres and tori; `"all"` everything, planes and edge curves too. Colours and name kept.
 
 ```python
+solid.convert_to_revolution() -> Solid
+```
+Every cylinder, cone, sphere and torus rewritten as the exact surface of revolution it is, as OCCT's ShapeCustom_ConvertToRevolution: a line or an arc spun about the axis, with the same parameters, so no trim changes. Colours and name kept; how many surfaces it converted is on the result's `converted`. `Solid.recognize()` takes them back (ShapeCustom_SweptToElementary), and `Solid.convert_to_nurbs()` with `"analytic"` is ShapeCustom_ConvertToBSpline.
+
+```python
+solid.restrict_bsplines(max_degree: 'int | None' = None, max_segments: 'int | None' = None, continuity: int = 0, tolerance: 'float | None' = None) -> tuple[Solid, RestrictReport]
+```
+Every NURBS face and edge curve outside the caps refitted within them, as OCCT's ShapeCustom_BSplineRestriction, and a `RestrictReport`: a degree no higher than `max_degree`, no more than `max_segments` spans either way (`None`: no cap on either), and `continuity` (0 C0, 1 C1, 2 C2) at every interior knot — what a writer to a format with limits needs. Each refit keeps its domain, so every trim still reads its face, and lies within `tolerance` of the old geometry (`None`: `1e-4` of the body's diagonal); an edge a refit moved records the distance as its tolerance. A surface or curve that no fit within the caps brings within the tolerance is left as it was and counted as `refused`. Colours and name kept. A continuity past 2, or a degree cap not above the continuity, raises `BuildError`.
+
+```python
+solid.process(steps: 'str | Sequence[Mapping[str, Any]] | Mapping[str, Any]') -> tuple[Solid, list[dict]]
+```
+This solid through a healing pipeline, as OCCT's ShapeProcess, and one report record a step. `steps` is a list of steps, or `{"name": ..., "steps": [...]}`, as JSON text (or the wrapper's lists and maps); a step is `{"op": ..., "name"?: ..., parameters}` with `op` one of `sew` (`tolerance`, `vertex`), `heal` (`tolerance`, `edges`, `faces`, `holes`), `recognize` (`tolerance`), `convert_to_nurbs` (`level`), `convert_to_revolution` and `restrict_bsplines` (`max_degree`, `max_segments`, `continuity`, `tolerance`), run in order, each on the last one's result. A record carries `op`, `name` where the step has one, `changed`, and the operator's own figures. JSON that does not parse, an unknown operator or parameter, a value of the wrong kind, or a step that refuses raises `BuildError`, naming the step. The same records heal every body a file opens with, through the reader's `heal` open option.
+
+```python
+solid.purge_placement(t: 'Transform | Sequence[float]') -> tuple[Solid, Transform]
+```
+This solid placed by `t` made rigid, as OCCT's BRepTools_PurgeLocations: the part of `t` that scales, shears or mirrors baked into the returned solid, and the proper rigid rest of `t` — a rotation with no reflection, and the translation — as a `Transform`; placing the result by the rest is placing this solid by `t`. A uniform scale or a mirror keeps every surface's kind; a non-uniform scale or a shear turns the curved ones into their exact NURBS, and the trims lost are on the result's `Solid.inexact_trims`. A rigid, right-handed `t` comes back as itself, the solid unchanged. Opening a file does this for a body placed with a scale. A singular map raises `BuildError`.
+
+```python
 solid.inexact_trims  (attribute)
 ```
 On a solid from `Solid.transform()` or `Solid.convert_to_nurbs()`, the trims **that call** lost: face boundaries kept only as a polyline lifted through the old surface, where no exact edge curve was left. Per call — not the solid's history — and 0 for a rigid map or a similarity, and on every other solid.
+
+```python
+solid.converted  (attribute)
+```
+On a solid from `Solid.convert_to_revolution()`, how many faces **that call** turned into surfaces of revolution; 0 on every other solid.
+
+```python
+solid.fit_error  (attribute)
+```
+On a solid from a `Morph`, how far its refitted faces stray from the true morph: 0 where the morph moved the whole body affinely and the result is exact; on one from `Solid.from_equation()` or `Solid.from_height()`, the fit's largest deviation from the formulas. `None` on every other solid.
 
 #### Booleans
 
@@ -3271,6 +3894,21 @@ solid.split_along_silhouette(direction: 'Point3', tolerance: 'float | None' = No
 This solid with its faces split along its silhouette seen along `direction` — a parallel view, looking along it: every face the outline runs across is cut there, into the part facing the view and the part facing away, still one body with more faces, as Fusion's silhouette split — a mould's parting line for a pull along `direction`. Exact on planes, cylinders, cones, spheres and tori where the view allows (a sphere splits on its equator, a cylinder seen side on along its two side lines), fitted within `tolerance` (`None`: the solid's effective tolerance) elsewhere. Colours, ids and attributes as `Solid.split_faces()`. A zero or non-finite direction, an outline through a pole of a face's surface (a sphere seen across its axis, a cone seen side on), or an outline that crosses no face (a box seen along an axis) raises `BuildError`.
 
 ```python
+solid.split_edge(edge: 'Edge | int', fractions: 'float | Iterable[float]', tolerance: 'float | None' = None) -> Solid
+```
+This solid with edge `edge` split at each of `fractions` of its length — Onshape's `opSplitEdges` — measured from the start of its own range: one edge more per fraction, the pieces each an edge of their own (a line's or a circle's too), every face as it was — same surfaces, order, area, colours and attributes. Where the edge already ran through a vertex its pieces there come apart too (a primitive's rim is two half circles, so one fraction gives three arcs). The fractions may come in any order; `tolerance` `None` is the solid's effective tolerance. An edge out of range, no fractions, a fraction not strictly between 0 and 1 or given twice, or an edge whose uses carry no edge id to cut by raises `BuildError`.
+
+```python
+solid.isoclines(direction: 'Point3', angle: float, tolerance: 'float | None' = None) -> list[Isocline]
+```
+The isoclines of this body against the pull `direction` (normalised) at the draft angle `angle` (radians, inside (-pi/2, pi/2)): the curves on its faces where the draft angle `asin(n . d)` — as `Solid.draft_angle_at()` reads it — is `angle`, as Onshape's `opCreateIsocline`, trimmed to their faces, one `Isocline` each. Exact circles and lines on spheres, cylinders and cones; a cubic fitted within `tolerance` (`None`: the effective tolerance) elsewhere. `angle` 0 is the silhouette seen along `direction`. A face leaning at `angle` all over (a plane) gives no curve. A direction zero or not finite, or an angle outside (-pi/2, pi/2), raises `BuildError`.
+
+```python
+solid.split_along_isocline(direction: 'Point3', angle: float, tolerance: 'float | None' = None) -> Solid
+```
+This solid with its faces split along its `Solid.isoclines()` against `direction` at `angle` (radians) — Onshape's `opSplitByIsocline`: every face a curve crosses cut into the part leaning more than `angle` and the part leaning less, still one closed body. Colours, ids and attributes as `Solid.split_faces()`. What `Solid.isoclines()` refuses, and isoclines crossing no face, raises `BuildError`.
+
+```python
 solid.untrim(face: int, which: str = 'all', tolerance: 'float | None' = None) -> Solid
 ```
 This solid with face `face` untrimmed, as Fusion's UntrimFeatures and Rhino's RemoveHoles: `which` `"holes"` takes every hole of the face away — a neighbour that shared one of its edges keeps it as a free edge, so a bored solid becomes an open sheet with the bore's walls hanging, and a face with no hole comes back unchanged; `"outer"` makes its outer boundary the surface's natural one — its own parameter domain where it has one, the box of the face's parameters where the surface runs on (a plane, a cylinder's length), the full turn with a seam where the face already wraps round — the holes kept; `"all"` (the default) does both. A side of the new boundary lying on an old edge of the face keeps that edge, so the face stays joined there. Every face keeps its index, colour, id and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. Another `which`, a face this solid has not, a face with no surface or boundary to read, a natural boundary with no extent, or a kept hole the natural boundary would touch raises `BuildError`.
@@ -3283,7 +3921,7 @@ This solid taken apart along its edges into bodies, each a solid of its own, as 
 ```python
 solid.ruled_from_edges(edges: 'Iterable[int | Edge]', ruling: str = 'tangent', distance: float = 1.0, angle: float = 0.0, direction: 'Point3 | None' = None, alternate_face: bool = False, tolerance: 'float | None' = None) -> Solid
 ```
-A sheet of ruled faces, one off each of `edges` (edges or indices into `Solid.edges`), as Fusion's RuledSurfaceFeatures from edges: each face runs from the edge `distance` (1 by default) along its `ruling` — `"tangent"` (the default: square to the edge in its face's tangent plane, away from the face: the face carried on), `"normal"` (the face's outward normal) or `"direction"` (along `direction`, normalised, not made square to the edge; given with `"direction"` and only then) — turned by `angle` radians about the edge: a positive angle tilts a tangent ruling towards the face's outward normal and a normal ruling back over the face. A negative `distance` rules the other way. The face the ruling hangs off is the edge's first, its second with `alternate_face`. The far side is exact where the ruling is constant or an affine image of the edge (a line, a direction, an arc or rim circle on a plane, cylinder, cone or sphere), fitted within `tolerance` (0 or `None`: the solid's effective tolerance) elsewhere; faces meeting along a side are sewn into one sheet, corners between edges that are not tangent left as they fall. Each ruled face takes the colour and attributes of the face it hangs off. Another `ruling`, a `direction` given without `"direction"` or missing with it, no edges, an edge out of range, a distance zero or not finite, an angle not finite, a zero direction, a ruling along the edge's tangent, or an edge with no exact curve raises `BuildError`.
+A sheet of ruled faces, one off each of `edges` (edges or indices into `Solid.edge_rows`), as Fusion's RuledSurfaceFeatures from edges: each face runs from the edge `distance` (1 by default) along its `ruling` — `"tangent"` (the default: square to the edge in its face's tangent plane, away from the face: the face carried on), `"normal"` (the face's outward normal) or `"direction"` (along `direction`, normalised, not made square to the edge; given with `"direction"` and only then) — turned by `angle` radians about the edge: a positive angle tilts a tangent ruling towards the face's outward normal and a normal ruling back over the face. A negative `distance` rules the other way. The face the ruling hangs off is the edge's first, its second with `alternate_face`. The far side is exact where the ruling is constant or an affine image of the edge (a line, a direction, an arc or rim circle on a plane, cylinder, cone or sphere), fitted within `tolerance` (0 or `None`: the solid's effective tolerance) elsewhere; faces meeting along a side are sewn into one sheet, corners between edges that are not tangent left as they fall. Each ruled face takes the colour and attributes of the face it hangs off. Another `ruling`, a `direction` given without `"direction"` or missing with it, no edges, an edge out of range, a distance zero or not finite, an angle not finite, a zero direction, a ruling along the edge's tangent, or an edge with no exact curve raises `BuildError`.
 
 ```python
 solid.change_seam(face: int, parameter: float, along_u: bool = True, tolerance: 'float | None' = None) -> Solid
@@ -3291,9 +3929,69 @@ solid.change_seam(face: int, parameter: float, along_u: bool = True, tolerance: 
 This solid with face `face`'s seam moved to `parameter` along `u` (`along_u`, the default) or `v`, as Rhino's Brep.ChangeSeam: the face's surface must close on itself that way and the face go all the way round it. `parameter` is in the face's own parameters, wrapped into the period; a seam already there gives the solid back as it was. The shape, the face count and every other face are unchanged; edges crossing the new seam are cut in two at it. Cylinders, cones, spheres and tori (along `u`; a torus along `v` too) keep their surface, a closed NURBS is reseamed, a surface of revolution turning a whole turn moves its seam along its spin. Every face keeps its index, colour, id and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. A face this solid has not, a parameter not finite, a surface not closed that way or of a kind whose seam is not moved, a face with no seam, or a hole across the new seam raises `BuildError`.
 
 ```python
+solid.divide_faces(how: str, figure: 'float | None' = None, tolerance: 'float | None' = None) -> Solid
+```
+This solid with its faces divided along their own isolines, still one closed body with more faces, as OCCT's ShapeUpgrade_ShapeDivide family and Rhino's SplitClosedFaces and SplitKinkyFaces. `how` `"closed"` cuts every face that goes all the way round its surface into `figure` pieces (a whole 2 to 64, 2 by default) along each way it closes — a cylinder's wall in halves, a torus in quarters, a sphere in lunes; `"angle"` cuts every face of a cylinder, cone, sphere, torus or surface of revolution turning further than `figure` radians round its axis into equal turns; `"area"` cuts every face larger than `figure` into a grid of pieces no larger, as square as the face allows; `"continuity"` cuts every face whose surface is only C0 inside it (a spline creased at a knot) there, so each piece is C1 (`figure` unused). Every cut is the surface's exact isoline, and an edge a cut ends on is split on both its faces. A face whose cuts would run into a pole it does not wrap round (a cone's rulings to its apex) is left whole. Each piece keeps its face's colour and attributes; the first keeps its id, the others get new ids whose origin is the face. `tolerance` 0 or `None` is the solid's effective tolerance. Another `how`, a `figure` missing for `"angle"` or `"area"`, a figure out of range, or a body that is not a manifold raises `BuildError`.
+
+```python
+solid.heal_small_solids(volume: 'float | None' = None, width: 'float | None' = None, mode: str = 'merge_else_remove', tolerance: 'float | None' = None) -> SmallSolidsHealed
+```
+This solid with its small solids healed away, as OCCT's ShapeFix_FixSmallSolid, and how many it removed, merged and kept, as a `SmallSolidsHealed`: each closed lump — an edge-connected run of faces, as `Solid.lumps()` finds them — with less volume than `volume`, or narrower than `width` (twice its volume over its area: a slab's thickness), is `"remove"`d, `"merge"`d into the solid it touches (kept where it touches none), or, with `"merge_else_remove"` (the default), merged where it can be and removed elsewhere. A merge is the exact union with the solid, not small itself, whose boundary comes within `tolerance` of it (the nearest, then the largest), and must come out one closed solid. An open sheet is never small. Kept faces keep their colours, ids and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. Another `mode`, neither threshold given, a threshold not positive, or a body whose every solid is small raises `BuildError`.
+
+```python
+solid.reshape(remove_faces: 'Iterable[int]' = (), replace_faces: 'Iterable[tuple[int, Solid]]' = (), remove_edges: 'Iterable[int | Edge]' = (), replace_edges: 'Iterable[tuple[int | Edge, NurbsCurve]]' = (), remove_vertices: 'Iterable[int]' = (), replace_vertices: 'Iterable[tuple[int, Point3]]' = (), tolerance: 'float | None' = None) -> Solid
+```
+This solid rebuilt with sub-shapes replaced or removed, every face that uses one rebuilt with it so the shared topology stays one, as OCCT's BRepTools_ReShape. Faces are indices, edges edges or indices into `Solid.edge_rows`, vertices indices into the vertex list, all of this solid as it is. `remove_faces` leaves their edges open on their neighbours; each `(face, sheet)` of `replace_faces` puts the sheet's faces in its place, each rim edge of the sheet running where an edge of the face ran becoming that edge. `remove_edges` joins the two faces either side of each into one — only faces on one surface (a split put back); each `(edge, curve)` of `replace_edges` gives the edge that curve on every face, between its two vertices. `remove_vertices` joins the two edges at each into one — only edges on one curve; each `(vertex, point)` of `replace_vertices` moves it there, every edge ending at it with it, refused off any of its faces. Vertices go first, then edges, then faces. A kept face keeps its colour, id and attributes; a sheet's faces and a joined face take the face they replace. `tolerance` 0 or `None` is the solid's effective tolerance. Nothing asked, an index out of range, a sub-shape named twice, an edge changed whose vertex changes too, and each refusal above raises `BuildError`.
+
+```python
 solid.merge_surfaces(other: 'Solid', tolerance: 'float | None' = None) -> Solid
 ```
 This one-face sheet and `other` merged along a side they share into one one-face sheet, as Rhino's Brep.MergeSurfaces: both faces untrimmed — bounded by their surfaces' four sides, as a box's face is — and their surfaces joined end to end as `NurbsSurface.merge()` joins them, every point of either a point of the result, the joint left smooth where it already was. The sheet faces as this one's face does and takes its colour, id and attributes. `tolerance` 0 or `None` is the two bodies' effective tolerance. A body with other than one face, a trimmed face, no side shared within the tolerance, sides that meet only in part, or sides parametrised differently raises `BuildError`.
+
+```python
+solid.replace_faces(faces: Iterable[int], target: 'Solid', target_face: int = 0, tolerance: 'float | None' = None) -> Solid
+```
+This solid with the faces at `faces` replaced by face `target_face` (0 by default) of `target` — its surface, trimmed to fit — as Fusion's ReplaceFaceFeatures. The faces go; every face beside them is grown or cut back on its own surface until it meets the target's surface — the edge it shared with them becomes the exact curve the two surfaces meet on, and each straight edge running up to it is carried along its line (with one face replaced, a curved edge too: its end found where the target and the two faces along it meet) — and the target's surface, trimmed by those new edges, closes the solid, facing the way the replaced faces faced. A box's top replaced by a slanted plane is the box cut (or grown) to the plane; by a sphere, a domed box. A NURBS face beside them too small to reach the target is grown past its side first. The new face is the last face of the result and takes the first replaced face's colour, id and attributes; the others keep theirs, in their order. `tolerance` 0 or `None` is the bodies' effective tolerance. No faces or one this solid has not, a solid that is not closed, a target face the target has not, an edge to carry that is not straight with several faces replaced, an edge the target cuts back past its far end, a target the faces beside never reach or meet in no curve, a target cutting through any other edge of the solid, or a result that does not close raises `BuildError`.
+
+```python
+solid.delete_faces(faces: Iterable[int], mode: str = 'heal', tolerance: 'float | None' = None) -> Solid
+```
+This solid with the faces at `faces` taken away and the gap they leave dealt with as `mode` says, as OCCT's defeaturing, Fusion's DeleteFaceFeatures and FeatureScript's opDeleteFace. The heal mode (the default) grows the faces round the gap on their own surfaces until they close it: a boss, a pocket, a blind or a through hole comes off, a round or a chamfer is taken back — along an edge, all round a face, at a boss's foot — and a step or a slot open at the side closes, each new edge the exact curve the faces meet on and each new corner where their surfaces cross. The patch mode fills each ring of edges round the gap with a flat face of its own; the open mode leaves it open, a sheet. The faces left keep their order, colour, id and attributes; a patch comes after them with the first deleted face's. `tolerance` 0 or `None` is the solid's effective tolerance. No faces or one this solid has not, every face, a solid that is not closed (to heal or patch), and a gap the faces round it cannot close — parallel faces, surfaces that never meet, a face touching the deleted ones at a corner only, a ring that is not flat to patch — raises `BuildError`, each by its reason.
+
+```python
+solid.move_faces(faces: Iterable[int], t: 'Transform | Sequence[float]', tolerance: 'float | None' = None) -> Solid
+```
+This solid with the faces at `faces` carried through the rigid map `transform` (a rotation and a translation) and the faces round them following: each grown or cut back on its own surface, its edges with them made again as the exact curves they now meet on — FeatureScript's opMoveFace, NX's MoveFaceBuilder. A hole moves across its face, a boss slides or turns on its base, a wall leans; a free-form face moves with its control points. Every face keeps its index, colour, id and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. No faces or one this solid has not, a map that is not rigid, faces round them that do not meet the moved ones, and a move too large for the edges to follow — an edge that would shrink away or turn round, a flat face's edges crossing — raises `BuildError`.
+
+```python
+solid.offset_faces(faces: Iterable[int], distance: float, tolerance: 'float | None' = None) -> Solid
+```
+This solid with each face at `faces` moved `distance` out along its own normal (in where negative) and the faces round them following, as FeatureScript's opOffsetFace and Fusion's OffsetFacesFeature: a plane slides, a cylinder's, a cone's, a sphere's or a torus's radius changes about the same axis, a free-form face is offset within the tolerance. Unlike `Solid.offset()`, only these faces move. Every face keeps its index, colour, id and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. No faces or one this solid has not, a distance zero or not finite, a surface that cannot be offset that far, and the refusals of `Solid.move_faces()` raises `BuildError`.
+
+```python
+solid.resize_faces(faces: Iterable[int], radius: float, tolerance: 'float | None' = None) -> Solid
+```
+This solid with each face at `faces` — on a cylinder, a cone, a sphere or a torus — given the radius `radius` about the same axis or centre (a cone its radius at its frame, the half-angle kept; a torus its tube radius) and the faces round them following: a hole's or a boss's diameter changed in place, as NX's ResizeFaceBuilder. Every face keeps its index, colour, id and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. No faces or one this solid has not, a radius not positive, a face on another kind of surface, and the refusals of `Solid.move_faces()` raises `BuildError`.
+
+```python
+solid.detect_features(kinds: 'Iterable[str] | None' = None, max_size: float = 0.0) -> list[DetectedFeature]
+```
+The holes, rounds, chamfers, bosses and pockets of this solid, as `DetectedFeature`s, as ACIS's api_detect_features: those of `kinds` (any of hole, round, chamfer, boss and pocket; none named, all of them) no larger than `max_size` (0, the default, any size). A hole is a round one, blind or through, its size its diameter; a round's size is its radius, a chamfer's its distance; a boss stands out of one face and a pocket is sunk into one, each sized by its largest extent. A face belongs to one feature at most — a round inside a boss is part of the boss. Holes, bosses and pockets come first, then rounds and chamfers by face. A size negative or not finite raises `BuildError`.
+
+```python
+solid.remove_features(kinds: 'Iterable[str] | None' = None, max_size: float = 0.0, tolerance: 'float | None' = None) -> Solid
+```
+This solid with the features `Solid.detect_features()` finds of `kinds` no larger than `max_size` deleted and healed, as ACIS's api_remove_features: all in one edit where they heal together, else one at a time, each that does not heal left as it was. A solid with none comes back as it is. The faces left keep their colour, id and attributes. `tolerance` 0 or `None` is the solid's effective tolerance. A size negative or not finite raises `BuildError`.
+
+```python
+solid.pattern_faces(faces: Iterable[int], transforms: 'Iterable[Transform | Iterable[float]]', tolerance: 'float | None' = None) -> Solid
+```
+This solid with the feature the faces at `faces` make — a boss, a rib, a pocket, a hole: faces whose border with the rest is one or more flat rings — copied through each of `transforms` (rotations, translations or reflections; a reflection mirrors it), as NX's pattern face and mirror face: the feature is closed by flat patches into a tool and each copy joined on (a boss) or cut away (a pocket, a hole). The original stays. `tolerance` 0 or `None` is the solid's effective tolerance. No faces or one this solid has not, faces that do not close into a feature, no transforms, a map that stretches or shears, and the boolean's own refusals raises `BuildError`.
+
+```python
+solid.extend_faces_to_connect(face_a: int, face_b: int, tolerance: 'float | None' = None) -> Solid
+```
+This body with faces `face_a` and `face_b` extended — or cut back — until they meet, as Rhino's Brep.ExtendBrepFacesToConnect: on each, the free edge nearest the other face's surface is moved onto that surface, the straight edges beside it carried along their lines to it, the edge itself the exact curve the two surfaces meet on; where the two new edges have the same ends the faces share one edge there, joined. Every face keeps its index, colour, id and attributes. `tolerance` 0 or `None` is the body's effective tolerance. A face the body has not, the same face twice, a face with no free edge, an edge beside the moved one that another face shares or that is not straight, an edge cut back past its far end, or surfaces that meet in no curve through the moved corners raises `BuildError`.
 
 ```python
 solid.trim(tool: 'Solid', keep: Literal['outside', 'inside'] = 'outside', tolerance: 'float | None' = 0.05, progress: Progress = None) -> Solid
@@ -3309,6 +4007,16 @@ This sheet cut along `curve` — a `NurbsCurve` lying on it, typically projected
 solid.trim_by_curve(curve: 'NurbsCurve', keep: Literal['outside', 'inside', 'left', 'right'] = 'outside', direction: 'Point3 | None' = None, tolerance: 'float | None' = 0.05) -> Solid
 ```
 This sheet cut along `curve` and one side thrown away (see `Solid.split_by_curve()`): `keep` `"outside"` (the default) keeps the sheet with the hole a closed curve cuts, `"inside"` the island; for an open curve `"left"` (the same as `"inside"`) keeps the side left of its run seen from where `direction` points, `"right"` the other. Nothing on the kept side raises `BuildError`. The kept pieces keep their faces' colours.
+
+```python
+solid.trim_by_sheet(tool: 'Solid', keep: Literal['front', 'back'] = 'front', point: 'Point3 | None' = None, extend: bool = False, tolerance: 'float | None' = 0.0) -> Solid
+```
+This sheet trimmed by the open sheet `tool`, flat or curved: cut where the tool crosses it, and the pieces on one side of the tool kept — `keep` `"front"` (the default) those in front of the tool's faces, where their normals point, `"back"` those behind, or, with `point` given, those on the side the point lies on. The new edges are the exact crossings. With `extend` a one-face tool is first run on past this sheet, so one that stops short still cuts it through. A tool that cuts nothing through (pass `extend`), nothing on the side kept, or a point on the tool raises `BuildError`.
+
+```python
+solid.mutual_trim(other: 'Solid', keep: Literal['front', 'back'] = 'front', point: 'Point3 | None' = None, other_keep: Literal['front', 'back'] = 'front', other_point: 'Point3 | None' = None, tolerance: 'float | None' = 0.0) -> tuple[Solid, Solid]
+```
+This sheet and `other` trimmed against each other: this one keeps `keep`'s (or `point`'s) side of `other`, and `other` keeps `other_keep`'s (or `other_point`'s) side of this one, each read as `Solid.trim_by_sheet()` reads it. Each must cut the other through. This sheet first, then `other`; they meet along the crossing, each with its own copy of the edge, so `Solid.join_sheets()` sews them into one. Either trim failing raises `BuildError`.
 
 ```python
 solid.flange(edges: 'Iterable[Edge | int]', section: 'NurbsCurve', tolerance: 'float | None' = 0.001, join: bool = True) -> Solid
@@ -3365,19 +4073,54 @@ solid.hole_tool(points: 'Point3 | Iterable[Point3]', diameter: float, *, directi
 The tool `Solid.hole()` cuts with, from the same arguments: a closed solid, one lump a point — for `Solid.pattern_feature()` or a boolean of your own. A modelled thread's coils are joined into it (one more boolean, the tool's alone).
 
 ```python
-solid.thread(face: int, size: 'str | ThreadSize | None' = None, *, pitch=None, diameter=None, length=None, offset=0.0, reverse=False, left_handed=False, angle=math.radians(60), tolerance=None) -> tuple[Solid, ThreadReport]
+solid.dome(face: int, height: float, shape: str = 'spherical', inward: bool = False, tolerance: 'float | None' = None) -> Solid
+```
+This body with a dome `height` high on planar face `face` (SOLIDWORKS' dome). The face's outer loop gives a centre (its area centroid) and a reach (its furthest point from the centre); `shape` `"spherical"` is the sphere through that furthest point whose top stands `height` above the centre, `"elliptical"` the half ellipsoid of revolution with the reach across and `height` up — both exact. On a disc the cap's rim is the face's edge; on any other face the cap is cut back to the face's prism, rising straight from its edges. `inward` cuts the same cap into the body (a dish) instead of joining it. Another `shape`, a height not positive or a face that is not planar raises `BuildError`.
+
+```python
+solid.fill_pattern(face: int, tool: 'Solid', op: str, spacing: float, *, layout='square', margin=0.0, angle=0.0, origin=None, tolerance=None) -> tuple[Solid, FillReport]
+```
+`tool` (a closed solid) copied over planar face `face` on a grid, as many copies as fit, and applied by `op` (`"cut"` or `"join"`) in one boolean — SOLIDWORKS' fill pattern — beside a `FillReport`. `layout` `"square"` (rows and columns `spacing` apart), `"hexagonal"` (each copy `spacing` from its six neighbours) or `"circular"` (rings `spacing` apart round the origin). The grid lies in the face's plane through `origin` (`None`: the face's boundary centroid), its first axis the face frame's x turned `angle` radians about the outward normal. The tool as given is the copy at the origin, the others it moved (never turned); a copy is kept when the circle round it, seen along the normal, lies inside the face `margin` clear of every edge, holes included. Another `op` or `layout`, a face that is not planar, a spacing not positive, or no copy that fits raises `BuildError`.
+
+```python
+solid.half_space(face: int, point: 'Point3', reach: 'Solid', tolerance: 'float | None' = None) -> Solid
+```
+The solid on `point`'s side of face `face`'s whole surface, for a boolean with `reach` (OCCT's `BRepPrimAPI_MakeHalfSpace`). Bounded, not infinite: a finite solid covering `reach` with room to spare, so cutting, joining or intersecting `reach` with it is what the infinite half-space would give. A plane gives a box standing on it; a cylinder, sphere or torus their inside, or a box round `reach` less it outside. A cone, a surface of revolution or a NURBS face, or a point on the surface, raises `BuildError`.
+
+```python
+solid.point_cloud(count: 'int | None' = None, density: 'float | None' = None, seed: int = 0, tolerance: 'float | None' = None) -> list[CloudPoint]
+```
+This body's faces sampled as points (OCCT's `BRepLib_PointCloudShape`): `count` points, or `density` points per unit area — give one — spread evenly by area, each on its face's exact surface with the face's outward unit normal, as `CloudPoint`s. The same body, count, tolerance and `seed` give the same points on every platform. Neither or both of `count` and `density`, a density not positive, or more than 10 000 000 points raises `BuildError`.
+
+```python
+solid.mid_surface(max_thickness: 'float | None' = None, tolerance: 'float | None' = None) -> MidSurface
+```
+The mid-surface of this thin body (SOLIDWORKS' mid-surface), as a `MidSurface`: the sheet halfway between its paired opposite faces, each patch with its wall's thickness. Two faces pair where one is an offset of the other laid behind it across the material — parallel planes; coaxial cylinders, cones, spheres and tori; free forms by sampling — each the other's nearest. Paired faces are grouped by thickness and one side of each group offset half its thickness inward as one sheet: walls meet sharp on their mid-planes, a bend's mid-cylinder runs on into its flanges, a rib's one-face group reaches down to the mid-plane of the face it stands on; the groups are joined and sewn. A face with no partner is a side where it lies within a wall's thickness of one, else it is reported in `unmatched` rather than guessed at. `max_thickness` bounds how far apart two paired faces may lie (`None`: a quarter of the body's diagonal). No two faces that pair raises `BuildError`.
+
+```python
+solid.middle_path(start: int, end: int, tolerance: 'float | None' = None) -> NurbsCurve
+```
+The spine of this pipe-like body from planar face `start` to planar face `end` (OCCT's `BRepOffsetAPI_MiddlePath`): a cubic B-spline through the area centroids of sections cut square to it, marched from the start face. A prism's is the straight line between its end faces' centroids, a bent tube's its bore's centre line. Its `NurbsCurve.fit_error` is the largest distance from it to a section centroid between the marched ones. A face missing or not a plane, one face given twice, or a march that does not reach the end face raises `BuildError`.
+
+```python
+solid.edge_deviations() -> list[EdgeDeviation]
+```
+How far each edge's exact 3D curve strays from each face it bounds (OCCT's `BRepLib_CheckCurveOnSurface`), one `EdgeDeviation` an edge and face: the lifted pcurve's distance from the curve where the edge has a pcurve, else the curve's distance from the face's surface; the worst, refined, and where along the curve it is. A seam's two pcurves give one row, the worse.
+
+```python
+solid.thread(face: int, size: 'str | ThreadSize | None' = None, *, pitch=None, diameter=None, length=None, offset=0.0, reverse=False, left_handed=False, angle=None, starts=1, tolerance=None) -> tuple[Solid, ThreadReport]
 ```
 This body with a screw thread cut into cylindrical face `face` — external on a rod, internal in a bore (the face's normal decides) — beside a `ThreadReport`. The cutter is one coil of the basic ISO 68-1 profile at `angle` (the included flank angle, radians; 60 degrees by default), cut in **one** boolean.
 
-`size` is a designation (`"M10"`, `"m10 x 1.25"`, `"1/4-20"`: `thread_size`'s forgiving lookup) or a `ThreadSize`; without one, `pitch` is required and `diameter` is the major (`None`: the face's diameter on a rod, the face taken as the basic minor in a bore). The face must lie in the thread's band: external `[D2, D + P/8]`, internal `[D1 - P/8, D2]`. The span runs along the axis from the face's open end (air past it: a rod's tip, a bore's mouth; else the end lower along the face cylinder's axis; `reverse` the other) after `offset`, for `length` (`None`: the rest of the face). Where it ends at an open end the groove runs out through it; elsewhere the coil stops on its own cap, under a pitch short (no run-out). `left_handed` climbs the other way. A face past the end or not cylindrical, a size not in the table, a size and a pitch or diameter both given, neither, figures not positive, an angle out of range, the face outside the band, the span past the face, or a cut that removes nothing raises `BuildError`.
+`size` is a designation (`"M10"`, `"m10 x 1.25"`, `"1/4-20"`: `thread_size`'s forgiving lookup) or a `ThreadSize`; without one, `pitch` is required and `diameter` is the major (`None`: the face's diameter on a rod, the face taken as the basic minor in a bore). The face must lie in the thread's band: external `[D2, D + P/8]`, internal `[D1 - P/8, D2]`. The span runs along the axis from the face's open end (air past it: a rod's tip, a bore's mouth; else the end lower along the face cylinder's axis; `reverse` the other) after `offset`, for `length` (`None`: the rest of the face). Where it ends at an open end the groove runs out through it; elsewhere the coil stops on its own cap, under a pitch short (no run-out). `left_handed` climbs the other way. `starts` cuts that many threads side by side, a pitch apart, each of lead `starts x pitch`. On a cone under 45 degrees the thread tapers with it (a pipe thread's size needs a cone tapering 1 in 16 on the diameter), the major read where the span starts. A face past the end or not cylindrical, a size not in the table, a size and a pitch or diameter both given, neither, figures not positive, an angle out of range, the face outside the band, the span past the face, or a cut that removes nothing raises `BuildError`.
 
 ```python
-solid.thread_tool(face: int, size: 'str | ThreadSize | None' = None, *, pitch=None, diameter=None, length=None, offset=0.0, reverse=False, left_handed=False, angle=math.radians(60), tolerance=None) -> Solid
+solid.thread_tool(face: int, size: 'str | ThreadSize | None' = None, *, pitch=None, diameter=None, length=None, offset=0.0, reverse=False, left_handed=False, angle=None, starts=1, tolerance=None) -> Solid
 ```
 The cutter `Solid.thread()` cuts with, from the same arguments: one closed coil.
 
 ```python
-solid.cosmetic_thread(face: int, size: 'str | ThreadSize | None' = None, *, pitch=None, diameter=None, length=None, offset=0.0, reverse=False, left_handed=False, tolerance=None) -> Solid
+solid.cosmetic_thread(face: int, size: 'str | ThreadSize | None' = None, *, pitch=None, diameter=None, length=None, offset=0.0, reverse=False, left_handed=False, starts=1, tolerance=None) -> Solid
 ```
 This body unchanged but for a cosmetic thread on face `face`: validated as `Solid.thread()` validates it (60 degree flanks), its figures written as the face's attributes `thread.designation`, `thread.major`, `thread.pitch`, `thread.length`, `thread.offset`, `thread.internal`, `thread.left_handed` and `thread.reverse` — strings, so they go wherever face attributes go, and every verb carries them to the faces of its result. Refused as `Solid.thread()` is.
 
@@ -3390,6 +4133,46 @@ Face `face`'s cosmetic thread as a `ThreadRecord`, or `None` where it carries no
 solid.thread_records() -> list[tuple[int, ThreadRecord]]
 ```
 Every face's cosmetic thread, as `(face, record)` pairs in face order.
+
+```python
+solid.wrap_curve(face: int, curve: 'NurbsCurve', *, anchor=None, plane=None, direction=None, tolerance=None) -> tuple[NurbsCurve, WrapReport]
+```
+`curve`, drawn flat (its x, y; its z a height off the face), laid onto face `face`, beside a `WrapReport`. Without a `plane` the mapping is **length-true**: the face's own development — where `Solid.unroll()` lays the face alone — inverted, so lengths along the face are kept and the wrapped curve unrolls back to itself (exact on planes, cylinders and cones; a developable spline through unroll's grid; a face that is not developable takes a best fit, its squish inverted, the stretch reported). `anchor` moves the flat origin to that point's place on the face. With a `plane` (a `Frame`) the mapping is **projected**: each flat point is the plane's, carried along `direction` (`None`: the plane's normal) onto the face. An anchor with a plane, a face past the end, or a whole closed face (nothing to lay flat from) raises `BuildError`.
+
+```python
+solid.wrap_profiles(face: int, profiles: 'Profile | Iterable[Profile]', *, anchor=None, plane=None, direction=None, tolerance=None) -> tuple[Solid, WrapReport]
+```
+`profiles`, drawn flat, laid onto face `face` as one sheet — a face a profile, on the face's surface — mapped as `Solid.wrap_curve()` maps, beside a `WrapReport`.
+
+```python
+solid.scribe(face: int, curves: 'NurbsCurve | Iterable[NurbsCurve]', *, anchor=None, plane=None, direction=None, tolerance=None) -> tuple[Solid, WrapReport]
+```
+This body with face `face` split along `curves`, drawn flat and laid onto it as `Solid.wrap_curve()` lays them, beside a `WrapReport`: each must close on itself or cross the face from edge to edge. The volume is unchanged.
+
+```python
+solid.emboss(face: int, profiles: 'Profile | Iterable[Profile]', height: float, *, draft=0.0, anchor=None, plane=None, direction=None, tolerance=None) -> tuple[Solid, EmbossReport]
+```
+This body with `profiles` (text too: `Profile.text()`'s) embossed onto face `face`, laid on as `Solid.wrap_curve()` lays curves: raised `height` along the face's outward normal and joined, or recessed (`height` below 0) and cut, the walls leaning in toward the far end by `draft` radians (0 to 60 degrees) so the profile itself is kept where they meet the face. One boolean, beside an `EmbossReport`. A height of zero, a draft out of range, or a tool that changes nothing raises `BuildError`.
+
+```python
+solid.emboss_tool(face: int, profiles: 'Profile | Iterable[Profile]', height: float, *, draft=0.0, anchor=None, plane=None, direction=None, tolerance=None) -> tuple[Solid, WrapReport]
+```
+The tool `Solid.emboss()` joins or cuts, from the same arguments, beside a `WrapReport`.
+
+```python
+solid.indent(tool: 'Solid', clearance: float, thickness: float, *, direction=None, tolerance=None) -> tuple[Solid, IndentReport]
+```
+This body indented by `tool`: the tool offset by `clearance` cut out and, where the tool pushes through, a wall `thickness` thick following it joined on the far side (the tool offset by `clearance + thickness`, its pieces outside this body but the one the tool comes in through), pressed along `direction` (`None`: from the tool's centre to this body's), beside an `IndentReport`. A clearance below 0, a thickness not positive, a tool that does not offset (the offset's own reason quoted) or one that misses raises `BuildError`.
+
+```python
+solid.hole_stack(points: 'Point3 | Iterable[Point3]', near: 'Iterable[HoleElement]', far: 'Iterable[HoleElement]' = (), *, direction=None, extent='through', depth=None, face=None, tip_angle=math.radians(118), tolerance=None) -> tuple[Solid, StackReport]
+```
+This body drilled at `points` with an advanced hole, beside a `StackReport`: the `near` `HoleElement`s from the point along the axis, the `far` ones back from where the axis last leaves the material — counterbores, clearance and plain bores, countersinks, tapers, tapped bores and pipe taps (a pipe thread's size taps a tapered bore with a tapered thread). The near stack's last element may leave its depth open, running on to the far stack or the hole's end. `direction`, `extent`, `depth`, `face` and `tip_angle` as `Solid.hole()`'s; a far stack needs a hole that goes through. Stacks that overlap, a far stack on a blind hole, an element out of range, and `Solid.hole()`'s refusals raises `BuildError`.
+
+```python
+solid.hole_stack_tool(points: 'Point3 | Iterable[Point3]', near: 'Iterable[HoleElement]', far: 'Iterable[HoleElement]' = (), *, direction=None, extent='through', depth=None, face=None, tip_angle=math.radians(118), tolerance=None) -> Solid
+```
+The tool `Solid.hole_stack()` cuts with, from the same arguments: one lump a point, modelled threads joined in.
 
 ```python
 solid.rib(curve: 'NurbsCurve', plane: FrameLike, thickness: float, *, side='both', toward=None, tolerance=None) -> Solid
@@ -3454,7 +4237,7 @@ solid.recognize(tolerance: 'float | None' = None) -> tuple[Solid, RecognizeRepor
 ```
 This solid with its free-form surfaces and edge curves given their analytic kind, beside a `RecognizeReport` of what was taken and left, as a new `Solid`; this one is left as it was. A NURBS, revolved, extruded or swept surface that is a plane, cylinder, cone, sphere or torus within `tolerance` of every sample of its faces and every point of their edges becomes exactly that; an edge curve that is a line, circle or ellipse within it likewise, over the same stretch run the same way. So a file that stored its analytic faces as NURBS — a `.3dm` above all, and many STEP and SAT exports — comes back as it was made, and verbs that read a face's kind (a hole's axis, a fillet's radius) work on it.
 
-Faces and edges keep their numbers, so a face or edge picked before is the same one after. The faces of one surface are taken together or not at all. A face given only by trims in its old surface's parameters (`.3dm`, IGES) is lifted to space edges first. Volume and area move by no more than the tolerance allows. Opening a file can do this for every body it hands out: the reader's open options take a recognize tolerance, off by default.
+Faces and edges keep their numbers, so a face or edge picked before is the same one after. The faces of one surface are taken together or not at all. A face given only by trims in its old surface's parameters (`.3dm`, IGES) is lifted to space edges first. Volume and area move by no more than the tolerance allows. Opening a file can do this for every body it hands out: the reader's open options take a recognize tolerance, off by default, and a `heal` pipeline — the JSON steps the kernel's `Solid.process` takes — run after it.
 
 `tolerance` `None`, NaN, infinite, zero or negative takes the default, `1e-6` of the body's extent; the report shows what was used. Not the file's declared tolerance: at a STEP file's usual 0.01, a fillet's blend reads as a torus and the body's area moves by parts in a thousand. In the browser the reader module's `Scene.recognized` returns the report only: recognise the body through the blacksmith module's `Solid.recognize`. A solid that cannot be read raises `BuildError`.
 
@@ -3472,6 +4255,16 @@ A new solid: this one declaring `absolute` (a length) and `angular` (radians) in
 solid.vertex_tolerance(point: Point3) -> float | None
 ```
 How loose this solid's vertex at `point` is, where its producer said (an OCCT `.brep` records one per vertex): the tolerance of the nearest recorded vertex within its own tolerance of `point`. None where none is recorded there.
+
+```python
+solid.reset_tolerances() -> Solid
+```
+A new solid: this one with every edge's and vertex's tolerance worked out from its geometry — ACIS's `api_update_tolerance`, SOLIDWORKS' `ResetEdgeTolerances`. An edge's is the worst of its `Solid.edge_deviations()` rows (how far its curve and its faces' trims part), a vertex's the largest of its edges' and of its gaps to their curve ends; an edge that meets its trims to rounding noise (1e-9 of the extent) is exact and records nothing. Read the result with `Solid.is_tolerant()` and `Solid.edge_tolerance()`.
+
+```python
+solid.is_tolerant(edge: 'Edge | int', threshold: float = 0.0) -> bool
+```
+Whether edge `edge` (the index `Solid.edge_rows` uses) carries a recorded tolerance above `threshold` — 0 or less: the solid's `effective_tolerance`. An edge with no record is exact. Recorded tolerances come from readers and repairs; `Solid.reset_tolerances()` works them out afresh. An edge past the end raises `BuildError`.
 
 ```python
 solid.push_pull(face: int | Iterable[int], distance: float, tolerance: 'float | None' = 0.05, progress: Progress = None) -> Solid
@@ -3520,7 +4313,7 @@ This solid with its flush faces merged: flat faces on one plane, facing one way 
 ```python
 solid.split(tool: 'Solid', tolerance: 'float | None' = 0.05, progress: Progress = None) -> list[Solid]
 ```
-This solid split by `tool` into bodies — returned as a list: a closed `tool` gives the parts outside it, then the parts inside; a flat sheet (a `Solid.face()`) splits by the whole plane it lies on. Each connected part is a body of its own, so a U cut across both arms is three. The new faces are pieces of the tool's, the colours carried over. A tool that does not cross the solid, or a curved sheet, raises `BuildError`. `tolerance` and `progress` as for `Solid.join()`.
+This solid split by `tool` into bodies — returned as a list: a closed `tool` gives the parts outside it, then the parts inside; a flat sheet (a `Solid.face()`) splits by the whole plane it lies on. Each connected part is a body of its own, so a U cut across both arms is three. The new faces are pieces of the tool's, the colours carried over. A tool that does not cross the solid, or a curved sheet (that is `Solid.split_by_sheet()`'s), raises `BuildError`. `tolerance` and `progress` as for `Solid.join()`.
 
 On a tracked solid each body's faces name this solid as operand 0 and the tool as 1, as the split made them ({{Solid.face_origins}}, {{Solid.history}}).
 
@@ -3535,6 +4328,26 @@ On a tracked solid each body's faces name this solid as operand 0: a face cut in
 solid.split_by_profile(profile: 'Profile', frame: FrameLike, tolerance: 'float | None' = 0.05, progress: Progress = None) -> list[Solid]
 ```
 This solid split by the closed `Profile` `profile` drawn on `frame`, pushed straight through it along the frame's z both ways — a split by a sketch profile: the bodies outside the profile first, then those inside. Where the plane lies along z does not matter, only the outline across it: a circle cores a sphere wherever it is drawn above it. The new faces are the profile's walls exactly. A profile that misses the solid, takes all of it or encloses nothing raises `BuildError`. `tolerance` and `progress` as for `Solid.join()`.
+
+```python
+solid.split_by_sheet(sheet: 'Solid', extend: bool = False, tolerance: 'float | None' = 0.0) -> list[Solid]
+```
+This solid split by the open `sheet` — flat or curved, one face or several joined — into every piece it cuts it into, returned as a list: the new faces are pieces of the sheet's, every new edge the exact crossing of the two surfaces, and faces keep the colours of the faces they are pieces of. With `extend` a one-face sheet is first run on past this solid — its surface continued past its edges, curvature-continuously — so a sheet that stops short still cuts through; without it a sheet that stops inside the solid cuts only where it goes all the way through. The pieces are checked closed and their volumes summed to the solid's. A body that is not closed, a tool that is not an open sheet, a sheet that cuts nothing through (it misses, only touches, or stops inside — the message says to pass `extend`), or a tool face lying on a face of the solid raises `BuildError`. `tolerance` 0: the inputs' effective tolerance.
+
+```python
+solid.split_faces_by_sheet(tool: 'Solid', tolerance: 'float | None' = 0.0) -> Solid
+```
+This body with its faces split where `tool` — an open sheet, flat or curved, or a closed body — crosses them, nothing taken away: still one body, closed if it was and its volume unchanged, with more faces, every new edge the exact crossing. A stretch the tool leaves hanging inside a face is not laid. Both pieces of a split face keep its colour and attributes; the first keeps its id. A tool that crosses no face all the way through, or a tool face lying on a face, raises `BuildError`.
+
+```python
+solid.split_faces_by_plane(plane: FrameLike, tolerance: 'float | None' = 0.0) -> Solid
+```
+This body with its faces split along the plane through `plane`'s origin square to its z (a `Frame`), nothing taken away — as `Solid.split_faces_by_sheet()`. A plane that crosses no face raises `BuildError`.
+
+```python
+solid.imprint_bodies(other: 'Solid', tolerance: 'float | None' = 0.0) -> tuple[Solid, Solid]
+```
+This body and `other` imprinted on each other, neither fused into the other: each one's faces split where the other crosses them, each still the body it was — closed if it was, its volume unchanged — the two with matching edges along every crossing, ready for a mesher or a contact model that wants them to agree. Solids and sheets alike. This body first, then `other`. Bodies that do not cross, or faces lying on one another, raises `BuildError`.
 
 ```python
 solid.lumps() -> list[Solid]
@@ -3561,6 +4374,11 @@ Faces `faces` drafted to `angle` (radians) against the pull direction `plane`'s 
 solid.draft_two_sided(faces: 'int | Iterable[int]', plane: FrameLike, above: float, below: float, tolerance: 'float | None' = None, progress: Progress = None) -> Solid
 ```
 Faces `faces` drafted both ways from the neutral plane `plane` — a parting line: above it (along its z) to `above` against `+z`, below it to `below` against `-z`, so for positive angles both halves narrow away from the plane; `above == below` is Fusion's symmetric draft. A face wholly on one side is drafted as `Solid.draft()` drafts it; otherwise the solid is split by the plane, each side drafted, and the halves joined back on their cut faces, the faces the plane cut in two made one again. The faces come back in the join's order, each keeping its colour, a drafted half its face's. What `Solid.draft()` refuses raises `BuildError` here too.
+
+```python
+solid.body_draft(edges: 'Iterable[Edge | int]', pull: Point3, above: float, below: float, tolerance: 'float | None' = None) -> Solid
+```
+The whole body drafted about a planar parting line — Onshape's `opBodyDraft`: the parting `edges` must lie in one plane square to `pull`; every wall — every face but the planes square to the pull — is turned about that plane, those above it (along `+pull`) to `above` against `+pull` and those below to `below` against `-pull` (radians), so for positive angles both sides narrow away from the parting line. A parting line round the body's bottom drafts every wall one way, to `above`. Walls may be planes, and cylinders and cones along the pull, as `Solid.draft_two_sided()` drafts them. No parting edges, an edge out of range, parting edges not in one plane square to the pull (a stepped or slanted parting line, which is not drafted), a pull zero or not finite, an angle outside (-pi/2, pi/2), or a wall that is a sphere, torus or free-form surface or a cylinder or cone across the pull (named by its face) raises `BuildError`.
 
 ```python
 solid.draft_angle_at(face: int, point: Point3, pull: Point3) -> DraftPoint
@@ -3643,6 +4461,31 @@ solid.sheet_chamfer(edges: 'Iterable[Edge | int]', distance: float, rule: 'Sheet
 Chamfers `distance` along both sides on thickness edges, laid into the flat pattern as `Solid.sheet_fillet()` lays its rounds. What it refuses raises `BuildError` here too.
 
 ```python
+solid.sheet_jog(face: int, line: 'tuple[Point3, Point3]', offset: float, rule: 'SheetRule', angle: float = 0.0, dimension: str = 'faces', fixed_length: bool = False, tolerance: 'float | None' = None) -> Solid
+```
+A jog — a Z offset in a wall — on the flat broad face `face` along the line through the two points `line`: the material beyond the line (away from the part's largest face) set `offset` off the wall, towards the side `face` looks to when positive, by two bends of the rule's radius turned `angle` (0: a right angle; at most a right angle) and back. `dimension` says what `offset` measures: `faces` (face to face), `inside` (the clear gap) or `overall` (outside to outside). `fixed_length` keeps the far end where it was (the flat grows by what the jog takes over its advance, `2a(R + KT) + L`); otherwise the flat keeps its length. A bend, a hole or a form in the jog, or an offset less than the two bends need, raises `BuildError`.
+
+```python
+solid.sheet_close_corners(rule: 'SheetRule', closure: str = 'butt', faces: 'Iterable[int]' = (), gap: float = 0.0, tolerance: 'float | None' = None) -> Solid
+```
+Closed corners: where two right-angle flanges off one wall meet square, each flange's wall runs on along its edge to meet the other — `closure` `butt` (each to the other's inner face, less `gap`), `overlap` (the first covers the other's end) or `underlap` (the second covers the first's); `gap` 0 is the rule's miter gap. With no `faces` every such corner is closed, else only the corners of the flanges whose broad faces are listed. The part stays sheet metal and lays flat. No corner to close, or a flange that carries further bends, raises `BuildError`.
+
+```python
+solid.sheet_form(face: int, point: 'Point3', direction: 'Point3', kind: str, rule: 'SheetRule', width: float, depth: float, length: float = 0.0, radius: float = 0.0, tolerance: 'float | None' = None) -> Solid
+```
+A formed feature from the library pressed into the flat broad face `face`, centred at `point`, its length along `direction`: `kind` `louvre` (a hood lanced along one long side), `dimple` (a spherical cap, `width` across), `emboss` (a rounded rectangle, `radius` its corners), `lance` (a bridge lanced along both sides, `radius` its legs' run, 0: the depth) or `rib` (a round bead along a straight run, its ends rounded). `depth` > 0 stands out of the face, < 0 into it. The blank keeps its material, so the part still unfolds: `FlatPattern.forms` lists each form's footprint. A size the sheet cannot make, or a form that crosses a bend, a hole, the outline or another form, raises `BuildError`.
+
+```python
+solid.sheet_gusset(face: int, at: float, rule: 'SheetRule', width: float, depth: float, draft: float = 0.0, rounded: bool = False, count: int = 1, spacing: float = 0.0, tolerance: 'float | None' = None) -> Solid
+```
+Stiffening gussets pressed across the bend whose face is `face` (either of its cylinders): the first `at` along the bend's line, then `count - 1` more every `spacing`. Each is `width` across its foot and pushes the bend's outside corner in by `depth`; its sides lean `draft` (radians), or with `rounded` its crest is a half-round of the width (and takes no draft). The part stays sheet metal: the flat pattern keeps the plain blank, `FlatPattern.forms` outlines each gusset across its bend zone, and the part refolds with them. A face that is not a bend's, a depth that does not push the bend in, a gusset past the bend's end, or one whose legs leave the walls, raises `BuildError`.
+
+```python
+solid.sheet_punch(face: int, tool: 'Solid', rule: 'SheetRule', removal: 'Iterable[int]' = (), tolerance: 'float | None' = None) -> Solid
+```
+A form punched into the flat broad face `face` by the tool body `tool`, standing on that face and pressing out of it (from either side of the sheet): the sheet takes the tool's shape at its thickness, and each of the tool's faces listed in `removal` is cut open. The blank keeps its material, so the part still unfolds and `FlatPattern.forms` lists the form as a `punch`; `FlatPattern.formed_body()` leaves it standing on the flat for a form that does not flatten. A tool that does not touch the face, a removal face out of range, or a form that crosses a bend or the outline, raises `BuildError`.
+
+```python
 solid.is_sheet_metal(tolerance: 'float | None' = None) -> bool
 ```
 Whether the body reads as sheet metal: two broad sides of constant thickness, flat faces and cylindrical bends, side faces one thickness wide.
@@ -3658,14 +4501,24 @@ solid.sheet_info(fixed_face: 'int | None' = None, tolerance: 'float | None' = No
 The body read as sheet metal from `fixed_face` (none: its largest flat broad face), as a `SheetInfo`: its thickness, the face it is laid from, and every bend as a `BendInfo`. A body that is not sheet metal raises `BuildError`.
 
 ```python
-solid.flat_pattern(fixed_face: int, rule: 'SheetRule', tolerance: 'float | None' = None) -> FlatPattern
+solid.flat_pattern(fixed_face: int, rule: 'SheetRule', tolerance: 'float | None' = None, bend_table: 'BendTable | None' = None, overrides: 'Iterable[tuple[int, str, float]]' = ()) -> FlatPattern
 ```
-The body unfolded from the flat broad face `fixed_face` under the rule, as a `FlatPattern`: every bend laid flat at its allowance `|angle| (R + K T)` — OCCT has no sheet metal; Fusion's and Inventor's Flat Pattern. A body that is not sheet metal, a face that is not a flat broad face, a rule thickness not the body's, or a flat that overlaps itself raises `BuildError`.
+The body unfolded from the flat broad face `fixed_face` under the rule, as a `FlatPattern`: every bend laid flat at its allowance `|angle| (R + K T)` — OCCT has no sheet metal; Fusion's and Inventor's Flat Pattern. With a `bend_table` (a `BendTable`; none: the rule's) each bend is laid at the table's allowance, deduction or K-factor for its thickness, radius and angle, and `overrides` (`(face, kind, value)`: either face of a bend, `allowance`, `deduction` or `k_factor`) set single bends' own. A body that is not sheet metal, a face that is not a flat broad face, a rule thickness not the body's, a flat that overlaps itself, a bend the table does not cover or a value that puts a bend's neutral layer outside the sheet raises `BuildError`.
 
 ```python
 Solid.fold_flat(profile: Profile, bends: 'Iterable[Bend]', rule: 'SheetRule', frame: 'FrameLike | None' = None, tolerance: 'float | None' = None) -> Solid
 ```
 A flat outline folded: `profile` under `frame` (none: the world's xy), each of `bends` (a `Bend`) a bend — a `FlatPattern`'s outline and fold bends, edited and folded again. A bend line that does not cross the outline, or two bends crossing, raises `BuildError`.
+
+```python
+solid.weld_bead(edge: int, size: float) -> tuple[Solid, float]
+```
+A cosmetic fillet weld along edge `edge`, a concave corner between two faces: a right triangle of leg `size` on each face swept along the edge (a line or a circle), and its length — SOLIDWORKS' weld bead. An edge that is not a concave corner of two faces, a curve neither a line nor a circle, or a size not positive raises `BuildError`.
+
+```python
+solid.coincidence_transform(other: 'Solid', tolerance: 'float | None' = None) -> Frame | None
+```
+The rigid motion carrying this body onto `other`, as a `Frame` (where the world's origin and axes go), or `None` when they are not the same body within `tolerance` (none: a millionth of the larger extent) — SOLIDWORKS' `GetCoincidenceTransform2`. Mass properties are compared first, then the bodies' vertices and edge midpoints registered; a mirror image is not the same body.
 
 ```python
 solid.unroll(faces: 'Iterable[int] | None' = None, curves: 'Iterable[NurbsCurve]' = (), points: 'Iterable[Point3]' = (), explode: bool = False, tolerance: 'float | None' = None) -> Unrolled
@@ -3689,22 +4542,77 @@ solid.region_solid(region: int) -> Solid
 ```
 Finite region `region` (an index into `Solid.regions()`) as a closed solid of its own — Rhino's `BrepRegion.BoundaryBrep`: the faces bounding it, each turned to point out of it, each keeping its colour. A `Solid.merge()`'s cells come out one at a time this way, ready for `Solid.mass()` and the booleans. A closed manifold unless the region touches itself along an edge. Region 0 (the infinite region) or a region past the count raises `BuildError`.
 
+```python
+Solid.fill_cells(bodies: 'Iterable[Solid]', points: 'Iterable[Point3] | None' = None, fuse: bool = False, tolerance: 'float | None' = 0.0) -> Solid
+```
+Solids from bounding sheets — OCCT's `BOPAlgo_MakerVolume`, Fusion's boundary fill with sheets as tools: `bodies` (sheets, and closed solids) cut through one another, each split along where the others meet it, and every closed cell their pieces bound built as a solid. `points` (x, y, z each; none, or empty, for every cell) picks the cells a point lies inside. The cells come side by side in one solid, in cell order, one lump each (`Solid.lumps()`), or — `fuse` — made one, the walls between the picked cells gone. Faces keep the colours and ids of the faces they are pieces of. Built on the exact route, free-form faces included; `tolerance` 0: the inputs' effective tolerance. No bodies, a body that is not a manifold, faces of two bodies lying on one another, bodies that bound no closed cell, or a point in no cell or on a wall raises `BuildError`.
+
+```python
+Solid.glue(solids: 'Iterable[Solid]', tolerance: 'float | None' = 0.0) -> Solid
+```
+`solids` glued into one solid with no boolean run — OCCT's `BOPAlgo_GlueFull` and `LocOpe_Gluer`: every whole face two of them share (the same surface and edges, facing opposite ways, within `tolerance`) dropped from both and its edges joined, every other face kept as it was, keeping its colour. The solids are trusted to touch nowhere else. Fewer than two solids, an open one, solids that share no whole face, a face shared only in part (`Solid.join()` imprints it), or a result that does not close raises `BuildError`.
+
+```python
+Solid.compound(solids: 'Iterable[Solid]') -> Solid
+```
+`solids` side by side as one solid, with no boolean run and nothing compared — OCCT's `TopoDS_Compound` and `BRep_Builder::MakeCompound`: disjoint, touching or overlapping, each keeps its faces, edges and colours, in the solids' order. Its bodies are its `Solid.lumps()` — one per connected body given, two touching face to face staying two — and its volume, area and box are the solids' sums and union. It shows as one item and writes as one: STEP one solid per body in one shape, OCCT `.brep` one solid per body under one compound; `Solid.open()` of a file of several bodies gives their compound. One solid gives a copy. No solids, or a wire body, raises `BuildError`.
+
+```python
+Solid.compsolid(solids: 'Iterable[Solid]', tolerance: 'float | None' = 0.0) -> Solid
+```
+`solids` as one compsolid — OCCT's `TopoDS_CompSolid`: a body whose cells are the solids, each whole face two of them share kept once as the wall between them, every other face as it was. Walk it with `Solid.cell_count()` and `Solid.cell()`; STEP writes it as one solid per cell, and `compsolid` makes the bodies read back one again. The verbs that need a manifold solid refuse it. Refused as `Solid.glue()` is.
+
+```python
+solid.cell_count() -> int
+```
+How many cells this body holds (its finite regions): 1 for an ordinary solid, one per solid of a `Solid.compsolid()`, one per cell of a `Solid.merge()`.
+
+```python
+solid.cell(index: int) -> Solid
+```
+Cell `index` (below `Solid.cell_count()`, in region order) as a closed solid of its own: the faces bounding it, each turned to point out of it and keeping its colour. An index past the count raises `BuildError`.
+
+```python
+solid.cells() -> list[Solid]
+```
+Every cell, as `Solid.cell()` for each index.
+
+```python
+solid.curves_boolean(curves: 'Iterable[NurbsCurve]', op: Literal['join', 'cut', 'common'] = 'common', tolerance: 'float | None' = 0.0) -> list[NurbsCurve]
+```
+The pieces of `curves` (edges, a wire's curves) against this closed solid, by OCCT's rules for a solid and an edge: `common` keeps the pieces inside or on the boundary, `cut` and `join` the pieces outside. Each piece is its curve between two crossings, exactly, the crossings on the faces. An open solid, no curves, an unknown `op`, or nothing kept raises `BuildError`.
+
+```python
+solid.make_periodic(period: Point3, first: Point3 = (0.0, 0.0, 0.0), tolerance: 'float | None' = 0.0) -> Solid
+```
+This solid made periodic — OCCT's `BOPAlgo_MakePeriodic`, trimmed: along x, y and z wherever `period` is above 0, trimmed to one period from `first`; a direction already within its period is not cut. Faces keep their colours. No period above 0, a negative one, an open solid, or a period that leaves nothing raises `BuildError`.
+
+```python
+solid.repeat(period: Point3, counts: 'tuple[int, int, int]', tolerance: 'float | None' = 0.0) -> Solid
+```
+`counts` copies of this solid along x, y and z (the copies in all, the original the first), copy `i` moved by `i` periods: glued where they share whole faces, side by side apart, joined where they overlap — OCCT's `XRepeat`, whose count is the copies added. A count of 0, a direction repeated with no period, or more than 4096 copies raises `BuildError`.
+
+```python
+Solid.boolean_many(targets: 'Iterable[Solid]', tools: 'Iterable[Solid]' = (), op: Literal['join', 'cut', 'common'] = 'join', tolerance: 'float | None' = 0.0) -> list[Solid]
+```
+`targets` combined with `tools` by `op` — join, cut or common — in one kernel call (ACIS's `api_unite`/`api_subtract` on lists, Fusion's participant bodies): a join is one body, every target and tool joined piece by piece (only bodies that come near each other meet in a boolean); a cut or a common one body per target, in order — a cut takes the tools whose boxes reach the target away at once (falling back to one tool at a time), a common keeps what the target shares with every tool. `tolerance` 0: each boolean at the effective tolerance of the bodies it reads, so a large body elsewhere in the list does not coarsen small ones. A body that fails is named in the error with every other failure (`target i: ...`), the bodies that came back freed; no targets, a cut or common with no tools, or an unknown `op` raises `BuildError`.
+
 #### Finishing
 
 ```python
-solid.edges: list[Edge]  (property)
+solid.edge_rows: list[Edge]  (property)
 ```
-The solid's edges as `Edge` values — what `Solid.fillet()` and `Solid.chamfer()` take. Copied; safe to keep.
+The solid's edges as `Edge` values, copied out: safe to keep, and the plain data to read a curve or its faces from. An edge's index in this list is its id in `Query.edges()` and what `Solid.fillet()` and `Solid.chamfer()` take; to pick edges by what they are, ask a query.
 
 ```python
 solid.fillet(edges: Iterable[Edge | int], radius: 'float | Sequence[float]', tolerance: 'float | None' = 1e-06, progress: Progress = None, radius_end: 'float | None' = None) -> Solid
 ```
-Round the given edges (`Edge` values or their indices) with `radius`. Exact: the blend faces are cylinders, tori and NURBS, and the neighbours are trimmed back onto them. A spline edge — the crease between two faces on NURBS surfaces, running from one free edge of the shell to another, as between a fender patch and a door patch — is rounded by a ball rolled along it, the two faces cut back to where it touches them, in a call of its own (not with straight or circular edges); `tolerance` is then the fillet surface's fit. `radius_end` (spline edges only) runs the radius linearly from `radius` to it in arc length along the edge. A spline edge ending where other shared edges meet, a closed one, or a varying radius on a straight or circular edge raises `BuildError`.
+Round the given edges (`Edge` values or their indices) with `radius`. Any manifold edge between planar, analytic or NURBS faces, with any edge curve, is rounded by a ball rolled along the faces' offsets: the fillet a NURBS within `tolerance`, the neighbours trimmed back onto it. An open edge's fillet ends against the one face at each end; a closed edge — a branch pipe's meet with its main, an oblique cut round a cone — runs round. Straight edges between planes, rims about their axis and spline creases between free edges keep their exact blends (cylinders, tori) and corners. `radius_end` runs the radius linearly from `radius` to it in arc length along one crease of edges. A radius too large for a face curving toward the ball, a ball rolling off a face narrower than the fillet, a crease turning from convex to concave, or a corner where an edge of a new kind (neither straight between planes nor a spline crease) meets other picked edges raises `BuildError`.
 
 ```python
 solid.fillet_law(edges: Iterable[Edge | int], law: 'Sequence[tuple[float, float]]', tolerance: 'float | None' = 1e-06) -> Solid
 ```
-Round a chain of spline edges (`Edge` values or their indices) with the radius following a law: `law` is the radius at stations along the chain, each `(share, radius)` — the share of the chain's arc length from its start, 0 to 1 — run through smoothly by a monotone cubic, so the radius never swings past its stations, and held flat before the first station and after the last. `[(0, 4), (1, 12)]` grows from 4 at one end to 12 at the other, as a car's shoulder fillet does. The edges must run end to end into one open chain, each running on tangent into the next; the chain runs the way the first edge's curve does. Where the faces either side change from one edge to the next they must meet smooth along a seam through the vertex between, and the fillets meet on one shared end there. `tolerance` is the fillet surfaces' fit. Straight or circular edges, a branching or closed chain, or edges meeting at an angle raises `BuildError`.
+Round a chain of edges (`Edge` values or their indices) with the radius following a law: `law` is the radius at stations along the chain, each `(share, radius)` — the share of the chain's arc length from its start, 0 to 1 — run through smoothly by a monotone cubic, so the radius never swings past its stations, and held flat before the first station and after the last. `[(0, 4), (1, 12)]` grows from 4 at one end to 12 at the other, as a car's shoulder fillet does. The edges must run end to end into one open chain, each running on tangent into the next; the chain runs the way the first edge's curve does. Where the faces either side change from one edge to the next they must meet smooth along a seam through the vertex between, and the fillets meet on one shared end there. The edges may be of any kind `Solid.fillet()` rounds: straight, circular, spline or any other curve between planar, analytic or NURBS faces. `tolerance` is the fillet surfaces' fit. A branching or closed chain, or edges meeting at an angle, raises `BuildError`.
 
 ```python
 solid.fillet_chord(edges: Iterable[Edge | int], chord: float, tolerance: 'float | None' = 1e-06) -> Solid
@@ -3712,9 +4620,14 @@ solid.fillet_chord(edges: Iterable[Edge | int], chord: float, tolerance: 'float 
 Round the given edges (`Edge` values or their indices) with a rolling ball sized so the chord between its rails — the straight line across the fillet from one face to the other — is `chord` long: Rhino's distance-between-rails rail type, Fusion's chord-length fillet. It reaches every edge `Solid.fillet()` reaches. Straight edges and partial arcs share one radius per call, so edges whose faces meet at different angles raises `BuildError` — round them in calls of their own; a whole rim takes its own radius; along a spline edge between NURBS faces the radius varies so the chord holds, and a crease that folds or flattens raises `BuildError`. A box's edge rounded by chord `c` is the fillet of `c/√2`. `tolerance` is the fillet surfaces' fit.
 
 ```python
-solid.fillet_asymmetric(edges: Iterable[Edge | int], face: int, distance: float, distance_other: float, tolerance: 'float | None' = 1e-06) -> Solid
+solid.fillet_shaped(edges: Iterable[Edge | int], radius: float, shape: str = 'circular', rho: float = 0.5, tolerance: 'float | None' = 1e-06) -> Solid
 ```
-Round the given edges (`Edge` values or their indices) with two set-backs: each edge is cut back `distance` along face `face` (an index; every edge must border it) and `distance_other` along its other face, and the section between is the exact conic tangent to both faces — an elliptic arc, the rolling-ball circle when the distances are equal (then it is `Solid.fillet()` at `d·tan(θ/2)`, Rhino's distance-from-edge rail type). Fusion's asymmetric fillet. Straight edges between planes, convex or concave, ending square or oblique against planes, joined end to end in a line, or two meeting at a convex corner with matching sections (a box's top rim, mitred). Circular edges and rims, spline edges, curved end faces, a chain running into a tangent arc and corners where the sections differ raises `BuildError`.
+`Solid.fillet()` at `radius` with the cross-section's shape chosen: `circular` (the default, the fillet itself), `conic` — the conic tangent to both faces where the circle would touch them, of `rho` strictly between 0 and 1: a parabola at 0.5, flatter below, fuller above — or `curvature`, a curvature-continuous (G2) section meeting each face at that face's own curvature, so the highlight runs on without a break. It reaches every edge `Solid.fillet()` reaches, the section rolled along the faces' offsets and fitted within `tolerance`. A `rho` outside (0, 1), an unknown shape, or anything the fillet itself refuses raises `BuildError`.
+
+```python
+solid.fillet_asymmetric(edges: Iterable[Edge | int], face: 'int | Query', distance: float, distance_other: float, tolerance: 'float | None' = 1e-06) -> Solid
+```
+Round the given edges (`Edge` values or their indices) with two set-backs: each edge is cut back `distance` along face `face` (an index; every edge must border it) and `distance_other` along its other face, and the section between is the exact conic tangent to both faces — an elliptic arc, the rolling-ball circle when the distances are equal (then it is `Solid.fillet()` at `d·tan(θ/2)`, Rhino's distance-from-edge rail type). Fusion's asymmetric fillet. Any edge `Solid.fillet()` rounds: the rails are walked across each face by the set-backs (distance along the face, square to the edge) and the conic spans them. Straight edges between planes may also join end to end in a line or meet two at a convex corner with matching sections (a box's top rim, mitred). Corners where the sections differ, or where an edge of another kind meets other picked edges, raises `BuildError`.
 
 ```python
 solid.fillet_full_round(side: int, centre: int, other_side: int, tolerance: 'float | None' = 1e-06) -> Solid
@@ -3729,12 +4642,34 @@ solid.fillet_rule(faces: Iterable[int], radius: float, between: Iterable[int] = 
 ```python
 solid.chamfer(edges: Iterable[Edge | int], distance: float, tolerance: 'float | None' = 1e-06) -> Solid
 ```
-A flat bevel instead of a round: each edge cut back `distance` along both its faces.
+A flat bevel instead of a round: each edge cut back `distance` along both its faces. Any edge `Solid.fillet()` rounds: on curved faces the rails are walked across each face, square to the edge, and the bevel spans them.
+
+```python
+solid.chamfer_two_distances(edges: Iterable[Edge | int], face: int, distance: float, distance_other: float, tolerance: 'float | None' = 1e-06) -> Solid
+```
+`Solid.chamfer()` with two set-backs: each edge cut back `distance` along face `face` (which every edge must border) and `distance_other` along its other face, the cut flat — a cone round a circular edge. Any edge `Solid.fillet()` rounds, convex or concave, a chain of tangent ones together; on curved faces the rails are walked across each face by the set-backs, square to the edge. Two chamfers meet at a corner in a mitre only with matching distances, three never; a vertex chamfer is refused. Equal distances are `Solid.chamfer()`. Anything refused raises `BuildError`.
+
+```python
+solid.chamfer_angle(edges: Iterable[Edge | int], face: int, distance: float, angle: float, tolerance: 'float | None' = 1e-06) -> Solid
+```
+`Solid.chamfer_two_distances()` by a distance and an angle: each edge cut back `distance` along face `face`, the bevel leaving that face at `angle` (radians, in (0, pi), measured inside the material); the other set-back comes from the faces' opening at the edge, so any edge `Solid.fillet()` rounds takes it. A bevel that would never meet the other face raises `BuildError`.
+
+```python
+solid.flip(faces: 'Iterable[int] | None' = None) -> Solid
+```
+A new solid: faces `faces` (indices) turned the other side out, each with its loops — every face when none is given: a sheet's normal flipped, some faces of it, or a solid turned inside out (which then measures as inverted). A face past the end, or one listed twice, raises `BuildError`.
 
 ```python
 solid.shell(thickness: float, open: Iterable[int] = (), tolerance: 'float | None' = 1e-06, progress: Progress = None) -> Solid
 ```
 Hollow the solid to walls `thickness` thick — inward for a positive thickness, outward (the solid becoming the cavity) for a negative one. The faces listed in `open` are removed so the hollow is reachable.
+
+```python
+solid.shell_varied(thickness: float, open: Iterable[int] = (), thicknesses: 'Mapping[int, float] | Iterable[tuple[int, float]]' = (), tolerance: 'float | None' = 1e-06, progress: Progress = None) -> Solid
+```
+Hollow the solid as `shell` does, but with walls of more than one thickness: face `faces[i]` gets a wall `thicknesses[i]` thick, every other face `thickness`. Each goes the same way as `thickness` and names a face that is not open, once. Neighbours of different thicknesses meet where their offsets meet; faces tangent along an edge (a fillet and the walls it rounds) must share one thickness, and a tangent chain given two raises `BuildError`.
+
+`thicknesses` is a `{face: thickness}` map, or (face, thickness) pairs; there is no separate `faces`.
 
 ```python
 solid.thicken(thickness: float, tolerance: 'float | None' = 1e-06, progress: Progress = None) -> Solid
@@ -3754,9 +4689,24 @@ Face `face` alone, as an open sheet moved `distance` along its outward normal (a
 #### Asking
 
 ```python
-solid.faces: int  (property)
+solid.face_count: int  (property)
 ```
 How many faces.
+
+```python
+solid.faces() -> Query
+```
+Every face, as a `Query` bound to this solid: `s.faces().planar().facing(Z).one()`. Ids are indices into the face list, `0` to `Solid.face_count` less one.
+
+```python
+solid.edges() -> Query
+```
+Every edge, as a `Query` bound to this solid; ids are the rows of `Solid.edge_rows`.
+
+```python
+solid.vertices() -> Query
+```
+Every vertex, as a `Query` bound to this solid; ids are the rows of its vertex table.
 
 ```python
 solid.face_kind(face: int) -> str
@@ -3764,19 +4714,14 @@ solid.face_kind(face: int) -> str
 A face's surface: `plane`, `cylinder`, `cone`, `sphere`, `torus`, `nurbs`, `revolution`, `extrusion` or `other`.
 
 ```python
-solid.select_face(selector: 'Selector') -> int
-```
-The index of the face a `Selector` picks.
-
-```python
 solid.face_frame(face: int) -> tuple[float, ...]
 ```
-The frame on a face: origin at its centre, z its outward normal, x world X laid onto the face (world Y on a face facing close to X) — `Frame.at()`'s rule, so the top of a box gets the XY plane's axes. What `Workplane.workplane()` moves onto.
+The frame on a face: origin at its centre, z its outward normal, x world X laid onto the face (world Y on a face facing close to X) — `Frame.at()`'s rule, so the top of a box gets the XY plane's axes: place the next primitive or profile on it to build on that face.
 
 ```python
 solid.bounds: tuple[tuple[float, float, float], tuple[float, float, float]]  (property)
 ```
-The axis-aligned box, at the same cost whatever the solid's size: its mesh at a thousandth of its own extent, in double, so the box is inside the exact one and short of it by at most that. Worked out once per solid, apart from the tessellation `Solid.mesh()` caches. `Solid.bounds_at()` is the box of the mesh at a tolerance you name.
+The exact axis-aligned box, in double, with no mesh: the extremes of its edges and curved faces themselves — tight, a cylinder of radius 3 boxes to exactly 3 either side (a body whose curved-face trims cannot be drawn falls back to its mesh at a thousandth of its own extent). Worked out once per solid, apart from the tessellation `Solid.mesh()` caches. `Solid.bounds_at()` is the box of the mesh at a tolerance you name.
 
 ```python
 solid.bounds_at(tolerance: 'float | None') -> tuple[tuple[float, float, float], tuple[float, float, float]]
@@ -3814,14 +4759,24 @@ solid.oriented_box(accuracy: float = 0.0) -> OrientedBox
 This closed solid's box on its principal axes, as an `OrientedBox`. The axes are the inertia's, so the box is tight along a clear long direction but not the minimal box in general; where two moments are equal (a cube, a cylinder about its axis) any axes in that plane are as principal as the others, so which come back is a free choice. The half-extents are grown by the tolerance the measurement settled on, so they hold the body and may exceed its own extent by about that much. It costs as much as `Solid.mass()` at the same `accuracy`, because the axes come from the same inertia: tens of seconds at 1e-7 on a free-form body read from a file. `accuracy` is relative, and 0 or less asks for the box's own default, 1e-5 — not `measure.default_accuracy` — because a finer one buys little box: the half-extents are grown by the diagonal times the larger of `accuracy` and a sixteenth of the integration's tolerance, which starts at 5e-4 of the diagonal, so a body that settles at once (planes, cylinders, cones) is grown by about 3.1e-5 of its diagonal however fine the accuracy. A coarser `accuracy` (1e-3, say) is the fast route. An open body has no oriented box, and an accuracy that is NaN or infinite raises `BuildError`.
 
 ```python
+solid.minimal_box(accuracy: float = 0.0) -> OrientedBox
+```
+The box of least volume found holding this body, in any orientation, as an `OrientedBox` — OCCT's optimal `Bnd_OBB`, Rhino's `Box`, Fusion's minimum oriented box: axes largest extent first, right-handed, the volume `8 hx hy hz`. Searched on the convex hull of a sample meshed at a share `accuracy` of the diagonal (0 or less: 1e-4), and grown by that much: every hull face normal with the least rectangle across it (rotating calipers), and the principal axes, the best refined by small rotations. A numerical optimum, not a proof: exact when the minimal box has a face flush with a face of the hull (boxes, prisms, cylinders, most machined parts), else a local optimum near the best such box, and never larger than the box on the hull's principal axes. Open bodies too. An accuracy that is NaN, infinite or 1 or more raises `BuildError`.
+
+```python
+solid.wrapped(offset: float = 0.0, tolerance: 'float | None' = None, planes: 'Iterable[tuple[Point3, Point3]] | None' = None) -> Solid
+```
+This solid's `wrap`: the convex solid around it, its faces `offset` out, split by `planes` first.
+
+```python
 solid.edge_length(edge: 'Edge | int', accuracy: float = 0.0) -> Length
 ```
-The length of one edge over its own range, as a `Length`: `edge` is the index `Solid.edges` uses (Python also takes the `Edge` itself), and `accuracy` the relative accuracy, 0 asking for `measure.default_accuracy`. An edge past the end, or one with no curve to measure, raises `BuildError`. A body whose trims are 2D-only (Rhino `.3dm`, IGES entity 144) has no fillet-table edges at all, so this cannot be asked of it.
+The length of one edge over its own range, as a `Length`: `edge` is the index `Solid.edge_rows` uses (Python also takes the `Edge` itself), and `accuracy` the relative accuracy, 0 asking for `measure.default_accuracy`. An edge past the end, or one with no curve to measure, raises `BuildError`. A body whose trims are 2D-only (Rhino `.3dm`, IGES entity 144) has no fillet-table edges at all, so this cannot be asked of it.
 
 ```python
 solid.edge_point_at_length(edge: 'Edge | int', s: float, accuracy: float = 0.0) -> At
 ```
-The point at arc length `s` along one edge, as an `At`: `s` is absolute, measured from the start of the edge's own range (the `t0` of its `Edge.curve`), and lies in `[0, length]` — past either end by no more than the length's own error is that end, further raises `BuildError`. `edge` is the index `Solid.edges` uses (Python also takes the `Edge` itself); `accuracy` is relative, 0 or less asking for `measure.default_accuracy`. The sample's `segment` is empty on an edge. An edge past the end or with no exact curve, or an accuracy NaN, infinite or 1 or more, raises `BuildError`.
+The point at arc length `s` along one edge, as an `At`: `s` is absolute, measured from the start of the edge's own range (the `t0` of its `Edge.curve`), and lies in `[0, length]` — past either end by no more than the length's own error is that end, further raises `BuildError`. `edge` is the index `Solid.edge_rows` uses (Python also takes the `Edge` itself); `accuracy` is relative, 0 or less asking for `measure.default_accuracy`. The sample's `segment` is empty on an edge. An edge past the end or with no exact curve, or an accuracy NaN, infinite or 1 or more, raises `BuildError`.
 
 ```python
 solid.edge_divide_by_count(edge: 'Edge | int', n: int, accuracy: float = 0.0) -> list[At]
@@ -3842,6 +4797,31 @@ A sheet lofted through `sections` (`NurbsCurve`s): one face on one NURBS surface
 Solid.sweep_rail(rail: 'NurbsCurve', sections: 'Iterable[NurbsCurve]', frame: str = 'rmf', up: 'Point3 | None' = None, tolerance: 'float | None' = 0.001) -> Solid
 ```
 A sheet of `sections` swept along `rail`: each section carried by the rail's frame from the rail point nearest its centre, the sections between blended by their place along the rail. `frame="rmf"` turns the sections no more than the rail makes them (rotation-minimising); `"fixed"` keeps `up` upright, as a sweep along a car's side does. Fitted through enough stations to lie within `tolerance` of that definition; `Solid.sheet_error` says how close it came.
+
+```python
+Solid.rail_revolve(profile: 'NurbsCurve', rail: 'NurbsCurve', axis, scale_height: bool = False, solid: bool = False) -> Solid
+```
+The surface of `NurbsSurface.rail_revolve()` as a one-face sheet, or with `solid` `True` a closed body: the profile must then be closed, and a rail that is not closed is capped by a plane at each end. Refused as that call is, and (`solid`) for an open profile raises `BuildError`.
+
+```python
+Solid.sweep_along(rail: 'NurbsCurve', sections: 'Iterable[NurbsCurve]', guide: 'NurbsCurve | None' = None, *, frame='corrected_frenet', up=None, curvilinear=None, guide_scaling=None, twist=None, scale=None, taper=None, blend='linear', solid=None, tolerance=0.001) -> Solid
+```
+`sections` swept along `rail` by a trihedron law, as OCCT's pipe shell sweeps: each section carried from the rail point nearest its centre, turned by a twist law and scaled by a scale law, the sections between blended linearly or (`blend="smooth"`) smoothly. `frame`: `"corrected_frenet"` (rotation-minimising), `"frenet"` (a straight stretch of rail raises `BuildError`), `"fixed"`, `"binormal"` (keeping `up`), `"spine"` (the normal toward `guide`, matched by length unless `curvilinear` is false) or `"guide"` (the normal toward where the rail's normal plane crosses `guide`, the sections scaled to it by `guide_scaling` `"scale"` or stretched by `"stretch"`). `twist` is radians by the rail's end or a law — `{"law": "constant" | "linear" | "s" | "interpolated", ...}` over the fraction of the rail's length, its values radians — and `scale` likewise; `taper` leans the rim out by radians instead. A closed solid where the sections close and both ends are plane curves (`solid` unset), else the swept sheet; `solid` true refuses what cannot close. Fitted within `tolerance` (`Solid.sheet_error`).
+
+```python
+Solid.pipe_along(rail: 'NurbsCurve', radius: float, thickness: float = 0.0, *, section='circle', caps='flat', frame='corrected_frenet', up=None, twist=None, scale=None, taper=None, tolerance=0.001) -> Solid
+```
+A pipe along `rail`, as OCCT's pipe and Rhino's thick pipe make one: a circle of `radius` (`section` `"square"` or `"triangle"`, their sides `radius` from the rail), hollow with walls `thickness` thick where above zero. Flat caps make a solid (`caps="none"` leaves a solid pipe's open wall; a hollow one needs its caps); a closed rail makes a ring with no caps. `frame`, `up`, `twist`, `scale` and `taper` as `Solid.sweep_along()`, but no spine or guide. A thickness of the radius or more raises `BuildError`. Fitted within `tolerance` (`Solid.sheet_error`).
+
+```python
+Solid.loft_along(sections: 'Iterable[NurbsCurve]', rails: 'Iterable[NurbsCurve]' = (), centreline: 'NurbsCurve | None' = None, *, degree=3, closed=False, start='free', end='free', solid=None, tolerance=0.001) -> Solid
+```
+`sections` lofted, as OCCT's through-sections and Fusion's loft make one: ruled (`degree` 1) or smooth, `closed` back to the first section. `rails` steer it — each must touch every section within `tolerance`, the loft passing through them — or a `centreline` does, the loft's centre following it. `start` and `end` set the ends: `"free"`, `"normal"` (square to the section), a `direction`, or a `point` the loft runs to (sharp, or `tangent` smooth square to its `axis`); each takes a `weight`. A closed solid where the sections close and each end is a plane curve or a point (`solid` unset), else the lofted sheet. `Solid.sheet_error` is the steered fit's error (0 unsteered). A rail missing a section, by how far, raises `BuildError`.
+
+```python
+Solid.varsweep(path: 'NurbsCurve', section: 'str | Sketch', guides: 'Iterable[NurbsCurve]' = (), *, guide_points=None, frame='corrected_frenet', up=None, x_axis=None, stations=None, solid=None, tolerance=0.001) -> Solid
+```
+A variational sweep: the section sketch — a `Sketch` or its JSON — drawn in the plane square to `path` (its origin on the path, its x axis along the frame's first normal, or along `x_axis` at the path's start) and solved again at every station along it. Its dimensions' `"=expressions"` read `s`, the fraction of the path's length travelled, and `distance`, the length travelled, so a dimension can follow any law along the path; guide `i` pins the sketch point `guide_points[i]` where it crosses the station's plane, and the rest of the section is solved around it. `frame`: `"corrected_frenet"`, `"frenet"`, `"fixed"` or `"binormal"` (keeping `up`). Each station is solved from its neighbour's solution, and the skin takes stations until every midway section lies within `tolerance` (`Solid.sheet_error`); `stations` sets the fewest. One closed loop, with any holes inside it, makes a closed solid; one open chain a sheet. A station whose solve fails, whose loops change, whose section jumps to another solution, or that a guide misses raises `BuildError`, naming its `s`.
 
 ```python
 Solid.sweep_two_rails(rail_a: 'NurbsCurve', rail_b: 'NurbsCurve', sections: 'Iterable[NurbsCurve]', tolerance: 'float | None' = 0.001) -> Solid
@@ -3904,6 +4884,21 @@ solid.edge_inner_point(edge: 'Edge | int') -> EdgePoint
 A point on edge `edge`: its curve at the middle of its range (a whole circle half a turn from its start), as an `EdgePoint` — Fusion's `pointOnEdge`. An edge out of range raises `BuildError`.
 
 ```python
+solid.face_area(face: int, accuracy: float = 0.0) -> FaceArea
+```
+Face `face`'s exact area to the relative `accuracy` (0 asks for the default), as a `FaceArea` — Onshape's `evArea`, SOLIDWORKS's `IFace2.GetArea`, Fusion's `BRepFace.area`: the face taken out alone and measured as `Solid.mass()` measures a body, so the faces' areas add up to the body's within their errors. Not `Solid.face_size()` (the face's flattened width and height), and not the display mesh's area. A face out of range, or an accuracy not finite, raises `BuildError`.
+
+```python
+solid.faces_mass(faces: Iterable[int], accuracy: float = 0.0) -> AreaMass
+```
+The faces `faces` as one thin shell of unit areal density, to the relative `accuracy` (0 asks for the default), as an `AreaMass` — NX's `CreateMeasureFaceBuilder`, SOLIDWORKS's mass properties of selected faces, OpenCascade's `BRepGProp::SurfaceProperties` over a face set: area, centroid, inertia about the centroid, principal moments, axes and radii of gyration, each beside a bound on its error. The faces are taken out as one sheet and measured as `Solid.mass()` measures a body, so their senses do not matter and they need not close. No faces, a face out of range or named twice, or an accuracy not finite, raises `BuildError`.
+
+```python
+solid.edges_mass(edges: 'Iterable[Edge | int]', accuracy: float = 0.0) -> LengthMass
+```
+The edges `edges` as one wire of unit length density, each over its own range, to the relative `accuracy` (0 asks for the default), as a `LengthMass` — the figures `NurbsCurve.mass()` gives a curve, for a set of edges. No edges, an edge out of range, named twice or with no exact curve, or an accuracy not finite, raises `BuildError`.
+
+```python
 solid.face_size(face: int) -> tuple[float, float]
 ```
 The width and height of the rectangle face `face` would flatten to — Rhino's `GetSurfaceSize`: over the uv box its trims span, the longest of five `u`-isocurves and the longest of five `v`-isocurves. A face out of range raises `BuildError`.
@@ -3916,17 +4911,17 @@ How edge `edge`'s two faces meet along it, at `samples` points (16 at fewest), a
 ```python
 solid.edges_convexity(angular_tolerance: 'float | None' = None) -> list[str]
 ```
-Every edge's convexity kind (as `Solid.edge_convexity()`'s, at 16 samples), in the order of `Solid.edges`.
+Every edge's convexity kind (as `Solid.edge_convexity()`'s, at 16 samples), in the order of `Solid.edge_rows`.
 
 ```python
-solid.concave_edges(angular_tolerance: 'float | None' = None) -> list[int]
+solid.edge_convexity_at(edge: 'Edge | int', t: float, angular_tolerance: 'float | None' = None) -> tuple[str, float]
 ```
-The indices of the edges whose faces meet concave all along — Fusion's `concaveEdges`.
+How edge `edge`'s faces meet at parameter `t` of its curve's range (`t0` to `t1` of the edge's `Edge.curve`): the kind — `"smooth"` (within `angular_tolerance` of tangent), `"convex"`, `"concave"` or `"open"` (not between two faces), as `Solid.edge_convexity()` words them — and the signed turn between the faces' normals there, in radians, positive convex. `angular_tolerance` left out (or 0) is the angle the solid declares. An edge out of range, a `t` outside the range, a bad angular tolerance or an edge whose faces' sides cannot be told raises `BuildError`.
 
 ```python
-solid.convex_edges(angular_tolerance: 'float | None' = None) -> list[int]
+solid.edge_is_smooth_manifold(edge: 'Edge | int', angular_tolerance: 'float | None' = None) -> bool
 ```
-The indices of the edges whose faces meet convex all along — Fusion's `convexEdges`.
+Whether edge `edge` is a smooth manifold edge: between exactly two faces (or a face's own seam) and smooth all along at `angular_tolerance` (left out, or 0, the angle the solid declares). An edge out of range or a bad angular tolerance raises `BuildError`.
 
 ```python
 solid.tangent_faces(face: int, angular_tolerance: 'float | None' = None) -> list[int]
@@ -3954,6 +4949,36 @@ solid.face_minimum_radius(face: int, samples: int = 16) -> MinimumRadius
 Face `face`'s smallest radius of curvature, `1 / max(|k1|, |k2|)`, as a `MinimumRadius`: a plane infinite, a cylinder or a sphere its radius, a cone and a torus in closed form over the face's trims, any other face on a grid of `samples` steps each way (16 at fewest) polished at its tightest — Fusion's `MinimumRadiusAnalyses`. A face out of range raises `BuildError`.
 
 ```python
+solid.face_curvature_at(face: int, point: Point3) -> FaceCurvature
+```
+Face `face`'s curvature at its nearest point to `point`, as a `FaceCurvature`: exact, from the face's own surface — a plane, a quadric or a NURBS read in closed form or from its basis, a swept surface's derivatives differenced — never from a mesh; a parametric pole (a sphere's) read just beside it. The curvatures are signed positive where the face bends away from its outward normal. A face out of range, or a point where the face has no normal (an apex), raises `BuildError`.
+
+```python
+solid.face_curvature_map(face: int, samples: int = 32) -> FaceCurvatureMap
+```
+Face `face`'s curvature over all of it, as a `FaceCurvatureMap` — Fusion's curvature map, NX's face curvature analysis, as numbers: a `samples` x `samples` grid over the uv box the face's trims span, each sample inside the trims read exactly as `Solid.face_curvature_at()` reads it. A face out of range, or one where no sample has a normal, raises `BuildError`.
+
+```python
+solid.face_slope(face: int, direction: Point3, samples: int = 32) -> FaceSlope
+```
+Face `face`'s slope against `direction`, as a `FaceSlope`: the angle between its outward normal and the direction (0 facing along it, pi/2 standing square to it) over a `samples` x `samples` grid — NX's slope analysis. A direction with no length raises `BuildError`.
+
+```python
+solid.points_deviation(face: int, points: 'Iterable[Point3]', tolerance: 'float | None' = None) -> FaceDeviation
+```
+How far `points` stand off face `face`, as a `FaceDeviation` — NX's deviation gauge: each point measured to its nearest point of the trimmed face, signed by the face's outward normal (positive outside), and counted within `tolerance` (`None` or 0: the solid's effective tolerance). No points, or a point not finite, raises `BuildError`.
+
+```python
+solid.faces_deviation(face: int, other: 'Solid', other_face: int, samples: int = 32, tolerance: 'float | None' = None) -> FaceDeviation
+```
+How far face `face` stands off `other`'s face `other_face`, as a `FaceDeviation`: a `samples` x `samples` grid of the first face measured to the second as `Solid.points_deviation()` measures, and the largest angle between their outward normals there.
+
+```python
+solid.face_tangent_plane_at_edge(face: int, edge: 'Edge | int', t: float = 0.5) -> EdgeTangentPlane
+```
+Face `face`'s tangent plane at `t` (0 to 1) along its edge `edge`, as an `EdgeTangentPlane` — Onshape's `evFaceTangentPlaneAtEdge`: the edge's point, the face's outward normal, the edge's tangent and the direction into the face. An edge that does not bound the face raises `BuildError`.
+
+```python
 solid.match(side: str, other: 'Solid', other_side: str, level: int = 2, face: int = 0, other_face: int = 0) -> Solid
 ```
 Face `face` as a sheet of its own, its side `side` bent to meet `other`'s `other_side` at G`level`: 0 onto the other side, 1 into its tangent plane, 2 with its curvature too. The opposite side stays where it was; the face is refined across the edge first if it has too few rows. Both faces non-rational NURBS: a rational one, or a level outside 0 to 2, raises `BuildError`.
@@ -3974,9 +4999,29 @@ Solid.n_sided_patch(boundaries: 'Iterable[Any]', bulge: float = 1.0, tolerance: 
 The sheet filling a hole of three or more sides — where several character lines meet, which four-sided patches cannot close: N four-sided NURBS faces round a central point, one per corner, meeting each other at G1 or G2. Each of `boundaries`, in order round the hole and either way round, is a sheet's side met at G2, `(sheet, side)`; `(sheet, side, level)` with `level` 0, 1 or 2; a dict with `sheet`, `side` and any of `level`, `face` and `range` (`(from, to)` of the side's parameter: `(0, 1)` the whole side, `(1, 0)` the whole side backwards); or a `NurbsCurve`, met at G0. A side is `"u0"`, `"u1"`, `"v0"` or `"v1"`. The boundaries must meet end to end within `tolerance`; `bulge` scales how far the patch leaves each neighbour along its own tangent. Face `i` meets boundary `i`'s second half along its `"v0"` side and boundary `i + 1`'s first half along its `"u1"`, so `Solid.continuity()` measures each neighbour; `Solid.patch_report` holds the worst of them. It joins its neighbours with `Solid.join_sheets()`. Fewer than three boundaries, ends that do not meet, two boundaries running on tangent through a corner, or a rational boundary raises `BuildError`.
 
 ```python
+Solid.n_sided_patch_guided(boundaries: 'Iterable[Any]', guides: 'Iterable[NurbsCurve]' = (), points: 'Iterable[Point3]' = (), bulge: float = 1.0, tolerance: 'float | None' = 0.01) -> Solid
+```
+`Solid.n_sided_patch()` passing through interior `guides` (`NurbsCurve`s) and `points` too — Fusion's patch with interior rails and points, Onshape's fill with guides: the patch is solved, each guide sample's foot found on it, and solved again through the feet, each boundary still met at its level. The `PatchReport`'s `guides` is the largest distance from the guides to the patch. A guide curve that is not valid or a point not finite raises `BuildError`.
+
+```python
+Solid.loft_matched(sections: 'Iterable[NurbsCurve]', start: 'Any' = None, end: 'Any' = None, degree: int = 3) -> Solid
+```
+The sheet lofted through `sections` (as `Solid.loft_curves()`, `degree` across them) with its first section meeting `start`'s face and its last `end`'s at G0, G1 or G2 — Onshape's loft with `MATCH_TANGENT` / `MATCH_CURVATURE`, NX's through curves with continuity to faces. Each end is free, or a face of a body and a level (and a weight: how fast the loft leaves the face, 1 as it would unmatched); the end sections lie on their faces, the faces may be any kind of surface, and the loft still passes every section. `Solid.match_report` gives each end's `Continuity` against its face. A face out of range, a level above 2 or a rational section at a matched end raises `BuildError`.
+
+```python
+Solid.network_surface_matched(u_curves: 'Iterable[NurbsCurve]', v_curves: 'Iterable[NurbsCurve]', sides: 'Iterable[Any]' = (), tolerance: 'float | None' = 0.001) -> Solid
+```
+`Solid.network_surface()` with its four boundary curves meeting faces at G0, G1 or G2 — NX's through curve mesh: `sides` in the order the first `u` curve, the last `u` curve, the first `v` curve, the last `v` curve, each free or a face match as `Solid.loft_matched()` takes one. Each matched side is bent the least that meets its face, the curves across kept; `Solid.sheet_error` is the largest distance from the sheet to every curve and `Solid.match_report` each side's `Continuity` against its face.
+
+```python
 solid.patch_report  (attribute)
 ```
 On a sheet from `Solid.n_sided_patch()`, the `PatchReport` of how well it meets; `None` on every other solid.
+
+```python
+solid.match_report  (attribute)
+```
+On a sheet from `Solid.loft_matched()` (two: start, end) or `Solid.network_surface_matched()` (four sides), each matched end's `Continuity` against its face — the gap, the angle between the tangent planes and the normal-curvature jump; all zero where free. `None` on every other solid.
 
 ```python
 solid.sheet_error  (attribute)
@@ -3987,6 +5032,11 @@ On a sheet from `Solid.sweep_rail()`, `Solid.sweep_two_rails()`, `Solid.edge_sur
 solid.contains(point: Point3, tolerance: 'float | None' = 0.05) -> str
 ```
 Where `point` is relative to this closed solid: inside, outside, or on, within `tolerance` of its boundary — absolute, in model units (0.05 by default). The body is meshed on every call; for more than a few points build a `Solid.classifier()` once. An open body, a point not finite, or a tolerance not positive and finite raises `BuildError`.
+
+```python
+solid.point_inside(tolerance: 'float | None' = None) -> tuple[float, float, float]
+```
+A point strictly inside this closed solid (Rhino's `Brep.GetPointInside`): a ray shot inward from a point inside one of its faces, the midpoint to its next hit, kept where the solid classifies it inside at `tolerance` (`None`: the effective tolerance). A body where no face gives one (an open body) raises `BuildError`.
 
 ```python
 solid.classifier(tolerance: 'float | None' = 0.05) -> Classifier
@@ -4014,6 +5064,16 @@ solid.curve_closest_points(curve: 'NurbsCurve', max_distance: 'float | None' = N
 The nearest points of `curve` and this solid's boundary, as a `CurveBodyFoot`, or `None` where the body lies beyond `max_distance` (none, NaN or infinite: no limit). Where the curve passes through the boundary the answer is a `crossing`, `distance` exactly 0, at the earliest crossing in `t`. `tolerance` — absolute, in model units; none, 0 or NaN is unset, which the tolerance policy resolves to the solid's effective tolerance — sizes the march along the curve and the mesh search: a `refined` false answer is within `[d - 2/3 tolerance, d + tolerance]` of the true distance `d`. The body is meshed on every call; for more than a few curves build a `Solid.projector()` once and ask `Projector.curve_closest_points()`. A negative `max_distance`, a negative or infinite tolerance, a body that meshes to nothing, or a curve too long for the tolerance raises `BuildError`.
 
 ```python
+solid.curve_hits(curve: 'NurbsCurve', tolerance: 'float | None' = None, face: 'int | None' = None) -> list[FaceHit]
+```
+Where `curve` meets this solid's faces within `tolerance` (Rhino's `Intersection.CurveBrep`; with `face` only that face, `CurveBrepFace`; OCCT's `IntCurvesFace_ShapeIntersector`), in order along the curve, one `FaceHit` each: crossings, touches and overlaps (the curve along a face; its overlap curve is the curve trimmed to `t0 .. t1`). Each face is the exact distance to the trimmed face, no mesh: a stretch of the curve is dropped only where its Bezier hull proves it farther than `tolerance`. A crossing through an edge two faces share is one hit, on the lower face. `tolerance` `None` is the solid's effective tolerance. A face past the solid's or an invalid curve raises `BuildError`.
+
+```python
+solid.ray_hits(origin: Point3, direction: Point3, tolerance: 'float | None' = None) -> list[FaceHit]
+```
+Where the ray from `origin` along `direction` meets this solid's faces, in order along it (FeatureScript's `evRaycast`, Fusion's `findBRepUsingRay`), one `FaceHit` each with `t` the ray's parameter in units of `direction`'s length — `Solid.curve_hits()` on the ray. A direction with no length raises `BuildError`.
+
+```python
 solid.triangle_mesh(tolerance: 'float | None' = None) -> TriangleMesh
 ```
 This solid's **measuring** tessellation as a `TriangleMesh`: the mesh the measuring queries search, within a third of `tolerance` of the surface — finer than the display mesh `Solid.mesh()` gives at the same tolerance. Answers against it are exact for the mesh, not for the body. `tolerance` — absolute, in model units; none, 0 or NaN is unset, which the tolerance policy resolves to the solid's effective tolerance. The mesh is a copy: it answers on after this solid is closed. A negative or infinite tolerance, or a body that meshes to nothing, raises `BuildError`.
@@ -4031,7 +5091,179 @@ The nearest point to `p` of face `face` alone, inside its trims or on its bounda
 ```python
 solid.edge_closest_point(edge: 'Edge | int', p: Point3) -> tuple[float, tuple[float, float, float], float]
 ```
-The nearest point to `p` of one edge, on its own curve over its range: `(t, point, distance)`, `t` the curve's parameter as `Edge.curve` and `Solid.edge_point_at_length()` use it. `edge` is the index `Solid.edges` uses — a `PointFoot`'s `edge` (Python also takes the `Edge` itself). Exact, with no mesh. An edge past the end, one with no exact curve, or a point not finite raises `BuildError`.
+The nearest point to `p` of one edge, on its own curve over its range: `(t, point, distance)`, `t` the curve's parameter as `Edge.curve` and `Solid.edge_point_at_length()` use it. `edge` is the index `Solid.edge_rows` uses — a `PointFoot`'s `edge` (Python also takes the `Edge` itself). Exact, with no mesh. An edge past the end, one with no exact curve, or a point not finite raises `BuildError`.
+
+```python
+solid.face_geometry(face: int) -> Surface
+```
+Face `face`'s surface as data, a `Surface` (Fusion's `BRepFace.geometry`, Revit's `CylindricalSurface`, `ConicalSurface`, `RevolvedSurface`): its kind and the numbers that define it exactly — a plane's frame, a cylinder's axis and radius, a cone's half-angle, a sphere's centre, a torus's radii, a revolution's or an extrusion's profile — and whether the face is reversed against it. A NURBS face carries its `NurbsSurface` (`Solid.face_surface()`'s). A face out of range or with no surface raises `BuildError`.
+
+```python
+solid.entity_distance(kind_a: 'str | int', index_a: int, other: 'Solid', kind_b: 'str | int', index_b: int, tolerance: 'float | None' = None) -> EntityDistance
+```
+The least distance between one chosen entity of this solid and one of `other` — this solid again for two of its own (Fusion's `measureMinimumDistance`, FeatureScript's `evDistance`, SOLIDWORKS' `IMeasure.Distance`, ACIS's `api_entity_entity_distance`) — as an `EntityDistance`. Each side is a kind, `"body"`, `"face"`, `"edge"` or `"vertex"`, and its index (a face's row, an edge's as `Solid.edge_rows` numbers them, a vertex's; ignored for a body). Exact for a vertex against a face or an edge and for two edges; for a face or a body the search is seeded on the meshes at `tolerance` (`None`: the effective tolerance) and refined on the faces, `error` bounding how far the distance may lie above the true one. An index out of range, an unknown kind or a tolerance not finite raises `BuildError`.
+
+```python
+solid.frame_at_angle(edge: 'Edge | int', angle: float, face: 'int | None' = None) -> Frame
+```
+The plane through straight edge `edge` at `angle` (radians) to the plane of flat face `face` (`None`: the first flat face on the edge), turned about the edge by the right-hand rule; 0 is the face's own plane (Fusion's `AtAngleDefinition`, SOLIDWORKS' angle reference plane). Origin the edge's start, x along it. A curved edge, a face that is not flat or an edge off its plane raises `BuildError`.
+
+```python
+solid.frame_tangent(face: int, point: Point3) -> Frame
+```
+The plane tangent to face `face` where it comes nearest `point`: origin there, z the face's outward normal (Fusion's `TangentAtPointDefinition`). Any face kind. A face out of range or a point not finite raises `BuildError`.
+
+```python
+solid.frame_through_edges(edge_a: 'Edge | int', edge_b: 'Edge | int') -> Frame
+```
+The plane through straight edges `edge_a` and `edge_b`, crossing or parallel (Fusion's `TwoEdgesDefinition`): origin `edge_a`'s start, x along it. Curved edges, two edges on one line or skew edges raises `BuildError`.
+
+```python
+solid.frame_normal_to_edge(edge: 'Edge | int', length: float) -> Frame
+```
+The plane square to edge `edge` at `length` along it from its start: origin there, z the edge's tangent (NX's datum plane on a curve, SOLIDWORKS' normal-to-curve plane). A length off the edge raises `BuildError`.
+
+```python
+solid.axis_of_face(face: int) -> Ray
+```
+The axis of a cylindrical, conical, toroidal or revolved face, as a `Ray`: a point on it and its unit direction. Any other kind raises `BuildError`.
+
+```python
+solid.axis_of_edge(edge: 'Edge | int') -> Ray
+```
+A straight edge's line (its start and direction), or a circular or elliptical edge's normal through its centre, as a `Ray`. Any other curve raises `BuildError`.
+
+```python
+solid.axis_normal(face: int, point: Point3) -> Ray
+```
+The outward normal of face `face` where it comes nearest `point`, as a `Ray` from that point.
+
+```python
+solid.point_edge_edge(edge_a: 'Edge | int', edge_b: 'Edge | int', tolerance: 'float | None' = None) -> tuple[float, float, float]
+```
+Where edges `edge_a` and `edge_b` meet: two straight edges' lines, within `tolerance` (`None`: the solid's effective tolerance) of each other, at the middle of their nearest points; any other pair where the edges themselves meet within it, the first along `edge_a`. Parallel lines or edges that do not meet raises `BuildError`.
+
+```python
+solid.point_edge_plane(edge: 'Edge | int', frame: 'FrameLike') -> tuple[float, float, float]
+```
+Where edge `edge` crosses the plane of `frame`: a straight edge's line, any other edge's first crossing along it. A line parallel to the plane or an edge that does not reach it raises `BuildError`.
+
+```python
+solid.point_centre(edge: 'Edge | int') -> tuple[float, float, float]
+```
+The centre of a circular or elliptical edge. Any other curve raises `BuildError`.
+
+```python
+solid.shells: list[Shell]  (property)
+```
+The solid's shells, each a `Shell`: a set of faces joined through shared edges, numbered by their lowest face. `kind` is `"outer"` (closed, enclosing volume), `"void"` (closed, a cavity inside an outer shell) or `"open"` (it has a naked edge: a sheet, or a skin with a hole). A wire body has none.
+
+```python
+solid.face_shell(face: int) -> int
+```
+The index of the shell face `face` lies on, as `Solid.shells` numbers them. A face out of range raises `BuildError`.
+
+```python
+solid.face_loops(face: int) -> list[Loop]
+```
+The loops that bound face `face`, in the order the solid stores them (the first is not always the outer one), each a `Loop`: its `kind`, its `Coedge`s along the walk and the edges round it. A face out of range raises `BuildError`.
+
+```python
+solid.edge_vertices(edge: 'Edge | int') -> list[int]
+```
+The vertex rows on edge `edge`, in order along it: its start, any joints where it is stored as pieces, its end (a closed edge gives its one vertex once). An edge out of range raises `BuildError`.
+
+```python
+solid.vertex_edges(vertex: int) -> list[int]
+```
+The edge rows that have vertex `vertex` on them, ascending — the same incidence `Query.of()` uses. A vertex out of range raises `BuildError`.
+
+```python
+solid.face_flags(face: int) -> FaceFlags
+```
+Face `face`'s flags, as a `FaceFlags`: periodic in `u` or `v` and the period, reversed against its surface, the cap it lies on, a side of its parameter box collapsed to a point. A face out of range raises `BuildError`.
+
+```python
+solid.edge_flags(edge: 'Edge | int') -> EdgeFlags
+```
+Edge `edge`'s flags, as an `EdgeFlags`: closed, a seam, how many faces it borders, degenerate. An edge out of range raises `BuildError`.
+
+```python
+solid.face_edges(face: int) -> list[int]
+```
+The edge rows bounding face `face`, ascending, each once whatever loop it is on. A face out of range raises `BuildError`.
+
+```python
+solid.face_adjacent_faces(face: int) -> list[int]
+```
+The faces sharing an edge with face `face`, ascending, the face itself left out (a face meeting itself across a seam does not count). A face out of range raises `BuildError`.
+
+```python
+solid.vertex_faces(vertex: int) -> list[int]
+```
+The faces with vertex `vertex` on one of their edges, ascending. A vertex out of range raises `BuildError`.
+
+```python
+solid.coedge_partners(face: int, loop: int, coedge: int) -> list[tuple[int, int, int]]
+```
+The coedges partnering coedge `coedge` of loop `loop` of face `face` — the other coedges on its edge — each as its `(face, loop, coedge)` numbers, as `Solid.face_loops()` numbers them, in that order. A mated edge's coedge has one partner, running the other way (a seam's is on its own face); a naked edge's coedge and a singular one have none; a non-manifold edge's several. A face, loop or coedge out of range raises `BuildError`.
+
+```python
+solid.topology_collect(what: 'str | int', under: 'str | int' = 'solid', index: int = 0) -> list[int] | list[tuple[int, ...]]
+```
+Every `what` under the `under` numbered `index`, ascending, each once: the topology kinds are solid, lump, shell, face, loop, coedge, edge and vertex (codes 0 to 7, a `TopoKind` where the language has the type). `under` is the solid (`index` ignored), a lump, a shell or a face, and `what` a kind below it: `topology_collect(face, shell, 1)` is the faces of shell 1. A lump, shell, face, edge or vertex comes back as its number; a loop as its `(face, loop)`, a coedge as its `(face, loop, coedge)`, as `Solid.face_loops()` numbers them. A `what` not below `under`, an `under` that is a loop, coedge, edge or vertex, or an `index` out of range raises `BuildError`.
+
+`what` and `under` are the words or their codes; `under` left out is `"solid"`. A row is an `int`, or a tuple for a loop or a coedge.
+
+```python
+solid.faces_same_surface(face: int, other: 'Solid', other_face: int) -> bool
+```
+Whether face `face` of this solid and face `other_face` of `other` lie on the same surface — a plane whichever way it faces, a cylinder by its axis and radius whatever its seam — overlapping or not. A face out of range raises `BuildError`.
+
+```python
+solid.faces_coincident(face: int, other: 'Solid', other_face: int) -> bool
+```
+Whether face `face` of this solid and face `other_face` of `other` are coincident: on the same surface and overlapping over some area. Faces of one plane that only touch along an edge, or lie apart, are not. A face out of range raises `BuildError`.
+
+```python
+Solid.face_from_surface(kind: 'str | int', values: 'Iterable[float]', loops: 'Iterable[Iterable[NurbsCurve]]', tolerance: 'float | None' = None) -> Solid
+```
+A one-face sheet on an analytic surface — `kind` `"plane"`, `"cylinder"`, `"cone"`, `"sphere"` or `"torus"` (or its code 0 to 4) and fourteen numbers: a frame (origin, x, y, z axes: twelve), then `a` and `b` — a cylinder's or a sphere's radius and 0; a cone's radius at the origin and its half-angle (radians); a torus's major and minor radii; a plane's two 0, as `Solid.face_geometry()` reads them. `loops` bound it: lists of `NurbsCurve`s in space, the outer loop first and the rest holes, each loop closed and every curve lying on the surface within `tolerance` (`None`: the effective tolerance). Curves may run either way; each loop is chained in the order given. A face reads counter-clockwise round its outer loop, seen from the surface's normal, along that normal; clockwise, reversed. No loops, a loop that does not close, a curve off the surface, a hole outside the outer loop or a bad tolerance raises `BuildError`, the message naming the loop and curve.
+
+```python
+Solid.face_from_nurbs(surface: 'NurbsSurface', loops: 'Iterable[Iterable[NurbsCurve]]', tolerance: 'float | None' = None) -> Solid
+```
+The same on a `NurbsSurface`: the loops are curves in space lying on it. raises `BuildError` as `Solid.face_from_surface()` does.
+
+```python
+Solid.face_from_face(solid: 'Solid', face: int, loops: 'Iterable[Iterable[NurbsCurve]]', tolerance: 'float | None' = None) -> Solid
+```
+The same on the surface face `face` of `solid` lies on, whatever its kind — revolutions and extrusions included. This is how a solid is taken apart and rebuilt face by face: each loop's `Solid.coedge_curve`s are curves on that surface. The new face is bounded by `loops`, not by the old face's own edges.
+
+```python
+Solid.face_from(surface, loops: 'Iterable[Iterable[NurbsCurve]]', tolerance: 'float | None' = None) -> Solid
+```
+One name for the three: a one-face sheet on `surface`, given as an analytic kind and numbers, a `NurbsSurface`, or a solid and a face, bounded by `loops`.
+
+```python
+Solid.edge_from(curve: 'NurbsCurve', t0: float, t1: float) -> Solid
+```
+A wire body of one edge: `curve` from parameter `t0` to `t1`, either order, within its domain. A wire body has edges and vertices and no faces: its edge is row 0 and its ends vertex rows 0 and 1 (one where the piece closes). Booleans, `Solid.mass()` and the writers refuse it. A parameter off the curve raises `BuildError`.
+
+```python
+Solid.wire_from(curves: 'Iterable[NurbsCurve]', tolerance: 'float | None' = None) -> Solid
+```
+A wire body of `curves`, one edge each over its whole domain; ends within `tolerance` (`None`: the effective tolerance) of each other are welded into one vertex. The curves need not chain: a wire body may branch or be several pieces. No curves or a bad tolerance raises `BuildError`.
+
+```python
+Solid.solid_from_faces(sheets: 'Iterable[Solid]', tolerance: 'float | None' = None) -> Solid
+```
+`sheets` — one-face sheets, or any sheets — sewn into one closed solid: each turned where its facing disagrees with the sheets it borders, then joined as `Solid.join_sheets()` does at `tolerance`. Faces keep their colours. A result that does not close raises `BuildError`, naming the edges left unpaired and the sheet each came from (`solid_from_faces: 3 edges are unpaired: (sheet 0 edge 2), ...`), as do no sheets and a wire body among them.
+
+```python
+Solid.shell_from_faces(sheets: 'Iterable[Solid]', tolerance: 'float | None' = None) -> tuple[Solid, JoinReport]
+```
+`Solid.join_sheets()` under the name other kernels use: `sheets` sewn into one body that need not close, beside the `JoinReport`.
 
 ```python
 solid.thickness_at_face(face: int, at: Point3 | None = None, *, maximum, tolerance=0.01) -> FaceThickness | None
@@ -4092,7 +5324,7 @@ This solid's outside style's name in its library (`Solid.style()`'s `identificat
 ```python
 solid.track() -> Solid
 ```
-This solid tracked: its faces numbered 1 to n in face order and its edges 1 to m in `Solid.edges`' order, each its own origin. Tracking rides on from here: a verb on a tracked solid gives a tracked result, each face keeping the id of the input face it lies on and naming that face as its origin. **Tracking is opt-in** because it is not free: after every verb the result's faces are matched to the inputs' faces, which measured on some 2,400 real bodies costs 47% (a split) to 287% (a fillet) of the verb's own time at the median. An untracked solid pays nothing. A tracked solid comes back as it is.
+This solid tracked: its faces numbered 1 to n in face order and its edges 1 to m in `Solid.edge_rows`' order, each its own origin. Tracking rides on from here: a verb on a tracked solid gives a tracked result, each face keeping the id of the input face it lies on and naming that face as its origin. **Tracking is opt-in** because it is not free: after every verb the result's faces are matched to the inputs' faces, which measured on some 2,400 real bodies costs 47% (a split) to 287% (a fillet) of the verb's own time at the median. An untracked solid pays nothing. A tracked solid comes back as it is.
 
 ```python
 solid.is_tracked: bool  (property)
@@ -4119,7 +5351,7 @@ The input faces face `face` came from, as `(operand, id)` pairs: the operand the
 ```python
 solid.edge_id(edge: int) -> int | None
 ```
-Edge `edge`'s id (an index into `Solid.edges`), as `Solid.face_id()`.
+Edge `edge`'s id (an index into `Solid.edge_rows`), as `Solid.face_id()`.
 
 ```python
 solid.edge_with_id(id: int) -> int | None
@@ -4154,9 +5386,9 @@ solid.attribute(key: str) -> str | None
 Attribute `key`, `None` where this solid has none.
 
 ```python
-solid.with_attribute(key: str, value: str) -> Solid
+solid.with_attribute(key: str, value: 'str | float | AttributeValue') -> Solid
 ```
-This solid with attribute `key` set to `value`, over any it had: a new solid, tracked if this one was not. Keys and values are text with no NUL; an empty key raises `BuildError`.
+This solid with attribute `key` set to `value`, over any it had: a new solid, tracked if this one was not. Keys are text with no NUL. A value is text, or a typed `AttributeValue` — a number, a point or a vector — which every reader of text sees in its text form: a number as JSON writes it (`2.5`), a point or a vector as a JSON list (`[1,2,3]`). An empty key or a number that is not finite raises `BuildError`.
 
 ```python
 solid.with_attributes() -> Solid
@@ -4169,6 +5401,26 @@ solid.without_attribute(key: str) -> Solid
 This solid without attribute `key`: a new solid, equal to this one where it had none.
 
 ```python
+solid.properties: _abc.Mapping[str, Any]  (property)
+```
+This solid's part properties, read-only, in key order: text, numbers and dates. The standard keys are `part_number`, `name`, `description`, `revision`, `material` and `vendor`; any other key is a custom one. They are the part's identity: they go with it through every verb (a boolean takes its first operand's), are written to STEP on the part's product (the part number its id, the revision its formation, every property a typed product property) and to `.3dm` as user text `part:<key>`, and come back when either file is opened. In a bill of materials `bom` (0 or `false`) leaves the part out and `mass` declares its mass; `density`, or a known `material`, gives its density there and in `Assembly.mass_properties()`. Attributes stay free text; properties are typed part data.
+
+```python
+solid.with_property(key: str, value) -> Solid
+```
+This solid with part property `key` set to `value` — text, a number or a date — over any it had: a new solid, tracked if this one was not. An empty key, a number not finite or a date that is not a calendar day raises `BuildError`, starting `with_property:`.
+
+```python
+solid.with_properties(properties: 'Mapping[str, Any] | None' = None) -> Solid
+```
+This solid with every property given set, in key order.
+
+```python
+solid.without_property(key: str) -> Solid
+```
+This solid without part property `key`: a new solid, equal to this one where it had none.
+
+```python
 solid.face_attributes(face: int) -> _abc.Mapping[str, str]
 ```
 Face `face`'s attributes, read-only, in key order. A face's attributes follow its id: kept through a verb, and copied to every face that names it as an origin, so each piece of a split face has its parent's. They stay in memory: no file carries them. A face the solid does not have raises `BuildError`.
@@ -4179,9 +5431,9 @@ solid.face_attribute(face: int, key: str) -> str | None
 Face `face`'s attribute `key`, `None` where it has none.
 
 ```python
-solid.with_face_attribute(face: int, key: str, value: str) -> Solid
+solid.with_face_attribute(face: int, key: str, value: 'str | float | AttributeValue') -> Solid
 ```
-This solid with face `face`'s attribute `key` set to `value`: a new solid, tracked if this one was not. Refused as `Solid.with_attribute()` is, and for a face the solid does not have.
+This solid with face `face`'s attribute `key` set to `value` — text or a typed `AttributeValue`, as `Solid.with_attribute()` takes it: a new solid, tracked if this one was not. Refused as `Solid.with_attribute()` is, and for a face the solid does not have.
 
 ```python
 solid.with_face_attributes(face: int) -> Solid
@@ -4193,12 +5445,114 @@ solid.without_face_attribute(face: int, key: str) -> Solid
 ```
 This solid without face `face`'s attribute `key`: a new solid, equal to this one where the face had none.
 
+```python
+solid.attribute_value(key: str) -> AttributeValue | None
+```
+Attribute `key` as its typed `AttributeValue` — text, a number, a point or a vector — `None` where this solid has none. `Solid.attribute()` reads the same attribute as text.
+
+```python
+solid.face_attribute_value(face: int, key: str) -> AttributeValue | None
+```
+Face `face`'s attribute `key` as its typed `AttributeValue`, `None` where it has none. A face the solid does not have raises `BuildError`.
+
+```python
+solid.edge_attributes(edge: 'Edge | int') -> _abc.Mapping[str, AttributeValue]
+```
+Edge `edge`'s attributes, read-only, in key order, each an `AttributeValue`. Edge attributes ride through verbs as face attributes do: each piece of a split edge has its parent's, and an edge merged from several keeps the one its id came from. They stay in memory. An edge the solid does not have raises `BuildError`.
+
+```python
+solid.edge_attribute(edge: 'Edge | int', key: str) -> AttributeValue | None
+```
+Edge `edge`'s attribute `key`, an `AttributeValue`, `None` where it has none.
+
+```python
+solid.with_edge_attribute(edge: 'Edge | int', key: str, value: 'str | float | AttributeValue') -> Solid
+```
+This solid with edge `edge`'s attribute `key` set to `value` — text or a typed `AttributeValue`: a new solid. Refused as `Solid.with_attribute()` is, and for an edge the solid does not have.
+
+```python
+solid.without_edge_attribute(edge: 'Edge | int', key: str) -> Solid
+```
+This solid without edge `edge`'s attribute `key`: a new solid, equal to this one where the edge had none.
+
+```python
+solid.vertex_attributes(vertex: int) -> _abc.Mapping[str, AttributeValue]
+```
+Vertex `vertex`'s attributes, read-only, in key order, each an `AttributeValue`. Through a verb a vertex's attributes go to the vertex at its place in the result, and are dropped where no vertex is there any more. They stay in memory. A vertex the solid does not have raises `BuildError`.
+
+```python
+solid.vertex_attribute(vertex: int, key: str) -> AttributeValue | None
+```
+Vertex `vertex`'s attribute `key`, an `AttributeValue`, `None` where it has none.
+
+```python
+solid.with_vertex_attribute(vertex: int, key: str, value: 'str | float | AttributeValue') -> Solid
+```
+This solid with vertex `vertex`'s attribute `key` set to `value` — text or a typed `AttributeValue`: a new solid. Refused as `Solid.with_attribute()` is, and for a vertex the solid does not have.
+
+```python
+solid.without_vertex_attribute(vertex: int, key: str) -> Solid
+```
+This solid without vertex `vertex`'s attribute `key`: a new solid, equal to this one where the vertex had none.
+
+#### PMI
+
+```python
+solid.pmi: list[Pmi]  (property)
+```
+This solid's PMI — datums, dimensions, geometric tolerances and notes on its faces and edges — each a `Pmi` with the fields `Scene.pmi`'s have, but for the node: a target is (element, index, side), the face's index on this solid or the edge's index in `Solid.edge_rows`, and `polylines` is empty (the drawn presentation stays the file's). Authored with `Solid.with_datum()`, `Solid.with_dimension()`, `Solid.with_tolerance()` and `Solid.with_note()`, or taken from a file by `Solid.from_node()`. Every verb that carries face and edge ids carries the items: a target follows its face onto every output face lying on it, so a hole cut through a toleranced face leaves the tolerance on what is left of the face, and an item whose every target is gone is dropped.
+
+```python
+solid.with_datum(face: int, label: str) -> Solid
+```
+This solid with datum `label` — capital letters, `"A"`, `"AB"` — on face `face`: a new solid, tracked if this one was not. A face past the solid's, a label not capital letters, or a letter the solid's datums already use raises `BuildError`.
+
+```python
+solid.with_dimension(type: str, faces=(), edges=(), origin_count: int = 0, value: float = 0.0, lower: 'float | None' = None, upper: 'float | None' = None) -> Solid
+```
+This solid with a dimension of class `type` — a size (`"diameter"`, `"radius"`, `"thickness"`, `"angular_size"`, ...) or a location (`"linear_distance"`, `"angular_location"`, ...) — on `faces` and `edges` (indices), nominal `value` and the signed deviations `lower` and `upper` (`None`: no bound): lengths in the solid's units, an angular class's in radians. A location's first `origin_count` targets, faces then edges, are its origin (side 0) and the rest its other end (side 1). An unknown class, no target, a face or edge past the solid's, an `origin_count` past the targets or given for a size, a negative value, or `lower` above `upper` raises `BuildError`.
+
+```python
+solid.with_tolerance(type: str, faces=(), edges=(), value: float = 0.0, datums=(), modifiers=()) -> Solid
+```
+This solid with a geometric tolerance of class `type` (`"flatness"`, `"position"`, `"perpendicularity"`, `"surface_profile"`, ...) on `faces` and `edges`: zone `value` in the solid's units, its datum reference frame `datums` in compartment order (`"A"`; a common datum `"A-B"`; a reference's modifiers in parentheses, `"A(M)"`) and its `modifiers` (`"M"`, `"diameter_zone"`, ...). An unknown class, no target, a face or edge past the solid's, a datum letter the solid has no datum for, a blank modifier, or a negative zone raises `BuildError`.
+
+```python
+solid.with_note(faces=(), edges=(), text: str = '') -> Solid
+```
+This solid with a note saying `text` on `faces` and `edges`, or, with neither, on the solid as a whole. A blank text, or a face or edge past the solid's, raises `BuildError`.
+
+```python
+solid.without_pmi(index: int) -> Solid
+```
+This solid without PMI item `index` (its position in `Solid.pmi`). An index past the items, or a datum a tolerance of the solid still names (remove the tolerance first), raises `BuildError`.
+
+```python
+solid.with_pmi_unit(index: int, area: str = '', size: 'float | None' = None, second: 'float | None' = None) -> Solid
+```
+This solid with tolerance `index`'s zone held per unit: per unit length where `area` is empty, else per unit area — `"square"` (`size` its side), `"rectangular"` (`size` by `second`) or `"circular"` (`size` its diameter) — in the solid's units; `size` `None` makes the zone the whole feature's again. The callout then writes the unit after the zone (`⏥ 0.05/25×25`) and a STEP file writes it as AP242's per-unit tolerance; `Solid.from_node()` keeps a read file's. An index past the items or not a tolerance, an unknown area, a size not finite and positive, or a `second` for anything but a rectangle (or none for one) raises `BuildError`.
+
+```python
+solid.pmi_views: list[PmiView]  (property)
+```
+This solid's saved views, each a `PmiView`: a named camera in the solid's own frame and units, its section planes, and the items of `Solid.pmi` it shows. Authored with `Solid.with_pmi_view()`, or taken from a file by `Solid.from_node()` (each view showing the items kept). A move moves them with the solid; every other verb keeps them, each showing the items still on the solid, renumbered as `Solid.pmi` is. A STEP file writes them as AP242 saved views.
+
+```python
+solid.with_pmi_view(name: str, eye: Point3, direction: Point3, up: Point3, *, perspective=False, view_plane_distance=0.0, window_width=0.0, window_height=0.0, front_clip=None, back_clip=None, clip_planes=(), items=()) -> Solid
+```
+This solid with a saved view added after its others: a camera called `name` at `eye` looking along `direction` with `up` up on the screen, in the solid's own frame and units; a perspective (central) or parallel projection; the view plane `view_plane_distance` from the eye and the view window `window_width` by `window_height` on it; the front and back clipping distances from the eye (`None` where it does not clip); section planes, each a point and a normal, the model kept on the side each normal points away from; and the items it shows, positions in `Solid.pmi`. A number not finite, a zero direction, up or normal, up along the direction, a negative distance or window side, or an item past the solid's raises `BuildError`.
+
+```python
+solid.without_pmi_view(index: int) -> Solid
+```
+This solid without saved view `index` (its position in `Solid.pmi_views`). An index past the views raises `BuildError`.
+
 #### Edge and vertex references
 
 ```python
 solid.edge_ref(edge: int) -> tuple[float, ...]
 ```
-Edge `edge` (an index into `Solid.edges`) by what it is, fifteen numbers: its kind (line 0, circle 1, ellipse 2, B-spline 3, other 4), its midpoint (x, y, z), its unit tangent there (x, y, z), its length, the outward normals there of the two faces meeting on it (x, y, z each; an open sheet's rim gives its one face's twice), and its span — how far from the midpoint `Solid.find_edge()` may look on a resized solid. `Solid.face_ref()`'s twin, for a feature made on an edge: unlike an id it survives a rebuild. An edge past the table, or one with no length, raises `BuildError`.
+Edge `edge` (an index into `Solid.edge_rows`) by what it is, fifteen numbers: its kind (line 0, circle 1, ellipse 2, B-spline 3, other 4), its midpoint (x, y, z), its unit tangent there (x, y, z), its length, the outward normals there of the two faces meeting on it (x, y, z each; an open sheet's rim gives its one face's twice), and its span — how far from the midpoint `Solid.find_edge()` may look on a resized solid. `Solid.face_ref()`'s twin, for a feature made on an edge: unlike an id it survives a rebuild. An edge past the table, or one with no length, raises `BuildError`.
 
 ```python
 solid.find_edge(edge_ref: Sequence[float], tolerance: 'float | None' = 0.001) -> int | None
@@ -4262,7 +5616,7 @@ This solid as a `Document`'s `solid.body` node holds it: the kernel's own B-rep 
 ```python
 Solid.open(path: FilePath, body: int | None = None) -> Solid
 ```
-The body a CAD file holds, as a solid: STEP (AP203/214/242), ACIS `.sat`, Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD (an exact B-rep where the reader carries the kernel), read where it draws, in the file's own units and axes. A file drawing several bodies needs `body` (0-based, in drawing order) or `Solid.open_all()`. What such a solid can do is what its geometry allows: fillet and chamfer want line and circle edges; booleans take any surface, but new edges traced on a free-form face are not always writable back to STEP; and every verb meshes its operands first, so its cost grows with the body's face count. Reads through the reader library, which must be from the same release.
+The body a CAD file holds, as a solid: STEP (AP203/214/242), ACIS `.sat`, Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD (an exact B-rep where the reader carries the kernel), read where it draws, in the file's own units and axes. A file drawing several bodies opens as their `Solid.compound()` (each body one of its `Solid.lumps()`); `body` (0-based, in drawing order) picks one, `Solid.open_all()` gives them apart. What such a solid can do is what its geometry allows: fillet and chamfer want line and circle edges; booleans take any surface, but new edges traced on a free-form face are not always writable back to STEP; and every verb meshes its operands first, so its cost grows with the body's face count. Reads through the reader library, which must be from the same release.
 
 ```python
 Solid.open_all(path: FilePath) -> list[Solid]
@@ -4273,6 +5627,31 @@ Every body a CAD file draws, as solids placed where it draws them: one per place
 Solid.from_mesh(positions: 'Iterable[Point3] | Iterable[float] | numpy.ndarray', indices: 'Iterable[tuple[int, int, int]] | Iterable[int] | numpy.ndarray', *, weld_tolerance=0.0, angle_tolerance=0.0, distance_tolerance=0.0, mode='prismatic') -> tuple[Solid, FromMeshReport]
 ```
 A triangle mesh — `positions` (three numbers a vertex) and `indices` (three a triangle) — as a solid and a `FromMeshReport`: OCCT's `BRepBuilderAPI_MakeShapeOnMesh`, Rhino's `Brep.CreateFromMesh`, Fusion's faceted `MeshConvertFeatures`. Vertices within `weld_tolerance` are welded (default `1e-6` times the bounding-box diagonal) and every triangle edge two triangles share becomes one B-rep edge. A watertight, orientable mesh comes back as a **closed solid**: stray triangles reoriented to agree with their neighbours, each shell turned outward (or inward, where it lies inside another: a void), so the volume is positive. Anything else comes back as an **open shell**, the report saying why — its holes, boundary edges and edges three or more triangles share — rather than guessing. `mode` says how far the triangles are grouped. `planes`: neighbouring triangles whose normals agree within `angle_tolerance` (radians, default 1 degree) and that lie on one plane within `distance_tolerance` (default `1e-5` times the diagonal) become one planar face, with inner loops for holes and straight runs of its outline as single line edges, its vertices snapped onto the planes they lie on: a box's mesh is 6 faces and 12 edges, and curved regions stay faceted. `prismatic` (the default) merges the planes the same way and fits the curved regions with cylinders, cones, spheres and tori, what fits nothing staying faceted; it is never worse than `planes`, whose body comes back where its own is not closed while the mesh was, holds the mesh's volume less well, or has more faces. `faceted` gives one face per triangle, as OCCT. No triangles, an index out of range, a coordinate that is not finite, a negative tolerance or an unknown mode raises `BuildError`.
+
+```python
+Solid.from_equation(x: str, y: str = '0', z: str = '0', u: 'tuple[float, float]' = (0.0, 1.0), v: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float] | None' = None, tolerance: 'float | None' = 0.001, degree: int = 3, closed: 'bool | None | tuple[bool | None, bool | None]' = None, max_points: 'int | None' = None, frame=None, vars: 'tuple[str, str]' = ('u', 'v'), thickness: float = 0.0) -> tuple[Solid, EquationSurfaceReport]
+```
+The solid a surface from formulas bounds, beside the fit's `EquationSurfaceReport`: NX's body by equation. The surface is `NurbsSurface.from_equation()`'s; one closed both ways (a torus, a twisted ring), or closed one way with poles at both ends of the other (a sphere), is the solid's whole boundary, turned to face out. An open one is thickened by `thickness` along its normal (against it where negative): the offset fitted from the formulas, the open sides walled. Its `Solid.fit_error` is the fit's. `NurbsSurface.from_equation()`'s refusals, and an open surface with no thickness (`the surface is open along u and v: give a thickness to make it a solid`), raises `BuildError`.
+
+```python
+Solid.from_height(z: str, x: 'tuple[float, float]' = (0.0, 1.0), y: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float] | None' = None, tolerance: 'float | None' = 0.001, degree: int = 3, max_points: 'int | None' = None, base: float = 0.0) -> tuple[Solid, EquationSurfaceReport]
+```
+The solid between the height field `z` — a formula in `x` and `y` over the rectangle `x` = (`x0`, `x1`), `y` = (`y0`, `y1`) — and the plane `z = base`: the field's surface, four walls and a flat floor, beside the fit's `EquationSurfaceReport`. `NurbsSurface.from_height()`'s refusals, and a field that reaches the base, raises `BuildError`.
+
+```python
+Solid.from_implicit(f: str, bounds, voxel: float, params: 'dict[str, float] | None' = None, max_voxels: 'int | None' = None, mode: str = 'faceted') -> tuple[Solid, ImplicitReport]
+```
+The inside of the implicit field `f(x, y, z) < 0` in the box `bounds`, beside an `ImplicitReport`: the mesh `TriangleMesh.from_implicit()` makes, made a B-rep in `mode` as `Solid.from_mesh()` does (`faceted` by default, one face per triangle; `planes`; `prismatic`). `TriangleMesh.from_implicit()`'s refusals and an unknown mode raises `BuildError`.
+
+```python
+solid.lattice_infill_mesh(wall: float, cell: float, thickness: float, voxel: float, lattice: str = 'gyroid', max_voxels: 'int | None' = None) -> tuple[TriangleMesh, ImplicitReport]
+```
+This solid as a skin `wall` thick filled with a lattice: a triply periodic sheet `thickness` thick, one period every `cell` — `lattice` `gyroid` (the default), `schwarz_p` or `diamond` — meshed watertight at `voxel` as `TriangleMesh.from_implicit()` meshes, beside an `ImplicitReport`. The body's distance field is sampled from its own surface. A length that is not positive, a wall too thick for the body, a grid over `max_voxels` or an unknown lattice raises `BuildError`.
+
+```python
+solid.lattice_infill(wall: float, cell: float, thickness: float, voxel: float, lattice: str = 'gyroid', max_voxels: 'int | None' = None, mode: str = 'faceted') -> tuple[Solid, ImplicitReport]
+```
+`Solid.lattice_infill_mesh()`'s mesh made a B-rep in `mode`, as `Solid.from_mesh()` does, beside its `ImplicitReport`.
 
 ```python
 Solid.from_mesh_node(node: 'cadaclysm.Node', *, weld_tolerance=0.0, angle_tolerance=0.0, distance_tolerance=0.0, mode='prismatic') -> tuple[Solid, FromMeshReport]
@@ -4364,7 +5743,7 @@ Connect this assembly's links `start` and `end`, kept in that order, as a joint 
 ```python
 assembly.pair(joint: str, kind: str, frame: FrameLike, end_frame: FrameLike | None = None, ranges: Iterable[Sequence[float | None] | None] | None = None, pitch: float | None = None) -> None
 ```
-Give joint `joint` its pair: `kind` (one of `revolute`, `prismatic`, `cylindrical`, `screw`, `spherical`, `spherical_with_pin`, `planar`, `universal`, `homokinetic`, `fully_constrained` or `unconstrained`), the contact frame at rest, an optional `end_frame` (the frame the pair reaches at its rest values; `frame` itself, i.e. all-zero rest values, when left out), `ranges` (one entry per freedom of `kind`, each unbounded or a lower/upper pair; left out entirely for a kind that allows none), and `pitch` (required and non-zero for `screw`, refused for any other kind). An unknown or already-paired joint, an unknown kind, a bad pitch, ranges given where none are allowed or of the wrong length, a non-finite or inverted range, or an `end_frame` this kind's motion cannot reach (or reaches only outside a given range) raises `BuildError`, and the assembly is left as it was.
+Give joint `joint` its pair: `kind` (one of `revolute`, `prismatic`, `cylindrical`, `screw`, `spherical`, `spherical_with_pin`, `planar`, `universal`, `homokinetic`, `pin_slot`, `fully_constrained` or `unconstrained`), the contact frame at rest, an optional `end_frame` (the frame the pair reaches at its rest values; `frame` itself, i.e. all-zero rest values, when left out), `ranges` (one entry per freedom of `kind`, each unbounded or a lower/upper pair; left out entirely for a kind that allows none), and `pitch` (required and non-zero for `screw`, refused for any other kind). An unknown or already-paired joint, an unknown kind, a bad pitch, ranges given where none are allowed or of the wrong length, a non-finite or inverted range, or an `end_frame` this kind's motion cannot reach (or reaches only outside a given range) raises `BuildError`, and the assembly is left as it was.
 
 ```python
 assembly.pair_with(joint: str, kind: str, frame: FrameLike, end_frame: FrameLike | None = None, ranges: Iterable[Sequence[float | None] | None] | None = None, params: Iterable[float] = ()) -> None
@@ -4392,6 +5771,45 @@ assembly.pose(values: Mapping[JointKey, float | Sequence[float]] | Iterable[tupl
 This assembly with its mechanism posed, as a new assembly; this one is left as it was. Each joint is named by its path — the placement names down the tree, then the joint's name, joined by `/` (`"drive FL/spin"`), a `/` or `\` inside a name escaped with `\` — or by its bare name, which means a joint of this assembly by that name, else the only joint of that name anywhere under it; each copy of a sub-assembly placed more than once poses on its own. Values are absolute, one per freedom of the joint's pair, radians for rotations and the assembly's units for translations. A state's path is applied first and overridden joint by joint; `ground` names one of this assembly's links to hold fixed (default: its base, else its busiest link). A sub-assembly no key reaches is shared with this one. An unknown or ambiguous key, a joint given twice, one without a pair, the wrong number of values, a value that is not finite or is outside its range, an unknown state or link, or a loop the pose leaves open raises `BuildError`. Whether the parts meet on the way from one pose to the next is `Assembly.swept_clash()`'s question.
 
 ```python
+assembly.expand(placement: 'str | None' = None) -> int
+```
+Compound parts expanded into assemblies, as OCCT's XCAFDoc_Editor::Expand: a placed part whose body is several bodies sharing no edge becomes a sub-assembly named as the placement, holding one part a body, placed `"<placement> 1"`, `"<placement> 2"`, ... at the identity, so every body stays where it was. The placement keeps its name and frame, and every pair and link that names it. Paint follows each face; PMI, which names the whole part's faces, is left behind. `placement` names one of this assembly's placements; `None` expands every compound part in the whole tree. Returns how many placements were expanded (a part of one body is left). A name no placement has, or one that places an assembly, raises `BuildError`.
+
+```python
+assembly.rescale(factor: float) -> None
+```
+Every length in this assembly and every assembly placed under it times `factor`, about the origin, as OCCT's XCAFDoc_Editor::RescaleGeometry: the parts' bodies (a part placed twice is still one part), the placements' positions, the pairs' contact frames, the ranges and state values of sliding freedoms, a screw's pitch, a rack's pinion, a gear's radii and an exploded view's distances and pivots. Angles do not change. A factor that is not positive and finite raises `BuildError`.
+
+```python
+assembly.properties: _abc.MutableMapping[str, Any]  (property)
+```
+This assembly's own part properties — `part_number`, `name`, `revision`, or any key; text, numbers or dates — shared by every placement of it: written to STEP on its product, and the sub-assembly's row in a bill of materials. Set and removed in place.
+
+```python
+assembly.bom(mode: str = 'top', group_by: 'str | None' = None, columns: 'Sequence[str] | None' = None) -> dict[str, Any]
+```
+The bill of materials: `mode` `top` (this level, identical parts counted on one row), `indented` (every level, items numbered `1`, `1.1`, `2`, a sub-assembly's rows under it) or `parts` (every part, flattened, quantities multiplied through). Identical parts are those with the same body and properties, or with `group_by` the same value of that property. `columns` are the property keys listed (none: `part_number`, `name`, `description`, `material`). A part or sub-assembly whose `bom` is false is left out with everything under it. Each row has its `item`, `level`, `quantity`, `kind`, `properties`, and `unit_mass` and `total_mass` in kg — a declared `mass` property, or the volume times the density (a `density` property, else the `material`'s); none where neither is known, with a note saying so. An unknown mode or an empty column raises `BuildError`, starting `bom:`.
+
+```python
+assembly.bom_json(mode: str = 'top', group_by: 'str | None' = None, columns: 'Sequence[str] | None' = None) -> str
+```
+`Assembly.bom()` as JSON text: `mode`, `columns`, `rows` and `notes`.
+
+```python
+assembly.bom_csv(mode: str = 'top', group_by: 'str | None' = None, columns: 'Sequence[str] | None' = None) -> str
+```
+`Assembly.bom()` as CSV text: a header `item,quantity,<columns>,unit_mass,total_mass` and a line per row, quoted as RFC 4180 has it, lines ending CRLF.
+
+```python
+assembly.mass_properties(density: float = 1.0, densities: 'Mapping[str, float] | None' = None, accuracy: float = 0.0) -> AssemblyMass
+```
+What the whole assembly weighs and how it balances, at rest: every solid under it, at any depth, weighed by its density and placed where its placement frames put it, then summed by the parallel-axis theorem into one `AssemblyMass` — mass, volume, area, centroid, the inertia tensor about the centroid and about the assembly's origin, and the principal moments and axes, each figure with a first-order bound on its error built from the parts' own. A solid placed twice is measured once and counted twice.
+
+`density` is every part's; `densities` overrides it by placement path (as `Assembly.parts()` names them), by a sub-assembly's path (every part under it), or by the solid's name — the most specific wins. A density of 0 leaves a part out, as a hidden or excluded body. `accuracy` is `Solid.mass()`'s.
+
+A key that names no placement, sub-assembly or part, an assembly with no parts, one that weighs nothing, or a weighed part that is not a closed solid raises `BuildError`; the kernel's own words are prefixed `assembly_mass:`.
+
+```python
 assembly.parts() -> list[str]
 ```
 The placement path of every solid under this assembly, at any depth: depth first, placements in order, the placement names down the tree joined by `/`, a `/` or `\` inside a name escaped with `\`, as `Assembly.pose()`'s keys are (`"a\/b/x"` for part `x` of a sub-assembly placed as `a/b`). The index `Assembly.swept_clash()`'s rows use. Empty for an assembly that places no solid.
@@ -4409,6 +5827,41 @@ assembly.posed_placements(values: Mapping[JointKey, float | Sequence[float]] | I
 Where every solid sits with the mechanism posed: what `Assembly.pose()` with the same arguments then `Assembly.part_placements()` give, number for number, without making the posed assembly — the call to make once per frame of an animation. `values`, `state` and `ground` as `Assembly.pose()` takes them; every refusal of `Assembly.pose()` raises `BuildError`, worded `posed_placements:`.
 
 A list of 12-float tuples.
+
+```python
+assembly.pair_candidate(joint: str, candidate: 'JointCandidate', ranges: Iterable[Sequence[float | None] | None] | None = None) -> None
+```
+Give joint `joint` the pair a `JointCandidate` proposes: its kind at its frame, the parts where they stand — `Assembly.pair()` with the candidate's `kind` and `frame`, and `ranges` as that takes them. Every refusal of `Assembly.pair()` raises `BuildError`.
+
+```python
+assembly.explode_step(explode: str, components: 'Iterable[str] | str', kind: str = 'translate', direction: 'Sequence[float]' = (0.0, 0.0, 1.0), amount: float = 0.0, pivot: 'Sequence[float] | None' = None) -> int
+```
+Append a step to the exploded view `explode` (its first step makes it) and return the step's index — SOLIDWORKS' explode steps. `components` are placement paths as `Assembly.parts()` spells them, a part or a sub-assembly's path for every part under it. `kind` `translate` moves them `amount` along `direction`; `rotate` turns them `amount` radians about `direction` through `pivot`; `radial` moves each part `amount` straight away from the axis `direction` through `pivot`, from its reference point (the centre of its placed bounds) as the earlier steps left it — a part on the axis stays. A rotate's pivot is in assembled coordinates and rides the part's earlier moves, so a part's explode is its moves summed after its turns, in step order. An empty name, no components, a component naming no part, a zero direction, a rotate or radial step without a pivot, or a number not finite raises `BuildError`, and the assembly is left as it was.
+
+```python
+assembly.explode_step_count(explode: str) -> int
+```
+How many steps the exploded view `explode` has. An unknown explode raises `BuildError`.
+
+```python
+assembly.exploded_placements(explode: str, t: float) -> list[tuple[float, ...]]
+```
+Where every solid sits at `t` of the exploded view `explode`, as `Assembly.part_placements()` gives them (twelve numbers a part, in `Assembly.parts()`' order): step `k` (from 0) runs over `[k, k+1]`, linearly in distance and angle; 0 is assembled, the step count fully exploded. An unknown explode or a `t` outside `[0, steps]` raises `BuildError`.
+
+```python
+assembly.explode_trail(explode: str, part: int) -> list[tuple[float, float, float]]
+```
+Solid `part`'s explode line (its index in `Assembly.parts()`), the polyline an exploded view draws: its reference point from assembled to fully exploded, a point at each end of every step that moves it, a turn sampled every 5 degrees or finer; one point for a part no step moves. An unknown explode or a part past the last raises `BuildError`.
+
+```python
+assembly.explode_trails(explode: str) -> list[list[tuple[float, float, float]]]
+```
+`Assembly.explode_trail()` for every solid, in `Assembly.parts()`' order.
+
+```python
+assembly.explode_animation(explode: str, seconds_per_step: float = 1.0) -> Animation
+```
+The exploded view `explode` as an `Animation`: one target per part a step moves, named by its `Assembly.parts()` path; a linear translate track per moving step and a linear rotate track per turning step, step `k` over `[k, k+1]` times `seconds_per_step`. Played on a View with each target bound to its part, as a mechanism plays, it explodes; seeked back, it collapses. An unknown explode or a `seconds_per_step` not positive and finite raises `BuildError`.
 
 ```python
 assembly.swept_clash(keyframes: Iterable[Mapping[JointKey, float | Sequence[float]] | Iterable[tuple[JointKey, float | Sequence[float]]]], clearance: float = 0.0, tolerance: 'float | None' = 0.05, resolution: float = 0.001, max_steps: int = 100000, allowed: Iterable[tuple[int, int]] = (), ground: str | None = None, joined: bool = False) -> list[SweptClash]
@@ -4477,13 +5930,184 @@ history.deleted  (attribute)
 ```
 The inputs no output names, such as the caps of a cut's tool.
 
+### Pmi
+
+```python
+class Pmi
+```
+
+One PMI item on a solid: a datum, a dimension, a geometric tolerance or a note, authored with `Solid.with_datum()` and its siblings or taken from a file by `Solid.from_node()`. From `Solid.pmi`; copied out when that is read, so it outlives the solid. The reader's `Pmi` fields, so one function reads either, but for the node.
+
+```python
+pmi.index  (attribute)
+```
+Its position in `Solid.pmi`.
+
+```python
+pmi.kind  (attribute)
+```
+`"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`, `"surface_finish"` or `"graphical"` (presentation tied to no semantic item).
+
+```python
+pmi.type  (attribute)
+```
+A tolerance's class (`"flatness"`, `"position"`, `"surface_profile"`, ...) or a dimension's (`"diameter"`, `"radius"`, `"linear_distance"`, `"angular_location"`, ...); empty where the kind has no subtype.
+
+```python
+pmi.name  (attribute)
+```
+The file's own name for it, empty where it gives none.
+
+```python
+pmi.label  (attribute)
+```
+A datum's letter (`"A"`) or a datum target's id (`"A1"`); empty otherwise.
+
+```python
+pmi.text  (attribute)
+```
+A note's text, or anything else the file says about the item in words; empty where it says nothing.
+
+```python
+pmi.callout  (attribute)
+```
+The item as a drawing writes it, with the standard symbols: a feature control frame (`⌖ ⌀0.2 Ⓜ | A | B | C`), a dimension's text (`⌀12.7 ±0.1`, `60° ±0.5°`), a datum's letter, a note's text.
+
+```python
+pmi.value  (attribute)
+```
+A dimension's nominal or a tolerance's zone, in document length units (radians for an angular dimension), or `None` where the file gives none.
+
+```python
+pmi.lower  (attribute)
+```
+A dimension's lower deviation from the nominal, signed (`-0.1`), or `None`.
+
+```python
+pmi.upper  (attribute)
+```
+A dimension's upper deviation from the nominal, signed (`+0.2`), or `None`.
+
+```python
+pmi.fit  (attribute)
+```
+A limits-and-fits class (`H7`, `g6`), empty where there is none.
+
+```python
+pmi.modifiers  (attribute)
+```
+Its modifiers: ISO 1101 / ASME Y14.5 letters for the material and zone modifiers (`M`, `L`, `F`, `P`, `T`, `U`, `ST`, `CZ`, ...) and words for the rest (`all_around`, `basic`, `diameter_zone` for a zone written with ⌀, ...).
+
+```python
+pmi.datums  (attribute)
+```
+A tolerance's datum reference frame in compartment order: (label, modifiers) pairs, the label a letter (`A`) or a common datum (`A-B`). Empty for every other kind.
+
+```python
+pmi.targets  (attribute)
+```
+What it annotates now: (element, index, side) — `"face"`, `"edge"` or `"body"`; the face's index on the solid, the edge's index in `Solid.edge_rows`, or 0 for the body; and 0, or 1 for the second side of a location dimension.
+
+```python
+pmi.polylines  (attribute)
+```
+Always empty: a solid's PMI is semantic, and the drawn presentation stays the file's.
+
+```python
+pmi.unit_size  (attribute)
+```
+A per-unit tolerance's unit, in document length units: the length its zone holds over (per unit length), or, per unit area, a square's side, a rectangle's first side, a circle's diameter. `None` for a zone over the whole feature. The callout writes it after the zone (`⏥ 0.05/25×25`).
+
+```python
+pmi.unit_second_size  (attribute)
+```
+A rectangular unit area's second side, or `None`.
+
+```python
+pmi.unit_area  (attribute)
+```
+A per-unit tolerance's unit area: `"square"`, `"rectangular"` or `"circular"`; empty for a unit length or no unit.
+
+### PmiView
+
+```python
+class PmiView
+```
+
+One saved view on a solid: a named camera, its section planes and the PMI items it shows, authored with `Solid.with_pmi_view()` or taken from a file by `Solid.from_node()`. From `Solid.pmi_views`; copied out when that is read, so it outlives the solid. The reader's `PmiView` fields, in the solid's own frame and units.
+
+```python
+pmiView.index  (attribute)
+```
+Its position in `Solid.pmi_views`.
+
+```python
+pmiView.name  (attribute)
+```
+The view's name (`"MBD_A"`, `"Front"`), empty where the file gives none.
+
+```python
+pmiView.eye  (attribute)
+```
+Where the camera stands, (x, y, z) in the document's coordinates.
+
+```python
+pmiView.direction  (attribute)
+```
+The unit vector the camera looks along.
+
+```python
+pmiView.up  (attribute)
+```
+The unit vector up on the screen, at right angles to `direction`.
+
+```python
+pmiView.perspective  (attribute)
+```
+True for a perspective (central) projection, false for a parallel one.
+
+```python
+pmiView.view_plane_distance  (attribute)
+```
+From the eye to the view plane, along `direction`.
+
+```python
+pmiView.window_width  (attribute)
+```
+The view window's width on the view plane.
+
+```python
+pmiView.window_height  (attribute)
+```
+The view window's height on the view plane.
+
+```python
+pmiView.front_clip  (attribute)
+```
+The near clipping plane's distance from the eye, or `None` where the view does not clip there.
+
+```python
+pmiView.back_clip  (attribute)
+```
+The far clipping plane's distance from the eye, or `None` where the view does not clip there.
+
+```python
+pmiView.clip_planes  (attribute)
+```
+The view's section planes, each a point on the plane and its unit normal in the document's coordinates: the model is shown only behind every one, on the side each normal points away from (a STEP AP242 `CAMERA_MODEL_D3_MULTI_CLIPPING`). Empty for a view that does not cut.
+
+```python
+pmiView.items  (attribute)
+```
+The items the view shows, as positions in `Solid.pmi`, ascending.
+
 ### Edge
 
 ```python
 class Edge
 ```
 
-One edge of a solid as plain data, copied out of it: what `Solid.edges` lists and `Solid.fillet()` takes.
+One edge of a solid as plain data, copied out of it: what `Solid.edge_rows` lists and `Solid.fillet()` takes.
 
 A method that takes edges — `Solid.fillet()`, `Solid.chamfer()`, `Solid.edges_coloured()` — takes a list of them, `Edge` values or their indices, and refuses a single one: one edge is a list of one. So do the face and corner lists of `Solid.drop_faces()`, `Solid.shell()` and `Profile.round()`; `Solid.push_pull()` takes one face on its own or a list.
 
@@ -4603,6 +6227,107 @@ This curve as a value: a line a `Line` from `origin` to `origin + x`; a circle a
 curve.weights  (attribute)
 ```
 One weight per pole for a rational NURBS; `None` for a plain (non-rational) B-spline, a conic or a line.
+
+### AssemblyMass
+
+```python
+class AssemblyMass
+```
+
+An assembly's mass properties at rest: what `Assembly.mass_properties()` returns. Every figure carries a first-order bound on its error, built from its parts' own `Mass` errors.
+
+```python
+assemblyMass.mass  (attribute)
+```
+The total mass: each part's density times its volume, summed.
+
+```python
+assemblyMass.mass_error  (attribute)
+```
+The bound on `AssemblyMass.mass`'s error.
+
+```python
+assemblyMass.volume  (attribute)
+```
+The volume of every weighed part, summed (a part placed twice counts twice).
+
+```python
+assemblyMass.volume_error  (attribute)
+```
+The bound on `AssemblyMass.volume`'s error.
+
+```python
+assemblyMass.area  (attribute)
+```
+The surface area of every weighed part, summed.
+
+```python
+assemblyMass.area_error  (attribute)
+```
+The bound on `AssemblyMass.area`'s error.
+
+```python
+assemblyMass.centroid  (attribute)
+```
+The centre of mass, in the assembly's own frame.
+
+```python
+assemblyMass.centroid_error  (attribute)
+```
+The bound on `AssemblyMass.centroid`'s error, a distance.
+
+```python
+assemblyMass.inertia  (attribute)
+```
+The inertia tensor about the centre of mass, three rows, products of inertia negated as `Mass.inertia`'s.
+
+```python
+assemblyMass.inertia_error  (attribute)
+```
+The bound on every entry of `AssemblyMass.inertia`.
+
+```python
+assemblyMass.inertia_origin  (attribute)
+```
+The inertia tensor about the assembly's origin: `AssemblyMass.inertia` moved by the parallel-axis theorem.
+
+```python
+assemblyMass.inertia_origin_error  (attribute)
+```
+The bound on every entry of `AssemblyMass.inertia_origin`.
+
+```python
+assemblyMass.principal_moments  (attribute)
+```
+The eigenvalues of `AssemblyMass.inertia`, ascending.
+
+```python
+assemblyMass.principal_axes  (attribute)
+```
+The unit axes the principal moments belong to, row `i` for moment `i`.
+
+```python
+assemblyMass.accuracy_met  (attribute)
+```
+Every part's measurement met the accuracy asked for.
+
+```python
+assemblyMass.from_mesh  (attribute)
+```
+Some part was measured on a mesh rather than on exact surfaces.
+
+```python
+assemblyMass.parts  (attribute)
+```
+Every placement weighed, as `AssemblyMassPart` rows in `Assembly.parts()`' order; a part given density 0 is not among them.
+
+### AssemblyMassPart
+
+```python
+class AssemblyMassPart(NamedTuple)
+```
+
+One placement `Assembly.mass_properties()` weighed, as a named tuple: its placement `path` (as `Assembly.parts()` names it), its solid's `name` (`None` for an unnamed one), the `density` it was weighed with, its `mass` and `volume`, and its `centroid` where it is placed, in the assembly's frame.
 
 ### Mass
 
@@ -4743,6 +6468,92 @@ length.from_polyline  (attribute)
 ```
 The curve was a sampled polyline: exact for its points and not for whatever they were sampled from.
 
+### FaceArea
+
+```python
+class FaceArea
+```
+
+One face's exact area — what `Solid.face_area()` returns — beside an estimate of its error, measured as `Solid.mass()` measures a body's area, so a body's face areas add up to its area. The error is an estimate, not a proof.
+
+```python
+faceArea.area  (attribute)
+```
+The area.
+
+```python
+faceArea.area_error  (attribute)
+```
+An estimate of how far `area` is from the true area.
+
+```python
+faceArea.accuracy_met  (attribute)
+```
+The error came under the accuracy asked for. `false` where the refinement stopped first: the figure is then less certain than was asked, and `area_error` says by how much.
+
+```python
+faceArea.from_mesh  (attribute)
+```
+The face had no exact surface form and its mesh was measured: exact for the mesh, not for whatever it was meshed from.
+
+### AreaMass
+
+```python
+class AreaMass
+```
+
+A set of faces' mass properties as a thin shell of unit areal density — what `Solid.faces_mass()` returns — each figure beside a bound on its own error. The first moment about the origin is `area` times `centroid`; the second moments about the centroid are half the trace of `inertia` on the diagonal less `inertia`, the products' signs restored. Where two principal moments agree within `inertia_error`, any orthonormal pair spanning their plane is as right as another.
+
+```python
+areaMass.area  (attribute)
+```
+The area.
+
+```python
+areaMass.area_error  (attribute)
+```
+A bound on `area`'s own error.
+
+```python
+areaMass.centroid  (attribute)
+```
+The centroid of the faces' area.
+
+```python
+areaMass.centroid_error  (attribute)
+```
+A bound on the distance from `centroid` to the true centroid.
+
+```python
+areaMass.inertia  (attribute)
+```
+The inertia tensor about the centroid, three rows of three, symmetric, products of inertia negated.
+
+```python
+areaMass.inertia_error  (attribute)
+```
+A bound on every entry of `inertia`'s error.
+
+```python
+areaMass.principal_moments  (attribute)
+```
+The tensor's eigenvalues, ascending.
+
+```python
+areaMass.principal_axes  (attribute)
+```
+Their axes, unit and right-handed, row `i` the axis of moment `i`.
+
+```python
+areaMass.radii  (attribute)
+```
+The radius of gyration about each principal axis, `sqrt(principal_moments[i] / area)`.
+
+```python
+areaMass.accuracy_met  (attribute)
+```
+Every error is within the accuracy asked of its scale (the area; the faces' diagonal for the centroid; the area times the diagonal squared for the inertia).
+
 ### LengthMass
 
 ```python
@@ -4839,6 +6650,143 @@ sectionCurve.error  (attribute)
 ```
 Its fit error; 0 where exact.
 
+### Isocline
+
+```python
+class Isocline
+```
+
+One curve of `Solid.isoclines()`.
+
+```python
+isocline.curve  (attribute)
+```
+The curve, a `NurbsCurve`; its `NurbsCurve.fit_error` is `error`.
+
+```python
+isocline.face  (attribute)
+```
+The face it lies on, by index.
+
+```python
+isocline.closed  (attribute)
+```
+It comes back to its start.
+
+```python
+isocline.exact  (attribute)
+```
+It is the surface's exact answer: a circle or line on a sphere, cylinder or cone.
+
+```python
+isocline.error  (attribute)
+```
+Its fit error; 0 where exact.
+
+### ProjectedCurve
+
+```python
+class ProjectedCurve
+```
+
+One curve of `CompositeCurve.projected()`: a stretch of the wire's image lying on one face.
+
+```python
+projectedCurve.curve  (attribute)
+```
+The curve, a `NurbsCurve`; its `NurbsCurve.fit_error` is `error`.
+
+```python
+projectedCurve.face  (attribute)
+```
+The face it lies on.
+
+```python
+projectedCurve.closed  (attribute)
+```
+It comes back to its start.
+
+```python
+projectedCurve.exact  (attribute)
+```
+It is the wire's exact image: onto a plane every way of projecting is exact, the image carried through the curve's control points.
+
+```python
+projectedCurve.error  (attribute)
+```
+How far it stands off the exact image (the largest distance found); 0 where exact.
+
+### CompositeFoot
+
+```python
+class CompositeFoot(NamedTuple)
+```
+
+The nearest point of a `CompositeCurve` to a point, from `CompositeCurve.closest_point()`, as a named tuple: the chain's parameter `t` there, the `point`, its `distance` from the point asked about, and the `piece` it lies on (the earlier one on a tie).
+
+### CompositeCurve
+
+```python
+class CompositeCurve
+```
+
+A chain of curves walked as one curve, as OpenCascade's BRepAdaptor_CompCurve and Fusion's Path. `CompositeCurve(curves, tolerance=None)` lays `NurbsCurve`s end to end in whatever order and direction makes their ends meet within `tolerance` (none: their effective tolerance): the first keeps its direction, each other is attached at the end of the chain it meets — the nearest where several do — and reversed where it runs the other way; the curves are copied and kept exact. **One parameter**: piece `i` occupies `[start_i, start_i + its own span]`, the first starting at 0 — the pieces' own spans laid end to end — and at a joint the piece starting there answers. No curves, an invalid one, or one meeting neither end of the chain (named, with its gap) raises `BuildError`. Immutable; close it when done, or let the language's scope do it; see Lifetimes.
+
+```python
+CompositeCurve.from_edges(solid: 'Solid', edges: 'Iterable[int]', tolerance: 'float | None' = None) -> CompositeCurve
+```
+Edges `edges` of `solid` laid end to end into one chain, as the constructor lays curves: each edge's exact curve over its range (Fusion's Path.create over edges). An edge past the end or with no exact curve, or a gap past `tolerance` (none: the solid's effective tolerance), raises `BuildError`.
+
+```python
+compositeCurve.pieces: list[NurbsCurve]  (property)
+```
+The pieces in chain order, each a `NurbsCurve` running the way the chain does.
+
+```python
+compositeCurve.piece_range(i: int) -> tuple[float, float]
+```
+The range piece `i` occupies in the chain's parameter. A piece past the end raises `BuildError`.
+
+```python
+compositeCurve.domain: tuple[float, float]  (property)
+```
+The chain's parameter range, `(0, total)`, the pieces' spans summed.
+
+```python
+compositeCurve.is_closed: bool  (property)
+```
+The chain's end comes back to its start within the tolerance it was made at.
+
+```python
+compositeCurve.point(t: float) -> tuple[float, float, float]
+```
+The point at the chain's parameter `t`, clamped to the domain.
+
+```python
+compositeCurve.derivatives(t: float, order: int = 2) -> list[tuple[float, float, float]]
+```
+The point and its derivatives at `t` up to `order` (at most 8), `[C, C', C'', ...]`, with respect to the chain's parameter — the piece's own, a piece only being shifted along it.
+
+```python
+compositeCurve.length(accuracy: float = 0.0) -> Length
+```
+The chain's `Length`: every piece's at the relative `accuracy` (0: the default), summed, the error estimates summed and `accuracy_met` where every piece met it.
+
+```python
+compositeCurve.closest_point(p: Point3) -> CompositeFoot
+```
+The nearest point of the chain to `p`, a `CompositeFoot`. A point not finite raises `BuildError`.
+
+```python
+compositeCurve.to_nurbs() -> NurbsCurve
+```
+The chain joined into one `NurbsCurve` (as `NurbsCurve.join()`): C0 at the joints, every piece raised to the highest degree among them, exact; its parameter is the join's, each piece over `[k, k + 1]`.
+
+```python
+compositeCurve.projected(solid: 'Solid', faces: 'Iterable[int] | None' = None, along: 'Point3 | None' = None, eye: 'Point3 | None' = None, max_distance: 'float | None' = None, tolerance: 'float | None' = None) -> list[ProjectedCurve]
+```
+The chain projected onto `faces` of `solid` (none: every face), as OpenCascade's BRepAlgo_NormalProjection and BRepProj_Projection: along the direction `along`, both ways (cylindrical); from the eye at `eye`, along the rays through the chain beyond the eye (conical); or, with neither, along the faces' normals — each point to its nearest point on a face's surface, within `max_distance` (none: no limit). A face receives the stretches whose image lies inside its trims, cut at its edges, and a ray crossing a face twice gives both. A list of `ProjectedCurve`, in chain order: exact onto a plane in every mode, fitted within `tolerance` (none: the solid's effective tolerance) elsewhere. A chain missing every face gives an empty list; a face past the end, a zero direction, or both `along` and `eye` raises `BuildError`.
+
 ### NurbsCurve
 
 ```python
@@ -4855,9 +6803,23 @@ NurbsCurve.through(points: 'Iterable[Point3]', degree: int = 3, closed: bool = F
 The curve of `degree` through `points` in order, chord-length parametrised. `closed=True` closes it back to the first point, smooth across the seam (`C^(degree-1)`); an open curve may leave along `start_tangent` and arrive along `end_tangent` (directions; their length does not matter). Too few points for the degree, a point repeating the one before it, or a closed curve given end tangents, raises `BuildError`.
 
 ```python
+NurbsCurve.hermite(points: 'Iterable[Point3]', tangents: 'Iterable[Point3]') -> NurbsCurve
+```
+The cubic Hermite spline through `points` with first derivatives `tangents` there, one per point: the parameter runs 0, 1, 2, ... from point to point, each span the cubic Bezier `P_i, P_i + T_i / 3, P_(i+1) - T_(i+1) / 3, P_(i+1)`. Fewer than two points, a different number of tangents or a coordinate that is not finite raises `BuildError`.
+
+```python
 NurbsCurve.fit(points: 'Iterable[Point3]', degree: int = 3, tolerance: 'float | None' = 0.001) -> NurbsCurve
 ```
 A curve of `degree` within `tolerance` of every point, through the first and the last (least squares, growing its control points until the tolerance is met); its `NurbsCurve.fit_error` is the largest distance from a point to it. A tolerance not positive raises `BuildError`.
+
+```python
+NurbsCurve.from_equation(x: str, y: str = '0', z: str = '0', t: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float] | None' = None, tolerance: 'float | None' = 0.0001, degree: int = 3, closed: 'bool | None' = None, max_points: 'int | None' = None, frame=None, var: str = 't') -> NurbsCurve
+```
+The curve of the formulas `x`, `y`, `z` (`y` and `z` `"0"` by default) over `t` = (`t0`, `t1`), as SOLIDWORKS' equation-driven curve and NX's law curve by equation: sampled adaptively, fitted in the formulas' own parameter — its domain is `t`, and its point at `t` lies within `NurbsCurve.fit_error` of the formulas' point there — and checked against the formulas between the samples too; `NurbsCurve.samples` is how many samples it took. `x` `"t"` gives the explicit `y = f(x)` form.
+
+The formulas are text in the document's expression language — its functions (`sqrt`, `abs`, `sin`, `atan2`, `exp`, `ln`, `log`, `min`, `if`, `deg`, ...), units and dimension checks — so they cross every binding unchanged. **Angles are radians**: `sin`, `cos` and `tan` read a plain number as radians, so `cos(2 * pi * t)` over `t` from 0 to 1 is one turn; write `cos(deg(t))` to read `t` as degrees (`t` from 0 to 360 one turn); `pi` is the plain number 3.14159.... Each coordinate must come out a length or a plain number (a length with a unit converts to millimetres). `params` names the other numbers the formulas read; `var` renames the sampling variable (`t` by default).
+
+`tolerance` 1e-4 by default; `degree` 1 to 7 (3); `closed` `None` closes the curve where its ends meet within the tolerance — periodic where the seam is smooth, a corner kept where it is not — `False` never, `True` always; `max_points` (5000) caps the samples; `frame` is where the formulas' coordinates are read. A formula that does not parse or reads an unknown name, one that fails or is not finite at some `t` (named: `y at t = 0.5: sqrt of a negative number`), a coordinate that is not a length, or a tolerance not reached within `max_points` raises `BuildError`.
 
 ```python
 NurbsCurve.fair(points: 'Iterable[Point3]', degree: int = 5, tolerance: 'float | None' = 0.001, no_inflection: 'bool | tuple[float | None, float | None] | None' = None) -> NurbsCurve
@@ -4880,6 +6842,11 @@ NurbsCurve.isocurve(solid: 'Solid', face: int, along_u: bool, at: float) -> Nurb
 The isocurve of face `face` of `solid`'s surface: along `u` at `v = at` when `along_u`, else along `v` at `u = at`. NURBS faces only: a plane or a quadric face raises `BuildError`, as does an `at` outside the surface's domain.
 
 ```python
+NurbsCurve.from_two_views(a: 'NurbsCurve', direction_a: 'Point3', b: 'NurbsCurve', direction_b: 'Point3', tolerance: 'float | None' = 0.0) -> list[SectionCurve]
+```
+The space curve whose projection along `direction_a` is `a` and along `direction_b` is `b` — a curve drawn in two sketches, each direction its sketch's normal, made one: where the sheets the two curves sweep along their directions cross. Each result is a cubic within `tolerance` (0 or `None`: both curves' own) of the exact crossing (`exact` false, `error` how far), running as `a` runs; stretches meeting end to end are one curve, `closed` where it comes back to its start. Pieces of either curve flat along `direction_a × direction_b` are left out, and two views with no overlap give an empty list. A direction zero, or the two parallel, raises `BuildError`.
+
+```python
 NurbsCurve.face_isocurves(solid: 'Solid', face: int, along_u: bool, at: float, tolerance: 'float | None' = 0.0) -> list[NurbsCurve]
 ```
 The pieces of face `face`'s isocurve of `solid` that lie inside its trims, as Rhino's TrimAwareIsoCurve, in order along it: along `u` at `v = at` when `along_u`, else along `v` at `u = at`. Exact on every surface kind (a sampled profile's falls back to a fit at `tolerance`, 0 or `None` the solid's own); each piece's ends are polished onto the edges they meet, and its `NurbsCurve.fit_error` is the larger of its fit error and those ends' distance from their edges. A periodic seam is crossed in one piece; an `at` the face never reaches gives an empty list. `Solid.face_iso_intervals()` gives the same pieces as parameter intervals.
@@ -4892,7 +6859,7 @@ A helix or spiral as a curve, as Rhino's NurbsCurve.CreateSpiral: about `axis` (
 ```python
 NurbsCurve.blend(a: 'NurbsCurve', a_end: bool, b: 'NurbsCurve', b_end: bool, continuity: int = 2, bulge: float = 1.0) -> NurbsCurve
 ```
-The curve bridging `a` (at its end when `a_end`, else its start) to `b` (at its end when `b_end`, else its start), leaving `a` and arriving at `b` along their tangents: `continuity` 1 matches position and tangent (a cubic), 2 also the curvature (a quintic). `bulge` (positive, 1 usual) scales how far the tangents reach. Two ends at the same point raises `BuildError`.
+The curve bridging `a` (at its end when `a_end`, else its start) to `b` (at its end when `b_end`, else its start), leaving `a` and arriving at `b` along their tangents: `continuity` 1 matches position and tangent (a cubic), 2 also the curvature (a quintic), 3 also the curvature's rate of change along the curve and so the torsion (G3, a septic). `bulge` (positive, 1 usual) scales how far the tangents reach. Two ends at the same point raises `BuildError`.
 
 ```python
 NurbsCurve.join(curves: 'Iterable[NurbsCurve]', tolerance: float = 1e-06) -> NurbsCurve
@@ -5135,6 +7102,31 @@ nurbsCurve.curvature(t: float) -> Curvature
 The `Curvature` and Frenet frame at `t`. A point where the curve has no tangent raises `BuildError`.
 
 ```python
+nurbsCurve.recognize(tolerance: 'float | None' = None) -> CurveRecognition
+```
+This curve as a line segment, a circle or arc, or an ellipse or elliptic arc within `tolerance` (Rhino's `TryGetLine`/`TryGetArc`/`TryGetCircle`/`TryGetEllipse` and `TryGetPlane`, OCCT's `GeomConvert_CurveToAnaCurve`), with the plane it lies in, as a `CurveRecognition`. `tolerance` `None` is the curve's effective tolerance.
+
+```python
+nurbsCurve.reduce_degree(degree: int, tolerance: 'float | None' = None) -> NurbsCurve
+```
+This curve lowered to `degree` within `tolerance` (ACIS's `bs3_curve_reduce`): a non-rational B-spline over the same domain with the same ends; its `fit_error` is the largest distance between the two at equal parameters. `tolerance` `None` is the curve's effective tolerance. A degree of 0 or not below this one's, or a tolerance no fit reaches, raises `BuildError`.
+
+```python
+nurbsCurve.torsion(t: float) -> float
+```
+The torsion at `t`: how fast the osculating plane turns about the tangent per unit length, positive for a right-handed helix, 0 where the curve is straight or planar. A `t` outside the domain or a point with no tangent raises `BuildError`.
+
+```python
+nurbsCurve.curvature_derivative(t: float) -> float
+```
+How fast the curvature changes along the curve at `t`, per unit length (dk/ds) — Onshape's `evEdgeCurvatureDerivative`: exact, from the first three derivatives; where the curve is straight (an inflection), the rate the curvature's size grows from zero. A `t` outside the domain or a point with no tangent raises `BuildError`.
+
+```python
+nurbsCurve.perpendicular_frames(ts: 'Iterable[float]') -> list[Frame]
+```
+Rotation-minimising frames at the parameters `ts`, one `Frame` each: the origin on the curve, x the unit tangent, y and z turned about it no more than the curve turns them — propagated from the curve's start, so a frame is the same whichever others are asked for. An empty list gives an empty list; a parameter outside the domain or a point with no tangent raises `BuildError`.
+
+```python
 nurbsCurve.length(accuracy: float = 0.0) -> Length
 ```
 The curve's length as a `Length`, to the relative `accuracy` (0 asks for the default).
@@ -5195,6 +7187,16 @@ nurbsCurve.face_hits(solid: 'Solid', face: int, tolerance: 'float | None' = 0.00
 Where the curve crosses face `face` of `solid` (its whole surface), within `tolerance` of it, in parameter order, each an `At` whose `error` is the point's distance from the surface. A touch that does not cross is not listed.
 
 ```python
+nurbsCurve.curve_hits(other: 'NurbsCurve', tolerance: 'float | None' = None) -> list[CurveCurveHit]
+```
+Where this curve and `other` meet within `tolerance` (Rhino's `Intersection.CurveCurve`, in space): crossings, touches and overlaps, in order along this curve, with the parameters on both, one `CurveCurveHit` each. Exact: a stretch of this curve is dropped only where its Bezier hull proves it farther than `tolerance` from `other`; an overlap is a flat stretch within it (a shallow crossing or a tangency is one point). Meetings closer than the tolerance merge. `tolerance` `None` is the effective tolerance. An invalid curve raises `BuildError`.
+
+```python
+nurbsCurve.deviation(other: 'NurbsCurve', tolerance: 'float | None' = None) -> CurveDeviation
+```
+How far apart this curve and `other` run (Rhino's `Curve.GetDistancesBetweenCurves`), as a `CurveDeviation`: the largest distance from a point of either curve to the other, within `tolerance` of the true one, and the smallest, exact. `tolerance` `None` is the effective tolerance. An invalid curve raises `BuildError`.
+
+```python
 nurbsCurve.comb(n: int = 64, scale: float = 1.0) -> list[tuple[tuple[float, float, float], tuple[float, float, float]]]
 ```
 A curvature comb to draw: at `n + 1` even parameters, the curve point and that point moved by `-scale * kappa * normal`, out of the bend. Straight stretches give zero teeth.
@@ -5212,7 +7214,12 @@ How smoothly the curve runs through its own knots (a closed curve's seam among t
 ```python
 nurbsCurve.fit_error  (attribute)
 ```
-On a curve from `NurbsCurve.fit()`, `NurbsCurve.fair()`, `NurbsCurve.faired()`, `NurbsCurve.spiral()`, `NurbsCurve.face_isocurves()`, a `SectionCurve`, `NurbsCurve.project_to_face()`, `NurbsCurve.pull_to_face()`, an offset (`NurbsCurve.offset()`, `NurbsCurve.offset_normal_to_sheet()`, `NurbsCurve.offset_tangent_to_sheet()`) or one of the curves on a face (`NurbsCurve.pull_back()`, `NurbsCurve.push_up()`, `NurbsCurve.fit_to_face()`, `NurbsCurve.through_on_face()`, `NurbsCurve.through_uv_on_face()`, `NurbsCurve.short_path()`), the largest distance found between it and what it was fitted to; `None` on any other.
+On a curve from `NurbsCurve.fit()`, `NurbsCurve.fair()`, `NurbsCurve.faired()`, `NurbsCurve.spiral()`, `NurbsCurve.face_isocurves()`, a `SectionCurve`, `NurbsCurve.project_to_face()`, `NurbsCurve.pull_to_face()`, an offset (`NurbsCurve.offset()`, `NurbsCurve.offset_normal_to_sheet()`, `NurbsCurve.offset_tangent_to_sheet()`) or one of the curves on a face (`NurbsCurve.pull_back()`, `NurbsCurve.push_up()`, `NurbsCurve.fit_to_face()`, `NurbsCurve.through_on_face()`, `NurbsCurve.through_uv_on_face()`, `NurbsCurve.short_path()`) or `NurbsCurve.from_equation()`, the largest distance found between it and what it was fitted to; `None` on any other.
+
+```python
+nurbsCurve.samples  (attribute)
+```
+On a curve from `NurbsCurve.from_equation()`, how many samples of the formulas it was fitted to; `None` on any other.
 
 ### HealthReport
 
@@ -5713,6 +7720,29 @@ joinReport.closed  (attribute)
 ```
 Whether the result is closed — every edge bordered twice — and so a solid.
 
+### SpunProfile
+
+```python
+class SpunProfile
+```
+
+What `spun_profile` found.
+
+```python
+spunProfile.profiles  (attribute)
+```
+The closed profiles, outer loops counter-clockwise and holes clockwise.
+
+```python
+spunProfile.deviation  (attribute)
+```
+The worst distance of a fitted piece from the exact outline; 0 when nothing was fitted.
+
+```python
+spunProfile.fitted  (attribute)
+```
+How many pieces were fitted rather than exact.
+
 ### SymmetryReport
 
 ```python
@@ -5756,6 +7786,29 @@ symmetryReport.naked  (attribute)
 ```
 Naked edges left on the body: the half's own boundary off the plane, and any edge on it with no mirror to sew to.
 
+### DetectedFeature
+
+```python
+class DetectedFeature
+```
+
+One feature `Solid.detect_features()` found.
+
+```python
+detectedFeature.kind  (attribute)
+```
+What it is: a hole, a round, a chamfer, a boss or a pocket.
+
+```python
+detectedFeature.faces  (attribute)
+```
+Its faces, ascending.
+
+```python
+detectedFeature.size  (attribute)
+```
+A hole's diameter, a round's radius, a chamfer's distance, a boss's or a pocket's largest extent.
+
 ### PatternReport
 
 ```python
@@ -5778,6 +7831,398 @@ Booleans run: copies apart from each other share one.
 patternReport.missed  (attribute)
 ```
 Copies of a feature's tool sharing no volume with the body: dropped for a cut, kept as a body of their own for a join.
+
+### FillReport
+
+```python
+class FillReport(NamedTuple)
+```
+
+What `Solid.fill_pattern()` did, as a named tuple: the copies placed (`instances`), the grid points inside the face whose copy would cross its edges or margin (`skipped`), the `booleans` run, and the copies placed that `missed` the body.
+
+### HoleSeriesResult
+
+```python
+class HoleSeriesResult(NamedTuple)
+```
+
+What `hole_series` did, as a named tuple, each list in the order the bodies were given: the `bodies` (drilled, or as they were where the axis missed them), each one's part in the series (`roles`: `"start"`, `"middle"`, `"end"` or `"missed"`) and its entry distance along the axis from the point (`entries`, NaN for a body missed).
+
+### CloudPoint
+
+```python
+class CloudPoint(NamedTuple)
+```
+
+One point of `Solid.point_cloud()`, as a named tuple: the `point` on its face's exact surface, the face's outward unit `normal` there, and the `face`'s index.
+
+### EdgeDeviation
+
+```python
+class EdgeDeviation(NamedTuple)
+```
+
+One row of `Solid.edge_deviations()`, as a named tuple: the `edge` (an index into the list `fillet` takes), the `face` it bounds, the largest `deviation` between the edge's 3D curve and its pcurve on the face (or the face's surface where it has none), the 3D curve's `parameter` where it is reached, and the pcurve's there (`pcurve_parameter`, NaN where the edge has no pcurve).
+
+### MidSurface
+
+```python
+class MidSurface(NamedTuple)
+```
+
+What `Solid.mid_surface()` made of a thin body, as a named tuple: the mid-surface `sheet`, one `MidPatch` per face of it (`patches`), and the body faces it could not match (`unmatched`) — neither paired with an opposite face nor a side within a wall's thickness of one.
+
+### MidPatch
+
+```python
+class MidPatch(NamedTuple)
+```
+
+One patch of `Solid.mid_surface()`'s sheet, as a named tuple: its `face` of the sheet, the body's face it was offset from (`source`), the first body face facing that one across the wall (`partner`), the wall's `thickness` there and the patch's `area`.
+
+### ContiguousPair
+
+```python
+class ContiguousPair(NamedTuple)
+```
+
+Two free edges running along one another (`contiguous_edges`), as a named tuple: each edge's body (`body_a`, `body_b`: indices into the bodies given), its index into that body's edges (`edge_a`, `edge_b`) and the face it borders (`face_a`, `face_b`); the widest `gap` over the stretch they share, that stretch's length (`overlap`), and `full` where each lies along the whole of the other — sewable as it is — rather than only part.
+
+### CurveCurveHit
+
+```python
+class CurveCurveHit(NamedTuple)
+```
+
+One place two curves meet (`NurbsCurve.curve_hits()`), as a named tuple: a point (`overlap` `False`; `a0 == a1`, `b0 == b1`) or an overlap, the stretch `a0 .. a1` of the curve asked lying along the other from `b0` to `b1` (`b1 < b0` where they run opposite ways). `touch` is a point where the tangents are parallel (within 1e-3 in sine). `point_a0` and `point_a1` lie on the curve asked at `a0` and `a1`, `point_b0` and `point_b1` on the other at `b0` and `b1`; `distance` is the least gap at the meeting (0 for a crossing).
+
+### CurveDeviation
+
+```python
+class CurveDeviation(NamedTuple)
+```
+
+How far apart two curves run (`NurbsCurve.deviation()`), as a named tuple: the largest distance from a point of either curve to the other, `max_distance`, between `max_a` (at `max_t_a` on the curve asked) and `max_b` (at `max_t_b` on the other), within the tolerance of the true one; and the smallest, `min_distance`, between `min_a` and `min_b` at `min_t_a` and `min_t_b`, exact.
+
+### FaceHit
+
+```python
+class FaceHit(NamedTuple)
+```
+
+One place a curve or a ray meets a solid's face (`Solid.curve_hits()`, `Solid.ray_hits()`), as a named tuple: `kind` `"cross"`, `"touch"` or `"overlap"` (the curve running along the face from `t0` to `t1`; for a cross or a touch `t0 == t1`), the `face`, the curve's points `point0` and `point1` at `t0` and `t1`, the face's `uv0` and `uv1` there (`None` where the foot lies on the face's boundary), the least `distance`, and the face's unit outward `normal` at `point0`.
+
+### Surface
+
+```python
+class Surface
+```
+
+A surface as data, unbounded: what `Solid.face_geometry()` reads off a face, or an analytic one made here to intersect. `kind` is `"plane"`, `"cylinder"`, `"cone"`, `"sphere"`, `"torus"`, `"nurbs"`, `"revolution"`, `"extrusion"` or `"other"`. `frame`: a plane's own frame, z its normal; a cylinder's, cone's or torus's z is its axis; a sphere's origin its centre; a revolution's origin on its axis, z along it; an extrusion's origin the profile's start, z its direction. A cylinder's and a sphere's `radius`; a cone's `radius` at the frame's origin and `half_angle` (radians: the radius grows by its tangent per unit along z); a torus's `major` and `minor`. A revolution's and an extrusion's `profile` (a `NurbsCurve` in world coordinates); an extrusion's `direction` (the vector the profile slides along, its length included); a NURBS face's `nurbs`. `reversed`: the face's outward side is against the surface's own normal. Fields a kind does not use are `None`. Immutable.
+
+```python
+surface.kind  (attribute)
+```
+The surface's kind, as a word.
+
+```python
+surface.frame  (attribute)
+```
+Its frame, as the class text says; `None` for a NURBS or other surface.
+
+```python
+surface.radius  (attribute)
+```
+A cylinder's or sphere's radius, a cone's at its frame's origin.
+
+```python
+surface.half_angle  (attribute)
+```
+A cone's half-angle, in radians.
+
+```python
+surface.major  (attribute)
+```
+A torus's major radius.
+
+```python
+surface.minor  (attribute)
+```
+A torus's minor radius.
+
+```python
+surface.reversed  (attribute)
+```
+Whether the face's outward side is against the surface's own normal.
+
+```python
+surface.profile  (attribute)
+```
+A revolution's or extrusion's profile, an exact `NurbsCurve` in world coordinates.
+
+```python
+surface.direction  (attribute)
+```
+An extrusion's direction: the vector the profile slides along, its length included.
+
+```python
+surface.nurbs  (attribute)
+```
+A NURBS face's surface, a `NurbsSurface`.
+
+```python
+Surface.plane(frame: 'FrameLike') -> Surface
+```
+The plane of `frame`.
+
+```python
+Surface.cylinder(frame: 'FrameLike', radius: float) -> Surface
+```
+The cylinder of `radius` about `frame`'s z.
+
+```python
+Surface.cone(frame: 'FrameLike', radius: float, half_angle: float) -> Surface
+```
+The cone of `radius` on `frame`'s x-y plane, widening by `tan(half_angle)` per unit along its z.
+
+```python
+Surface.sphere(frame: 'FrameLike', radius: float) -> Surface
+```
+The sphere of `radius` about `frame`'s origin.
+
+```python
+Surface.torus(frame: 'FrameLike', major: float, minor: float) -> Surface
+```
+The torus of `major` and `minor` radii about `frame`'s z.
+
+```python
+surface.axis: Ray | None  (property)
+```
+A cylinder's, cone's, torus's or revolution's axis as a `Ray`; `None` for any other kind.
+
+```python
+surface.intersect(other: 'Surface', tolerance: 'float | None' = None) -> list[SurfaceHit]
+```
+Where this surface and `other` meet, both analytic (Rhino's exact pairs `PlanePlane`, `PlaneSphere`, `SphereSphere`; OCCT's `IntAna`), as `SurfaceHit`s: lines, circles and ellipses in closed form, contact points, a coincident pair, and the other branches (open conics, quadric pairs) traced within `tolerance` (`None`: the effective tolerance). Empty: they do not meet. A NURBS, revolution or extrusion side raises `BuildError` — `NurbsSurface.intersect()` takes those.
+
+### SurfaceHit
+
+```python
+class SurfaceHit(NamedTuple)
+```
+
+One meeting of two surfaces (`Surface.intersect()`). `kind` is `"line"` (`point` on it, nearest the first surface's origin, and its unit `direction`), `"circle"` (`frame`, `radius`), `"ellipse"` (`frame`, `r1` along its x, `r2` along its y), `"point"` (a contact no curve passes through), `"coincident"` (the two are one surface; `separation` a lower bound on the worst gap) or `"curve"` (an open conic or a traced branch). `tangent` is `True` where the normals agree along it. `curve` is the meeting as an exact `NurbsCurve` for every curve kind (a line over the reach the answer was taken at). Fields a kind does not use are `None`.
+
+### EntityDistance
+
+```python
+class EntityDistance(NamedTuple)
+```
+
+The least distance between two chosen entities (`Solid.entity_distance()`): `distance`, the point on each side (`point_a`, `point_b`), each side's two parameters (`parameters_a`, `parameters_b`: a face's `u v`, an edge's `t` — the one `Edge.curve` uses — and NaN, NaN NaN for a vertex or a body), `error` — how far `distance` may lie above the true least distance: 0 for the exact pairs, the tolerance where a mesh seeded the search — and `refined`: `False` where that search fell back to the mesh's answer (then within `[d - 2/3 tolerance, d + tolerance]` of the true `d`).
+
+### Shell
+
+```python
+class Shell(NamedTuple)
+```
+
+One shell of a solid (`Solid.shells`): its `index`, its `kind` — `"outer"`, `"void"` or `"open"` — and its `faces`, the face indices ascending.
+
+### Loop
+
+```python
+class Loop(NamedTuple)
+```
+
+One loop of a face (`Solid.face_loops()`): the `face`, its `index` among the face's loops, its `kind` — `"outer"` where it bounds the face (a band's two rims are both outer) or `"inner"` for a hole — its `coedges` (`Coedge`) along the walk, the face's material on the left, and the `edges` round it in the loop's order (an edge stored as pieces given once; a coedge with no edge left out).
+
+### Coedge
+
+```python
+class Coedge
+```
+
+One use of an edge by a face's loop (`Loop`), along the loop's walk. `face`, `loop` and `index` place it. `edge` is the edge row it lies on, `None` for one with no exact curve or a singular one collapsed to a point. `sense` is `True` where it runs along its edge's own direction, `start` and `end` the vertex rows of its ends in its own direction (`None` where none). `degenerate` is `True` where it collapses to a point in space (a cone's apex, a sphere's pole). `trim_type` is `"unknown"`, `"boundary"` (its edge has one face), `"mated"` (two), `"seam"` (both sides one face) or `"singular"`. `iso` is where it lies in the face's parameter box: `"none"`, `"u_iso"` (`u` constant), `"v_iso"`, `"west"` (`u` at its least), `"south"`, `"east"`, `"north"`. Its curves are `Coedge.pcurve()` and `Coedge.curve()`. Immutable.
+
+```python
+coedge.pcurve() -> NurbsCurve
+```
+This coedge as a curve in the face's own `(u, v)`, as `Solid.coedge_pcurve` gives it.
+
+```python
+coedge.curve() -> NurbsCurve
+```
+This coedge's piece of curve in space, as `Solid.coedge_curve` gives it.
+
+```python
+coedge.face  (attribute)
+```
+The face the loop belongs to.
+
+```python
+coedge.loop  (attribute)
+```
+The loop's index among the face's loops.
+
+```python
+coedge.index  (attribute)
+```
+This coedge's place along its loop.
+
+```python
+coedge.edge  (attribute)
+```
+The edge row it lies on; `None` for one with no exact curve or a singular one.
+
+```python
+coedge.sense  (attribute)
+```
+`True` where it runs along its edge's own direction, `False` against.
+
+```python
+coedge.start  (attribute)
+```
+The vertex row at its start, in its own direction; `None` where none.
+
+```python
+coedge.end  (attribute)
+```
+The vertex row at its end, in its own direction; `None` where none.
+
+```python
+coedge.degenerate  (attribute)
+```
+`True` where it collapses to a point in space (a cone's apex, a sphere's pole).
+
+```python
+coedge.trim_type  (attribute)
+```
+`"unknown"`, `"boundary"`, `"mated"`, `"seam"` or `"singular"`, as the class text says.
+
+```python
+coedge.iso  (attribute)
+```
+Where it lies in the face's parameter box, a word from the class text.
+
+### FaceFlags
+
+```python
+class FaceFlags(NamedTuple)
+```
+
+A face's flags (`Solid.face_flags()`). `periodic_u` and `periodic_v` are `True` where its surface closes on itself that way, `period_u` and `period_v` the period (2 pi for a cylinder's, cone's, sphere's or torus's `u`; `None` where not periodic). `reversed`: its outward side is against its surface's normal. `cap` is `None`, `"start"` or `"end"`: the cap plane of the extrusion or partial revolution that built it, which edits of the solid alone keep and booleans do not. `singular_u` and `singular_v`: a side of its parameter box collapses to a point (a cone's apex, a sphere's pole).
+
+### EdgeFlags
+
+```python
+class EdgeFlags(NamedTuple)
+```
+
+An edge's flags (`Solid.edge_flags()`): `closed` where its two ends are one vertex, `seam` where both its sides are one face, `faces` how many faces it borders (0 a wire edge, 1 naked, 2 mated, more non-manifold) and `degenerate` (always `False` for an edge: a collapsed coedge says so in `Coedge.degenerate`).
+
+### AttributeValue
+
+```python
+class AttributeValue
+```
+
+A typed attribute value on a solid, a face, an edge or a vertex (`Solid.attribute_value()`, `Solid.edge_attribute()`, `Solid.with_edge_attribute()`, ...): text, a number, a point or a vector. Every value has a text form, which is what the text readers (`Solid.attribute()`, `Solid.face_attribute()`) and the STEP and 3dm writers give: text itself, a number as JSON writes it (`2.5`, `3`), a point or a vector as a JSON list (`[1,2,3]`). A point and a vector of the same numbers are different values. Immutable.
+
+```python
+AttributeValue.text(value: str) -> AttributeValue
+```
+A text value.
+
+```python
+AttributeValue.number(value: float) -> AttributeValue
+```
+A number value; it must be finite.
+
+```python
+AttributeValue.point(value: 'Point3') -> AttributeValue
+```
+A point value: three finite numbers.
+
+```python
+AttributeValue.vector(value: 'Point3') -> AttributeValue
+```
+A vector value: three finite numbers.
+
+```python
+attributeValue.kind  (attribute)
+```
+`"text"`, `"number"`, `"point"` or `"vector"`, in the language's own spelling.
+
+```python
+attributeValue.value  (attribute)
+```
+The value itself: the text, the number, or the point's or vector's three numbers. Where the language keeps them apart, the number is not-a-number (or none) unless the value is a number, and the three numbers likewise.
+
+```python
+attributeValue.form  (attribute)
+```
+The text form: what `Solid.attribute()` reads for the same attribute.
+
+### TopoKind
+
+The kinds of topology `Solid.topology_collect()` walks, coarsest first: solid (0), lump (1), shell (2), face (3), loop (4), coedge (5), edge (6), vertex (7). A loop is addressed by its face and its number among the face's loops, a coedge by those and its place along the loop; every other kind by its own number.
+
+### RayBounce
+
+```python
+class RayBounce(NamedTuple)
+```
+
+One strike of `ray_shoot`, as a named tuple: the `point`, the `body` (an index into the solids given) and `face` struck, and the face's unit outward `normal` there.
+
+### ProjectedPoint
+
+```python
+class ProjectedPoint(NamedTuple)
+```
+
+One hit of `project_points_to_solids` or `project_points_to_meshes`, as a named tuple: the `index` of the point projected, the `target` (an index into the bodies or meshes given), the `element` hit (the face or the triangle), the signed `t` (the hit is `point + t direction`) and the hit `point`.
+
+### MeshSample
+
+```python
+class MeshSample(NamedTuple)
+```
+
+One point of `TriangleMesh.sample_points()`, as a named tuple: the `point` and the `triangle` it lies on.
+
+### CurveRecognition
+
+```python
+class CurveRecognition(NamedTuple)
+```
+
+What `NurbsCurve.recognize()` found, as a named tuple: `kind` (`none`, `line`, `circle`, `arc`, `ellipse`, `elliptic_arc`); the worst `deviation` (`None` for none); the `center` (a line's start); the `x_axis` (a line's unit direction, a circle's towards the start, an ellipse's major axis); the `normal` the curve runs counter-clockwise about (zero for a line); the `radius` (a line's length, the radius, the major semi-axis) and `minor_radius` (the radius again for a circle, 0 for a line); the `angles` from `x_axis` the curve runs between; its `start` and `end`; and `plane`, the point and unit normal of the plane it lies in within the tolerance, or `None`.
+
+### MeshClash
+
+```python
+class MeshClash(NamedTuple)
+```
+
+One clashing pair of `mesh_clash`, as a named tuple: `a` and `b` (indices into the meshes given; with `others`, `b` into those), `kind` `"penetrating"`, `"touching"` or `"too_close"`, the gap `distance` (0 when penetrating), the points `on_a` and `on_b` (the closest points; for a penetrating pair the deepest vertex inside the other mesh and its foot, else the first crossing point), the triangles `triangle_a` and `triangle_b` they lie on (`None` where a vertex stands for its mesh), the `depth` of the deepest vertex of either mesh inside the other (0 where none is, as for two bars crossing like a plus) and the number of triangle pairs `crossings` that cross.
+
+### MeshHit
+
+```python
+class MeshHit(NamedTuple)
+```
+
+One place a line or a polyline passes through a `TriangleMesh` (`TriangleMesh.line_hits()`, `TriangleMesh.polyline_hits()`), as a named tuple: the line's parameter `t` (a polyline's: the segment index plus the fraction along it), the `triangle`, the `barycentric` weights on its corners in index order, and the `point`.
+
+### MeshSection
+
+```python
+class MeshSection(NamedTuple)
+```
+
+One polyline of `TriangleMesh.plane_section()`, as a named tuple: the degree-1 `NurbsCurve` `curve` through its `points`, `closed` where it comes back to its start (the first point repeated last).
 
 ### HoleReport
 
@@ -5813,12 +8258,12 @@ Per hole, a tapped thread's length from where it starts; empty without a thread.
 class ThreadSize
 ```
 
-One row of the thread size table (`thread_sizes`, `thread_size`): ISO metric coarse M1 .. M64, ISO metric fine M8x1 .. M64x4, UNC #1 .. 1-1/2" and UNF #0 .. 1-1/2" (ASME B1.1). Every length in millimetres; the derived figures are the basic ISO 68-1 profile's. Frozen.
+One row of the thread size table (`thread_sizes`, `thread_size`): ISO metric coarse M1 .. M64, ISO metric fine M8x1 .. M64x4, UNC #1 .. 1-1/2" and UNF #0 .. 1-1/2" (ASME B1.1), and the tapered pipe threads NPT 1/16 .. 2 (ASME B1.20.1) and BSPT R1/16 .. R2 (ISO 7-1). Every length in millimetres; the derived figures are the basic ISO 68-1 profile's. Frozen.
 
 ```python
 threadSize.family  (attribute)
 ```
-`"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"` or `"unf"`.
+`"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"`, `"unf"`, `"npt"` or `"bspt"`.
 
 ```python
 threadSize.designation  (attribute)
@@ -5833,7 +8278,7 @@ threadSize.size  (attribute)
 ```python
 threadSize.major  (attribute)
 ```
-The major (nominal) diameter.
+The major (nominal) diameter; a pipe thread's at the small end of its gauge length.
 
 ```python
 threadSize.pitch  (attribute)
@@ -5858,7 +8303,7 @@ threadSize.tap_drill  (attribute)
 ```python
 threadSize.clearance  (attribute)
 ```
-ISO 273's clearance holes by fit, `{"fine": .., "medium": .., "coarse": ..}`; empty for a UN row or a size ISO 273 has no row for.
+Clearance holes by fit, `{"fine": .., "medium": .., "coarse": ..}`: ISO 273's for a metric row, the inch chart's close, normal and loose for a UN row; empty for a pipe thread or a size with no row.
 
 ### ThreadReport
 
@@ -5960,6 +8405,131 @@ True for a left-handed thread.
 threadRecord.reverse  (attribute)
 ```
 True where the span starts from the face's other end.
+
+```python
+threadRecord.starts  (attribute)
+```
+Threads side by side, a pitch apart: 1 for an ordinary thread.
+
+```python
+threadRecord.taper  (attribute)
+```
+How much the radius grows per unit along the span: 0 for a parallel thread, a pipe thread's cone otherwise.
+
+### WrapReport
+
+```python
+class WrapReport
+```
+
+What a wrap did (`Solid.wrap_curve()`, `Solid.wrap_profiles()`, `Solid.scribe()`, `Solid.emboss_tool()`).
+
+```python
+wrapReport.kind  (attribute)
+```
+The map: `"exact"` (a plane, a cylinder, a cone), `"developed"` (a developable spline through unroll's grid), `"projected"` or `"best_fit"` (a face that is not developable, squished).
+
+```python
+wrapReport.deviation  (attribute)
+```
+The largest distance found between the refitted geometry and the true map.
+
+```python
+wrapReport.stretch  (attribute)
+```
+How the map stretches lengths, wrapped over flat: min, max and mean (1 where exact).
+
+### EmbossReport
+
+```python
+class EmbossReport(WrapReport)
+```
+
+What `Solid.emboss()` did: a `WrapReport`'s fields and the faces it added.
+
+```python
+embossReport.faces_added  (attribute)
+```
+Faces of the result on no surface of the body.
+
+### IndentReport
+
+```python
+class IndentReport
+```
+
+What `Solid.indent()` did.
+
+```python
+indentReport.bulges  (attribute)
+```
+Pieces of the wall joined on the far side.
+
+```python
+indentReport.dropped  (attribute)
+```
+Pieces dropped: the tool's way in.
+
+```python
+indentReport.direction  (attribute)
+```
+The press direction used.
+
+### StackReport
+
+```python
+class StackReport
+```
+
+What `Solid.hole_stack()` did.
+
+```python
+stackReport.holes  (attribute)
+```
+Holes drilled, one a point.
+
+```python
+stackReport.faces_added  (attribute)
+```
+Faces of the result on no surface of the body.
+
+```python
+stackReport.exits  (attribute)
+```
+Per hole, the far face's distance along the axis from the point.
+
+### HoleElement
+
+```python
+class HoleElement
+```
+
+One element of `Solid.hole_stack()`'s near or far stack. Angles in radians; a depth left out (the near stack's last element only) runs on to the far stack or the hole's end.
+
+```python
+HoleElement.bore(diameter: float, depth: 'float | None' = None) -> HoleElement
+```
+A straight bore `diameter` across and `depth` deep: a counterbore, a clearance or plain bore.
+
+```python
+HoleElement.countersink(diameter: float, angle: float = math.radians(90)) -> HoleElement
+```
+A cone of included `angle` from `diameter` down to the next element's diameter.
+
+```python
+HoleElement.taper(diameter: float, angle: float, depth: float) -> HoleElement
+```
+A cone from `diameter` narrowing by the half angle `angle` over `depth`.
+
+```python
+holeElement.numbers  (attribute)
+```
+The element's seven numbers as the C call takes them: kind, diameter, depth, angle, thread row, thread length, thread flags.
+
+```python
+HoleElement.tapped(size: 'str | ThreadSize', depth: 'float | None' = None, *, diameter=0.0, thread_length=None, left_handed=False, starts=1, modelled=True) -> HoleElement
+```
+A tapped bore of a thread table `size`, the tap drill unless a `diameter` is given, the thread `thread_length` long (default the element's depth); a pipe thread's size taps a tapered bore with a tapered thread. `modelled` false drills the bore alone.
 
 ### Pattern
 
@@ -6174,6 +8744,39 @@ draftPoint.angle  (attribute)
 ```
 `asin(normal . d)` in radians, `d` the unit pull: positive where the face looks partly along the pull.
 
+### MedialBranch
+
+```python
+class MedialBranch
+```
+
+One branch of a region's medial axis — what `Profile.medial_axis()` returns, one per branch.
+
+```python
+medialBranch.points  (attribute)
+```
+The points along it, end to end, each on the axis to rounding; a closed branch repeats its first point last.
+
+```python
+medialBranch.radii  (attribute)
+```
+Each point's distance to the boundary.
+
+```python
+medialBranch.curve  (attribute)
+```
+A cubic spline through the points within the tolerance (a line for two points), a one-segment open `Profile`.
+
+```python
+medialBranch.error  (attribute)
+```
+The largest distance from a point to the curve.
+
+```python
+medialBranch.closed  (attribute)
+```
+Whether the branch closes on itself (the axis of a ring).
+
 ### FaceDraft
 
 ```python
@@ -6280,6 +8883,75 @@ sheetRule.miter_gap  (attribute)
 ```
 The gap between two flanges meeting at a corner; 0: a tenth of the thickness.
 
+```python
+sheetRule.bend_table  (attribute)
+```
+A `BendTable`, or none: where set, `Solid.flat_pattern()` lays each bend at the table's value instead of `k_factor`.
+
+```python
+SheetRule.gauge(table: str, gauge: str) -> SheetRule
+```
+The rule for a gauge of a material: `table` a built-in material (`steel`, `stainless`, `aluminium`) or a `GaugeTable`'s CSV or JSON text, `gauge` its name (`16`, `16ga`), then any other field changed. A table that does not read, or a gauge it does not list, raises `BuildError`.
+
+### BendTable
+
+```python
+class BendTable
+```
+
+A bend table: a bend's allowance, deduction or K-factor by sheet thickness, inner radius and bend angle, as press-brake shops tabulate them, read from plain text. CSV: a header row of `thickness`, `radius`, `angle` (radians; or `angle_deg` in degrees; optional in a K-factor table) and one value column named `allowance`, `deduction` or `k_factor`, then a row per entry (commas, semicolons or tabs; `#` comments). JSON: `{"kind": "deduction", "rows": [...]}`, each row an object keyed as the columns or `[thickness, radius, angle, value]`. A lookup interpolates linearly between the rows around the bend's thickness, radius and angle; below the smallest angle listed a bend keeps that angle's K-factor; past what the table lists it raises `BuildError`. Text that does not read raises `BuildError`.
+
+```python
+```
+A table from its CSV or JSON text.
+
+```python
+BendTable.from_rows(kind: str, rows: 'Iterable[tuple[float, float, float, float]]') -> BendTable
+```
+A table of `kind` (`allowance`, `deduction` or `k_factor`) from `(thickness, radius, angle, value)` rows, the angle in radians.
+
+```python
+bendTable.kind  (attribute)
+```
+What the table's values are: `allowance`, `deduction` or `k_factor`.
+
+```python
+bendTable.text  (attribute)
+```
+The table's text.
+
+```python
+bendTable.lookup(thickness: float, radius: float, angle: float) -> tuple[float, float, float]
+```
+What the table gives a bend turned `angle` at inner `radius` in sheet `thickness` thick: its allowance, deduction and K-factor.
+
+### GaugeTable
+
+```python
+class GaugeTable
+```
+
+A material's gauge table: gauge names to sheet thicknesses, each with its bend radius and K-factor. Built in: `steel` (Manufacturers' Standard Gauge, bend radius `T`, K 0.44), `stainless` (US Standard, `T`, 0.45) and `aluminium` (Brown & Sharpe, `1.5 T`, 0.43), each gauges 3 to 30 in millimetres; or CSV (`gauge`, `thickness`, optional `bend_radius` and `k_factor`; a `# material: ...` line names it) or JSON (`{"material": ..., "gauges": [...]}`) text. One that does not read raises `BuildError`.
+
+```python
+```
+A table: a built-in material's name, or CSV or JSON text.
+
+```python
+gaugeTable.table  (attribute)
+```
+What it was made from.
+
+```python
+gaugeTable.names  (attribute)
+```
+The gauges, in the table's order.
+
+```python
+gaugeTable.rule(gauge: str) -> SheetRule
+```
+The `SheetRule` for a gauge (`16`, `16ga` and `16 gauge` alike): its thickness, bend radius and K-factor, then any other field changed. A gauge the table does not list raises `BuildError`.
+
 ### SheetInfo
 
 ```python
@@ -6341,6 +9013,219 @@ bendInfo.line  (attribute)
 ```
 The bend's line on the mid-thickness surface: two points.
 
+### Weldment
+
+```python
+class Weldment
+```
+
+A frame of structure members — a profile swept along lines, in groups, its joints mitred, butted or trimmed — with the end caps, gussets and welds that go on it. Every member is a straight `Solid` of its own, rebuilt as joints change. It holds a handle of the library's, freed as Lifetimes describes.
+
+```python
+weldment.add(profile: 'Profile', lines: 'Iterable[tuple[Point3, Point3]]', anchor: str = 'centre', offset: 'Point2' = (0.0, 0.0), rotation: float = 0.0, mirror: bool = False, up: 'Point3 | None' = None, corner: str = 'miter') -> int
+```
+A group of members: `profile` (a `Profile.section()` or any profile) swept along each of `lines` (start and end points), the profile's `anchor` point (`origin`, `centre`, `bottom_left`, `bottom`, `bottom_right`, `left`, `right`, `top_left`, `top`, `top_right` or `centroid`) moved by `offset` laid on the line, turned `rotation` radians and mirrored about its y axis where `mirror`, its y towards `up` (none: +z). Where two members' ends meet, the group's `corner` mitres, butts or squares them (`miter`, `butt`, `square`); an end inside another member's line stops on that member's near face; three or more ends at a point butt on the earliest member. Returns the index of the group's first member. A line of no length, an up along a line, or a profile that is not one closed outline raises `BuildError`.
+
+```python
+weldment.trim(a: int, b: int, kind: str = 'butt') -> Weldment
+```
+The joint where members `a` and `b` meet, cut as `kind`: `miter` (the bisecting plane), `butt` (`a` runs on to `b`'s far face, `b` stops on `a`'s near face), `trim_to_member` (`b` stops on `a`, `a` left as it was) or `square`. Members that do not meet raises `BuildError`.
+
+```python
+weldment.member(i: int) -> Solid
+```
+Member `i`'s solid. An index out of range raises `BuildError`.
+
+```python
+weldment.info(i: int) -> Member
+```
+Member `i` as a `Member`: its line, frame, stock length, end cut angles, group and the members its ends stop on. An index out of range raises `BuildError`.
+
+```python
+weldment.members() -> list[Member]
+```
+Every member's `Member`, in order.
+
+```python
+weldment.solids() -> list[Solid]
+```
+Every member's solid, in order — what `cut_list` takes.
+
+```python
+weldment.end_cap(member: int, end: int, thickness: float, offset: float = 0.0, inward: bool = False) -> Solid
+```
+A plate of `thickness` closing member `member`'s end `end` (0 its start, 1 its end): the profile's outer outline inset `offset`, outside the end, or inside the member where `inward`. A mitred or butted end, or a thickness not positive, raises `BuildError`.
+
+```python
+weldment.gusset(a: int, b: int, leg_a: float, leg_b: float, thickness: float, chamfer: float = 0.0, offset: float = 0.0) -> Solid
+```
+A triangular plate of `thickness` in the corner of members `a` and `b`: legs `leg_a` along `a` and `leg_b` along `b` from their faces, its inner corner cut `chamfer` back, moved `offset` off the members' common plane. Members that do not meet in a corner, or legs not positive, raises `BuildError`.
+
+```python
+weldment.weld(a: int, b: int, size: float) -> tuple[Solid, float]
+```
+The fillet weld of leg `size` all round member `b`'s end where it stops on member `a` (a butt or a T joint), and its length — the bead follows the profile's outline. `b` not stopping on `a` raises `BuildError`.
+
+```python
+weldment.close() -> None
+```
+Free the handle now. Leaving a `with` block or the garbage collector does the same.
+
+### Member
+
+```python
+class Member(NamedTuple)
+```
+
+One structure member of a `Weldment`, as a named tuple: what `Weldment.info()` returns. `start` and `end` are its line's points; `frame` its frame (z along the line, y the profile's up, x = y × z); `length` the stock length, from the long point of one end cut to the other's; `angles` each end cut's angle from square in radians (start, then end); `group` the group it was added in, from 0; `rests_on` the member each end stops on (start, end), `None` for a free or mitred end.
+
+### Section
+
+```python
+class Section(NamedTuple)
+```
+
+One row of the section table, as a named tuple: what `section` returns. `designation` is the row's name as asked; `kind` one of `square_tube`, `rect_tube`, `round_tube`, `angle`, `channel` or `i_beam`; `h` the depth (a round tube's diameter); `b` the width; `t` the wall, leg or web thickness; `tf` the flange thickness (channels and I-beams, 0 otherwise); `r1` the root radius (a tube's outer corner radius) and `r2` the toe or flange-tip radius.
+
+### JointCandidate
+
+```python
+class JointCandidate(NamedTuple)
+```
+
+A joint `infer_joints` proposes, as a record: `kind` a name `Assembly.pair()` takes (`revolute`, `cylindrical`, `pin_slot`, `spherical` or `planar`); `frame` the contact frame, twelve numbers in the coordinates the two frames placed the solids in, the pair's rest values zero; `score` in (0, 1], higher likelier; `reason` one line naming the geometry; `face_a`, `face_b`, `edge_a` and `edge_b` the faces and edge-table edges of each solid it rests on, or none.
+
+### StructureSystem
+
+```python
+class StructureSystem
+```
+
+A structure system — SOLIDWORKS' structure system: straight members laid point to point, where two planes meet between two more, along a solid's straight edge or a sketch line, and the corner table found from where their ends meet. Each corner is a `StructureCorner` record with its trim rule — open, miter, butt with a chosen member on top, square, or an end cap. A free end starts open, two ends mitred, a T butted on the member passing through and three or more ends butted on the earliest member; every change rebuilds every member, and a corner keeps the rule set on it while that still fits. It holds a handle of the library's, freed as Lifetimes describes.
+
+```python
+structureSystem.add_points(profile: 'Profile', start: 'Point3', end: 'Point3', anchor: str = 'centre', offset: 'Point2' = (0.0, 0.0), rotation: float = 0.0, mirror: bool = False, up: 'Point3 | None' = None, tag: 'str | None' = None) -> int
+```
+A member from `start` to `end`: `profile` laid as `Weldment.add()` lays it — its `anchor` point moved by `offset`, turned `rotation` radians, mirrored about its y axis where `mirror`, its y towards `up` (none: +z) — tagged `tag` for the cut list. Returns the member's index. A member shorter than the tolerance, a corner too sharp for the profile or a profile that does not extrude raises `BuildError`, the system unchanged.
+
+```python
+structureSystem.add_planes(profile: 'Profile', a: 'tuple[Point3, Point3]', b: 'tuple[Point3, Point3]', start: 'tuple[Point3, Point3]', end: 'tuple[Point3, Point3]', anchor: str = 'centre', offset: 'Point2' = (0.0, 0.0), rotation: float = 0.0, mirror: bool = False, up: 'Point3 | None' = None, tag: 'str | None' = None) -> int
+```
+A member along the line where planes `a` and `b` meet, from where it crosses plane `start` to where it crosses plane `end`, each plane a point and a normal; laid and tagged as `StructureSystem.add_points()`. Two parallel planes, an end plane the line runs along or a zero normal raises `BuildError`.
+
+```python
+structureSystem.add_edge(profile: 'Profile', solid: 'Solid', edge: int, anchor: str = 'centre', offset: 'Point2' = (0.0, 0.0), rotation: float = 0.0, mirror: bool = False, up: 'Point3 | None' = None, tag: 'str | None' = None) -> int
+```
+A member along `solid`'s straight edge `edge` (an index into its edge table), start to end; laid and tagged as `StructureSystem.add_points()`. An edge past the count or not straight raises `BuildError`.
+
+```python
+structureSystem.add_sketch_line(profile: 'Profile', sketch: 'Sketch', line: int, frame: 'FrameLike', anchor: str = 'centre', offset: 'Point2' = (0.0, 0.0), rotation: float = 0.0, mirror: bool = False, up: 'Point3 | None' = None, tag: 'str | None' = None) -> int
+```
+A member along `sketch`'s line entity `line`, the sketch's plane laid in space by `frame` (its point `(u, v)` at `origin + u x + v y`); laid and tagged as `StructureSystem.add_points()`. An entity that is not a line raises `BuildError`.
+
+```python
+structureSystem.member(i: int) -> Solid
+```
+Member `i`'s solid. An index out of range raises `BuildError`.
+
+```python
+structureSystem.info(i: int) -> Member
+```
+Member `i` as a `Member`, as `Weldment.info()` reads a weldment's (`group` is the member's own index). An index out of range raises `BuildError`.
+
+```python
+structureSystem.members() -> list[Member]
+```
+Every member's `Member`, in order.
+
+```python
+structureSystem.tag(i: int) -> str
+```
+Member `i`'s cut-list tag, empty for none.
+
+```python
+structureSystem.source(i: int) -> str
+```
+How member `i`'s path was given: `points`, `planes`, `edge` or `sketch_line`.
+
+```python
+structureSystem.corner(i: int) -> StructureCorner
+```
+Corner `i` as a `StructureCorner`. Corners are numbered in the order first met, member by member, start then end. An index out of range raises `BuildError`.
+
+```python
+structureSystem.corners() -> list[StructureCorner]
+```
+The corner table: every corner's `StructureCorner`, in order.
+
+```python
+structureSystem.set_corner(i: int, rule: str, top: 'int | None' = None, thickness: float = 0.0, offset: float = 0.0, inward: bool = False) -> StructureSystem
+```
+Corner `i`'s `rule`: `open`, `miter`, `butt`, `square` or `end_cap`; `top` the member on top of a butt; `thickness`, `offset` and `inward` an end cap's plate, as `Weldment.end_cap()`. Rebuilds. A rule that does not fit the corner — open or an end cap on other than a free end, a miter on other than two member ends, a butt whose top is not there (or not the member through a T), a square or butt on a free end, a cap thickness not positive — raises `BuildError`, the system unchanged.
+
+```python
+structureSystem.bodies() -> list[Solid]
+```
+Every body: the members in order, then the end caps in corner order.
+
+```python
+structureSystem.cut_list(tolerance: 'float | None' = None) -> CutList
+```
+The bodies' `CutList`, as `cut_list` groups them, each member tagged with its tag and each end cap `end cap`.
+
+```python
+structureSystem.close() -> None
+```
+Free the handle now. Leaving a `with` block or the garbage collector does the same.
+
+### StructureCorner
+
+```python
+class StructureCorner(NamedTuple)
+```
+
+One row of a `StructureSystem`'s corner table, as a named tuple: what `StructureSystem.corner()` returns. `point` is where the member ends meet; `members` the members there as `(member, place)` pairs in member order, `place` `start`, `end` or `through` (a member passing through, as at a T); `rule` its trim rule (`open`, `miter`, `butt`, `square` or `end_cap`); `top` the member on top of a butt (`None` otherwise); `cap` an end cap's `(thickness, offset, inward)` (`None` otherwise).
+
+### Nest
+
+```python
+class Nest(NamedTuple)
+```
+
+A nesting's answer, as a named tuple: what `nest` returns. `placements` holds every placed copy as a `NestPlacement`, in placing order; `unplaced` the copies that fit no sheet as `(part, copy)` pairs; `sheets` how many sheets were used; `sheet_utilisation` each sheet's parts' area over its own; `utilisation` the placed parts' area over every used sheet's.
+
+### NestPlacement
+
+```python
+class NestPlacement(NamedTuple)
+```
+
+One placed copy of a `Nest`, as a named tuple: profile `part`'s copy `copy` on sheet `sheet`, turned `angle` radians counter-clockwise, `transform` `(a, b, c, d, e, f)` taking the part's own point `(x, y)` to `(a x + b y + c, d x + e y + f)` on its sheet, the sheet's lower-left corner the origin.
+
+### Silhouette
+
+```python
+class Silhouette(NamedTuple)
+```
+
+One chain of `TriangleMesh.silhouette()`, as a named tuple: `curve` a degree-1 curve through its `points`, `closed` where it comes back to its start (the first point repeated last).
+
+### CutList
+
+```python
+class CutList(NamedTuple)
+```
+
+A cut list, as a named tuple: what `cut_list` returns. `groups` holds every `CutGroup`, in the order of their first bodies; `csv` the list as CSV, one line a group under the header `item,quantity,tag,length,angle1,angle2,volume,bodies` (angles in degrees, the bodies' indices joined by spaces).
+
+### CutGroup
+
+```python
+class CutGroup(NamedTuple)
+```
+
+One line of a `CutList`, as a named tuple: bodies that are the same up to a rigid motion. `bodies` holds their indices in the list given; `tag` the first body's tag, or empty; `length` the stock length along the body's axis, long point to long point; `angles` the end cut angles from square in radians, the smaller first; `volume` one body's volume.
+
 ### FlatPattern
 
 ```python
@@ -6373,6 +9258,21 @@ Every bend zone as drawn, a `FlatBend` each.
 flatPattern.fold_bends  (attribute)
 ```
 The part's bends as `Solid.fold_flat()` takes them back, a `Bend` each.
+
+```python
+flatPattern.forms  (attribute)
+```
+Every formed feature's footprint on the flat — the library's tools, gussets and punches --, a `FlatForm` each.
+
+```python
+flatPattern.trim(relief: str = 'round', relief_size: float = 0.0, corner_break: str = 'none', break_size: float = 0.0, tolerance: 'float | None' = None) -> FlatPattern
+```
+The flat trimmed for the blank, as a new `FlatPattern`: a corner `relief` (`none`, `square`, `round` or `tear`, `relief_size` across, 0: the rule's corner size) where two bend zones end at a corner, and every convex corner between straight sides off the bend zones broken by `corner_break` (`none`, `fillet` or `chamfer`, `break_size` the radius or the leg). The bends and the forms are kept.
+
+```python
+flatPattern.formed_body(forms: 'Iterable[int] | None' = None, tolerance: 'float | None' = None) -> Solid
+```
+The flat blank with the formed features `forms` (indices into `FlatPattern.forms`; none: every form) left standing on it, for forms that are not flattened; `body` stays the plain blank. With none listed, gussets stay flat; a gusset crosses a bend and cannot stand on the flat, so one listed, or an index out of range, raises `BuildError`.
 
 ```python
 flatPattern.dxf(units: str = 'mm', extents: bool = True, table: bool = True, labels: bool = True, notes: bool = False, dimensions: bool = False, folded: bool = False) -> str
@@ -6436,6 +9336,34 @@ The zone's width: `|angle| (R + K T)`.
 flatBend.deduction  (attribute)
 ```
 The bend deduction: twice the outside setback less the allowance.
+
+### FlatForm
+
+```python
+class FlatForm
+```
+
+One formed feature's footprint on a `FlatPattern`, in the flat's own plane.
+
+```python
+flatForm.kind  (attribute)
+```
+The feature: `louvre`, `dimple`, `emboss`, `lance`, `rib`, `gusset` (across a bend zone) or `punch` (a tool body's form).
+
+```python
+flatForm.centre  (attribute)
+```
+The footprint's centre: x and y.
+
+```python
+flatForm.outline  (attribute)
+```
+The footprint's outline: its points, x and y each, closed.
+
+```python
+flatForm.lanced  (attribute)
+```
+Whether the tool cuts the sheet (a louvre's or a lance's slit).
 
 ### Bend
 
@@ -6580,6 +9508,72 @@ Faces fitted with a sphere (the `prismatic` mode).
 fromMeshReport.tori  (attribute)
 ```
 Faces fitted with a torus (the `prismatic` mode).
+
+### EquationSurfaceReport
+
+```python
+class EquationSurfaceReport
+```
+
+How a surface from formulas was fitted — what `NurbsSurface.from_equation()`, `NurbsSurface.from_height()`, `Solid.from_equation()` and `Solid.from_height()` return beside it.
+
+```python
+equationSurfaceReport.error  (attribute)
+```
+The largest deviation found between the surface and the formulas, at the samples and between them.
+
+```python
+equationSurfaceReport.samples  (attribute)
+```
+How many grid points of the formulas were evaluated.
+
+```python
+equationSurfaceReport.closed  (attribute)
+```
+Whether the surface closes along `u` and along `v`: its opposite sides meet.
+
+```python
+equationSurfaceReport.periodic  (attribute)
+```
+Whether each closed direction's seam is smooth: the surface periodic there.
+
+```python
+equationSurfaceReport.poles  (attribute)
+```
+Which sides collapse to a point (a sphere's ends): `u0`, `u1`, `v0`, `v1`.
+
+### ImplicitReport
+
+```python
+class ImplicitReport
+```
+
+How an implicit field was meshed — what `TriangleMesh.from_implicit()`, `Solid.from_implicit()`, `Solid.lattice_infill_mesh()` and `Solid.lattice_infill()` return beside it.
+
+```python
+implicitReport.volume  (attribute)
+```
+The volume the mesh encloses.
+
+```python
+implicitReport.deviation  (attribute)
+```
+The largest first-order distance `|f| / |grad f|` from the mesh's vertices and triangle centres to the field's surface: a volume error is at most the mesh's area times it.
+
+```python
+implicitReport.samples  (attribute)
+```
+How many grid points of the field were evaluated.
+
+```python
+implicitReport.triangles  (attribute)
+```
+The mesh's triangles.
+
+```python
+implicitReport.closed  (attribute)
+```
+Whether the mesh is watertight.
 
 ### Squished
 
@@ -6778,6 +9772,234 @@ The curvature's unit principal direction.
 minimumRadius.samples  (attribute)
 ```
 The grid stations read inside the trims (0 where a closed form answered).
+
+### FaceCurvature
+
+```python
+class FaceCurvature
+```
+
+A face's bending at one point — what `Solid.face_curvature_at()` returns. The curvatures are signed about the face's outward normal: positive where the face bends away from it (a ball's outside).
+
+```python
+faceCurvature.point  (attribute)
+```
+The face's point: the foot of the point asked.
+
+```python
+faceCurvature.uv  (attribute)
+```
+Its parameters on the face's surface.
+
+```python
+faceCurvature.normal  (attribute)
+```
+The face's outward unit normal there.
+
+```python
+faceCurvature.max  (attribute)
+```
+The larger principal curvature, 1/length.
+
+```python
+faceCurvature.min  (attribute)
+```
+The smaller principal curvature.
+
+```python
+faceCurvature.max_direction  (attribute)
+```
+The larger curvature's unit direction.
+
+```python
+faceCurvature.min_direction  (attribute)
+```
+The smaller curvature's unit direction.
+
+```python
+faceCurvature.gaussian  (attribute)
+```
+`max * min`, 1/length^2.
+
+```python
+faceCurvature.mean  (attribute)
+```
+`(max + min) / 2`.
+
+### ValueRange
+
+```python
+class ValueRange
+```
+
+The least and greatest of one figure over a face, and where each is — in a `FaceCurvatureMap` and a `FaceSlope`.
+
+```python
+valueRange.min  (attribute)
+```
+The least.
+
+```python
+valueRange.max  (attribute)
+```
+The greatest.
+
+```python
+valueRange.min_at  (attribute)
+```
+Where the least is.
+
+```python
+valueRange.max_at  (attribute)
+```
+Where the greatest is.
+
+### FaceCurvatureMap
+
+```python
+class FaceCurvatureMap
+```
+
+A face's curvature over all of it — what `Solid.face_curvature_map()` returns.
+
+```python
+faceCurvatureMap.samples  (attribute)
+```
+How many grid samples inside the face's trims were read.
+
+```python
+faceCurvatureMap.gaussian  (attribute)
+```
+The Gaussian curvature's `ValueRange`.
+
+```python
+faceCurvatureMap.mean  (attribute)
+```
+The mean curvature's `ValueRange`.
+
+```python
+faceCurvatureMap.max  (attribute)
+```
+The larger principal curvature's `ValueRange`.
+
+```python
+faceCurvatureMap.min  (attribute)
+```
+The smaller principal curvature's `ValueRange`.
+
+```python
+faceCurvatureMap.radius  (attribute)
+```
+The smallest radius of curvature, `1 / max(|max|, |min|)`; infinite for a flat face.
+
+```python
+faceCurvatureMap.radius_at  (attribute)
+```
+Where it is.
+
+### FaceSlope
+
+```python
+class FaceSlope
+```
+
+A face's slope against a direction — what `Solid.face_slope()` returns.
+
+```python
+faceSlope.samples  (attribute)
+```
+How many grid samples were read.
+
+```python
+faceSlope.angle  (attribute)
+```
+The `ValueRange` of the angle, in radians (0 to pi), between the outward normal and the direction.
+
+### FaceDeviation
+
+```python
+class FaceDeviation
+```
+
+How far points or another face stand off a face — what `Solid.points_deviation()` and `Solid.faces_deviation()` return. Each distance is to the nearest point of the trimmed face, signed by its outward normal (positive outside).
+
+```python
+faceDeviation.count  (attribute)
+```
+How many points were measured.
+
+```python
+faceDeviation.within  (attribute)
+```
+How many lie within the tolerance.
+
+```python
+faceDeviation.max  (attribute)
+```
+The largest distance.
+
+```python
+faceDeviation.max_at  (attribute)
+```
+The point measured there.
+
+```python
+faceDeviation.mean  (attribute)
+```
+The mean distance.
+
+```python
+faceDeviation.rms  (attribute)
+```
+The root-mean-square distance.
+
+```python
+faceDeviation.low  (attribute)
+```
+The most negative signed distance.
+
+```python
+faceDeviation.high  (attribute)
+```
+The most positive signed distance.
+
+```python
+faceDeviation.angle  (attribute)
+```
+Between two faces, the largest angle (radians) between their outward normals; 0 for points.
+
+```python
+faceDeviation.angle_at  (attribute)
+```
+Where that angle is.
+
+### EdgeTangentPlane
+
+```python
+class EdgeTangentPlane
+```
+
+A face's tangent plane at a point of one of its edges — what `Solid.face_tangent_plane_at_edge()` returns.
+
+```python
+edgeTangentPlane.point  (attribute)
+```
+The edge's point.
+
+```python
+edgeTangentPlane.normal  (attribute)
+```
+The face's outward unit normal there.
+
+```python
+edgeTangentPlane.tangent  (attribute)
+```
+The edge's unit tangent, the way its curve runs.
+
+```python
+edgeTangentPlane.inward  (attribute)
+```
+The unit direction in the plane, square to the edge, into the face.
 
 ### GearProfile
 
@@ -7014,7 +10236,7 @@ How far apart two profiles' outlines run, as a named tuple: what `Profile.deviat
 class Polygon(NamedTuple)
 ```
 
-A regular polygon added to a sketch, as `Sketch.add_polygon()` returns it: plain data. `centre` is the centre point's id, `circumcircle` and `incircle` the two construction circles', `corners` the corner points' ids and `sides` the side lines' ids (side `k` runs corner `k` to corner `k + 1`).
+A regular polygon added to a sketch, as `Sketch.add_polygon_at()` returns it: plain data. `centre` is the centre point's id, `circumcircle` and `incircle` the two construction circles', `corners` the corner points' ids and `sides` the side lines' ids (side `k` runs corner `k` to corner `k + 1`); `feature` is its feature id (`Sketch.feature()`).
 
 ### Chamfer
 
@@ -7024,13 +10246,21 @@ class Chamfer(NamedTuple)
 
 What `Sketch.chamfer()` and `Sketch.chamfer_angle()` added, as plain data: `line` the new line's id, `points` the ids of its two ends (on `a`, then on `b`), `corner` the old corner point, kept as the virtual sharp, and `dimensions` the two driving dimensions (along `a`, then along `b` or the angle).
 
+### SketchFillet
+
+```python
+class SketchFillet(NamedTuple)
+```
+
+What `Sketch.fillet()` added, as plain data: `arc` the new arc's id, `points` the ids of its two tangent points (on `a`, then on `b`), `centre` the arc's centre point, `corner` the old corner point, kept as the virtual sharp, `tangents` the two tangent constraints holding the arc at its joints (to `a`, then to `b`) and `radius` the driving radius dimension.
+
 ### SketchPattern
 
 ```python
 class SketchPattern(NamedTuple)
 ```
 
-What `Sketch.pattern_rectangular()` and `Sketch.pattern_circular()` added, as plain data: `copies` one list of entity ids per copy (the source excluded, each in the order of the source entities; rectangular copies row by row, the first direction fastest), `steps` the construction lines of a circular pattern (two, none for a rectangular one) and `dimensions` the driving dimensions (rectangular: the first step's horizontal and vertical distances, then the second's where it is used; circular: the step angle).
+What `Sketch.pattern_rectangular()` and `Sketch.pattern_circular()` added, as plain data: `copies` one list of entity ids per copy (the source excluded, each in the order of the source entities; rectangular copies row by row, the first direction fastest), `steps` the construction lines of a circular pattern (two, none for a rectangular one) and `dimensions` the driving dimensions (rectangular: the first step's horizontal and vertical distances, then the second's where it is used; circular: the step angle); `feature` is its feature id (`Sketch.feature()`).
 
 ### SketchMirror
 
@@ -7039,6 +10269,38 @@ class SketchMirror(NamedTuple)
 ```
 
 What `Sketch.mirror()` added, as plain data: `copies` one entity id per source entity, in their order (for a point on the line, the point itself), and `constraints` the constraints holding the copies to their sources (symmetric about the line, equal radius for circles and arcs, point on line for a shared point).
+
+### SketchSlot
+
+```python
+class SketchSlot(NamedTuple)
+```
+
+What `Sketch.add_slot_at()`, `Sketch.add_slot_centre_at()` and `Sketch.add_slot_overall_at()` made, as plain data: `centres` the two arc centre points, `centreline` the construction line between them, `arcs` the two half-circle caps (about centre 0, then centre 1), `sides` the two sides (side 0 on the centreline's right, from centre 0 toward centre 1) and `points` a centre slot's middle point or an overall slot's two tips (empty for a centre-to-centre slot).
+
+### SketchArcSlot
+
+```python
+class SketchArcSlot(NamedTuple)
+```
+
+What `Sketch.add_arc_slot_at()` and `Sketch.add_arc_slot_through_at()` made, as plain data: `centre` the centreline arc's centre point, `ends` its start and end points (the caps' centres), `centreline` the construction centreline arc, `outer` and `inner` the arcs about `centre`, and `caps` the half-circle caps at the start, then the end.
+
+### SketchTangentCircle
+
+```python
+class SketchTangentCircle(NamedTuple)
+```
+
+What `Sketch.add_circle_two_tangents()` and `Sketch.add_circle_three_tangents()` made, as plain data: `centre` the circle's centre point, `circle` the circle, `tangents` the tangent constraints holding it (one per curve, in order) and `radius` the driving radius dimension of a two-tangent circle (`None` for three).
+
+### SketchOffset
+
+```python
+class SketchOffset(NamedTuple)
+```
+
+What `Sketch.offset()` made, as plain data: `copies` one list per side (one, or two for a two-sided offset, the positive side first), each holding the copy of every source curve in the order given; `connectors` the construction lines holding an open chain's copied ends square to the source; `dimensions` the offset dimensions, the first named `offsetN` and driving, every other one reading it.
 
 ### PatchReport
 
@@ -7067,6 +10329,11 @@ The worst `Continuity` across the patch's own spokes.
 patchReport.corner_angle  (attribute)
 ```
 The largest angle, in radians, between a boundary's tangent at a corner of the hole and the neighbour before it's tangent plane: what no patch can meet there, 0 where the neighbours meet each other at G1.
+
+```python
+patchReport.guides  (attribute)
+```
+The largest distance from the guide curves (sampled densely) and points to the patch (`Solid.n_sided_patch_guided()`); 0 with none.
 
 ### Curvature
 
@@ -7186,7 +10453,23 @@ Free the handle. Leaving a `with` block or the garbage collector does the same.
 class PointFoot(NamedTuple)
 ```
 
-The nearest point of a solid, or of one face, to a query point, as a named tuple: what `Solid.closest_point()`, `Projector.closest_point()` and `Solid.face_closest_point()` return. `point` lies on the boundary and `distance` is from the query point to it. What the point lies on is named as `Closest` names each side: `kind` is `"face"`, `"edge"` or `"vertex"`, `index` the kernel's id for it, and `edge` the index `Solid.edges` uses for an edge foot — what `Solid.edge_length()`, `Solid.fillet()` and `Solid.edge_closest_point()` take, so read `edge`, not `index`, for the public edge number — none for a face, a vertex, and an edge the fillet table does not hold. `uv` is the face parameter of a foot inside a face, none for an edge or a vertex foot. `normal` is unit: a face foot's outward normal; an edge or vertex foot's direction from the foot to the query point; on the body (`distance` 0) the mean of the adjacent faces' outward normals. `refined` is `True` when the foot was refined onto the exact geometry: `distance` is then never below the true minimum and within the tolerance of it; `False` is the mesh's answer, within `[d - 2/3 tolerance, d + tolerance]` of the true minimum `d`.
+The nearest point of a solid, or of one face, to a query point, as a named tuple: what `Solid.closest_point()`, `Projector.closest_point()` and `Solid.face_closest_point()` return. `point` lies on the boundary and `distance` is from the query point to it. What the point lies on is named as `Closest` names each side: `kind` is `"face"`, `"edge"` or `"vertex"`, `index` the kernel's id for it, and `edge` the index `Solid.edge_rows` uses for an edge foot — what `Solid.edge_length()`, `Solid.fillet()` and `Solid.edge_closest_point()` take, so read `edge`, not `index`, for the public edge number — none for a face, a vertex, and an edge the fillet table does not hold. `uv` is the face parameter of a foot inside a face, none for an edge or a vertex foot. `normal` is unit: a face foot's outward normal; an edge or vertex foot's direction from the foot to the query point; on the body (`distance` 0) the mean of the adjacent faces' outward normals. `refined` is `True` when the foot was refined onto the exact geometry: `distance` is then never below the true minimum and within the tolerance of it; `False` is the mesh's answer, within `[d - 2/3 tolerance, d + tolerance]` of the true minimum `d`.
+
+### SmallSolidsHealed
+
+```python
+class SmallSolidsHealed(NamedTuple)
+```
+
+What `Solid.heal_small_solids()` did, as a named tuple: `solid` the healed solid, and how many small solids it `removed`, `merged` into a neighbour and `kept`.
+
+### RestrictReport
+
+```python
+class RestrictReport(NamedTuple)
+```
+
+What `Solid.restrict_bsplines()` did, as a named tuple: the `tolerance` used, how many NURBS `surfaces` and edge `curves` it refitted, the furthest a refit moved (`max_deviation`), and how many were outside a cap and `refused` — left as they were, no fit within the caps coming within the tolerance.
 
 ### CurvePair
 
@@ -7202,7 +10485,7 @@ The nearest points of two curves, as a named tuple: what `NurbsCurve.closest_poi
 class CurveBodyFoot(NamedTuple)
 ```
 
-The nearest points of a curve and a solid's boundary, as a named tuple: what `Solid.curve_closest_points()` and `Projector.curve_closest_points()` return, and a `NearestObject`'s answer for a solid or a projector. `point_on_curve` lies on the curve at its parameter `t`, `point_on_body` on the boundary, `distance` apart. `crossing` is `True` where the curve passes through the boundary: `distance` is then exactly 0 and the earliest crossing in `t` answers. The body's side is the point query's foot at `point_on_curve`, named as `PointFoot` names it: `kind`, `index` the kernel's id, and `edge` the index `Solid.edges` uses for an edge foot (read `edge`, not `index`, for the public edge number; none otherwise), `uv` none off a face, `normal` unit. `refined` `False` is the mesh's answer, within `[d - 2/3 tolerance, d + tolerance]` of the true minimum `d`.
+The nearest points of a curve and a solid's boundary, as a named tuple: what `Solid.curve_closest_points()` and `Projector.curve_closest_points()` return, and a `NearestObject`'s answer for a solid or a projector. `point_on_curve` lies on the curve at its parameter `t`, `point_on_body` on the boundary, `distance` apart. `crossing` is `True` where the curve passes through the boundary: `distance` is then exactly 0 and the earliest crossing in `t` answers. The body's side is the point query's foot at `point_on_curve`, named as `PointFoot` names it: `kind`, `index` the kernel's id, and `edge` the index `Solid.edge_rows` uses for an edge foot (read `edge`, not `index`, for the public edge number; none otherwise), `uv` none off a face, `normal` unit. `refined` `False` is the mesh's answer, within `[d - 2/3 tolerance, d + tolerance]` of the true minimum `d`.
 
 ### NearestObject
 
@@ -7221,6 +10504,13 @@ class TriangleMesh
 A triangle mesh and its search tree, built once and immutable: nearest points and nearest points to a curve are answered **exactly** against it — no tolerance, no `refined` figure. `TriangleMesh(positions, indices)` takes the vertices and the triangles (three vertex indices each, any winding), each as a sequence of triples, one flat sequence, or an array; both are copied. A zero-area triangle is accepted and answers as its longest edge. `Solid.triangle_mesh()` gives a solid's own. No triangles, an index past the vertex count, or a coordinate that is not finite raises `BuildError`. Nothing in it changes after it is built, so calls on one mesh from several threads at once are safe and do not take turns. Close it when done, or let the language's scope do it; see Lifetimes.
 
 ```python
+TriangleMesh.from_implicit(f: str, bounds, voxel: float, params: 'dict[str, float] | None' = None, max_voxels: 'int | None' = None) -> tuple[TriangleMesh, ImplicitReport]
+```
+The implicit field `f(x, y, z)` — inside where it is negative — over the box `bounds` (its two corners), meshed watertight by dual contouring at `voxel`, beside an `ImplicitReport`. The field is cut by the box, so what reaches a side closes on it; creases and corners (an `smax`, a box's) stay sharp, each vertex placed where the field's planes meet in its cell.
+
+`f` is a formula in the expression language `NurbsCurve.from_equation()` reads, over `x`, `y`, `z` and `params`, with the fields `gyroid(x, y, z, cell)`, `schwarz_p(...)` and `diamond(...)` (one period every `cell`), the blends `smin(a, b, k)` and `smax(a, b, k)`, and `metaballs(x, y, z, centres, radii)`. A sphere: `sqrt(x^2 + y^2 + z^2) - 10`; a gyroid sheet: `abs(gyroid(x, y, z, 10)) - 0.4`. A coarse voxel is a fast preview. A formula that does not parse or fails, a voxel that is not a positive length, an empty box, a grid over `max_voxels` (by default 256 cubed) or a field inside nowhere raises `BuildError`.
+
+```python
 triangleMesh.vertex_count: int  (property)
 ```
 How many vertices the mesh holds.
@@ -7236,6 +10526,11 @@ triangleMesh.bounds: tuple[tuple[float, float, float], tuple[float, float, float
 The box of every vertex, as `(min, max)`.
 
 ```python
+triangleMesh.measure() -> MeshMeasure
+```
+The mesh's `MeshMeasure`: the triangles' total area, the volume they enclose (signed by the winding: positive for a closed mesh wound outward, meaningful only for a closed one) and that volume's centroid — the area's, where the volume is zero to rounding.
+
+```python
 triangleMesh.closest_point(p: Point3, max_distance: 'float | None' = None) -> MeshPoint | None
 ```
 The nearest point of the mesh to `p`, as a `MeshPoint` — exact, the lower triangle where several share the point — or `None` where it lies beyond `max_distance` (none, NaN or infinite: no limit; a point on the mesh is within 0). A point not finite or a negative `max_distance` raises `BuildError`.
@@ -7246,9 +10541,242 @@ triangleMesh.curve_closest_points(curve: 'NurbsCurve', max_distance: 'float | No
 The nearest points of `curve` and the mesh, as a `CurveMeshFoot`, or `None` where the mesh lies farther than `max_distance` (none, NaN or infinite: no limit). Exact. Where the curve passes through a triangle the answer is a `crossing`, `distance` exactly 0, at the earliest crossing in `t`; among equal distances the lower triangle, then the lower `t`, answers. A mesh has no inside: a curve within a closed mesh answers its distance to the triangles. A curve that is not valid or a negative `max_distance` raises `BuildError`.
 
 ```python
+triangleMesh.line_hits(origin: Point3, direction: Point3, t0: float = 0.0, t1: float = math.inf) -> list[MeshHit]
+```
+Where the line `origin + t direction`, `t` in `[t0, t1]`, passes through the mesh's triangles, in increasing `t`, one `MeshHit` each: the default range is a ray (Rhino's `Intersection.MeshRay`, Fusion's `MeshBody.calculateCollisionsWithRay`), `(0, 1)` the segment to `origin + direction` (`MeshLine`), `(-inf, inf)` a whole line. Exact per triangle; a line in a triangle's plane does not hit it; one hit where triangles share an edge or a vertex, the lowest triangle's. A direction with no length or `t1 < t0` raises `BuildError`.
+
+```python
+triangleMesh.sample_points(count: int, seed: int = 0) -> list[MeshSample]
+```
+`count` points spread at random over the triangles, each triangle getting its share by area (Onshape's `evMeshPoints`), one `MeshSample` each; the same `seed` (0 to 2^32 - 1, 0 by default) gives the same points on every platform. A mesh with no area raises `BuildError`.
+
+```python
+triangleMesh.polyline_hits(points: 'Iterable[Point3]') -> list[MeshHit]
+```
+Where the polyline through `points` passes through the mesh (Rhino's `Intersection.MeshPolyline`), in order along it, one `MeshHit` each with `t` the segment index plus the fraction along it. Fewer than two points raises `BuildError`.
+
+```python
+triangleMesh.plane_section(origin: Point3, normal: Point3) -> list[MeshSection]
+```
+The mesh cut by the plane through `origin` with `normal` (Rhino's `Intersection.MeshPlane`): polylines, one `MeshSection` each, `closed` where they come back to their start. A triangle lying in the plane gives its region's outline, an edge touching the plane from one side nothing. A normal of zero length raises `BuildError`.
+
+```python
+triangleMesh.contains(point: Point3, tolerance: 'float | None' = None) -> str
+```
+Where `point` lies against the mesh (Rhino's `Mesh.IsPointInside`): `"on"` within `tolerance` of a triangle (`None`: to rounding), else `"inside"` where the mesh's winding number about it is more than one half (inside a closed, outward-facing mesh), else `"outside"`. A point not finite raises `BuildError`.
+
+```python
+triangleMesh.positions: list[tuple[float, float, float]]  (property)
+```
+The mesh's vertices, in index order, as `(x, y, z)` points.
+
+```python
+triangleMesh.indices: list[tuple[int, int, int]]  (property)
+```
+The mesh's triangles, in order, as three vertex indices each, the winding kept.
+
+```python
+triangleMesh.file(format: str = 'stl', name: 'str | None' = None) -> bytes
+```
+The mesh as one file's bytes in `format`, any `mesh_file` writes: `"stl"` (binary, the default), `"stl-ascii"`, `"obj"`, `"glb"`, `"gltf"`, `"3mf"` (in millimetres), `"ply"` or `"ply-ascii"` — the mesh the file's one body, object or node, uncoloured (a light grey in a glTF), each vertex with its triangles' area-weighted normal where the format stores one. `name` is the body's (left out or empty: `Mesh`). An unknown format raises `BuildError`.
+
+```python
+triangleMesh.check() -> MeshCheck
+```
+The mesh's defects as a `MeshCheck` (Rhino's `Mesh.Check`), counted on its own vertex indices — nothing is welded first, so an unwelded STL mesh reads every edge a boundary.
+
+```python
+triangleMesh.repaired(weld_tolerance: 'float | None' = None) -> tuple[TriangleMesh, MeshRepairReport]
+```
+This mesh repaired, a new `TriangleMesh`, with a `MeshRepairReport` of what changed (Rhino's `Weld`, `CullDegenerateFaces`, `CullUnusedVertices` and `UnifyNormals`; Fusion's mesh repair "rebuild"): points within `weld_tolerance` welded (transitively; `None`, 0 or NaN: a millionth of the box diagonal), degenerate and duplicate triangles and unused vertices dropped, each edge-connected piece oriented consistently (a non-orientable one left as it was) and each closed one pointed outward, a void inside another inward. Non-manifold edges are kept. A negative or infinite `weld_tolerance`, or a mesh left with no triangle, raises `BuildError`.
+
+```python
+triangleMesh.holes_filled(max_edges: int = 0) -> tuple[TriangleMesh, int]
+```
+This mesh with each boundary loop of at most `max_edges` edges (0: every loop) closed by a fair patch, a new `TriangleMesh`, with the number of loops filled (Rhino's `FillHoles`, Fusion's mesh repair "close holes"). Each patch is the loop's minimum-weight triangulation (a loop of more than 160 edges is fanned to its centroid), refined to the length of the edges round the hole and faired so it continues the surface's slope across its rim; it walks its rim edges against the mesh, so an oriented mesh stays oriented. Weld an STL mesh first (`TriangleMesh.repaired()`): unwelded, every triangle is a hole.
+
+```python
+triangleMesh.smoothed(iterations: int = 1, factor: float = 0.5, method: str = 'taubin', keep_boundary: bool = True) -> TriangleMesh
+```
+This mesh smoothed, a new `TriangleMesh` (Rhino's `Mesh.Smooth`, Fusion's mesh smooth): `iterations` passes of `method` — `"laplacian"` (each point moves `factor` of the way to its edge neighbours' mean; shrinks) or `"taubin"` (a Laplacian pass, then one back; does not shrink) — `factor` in (0, 1]. With `keep_boundary` the points on a boundary edge stay put; otherwise they move along the boundary only. Points on a non-manifold edge always stay. Another method or a factor outside (0, 1] raises `BuildError`.
+
+```python
+triangleMesh.shelled(thickness: float, direction: str = 'inside') -> TriangleMesh
+```
+This mesh made a wall `thickness` thick, a new `TriangleMesh` (Fusion's mesh shell; Rhino's `Mesh.Offset` with solidify): the mesh and its offset along the triangles' normals, `direction` `"inside"` (the mesh the outer face), `"outside"` (the mesh the inner face) or `"both"` (half each way). Each vertex moves so its triangles' planes move by the offset, so a box's walls come out exactly `thickness` thick, corners included; an open mesh's rims are joined to their offsets by a wall, so a sheet comes back closed. Orient the mesh first (`TriangleMesh.repaired()`); where the thickness exceeds the local radius of curvature the offset crosses itself (`TriangleMesh.self_intersections()` finds it). Another direction or a thickness not positive and finite raises `BuildError`.
+
+```python
+triangleMesh.self_intersections() -> list[MeshCrossing]
+```
+Every pair of this mesh's triangles that cross or overlap, ascending, as `MeshCrossing`s (Rhino's `Mesh.GetSelfIntersections`); empty where none do. Triangles sharing a vertex count only where they cross away from it, two sharing an edge only where they fold onto each other; a crossing no larger than a billionth of the mesh's size is not one.
+
+```python
+triangleMesh.silhouette(direction: 'Point3 | None' = None, eye: 'Point3 | None' = None, boundary: bool = True, plane: 'tuple[Point3, Point3] | None' = None) -> list[Silhouette]
+```
+This mesh's silhouette — Fusion's `MeshBody.silhouette` — seen along `direction` (a parallel view) or from the point `eye` (a perspective view), as `Silhouette`s: every edge between a triangle facing the view and one facing away (a triangle seen edge on, or of no area, faces away) and, with `boundary`, every rim edge of an open mesh, chained into polylines through each vertex where exactly two such edges meet. Vertices at the same position count as one. With `plane` (a point and a normal) every point is projected onto it along the view, or from the eye. A zero direction, a zero plane normal, a view direction lying in the plane, an eye on the plane, or a point whose ray runs parallel to the plane or away from it raises `BuildError`; a mesh with no silhouette gives none.
+
+```python
+TriangleMesh.box(min: Point3, max: Point3, divisions: 'tuple[int, int, int]' = (1, 1, 1)) -> TriangleMesh
+```
+A closed box from `min` to `max`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromBox`), each face a grid of `divisions` (x, y, z; each 1 to 1024) cells, two triangles a cell, facing outward. A corner that is not finite, `min` not below `max` on every axis or a division out of range raises `BuildError`.
+
+```python
+TriangleMesh.plane(origin: Point3, x_axis: Point3, y_axis: Point3, divisions: 'tuple[int, int]' = (1, 1)) -> TriangleMesh
+```
+An open grid of `divisions` (each 1 to 1024) cells over `origin + s x_axis + t y_axis`, `s` and `t` in 0..1, a new `TriangleMesh` facing `x_axis × y_axis` (Rhino's `Mesh.CreateFromPlane`). Axes zero or parallel, or a division out of range, raises `BuildError`.
+
+```python
+TriangleMesh.sphere(centre: Point3, radius: float, segments: int = 32, rings: int = 16) -> TriangleMesh
+```
+A UV sphere, a new `TriangleMesh` (Rhino's `Mesh.CreateFromSphere`): `segments` (3 to 4096) round the z axis, `rings` (2 to 4096) from pole to pole, each pole one vertex. A radius not positive and finite or a count out of range raises `BuildError`.
+
+```python
+TriangleMesh.ico_sphere(centre: Point3, radius: float, subdivisions: int = 3) -> TriangleMesh
+```
+An icosphere, a new `TriangleMesh` (Rhino's `Mesh.CreateIcoSphere`): an icosahedron split in four `subdivisions` times (0 to 7), the new points on the sphere — `20 × 4^n` triangles.
+
+```python
+TriangleMesh.quad_sphere(centre: Point3, radius: float, subdivisions: int = 8) -> TriangleMesh
+```
+A quad sphere, a new `TriangleMesh` (Rhino's `Mesh.CreateQuadSphere`): a cube of `subdivisions` squared cells a face (1 to 256), spaced at equal angles and pushed onto the sphere, two triangles a cell — `12 × n²` triangles.
+
+```python
+TriangleMesh.cylinder(base: Point3, top: Point3, radius: float, segments: int = 32, caps: bool = True) -> TriangleMesh
+```
+A cylinder from `base` to `top`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromCylinder`), `segments` (3 to 4096) round, closed by a fan at each end where `caps`, else an open tube.
+
+```python
+TriangleMesh.cone(base: Point3, apex: Point3, radius: float, segments: int = 32, cap: bool = True) -> TriangleMesh
+```
+A cone from the circle of `radius` round `base` to `apex`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromCone`), `segments` (3 to 4096) round, its base closed by a fan where `cap`.
+
+```python
+TriangleMesh.torus(centre: Point3, axis: Point3, major: float, minor: float, segments: int = 48, tube_segments: int = 24) -> TriangleMesh
+```
+A torus round `axis` through `centre`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromTorus`): a core circle of radius `major`, `segments` round it, and a tube of radius `minor` (below `major`), `tube_segments` round (each 3 to 4096).
+
+```python
+TriangleMesh.from_polylines(outline: 'Iterable[Point3]', holes: 'Iterable[Iterable[Point3]]' = ()) -> TriangleMesh
+```
+The planar region inside the closed polyline `outline`, less its `holes`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromClosedPolyline` and `CreateFromTessellation`): a constrained Delaunay triangulation in the outline's best-fit plane, every edge kept and no point added, facing the way the outline winds. A repeated closing point is dropped. A loop of fewer than three distinct points, loops crossing or touching, a hole outside the outline or points off the plane raises `BuildError`.
+
+```python
+TriangleMesh.pipe(curve: 'NurbsCurve', radius: float, segments: int = 16, tolerance: 'float | None' = None, caps: bool = True) -> TriangleMesh
+```
+A tube of `radius` along a `NurbsCurve`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromCurvePipe`): rings of `segments` (3 to 4096) points on rotation-minimising frames, at stations where the curve sags no more than `tolerance` (`None` or 0: a thousandth of its box diagonal) from its chords. A closed curve gives a tube closed on itself; an open one is capped where `caps`.
+
+```python
+TriangleMesh.extrusion(curve: 'NurbsCurve', direction: Point3, tolerance: 'float | None' = None) -> TriangleMesh
+```
+The open strip a `NurbsCurve` sweeps moved by `direction`, a new `TriangleMesh` (Rhino's `Mesh.CreateFromCurveExtrusion`), at the pipe's stations, facing tangent × direction; a closed curve gives a band.
+
+```python
+triangleMesh.union(other: 'TriangleMesh') -> TriangleMesh
+```
+Everything inside this mesh or `other`, a new closed `TriangleMesh` (Rhino's `Mesh.CreateBooleanUnion`). Both are cut along each other by corefinement and the pieces chosen by winding number; a face the two share in one plane is kept once. Either mesh not closed raises `BuildError` (fill or heal it first).
+
+```python
+triangleMesh.difference(other: 'TriangleMesh') -> TriangleMesh
+```
+Everything inside this mesh and outside `other`, a new closed `TriangleMesh` (Rhino's `Mesh.CreateBooleanDifference`). Either mesh not closed, or an empty result, raises `BuildError`.
+
+```python
+triangleMesh.intersection(other: 'TriangleMesh') -> TriangleMesh
+```
+Everything inside both meshes, a new closed `TriangleMesh` (Rhino's `Mesh.CreateBooleanIntersection`). Either mesh not closed, or an empty result (meshes apart), raises `BuildError`.
+
+```python
+triangleMesh.split(other: 'TriangleMesh') -> tuple[TriangleMesh | None, TriangleMesh | None]
+```
+This mesh split by `other` (Rhino's `Mesh.CreateBooleanSplit`): the part outside it and the part inside it, each closed by `other`'s surface, `None` where a part is empty. Either mesh not closed raises `BuildError`.
+
+```python
+triangleMesh.subdivided(levels: int = 1, smooth: bool = True) -> TriangleMesh
+```
+This mesh subdivided `levels` times (1 to 6), each triangle into four, a new `TriangleMesh`: Loop subdivision where `smooth` (Rhino's `CreateRefinedLoopMesh`), else flat midpoints (`Subdivide`); a rim stays a curve.
+
+```python
+triangleMesh.reduced(target_triangles: int) -> TriangleMesh
+```
+This mesh reduced to at most `target_triangles` by quadric edge collapse, a new `TriangleMesh` (Rhino's `Mesh.Reduce`). A target of 0 raises `BuildError`.
+
+```python
+triangleMesh.collapsed_short_edges(min_length: float) -> tuple[TriangleMesh, int]
+```
+This mesh with every edge shorter than `min_length` collapsed, a new `TriangleMesh`, and the number of collapses (Rhino's `CollapseFacesByEdgeLength`); a collapse that would make it non-manifold or turn a triangle over is skipped.
+
+```python
+triangleMesh.offset(distance: float) -> TriangleMesh
+```
+The lone offset surface `distance` along the vertex normals (negative against them), a new `TriangleMesh` with the same triangles (Rhino's `Mesh.Offset` without solidify; with it, see `TriangleMesh.shelled()`). A distance of 0 raises `BuildError`.
+
+```python
+triangleMesh.topology_vertices() -> list[tuple[float, float, float]]
+```
+The mesh's topological vertices: mesh vertices at exactly one position are one, so a mesh whose corners are repeated per triangle still reads as one connected surface. Each a point. The topology is worked out afresh on every call.
+
+```python
+triangleMesh.topology_vertex_of() -> list[int]
+```
+The topological vertex of each mesh vertex, in mesh-vertex order: an index into `TriangleMesh.topology_vertices()`.
+
+```python
+triangleMesh.topology_edges() -> list[tuple[int, int, int]]
+```
+The topological edges — each pair of topological vertices a triangle side joins — in the order first met, each as its two topological vertices (lower first) and how many triangles meet along it: 1 naked, 2 manifold, more non-manifold.
+
+```python
+triangleMesh.edge_triangles(edge: int) -> list[int]
+```
+The triangles round topological edge `edge` (an index into `TriangleMesh.topology_edges()`), ascending. An edge out of range raises `BuildError`.
+
+```python
+triangleMesh.naked_edges() -> list[int]
+```
+The naked topological edges — one triangle each — ascending. A closed mesh has none.
+
+```python
+triangleMesh.disjoint_count() -> int
+```
+How many disjoint pieces the mesh is: its triangles grouped where they share a topological vertex.
+
+```python
+triangleMesh.naked_edges_healed(distance: float) -> tuple[TriangleMesh, int]
+```
+This mesh with naked edges within `distance` of each other welded or split onto each other, a new `TriangleMesh`, and the number of naked edges closed (Rhino's `HealNakedEdges`, `MatchEdges`).
+
+```python
+triangleMesh.unwelded(angle: float = 0.0) -> TriangleMesh
+```
+This mesh unwelded, a new `TriangleMesh` (Rhino's `Mesh.Unweld`): an edge stays shared only where its two triangles' normals are less than `angle` radians (0 to π) apart, so 0 gives every triangle its own corners. Triangle order is kept.
+
+```python
+triangleMesh.point_at(triangle: int, barycentric: Point3) -> tuple[float, float, float]
+```
+The point at `barycentric` (three weights, divided by their sum) on `triangle` (Rhino's `Mesh.PointAt`). A triangle past the last raises `BuildError`.
+
+```python
+triangleMesh.normal_at(triangle: int, barycentric: Point3) -> tuple[float, float, float]
+```
+The unit normal at `barycentric` on `triangle` (Rhino's `Mesh.NormalAt`): the angle-weighted vertex normals blended by the weights. A triangle past the last raises `BuildError`.
+
+```python
+triangleMesh.unwrapped(max_angle: 'float | None' = None) -> MeshUnwrap
+```
+This mesh unwrapped, as a `MeshUnwrap` (Rhino's `MeshUnwrapper`, LSCM): charts grown while their triangles' normals stay within `max_angle` radians (`None` or 0: 60 degrees) of the chart's, cut until each is a disk, flattened by least-squares conformal maps at their true area and packed without overlap in the unit square. Topology is by vertex index: weld an STL mesh first (`TriangleMesh.repaired()`). A negative angle or one over π raises `BuildError`.
+
+```python
 triangleMesh.close() -> None
 ```
 Free this handle now. Leaving a `with` block or the garbage collector does the same.
+
+### MeshMeasure
+
+```python
+class MeshMeasure(NamedTuple)
+```
+
+A bare mesh's measures, what `TriangleMesh.measure()` returns: the triangles' total `area`, the `volume` they enclose (signed by their winding; meaningful for a closed mesh) and that volume's `centroid` — the triangles' area centroid where the volume is zero to rounding.
 
 ### MeshPoint
 
@@ -7341,6 +10869,163 @@ curveMeshFoot.crossing  (attribute)
 ```
 `True` where the curve passes through a triangle: `distance` is then exactly 0, at the earliest crossing in `t`. A curve that touches without passing through is distance 0 and `False`.
 
+### MeshCheck
+
+```python
+class MeshCheck
+```
+
+A `TriangleMesh`'s defects: what `TriangleMesh.check()` returns (Rhino's `Mesh.Check`), counted on the mesh's own vertex indices — nothing is welded first.
+
+```python
+meshCheck.vertices  (attribute)
+```
+How many vertices the mesh holds.
+
+```python
+meshCheck.triangles  (attribute)
+```
+How many triangles the mesh holds.
+
+```python
+meshCheck.unused_vertices  (attribute)
+```
+How many vertices no triangle uses.
+
+```python
+meshCheck.degenerate_triangles  (attribute)
+```
+How many triangles repeat a vertex or have no area.
+
+```python
+meshCheck.duplicate_triangles  (attribute)
+```
+How many triangles use the same three vertices as an earlier one.
+
+```python
+meshCheck.boundary_edges  (attribute)
+```
+How many edges have one triangle.
+
+```python
+meshCheck.boundary_loops  (attribute)
+```
+How many loops the boundary edges chain into: the holes.
+
+```python
+meshCheck.non_manifold_edges  (attribute)
+```
+How many edges have three triangles or more.
+
+```python
+meshCheck.disoriented_edges  (attribute)
+```
+How many edges have two triangles walking them the same way.
+
+```python
+meshCheck.components  (attribute)
+```
+How many edge-connected pieces the mesh is.
+
+```python
+meshCheck.closed  (attribute)
+```
+`True` where the mesh has no boundary, non-manifold, degenerate or duplicate triangle or edge, and is `oriented`.
+
+```python
+meshCheck.oriented  (attribute)
+```
+`True` where no edge is disoriented.
+
+### MeshRepairReport
+
+```python
+class MeshRepairReport
+```
+
+What `TriangleMesh.repaired()` did, counted.
+
+```python
+meshRepairReport.welded_vertices  (attribute)
+```
+How many vertices were merged into another.
+
+```python
+meshRepairReport.unused_vertices  (attribute)
+```
+How many vertices no triangle used were dropped.
+
+```python
+meshRepairReport.degenerate_triangles  (attribute)
+```
+How many degenerate triangles were dropped.
+
+```python
+meshRepairReport.duplicate_triangles  (attribute)
+```
+How many duplicate triangles were dropped.
+
+```python
+meshRepairReport.flipped_triangles  (attribute)
+```
+How many triangles were turned over, to agree with their neighbours or to point a closed piece outward (a void inward).
+
+### MeshCrossing
+
+```python
+class MeshCrossing
+```
+
+Two triangles of one `TriangleMesh` that cross or overlap: what `TriangleMesh.self_intersections()` lists (Rhino's `Mesh.GetSelfIntersections`).
+
+```python
+meshCrossing.a  (attribute)
+```
+The lower triangle's index.
+
+```python
+meshCrossing.b  (attribute)
+```
+The higher triangle's index: `a < b`.
+
+```python
+meshCrossing.overlap  (attribute)
+```
+`True` where the two overlap in one plane, `False` where they cross.
+
+```python
+meshCrossing.p  (attribute)
+```
+One end of the crossing segment, or for an overlap one of two far-apart points of it.
+
+```python
+meshCrossing.q  (attribute)
+```
+The segment's other end, or the overlap's other far-apart point.
+
+### MeshUnwrap
+
+```python
+class MeshUnwrap
+```
+
+A `TriangleMesh` unwrapped: what `TriangleMesh.unwrapped()` returns (Rhino's `MeshUnwrapper`). A vertex has one uv within its chart.
+
+```python
+meshUnwrap.uvs  (attribute)
+```
+Each triangle's three corner `(u, v)`s in the unit square, in triangle and corner order.
+
+```python
+meshUnwrap.charts  (attribute)
+```
+Each triangle's chart, numbered from 0 in order of first triangle.
+
+```python
+meshUnwrap.chart_count  (attribute)
+```
+How many charts.
+
 ### NurbsSurface
 
 ```python
@@ -7393,6 +11078,11 @@ The nearest point of the surface to `p`, as a `SurfacePoint` — exact, the lowe
 nurbsSurface.curve_closest_points(curve: 'NurbsCurve', max_distance: 'float | None' = None) -> CurveSurfaceFoot | None
 ```
 The nearest points of `curve` and the surface, as a `CurveSurfaceFoot`, or `None` where the surface lies farther than `max_distance` (none, NaN or infinite: no limit). Exact. Where the curve passes through the surface the answer is a `crossing`, `distance` exactly 0, at the earliest crossing in `t`; among equal distances the lower `u`, then `v`, then `t`, answers. A curve that is not valid or a negative `max_distance` raises `BuildError`.
+
+```python
+nurbsSurface.intersect(other: 'NurbsSurface', tolerance: 'float | None' = None, progress: Progress = None) -> Intersection
+```
+Where this untrimmed surface and `other` meet (Rhino's `Intersection.SurfaceSurface`): each as its one-face sheet (`NurbsSurface.to_sheet()`), intersected as `Solid.intersect()` intersects two bodies, as an `Intersection` (every chain's faces 0). A body against a surface is `Solid.intersect()` with the surface's sheet. `tolerance` `None` is the effective tolerance.
 
 ```python
 nurbsSurface.control_points() -> list[tuple[float, float, float]]
@@ -7450,9 +11140,14 @@ nurbsSurface.offset(distance: float, tolerance: 'float | None' = None) -> NurbsS
 This surface moved `distance` along its normal, as Rhino's Surface.Offset, over the same domain: its point at `(u, v)` within `tolerance` (none: the effective tolerance) of this one's point there moved `distance` along the normal. A plane offsets exactly (`fit_error` 0); any other surface is refitted, `fit_error` bounding the distance from the exact offset. The result holds the offset's values, not a reference back to this surface. A distance that is not finite, a surface with no normal somewhere, or an offset that folds over (a curvature radius used up) raises `BuildError`.
 
 ```python
+NurbsSurface.rail_revolve(profile: 'NurbsCurve', rail: 'NurbsCurve', axis, scale_height: bool = False) -> NurbsSurface
+```
+`profile` revolved once about `axis` (a point and a direction) while `rail` scales it, as Rhino's rail revolve: at each angle the profile is scaled about the axis so that its end nearer the rail rides on the rail — a tube round an elliptical rail swells and narrows with it. With `scale_height` its heights along the axis scale the same way. Exact: the tensor product of the two curves, no fit. An axis with no direction, a reference end on the axis, or (with `scale_height`) one at the axis's own height raises `BuildError`.
+
+```python
 nurbsSurface.fit_error  (attribute)
 ```
-On a surface from `NurbsSurface.offset()`, the largest distance found between it and the exact offset; `None` on any other.
+On a surface from `NurbsSurface.offset()`, the largest distance found between it and the exact offset; on one from `NurbsSurface.from_equation()` or `NurbsSurface.from_height()`, the fit's largest deviation from the formulas; `None` on any other.
 
 ```python
 nurbsSurface.second_derivatives(u: float, v: float) -> tuple[tuple[float, float, float], ...]
@@ -7463,6 +11158,30 @@ The point and its partial derivatives to second order at `(u, v)`: `(S, Su, Sv, 
 nurbsSurface.curvature(u: float, v: float) -> SurfaceCurvature
 ```
 The principal, Gaussian and mean curvatures and the principal directions at `(u, v)`, as a `SurfaceCurvature` (Rhino's `Surface.CurvatureAt`). A parameter outside the domain or not finite, or a pole (no normal), raises `BuildError`.
+
+```python
+nurbsSurface.third_derivatives(u: float, v: float) -> tuple[tuple[float, float, float], ...]
+```
+The point and its partial derivatives to third order at `(u, v)`: `(S, Su, Sv, Suu, Suv, Svv, Suuu, Suuv, Suvv, Svvv)` (Fusion's `SurfaceEvaluator` third derivatives); the first six are `NurbsSurface.second_derivatives()`'. A parameter outside the domain or not finite raises `BuildError`.
+
+```python
+nurbsSurface.curvature_derivative(u: float, v: float, direction: Point3) -> CurvatureDerivative
+```
+How the principal, Gaussian and mean curvatures change at `(u, v)` along `direction` (any vector not along the normal), as a `CurvatureDerivative` (Onshape's `evFaceCurvatureDerivative`), exactly, from the third derivatives. A parameter outside the domain or not finite, a pole (no normal), or a direction zero, not finite or along the normal raises `BuildError`.
+
+```python
+NurbsSurface.from_equation(x: str, y: str = '0', z: str = '0', u: 'tuple[float, float]' = (0.0, 1.0), v: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float] | None' = None, tolerance: 'float | None' = 0.001, degree: int = 3, closed: 'bool | None | tuple[bool | None, bool | None]' = None, max_points: 'int | None' = None, frame=None, vars: 'tuple[str, str]' = ('u', 'v')) -> tuple[NurbsSurface, EquationSurfaceReport]
+```
+The surface of the formulas `x`, `y`, `z` (`y` and `z` `"0"` by default) over `u` = (`u0`, `u1`) and `v` = (`v0`, `v1`), beside an `EquationSurfaceReport`: NX's body by equation as a sheet. Sampled on a grid that refines itself where the fit misses, interpolated in the formulas' own parameters — its domain is the rectangle, and its point at `(u, v)` lies within the report's error of the formulas' point there — and checked against the formulas between the samples too.
+
+The formulas are text in the expression language `NurbsCurve.from_equation()` reads — its functions, units and dimension checks, **angles in radians** — so they cross every binding unchanged. `params` names the other numbers the formulas read; the variables are `u` and `v` unless renamed. A torus: `(R + r*cos(v))*cos(u)`, `(R + r*cos(v))*sin(u)`, `r*sin(v)` over `u` and `v` from 0 to `2*pi`.
+
+`tolerance` 1e-3 by default; `degree` 1 to 7 each way (3; the next odd degree where a direction is periodic); `closed` (each way) `None` closes a direction where its opposite sides meet within the tolerance — periodic where the seam is smooth — `False` never, `True` always; `max_points` (250000) caps the grid; `frame` is where the coordinates are read. A side whose samples all meet in one point is a pole (a sphere's ends), made exactly degenerate. A formula that does not parse, reads an unknown name, or fails or is not finite at some `(u, v)` (named: `z at u = 0.5, v = 1: sqrt of a negative number`), a coordinate that is not a length, no surface, a tolerance not reached within `max_points`, or a surface that passes through itself raises `BuildError`.
+
+```python
+NurbsSurface.from_height(z: str, x: 'tuple[float, float]' = (0.0, 1.0), y: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float] | None' = None, tolerance: 'float | None' = 0.001, degree: int = 3, max_points: 'int | None' = None) -> tuple[NurbsSurface, EquationSurfaceReport]
+```
+The height field `z` — a formula in `x` and `y` — over the rectangle `x` = (`x0`, `x1`), `y` = (`y0`, `y1`) as a surface, `x` and `y` its own parameters, beside an `EquationSurfaceReport`; as `NurbsSurface.from_equation()` otherwise.
 
 ```python
 NurbsSurface.hermite(u: 'Iterable[float]', v: 'Iterable[float]', points: 'Iterable[Point3]', du: 'Iterable[Point3]', dv: 'Iterable[Point3]', twists: 'Iterable[Point3]') -> NurbsSurface
@@ -7555,6 +11274,74 @@ surfaceCurvature.normal  (attribute)
 ```
 The unit normal the signs are taken about, `dS/du x dS/dv` normalised.
 
+### CurvatureDerivative
+
+```python
+class CurvatureDerivative
+```
+
+How a `NurbsSurface`'s bending changes at a point along a direction: what `NurbsSurface.curvature_derivative()` returns, exactly, from the third derivatives. Curvatures are signed as `SurfaceCurvature` signs them; every rate is per unit length along `direction`.
+
+```python
+curvatureDerivative.k1  (attribute)
+```
+The larger principal curvature (`k1 >= k2`).
+
+```python
+curvatureDerivative.k2  (attribute)
+```
+The smaller principal curvature.
+
+```python
+curvatureDerivative.direction  (attribute)
+```
+The unit tangent the rates are taken along: the direction asked for, its part along the normal taken out.
+
+```python
+curvatureDerivative.d_k1  (attribute)
+```
+The rate of change of `k1` along `direction`.
+
+```python
+curvatureDerivative.d_k2  (attribute)
+```
+The rate of change of `k2` along `direction`.
+
+```python
+curvatureDerivative.d_gaussian  (attribute)
+```
+The rate of change of the Gaussian curvature along `direction`.
+
+```python
+curvatureDerivative.d_mean  (attribute)
+```
+The rate of change of the mean curvature along `direction`.
+
+```python
+curvatureDerivative.grad_k1  (attribute)
+```
+`k1`'s gradient on the surface: the tangent vector whose dot product with a unit tangent is the rate along it.
+
+```python
+curvatureDerivative.grad_k2  (attribute)
+```
+`k2`'s gradient on the surface.
+
+```python
+curvatureDerivative.grad_gaussian  (attribute)
+```
+The Gaussian curvature's gradient on the surface.
+
+```python
+curvatureDerivative.grad_mean  (attribute)
+```
+The mean curvature's gradient on the surface.
+
+```python
+curvatureDerivative.umbilic  (attribute)
+```
+The principal curvatures meet here (every point of a sphere) and have no derivative of their own: their rates and gradients are then the mean curvature's.
+
 ### CurveSurfaceFoot
 
 ```python
@@ -7644,7 +11431,7 @@ The kernel's id for side `a`'s feature.
 ```python
 closest.edge_a  (attribute)
 ```
-Side `a`'s edge as the index `Solid.edges` uses; none for a face or a vertex, and for an edge the fillet table does not hold (a trim with no exact curve).
+Side `a`'s edge as the index `Solid.edge_rows` uses; none for a face or a vertex, and for an edge the fillet table does not hold (a trim with no exact curve).
 
 ```python
 closest.kind_b  (attribute)
@@ -7741,7 +11528,7 @@ One line of an `Hlr`, as a named tuple: `kind` (`"sharp"`, `"smooth"`, `"outline
 class Page
 ```
 
-A flat drawing page: hidden-line views, profiles, hatches and text placed on it, written as SVG or as DXF R2000 (`AC1015`) that CAD programs open. `Page(units)` makes an empty one in millimetres (the default), centimetres, metres, inches, feet or no unit, written into the DXF's header. Layers are made on first use: a view's own — `visible` (seen sharp and boundary edges, 0.5 mm), `outline` (seen silhouettes, 0.5 mm), `smooth` (0.25 mm, grey), `iso` (0.18 mm, grey) and `hidden` (every hidden line, dashed, 0.25 mm) — and any other name continuous, colour 7. Mutable: each `add_*` changes the page. It holds a handle of the library's, freed as Lifetimes describes.
+A flat drawing page: hidden-line views, model views with the projected, section, detail and broken views derived from them, dimensions, hole tables, centre marks, notes, GD&T frames, balloons, parts lists and revision tables, profiles, hatches and text placed on it, on a sheet of paper with a border and a title block if it is given one, written as SVG, as PDF or as DXF R2000 (`AC1015`) that CAD programs open. `Page(units)` makes an empty one in millimetres (the default), centimetres, metres, inches, feet or no unit, written into the DXF's header. Layers are made on first use: a view's own — `visible` (seen sharp and boundary edges, 0.5 mm), `outline` (seen silhouettes, 0.5 mm), `smooth` (0.25 mm, grey), `iso` (0.18 mm, grey) and `hidden` (every hidden line, dashed, 0.25 mm) — and any other name continuous, colour 7. Mutable: each `add_*` changes the page. It holds a handle of the library's, freed as Lifetimes describes.
 
 ```python
 page.add_view(view: Hlr, at: 'Point2' = (0.0, 0.0), scale: float = 1.0) -> Page
@@ -7767,6 +11554,71 @@ One line of `text` on `layer` (`None`: `text`) at `at`, `height` tall, turned `a
 page.add_flat_pattern(flat: 'FlatPattern', at: 'Point2' = (0.0, 0.0), extents: bool = True, table: bool = False, labels: bool = True, notes: bool = False, dimensions: bool = False, folded: bool = False) -> Page
 ```
 A `FlatPattern` at `at`, 1:1: the outline on layer `OUTLINE`, each bend line on `BEND_UP` (green) or `BEND_DOWN` (red); `extents` adds the zones' edges on `BEND_EXTENT`, `table` a ruled table of the bends under the outline on `BEND_TABLE` (number, direction, angle, inner radius, K-factor, allowance, deduction), `labels` a label on each bend line, `notes` a bend note under each (`UP 90° R1`) on `BEND_NOTE`, `dimensions` the flat's overall width and height on `DIMENSION` (lines, arrowheads and text), and `folded` the folded part's front view right of the flat, at its scale, on `FOLDED` and `FOLDED_HIDDEN`.
+
+```python
+page.add_model_view(solids: 'Solid | list[Solid]') -> int
+```
+A model view of one or more `Solid`s, drawn by hidden-line removal; returns the view's number. The options: `view` (`front` — the default, looking along +Y with Z up --, `back`, `top`, `bottom`, `right`, `left` or `iso`), or `direction` and `up`; `at` (where the view's centre lands on the page), `scale`, `hidden` (hidden lines dashed), `smooth` (tangent edges, on by default), `label` and `tolerance`. In the statically typed languages the options are one JSON object as text; elsewhere a map of them. An unknown option raises `BuildError`, naming the options there are.
+
+```python
+page.add_derived_view(parent: int, kind: str) -> int
+```
+A view derived from another, by `kind`; returns its number. `projected`: `side` right, left, above or below, folded by the glass box (`angle` `third`, the default, or `first`), aligned with its parent. `auxiliary`: `line`, two points of the parent's view; it looks square to that edge. `section`: `line` — two points for a full section, more for a stepped one whose legs run along and square to the first, half a section where it stops inside the part; `aligned` with three points turns the second leg onto the first --, `letter` (labelled `SECTION A-A`), `hatch` (a pattern name, or one a solid) and `uncut` (solids drawn whole). The cut is hatched 45° and 135° solid by solid, and the section line with its arrows and letters is drawn on the parent. `detail`: `centre` and `radius` in the parent's view and `letter`; the circle's content enlarged (`scale` default twice the parent's) and labelled `DETAIL B SCALE 2:1`. Every kind also takes `at`, `distance`, `scale`, `hidden`, `smooth` and `label`.
+
+```python
+page.add_view_break(view: int, start: float, end: float, axis: str = 'x', gap: float = 6.0) -> int
+```
+A break across a view: the band from `start` to `end` along the view's `axis` (`x` or `y`, in the view's own model units) left out, `gap` page units (default 6) shown between two break lines; everything past it moves up. Dimensions keep their true values. Returns the band's number.
+
+```python
+page.add_dimension(view: int, kind: str) -> int
+```
+A dimension on a view, measured from the exact model in the view's own coordinates, so a view's scale or break never changes the value; returns how many were added. `kind`: `horizontal`, `vertical` or `aligned` between `a` and `b` (or an `edge`'s ends); `radius` or `diameter` of a circular `edge`; `angular` at `vertex` between the rays to `a` and `b` (or two `edges` sharing an end); `ordinate_x` or `ordinate_y` of `a` from `datum`; `auto` for the view's overall extents, its holes grouped by size (`2× Ø6`) and their ordinates. A point is `[x, y, z]`, `{"point": [x, y, z]}`, `{"vertex": i}` or `{"edge": i, "at": "start" | "end" | "middle" | "centre"}`; `solid` picks one of the view's solids. Written with `prefix`, `suffix`, `text` (`<>` stands for the value) or `value` (radians for an angle, which is still shown in degrees, `45°`); `offset`, `leader_angle` (radians counter-clockwise from the view's x, pi/4 by default) and `text_height` place it. Drawn as lines, filled arrows and text on the layer `dimensions`.
+
+```python
+page.add_sketch_dimensions(view: int, sketch: 'Sketch') -> int
+```
+A `Sketch`'s dimensional constraints placed on a view, showing their values: distances and lengths aligned (horizontal and vertical ones along the view's axes when the sketch's axes show that way), radii, diameters and angles. The sketch lies in the plane through `origin` with `normal` and x axis `x` (by default the XY plane); driven constraints are left out unless `driven` is true. Returns how many were placed; one the view sees edge-on is skipped.
+
+```python
+page.add_hole_table(view: int) -> int
+```
+A hole table for a view: the holes of its solids seen end-on — found on the body, through, blind or counterbored --, tagged A1, A2, ... on the view (`tags`, on by default), positioned from `datum` (a model point; by default the view's lower-left corner) and listed TAG, X, Y, SIZE (`Ø6 THRU`, `Ø6 ↓10`, `Ø11 ↓3, Ø6.6 THRU`), grouped by size. `at` places the table's top-left corner, `text_height` its text. Returns how many holes it lists.
+
+```python
+page.set_paper(size: 'str | Sequence[float]' = 'iso-a3') -> Page
+```
+Gives the page a sheet of paper, replacing any it had: `size` `iso-a0` ... `iso-a4`, `ansi-a` ... `ansi-e` or `[width, height]` mm (default `iso-a3`), `orientation` `landscape` (default) or `portrait`, `margin` (one number or `[left, right, top, bottom]` mm; ISO 5457's 20, 10, 10, 10), `border`, `zones` (an ISO 5457 grid, about 50 mm a zone, or `[columns, rows]`), `projection` (`third`, the default, or `first`: the symbol in the title block) and `title_block` — the ISO 7200 layout, `False`, or `{"template", "fields"}` with a template of the caller's own cells. The title block's fields fill from the first model view's first solid: `title` from its `name`, `number` from `part_number`, `material`, `revision`, `author`, `date`, `company`, and `mass` declared or worked out from the volume and the material's density; `scale` from the views and `sheet` `1 / 1`. The caller's `fields` win. With paper, the page's SVG and PDF are the paper's size, its bottom-left corner the page origin.
+
+```python
+page.set_layer(name: str) -> Page
+```
+Defines or restyles a layer: `colour` (`[r, g, b]` from 0 to 1, or a colour index 1 to 255), `weight` (mm) and `linetype` (`continuous`, `hidden`, `center` or `phantom`). A built-in layer restyled keeps the new style. SVG, DXF and PDF all draw it.
+
+```python
+page.add_annotation(view: int, kind: str) -> int
+```
+Annotations on a view, or loose on the sheet with view -1; returns how many were added. `kind`: `note` (`text` or `lines`, with `leader` or `leaders` ending in an `arrow` or a `dot`), `balloon` (`item`), `gdt` (a feature-control frame: `characteristic` — `straightness`, `flatness`, `circularity`, `cylindricity`, `profile_line`, `profile_surface`, `angularity`, `perpendicularity`, `parallelism`, `position`, `concentricity`, `symmetry`, `circular_runout` or `total_runout` --, `tolerance`, `diameter`, `modifier` `M` or `L`, up to three `datums`), `datum` (`letter`), `surface_finish` (`process` `any`, `removal` or `no_removal`, `ra` or `text`, `angle` in radians), `centre_marks` and `centre_lines` (every circle the view sees end-on, every cylinder side-on), `centre_mark` and `centre_line` one at a time, or `pmi` (the view's solids' PMI as notes and frames, `items` to pick some). On a view a point is a model reference — `[x, y, z]`, `{"point"}`, `{"vertex"}`, `{"face"}`, `{"edge", "at"}` — so it follows the view's breaks; loose, it is a point on the paper. `at` places the label; `layer` and `text_height` (3.5) style it.
+
+```python
+page.add_table(kind: str = 'general', rows: 'Sequence[Any]' = ()) -> int
+```
+A table on the sheet: `kind` `revision` (REV, DESCRIPTION, DATE, BY from `rows`, each `{"rev", "description", "date", "by"}` or a list; in the frame's top-right corner) or `general` (`rows`, the first the header). `at` places its top-left corner, `text_height` (2.5) its text. Returns its row count, the header not counted.
+
+```python
+page.add_parts_list(assembly: 'Assembly') -> int
+```
+A parts list from an `Assembly`'s bill of materials (`Assembly.bom()`): ITEM, QTY and the `columns` (property keys; `part_number`, `name` and `material` by default), `mode` and `group_by` as the bill takes them, above the title block or at `at`. `balloons` names a view: a balloon on it for each row one of the view's solids matches, numbered with the row's item and set on a ring outside the view. Returns the row count.
+
+```python
+page.pdf(path: 'FilePath | None' = None) -> bytes
+```
+The page as a one-page PDF: the paper's size (without paper, its extents and a 10 mm margin), each layer an optional content group in its colour, weight and linetype, text in Helvetica. `pages_pdf` puts several pages in one document.
+
+```python
+page.info() -> dict
+```
+What the page holds: its views (kind, parent, label, letter, scale, the paper box, direction, up, line, hatch and hatched-area counts), dimensions (view, kind, value — model units, radians for an angle — and text, an angle's in degrees as `45°`), tables (view, rows), the paper (size, width, height and the title block's fields as filled), annotations (kind, view, text), balloons (item, view) and layers (name, colour, weight, linetype) — an object, or its JSON text in the statically typed languages.
 
 ```python
 page.svg() -> str
@@ -7971,7 +11823,7 @@ The exact overlap of this pair at the frames `Collider.check()` found it at, as 
 class Clash
 ```
 
-One pair `clash` or `Collider.clash()` found, as plain data. `kind` is `"penetrating"` (the volumes overlap), `"touching"` (the boundaries are within the tolerance of each other), `"too_close"` (apart by more than the tolerance but less than the clearance) or `"refused"` (the pair could not be decided; `text` says why). The feature fields are `Closest`'s, flat: what each point lies on, by the kernel's id and the `Solid.edges` index; for a penetrating or refused pair there is no closest point, so `kind_a` and `kind_b` are `"none"` and `index_*` and `edge_*` are none.
+One pair `clash` or `Collider.clash()` found, as plain data. `kind` is `"penetrating"` (the volumes overlap), `"touching"` (the boundaries are within the tolerance of each other), `"too_close"` (apart by more than the tolerance but less than the clearance) or `"refused"` (the pair could not be decided; `text` says why). The feature fields are `Closest`'s, flat: what each point lies on, by the kernel's id and the `Solid.edge_rows` index; for a penetrating or refused pair there is no closest point, so `kind_a` and `kind_b` are `"none"` and `index_*` and `edge_*` are none.
 
 `Clash.solid()` and `Clash.intersect()` are built on demand, from the placement the pair was found at; the answer of the call that found the rows is kept alive behind every row of it until the last one is let go, freeing it only then.
 
@@ -8018,7 +11870,7 @@ The kernel's id for part `a`'s feature; none for a penetrating or refused pair.
 ```python
 clash.edge_a  (attribute)
 ```
-Part `a`'s edge as the index `Solid.edges` uses, as `Closest.edge_a`; none for a face, a vertex, an edge the fillet table does not hold, and a penetrating or refused pair.
+Part `a`'s edge as the index `Solid.edge_rows` uses, as `Closest.edge_a`; none for a face, a vertex, an edge the fillet table does not hold, and a penetrating or refused pair.
 
 ```python
 clash.kind_b  (attribute)
@@ -8591,7 +12443,7 @@ PolygonSet.from_profile(profile: 'Profile', tolerance: 'float | None' = None) ->
 A `Profile` flattened to a set: every arc and free-form side walked in steps that keep it within `tolerance` (`None`: the profile's effective tolerance) — the outline `Profile.polylines()` draws — its outer loop and holes kept as they run. A loop that does not close, or a tolerance that is not positive, raises `BuildError`.
 
 ```python
-polygonSet.to_profiles() -> list[Profile]
+polygonSet.to_profiles(arc_tolerance: 'float | None' = None) -> list[Profile]
 ```
 Each polygon as a straight-sided `Profile` with its holes — the outer loop counter-clockwise, holes clockwise — ready to extrude, revolve or combine exactly: a floor plan's walls, say.
 
@@ -8602,6 +12454,101 @@ The parts of the polyline `points` that lie in the set, outline included, as pol
 
 ```python
 polygonSet.close() -> None
+```
+Free this handle now. Leaving a `with` block or the garbage collector does the same.
+
+### Morph
+
+```python
+class Morph
+```
+
+A space morph, as Rhino's `Rhino.Geometry.Morphs`: a map of space applied to points, a triangle mesh, a `NurbsCurve`, a `NurbsSurface` or a `Solid`. Eight kinds, each made by its own constructor: twist, bend, taper, stretch, flow (from one curve to another), splop (a plane onto a surface point), sporph (one surface onto another) and maelstrom. `with_options` gives a copy with Rhino's `Tolerance`, `QuickPreview` and `PreserveStructure`.
+
+**Points and mesh vertices map exactly.** Without quick preview a mesh's edges are split first wherever the morphed midpoint strays from the morphed chord by more than the tolerance, so the mesh follows the bend. **Curves, surfaces and a solid's faces are refitted** as cubic NURBS over their own parameters within the tolerance; the result's `fit_error` is the deviation reached. A solid's trims keep their meaning, and two faces refitted apart meet within twice the deviation, recorded as their edges' tolerance. **The result is exact only where the morph moves the object affinely** — a limited twist or taper beyond its axis, a stretch inside one of its pieces, a straight bend past its spine, a maelstrom inside or outside its radii — and `fit_error` is then 0. Bad input raises `BuildError`, each refusal naming its call (`morph_twist: ...`). It never changes once made; see Lifetimes.
+
+```python
+Morph.twist(start: 'Point3', end: 'Point3', angle: float, infinite: bool = False) -> Morph
+```
+Space turned about the axis `start -> end` by 0 at `start` and `angle` radians at `end` (right-handed about the axis), in proportion between. `infinite` keeps turning past both ends; otherwise space before `start` stays and space past `end` turns rigidly by the whole angle.
+
+```python
+Morph.bend(start: 'Point3', end: 'Point3', point: 'Point3', angle: float = 0.0, straight: bool = True, symmetric: bool = False) -> Morph
+```
+The spine `start -> end` laid on a circle tangent to it at `start`, keeping its length: through `point` (`angle` 0), or toward it by `angle` radians over the spine. `straight` (the default) runs space past the spine's end on straight along the bent end's tangent, otherwise it keeps bending round the circle; `symmetric` bends space behind `start` the mirror way, otherwise it stays.
+
+```python
+Morph.taper(start: 'Point3', end: 'Point3', start_radius: float, end_radius: float, flat: 'Point3 | None' = None, infinite: bool = False) -> Morph
+```
+Space across the axis `start -> end` scaled from 1 at `start` to `end_radius / start_radius` at `end`, linearly between. `flat`, a direction across the axis, scales that direction only; none tapers round. `infinite` keeps tapering past both ends; otherwise space before `start` stays and space past `end` takes the end's factor.
+
+```python
+Morph.stretch(start: 'Point3', end: 'Point3', new_length: float) -> Morph
+```
+The span `start -> end` stretched (or squeezed) along it to `new_length`; space before `start` stays, space past `end` moves with it. Each of the three pieces is affine, so a body inside one is mapped exactly.
+
+```python
+Morph.flow(source: 'NurbsCurve', target: 'NurbsCurve', prevent_stretching: bool = False) -> Morph
+```
+Space along `source` carried to `target`: a point's nearest point on `source` and its offset there, in `source`'s rotation-minimising frame, are laid at the matching place on `target` in its frame — by the fraction of length, or with `prevent_stretching` by length itself (space past `target`'s end then runs on along its end tangent). Reverse a curve first to flow the other way.
+
+```python
+Morph.splop(plane: 'Frame | Sequence[float]', surface: 'NurbsSurface', u: float, v: float, scale: float = 1.0, angle: float = 0.0) -> Morph
+```
+The neighbourhood of `plane` laid on `surface` at its parameters `(u, v)`, turned by `angle` radians about the plane's normal and scaled by `scale`: the origin lands on the surface point, the plane's x axis along the surface's u direction, lengths in the plane become lengths along the surface to first order, and height above the plane height along the surface's normal.
+
+```python
+Morph.sporph(source: 'NurbsSurface', target: 'NurbsSurface') -> Morph
+```
+Space near `source` carried to `target`: a point's nearest point on `source` and its height along the normal there are laid at the same normalised parameters on `target`, at that height along its normal.
+
+```python
+Morph.maelstrom(plane: 'Frame | Sequence[float]', radius0: float, radius1: float, angle: float) -> Morph
+```
+Space turned about `plane`'s normal through its origin, by `angle` radians within `radius0` of that axis, fading linearly to none at `radius1`.
+
+```python
+morph.with_options(tolerance: 'float | None' = None, quick_preview: bool = False, preserve_structure: bool = False) -> Morph
+```
+A copy with Rhino's options: `tolerance`, how far a refit or a mesh's chord may stray from the true morph (`None` or 0: a share of each object's size); `quick_preview`, a mesh's vertices moved and no edge split, curves, surfaces and solids moved by their control points; `preserve_structure`, NURBS moved by their control points only, degrees and knots kept (meshes and points unaffected).
+
+```python
+morph.kind: str  (property)
+```
+The kind, as Rhino names it: `"twist"`, `"bend"`, `"taper"`, `"stretch"`, `"flow"`, `"splop"`, `"sporph"` or `"maelstrom"`.
+
+```python
+morph.point(p: 'Point3') -> tuple[float, float, float]
+```
+`p` morphed, exactly.
+
+```python
+morph.points(points: 'Iterable[Point3]') -> list[tuple[float, float, float]]
+```
+Every point of `points` morphed, exactly, in one call.
+
+```python
+morph.mesh(positions: 'Iterable[Point3]', triangles: 'Iterable[Sequence[int]]') -> tuple[list[tuple[float, float, float]], list[tuple[int, int, int]]]
+```
+A triangle mesh morphed: its positions and triangles. Without quick preview the vertices are the input's, then the midpoints of the edges split; with it, the input's vertices moved and the same triangles. An index past the vertices or a position that is not finite raises `BuildError`.
+
+```python
+morph.curve(curve: 'NurbsCurve') -> NurbsCurve
+```
+`curve` morphed: a new curve whose `fit_error` is its deviation from the true morph, 0 where exact.
+
+```python
+morph.surface(surface: 'NurbsSurface') -> NurbsSurface
+```
+`surface` morphed over its own domain: a new surface whose `fit_error` is its deviation, 0 where exact.
+
+```python
+morph.solid(solid: 'Solid') -> Solid
+```
+`solid` morphed, colours and name kept: a new solid whose `fit_error` is its deviation, 0 where the morph moved the whole body affinely.
+
+```python
+morph.close() -> None
 ```
 Free this handle now. Leaving a `with` block or the garbage collector does the same.
 
@@ -8675,11 +12622,13 @@ class Animation
 
 Keyframe tracks over named targets: what moves, turns, scales, shows, tints or ghosts, and when. A host plays it by asking, at a time `t` in seconds, for each target's `Animation.placement_at()` (a 4x4 matrix) and each track's `Animation.value_at()`. `Animation()` makes an empty one; tracks are added with `Animation.add_track()` or one of the channel helpers.
 
-A track drives one **channel** of one **target** — any non-empty name: a part, a node, a light — through `keys`, `(time, value)` pairs with times in seconds, strictly increasing. There are seven channels, each with its own kind of key value. A `"translate"` key carries an offset `(x, y, z)`. A `"rotate"` key carries an angle in degrees about the track's axis through its pivot (right-handed; see `Animation.set_pivot()`). A `"scale"` key carries factors `(sx, sy, sz)` about the track's pivot. A `"visible"` key carries a number, shown when above 0.5, and a `"ghost"` key one, ghosted when above 0.5; both always hold, as `"nearest"`. A `"colour"` key carries `(r, g, b)`. A `"value"` key carries any number, or a list of numbers of any length — a dial, a gauge, a host's own signal.
+A track drives one **channel** of one **target** — any non-empty name: a part, a node, a light — through `keys`, `(time, value)` pairs with times in seconds, strictly increasing. There are nine channels, each with its own kind of key value. A `"translate"` key carries an offset `(x, y, z)`. A `"rotate"` key carries an angle in radians about the track's axis through its pivot (right-handed; see `Animation.set_pivot()`). A `"scale"` key carries factors `(sx, sy, sz)` about the track's pivot. A `"visible"` key carries a number, shown when above 0.5, and a `"ghost"` key one, ghosted when above 0.5; both always hold, as `"nearest"`. A `"colour"` key carries `(r, g, b)`. A `"value"` key carries any number, or a list of numbers of any length — a dial, a gauge, a host's own signal. An `"eye"` key carries the point a camera stands at `(x, y, z)`, and a `"look"` key the point it looks at.
+
+**A camera** is an `"eye"` and a `"look"` track on one target — any name; `"camera"` reads well. `Animation.camera_at()` answers its pose at a time, and `Animation.camera_path()` keys a fly-through along a curve. The View plays a camera with no binding: it stands its own camera at the eye, looking at the look point, and keeps its up axis.
 
 **The mode reads between keys**, as the `Interpolator`'s five: `"nearest"` holds the latest key at or before `t` (a key at 2 takes effect at 2), `"linear"` (the default), `"cosine"` (linear on a cosine ease), `"cubic"` (Bourke's cubic on the four keys about `t` at the segment's fraction — the sampled-curve form; prefer Catmull-Rom for uneven keys) and `"catmull_rom"` (the non-uniform Hermite: C1, its tangents in value per second; evenly spaced keys equal the interpolator's). Before the first key a track reads its first value, after the last its last; one key is a constant. **A track's duration** is its last key time, and the animation's is the latest over all its tracks (0 with none).
 
-**A target's placement** is its scales, then its rotates, then its translates, applied in that order, composed `T_n ... T_1 * R_m ... R_1 * S_k ... S_1` (the first added of each kind applied first), a rotate as `Tr(p) * Rot(axis, angle) * Tr(-p)` and a scale as `Tr(p) * diag(s) * Tr(-p)` about its pivot `p`. A target with no placement track answers the identity. Targets are numbered in order of first appearance. The View plays an animation in a later release.
+**A target's placement** is its scales, then its rotates, then its translates, applied in that order, composed `T_n ... T_1 * R_m ... R_1 * S_k ... S_1` (the first added of each kind applied first), a rotate as `Tr(p) * Rot(axis, angle) * Tr(-p)` and a scale as `Tr(p) * diag(s) * Tr(-p)` about its pivot `p`. A target with no placement track answers the identity. Targets are numbered in order of first appearance. The View plays an animation on its timeline (`View.play_animation`).
 
 A track the kernel refuses — an empty target, no keys, a time that is negative, NaN or not increasing, a value that is NaN or infinite, a dimension the channel does not take, a `value` track of dimension 0, more than 1,000,000 keys — raises `BuildError` and leaves the animation unchanged. A channel or mode name not among those above, or keys whose values differ in length, raises `ValueError` before the call, and leaves it unchanged too. Close it when done, or let the language's scope do it; see Lifetimes.
 
@@ -8696,7 +12645,7 @@ A translate track: keys `(time, (x, y, z))`, an offset in model units.
 ```python
 animation.rotate(target: str, keys: 'Iterable[tuple[float, float]]', pivot: 'Sequence[float]' = (0.0, 0.0, 0.0), axis: 'Sequence[float]' = (0.0, 0.0, 1.0), mode: str = 'linear') -> int
 ```
-A rotate track: keys `(time, degrees)`, about `axis` (+Z by default, any non-zero vector, taken as a direction) through `pivot` (the origin by default), right-handed. A `pivot` or `axis` that is not three numbers raises `ValueError`; one with an entry that is NaN or infinite, or an axis too short to point anywhere, raises `BuildError`. Either adds no track.
+A rotate track: keys `(time, radians)`, about `axis` (+Z by default, any non-zero vector, taken as a direction) through `pivot` (the origin by default), right-handed. A `pivot` or `axis` that is not three numbers raises `ValueError`; one with an entry that is NaN or infinite, or an axis too short to point anywhere, raises `BuildError`. Either adds no track.
 
 ```python
 animation.scale(target: str, keys: 'Iterable[tuple[float, Sequence[float]]]', pivot: 'Sequence[float]' = (0.0, 0.0, 0.0), mode: str = 'linear') -> int
@@ -8722,6 +12671,28 @@ A ghost track — a part shown faded, as a host draws one: keys `(time, number)`
 animation.value(target: str, keys: 'Iterable[tuple[float, float | Sequence[float]]]', mode: str = 'linear') -> int
 ```
 A free value track: keys `(time, number)` or `(time, numbers)` of any length, the same for every key.
+
+```python
+animation.eye(target: str, keys: 'Iterable[tuple[float, Sequence[float]]]', mode: str = 'linear') -> int
+```
+An eye track, where a camera stands: keys `(time, (x, y, z))`.
+
+```python
+animation.look(target: str, keys: 'Iterable[tuple[float, Sequence[float]]]', mode: str = 'linear') -> int
+```
+A look track, the point a camera looks at: keys `(time, (x, y, z))`. One key holds the camera on a fixed point.
+
+```python
+animation.camera_at(t: float) -> tuple[tuple[float, float, float], tuple[float, float, float]] | None
+```
+The camera at time `t`: its eye and the point it looks at, two points of three numbers, or nothing when no target keys both an `"eye"` and a `"look"` track. The camera is the first target, in order of appearance, that keys both, each read from its last track of that channel. A `t` that is NaN or infinite raises `BuildError`.
+
+Answers `((ex, ey, ez), (lx, ly, lz))`, or `None`.
+
+```python
+animation.camera_path(target: str, curve: 'NurbsCurve', start: float, end: float, count: int, look_ahead: float = 0.0, mode: str = 'linear') -> int
+```
+Key a camera along `curve` (a `NurbsCurve`) from `start` to `end` seconds on `target`: an `"eye"` track of `count` keys at even fractions of the curve's length, so the camera moves at a constant speed, read by `mode` (`"linear"` by default). With a `look_ahead` above 0 — a fraction of the length, at most 1 — a `"look"` track too, at the point that far ahead: around again on a closed curve, on along the end tangent past an open curve's end. With 0 (the default) only the eye: add a `Animation.look()` track yourself (one key holds the camera on a point). Returns the eye track's index; the look track, when added, is the next. Fewer than 2 keys, a start that is negative, an end not after the start, a `look_ahead` outside 0 to 1, or a curve of no length raises `BuildError` (`animation_add_camera_path: the end 1 is not after the start 2`), and adds no track.
 
 ```python
 animation.set_pivot(track: int, pivot: 'Sequence[float]', axis: 'Sequence[float]' = (0.0, 0.0, 1.0)) -> None
@@ -8788,7 +12759,7 @@ The name of the target it drives.
 ```python
 animationTrack.channel  (attribute)
 ```
-The channel's name: `"translate"`, `"rotate"`, `"scale"`, `"visible"`, `"colour"`, `"ghost"` or `"value"`.
+The channel's name: `"translate"`, `"rotate"`, `"scale"`, `"visible"`, `"colour"`, `"ghost"`, `"value"`, `"eye"` or `"look"`.
 
 ```python
 animationTrack.mode  (attribute)
@@ -8828,9 +12799,9 @@ The axis a rotate turns about: +Z unless set. Any track has one.
 class Document
 ```
 
-A model as data: a graph of nodes (`profile.rect`, `solid.extrude`, `measure.mass`, ...), each a blacksmith verb reading other nodes by id, with named parameters that any number can be an `"=expression"` of, evaluated incrementally, and edited by ops that are undoable and branch. The whole thing — nodes, parameters, history, branches — saves as JSON text (the `cadaclysm-blacksmith` format, version 1) and loads back to the same document.
+A model as data: a graph of nodes (`profile.rect`, `solid.extrude`, `measure.mass`, ...), each a blacksmith verb reading other nodes by id, with named parameters that any number can be an `"=expression"` of, evaluated incrementally, and edited by ops that are undoable and branch. The whole thing — nodes, parameters, history, branches — saves as JSON text (the `cadaclysm-blacksmith` format, version 7) and loads back to the same document. A file of version 6 or before, whose angles were degrees, is migrated to radians as it loads.
 
-A node has a kind, which names the verb and its inputs, and fields: a number, an `"=expression"` over the parameters and other nodes' values, or the id of another node to read. An expression holds numbers with units (`3 mm`, `45 deg`), lists (`[1, 2, 3 mm]`, `range(0, 360, 60)`, `item`, `slice`, `merge`, `flatten`, `reverse`, `len`, `polar`, `zip`), comparisons, `and`, `or`, `not` and `if(c, a, b)`; arithmetic maps over lists item by item, the shorter padded with its last item. A node given a list where a field takes one number runs once per item and gives the list of its results (`"lacing": "cross"` takes every combination); a `value` node holds one expression for others to read by its id (`"=v1"`). Every edit is an op — `add`, `set`, `remove`, `rename` or `param` — and one op is one commit. A refused op raises `BuildError` with the reason, and the document is unchanged.
+A node has a kind, which names the verb and its inputs, and fields: a number, an `"=expression"` over the parameters and other nodes' values, or the id of another node to read. An expression holds numbers with units (`3 mm`, `45 deg`; an angle is radians, so `45 deg` is pi/4, `sin`, `cos` and `tan` read radians, the inverse functions return them, `deg(45)` turns degrees into radians and `a / 1 deg` gives an angle `a` as a number of degrees), lists (`[1, 2, 3 mm]`, `range(0, 360, 60)`, `item`, `slice`, `merge`, `flatten`, `reverse`, `len`, `polar`, `zip`), comparisons, `and`, `or`, `not` and `if(c, a, b)`; arithmetic maps over lists item by item, the shorter padded with its last item. A node given a list where a field takes one number runs once per item and gives the list of its results (`"lacing": "cross"` takes every combination); a `value` node holds one expression for others to read by its id (`"=v1"`). Every edit is an op — `add`, `set`, `remove`, `rename` or `param` — and one op is one commit. A refused op raises `BuildError` with the reason, and the document is unchanged.
 
 The nodes are brought up to date when you read one: only the nodes an edit made stale are evaluated again, and a node that fails is reported by `errors` while the nodes that do not read it still answer. A node's result comes out as the language's own type: a `Solid`, a `Profile`, a `NurbsCurve`, a `Subd`, or a plain value.
 
@@ -8926,7 +12897,7 @@ The document as JSON text; with a path, also written to that file.
 ```python
 document.apply(op: 'str | dict[str, Any]', message: 'str | None' = None) -> dict[str, Any]
 ```
-Applies one op, given as a JSON record or its text (`{"op": "add", "node": {...}}`, `set`, `remove`, `rename`, `param`), and records it as one commit with an optional message. Answers the changed set: the ids added, changed and removed, and the parameter names touched.
+Applies one op, given as a JSON record or its text (`{"op": "add", "node": {...}}`, `set`, `remove`, `rename`, `param`, `param_rename`), and records it as one commit with an optional message. `{"op": "param_rename", "from": "w", "to": "width"}` renames a parameter and every reference to it — node fields, other parameters, configurations — recorded as the plain ops that do it, so one undo puts every text back. Answers the changed set: the ids added, changed and removed, and the parameter names touched.
 
 ```python
 document.add(kind: str) -> str
@@ -9061,6 +13032,13 @@ document.value(id: str) -> Any
 A node's value: a number, a point or list, a record, or text. raises `BuildError` for a node with none (missing, or in error).
 
 ```python
+document.eval(text: str, params: 'Mapping[str, Any] | str | None' = None) -> Any
+```
+A text evaluated against the document as it is: an expression, its `=` optional (`w / 2`, `=c.max.z`, `2.5`, `=3 cm`), answered as `value` answers a node's. `evaluate` builds the nodes, `eval` reads a text. Parameters are evaluated from their literals on every call, with the overrides laid over them for this call only: name to a literal, an `"=expression"`, or none to take one away. A node is read as the last evaluate left it, and only while it is current. A body offers `min`, `max` and `centroid`, each a point. Changes nothing, so it is allowed while a batch, a preview or a probe is open. raises `BuildError` for a text that does not evaluate, an unknown name, a cycle, a node changed or not evaluated since the last evaluate, or a node that reads a parameter the overrides change.
+
+`eval(text, params=None)` evaluates first, as `value` does; `params` is a mapping or its JSON text, and the answer is parsed.
+
+```python
 document.result(id: str) -> Any
 ```
 What a node evaluated to, by its kind: a `Solid` (solids and sheets), a `Profile`, a list of profiles, a `NurbsCurve`, a `Subd`, a list of these for a node run over a list (each item also read as `id#i`), or the `value` of a number, point, record, list and the like; none for no such node or one that failed. Each handle is the caller's own and outlives later edits.
@@ -9071,9 +13049,24 @@ document.result_garment(id: str) -> Garment
 Node `id`'s value as a `Garment`: a `garment.garment` node, or any node that evaluates to one. Its lengths are in the document's units (convert a non-millimetre garment to millimetres before `Garment.to_aama()`). A missing node, one that failed or one of another kind raises `BuildError`.
 
 ```python
+document.materials() -> dict[str, dict[str, Any]]
+```
+The document's own physical materials by name, as `{"op": "material", "name": ..., "material": {...}}` sets them (`"material": null` removes one): each a `density` in kg/m^3 and the optional moduli, saved in the file and undone with the rest. A `part.properties` node whose `material` names one gets its density, before the built-in table and the process's user materials.
+
+```python
 document.revision: int  (property)
 ```
 A counter that moves once with every change to the document's state — an apply, an undo or redo, a branch made, switched to or deleted, a preview frame, a batch's end — and never with an evaluation, a save or a read. A new or loaded document starts at 1. A page keys what it read on it and asks again only when it moved.
+
+```python
+document.rollback: int | None  (property)
+```
+The rollback marker's position: the nodes before it are evaluated, those from it on are rolled back — not evaluated, status `rolled_back`, their `suppressed` flags untouched — and a live node reading one fails, naming it. `None` for no marker. The `{"op": "rollback", "at": n}` op moves it (`at` null takes it away, `"after": id` puts it just after a node) as one undoable commit, it is saved in the file, and a node added without a position lands at the marker.
+
+```python
+document.roll_to(at: 'int | None' = None, after: 'str | None' = None, message: 'str | None' = None) -> Any
+```
+Moves the rollback marker: to position `at`, just after node `after`, or with neither takes it away — the `rollback` op, applied as one undoable commit. Both given, an `after` that names no node, or a position past the end raises `BuildError`.
 
 ```python
 document.clear_history() -> None
@@ -9113,6 +13106,76 @@ document.meta(app: str) -> Any
 An app's own data about the document — what the last `meta` op set for it: a camera, a grid, a selection — undone and saved with the rest, never read by evaluation. None when the app keeps none.
 
 Parsed.
+
+```python
+document.configurations() -> list[dict[str, Any]]
+```
+Every configuration — a version of the design: its `name`, `params` overrides, the nodes it marks `suppressed` or `hidden`, its `material` and `label` — in document order, as the file writes each. Set them with a `configurations` op, the same list; `{"op": "configuration", "name": ...}` makes one active (null: none). A spreadsheet's rows are configurations: a name and its values each.
+
+Parsed.
+
+```python
+document.configuration() -> dict[str, Any]
+```
+The document as the active configuration makes it: `{"name", "params", "suppressed", "hidden", "material", "label"}`, every parameter with the overrides laid over and the ids then suppressed or hidden. What evaluation computes; `name` null when none is active.
+
+Parsed.
+
+```python
+document.check_links(base_dir: 'FilePath | None' = None) -> list[dict[str, Any]]
+```
+Every linked component against its source file, in name order: `{"name", "path", "auto_update", "status", "hash", "source_hash"?, "message"?}`, the status `up_to_date`, `changed` (the file's contents differ from the embedded copy's), `missing` or `unreadable`. Paths are relative to `base_dir`, the folder the document is saved in (none: the current folder). Reads the files and changes nothing; opening a document never reads them. A link is set, moved or broken by the `link` op, or given with the `component` op's `link`.
+
+Parsed.
+
+```python
+document.update_links(base_dir: 'FilePath | None' = None, name: 'str | None' = None, auto_only: bool = False, message: 'str | None' = None) -> dict[str, Any]
+```
+Takes the new copies of linked components in from their files, all in one undoable commit (`message`, else "update links"; no commit when nothing changed): one link by `name` — raises `BuildError` when its file is missing or unreadable — or every changed one, the missing ones reported and left; `auto_only` takes only the links marked `auto_update`, what an app calls after opening. Answers `{"links": [the check entries, each with "updated"], "changed": <the changed set>}`; only the derive and instance nodes of an updated component and what reads them evaluate again.
+
+Parsed.
+
+```python
+document.check_links_from(sources: 'dict[str, str | None] | str') -> list[dict[str, Any]]
+```
+`Document.check_links()` with the files' text handed in rather than read: `sources` is `{path: text or null}`, keyed by the links' paths as written (null or absent: missing). For files the caller holds — an archive, a download — and the web build's only form.
+
+Parsed; takes a dict or its text.
+
+```python
+document.update_links_from(sources: 'dict[str, str | None] | str', name: 'str | None' = None, auto_only: bool = False, message: 'str | None' = None) -> dict[str, Any]
+```
+`Document.update_links()` with the files' text handed in, as `Document.check_links_from()` takes it.
+
+Parsed; takes a dict or its text.
+
+```python
+document.feature(id: str) -> dict[str, Any]
+```
+A node read as a feature: `{"id", "kind", "name"?, "health", "state", "message"?, "by"?, "warnings", "entities", "parents", "children", "bodies", "traced", "faces"?, "edges"?}`. `health` is `ok`, `warning` (it evaluated, past a deferred input that failed or giving an empty list), `error` (it failed, or is blocked by the failed node `by`), `pending`, `suppressed`, `rolled_back` or `unknown`, from the last evaluation. `entities` names the faces and edges of node `of`'s result the refusal is about — those the message names, or else the picks of its edge or face list that fail alone, such as the edges a fillet could not round. `parents` and `children` are its direct `Document.inputs()` and `Document.readers()`; `bodies` one `{"type", "faces", "edges"}` per solid or sheet it gives. Where `traced`, `faces` and `edges` say what it did to what it was given: `created` and `modified` (indices into its result), how many it `kept`, and by input the indices of those it `deleted`. The faces are read on a tracked copy of the evaluation brought up to date first, so the call computes what changed upstream of the node. An unknown id raises `BuildError`.
+
+Parsed.
+
+```python
+document.owners(id: str) -> dict[str, list[dict[str, str]]]
+```
+Which node made each face and edge of a node's result, and which last changed it: `{"faces": [{"created", "modified"}], "edges": [...]}`, one row per face and edge in the result's order. A face is kept by a node that leaves it one face with its own id (a face a fillet trims stays the same face), modified where it is split, merged or renumbered, and made where it comes from no input; a face never changed after it was made has its maker as both. Made inside a jig instance or a component, or by a node run over a list, it is that node's. Read afresh from the current model each time: an upstream edit that changes how many faces a node makes moves the indices, never who made what. A node that did not evaluate, or whose result is no solid or sheet, raises `BuildError`.
+
+Parsed.
+
+```python
+document.definition(id: str) -> dict[str, Any]
+```
+A node's arguments as data: `{"id", "kind", "name"?, "hidden"?, "suppressed"?, "args": [...]}`, one row per parameter of its kind in order — what `Document.kinds()` says of it (`role`, `type`, `default`, `range`, ...), whether the node `written` it, and its `value` (as written, else the default, else null). Edit and give it back to `Document.set_definition()`. An unknown id raises `BuildError`.
+
+Parsed.
+
+```python
+document.set_definition(id: str, args: 'dict[str, Any] | list[dict[str, Any]] | str', message: 'str | None' = None) -> dict[str, Any]
+```
+Writes a node's arguments back, one undoable commit (`message` optional): `args` an object of argument name to value (null: back to its default), or the `args` list `Document.definition()` gave — or the whole definition — edited. Only the arguments that differ are set, and none differing commits nothing. The changed set, as `Document.apply()`'s; an argument the kind does not have raises `BuildError`.
+
+Takes a dict, a list or their text; parsed.
 
 ```python
 document.close() -> None
@@ -9191,7 +13254,7 @@ The cage face each triangle lies on, an (m,) uint32 array: the **full** cage's n
 class SubdReport
 ```
 
-What `Subd.to_solid()` did and how close it came, as plain data: how many patches were built exactly from their own net (`regular`) and how many from a refined neighbourhood (`refined`), the Catmull-Clark `steps` taken first, the deepest local refinement a patch needed (`levels`), and the two figures the options bound — the largest `deviation` from the limit surface and the largest tangent break `g1_angle_deg` across a side that is not creased — with the world points they were measured at.
+What `Subd.to_solid()` did and how close it came, as plain data: how many patches were built exactly from their own net (`regular`) and how many from a refined neighbourhood (`refined`), the Catmull-Clark `steps` taken first, the deepest local refinement a patch needed (`levels`), and the two figures the options bound — the largest `deviation` from the limit surface and the largest tangent break `g1_angle` (radians) across a side that is not creased — with the world points they were measured at; and how the patches were packed into faces.
 
 ```python
 subdReport.regular  (attribute)
@@ -9219,9 +13282,9 @@ subdReport.deviation  (attribute)
 The largest deviation from the limit surface, as a fraction of the cage's bounding-box diagonal.
 
 ```python
-subdReport.g1_angle_deg  (attribute)
+subdReport.g1_angle  (attribute)
 ```
-The largest tangent break across a side that is not creased, in degrees.
+The largest tangent break across a side that is not creased, in radians.
 
 ```python
 subdReport.deviation_at  (attribute)
@@ -9231,7 +13294,17 @@ The world point `deviation` was measured at, three numbers.
 ```python
 subdReport.g1_at  (attribute)
 ```
-The world point `g1_angle_deg` was measured at, three numbers.
+The world point `g1_angle` was measured at, three numbers.
+
+```python
+subdReport.faces  (attribute)
+```
+The solid's faces: one per packed rectangle of patches, or one per patch with packing off.
+
+```python
+subdReport.packed_faces  (attribute)
+```
+How many of those faces hold more than one patch merged into one surface; 0 with packing off.
 
 ### Subd
 
@@ -9256,7 +13329,7 @@ A box of `size` (x, y, z), centred on the origin, with `segments` quads along ea
 ```python
 Subd.cylinder(radius: float = 1.0, height: float = 2.0, sides: int = 8, rings: int = 1, creased_rims: bool = True) -> Subd
 ```
-A cylinder along +Z: one n-gon cap per end with `sides` sides and `rings` bands of quads between them. With `creased_rims` (the default in Python) the two rim loops are creased, so the caps stay flat; an uncreased cylinder of 7 or more sides is refused by `Subd.to_solid()` at the default tolerances.
+A cylinder along +Z: one n-gon cap per end with `sides` sides and `rings` bands of quads between them. With `creased_rims` (the default in Python) the two rim loops are creased, so the caps stay flat; an uncreased cylinder of 9 or more sides is refused by `Subd.to_solid()` at the default tolerances.
 
 ```python
 Subd.sphere(radius: float = 1.0, segments: int = 2) -> Subd
@@ -9369,9 +13442,9 @@ subd.pick(point: Point3, kind: str) -> int | tuple[int, int] | None
 The cage element of `kind` (`"vertex"`, `"edge"` or `"face"`) under `point`, a point on or near the smooth surface: a vertex or face id, or an edge as (a, b) with the smaller id first. `None` when nothing is within 0.05 of the cage's diagonal — not an error. A `point` that is not finite raises `BuildError`, which is not the same answer as nothing near.
 
 ```python
-subd.to_solid(tolerance: float = 0.0001, g1_angle: float = 0.1, max_levels: int = 6) -> tuple[Solid, SubdReport]
+subd.to_solid(tolerance: float = 0.0001, g1_angle: float = math.radians(0.1), max_levels: int = 7, pack: bool = True) -> tuple[Solid, SubdReport]
 ```
-The cage as an exact `Solid`, one NURBS face per patch (see above), and a `SubdReport` of what the conversion did. `tolerance` is the largest deviation from the limit surface as a fraction of the cage's diagonal (1e-4 by default), `g1_angle` the largest tangent break across an uncreased side in degrees (0.1), `max_levels` the deepest local refinement (2 to 6, 6). A `tolerance` or `g1_angle` of 0 or less, or a `max_levels` of 0, takes the default; any other `max_levels` outside 2 to 6 raises `BuildError`. A cage that cannot be held within them raises `BuildError`, with the figures it measured.
+The cage as an exact `Solid` and a `SubdReport` of what the conversion did. `tolerance` is the largest deviation from the limit surface as a fraction of the cage's diagonal (1e-4 by default), `g1_angle` the largest tangent break across an uncreased side in radians (0.1 degree, 0.0017453292519943296), `max_levels` the deepest local refinement (2 to 7, 7). A `tolerance` or `g1_angle` of 0 or less, or a `max_levels` of 0, takes the default; any other `max_levels` outside 2 to 7 raises `BuildError`. A cage that cannot be held within them raises `BuildError`, with the figures it measured. With `pack` (on by default) a regular, uncreased stretch of patches becomes one NURBS face, as Rhino's packed faces do, so a box cage is six faces; off, each patch (four per cage quad) is a face of its own. The patches and the figures are the same either way.
 
 ### Tool
 
@@ -9379,15 +13452,15 @@ The cage as an exact `Solid`, one NURBS face per patch (see above), and a `SubdR
 class Tool
 ```
 
-A cutter: Grbl tool `number` (1 to 255, the `T` word), `diameter` and `flute_length` in mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed, ramping into its cuts at `ramp_angle` degrees. Immutable; a job keeps its own copy.
+A cutter: Grbl tool `number` (1 to 255, the `T` word), `diameter` and `flute_length` in mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed, ramping into its cuts at `ramp_angle` radians (3 degrees, 0.05235987755982988, by default). Immutable; a job keeps its own copy.
 
 ```python
-Tool.flat(number: int, diameter: float, flute_length: float, feed: float, plunge: float, rpm: float, ramp_angle: float = 3.0) -> Tool
+Tool.flat(number: int, diameter: float, flute_length: float, feed: float, plunge: float, rpm: float, ramp_angle: float = _RAMP_ANGLE) -> Tool
 ```
-A flat end mill. A `number` outside 1..255, a size, feed or speed not positive and finite, or a `ramp_angle` outside (0, 90], raises `BuildError`.
+A flat end mill. A `number` outside 1..255, a size, feed or speed not positive and finite, or a `ramp_angle` outside (0, pi/2] radians, raises `BuildError`.
 
 ```python
-Tool.ball(number: int, diameter: float, flute_length: float, feed: float, plunge: float, rpm: float, ramp_angle: float = 3.0) -> Tool
+Tool.ball(number: int, diameter: float, flute_length: float, feed: float, plunge: float, rpm: float, ramp_angle: float = _RAMP_ANGLE) -> Tool
 ```
 A ball end mill, as `flat` but its tip a half sphere of the diameter; in 2.5D it cuts where a flat does, `bottom` being the tip.
 
@@ -9419,7 +13492,7 @@ How far up the cutting edge reaches from the tip, in mm.
 ```python
 tool.angle: float | None  (property)
 ```
-A V-bit's included angle, in degrees; `None` for every other shape.
+A V-bit's included angle, in radians; `None` for every other shape.
 
 ```python
 tool.corner_radius: float | None  (property)
@@ -9618,9 +13691,15 @@ class Sketch
 
 A 2D sketch of points, lines, circles, arcs and free curves (Bezier, conic, NURBS), held by geometric constraints and dimensions and solved on request — the sketcher a parametric part starts from. Draw roughly, constrain, `Sketch.solve()`, then hand `Sketch.profiles()` to `Solid.extrude()` or any other verb that takes a `Profile`.
 
-Entities and constraints are named by integer ids, which are never reused. Entity kinds are `"point"`, `"line"`, `"circle"`, `"arc"` and `"free_curve"`; a constraint's kind is the name of the method that added it (`"point_line_distance"`, ...), but for `Sketch.radius_of()`, whose kind is `"radius"`. Lengths are the kernel's own unitless numbers, angles radians. A sense is `"auto"` (taken from the geometry when the constraint is added), `"positive"` (a line and a circle: the centre on the left of the line, from its first point to its second; two circles: touching from outside) or `"negative"` (the centre on the right; one circle inside the other); an end is `"start"` or `"end"`.
+The primitives take ids: `Sketch.add_point()` makes a point, and `Sketch.add_line()`, `Sketch.add_circle()`, `Sketch.add_arc()`, `Sketch.add_ellipse()`, `Sketch.add_elliptical_arc()`, `Sketch.add_fitted_spline()` and `Sketch.add_text()` run through points already there. The calls ending in `_at` take coordinates instead and make their own points: `Sketch.add_circle_at()`, `Sketch.add_arc_at()`, `Sketch.add_rect_at()`, `Sketch.add_polygon_at()`, `Sketch.add_ellipse_at()`, `Sketch.add_fitted_spline_at()`, `Sketch.add_text_at()`, `Sketch.add_equation_curve_at()` and the slots (`Sketch.add_slot_at()`, ...) return every id they made. Editing calls cut and join what is there: `Sketch.split()`, `Sketch.break_curve()`, `Sketch.trim()`, `Sketch.extend()` and `Sketch.offset()`.
+
+Entities and constraints are named by integer ids, which are never reused. Entity kinds are `"point"`, `"line"`, `"circle"`, `"arc"`, `"free_curve"`, `"ellipse"`, `"elliptical_arc"`, `"fitted_spline"`, `"text"` and `"equation_curve"`; a constraint's kind is the name of the method that added it (`"point_line_distance"`, ...), but for `Sketch.radius_of()`, whose kind is `"radius"`. Lengths are the kernel's own unitless numbers, angles radians. A sense is `"auto"` (taken from the geometry when the constraint is added), `"positive"` (a line and a circle: the centre on the left of the line, from its first point to its second; two circles: touching from outside) or `"negative"` (the centre on the right; one circle inside the other); an end is `"start"` or `"end"`.
 
 A constraint that conflicts with the ones already there is refused when it is added, the refusal naming the constraints it fights, so a sketch is never left over-constrained by an edit; a redundant one (already implied) is kept and reported by `Sketch.diagnose()`. An edit that will not converge (`Sketch.set_value()`, `Sketch.set_driving()`) rolls the sketch back to where it was. Close it when done, or let the language's scope do it; see Lifetimes.
+
+A dimension can be named (`Sketch.set_dimension_name()`, or a dimension verb's `name`) and can hold an `"=expression"` instead of a number: `=text` in the document's units, an angle in radians (`deg(30)` or `30 deg` for thirty degrees), reading the sketch's own parameters (`Sketch.set_param()`) and other named dimensions, evaluated again before every solve. A cycle, an unknown name, an expression on a driven dimension and a value of the wrong dimension (an angle where a length goes) are refused, and the sketch is left as it was. `Sketch.save()` keeps it all as JSON text and `Sketch.load()` reads it back.
+
+A pattern's counts and a polygon's sides take the same `"=expression"`s (`Sketch.pattern_circular()`, `Sketch.pattern_rectangular()`, `Sketch.add_polygon_at()`, `Sketch.set_count()`), evaluated before every solve. Each pattern and polygon is kept as a feature (`Sketch.features()`); when a count changes its copies are rebuilt: those past the new count go with their constraints (the ones added to them by hand too), new ones are held as the verb holds them, and their ids are new — read them with `Sketch.feature()`. A count that is not a whole number, below the minimum or above the maximum, or reads an unknown name, is refused naming the feature (`circular pattern 0: ...`), the sketch as it was.
 
 In Python an unknown sense or end name raises `ValueError`; every other wrapper raises its kernel error.
 
@@ -9670,14 +13749,219 @@ sketch.add_nurbs(start: int, points: Iterable[Point2], knots: Iterable[float], d
 A NURBS free curve of `degree` (3 by default) from the point `start` through the control `points` after it, on `knots`: its id. `weights` is `None` for a plain B-spline, or one per control point counting the start (one more than `points` holds); any other count, a negative degree, or knots that do not fit the points and the degree, raises `BuildError`.
 
 ```python
-sketch.add_rect(a: Point2, b: Point2) -> tuple[list[int], list[int]]
+sketch.add_rect_at(a: Point2, b: Point2) -> tuple[list[int], list[int]]
 ```
 The rectangle with opposite corners `a` and `b`, as two lists: its four corner points, counter-clockwise from `a`, and its four sides (side `i` runs from corner `i` to corner `i + 1`). Its sides come held level and plumb by two horizontal and two vertical constraints, so a fix and two lengths constrain it fully.
 
 ```python
+sketch.add_circle_at(centre: Point2, r: float) -> tuple[int, int]
+```
+A circle of radius `r` about a new point at `centre`, as two ids: the centre point and the circle — `Sketch.add_point()` and `Sketch.add_circle()` in one call. A centre that is not finite or a radius that is not positive and finite is refused, the sketch as it was.
+
+```python
+sketch.add_arc_at(centre: Point2, start: Point2, end: Point2) -> tuple[int, int, int, int]
+```
+A counter-clockwise arc about a new point at `centre` from a new point at `start` to a new point at `end`, as four ids: the centre, start and end points and the arc — three `Sketch.add_point()` calls and `Sketch.add_arc()` in one. The ends need not be equidistant from the centre yet: the solver makes them so. A point that is not finite, or two of the three at one place, is refused, the sketch as it was.
+
+```python
+sketch.add_ellipse(centre: int, major: int, minor: int) -> int
+```
+An ellipse about the point `centre`: the point `major` ends its major radius, the point `minor` its minor radius, held square to the major by the solver. Its id. `Sketch.major_radius()` and `Sketch.minor_radius()` dimension it.
+
+```python
+sketch.add_elliptical_arc(centre: int, major: int, minor: int, start: int, end: int) -> int
+```
+An elliptical arc on the ellipse of `centre`, `major` and `minor` (as `Sketch.add_ellipse()`), counter-clockwise from the point `start` to the point `end`, both held on the ellipse. Its id.
+
+```python
+sketch.add_fitted_spline(points: 'Iterable[int]', start_handle: 'int | None' = None, end_handle: 'int | None' = None) -> int
+```
+A fitted spline: a cubic through the points `points` (at least two) in order, each a sketch point to constrain or drag, with a tangent handle point at either end (`start_handle`, `end_handle`; `None` for a natural end): the curve leaves its first point toward the start handle and arrives at its last from the end handle. `Sketch.tangent_at_end()` holds an end with a handle tangent to another curve, `Sketch.smooth()` curvature-continuous too. Its id.
+
+```python
+sketch.add_text(anchor: int, top: int, text: str, font: 'str | None' = None) -> int
+```
+A line of text from the point `anchor` (its baseline's start) with the point `top` above it: their distance is the text's height (a capital's), their direction its up, so constraints on the two points place, size and turn it. `font` is a family (`"DejaVu Sans:style=Bold"`), a font file, or `None` for the bundled Liberation Sans. Its glyphs join `Sketch.profiles()` as closed loops. Its id.
+
+```python
+sketch.add_ellipse_at(centre: Point2, major: Point2, minor: float) -> tuple[int, int, int, int]
+```
+An ellipse about a new point at `centre` whose major radius runs to a new point at `major`, with minor radius `minor` square to it on its left: the centre, major and minor points and the ellipse, as four ids. A point that is not finite, `major` at `centre`, or `minor` not positive is refused, the sketch as it was.
+
+```python
+sketch.add_elliptical_arc_at(centre: Point2, major: Point2, minor: float, start: Point2, end: Point2) -> tuple[int, int, int, int, int, int]
+```
+An elliptical arc on `Sketch.add_ellipse_at()`'s ellipse, counter-clockwise from `start` to `end` (each projected onto the ellipse): the centre, major, minor, start and end points and the arc, as six ids.
+
+```python
+sketch.add_fitted_spline_at(points: 'Iterable[Point2]', start_handle: 'Point2 | None' = None, end_handle: 'Point2 | None' = None) -> tuple[int, int | None, int | None, list[int]]
+```
+A fitted spline through new points at `points` (at least two), with tangent handles at new points `start_handle` and `end_handle` (`None` for a natural end): the spline, the two handles (`None` where absent) and the through points.
+
+```python
+sketch.add_text_at(anchor: Point2, size: float, text: str, angle: float = 0.0, font: 'str | None' = None) -> tuple[int, int, int]
+```
+A line of text at a new anchor point `anchor`, `size` tall (a capital's height), its baseline turned `angle` radians counter-clockwise from x, in `font` (`None`: the bundled one): the anchor and top points and the text, as three ids.
+
+```python
+sketch.add_equation_curve_at(x: str, y: str, t: 'tuple[float, float]' = (0.0, 1.0), params: 'dict[str, float | str] | None' = None, var: str = 't', tolerance: float = 0.0001) -> tuple[int, int, int]
+```
+A rigid curve from the formulas `x` and `y` over `t`, text in the expression language `NurbsCurve.from_equation()` reads (angles in radians: `cos(2 * pi * t)` is one turn over `t` from 0 to 1), fitted within `tolerance`. `params` gives the other names the formulas read, each a number or `"=expression"` text over the sketch's parameters, read again before every solve. Constraints move and turn the curve but never bend it; it is saved with the sketch. Returns its start and end points and the curve, as three ids. A formula that does not parse or fails at some `t` is refused, the sketch as it was.
+
+```python
+sketch.add_parabola(vertex: int, focus: int, start: int, end: int) -> int
+```
+A piece of the parabola with vertex `vertex` and focus `focus`, from the point `start` to the point `end` (four different points), both held on the parabola: one exact conic. Its id.
+
+```python
+sketch.add_text_box(corner: int, opposite: int, text: str, font: 'str | None' = None, height: float = 1.0, halign: str = 'left', valign: str = 'top') -> int
+```
+Text in lines inside the box with corners at the points `corner` and `opposite` (square to the sketch's axes), set in `font` (`None`: the bundled Liberation Sans) at capital height `height`: each newline starts a paragraph, words wrap to the box's width, and the lines sit in the box as `halign` (`"left"`, `"centre"`, `"right"`) and `valign` (`"top"`, `"middle"`, `"bottom"`) say. Its glyphs join `Sketch.profiles()` and follow the corners. Its id.
+
+```python
+sketch.add_text_path(curve: int, text: str, font: 'str | None' = None, height: float = 1.0, fit: bool = False) -> int
+```
+Text set in `font` at capital height `height` along the sketch curve `curve` (a line, an arc, a circle, an ellipse, a spline, a parabola...), on its left: from the curve's start at the font's own spacing, or with `fit` spread over the whole curve. Each glyph is moved and turned whole, its middle on the curve. Its glyphs join `Sketch.profiles()`; it follows the curve, which cannot be removed while the text is on it. Its id.
+
+```python
+sketch.add_image(origin: int, along: int, rgba: bytes, width: int, height: int) -> int
+```
+A reference image `width` x `height` pixels (`rgba`: four bytes a pixel, rows top first) with its bottom edge from the point `origin` to the point `along` and its height in proportion: never in a profile, saved in the sketch's JSON. Show it in the View with its `show_image` at `Sketch.image_corners()`. Its id.
+
+```python
+sketch.image_size(id: int) -> tuple[int, int]
+```
+The image `id`'s width and height in pixels.
+
+```python
+sketch.image_rgba(id: int) -> bytes
+```
+The image `id`'s pixels: four bytes each, rows top first.
+
+```python
+sketch.image_corners(id: int, frame: 'FrameLike') -> list[float]
+```
+The image `id`'s four corners in space on the plane of `frame` — bottom-left, bottom-right, top-right, top-left, twelve numbers — as the View's `show_image` places a reference image.
+
+```python
+sketch.define_block(name: str, entities: 'Iterable[int]', base: int) -> int
+```
+A block named `name` (no other block's) of the entities `entities` about the point `base`: they stay where they are, the definition every instance copies. Its id. A surface, an image or a text on a curve among them is refused.
+
+```python
+sketch.insert_block(block: int, x: float, y: float, angle: float = 0.0) -> list[int]
+```
+An instance of `block` with its base at (`x`, `y`) turned `angle` radians, solved: its insertion point, its direction point and a copy of each of the definition's entities in order. Each copied point is held to its original by `Sketch.placed()`, so the definition's edits flow to every instance, and moving the two placement points moves and turns the instance (hold them — fix or dimension them — to keep it in place).
+
+```python
+sketch.blocks() -> list[int]
+```
+The live blocks' ids, in the order they were defined.
+
+```python
+sketch.block_name(block: int) -> str
+```
+The block `block`'s name.
+
+```python
+sketch.block_definition(block: int) -> list[int]
+```
+The block `block`'s base point, then its entities.
+
+```python
+sketch.block_instance_count(block: int) -> int
+```
+How many instances the block `block` has.
+
+```python
+sketch.block_instance(block: int, index: int) -> list[int]
+```
+The block `block`'s `index`th instance: its insertion point, its direction point and its copies.
+
+```python
+sketch.spline_handles(id: int) -> tuple[int | None, int | None]
+```
+The fitted spline `id`'s two tangent handle points, start then end (`None` where it has none).
+
+```python
+sketch.text(id: int) -> str
+```
+The text entity `id`'s string. Not a text, raises `BuildError`.
+
+```python
+sketch.text_font(id: int) -> str
+```
+The text entity `id`'s font, as given (empty for the bundled one).
+
+```python
+sketch.set_text(id: int, text: str) -> None
+```
+Replaces the text entity `id`'s string; its points stay where they are.
+
+```python
+sketch.add_slot_at(a: Point2, b: Point2, width: float) -> SketchSlot
+```
+A straight slot `width` wide between arc centres at new points `a` and `b`, as a `SketchSlot`: two half-circle caps joined tangent to two sides at shared points, the caps' radii held equal, a construction centreline between the centres. Five degrees of freedom are left: the two centres and the width. A width that is not positive or centres at one place is refused, the sketch as it was.
+
+```python
+sketch.add_slot_centre_at(centre: Point2, end: Point2, width: float) -> SketchSlot
+```
+`Sketch.add_slot_at()`'s slot centred on a new point at `centre` (held at the centreline's midpoint, the `SketchSlot`'s one `points` entry) with one arc centre at `end`.
+
+```python
+sketch.add_slot_overall_at(a: Point2, b: Point2, width: float) -> SketchSlot
+```
+`Sketch.add_slot_at()`'s slot whose caps' tips are new points at `a` and `b` (the `SketchSlot`'s two `points`), each held on the centreline and its cap, so the overall length can be dimensioned. Refused where the tips are not more than a width apart.
+
+```python
+sketch.add_arc_slot_at(centre: Point2, start: Point2, end: Point2, width: float) -> SketchArcSlot
+```
+An arc slot `width` wide whose centreline is the counter-clockwise arc about a new point at `centre` from `start` to `end`, as a `SketchArcSlot`: outer and inner arcs about the centre joined by half-circle caps at the centreline's ends.
+
+```python
+sketch.add_arc_slot_through_at(start: Point2, through: Point2, end: Point2, width: float) -> SketchArcSlot
+```
+`Sketch.add_arc_slot_at()`'s slot with its centreline the arc from `start` through `through` to `end`. Three points in a line are refused.
+
+```python
+sketch.add_circle_two_tangents(a: int, b: int, r: float, hint: Point2) -> SketchTangentCircle
+```
+A circle of radius `r` tangent to the curves `a` and `b` (lines, taken as infinite, circles or arcs) on the sides of them the point `hint` is on — left or right of a line, inside or outside a circle — as a `SketchTangentCircle`, held by two tangent constraints and a driving radius dimension. No such circle near the hint is refused, the sketch as it was.
+
+```python
+sketch.add_circle_three_tangents(a: int, b: int, c: int, hint: Point2) -> SketchTangentCircle
+```
+The circle tangent to the curves `a`, `b` and `c` on the sides of them `hint` is on, as a `SketchTangentCircle` held by three tangent constraints.
+
+```python
+sketch.split(curve: int, at: Point2) -> tuple[int, int]
+```
+Cuts the line, arc or elliptical arc `curve` in two at the point on it nearest `at`, inside it: the curve keeps its id from its start to the new point, a new piece runs on to its end. Two line pieces are held collinear; a fix is copied to the new piece; a length, equal length or midpoint on the curve is removed; a tangent or smooth join at its end moves to the new piece. The new joint point and the new piece.
+
+```python
+sketch.break_curve(curve: int, near: Point2) -> list[int]
+```
+Breaks the line, arc or circle `curve` where the curves crossing it either side of the point picked at `near` cross it: the pieces, in order along it. A circle needs two crossings and becomes two arcs. Each new end is held on the curve that crossed there. Nothing crossing it is refused. (C's `cadaclysm_blacksmith_sketch_break`.)
+
+```python
+sketch.trim(curve: int, near: Point2) -> list[int]
+```
+Takes away the stretch of the line, arc or circle `curve` picked at `near`, from the crossing before it to the crossing after it (or the curve's end where there is none): the pieces left, in order along it. What is left keeps the constraints that still describe it, each new end held on the curve that crossed there. A curve nothing crosses goes whole, as does a circle crossed once.
+
+```python
+sketch.extend(curve: int, end: str = 'end') -> tuple[int, int, int]
+```
+Runs the line or arc `curve` on from its `end` (`"start"` or `"end"`, the default) along its line or round its circle to the nearest curve ahead, the end held there: the moved end point, the curve it reached and the constraint holding it. Nothing ahead is refused.
+
+```python
+sketch.offset(curves: 'Iterable[int]', distance: float, two_sided: bool = False) -> SketchOffset
+```
+Copies the chain `curves` — lines and arcs joined end to end, in order, or one circle — `distance` to the left of its travel (negative: to its right; a circle runs counter-clockwise, so positive is inward), or to both sides with `two_sided`, as a `SketchOffset`. Each line copy is held parallel to its source and each arc copy about its source's centre; copies meet where the chain's curves meet (a sharp corner at the copies' crossing, a smooth one tangent again); an open chain's copied ends are held square to the source by construction connectors. One dimension holds the distance, named `offset1` (`offset2`, ...), and every other offset dimension reads it, so `Sketch.set_value()` on it moves every copy.
+
+```python
 sketch.kind(id: int) -> str
 ```
-The kind of entity `id`: `"point"`, `"line"`, `"circle"`, `"arc"` or `"free_curve"`. An unknown or removed id raises `BuildError`.
+The kind of entity `id`: `"point"`, `"line"`, `"circle"`, `"arc"`, `"free_curve"`, `"ellipse"`, `"elliptical_arc"`, `"fitted_spline"`, `"text"`, `"equation_curve"`, `"parabola"`, `"surface"`, `"text_box"`, `"text_path"` or `"image"`. An unknown or removed id raises `BuildError`.
 
 ```python
 sketch.entities() -> list[int]
@@ -9712,7 +13996,7 @@ The centre point of the circle or arc `id`.
 ```python
 sketch.ends(id: int) -> list[int]
 ```
-The points entity `id` runs between: a line's `[a, b]`, an arc's `[start, end]`, a free curve's `[start, controls..., end]`. Refused for a point or a circle.
+The points entity `id` runs between: a line's `[a, b]`, an arc's `[start, end]`, a free curve's `[start, controls..., end]`, an ellipse's `[centre, major, minor]`, an elliptical arc's `[centre, major, minor, start, end]`, a fitted spline's through points, a text's `[anchor, top]`, a parabola's `[vertex, focus, start, end]`, a text box's two corners, an image's `[origin, along]`, a text on a curve's `[curve]`. Refused for a point, a circle or a surface.
 
 ```python
 sketch.set_construction(id: int, on: bool = True) -> None
@@ -9743,6 +14027,36 @@ A fixed construction copy of `other`'s entity `entity` in this sketch, its id: s
 sketch.update_reference(id: int, other: Sketch) -> SolveReport
 ```
 Re-reads the reference `id` from `other` (where `other`'s solve has moved it) and re-solves this sketch, as a `SolveReport`.
+
+```python
+sketch.project_edges(solid: 'Solid', edges: 'Iterable[int | Edge]', frame: 'FrameLike', construction: bool = False) -> list[int]
+```
+`solid`'s `edges` projected onto the plane of `frame` — this sketch's plane in space (origin, x, y; the normal is x × y) — as fixed geometry, one entity id an edge, in order. A line stays a line (a point where it runs along the normal); a circle or an ellipse is a circle or an arc where it lies parallel to the sketch, a line where it stands square to it, else an ellipse or an elliptical arc; a NURBS is a NURBS on its projected control points — all exact. Fixed entities stay where they are and are constrained and dimensioned against like references (`Sketch.is_reference()` is true); they bound profiles unless `construction`. All or nothing: an edge past the end or with no exact curve, or a frame with x and y parallel, raises `BuildError`.
+
+```python
+sketch.project_faces(solid: 'Solid', faces: 'Iterable[int]', frame: 'FrameLike', construction: bool = False) -> list[int]
+```
+Every boundary edge of `solid`'s `faces` — an edge two of them share once, in the edge table's order — projected as `Sketch.project_edges()` projects them.
+
+```python
+sketch.intersect_plane(solid: 'Solid', frame: 'FrameLike', construction: bool = False, tolerance: 'float | None' = 0.0) -> list[int]
+```
+Where the plane of `frame` cuts `solid`, as fixed geometry: each section curve split at its corners, each piece a line where it is straight, a circle or an arc where it lies on one, else a NURBS. `tolerance` 0 or `None`: the solid's own. A plane missing the solid adds nothing (an empty list).
+
+```python
+sketch.reference_face(solid: 'Solid', face: int, frame: 'FrameLike') -> int
+```
+The face `face` of `solid` as a fixed surface entity in the plane of `frame` (this sketch's plane in space), for `Sketch.on_surface()`, `Sketch.parallel_to_surface()`, `Sketch.perpendicular_to_surface()` and `Sketch.surface_distance()` to hold points and lines against: a planar, cylindrical, conical, spherical or toroidal face. Its id. Another kind of face raises `BuildError`.
+
+```python
+sketch.project_silhouette(solid: 'Solid', frame: 'FrameLike', faces: 'Iterable[int] | None' = None, construction: bool = False, tolerance: 'float | None' = None) -> list[int]
+```
+The outline of `solid` — of its `faces`, or every face — seen along the normal of `frame`: where each face turns away from the eye, projected onto the plane as fixed geometry (lines and circles where the surface gives them exactly, else the outline's polyline within `tolerance`, `None` for the solid's own). A body of flat faces has none (an empty list).
+
+```python
+sketch.pierce_edges(solid: 'Solid', edges: 'Iterable[int | Edge]', frame: 'FrameLike') -> list[int]
+```
+Where each of `solid`'s `edges` passes through the plane of `frame`, as fixed points (construction), every crossing in order along each edge: an edge missing the plane or lying in it gives none.
 
 ```python
 sketch.coincident(a: int, b: int) -> int
@@ -9825,57 +14139,57 @@ sketch.fix(entity: int) -> int
 Every parameter of `entity` held where it is now: a point's position, a circle's centre and radius, ...
 
 ```python
-sketch.distance(a: int, b: int, value: float, driving: bool = True) -> int
+sketch.distance(a: int, b: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
-The points `a` and `b` `value` apart. Every dimension takes `driving`: `True` (the default) sets the geometry, `False` only reports what it measures (`Sketch.measure()`), never conflicting.
+The points `a` and `b` `value` apart. Every dimension takes `driving`: `True` (the default) sets the geometry, `False` only reports what it measures (`Sketch.measure()`), never conflicting. Every dimension's `value` is a number or an `"=expression"` (which drives: it reads sketch parameters and named dimensions, and is evaluated again before every solve), and an optional `name` names the dimension for other expressions to read.
 
 ```python
-sketch.point_line_distance(point: int, line: int, value: float, driving: bool = True, sense: str = 'auto') -> int
+sketch.point_line_distance(point: int, line: int, value: 'float | str', driving: bool = True, sense: str = 'auto', name: 'str | None' = None) -> int
 ```
 The point `point` `value` from the line `line` (taken as infinite), on the side `sense` says.
 
 ```python
-sketch.line_distance(a: int, b: int, value: float, driving: bool = True, sense: str = 'auto') -> int
+sketch.line_distance(a: int, b: int, value: 'float | str', driving: bool = True, sense: str = 'auto', name: 'str | None' = None) -> int
 ```
 Line `b`'s start `value` from line `a`, on the side `sense` says — with `Sketch.parallel()`, the gap between two lines. It is measured from the second line's start point, not from the line as a whole.
 
 ```python
-sketch.circle_line_distance(circle: int, line: int, value: float, driving: bool = True, sense: str = 'auto') -> int
+sketch.circle_line_distance(circle: int, line: int, value: 'float | str', driving: bool = True, sense: str = 'auto', name: 'str | None' = None) -> int
 ```
 The circle `circle`'s rim `value` from the line `line` (its centre's distance less the radius), on the side `sense` says.
 
 ```python
-sketch.circle_distance(a: int, b: int, value: float, driving: bool = True) -> int
+sketch.circle_distance(a: int, b: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
 The circles `a` and `b` `value` apart rim to rim: their centres' distance less both radii, negative where they overlap.
 
 ```python
-sketch.horizontal_distance(a: int, b: int, value: float, driving: bool = True) -> int
+sketch.horizontal_distance(a: int, b: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
 `b`'s x less `a`'s, signed, equal to `value`.
 
 ```python
-sketch.vertical_distance(a: int, b: int, value: float, driving: bool = True) -> int
+sketch.vertical_distance(a: int, b: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
 `b`'s y less `a`'s, signed, equal to `value`.
 
 ```python
-sketch.length(line: int, value: float, driving: bool = True) -> int
+sketch.length(line: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
 The line `line` `value` long.
 
 ```python
-sketch.angle(a: int, b: int, value: float, driving: bool = True) -> int
+sketch.angle(a: int, b: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
-The angle counter-clockwise from line `a`'s direction to line `b`'s, `value` radians.
+The angle counter-clockwise from line `a`'s direction to line `b`'s: `value` radians, as a number or an `"=expression"` (`"=deg(30)"` for thirty degrees).
 
 ```python
-sketch.radius_of(circle: int, value: float, driving: bool = True) -> int
+sketch.radius_of(circle: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
 The circle or arc `circle`'s radius `value`: the RADIUS dimension, kind `"radius"`, named apart from `Sketch.radius()`, which reads a radius.
 
 ```python
-sketch.diameter(circle: int, value: float, driving: bool = True) -> int
+sketch.diameter(circle: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
 The circle or arc `circle`'s diameter `value`.
 
@@ -9895,9 +14209,64 @@ sketch.rotated(a: int, b: int, centre: int, from_: int, to: int) -> int
 The point `b` held at the point `a` turned about the point `centre` by the turn that takes `from_` to `to`: what a circular pattern holds each copied point with. `from_` or `to` the same point as `centre` is refused. Kind `"rotated"`.
 
 ```python
-sketch.add_polygon(centre: Point2, vertex: Point2, sides: int) -> Polygon
+sketch.concentric_distance(a: int, b: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
 ```
-A regular polygon of `sides` (3 to 1024) about the point `centre`, its corner 0 at `vertex`, as a `Polygon`: the sides held equal, with a construction circumcircle through the corners and a construction incircle tangent to side 0, both about the one centre point. Four degrees of freedom are left (centre, size, rotation); dimension either circle to size it. `centre` and `vertex` must be apart. A refusal leaves the sketch as it was.
+The circles or arcs `a` and `b` held concentric, `b`'s radius less `a`'s at `value` (signed: a negative value puts `b` inside): Fusion's concentric-circle dimension, and what `Sketch.offset()` holds an arc's copy with.
+
+```python
+sketch.major_radius(ellipse: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
+```
+The ellipse or elliptical arc `ellipse`'s major radius `value`.
+
+```python
+sketch.minor_radius(ellipse: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
+```
+The ellipse or elliptical arc `ellipse`'s minor radius `value`.
+
+```python
+sketch.on_surface(entity: int, surface: int) -> int
+```
+The point `entity` on the model surface `surface` (a `Sketch.reference_face()`), or the line `entity`'s both ends on a planar one: the line lies in the face's plane. A point on a curved face sits where the sketch plane cuts it. Kind `"on_surface"`.
+
+```python
+sketch.parallel_to_surface(line: int, surface: int) -> int
+```
+The line `line` parallel to the planar surface `surface`: its direction square to the face's normal. A face parallel to the sketch plane is refused (every line is parallel to it). Kind `"parallel_to_surface"`.
+
+```python
+sketch.perpendicular_to_surface(line: int, surface: int) -> int
+```
+The line `line` along the planar surface `surface`'s normal as the sketch plane sees it — square to the face itself where the face stands square to the sketch plane. Kind `"perpendicular_to_surface"`.
+
+```python
+sketch.surface_distance(entity: int, surface: int, value: 'float | str', driving: bool = True, sense: str = 'auto', name: 'str | None' = None) -> int
+```
+The point `entity` `value` from the model surface `surface`, or the line `entity` (both its ends, so held parallel) from a planar one, on the side `sense` says (`"auto"`: the side it is on now; `"positive"` is along a plane's normal, outside a curved face). Fusion's point-to-surface and line-to-planar-surface dimensions.
+
+```python
+sketch.centreline_distance(point: int, axis: int, value: 'float | str', driving: bool = True, sense: str = 'auto', name: 'str | None' = None) -> int
+```
+Twice the point `point`'s distance from the line `axis`: the diameter a revolve about that axis gives it (FeatureScript's centreline dimension, Fusion's linear diameter), on the side `sense` says.
+
+```python
+sketch.rho(conic: int, value: 'float | str', driving: bool = True, name: 'str | None' = None) -> int
+```
+The conic free curve `conic`'s shape, `w / (1 + w)` of its weight `w`, at `value` between 0 and 1: below 1/2 a piece of an ellipse, 1/2 a parabola, above a hyperbola. It sets the weight before every solve, so an expression can drive it.
+
+```python
+sketch.tangent_distance(entity: int, circle: int, value: 'float | str', driving: bool = True, sense: str = 'positive', name: 'str | None' = None) -> int
+```
+The point or line `entity`'s distance to the circle or arc `circle`'s near tangent (`sense` `"positive"`, the default) or far tangent (`"negative"`): `|p - c| -/+ r` for a point, the line's distance from the centre `-/+ r` for a line. Fusion's tangent distance dimension.
+
+```python
+sketch.placed(a: int, b: int, base: int, at: int, dir: int) -> int
+```
+The point `b` held at the point `a` moved from the point `base` to the point `at` and turned by the direction from `at` to `dir`: what a block instance holds each copied point with. Kind `"placed"`.
+
+```python
+sketch.add_polygon_at(centre: Point2, vertex: Point2, sides: 'int | str') -> Polygon
+```
+A regular polygon of `sides` (3 to 1024) about `centre`, its corner 0 at `vertex`, as a `Polygon`: the sides held equal, with a construction circumcircle through the corners and a construction incircle tangent to side 0, both about the one centre point. Four degrees of freedom are left (centre, size, rotation); dimension either circle to size it. `centre` and `vertex` must be apart. A refusal leaves the sketch as it was. `sides` may be an `"=expression"` (see Sketches); the polygon is kept as a feature, its id in `feature`.
 
 ```python
 sketch.chamfer(a: int, b: int, da: float, db: float) -> Chamfer
@@ -9910,19 +14279,54 @@ sketch.chamfer_angle(a: int, b: int, da: float, angle: float) -> Chamfer
 As `Sketch.chamfer()`, with `da` along `a` and `angle` (radians) the interior angle at the new point on `a` between `a` and the chamfer; the second dimension is that angle. The angle must leave a chamfer shorter than `b` allows.
 
 ```python
-sketch.pattern_rectangular(entities, d1: Point2, n1: int, d2: Point2 = (0, 0), n2: int = 1) -> SketchPattern
+sketch.fillet(a: int, b: int, radius: 'float | str') -> SketchFillet
 ```
-Copies `entities` (any kinds) into a grid of `n1` by `n2` instances, the source counted, `d1` and `d2` each an (x, y) step, as a `SketchPattern`. Each copied point is held to the one before it by `Sketch.translated()`; the first step along each direction is set by driving horizontal and vertical distances, so `set_value` on one respaces the whole grid and a fully constrained sketch stays so. Construction flags are copied. `n1`, `n2` at least 1, `n1 * n2` at least 2 and at most 10 000 instances; an entity dead or given twice is refused, and the sketch left as it was.
+Rounds the corner where the lines `a` and `b` meet with an arc of `radius` tangent to both, as a `SketchFillet`. Each line is trimmed back to its tangent point and the arc runs between them, held by a tangent at each joint and sized by a driving radius dimension, so `set_value` on it re-solves the corner; the old corner stays as a construction point (the virtual sharp, on both lines), and the degrees of freedom are unchanged. `radius` may be an `"=expression"` (see Sketches). The lines must meet at an end and not be parallel, neither a reference, the radius positive with both tangent points inside their lines, and no tangent or smooth held at that end. A refusal, or a solve that fails, leaves the sketch as it was.
 
 ```python
-sketch.pattern_circular(entities, centre: int, count: int, step: float) -> SketchPattern
+sketch.pattern_rectangular(entities, d1: Point2, n1: 'int | str', d2: Point2 = (0, 0), n2: 'int | str' = 1) -> SketchPattern
 ```
-Copies `entities` round the point `centre`: `count` instances (at least 2, the source counted), each turned `step` radians counter-clockwise from the last, as a `SketchPattern`. Each copied point is held by `Sketch.rotated()`; two construction lines from the centre and a driving angle dimension carry the step, so `set_value` on it respaces the copies. A first point of the source on `centre`, or a step of 0, is refused and the sketch left as it was.
+Copies `entities` (any kinds) into a grid of `n1` by `n2` instances, the source counted, `d1` and `d2` each an (x, y) step, as a `SketchPattern`. Each copied point is held to the one before it by `Sketch.translated()`; the first step along each direction is set by driving horizontal and vertical distances, so `set_value` on one respaces the whole grid and a fully constrained sketch stays so. Construction flags are copied. `n1`, `n2` at least 1, `n1 * n2` at least 2 and at most 10 000 instances; an entity dead or given twice is refused, and the sketch left as it was. Either count may be an `"=expression"` (see Sketches).
+
+```python
+sketch.pattern_circular(entities, centre: int, count: 'int | str', step: 'float | str') -> SketchPattern
+```
+Copies `entities` round the point `centre`: `count` instances (at least 2, the source counted), each turned `step` radians counter-clockwise from the last, as a `SketchPattern`. Each copied point is held by `Sketch.rotated()`; two construction lines from the centre and a driving angle dimension carry the step, so `set_value` on it respaces the copies. A first point of the source on `centre`, or a step of 0, is refused and the sketch left as it was. `count` may be an `"=expression"` and `step` one in radians, which the angle dimension then holds: `pattern_circular([hole], centre, "=holes", "=deg(360) / holes")` keeps the copies spread round the whole circle as `holes` changes (see Sketches).
 
 ```python
 sketch.mirror(entities, line: int) -> SketchMirror
 ```
 Copies `entities` (any kinds) reflected across the line `line`, as a `SketchMirror`. Each copied point is held to its source by `Sketch.symmetric()` about the line, a copied circle or arc by `Sketch.equal_radius()`; a point on the line is shared, not copied, and held by `Sketch.point_on_line()` unless it is one of the line's ends. Construction flags are copied and the sketch is solved. `line` must be a line and not among `entities`; a refusal leaves the sketch as it was.
+
+```python
+sketch.features() -> list[int]
+```
+The live features' ids, in the order they were made: every pattern and polygon, until a removal of one of its entities dissolves it (its copies and constraints stay, as plain geometry).
+
+```python
+sketch.feature_kind(feature: int) -> str
+```
+The kind of feature `id`: `"circular"`, `"rectangular"` or `"polygon"`. An unknown id raises `BuildError`.
+
+```python
+sketch.feature(feature: int) -> SketchPattern | Polygon
+```
+Feature `id` as it is now, as its verb returned it: a `SketchPattern` or a `Polygon`, its copies, corners and sides those of its current counts. An unknown id raises `BuildError`.
+
+```python
+sketch.count(feature: int, which: int = 0) -> int
+```
+Feature `id`'s count now: `which` 0 is a circular pattern's instances, a polygon's sides or a rectangular pattern's `n1`; 1 is a rectangular pattern's `n2`. An unknown feature or count raises `BuildError`.
+
+```python
+sketch.count_expression(feature: int, which: int = 0) -> str | None
+```
+A count's expression, without its `=`; `None` when it is a number. An unknown feature or count raises `BuildError`.
+
+```python
+sketch.set_count(feature: int, which: int, value: 'int | str') -> SolveReport
+```
+Sets a count (`which` as `Sketch.count()`) to a number or an `"=expression"` and re-solves, as a `SolveReport`. A change rebuilds the copies (see Sketches); a refusal leaves the sketch as it was.
 
 ```python
 sketch.auto_constrain(tolerance: float = 0.0, dimensions: bool = False) -> list[int]
@@ -9983,6 +14387,62 @@ Sets the dimension `id` to `value` and re-solves, as a `SolveReport`. One that w
 sketch.set_driving(id: int, driving: bool) -> SolveReport
 ```
 Makes the dimension `id` drive the geometry (`True`) or only report it, and re-solves, as a `SolveReport`. Made driving, it first takes the value it measures now, so nothing moves; one that would conflict is refused and the sketch left as it was.
+
+```python
+sketch.set_dimension_name(id: int, name: 'str | None') -> None
+```
+Names the dimension `id` so expressions can read it; `None` takes its name away. A name is an identifier, not a unit or a function name, unique among the sketch's dimensions and parameters. A name an expression already reads is changed with `Sketch.rename()`, not here.
+
+```python
+sketch.dimension_name(id: int) -> str | None
+```
+The name of the dimension `id`; `None` when it has none or is not a dimension. An unknown id raises `BuildError`.
+
+```python
+sketch.set_expression(id: int, text: 'str | None') -> SolveReport
+```
+Gives the driving dimension `id` an expression (the leading `=` optional; `None` clears it, keeping the value) and re-solves, as a `SolveReport`. It is in the sketch's units, an angle in radians (`deg(30)` for thirty degrees), reads sketch parameters and named dimensions, and is evaluated again before every solve. A cycle (`` `d1` and `d2` read each other ``), an unknown name, a driven dimension or a value of the wrong dimension is refused, and the sketch is left as it was.
+
+```python
+sketch.expression(id: int) -> str | None
+```
+The expression of the dimension `id`, without its `=`; `None` when it has none. An unknown id raises `BuildError`.
+
+```python
+sketch.set_param(name: str, value: 'float | str') -> SolveReport
+```
+Sets the sketch parameter `name` to a number or an `"=expression"` and re-solves, as a `SolveReport`. A new name follows `Sketch.set_dimension_name()`'s rules.
+
+Also `sketch.params[name] = value`.
+
+```python
+sketch.remove_param(name: str) -> None
+```
+Takes the sketch parameter `name` away; refused while an expression reads it.
+
+Also `del sketch.params[name]`.
+
+```python
+sketch.params: _SketchParams  (property)
+```
+The sketch parameters in name order, each a number or an expression's text with its `=`: `{"r": 5, "s": "=r * 2"}`.
+
+A mutable mapping: reading asks the sketch, assigning is {{Sketch.set_param}}, `del` is {{Sketch.remove_param}}.
+
+```python
+sketch.rename(from_: str, to: str) -> None
+```
+Renames a dimension or a sketch parameter `from_` to `to`, and every expression that reads it. Nothing is solved. Refused for a `from_` that is not one of the sketch's names, a `to` that is taken or invalid, or one an expression already reads as an outside name.
+
+```python
+sketch.save() -> str
+```
+The sketch as JSON text: its entities (free curves included), its constraints with their names and expressions, and its parameters. An angle's literal value is written in radians.
+
+```python
+Sketch.load(text: str) -> Sketch
+```
+A sketch from `Sketch.save()`'s text, solved. Entities and constraints are numbered in the text's order, so a sketch saved without removals keeps its ids and one saved after removals does not: find its dimensions again by name.
 
 ```python
 sketch.measure(id: int) -> float
@@ -10134,11 +14594,15 @@ Its entities that can still move; a curve whose points lie in two parts may be i
 class Garment
 ```
 
-A garment: patterns (a closed outline, a fabric, a grain and a seam allowance, placed by a frame), the seams that sew arc-length ranges of two patterns together, and the fabrics, with CLO-compatible parameters — the flat pattern a cloth simulation starts from. Lengths are millimetres in the session API. Patterns, seams and fabrics are named by integer ids, which are never reused. A fabric is twenty numbers in the order of `Garment.FABRIC_FIELDS` (`stretch_warp`, ..., `internal_damping`); a notch kind is `NOTCH_SLIT`, `NOTCH_V`, `NOTCH_T`, `NOTCH_CASTLE` or `NOTCH_U`; an internal line is `LINE`, `FOLD` or `DART`.
+A garment: patterns (a closed outline, a fabric, a grain and a seam allowance, placed by a frame), the seams that sew arc-length ranges of two patterns together, and the fabrics, with CLO-compatible parameters — the flat pattern a cloth simulation starts from. Lengths are millimetres in the session API. Patterns, seams and fabrics are named by integer ids, which are never reused. A fabric is twenty numbers in the order of `Garment.FABRIC_FIELDS` (`stretch_warp`, ..., `internal_damping`), and its four `buckling_stiffness_*` are ratios in [0, 1] of the matching bending stiffness, never absolute stiffnesses; a notch kind is `NOTCH_SLIT`, `NOTCH_V`, `NOTCH_T`, `NOTCH_CASTLE` or `NOTCH_U`; an internal line is `LINE`, `FOLD` or `DART`.
 
 A refused call raises the kernel's error with the call's name first (`garment_add_seam: unknown pattern 9`). The lists the library lends are copied before a call returns, so they survive later edits. Close it when done, or let the language's scope do it; see Lifetimes.
 
-A garment is also a `Document` node's value: `garment.fabric`, `garment.pattern`, `garment.seam` and `garment.garment` nodes evaluate to one, read with `Document.result_garment()`. A `garment.pattern` node may set `particle_distance`, its own cloth mesh spacing in the outline's units (unset, the piece meshes at the cloth's `particle_distance`); a garment built with `add_pattern` meshes every piece at the cloth's. The meshes are not graded, so two pieces sewn together may differ in spacing by at most 2x, which keeps every triangle at 15 degrees or more; a wider seam is refused, naming both pieces.
+A garment also carries what its cloth reads besides the patterns: each piece's simulation settings (frozen, strengthened, under pressure), each fabric's shrinkage, the folds set on fold lines, tacks joining two points, elastics along internal lines or outline stretches, each seam's strength, the saved pins and the saved cloth options; all are unset (off) until set. The setters refuse a value out of its range, an unknown id or a fold on a line that is not a fold line; a tack end or pin off its piece is reported by `Garment.validate()`.
+
+Darts and pleats are edits the garment makes to itself. A dart is a `DART` internal line drawn `a`, apex, `b` (two straight legs, `a` and `b` on the outline, the apex inside the piece): `Garment.close_dart_cut()` cuts it out and sews its legs, `Garment.close_dart_folded()` folds it under with tacks, and `Garment.rotate_dart()` moves it along the outline about its apex. `Garment.add_pleats()` marks knife or box pleats as pre-folded fold lines and top tacks, kept as a pleat group (`Garment.pleats()`, `Garment.remove_pleats()`). Each edit changes the garment in place and leaves it unchanged when refused; the refusal raises `BuildError`, its text naming the refusal and its fault (`garment_rotate_dart: dart refused (InsideDart): ...`). The edited pattern reads back through the usual getters (`Garment.pattern_outline()`, `Garment.pattern_internal()`, `Garment.seams()`, `Garment.tacks()`).
+
+A garment is also a `Document` node's value: `garment.fabric`, `garment.pattern`, `garment.seam`, `garment.tack` and `garment.garment` nodes evaluate to one, read with `Document.result_garment()`. A `garment.pattern` node may set `particle_distance`, its own cloth mesh spacing in the outline's units (unset, the piece meshes at the cloth's `particle_distance`); a garment built with `add_pattern` meshes every piece at the cloth's. The meshes are not graded, so two pieces sewn together may differ in spacing by at most 2x, which keeps every triangle at 15 degrees or more; a wider seam is refused, naming both pieces.
 
 ```python
 Garment.FABRIC_PARAMS = 20
@@ -10148,12 +14612,12 @@ How many numbers a fabric has: 20.
 ```python
 Garment.FABRIC_FIELDS = ('stretch_warp', 'stretch_weft', 'shear_left', 'shear_right', 'bending_warp', 'bending_weft', 'bending_bias_left', 'bending_bias_right', 'buckling_ratio_warp', 'buckling_ratio_weft', 'buckling_ratio_bias_left', 'buckling_ratio_bias_right', 'buckling_stiffness_warp', 'buckling_stiffness_weft', 'buckling_stiffness_bias_left', 'buckling_stiffness_bias_right', 'density', 'thickness', 'friction', 'internal_damping')
 ```
-The names of a fabric's twenty parameters, in order: `stretch_warp`, `stretch_weft`, `shear_left`, `shear_right`, `bending_warp`, `bending_weft`, `bending_bias_left`, `bending_bias_right`, the four `buckling_ratio_*`, the four `buckling_stiffness_*`, `density`, `thickness`, `friction` and `internal_damping`.
+The names of a fabric's twenty parameters, in order: `stretch_warp`, `stretch_weft`, `shear_left`, `shear_right`, `bending_warp`, `bending_weft`, `bending_bias_left`, `bending_bias_right`, the four `buckling_ratio_*`, the four `buckling_stiffness_*`, `density`, `thickness`, `friction` and `internal_damping`. **Each `buckling_stiffness_*` is a ratio in [0, 1] of the matching bending stiffness, not an absolute stiffness**: a buckled hinge bends with `bending_warp` times `buckling_stiffness_warp` (0.5 halves it), and a value above 1 is an error from `Garment.validate()` that the cloth solver refuses.
 
 ```python
 Garment.from_aama(text: str) -> Garment
 ```
-A garment read from AAMA DXF `text`: its patterns over one fabric, id 0, called "imported", with all-zero parameters. Text that is not AAMA DXF raises `BuildError`.
+A garment read from AAMA DXF `text`: its patterns over one fabric, id 0, called "imported", with all-zero parameters. Each piece keeps its internal lines (layer 8, read as `LINE`s, or `FOLD`s where a mirror line is drawn over them) and its cutouts (layer 11) as holes of the outline that holds them; a cutout inside no piece is dropped. Text that is not AAMA DXF raises `BuildError`.
 
 ```python
 garment.close() -> None
@@ -10163,7 +14627,7 @@ Free this handle now. Leaving a `with` block or the garbage collector does the s
 ```python
 garment.add_fabric(name: str, params: 'Iterable[float] | dict[str, float]') -> int
 ```
-A fabric called `name` with its twenty parameters, as a list in `FABRIC_FIELDS` order or a dict keyed by those names: its id. A negative parameter is reported by `Garment.validate()`.
+A fabric called `name` with its twenty parameters, as a list in `FABRIC_FIELDS` order or a dict keyed by those names: its id. A negative parameter, or a `buckling_stiffness_*` above 1 (they are ratios of the matching bending stiffness, not stiffnesses), is reported by `Garment.validate()`.
 
 ```python
 garment.fabric_params(fabric: int) -> list[float]
@@ -10231,9 +14695,29 @@ garment.pattern_notches(pattern: int) -> list[tuple[float, int, float]]
 Pattern `pattern`'s notches, as `(at, kind, depth)` triples.
 
 ```python
+garment.pattern_notch_lines(pattern: int, tolerance: float = 0.01) -> list[list[tuple[float, float]]]
+```
+Pattern `pattern`'s notches as drawn, in order: each mark one polyline of `(x, y)` points in pattern coordinates, cut inward from the sew line and `depth` deep. A slit is 2 points; a V 3 (2 mm apart at the sew line); a T 4 (the slit, then a 4 mm bar across its inner end); a castle 4 (3 mm wide); a U its sides and a 3 mm-wide half-round end, within `tolerance` (0.01 by default). The widths are the kernel's own choice.
+
+```python
 garment.pattern_add_internal(pattern: int, kind: int, path: Profile) -> None
 ```
 Adds an internal line to pattern `pattern`: `kind` (`LINE`, `FOLD` or `DART`), `path` a `Profile` read as an open path: the profile's segments are copied as given (a closed profile keeps its closing segment); holes are ignored.
+
+```python
+garment.pattern_internal_count(pattern: int) -> int
+```
+The number of pattern `pattern`'s internal lines. An unknown pattern raises `BuildError`.
+
+```python
+garment.pattern_internal_kind(pattern: int, i: int) -> int
+```
+Internal line `i` of pattern `pattern`: its kind, `LINE`, `FOLD` or `DART` (0, 1, 2). An unknown pattern or an `i` past the count raises `BuildError`.
+
+```python
+garment.pattern_internal(pattern: int, i: int) -> Profile
+```
+Internal line `i` of pattern `pattern` as a new `Profile` read as an open path: its start and segments, with no closing side and no holes (what `Garment.pattern_add_internal()` takes). An unknown pattern or an `i` past the count raises `BuildError`.
 
 ```python
 garment.remove_pattern(pattern: int) -> None
@@ -10249,6 +14733,11 @@ The live pattern ids, ascending.
 garment.add_seam(a: int, a_from: float, a_to: float, b: int, b_from: float, b_to: float, reversed: bool = False) -> int
 ```
 Sews pattern `a` between arc lengths `a_from` and `a_to` to pattern `b` between `b_from` and `b_to`, `reversed` when one runs against the other: its id. An unknown pattern raises `BuildError`.
+
+```python
+garment.add_seam_loops(a: int, a_from: float, a_to: float, a_loop: int, b: int, b_from: float, b_to: float, b_loop: int, reversed: bool = False) -> int
+```
+`Garment.add_seam()` with each range on a loop of its pattern: `a_loop` and `b_loop` are 0 for the outer loop and `k` for hole `k - 1`, whose arc length runs along that hole's own direction of travel from its own start — a sleeve sewn into an armhole cut as a hole. The loops come back last in `Garment.seam()`. An unknown pattern, or a loop past the pattern's holes, raises `BuildError`.
 
 ```python
 garment.seam(seam: int) -> GarmentSeam
@@ -10290,6 +14779,297 @@ garment.to_aama(tolerance: float = 0.1, author: 'str | None' = None) -> str
 ```
 The patterns as AAMA DXF text, curves flattened to `tolerance` (0.1 by default), with `author` in the header when given. The text is written as metric, so a garment from a non-millimetre document must be converted to millimetres first.
 
+```python
+garment.set_piece_sim(pattern: int, *, frozen=None, strengthen=None, pressure=None) -> None
+```
+Sets pattern `pattern`'s piece settings; those not given keep their value. `frozen`: the piece holds still in the cloth and the others still collide with it; `strengthen`: multiplies its stretch and bending stiffness, at least 1; `pressure`: Pa on its front side (the frame's +z), negative pulls inward. `(False, 1, 0)` is unset. A value out of its range or an unknown pattern raises `BuildError`.
+
+```python
+garment.piece_sim(pattern: int) -> PieceSim
+```
+Pattern `pattern`'s settings as a `PieceSim`, the defaults when unset.
+
+```python
+garment.set_shrinkage(fabric: int, warp: float = 1.0, weft: float = 1.0) -> None
+```
+Sets fabric `fabric`'s shrinkage: the rest length ratios along the warp and the weft, each in [0.5, 2] (0.95 shrinks by 5 %); `(1, 1)` clears it.
+
+```python
+garment.shrinkage(fabric: int) -> tuple[float, float]
+```
+Fabric `fabric`'s `(warp, weft)` shrinkage, `(1, 1)` when unset.
+
+```python
+garment.set_fold(pattern: int, index: int, angle: 'float | None', strength: float = 1.0) -> None
+```
+Folds pattern `pattern`'s internal line `index`, which must be a `FOLD` line, to `angle` radians in [0, 2 pi] (pi is flat; CLO's 0 to 360 degrees, 180 flat, in radians), with `strength` (at least 0, 1 by default) multiplying the hinge bending along it. `None` for `angle` clears the fold.
+
+```python
+garment.fold(pattern: int, index: int) -> Fold | None
+```
+The `Fold` set on pattern `pattern`'s internal line `index`, or `None`.
+
+```python
+garment.add_tack(a: int, a_at: 'tuple[float, float]', b: int, b_at: 'tuple[float, float]') -> int
+```
+A tack joining the point `a_at` (u, v in pattern space) of pattern `a` to `b_at` of pattern `b` (the same pattern joins two points of one piece): the cloth sews and welds it as a seam pair, counted apart (`Cloth.tack_pairs()`). Its id, never reused.
+
+```python
+garment.remove_tack(tack: int) -> None
+```
+Removes tack `tack`. An unknown id raises `BuildError`.
+
+```python
+garment.tacks() -> list[GarmentTack]
+```
+Every tack as a `GarmentTack`, by ascending id.
+
+```python
+garment.add_elastic_internal(pattern: int, index: int, ratio: float, stiffness: float) -> int
+```
+An elastic along pattern `pattern`'s internal line `index`: its rest length is `ratio` (in (0, 1]; 0.7 gathers the line to 70 %) of the line's, pulled with `stiffness` (above 0, g mm/s^2). Its id, never reused.
+
+```python
+garment.add_elastic_outline(pattern: int, start: float, end: float, ratio: float, stiffness: float) -> int
+```
+As `Garment.add_elastic_internal()`, along pattern `pattern`'s outline between arc lengths `start` and `end`.
+
+```python
+garment.remove_elastic(elastic: int) -> None
+```
+Removes elastic `elastic`. An unknown id raises `BuildError`.
+
+```python
+garment.elastics() -> list[GarmentElastic]
+```
+Every elastic as a `GarmentElastic`, by ascending id.
+
+```python
+garment.set_seam_strength(seam: int, strength: float) -> None
+```
+Sets seam `seam`'s strength, which multiplies its cross-seam hinges: at least 1; 1 clears it.
+
+```python
+garment.seam_strength(seam: int) -> float
+```
+Seam `seam`'s strength, 1 when unset.
+
+```python
+garment.set_pins(pins: 'Iterable[tuple[int, float, float]]') -> None
+```
+Replaces the saved pins: `(pattern, u, v)` points in pattern space that a new `Cloth` holds still. An empty list clears them.
+
+```python
+garment.pins() -> list[tuple[int, float, float]]
+```
+The saved pins as `(pattern, u, v)`, in the order set.
+
+```python
+garment.set_sim_options(options: 'dict[str, object] | None' = None) -> None
+```
+Saves the options a `Cloth` built from this garment without `options` starts from, by `Cloth.OPTION_FIELDS` name (`gravity` as one `(x, y, z)` too): what is given replaces the saved set, the rest stay the cloth's defaults. Nothing given clears them. A value the cloth would refuse raises `BuildError`.
+
+```python
+garment.sim_options() -> dict[str, float]
+```
+The saved cloth options, by `Cloth.OPTION_FIELDS` name: only those set.
+
+```python
+garment.close_dart_cut(pattern: int, internal: int, accuracy: float = 1e-06) -> int
+```
+Closes pattern `pattern`'s dart, internal line `internal`, by cutting it out: the outline between `a` and `b` becomes the two legs, the dart mark is removed (later internal lines move down one), seams, notches and elastics re-anchor by arc length, and a seam sewing the legs together (reversed, apex to apex) is added. That seam's id. `accuracy` (relative, 1e-6 by default) measures the outline and is the slack for `a` and `b` on it. A line that is not a dart, a seam across the dart's opening, a line partly in the cut-away wedge or an outline that would cross itself raises `BuildError`.
+
+```python
+garment.close_dart_folded(pattern: int, internal: int, accuracy: float = 1e-06) -> int
+```
+Closes pattern `pattern`'s dart `internal` by folding it under; the outline stays. The mark becomes the leg from the apex to `a` (a `LINE`); the leg to `b` (a `LINE`) and the centre line (a `FOLD` set to 2 pi radians) are appended; tacks pair the legs at equal distances from the apex, one per particle spacing, then `a` with `b`. The number of tacks made (the newest ids, the `a`-`b` tack last).
+
+```python
+garment.rotate_dart(pattern: int, internal: int, to: float, accuracy: float = 1e-06) -> None
+```
+Moves pattern `pattern`'s dart `internal` to the outline arc length `to`, pivoting on its apex: the outline between the dart and `to` rotates about the apex by the dart's angle, closing the old dart and opening a new one at `to` with the same index, apex and angle. Notches, internal lines and pins on the rotated stretch move with it. A `to` on the dart or on a seam, a pleat on the stretch or an outline that would cross itself raises `BuildError`.
+
+```python
+garment.add_pleats(pattern: int, line: 'tuple[tuple[float, float], tuple[float, float]]', across: 'tuple[tuple[float, float], tuple[float, float]]', count: int, depth: float, *, kind=0, direction=1, top_tack=True, accuracy=1e-06) -> int
+```
+Pleats pattern `pattern`: `line` (two points) is the first pleat's first mark, usually waist to hem; `across` (two points) gives the direction the pleats repeat in and, by its extent across `line`, the width they finish at. `count` pleats `depth` deep: `kind` `Garment.KNIFE` (two folds, takes in twice the depth) or `Garment.BOX` (four); `direction` `Garment.LEFT` or `Garment.RIGHT` (the way a knife pleat's folded edge faces); `top_tack` (on by default) tacks each outer fold to its placement line at `line`'s start edge. The fold lines (outer 2 pi radians, inner 0, pre-folded) are appended to the pattern's internal lines and kept as a pleat group: its id. An invalid spec, a mark off the piece or along its edge, folds crossing existing ones or another group's stretch raises `BuildError`.
+
+```python
+garment.remove_pleats(group: int) -> None
+```
+Removes pleat group `group`: exactly its fold lines (later internal lines move down, and the folds, elastics and other groups naming them follow), its tacks and the group. An unknown group raises `BuildError`.
+
+```python
+garment.pleats() -> list[PleatGroup]
+```
+Every pleat group as a `PleatGroup`, by ascending id.
+
+```python
+garment.set_fold_prefold(pattern: int, index: int, on: bool = True) -> None
+```
+Starts the fold on pattern `pattern`'s internal line `index` already folded (`on`, the default) or flat: the cloth folds the piece's start positions along it before arranging (straight, parallel lines only). Pleats are made with it on. The line must have a fold set (`Garment.set_fold()`, which keeps this).
+
+```python
+garment.fold_prefold(pattern: int, index: int) -> bool
+```
+Whether the fold on pattern `pattern`'s internal line `index` starts pre-folded (`False` when none is set).
+
+```python
+garment.add_topstitch(pattern: int, start: 'float | None' = None, end: 'float | None' = None, *, loop=0, index=None, offset=0.0, stitch_length=3.0, thread=0.4, rows=1, gap=0.0, colour=(0.1, 0.1, 0.1), accuracy=1e-06) -> int
+```
+Topstitch on pattern `pattern`, drawn only (no change to the drape): along its outline loop `loop` (0, the outer loop, by default; `k` for hole `k - 1`) between the arc lengths `start` and `end`, the first row `offset` in from the edge; or, with `index`, along its internal line `index` (no offset; a second row runs `gap` to the line's left). One stitch every `stitch_length` (3 by default, at least `thread`, the thread's diameter, 0.4 by default), `rows` 1 or 2, the second `gap` further in, in `colour` (r, g, b in 0..1). A row stops short of a corner its path runs into. Its id, never reused. `accuracy` (relative, 1e-6 by default) measures the outline. A bad value, an unknown pattern or line, or rows that collapse or leave the piece raises `BuildError` (`trim refused (OffsetTooLarge): ...`; in C, `cadaclysm_blacksmith_garment_add_topstitch_outline` and `_internal`).
+
+```python
+garment.add_button(pattern: int, at: 'tuple[float, float]', diameter: float = 15.0, *, thickness=3.0, holes=4, colour=(0.9, 0.9, 0.85), mass=None, accuracy=1e-06) -> int
+```
+A rigid button centred at `at` on pattern `pattern`, at least its radius in from the edge: `diameter` (15 by default), `thickness`, `holes` 0, 2 or 4, `colour`, and `mass` in g (by default a plastic button's, 0.6 g at 15 mm, scaling with area), which weighs the cloth under it. Its id. A centre off the piece or too near its edge raises `BuildError`.
+
+```python
+garment.add_buttonhole(pattern: int, at: 'tuple[float, float]', length: float, *, angle=0.0, colour=(0.1, 0.1, 0.1), accuracy=1e-06) -> int
+```
+A buttonhole (a stitched bar ring) centred at `at` on pattern `pattern`, `length` long along `angle` (radians from the pattern's +x toward +y, 0 by default); both ends on the piece. Its id.
+
+```python
+garment.fasten(button: int, hole: int, accuracy: float = 1e-06) -> int
+```
+Fastens button `button` through buttonhole `hole`, which must be at least the button's diameter plus 2 mm long: a tack joins their centres (`Garment.tacks()`), which the cloth sews closed. The fastening's id. A button or buttonhole already fastened raises `BuildError`.
+
+```python
+garment.add_zipper(seam: int, *, tape_width=12.0, tooth_pitch=5.0, tooth_mass=0.05, stiffness=2.0, colour=(0.1, 0.1, 0.1), accuracy=1e-06) -> int
+```
+A closed zipper along seam `seam`: tape `tape_width` wide each side (12 by default), teeth alternating sides every `tooth_pitch` (5), each `tooth_mass` g (0.05, a metal tooth's estimate), and `stiffness` (2, at least 1) multiplying the seam's strength in the cloth. One zipper per seam. Its id.
+
+```python
+garment.remove_trim(trim: int) -> None
+```
+Removes trim `trim`: a fastening takes its tack with it; a button or buttonhole its fastening and that tack. Removing a pattern, a seam or an internal line takes the trims on it. An unknown id raises `BuildError`.
+
+```python
+garment.move_trim(trim: int, at: 'tuple[float, float]', accuracy: float = 1e-06) -> None
+```
+Moves button or buttonhole `trim`'s centre to `at`; its fastening's tack end follows. A point off the piece raises `BuildError`.
+
+```python
+garment.trims() -> list
+```
+Every trim, by ascending id, as a `TrimTopstitch`, `TrimButton`, `TrimButtonhole`, `TrimFastening` or `TrimZipper`. In C, `cadaclysm_blacksmith_garment_trims` lends them as records of 15 doubles, `{id, kind, ...}`, NaN past each kind's own fields (the header lists the layouts).
+
+```python
+garment.trim_instances(accuracy: float = 1e-06) -> list[TrimInstance]
+```
+Every trim that fits laid out as `TrimInstance` values: rigid copies of small template meshes set on the pieces in pattern space — a stitch every stitch length along a topstitch, one button or buttonhole bar, a zipper's slider, teeth and tape strips — in trim id order and along each trim's path. The kernel says which template (`Garment.TEMPLATE_STITCH`, `BUTTON`, `BUTTONHOLE_BAR`, `TOOTH`, `TAPE` or `SLIDER`) at which size; the caller makes the meshes. A trim that no longer fits its garment (after a point edit, say) is left out: `Garment.trim_skipped()`.
+
+```python
+garment.trim_skipped(accuracy: float = 1e-06) -> list[tuple[int, int]]
+```
+The trims `Garment.trim_instances()` leaves out, as `(trim, issue)`: `Garment.BAD_TRIM` (22), or `Garment.UNMEASURABLE` for every trim when `accuracy` is not in (0, 1). `Garment.validate()` reports the same records as `BAD_TRIM` issues.
+
+```python
+garment.trim_fits(trim: int, accuracy: float = 1e-06) -> bool
+```
+Whether trim `trim` still lays out — what `Garment.trim_instances()` checks per trim, after a point edit, say: `False` for an unknown id or an `accuracy` not in (0, 1).
+
+### PieceSim
+
+```python
+class PieceSim(NamedTuple)
+```
+
+A pattern's simulation settings, as `Garment.piece_sim()` returns them, a named tuple: `frozen` (the piece holds still), `strengthen` (at least 1) and `pressure` (Pa on its front side).
+
+### Fold
+
+```python
+class Fold(NamedTuple)
+```
+
+A fold on a fold line, as `Garment.fold()` returns it, a named tuple: the `angle` in radians (pi is flat) and the `strength` of its hinges.
+
+### GarmentTack
+
+```python
+class GarmentTack(NamedTuple)
+```
+
+A tack read back by `Garment.tacks()`, as a named tuple: its `id`, and the point `a_at` (u, v) of pattern `a` joined to the point `b_at` of pattern `b`.
+
+### GarmentElastic
+
+```python
+class GarmentElastic(NamedTuple)
+```
+
+An elastic read back by `Garment.elastics()`, as a named tuple: its `id` and `pattern`; on an internal line its `index` is set and `start` and `end` are `None`, on the outline the other way round (the arc-length range); its rest length is `ratio` of the line's, pulled with `stiffness`.
+
+### PleatGroup
+
+```python
+class PleatGroup(NamedTuple)
+```
+
+A pleat group read back by `Garment.pleats()`, as a named tuple: its `id` and `pattern`; the spec `Garment.add_pleats()` took (`line` and `across` as two `(x, y)` points each, `count`, `depth`, `kind`, `direction`, `top_tack`); `internal`, the fold lines it made by internal line index (pleat by pleat, in order across); and `tacks`, its top tacks' ids.
+
+### TrimTopstitch
+
+```python
+class TrimTopstitch(NamedTuple)
+```
+
+A topstitch read back by `Garment.trims()`, as a named tuple: its `id` and `pattern`; on the outline `start`, `end` (arc lengths) and `loop`, with `index` `None`, or on an internal line its `index`, with the other three `None`; then `offset`, `stitch_length`, `thread`, `rows`, `gap` and `colour`.
+
+### TrimButton
+
+```python
+class TrimButton(NamedTuple)
+```
+
+A button read back by `Garment.trims()`, as a named tuple: `id`, `pattern`, its centre `at`, `diameter`, `thickness`, `holes`, `colour` and `mass` (g).
+
+### TrimButtonhole
+
+```python
+class TrimButtonhole(NamedTuple)
+```
+
+A buttonhole read back by `Garment.trims()`, as a named tuple: `id`, `pattern`, its centre `at`, `angle`, `length` and `colour`.
+
+### TrimFastening
+
+```python
+class TrimFastening(NamedTuple)
+```
+
+A fastening read back by `Garment.trims()`, as a named tuple: its `id`, the `button` and `hole` trims it joins, and the `tack` that holds them.
+
+### TrimZipper
+
+```python
+class TrimZipper(NamedTuple)
+```
+
+A zipper read back by `Garment.trims()`, as a named tuple: `id`, `seam`, `tape_width`, `tooth_pitch`, `tooth_mass`, `stiffness` and `colour`.
+
+### TrimInstance
+
+```python
+class TrimInstance(NamedTuple)
+```
+
+One trim laid out by `Garment.trim_instances()`, as a named tuple: the `trim` it belongs to, the `pattern` and the pattern-space point `at` it sits on, the `angle` its template's +x takes, the `offset` along the cloth's normal (positive on the front), the `template` (`Garment.TEMPLATE_*`) and its `size` key (a stitch: length, thread, 0; a button: diameter, thickness, holes; a buttonhole bar: length, bar width, bar thickness; a tooth: pitch, depth, thickness; tape: width, length, thickness; a slider: tape width, pitch, 0), the `colour` and the `mass` (g). `placed(template)` turns it into a `TrimPlacement` for `Cloth.set_trims()`.
+
+```python
+trimInstance.placed(template: int) -> TrimPlacement
+```
+This instance as a `TrimPlacement` drawn with template index `template`.
+
+### TrimPlacement
+
+```python
+class TrimPlacement(NamedTuple)
+```
+
+One rigid trim copy for `Cloth.set_trims()`, as a named tuple: `trim`, `pattern`, `at`, `angle`, `offset`, `template` (an index into the templates given with it) and `mass`. In C, eight doubles in that order (`CADACLYSM_BLACKSMITH_CLOTH_TRIM_PLACEMENT`).
+
 ### Issue
 
 ```python
@@ -10304,7 +15084,7 @@ One thing `Garment.validate()` found, as a named tuple. `severity` is `Garment.E
 class GarmentSeam(NamedTuple)
 ```
 
-A seam read back by `Garment.seam()`, as a named tuple: pattern `a`'s arc-length range `a_from` to `a_to` sewn to pattern `b`'s `b_from` to `b_to`, `reversed` when one range runs against the other.
+A seam read back by `Garment.seam()`, as a named tuple: pattern `a`'s arc-length range `a_from` to `a_to` sewn to pattern `b`'s `b_from` to `b_to`, `reversed` when one range runs against the other, then `a_loop` and `b_loop`, the loop each range is on: 0 for the outer loop, `k` for hole `k - 1` (`Garment.add_seam_loops()`).
 
 ### Cloth
 
@@ -10314,15 +15094,21 @@ class Cloth
 
 A cloth: a `Garment` simulated on an avatar. The garment's patterns are meshed and arranged round the avatar; each `step` then sews and drapes at once: the seam pairs pull together and weld while gravity pulls the cloth down. Gravity acts from the first frame, so a garment is usually sewn with it off and draped after: create the cloth with `gravity=(0, 0, 0)` (in C, the options `gravity.x`, `gravity.y` and `gravity.z`, indices 4 to 6, at 0), step about 60 frames until `status().welded_pairs` reaches `status().seam_pairs`, then `set_options` back to the defaults and step on to drape. Each seam pair closes at most at `sewing_speed`; a pair that stops closing short of the weld distance (where three or four pieces meet, the welded neighbours' tension can hold it there) gets a pull that grows over a few frames until it welds. Units are grams, millimetres and seconds, as the garment's.
 
-`avatar` is `None` (no body: the cloth only falls), the bytes of a binary or ASCII STL file, or `(positions, indices)`: xyz triples and index triples. `options` overrides `Cloth.default_options()` by the kernel's own names. The cloth does not keep the garment: a later edit to it changes nothing until `Cloth.remesh_pattern()`. Close it when done, or let the language's scope do it; see Lifetimes.
+`avatar` is `None` (no body: the cloth only falls), the bytes of a binary or ASCII STL file, or `(positions, indices)`: xyz triples and index triples. `options` overrides `Cloth.default_options()` by the kernel's own names; without it the cloth starts from the garment's saved options (`Garment.set_sim_options()`) over the defaults. The garment's piece settings, folds, tacks, elastics, seam strengths and saved pins are read as it is meshed. The cloth does not keep the garment: a later edit to it changes nothing until `Cloth.remesh_pattern()`. Close it when done, or let the language's scope do it; see Lifetimes.
 
 The options are twenty numbers, in the order of `Cloth.OPTION_FIELDS`: `particle_distance`, `frame_dt`, `substeps`, `iterations`, `gravity.x`, `gravity.y`, `gravity.z`, `damping`, `local_damping`, `air_drag`, `air_lift`, `air_density`, `sewing_stiffness`, `sewing_speed`, `weld_distance`, `avatar_thickness`, `self_thickness`, `self_stiffness`, `self_collision` and `drag_stiffness`. The gravity components are the dotted names `gravity.x`, `gravity.y` and `gravity.z`; `options` and `set_options` also take all three as one `gravity=(x, y, z)`, as in `set_options(gravity=(0, 0, 0))` (not both spellings at once). `particle_distance` is the default mesh spacing in mm and is fixed once the cloth exists; a `garment.pattern` node's own `particle_distance` meshes that piece finer or coarser, and a seam between two spacings is sampled at the finer one on both sides. `self_thickness` is the *minimum* contact thickness of the cloth against itself: a fabric thicker than it separates at its own thickness, a thinner one at this, and it must stay below `weld_distance` so that seams still close. A seam pair whose two points come within `weld_distance` merges them into one; where three or more pieces meet, a pair sharing a point with one that merges, or with one merged already, merges within twice it, so the corner closes whole.
 
-A blown-up simulation does not raise: read `Cloth.status()`. `non_finite` counts the particles whose position or velocity is not finite, `dropped` the self-collision elements that were too large or not finite to be hashed, and `max_speed` is the fastest finite particle in mm/s; a healthy cloth has `non_finite` and `dropped` at zero.
+A blown-up simulation does not raise: read `Cloth.status()`. `non_finite` counts the particles whose position or velocity is not finite, `dropped` the self-collision elements that were too large or not finite to be hashed, and `max_speed` is the farthest a particle moved over the last frame, divided by the frame's time, in mm/s; a healthy cloth has `non_finite` and `dropped` at zero.
 
 The lists the library lends (positions, triangles, links) are borrowed from the cloth in the C ABI and stay valid only until the next call on the same cloth; this wrapper copies them before a call returns, so they survive `step` and `Cloth.remesh_pattern()`, which can change the vertex and triangle counts: read the lists again afterwards. A refused call raises the kernel's error with the call's name first (`cloth_pin: vertex 9999 is not a sim vertex (2731 vertices)`).
 
-On the GPU: in the browser, a WebGPU `View` steps a cloth on the graphics card and writes its vertices straight into what it draws — `showCloth(cloth)` shows and uploads it, `stepCloth(id, frames)` steps it, `clothPositions(id)` and `clothHealth(id)` read it back (promises), and `pinCloth`, `unpinCloth`, `dragCloth` and `setClothOptions` edit it; `clothGpu` is false on WebGL2, where the cloth stays on the CPU. Not in this wrapper yet: the GPU cloth is the web View's only, the View's C ABI and the other wrappers come later. By default the GPU also runs the intersection analysis that untangles a cloth caught through itself, as the CPU does; `showCloth(cloth, {gia: false})` turns it off on the GPU, a little faster (a T-shirt drapes at about 31 fps against 30). `showCloth(cloth, {colours})` paints each sim vertex its own colour (one RGB in 0..1 per vertex, in the cloth's vertex order — a garment's pieces in their fabrics' colours), kept as the GPU moves the vertices.
+On the GPU: in the browser, a WebGPU `View` steps a cloth on the graphics card and writes its vertices straight into what it draws — `showCloth(cloth)` shows and uploads it, `stepCloth(id, frames)` steps it, `clothPositions(id)` and `clothHealth(id)` read it back (promises), and `pinCloth`, `unpinCloth`, `dragCloth`, `freezeCloth` and `setClothOptions` edit it; `clothGpu` is false on WebGL2, where the cloth stays on the CPU. Not in this wrapper yet: the GPU cloth is the web View's only, the View's C ABI and the other wrappers come later. By default the GPU also runs the intersection analysis that untangles a cloth caught through itself, as the CPU does; `showCloth(cloth, {gia: false})` turns it off on the GPU, a little faster (a T-shirt drapes at about 31 fps against 30). `showCloth(cloth, {colours})` paints each sim vertex its own colour (one RGB in 0..1 per vertex, in the cloth's vertex order — a garment's pieces in their fabrics' colours), kept as the GPU moves the vertices. `setClothMap(id, {map, min, max})` draws a fit map on the GPU cloth as it moves (`map` one of `'strain'`, `'weft'`, `'warp'`, `'bias'` or `'stress'`, coloured over `min..max` on `Cloth.strain_colours()`' ramp), and `setClothMap(id, null)` puts the colours it was shown with back; for a cloth stepped on the CPU, `showMesh({positions, normals, indices, colours})` takes one RGB in 0..1 per vertex. Not in this wrapper yet either: both are the web View's only, the View's C ABI and the other wrappers come later.
+
+Fabric materials: `showCloth(cloth, {uvs, decalUvs, material})` draws the cloth with textures and a fabric's lighting (Lambert, GGX and a cloth sheen), `uvs` two numbers per sim vertex and `material` `{textures: [{image, wrap}], groups, sets: [{base, normal, roughness, decal, roughnessFactor, normalStrength, sheen, sheenRoughness}]}` — PNG, JPEG, WebP or KTX2 images, and per sim vertex its set in `groups` (a garment's pieces in their fabrics); a thick cloth's back faces draw no print. `setClothMaterial(id, material)` replaces it (`null` takes it off), and a fit map shows the cloth without it until `setClothMap(id, null)`. For a cloth stepped on the CPU, `showMesh({positions, normals, indices, uvs, decalUvs, material})` and `setMeshMaterial(id, material)` take the same. Not in this wrapper yet: these are the web View's only, the View's C ABI and the other wrappers come later.
+
+Fit maps and tape measures: `Cloth.strain()` reads a fit map per sim vertex — `Cloth.STRAIN` (the largest of weft, warp and both bias strains), `WEFT`, `WARP`, `BIAS` or `STRESS` (in C, the codes `CADACLYSM_BLACKSMITH_STRAIN_MAP_*`, 1 to 5) — and `Cloth.strain_colours()` colours it on a blue-to-red ramp for `showCloth` or `showMesh`. `Cloth.tape_path()` and `Cloth.tape_girth()` measure any triangle mesh — the avatar's or the cloth's own — along its surface; neither needs a cloth.
+
+Trims: `Cloth.set_trims()` sets a garment's buttons, stitching and zippers on the cloth as rigid template meshes — the placements from `Garment.trim_instances()`, the meshes built by the caller (a button a cylinder with its holes cut, meshed with `Solid.mesh`) — once, before the first step. Their mass weighs the particles under them; a fastening's tack and a zipper's seam strength reach the cloth through the garment. `Cloth.trim_vertices()` places every template vertex on the cloth as it is now, to draw after each `step`.
 
 ```python
 Cloth.OPTION_FIELDS = ('particle_distance', 'frame_dt', 'substeps', 'iterations', 'gravity.x', 'gravity.y', 'gravity.z', 'damping', 'local_damping', 'air_drag', 'air_lift', 'air_density', 'sewing_stiffness', 'sewing_speed', 'weld_distance', 'avatar_thickness', 'self_thickness', 'self_stiffness', 'self_collision', 'drag_stiffness')
@@ -10414,13 +15200,83 @@ cloth.remesh_pattern(garment: 'Garment', pattern: int) -> None
 ```
 Meshes pattern `pattern` of `garment` again after its outline changed there, keeping the rest of the cloth where it is. The vertex and triangle counts may change: read the lists again. An unknown pattern raises `BuildError`.
 
+```python
+cloth.freeze(pattern: int, on: bool = True) -> None
+```
+Freezes pattern `pattern` (`on`, the default) or unfreezes it: a frozen piece's particles hold still and the other pieces still collide with it; unfrozen, they move again (except the pinned ones). A pattern the cloth does not have raises `BuildError`.
+
+```python
+cloth.is_frozen(pattern: int) -> bool
+```
+Whether pattern `pattern` is frozen.
+
+```python
+cloth.tack_pairs() -> int
+```
+The tack pairs in the sim mesh (a tack whose two ends meet at one vertex has none).
+
+```python
+cloth.welded_tacks() -> int
+```
+The tack pairs welded into one particle: tacking is done when this reaches `Cloth.tack_pairs()`.
+
+```python
+cloth.set_trims(placements: 'Iterable[TrimPlacement]', templates: 'Iterable[tuple]') -> None
+```
+Sets the trims, once, before the first step: `placements` are `TrimPlacement` values (`TrimInstance`'s `placed(template)` makes one) and `templates` `(positions, normals, indices)` meshes in their own frame — mm, +x along the placement's angle, +z out of the cloth's front, one normal per position, three indices per triangle, as `Solid.mesh` gives them. Each placement is located on its pattern's mesh and its mass added to the particles under it. A placement more than the particle distance off its piece, a template index past the templates, a bad template, a second call or a call after the first step raises `BuildError`, naming the placement; the cloth then keeps no trims.
+
+```python
+cloth.trim_vertex_count() -> int
+```
+The trim vertices: placement by placement, each template's vertices in its order (0 without trims).
+
+```python
+cloth.trim_vertices() -> tuple[list[tuple[float, float, float]], list[tuple[float, float, float]]]
+```
+Every trim vertex placed on the cloth as it is now, as `(positions, normals)`: (x, y, z) triples in mm, rigid in each placement's frame on its triangle. In C, one borrowed `float` list, the positions then the normals. A copy.
+
+```python
+cloth.trim_indices() -> list[tuple[int, int, int]]
+```
+The trims' triangles, triples of indices into `Cloth.trim_vertices()`.
+
+```python
+cloth.remesh_pattern_trims(garment: 'Garment', pattern: int, placements: 'Iterable[TrimPlacement]', templates: 'Iterable[tuple]') -> None
+```
+`Cloth.remesh_pattern()` that also replaces every trim with `placements` and `templates`, as for `Cloth.set_trims()` — pass the edited garment's `Garment.trim_instances()` — so the drawing and the mass follow outline edits and moved, added or removed trims. Valid at any frame. A placement more than the particle distance off its piece is dropped with every placement of its trim and named by `Cloth.skipped_trims()`; a bad placement or template, or an unknown pattern, raises `BuildError`, changing nothing.
+
+```python
+cloth.skipped_trims() -> list[tuple[int, str]]
+```
+The trims the latest re-mesh dropped because they no longer fit their piece, as `(trim, reason)`, once each: empty after `Cloth.set_trims()` and after a re-mesh that dropped none. In C, `cadaclysm_blacksmith_cloth_skipped_trims` lends the trim ids and `cadaclysm_blacksmith_cloth_skipped_trim_reason` gives each reason.
+
+```python
+cloth.strain(map: int = 1, positions: 'Iterable[Iterable[float]] | None' = None) -> list[float]
+```
+Fit map `map` per sim vertex (`Cloth.STRAIN` by default, `WEFT`, `WARP`, `BIAS` or `STRESS`): the rest-area weighted mean over the vertex's triangles, NaN for a vertex none of whose triangles has a value. Strains are fractions (0.05 is 5 %); stress is membrane force per width in g/s² (mN/m: divide by 1000 for N/m). `positions`, one (x, y, z) per sim vertex, are read as floats in place of the cloth's own — those from `Cloth.positions()`, or a web View's `clothPositions`, give the values the GPU colours. An unknown map or a position count that is not one per sim vertex raises `BuildError`.
+
+```python
+cloth.strain_colours(map: int, lo: float, hi: float, positions: 'Iterable[Iterable[float]] | None' = None) -> list[tuple[float, float, float]]
+```
+Fit map `map` as one (r, g, b) in 0..1 per sim vertex, each channel a byte over 255: blue at `lo`, through cyan, green and yellow, to red at `hi`, clamped outside, grey for a vertex with no value — the colours `showCloth` and `showMesh` take. `positions` as `Cloth.strain()`. `lo` not below `hi`, or a range that is not finite, raises `BuildError`.
+
+```python
+Cloth.tape_path(positions: 'Iterable[Iterable[float]]', indices: 'Iterable[Iterable[int]]', points: 'Iterable[Iterable[float]]', closed: bool = False) -> list[tuple[float, float, float]]
+```
+A tape measure laid on the triangle mesh `(positions, indices)` — xyz triples and index triples — through `points`, each snapped to the mesh: between two points the tape follows the mesh's section by the plane through both that holds the mean of their face normals. Vertices at exactly equal positions are welded, so the faces of an avatar and a cloth's seams join; an open edge stops the tape. With `closed` it also runs from the last point back to the first, which is not repeated. Returns the path's points; its length is the polyline's. Fewer than two points, or no surface path between two of them (`no surface path from point 0 to 1`), raises `BuildError`.
+
+```python
+Cloth.tape_girth(positions: 'Iterable[Iterable[float]]', indices: 'Iterable[Iterable[int]]', point: 'Iterable[float]', normal: 'Iterable[float]', hull: bool = False) -> list[tuple[float, float, float]]
+```
+The girth of the triangle mesh `(positions, indices)` (as `Cloth.tape_path()`'s) in the plane through `point` with `normal`: the closed section loop through the triangle nearest `point`, or with `hull` its convex hull in the plane — what a real tape round a body reads. Returns the loop's points, the first not repeated. A zero normal, a plane that misses the mesh, or a loop that leaves through an open edge (`the section through the point is not closed`) raises `BuildError`.
+
 ### ClothStatus
 
 ```python
 class ClothStatus(NamedTuple)
 ```
 
-The state of a simulation, as `Cloth.status()` returns it, a named tuple: the `frame` count, the sim `vertices` and `triangles`, the `seam_pairs` in the sim mesh and the `welded_pairs` closed so far (sewing is done when `welded_pairs == seam_pairs`), then the health: `non_finite` live particles (a position or velocity that is not finite), `dropped` (the most hash elements one self-collision gather dropped during the last `step`, which only a blown-up state produces) and `max_speed`, the fastest finite particle, in mm/s. The counts are converted exactly; a cloth is healthy when `non_finite` and `dropped` are both zero.
+The state of a simulation, as `Cloth.status()` returns it, a named tuple: the `frame` count, the sim `vertices` and `triangles`, the `seam_pairs` in the sim mesh and the `welded_pairs` closed so far (sewing is done when `welded_pairs == seam_pairs`), then the health: `non_finite` live particles (a position or velocity that is not finite), `dropped` (the most hash elements one self-collision gather dropped during the last `step`, which only a blown-up state produces) and `max_speed`, the farthest a particle moved over the last frame divided by the frame's time, in mm/s (0 before the first frame). The counts are converted exactly; a cloth is healthy when `non_finite` and `dropped` are both zero.
 
 ### BuildError
 

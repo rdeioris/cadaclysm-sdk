@@ -326,9 +326,9 @@ static Result<void> fem_reader(const cadaclysm::Scene& scene, bool is_cube, cons
     CADACLYSM_TRY(crossings, mesh.crossings());
     EXPECT(mesh.watertight() && open.empty() && folded.empty() && crossings.empty(),
            "fem: the cube's own mesh is not watertight with both censuses empty and no crossings");
-    EXPECT(mesh.min_angle() > 0.0 && mesh.min_angle() <= 60.0 && mesh.worst_triangle() < mesh.triangles().size() / 3 &&
+    EXPECT(mesh.min_angle() > 0.0 && mesh.min_angle() <= 1.0471975511965976 + 1e-12 && mesh.worst_triangle() < mesh.triangles().size() / 3 &&
                mesh.longest_edge() > 0.0,
-           "fem: the quality figures read " + std::to_string(mesh.min_angle()) + " deg, triangle " +
+           "fem: the quality figures read " + std::to_string(mesh.min_angle()) + " rad, triangle " +
                std::to_string(mesh.worst_triangle()) + ", longest " + std::to_string(mesh.longest_edge()));
     if (is_cube) {
         EXPECT(mesh.nodes().size() == 8 * 3 && mesh.triangles().size() == 12 * 3,
@@ -752,9 +752,9 @@ static Result<void> save_checks(const cadaclysm::Scene& scene) {
            "a node's own svg_text is not a drawing");
 
     cadaclysm::SvgOptions refused;
-    refused.fov = 200;
+    refused.fov = 3.5;  // radians, past 179 degrees
     Result<std::string> bad_fov = scene.svg_text(refused);
-    EXPECT(!bad_fov, "fov = 200 was accepted");
+    EXPECT(!bad_fov, "fov = 3.5 rad was accepted");
     EXPECT(bad_fov.error().message.find("fov") != std::string::npos, "the fov refusal does not name the field");
 
     // stroke and background take colour text or a packed number, through SvgColour.
@@ -784,8 +784,8 @@ static std::size_t meshable_nodes(const cadaclysm::Scene& scene) {
 // A box's six faces and its volume, as a .3dm read it back.
 static Result<void> brick_check(const bs::Solid& solid, const std::string& what) {
     CADACLYSM_TRY(mass, solid.mass());
-    EXPECT(solid.faces() == 6 && std::fabs(mass.volume - 6000) <= 6e-6,
-           "3dm: " + what + " reads back as " + std::to_string(solid.faces()) + " faces, volume " + std::to_string(mass.volume));
+    EXPECT(solid.face_count() == 6 && std::fabs(mass.volume - 6000) <= 6e-6,
+           "3dm: " + what + " reads back as " + std::to_string(solid.face_count()) + " faces, volume " + std::to_string(mass.volume));
     return {};
 }
 
@@ -822,7 +822,7 @@ static Result<void> rhino3dm_checks() {
     CADACLYSM_TRY(moved, can.translate(40, 0, 0));
     CADACLYSM_TRY_VOID(bs::write_3dm(rhino_path, {brick, moved}, bs::Unit::metre));
     CADACLYSM_TRY(two, bs::Solid::open_all(rhino_path));
-    EXPECT(two.size() == 2 && two[0].faces() == 6 && two[1].faces() == 3, "3dm: two solids did not read back with 6 and 3 faces");
+    EXPECT(two.size() == 2 && two[0].face_count() == 6 && two[1].face_count() == 3, "3dm: two solids did not read back with 6 and 3 faces");
     CADACLYSM_TRY(inches, bs::rhino3dm_bytes({brick, moved}, bs::Unit::inch));
     EXPECT(inches.size() >= magic.size() && std::equal(magic.begin(), magic.end(), inches.begin()), "3dm: the module bytes are not an openNURBS file");
 
@@ -840,7 +840,7 @@ static Result<void> rhino3dm_checks() {
     EXPECT(rig_bytes.size() >= magic.size() && std::equal(magic.begin(), magic.end(), rig_bytes.begin()), "3dm: the assembly bytes are not an openNURBS file");
     CADACLYSM_TRY_VOID(rig.write_3dm(rhino_path));
     CADACLYSM_TRY(placed, bs::Solid::open_all(rhino_path));
-    EXPECT(placed.size() == 3 && std::all_of(placed.begin(), placed.end(), [](const bs::Solid& s) { return s.faces() == 6; }),
+    EXPECT(placed.size() == 3 && std::all_of(placed.begin(), placed.end(), [](const bs::Solid& s) { return s.face_count() == 6; }),
            "3dm: the assembly reads back as " + std::to_string(placed.size()) + " solids");
     std::remove(rhino_path.c_str());
     std::printf("3dm: %zu bytes, read back to 6 faces and 6000 mm3; an assembly of 3 placements\n", rhino.size());
@@ -1268,7 +1268,7 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
     CADACLYSM_TRY(peg, bs::Solid::extrude(peg_outline, below, 12));
     CADACLYSM_TRY(holed, sheet.trim(peg, bs::Keep::outside));
     CADACLYSM_TRY(disc, sheet.trim(peg, bs::Keep::inside));
-    CADACLYSM_TRY(top, plate.select_face((bs::Selector::max)(bs::Axis::z)));
+    CADACLYSM_TRY(top, (plate.faces().max)(bs::Z).one());
     CADACLYSM_TRY(lid, plate.face_sheet(top));
     CADACLYSM_TRY(walls, plate.drop_faces({0, 1}));
     CADACLYSM_TRY(rounded_square, square.round(2.0));
@@ -1279,9 +1279,9 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
     CADACLYSM_TRY(yz, bs::Frame::yz());
     CADACLYSM_TRY(tube, bs::Solid::sweep(tube_outline, yz, along));
     CADACLYSM_TRY(tube_closed, tube.is_watertight());
-    CADACLYSM_TRY(on_plane, bs::Workplane::xy().face(square).solid());
-    EXPECT(sheet.faces() == 1 && holed.faces() >= 1 && disc.faces() >= 1 && lid.faces() == 1 &&
-               walls.faces() == plate.faces() - 2 && slab.faces() == 10 && tube_closed && on_plane.faces() == 1,
+    CADACLYSM_TRY(on_plane, bs::Solid::face(square, xy));
+    EXPECT(sheet.face_count() == 1 && holed.face_count() >= 1 && disc.face_count() >= 1 && lid.face_count() == 1 &&
+               walls.face_count() == plate.face_count() - 2 && slab.face_count() == 10 && tube_closed && on_plane.face_count() == 1,
            "sheet verbs: a count is wrong");
     CADACLYSM_TRY(away, peg.translate(100, 0, 0));
     auto refused = sheet.trim(away, bs::Keep::inside);
@@ -1303,23 +1303,23 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
     CADACLYSM_TRY(side_b, bs::Profile::path({10, 8}).line_to(10, 0).end_open());
     CADACLYSM_TRY(ell, bs::Profile::chain({side_a, side_b}));
     CADACLYSM_TRY(ell_walls, bs::Solid::extrude_open(ell, xy, 2));
-    EXPECT(ell_walls.faces() == 2, "chain: an L extruded open is not two walls");
+    EXPECT(ell_walls.face_count() == 2, "chain: an L extruded open is not two walls");
     CADACLYSM_TRY(triangle, ell.close_loop());
     CADACLYSM_TRY(triangle_walls, bs::Solid::extrude_open(triangle, xy, 2));
-    EXPECT(triangle_walls.faces() == 3, "close_loop: not three walls");
+    EXPECT(triangle_walls.face_count() == 3, "close_loop: not three walls");
 
     // Press-pull: a cube's top pushed 5 is still six faces; its top and a side pushed
     // together, a 15 x 10 x 15 box; no faces at all is refused by the kernel.
     CADACLYSM_TRY(cube, bs::Solid::cuboid(10, 10, 10));
-    CADACLYSM_TRY(cube_top, cube.select_face((bs::Selector::max)(bs::Axis::z)));
-    CADACLYSM_TRY(cube_side, cube.select_face((bs::Selector::max)(bs::Axis::x)));
+    CADACLYSM_TRY(cube_top, (cube.faces().max)(bs::Z).one());
+    CADACLYSM_TRY(cube_side, (cube.faces().max)(bs::X).one());
     CADACLYSM_TRY(raised, cube.push_pull(cube_top, 5));
     CADACLYSM_TRY(raised_closed, raised.is_watertight());
-    EXPECT(raised.faces() == 6 && raised_closed, "push_pull: the raised cube has " + std::to_string(raised.faces()) + " faces, not 6");
+    EXPECT(raised.face_count() == 6 && raised_closed, "push_pull: the raised cube has " + std::to_string(raised.face_count()) + " faces, not 6");
     CADACLYSM_TRY(grown, cube.push_pull(std::vector<std::uint32_t>{cube_top, cube_side}, 5));
     CADACLYSM_TRY(grown_closed, grown.is_watertight());
     CADACLYSM_TRY(grown_box, grown.bounds());
-    EXPECT(grown.faces() == 6 && grown_closed, "push_pull: the cube grown two ways has " + std::to_string(grown.faces()) + " faces, not 6");
+    EXPECT(grown.face_count() == 6 && grown_closed, "push_pull: the cube grown two ways has " + std::to_string(grown.face_count()) + " faces, not 6");
     EXPECT(std::fabs(grown_box.second[0] - grown_box.first[0] - 15) < 1e-6 &&
                std::fabs(grown_box.second[1] - grown_box.first[1] - 10) < 1e-6 &&
                std::fabs(grown_box.second[2] - grown_box.first[2] - 15) < 1e-6,
@@ -1335,7 +1335,7 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
            "push_pull({}, d) was not refused with the kernel's message");
     CADACLYSM_TRY(brace_grown, cube.push_pull({cube_top, cube_side}, 5));
     CADACLYSM_TRY(brace_grown_closed, brace_grown.is_watertight());
-    EXPECT(brace_grown.faces() == 6 && brace_grown_closed,
+    EXPECT(brace_grown.face_count() == 6 && brace_grown_closed,
            "push_pull({i, j}, d) did not grow the cube two ways");
 
     // A pipe along a line and a quarter turn: one watertight tube.
@@ -1349,12 +1349,12 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
     CADACLYSM_TRY(star, bs::Profile::star({0, 0}, 10, 4, 5));
     CADACLYSM_TRY(star_prism, bs::Solid::extrude(star, xy, 2));
     CADACLYSM_TRY(star_closed, star_prism.is_watertight());
-    EXPECT(star_prism.faces() == 12 && star_closed, "star: not twelve watertight faces");
+    EXPECT(star_prism.face_count() == 12 && star_closed, "star: not twelve watertight faces");
 
     // Text: an `i` is two shapes and an `o` one; the `o` extrudes to a watertight ring with spline edges.
     CADACLYSM_TRY(word, bs::Profile::text("io", 10));
     CADACLYSM_TRY(text_ring, bs::Solid::extrude(word.at(2), xy, 2));
-    CADACLYSM_TRY(text_edges, text_ring.edges());
+    CADACLYSM_TRY(text_edges, text_ring.edge_rows());
     bool text_spline = false;
     for (const auto& edge : text_edges) text_spline = text_spline || edge.kind == "nurbs";
     EXPECT(word.size() == 3 && text_spline, "text: not three shapes with a spline-edged ring");
@@ -1371,7 +1371,7 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
     // hyperbola's weight not over 1 are refused (the latter here, before the library).
     CADACLYSM_TRY(quarter, bs::Profile::path({10, 0}).conic_to({0, 10}, {10, 10}, std::cos(kPi / 4)).line_to(0, 0).line_to(10, 0).end());
     CADACLYSM_TRY(quarter_box, bs::Solid::extrude(quarter, xy, 2));
-    EXPECT(quarter_box.faces() == 5, "conic_to: a quarter circle's box is not five faces");
+    EXPECT(quarter_box.face_count() == 5, "conic_to: a quarter circle's box is not five faces");
     // The dish's own arc by vertex, closed by a second parabola through the same rim points
     // with a focus beyond the chord -- the arch over the top, not the dish again (a focus at
     // (0, 20) would rebuild the identical arc and retrace it).
@@ -1382,10 +1382,10 @@ static Result<void> sheet_verbs(const bs::Solid& plate) {
     // A parabola by its end tangents, and a hyperbola at weight 2: one wall and a floor each.
     CADACLYSM_TRY(bump, bs::Profile::path({0, 0}).parabola_to({10, 0}, {5, 5}).line_to(0, 0).end());
     CADACLYSM_TRY(bump_slab, bs::Solid::extrude(bump, xy, 2));
-    EXPECT(bump_slab.faces() == 4, "parabola_to: a bump is not four faces");
+    EXPECT(bump_slab.face_count() == 4, "parabola_to: a bump is not four faces");
     CADACLYSM_TRY(hump, bs::Profile::path({0, 0}).hyperbola_to({10, 0}, {5, 5}, 2).line_to(0, 0).end());
     CADACLYSM_TRY(hump_slab, bs::Solid::extrude(hump, xy, 2));
-    EXPECT(hump_slab.faces() == 4, "hyperbola_to: a hump is not four faces");
+    EXPECT(hump_slab.face_count() == 4, "hyperbola_to: a hump is not four faces");
     auto flat = bs::Profile::path({0, 0}).conic_to({2, 0}, {1, 0}, 1).end_open();
     EXPECT(!flat && flat.error().message == "path_conic_to: the control point lies on the chord",
            "a conic through its chord: " + (flat ? std::string("accepted") : flat.error().message));
@@ -1431,7 +1431,7 @@ static Result<void> frames() {
     CADACLYSM_TRY(boss, bs::Solid::extrude(boss_outline, slanted, 4));
     CADACLYSM_TRY(boss_closed, boss.is_watertight());
     EXPECT(boss_closed, "a boss on a slanted frame leaks");
-    CADACLYSM_TRY(top, lid.select_face((bs::Selector::max)(bs::Axis::z)));
+    CADACLYSM_TRY(top, (lid.faces().max)(bs::Z).one());
     CADACLYSM_TRY(on_top, lid.face_frame(top));
     EXPECT(on_top.z() == (bs::Vec3{0, 0, 1}) && std::fabs(on_top.origin()[2] - 22) < 1e-9, "the lid's top frame is wrong");
 
@@ -1587,8 +1587,8 @@ static Result<void> drawings() {
     EXPECT(std::fabs(most - 20) <= 1e-6 && outline_beziers.size() / 16 > 4, "projected_outline: not the plate with its hole");
 
     bs::SvgOptions removed;
-    removed.azimuth = 45.0;
-    removed.elevation = std::atan(1.0 / std::sqrt(2.0)) * 180.0 / 3.14159265358979323846;
+    removed.azimuth = 3.14159265358979323846 / 4;  // radians
+    removed.elevation = std::atan(1.0 / std::sqrt(2.0));
     removed.hidden = bs::SvgHidden::removed;
     CADACLYSM_TRY(removed_svg, bs::write_svg_text({cube}, removed));
     EXPECT(removed_svg.find("<g id=\"solid-0\"") != std::string::npos && removed_svg.find("solid-0-hidden") == std::string::npos,
@@ -1721,11 +1721,12 @@ static Result<void> outlines() {
     // Edge curves: a cylinder's rims are circles of its radius about a cap centre in a
     // unit frame, a whole turn each; a cuboid's edges are lines whose origin + x is the far
     // end; an extruded closed spline keeps a nurbs edge with knots = poles + degree + 1.
+    CADACLYSM_TRY(xy, bs::Frame::xy());
     {
         auto norm = [](const bs::Vec3& v) { return std::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); };
         auto sub = [](const bs::Vec3& a, const bs::Vec3& b) { return bs::Vec3{a[0] - b[0], a[1] - b[1], a[2] - b[2]}; };
         CADACLYSM_TRY(cyl, bs::Solid::cylinder(5, 3));
-        CADACLYSM_TRY(cyl_edges, cyl.edges());
+        CADACLYSM_TRY(cyl_edges, cyl.edge_rows());
         std::size_t rims = 0;
         bool rims_ok = true;
         for (const bs::Edge& e : cyl_edges) {
@@ -1742,7 +1743,7 @@ static Result<void> outlines() {
         }
         EXPECT(rims >= 2 && rims_ok, "the cylinder's rims are not radius-5 circles about a cap centre, a whole turn each");
         CADACLYSM_TRY(box, bs::Solid::cuboid(2, 4, 6));
-        CADACLYSM_TRY(box_edges, box.edges());
+        CADACLYSM_TRY(box_edges, box.edge_rows());
         bool lines_ok = !box_edges.empty();
         for (const bs::Edge& e : box_edges) {
             if (!e.curve || e.curve->kind != "line" || e.curve->t0 != 0.0 || e.curve->t1 != 1.0) { lines_ok = false; continue; }
@@ -1759,8 +1760,8 @@ static Result<void> outlines() {
         }
         EXPECT(lines_ok, "a cuboid edge's line does not run from its own vertex to origin + x");
         CADACLYSM_TRY(spline_square, bs::Profile::spline({{0, 0}, {10, 0}, {10, 10}, {0, 10}}, 3, std::nullopt, true));
-        CADACLYSM_TRY(spline_loop, bs::Workplane::xy().extrude(spline_square, 2.0).solid());
-        CADACLYSM_TRY(loop_edges, spline_loop.edges());
+        CADACLYSM_TRY(spline_loop, bs::Solid::extrude(spline_square, xy, 2.0));
+        CADACLYSM_TRY(loop_edges, spline_loop.edge_rows());
         std::size_t splines = 0;
         bool splines_ok = true;
         for (const bs::Edge& e : loop_edges) {
@@ -1788,7 +1789,7 @@ static Result<void> outlines() {
         std::size_t ellipses = 0;
         bool chains_ok = true;
         for (const bs::Chain& c : found.chains) {
-            chains_ok = chains_ok && c.face_a < pipe_a.faces() && c.face_b < pipe_b.faces() && c.points.size() >= 2;
+            chains_ok = chains_ok && c.face_a < pipe_a.face_count() && c.face_b < pipe_b.face_count() && c.points.size() >= 2;
             for (const bs::Vec3& p : c.points) chains_ok = chains_ok && off_a(p) < 50 * tol && off_b(p) < 50 * tol;
             if (!c.curve) continue;
             chains_ok = chains_ok && (c.curve->kind == "ellipse" || c.curve->kind == "nurbs");
@@ -1837,7 +1838,7 @@ static Result<void> outlines() {
         CADACLYSM_TRY(crossed, tube.self_intersections(tol, heard));
         bool walls_ok = !crossed.chains.empty();
         for (const bs::Chain& c : crossed.chains) {
-            walls_ok = walls_ok && c.face_a != c.face_b && c.face_a < tube.faces() && c.face_b < tube.faces();
+            walls_ok = walls_ok && c.face_a != c.face_b && c.face_a < tube.face_count() && c.face_b < tube.face_count();
             walls_ok = walls_ok && c.curve && c.curve->kind == "line";
             for (const bs::Vec3& p : c.points)
                 walls_ok = walls_ok && std::fabs(p[0] - 7) <= 0.1 + tol && std::fabs(p[1]) <= 0.1 + tol && std::fabs(p[2]) <= 2.5 + tol;
@@ -1929,7 +1930,7 @@ static Result<void> outlines() {
         EXPECT(hit.overlap && hit.kind == "overlap" && hit.text.empty(), "the collision hit is not a clean overlap");
         EXPECT(std::fabs(hit.depth - 2.0) < 1e-9, "the collision depth is not exactly 2: " + std::to_string(hit.depth));
         CADACLYSM_TRY(overlap_solid, hit.solid());
-        EXPECT(overlap_solid.faces() > 0, "the collision hit's rebuilt solid has no faces");
+        EXPECT(overlap_solid.face_count() > 0, "the collision hit's rebuilt solid has no faces");
         CADACLYSM_TRY(collider_stats, collider.stats());
         EXPECT(collider_stats.considered == 3, "the collider's stats do not consider all three pairs");
         auto short_groups = bs::Collider::make(parts, bs::DEFAULT_TOLERANCE, std::vector<std::uint32_t>{0, 1});
@@ -1969,7 +1970,7 @@ static Result<void> outlines() {
         CADACLYSM_TRY(ring, bs::Profile::circle(1));
         CADACLYSM_TRY(start_frame, bs::Frame::yz({-5, 0, 0}));
         CADACLYSM_TRY(rod, bs::Solid::sweep(ring, start_frame, piece_path));
-        EXPECT(rod.faces() >= 1, "the middle piece does not sweep");
+        EXPECT(rod.face_count() >= 1, "the middle piece does not sweep");
         CADACLYSM_TRY(circle, bs::Profile::circle(1));
         CADACLYSM_TRY(far_frame, bs::Frame::xy({100, 0, 0}));
         CADACLYSM_TRY(far_hits, box.hits(circle, far_frame));
@@ -1989,8 +1990,8 @@ static Result<void> outlines() {
     // apart, nothing; zero refused in the kernel's words.
     CADACLYSM_TRY(lenses, circle_a.common(circle_b));
     EXPECT(lenses.size() == 1, "two crossing circles share " + std::to_string(lenses.size()) + " regions, not 1");
-    CADACLYSM_TRY(lens_solid, bs::Workplane::xy().extrude(lenses[0], 1.0).solid());
-    EXPECT(lens_solid.faces() == 6, "the lens extrudes to " + std::to_string(lens_solid.faces()) + " faces, not 6");
+    CADACLYSM_TRY(lens_solid, bs::Solid::extrude(lenses[0], xy, 1.0));
+    EXPECT(lens_solid.face_count() == 6, "the lens extrudes to " + std::to_string(lens_solid.face_count()) + " faces, not 6");
     CADACLYSM_TRY(no_share, circle_a.common(far));
     EXPECT(no_share.empty(), "two circles 100 apart share a region");
     auto bad_common = circle_a.common(circle_b, -1);
@@ -2017,13 +2018,12 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
     CADACLYSM_TRY(rect, bs::Profile::rect(80, 40));
     CADACLYSM_TRY(hole, bs::Profile::circle(4));
     CADACLYSM_TRY(outline, rect.with_hole(hole));
-    CADACLYSM_TRY(plate, bs::Workplane::xy().extrude(outline, 6).solid());
-    // The chain borrows the plate, which stays the caller's to join the pin to.
-    CADACLYSM_TRY(pin, bs::Workplane::from_solid(plate)
-                           .faces((bs::Selector::max)(bs::Axis::z))
-                           .workplane()
-                           .cylinder(5, 10)
-                           .solid());
+    CADACLYSM_TRY(xy, bs::Frame::xy());
+    CADACLYSM_TRY(plate, bs::Solid::extrude(outline, xy, 6));
+    CADACLYSM_TRY(plate_top, (plate.faces().max)(bs::Z).one());
+    CADACLYSM_TRY(on_top, plate.face_frame(plate_top));
+    CADACLYSM_TRY(peg, bs::Solid::cylinder(5, 10));
+    CADACLYSM_TRY(pin, peg.place(on_top));
     // A progress callback reaches the library through the noexcept trampoline.
     std::size_t reports = 0;
     CADACLYSM_TRY(part, plate.join(pin, bs::DEFAULT_TOLERANCE, [&](std::string_view, std::size_t, std::size_t) { ++reports; }));
@@ -2031,7 +2031,7 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
 
     // The plate's own corners: vertical lines between planes.
     std::vector<std::uint32_t> corners;
-    CADACLYSM_TRY(part_edges, part.edges());
+    CADACLYSM_TRY(part_edges, part.edge_rows());
     for (const bs::Edge& edge : part_edges) {
         std::optional<bs::Vec3> d = edge.direction();
         bool vertical = d && std::fabs((*d)[2]) > 0.99;
@@ -2043,7 +2043,7 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
         if (vertical && planes) corners.push_back(edge.index);
     }
     CADACLYSM_TRY(rounded, part.fillet(corners, 1.0));
-    std::uint32_t faces = rounded.faces();
+    std::uint32_t faces = rounded.face_count();
     CADACLYSM_TRY(watertight, rounded.is_watertight());
     CADACLYSM_TRY(shape, rounded.manifold());
     std::printf("faces=%u watertight=%d closed=%d\n", faces, watertight ? 1 : 0, shape.is_closed ? 1 : 0);
@@ -2063,7 +2063,7 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
     CADACLYSM_TRY(gold, plate.coloured({0.8, 0.6, 0.4}));
     CADACLYSM_TRY(blue, pin.coloured(blue_rgb));
     CADACLYSM_TRY(coloured, gold.join(blue));
-    CADACLYSM_TRY(top, coloured.select_face((bs::Selector::max)(bs::Axis::z)));
+    CADACLYSM_TRY(top, (coloured.faces().max)(bs::Z).one());
     CADACLYSM_TRY(part_colour, coloured.colour());
     CADACLYSM_TRY(top_colour, coloured.face_colour(top));
     EXPECT(part_colour == (bs::Vec3{0.8, 0.6, 0.4}) && top_colour == blue_rgb, "the colours did not carry through the join");
@@ -2099,7 +2099,7 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
     CADACLYSM_TRY(no_polyline_colours, cube.edge_polyline_colours());
     EXPECT(no_polyline_colours.empty(), "an uncoloured cube has edge polyline colours");
     CADACLYSM_TRY(all_gold_edges, cube.edges_coloured({0.8, 0.6, 0.4}));
-    CADACLYSM_TRY(cube_edges, cube.edges());
+    CADACLYSM_TRY(cube_edges, cube.edge_rows());
     CADACLYSM_TRY(two_edges,
                   all_gold_edges.edges_coloured({0.2, 0.4, 1.0}, std::vector<std::uint32_t>{cube_edges[0].index, 5}));
     CADACLYSM_TRY(edge5_colour, two_edges.edge_colour(5));
@@ -2133,11 +2133,10 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
            "edge_polyline_colours did not refuse a negative tolerance");
 
     // A face: the outline as a sheet, which pushed out is the plate again.
-    CADACLYSM_TRY(xy, bs::Frame::xy());
     CADACLYSM_TRY(sheet, bs::Solid::face(outline, xy));
     CADACLYSM_TRY(pushed, sheet.extrude_faces(6));
     CADACLYSM_TRY(pushed_closed, pushed.is_watertight());
-    EXPECT(sheet.faces() == 1 && pushed.faces() == plate.faces() && pushed_closed, "the outline's face did not push out to the plate");
+    EXPECT(sheet.face_count() == 1 && pushed.face_count() == plate.face_count() && pushed_closed, "the outline's face did not push out to the plate");
 
     // Meshes borrow the solid's cache: a coarse mesh, then a fine one.
     CADACLYSM_TRY(coarse_view, rounded.mesh(0.5));
@@ -2224,15 +2223,6 @@ static Result<std::pair<bs::Solid, std::uint32_t>> solids() {
                "the move did not carry the held tessellation over");
     }
 #endif
-
-    // Workplane latches: a step on an empty workplane, and everything after it skipped.
-    bs::Workplane empty = bs::Workplane::xy();
-    empty.translate(1, 0, 0).cuboid(1, 1, 1);
-    EXPECT(empty.err() != nullptr && empty.err()->message.rfind("translate:", 0) == 0,
-           "translate on an empty workplane did not latch");
-    std::string latched = empty.err()->message;
-    auto nothing = empty.solid();
-    EXPECT(!nothing && nothing.error().message == latched, "solid() did not report the latched error");
 
     CADACLYSM_TRY_VOID(fem_kernel(rounded, sheet));
 
@@ -2344,9 +2334,9 @@ static Result<void> round_trip(bs::Solid rounded, std::uint32_t faces) {
     CADACLYSM_TRY(svg_head, read_file(svg));
     EXPECT(std::string(svg_head.begin(), svg_head.end()) == svg_text, "svg's file does not match svg_text's own text");
     bs::SvgOptions refused;
-    refused.fov = 200;
+    refused.fov = 3.5;  // radians, past 179 degrees
     Result<std::string> bad_fov = rounded.svg_text(refused);
-    EXPECT(!bad_fov, "fov = 200 was accepted");
+    EXPECT(!bad_fov, "fov = 3.5 rad was accepted");
     EXPECT(bad_fov.error().message.find("fov") != std::string::npos, "the fov refusal does not name the field");
 
     // And back into the kernel: the read body's brep, shared rather than copied, as a
@@ -2374,9 +2364,9 @@ static Result<void> round_trip(bs::Solid rounded, std::uint32_t faces) {
     if (!imported_made) return Error{"from_node: " + imported_made.error().message};
     bs::Solid imported = std::move(imported_made).value();
     back.close();
-    EXPECT(imported.faces() == faces, "from_node lost faces");
+    EXPECT(imported.face_count() == faces, "from_node lost faces");
     CADACLYSM_TRY(opened, bs::Solid::open(step));
-    EXPECT(opened.faces() == faces, "Solid::open lost faces");
+    EXPECT(opened.face_count() == faces, "Solid::open lost faces");
     EXPECT(!bs::Solid::open(step, 1), "Solid::open found a second body in a one-body file");
     std::printf("from_node: %u faces after the scene closed; open: the same\n", faces);
 

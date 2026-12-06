@@ -9,8 +9,8 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use cadaclysm_sdk::blacksmith::{
-    self, Assembly, Axis, Collider, Curve, Frame, HlrKind, HlrOptions, HlrSource, Intersection, Keep, Page, PageUnits, PairOptions, Path as Outline,
-    Profile, Selector, Solid, SolidHits, SweepPath, Sketch, Subd, SubdSolidOptions, TriangleMesh, Unit, Workplane, DEFAULT_TOLERANCE, FILLET_TOLERANCE,
+    self, Assembly, Collider, Curve, Frame, HlrKind, HlrOptions, HlrSource, Intersection, Keep, Page, PageUnits, PairOptions, Path as Outline,
+    Profile, Solid, SolidHits, SweepPath, Sketch, Subd, SubdSolidOptions, TriangleMesh, Unit, DEFAULT_TOLERANCE, FILLET_TOLERANCE, Z,
 };
 use cadaclysm_sdk::{Convention, Link, Node, OpenOptions, Scene, StateValue, SvgHidden, SvgOptions};
 
@@ -59,13 +59,18 @@ fn run() -> Result<(), String> {
         )?;
         check(scene.links().is_empty() && scene.joints().is_empty(), "the cube has links or joints")?;
     }
-    // cube.scad is a mesh with no brep in the Reader flavour and an exact box where the kernel's
+    // cube.scad is a mesh with no brep in the formats flavour and an exact box where the kernel's
     // builder is linked (`openscad-brep`, as every shipped desktop library is): the figures below
     // that only a mesh has are pinned for the first, and the other has its own.
     let cube_is_mesh = is_cube && scene.walk().all(|n| n.brep().is_none());
 
     // The mechanism facts, from mechanism.stp beside the sample this smoke was given.
     mechanism_checks(&path)?;
+    // The PMI facts, from pmi-block.stp beside it.
+    pmi_checks(&path)?;
+    if is_cube {
+        check(scene.pmi().is_empty(), "the cube has PMI")?;
+    }
 
     // The reader's own extras: a query, the diagnostics, the placements.
     let matched = scene.query("class == solid").map_err(e)?;
@@ -231,8 +236,8 @@ fn run() -> Result<(), String> {
     check(std::fs::metadata(&svg_path).is_ok_and(|m| m.len() > 0), "Scene::svg wrote an empty file")?;
     let node_svg_text = first.svg_text(&SvgOptions::default()).map_err(e)?;
     check(node_svg_text.starts_with("<svg") && node_svg_text.contains("<path"), "node SVG text did not look like an SVG wireframe")?;
-    let bad_fov = SvgOptions { fov: 200.0, ..Default::default() };
-    check(scene.svg_text(&bad_fov).is_err(), "scene svg: fov=200 was accepted")?;
+    let bad_fov = SvgOptions { fov: 3.5, ..Default::default() };
+    check(scene.svg_text(&bad_fov).is_err(), "scene svg: fov=3.5 rad was accepted")?;
     // stroke and background take colour text or a packed number, as an SvgColour.
     let named = SvgOptions { stroke: 0x00_ff00.into(), background: Some("Navy".into()), ..Default::default() };
     let named_text = scene.svg_text(&named).map_err(e)?;
@@ -243,7 +248,7 @@ fn run() -> Result<(), String> {
         scene.svg_text(&bogus).is_err_and(|err| err.to_string().starts_with("svg: background:")),
         "scene svg: background \"bogus\" was not refused naming the field",
     )?;
-    println!("svg: scene and node text, file written, fov=200 refused, colour text background");
+    println!("svg: scene and node text, file written, fov=3.5 rad refused, colour text background");
 
     check(cadaclysm_sdk::open("no/such/file.stp").is_err(), "a missing file opened")?;
     kernel(license.as_deref())?;
@@ -343,7 +348,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     let right = Profile::circle(5.0).and_then(|c| c.translate(6.0, 0.0)).map_err(e)?;
     let lenses = left.common(&right, 1e-6).map_err(e)?;
     check(lenses.len() == 1, &format!("common: two circles share {} regions, not 1", lenses.len()))?;
-    let lens_faces = Workplane::xy().extrude(&lenses[0], 1.0).and_then(|w| w.solid()).and_then(|s| s.faces()).map_err(e)?;
+    let lens_faces = Solid::extrude(&lenses[0], &Frame::xy([0.0; 3]), 1.0).and_then(|s| s.face_count()).map_err(e)?;
     check(lens_faces == 6, &format!("common: the lens extrudes to {lens_faces} faces, not 6"))?;
     let far = right.translate(100.0, 0.0).map_err(e)?;
     check(left.common(&far, 1e-6).map_err(e)?.is_empty(), "common: circles 100 apart share a region")?;
@@ -358,7 +363,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     let norm = |v: [f64; 3]| (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
     let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
     let cyl = Solid::cylinder(5.0, 3.0).map_err(e)?;
-    let rims: Vec<Curve> = cyl.edges().map_err(e)?.into_iter().filter(|edge| edge.kind == "circle").filter_map(|edge| edge.curve).collect();
+    let rims: Vec<Curve> = cyl.edge_rows().map_err(e)?.into_iter().filter(|edge| edge.kind == "circle").filter_map(|edge| edge.curve).collect();
     check(rims.len() >= 2, "edge_curve: the cylinder's rims have no curve")?;
     for c in &rims {
         let unit = (norm(c.x) - 1.0).abs() < 1e-9
@@ -378,7 +383,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
         )?;
     }
     let cube = Solid::cuboid(2.0, 4.0, 6.0).map_err(e)?;
-    let cube_edges = cube.edges().map_err(e)?;
+    let cube_edges = cube.edge_rows().map_err(e)?;
     for edge in &cube_edges {
         let c = edge.curve.as_ref().ok_or_else(|| format!("edge_curve: cuboid edge {} has no curve", edge.index))?;
         check(c.kind == "line" && c.t0 == 0.0 && c.t1 == 1.0, &format!("edge_curve: a cuboid edge reads {c:?}"))?;
@@ -391,7 +396,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     }
     let square = Profile::spline(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 3, None, true).map_err(e)?;
     let spline_loop = Solid::extrude(&square, &Frame::xy([0.0; 3]), 2.0).map_err(e)?;
-    let splines: Vec<Curve> = spline_loop.edges().map_err(e)?.into_iter().filter(|edge| edge.kind == "nurbs").filter_map(|edge| edge.curve).collect();
+    let splines: Vec<Curve> = spline_loop.edge_rows().map_err(e)?.into_iter().filter(|edge| edge.kind == "nurbs").filter_map(|edge| edge.curve).collect();
     check(!splines.is_empty(), "edge_curve: the extruded spline keeps no nurbs edge")?;
     for c in &splines {
         check(
@@ -415,7 +420,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     let pipe_b = Solid::cylinder(1.0, 6.0).map_err(e)?.rotate(&[[0.0, 0.0, 3.0], [1.0, 0.0, 0.0]], std::f64::consts::FRAC_PI_2).map_err(e)?;
     let found: Intersection = pipe_a.intersect(&pipe_b, tol).map_err(e)?;
     check(found.chains.len() >= 2 && found.overlaps.is_empty(), &format!("intersect: the crossed pipes read {found:?}"))?;
-    let (faces_a, faces_b) = (pipe_a.faces().map_err(e)?, pipe_b.faces().map_err(e)?);
+    let (faces_a, faces_b) = (pipe_a.face_count().map_err(e)?, pipe_b.face_count().map_err(e)?);
     let mut ellipses = 0;
     for c in &found.chains {
         check(c.faces.0 < faces_a && c.faces.1 < faces_b && c.points.len() >= 2, &format!("intersect: a chain reads {c:?}"))?;
@@ -450,7 +455,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     let tube = Solid::sweep_open(&Profile::rect(0.2, 5.0).map_err(e)?, &square, &path).map_err(e)?;
     let crossed = tube.self_intersections(tol).map_err(e)?;
     check(!crossed.chains.is_empty(), "self_intersections: the tube passes through itself at (7, 0)")?;
-    let tube_faces = tube.faces().map_err(e)?;
+    let tube_faces = tube.face_count().map_err(e)?;
     for c in &crossed.chains {
         check(c.faces.0 != c.faces.1 && c.faces.0 < tube_faces && c.faces.1 < tube_faces, &format!("self_intersections: a chain reads {c:?}"))?;
         check(c.curve.as_ref().is_some_and(|curve| curve.kind == "line"), &format!("self_intersections: two planar walls cross in a line: {c:?}"))?;
@@ -544,7 +549,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     )?;
     check((hit.depth - 2.0).abs() < 1e-9, &format!("collider: the hit's depth is not exactly 2: {hit:?}"))?;
     let overlap_solid = hit.solid().map_err(e)?;
-    check(overlap_solid.faces().map_err(e)? > 0, "collider: the hit's rebuilt solid has no faces")?;
+    check(overlap_solid.face_count().map_err(e)? > 0, "collider: the hit's rebuilt solid has no faces")?;
     let stats = collider.stats().map_err(e)?;
     check(stats.considered == 3, &format!("collider: the stats do not consider all three pairs: {stats:?}"))?;
     match Collider::new(&[&part_a, &part_b, &part_c], DEFAULT_TOLERANCE, Some(&[0, 1]), &[]) {
@@ -591,19 +596,14 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     println!("solid hits: {} hits, {} pieces; the middle {:?}", found.hits.len(), found.pieces.len(), spots[1]);
 
     let outline = Profile::rect(80.0, 40.0).map_err(e)?.with_hole(&Profile::circle(4.0).map_err(e)?).map_err(e)?;
-    let plate = Workplane::xy().extrude(&outline, 6.0).map_err(e)?.solid().map_err(e)?;
-    // The chain borrows the plate, which stays the caller's to join the pin to.
-    let pin = Workplane::from_solid(&plate)
-        .faces(&Selector::Max(Axis::Z))
-        .and_then(|w| w.on_face())
-        .and_then(|w| w.cylinder(5.0, 10.0))
-        .and_then(|w| w.solid())
-        .map_err(e)?;
+    let plate = Solid::extrude(&outline, &Frame::xy([0.0; 3]), 6.0).map_err(e)?;
+    let top = plate.face_frame(plate.faces().planar().facing(Z).max(Z)).map_err(e)?;
+    let pin = Solid::cylinder(5.0, 10.0).and_then(|c| c.place(&top)).map_err(e)?;
     let part = plate.join(&pin, DEFAULT_TOLERANCE).map_err(e)?;
 
     // The plate's own corners: vertical lines between planes.
     let mut corners = Vec::new();
-    for edge in part.edges().map_err(e)? {
+    for edge in part.edge_rows().map_err(e)? {
         let vertical = edge.direction().is_some_and(|d| d[2].abs() > 0.99);
         let planes = edge.faces.iter().try_fold(true, |all, &f| Ok::<_, cadaclysm_sdk::Error>(all && part.face_kind(f)? == "plane"));
         if vertical && planes.map_err(e)? {
@@ -611,7 +611,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
         }
     }
     let mut rounded = part.fillet(&corners, 1.0, FILLET_TOLERANCE).map_err(e)?;
-    let faces = rounded.faces().map_err(e)?;
+    let faces = rounded.face_count().map_err(e)?;
     let watertight = rounded.is_watertight(DEFAULT_TOLERANCE).map_err(e)?;
     let shape = rounded.manifold().map_err(e)?;
     println!("faces={faces} watertight={watertight} manifold={shape:?}");
@@ -630,7 +630,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     let gold = plate.coloured([0.8, 0.6, 0.4], None).map_err(e)?;
     let blue = pin.coloured(blacksmith::rgb("#3366ff").map_err(e)?, None).map_err(e)?;
     let coloured = gold.join(&blue, DEFAULT_TOLERANCE).map_err(e)?;
-    let top = coloured.select_face(&Selector::Max(Axis::Z)).map_err(e)?;
+    let top = coloured.faces().max(Z).one().map_err(e)?;
     let part_colour = coloured.colour().map_err(e)?;
     let top_colour = coloured.face_colour(top).map_err(e)?;
     println!("colour={part_colour:?} pin top={top_colour:?}");
@@ -643,7 +643,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     // Edge colour: the plate's edges gold, edge 0 blue -- an edge's own colour wins over
     // the all-edges one, and a plain read-back tells "no colour" from "a coloured edge".
     let plate_gold_edges = plate.edges_coloured([0.8, 0.6, 0.4], None).map_err(e)?;
-    let mut plate_edges = plate_gold_edges.edges_coloured([0.2, 0.4, 1.0], Some(&[0])).map_err(e)?;
+    let mut plate_edges = plate_gold_edges.edges_coloured([0.2, 0.4, 1.0], Some([0u32].into())).map_err(e)?;
     let edge0 = plate_edges.edge_colour(0).map_err(e)?;
     let edge1 = plate_edges.edge_colour(1).map_err(e)?;
     println!("edge0={edge0:?} edge1={edge1:?}");
@@ -655,15 +655,15 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     check(profile_colour == Some([0.8, 0.6, 0.4]), "the profile did not keep its own colour")?;
     check(plate.edge_colour(0).map_err(e)?.is_none(), "plate itself should not have gained an edge colour")?;
     // An empty edge list colours no edge -- only a null list (`None`) colours every edge.
-    let none_coloured = Solid::cuboid(1.0, 1.0, 1.0).map_err(e)?.edges_coloured([0.8, 0.6, 0.4], Some(&[])).map_err(e)?;
+    let none_coloured = Solid::cuboid(1.0, 1.0, 1.0).map_err(e)?.edges_coloured([0.8, 0.6, 0.4], Some(Vec::new().into())).map_err(e)?;
     check(none_coloured.edge_colour(0).map_err(e)?.is_none(), "an empty edge list coloured edge 0")?;
 
     // A face: the outline as a sheet, which pushed out is the plate again.
     let sheet = Solid::face(&outline, &Frame::xy([0.0; 3])).map_err(e)?;
     let pushed = sheet.extrude_faces(6.0).map_err(e)?;
     check(
-        sheet.faces().map_err(e)? == 1
-            && pushed.faces().map_err(e)? == plate.faces().map_err(e)?
+        sheet.face_count().map_err(e)? == 1
+            && pushed.face_count().map_err(e)? == plate.face_count().map_err(e)?
             && pushed.is_watertight(DEFAULT_TOLERANCE).map_err(e)?,
         "the outline's face did not push out to the plate",
     )?;
@@ -717,7 +717,12 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
         "subd: a cuboid cage did not convert to a closed solid of volume",
     )?;
     check(
-        cube_report.regular == 0 && cube_report.refined == 24 && cube_report.deviation <= 1e-4 && cube_report.g1_angle_deg <= 0.1,
+        cube_report.regular == 0
+            && cube_report.refined == 24
+            && cube_report.deviation <= 1e-4
+            && cube_report.g1_angle <= 0.1f64.to_radians()
+            && (cube_report.faces, cube_report.packed_faces) == (6, 6)
+            && cube_solid.face_count().map_err(e)? == 6,
         &format!("subd: the cuboid's report is not the documented one: {cube_report:?}"),
     )?;
     let piped = cage.extrude(&[1], 0.5).and_then(|c| c.inset(&[1], 0.25, false)).map_err(e)?;
@@ -745,11 +750,11 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     // conflict refused with the ids it clashes with (S2).
     {
         let plate = Sketch::new().map_err(e)?;
-        let (corners, sides) = plate.add_rect([0.0, 0.0], [40.0, 30.0]).map_err(e)?;
+        let (corners, sides) = plate.add_rect_at([0.0, 0.0], [40.0, 30.0]).map_err(e)?;
         plate.fix(corners[0]).map_err(e)?;
         let width = plate.length(sides[0], 60.0, true).map_err(e)?;
         plate.length(sides[1], 30.0, true).map_err(e)?;
-        let hole = plate.add_circle(plate.add_point(30.0, 15.0).map_err(e)?, 5.0).map_err(e)?;
+        let (_, hole) = plate.add_circle_at([30.0, 15.0], 5.0).map_err(e)?;
         plate.radius_of(hole, 5.0, true).map_err(e)?;
         let solved = plate.solve().map_err(e)?;
         check(solved.converged() && solved.ids.is_empty(), &format!("sketch: the plate solved as {solved:?}"))?;
@@ -817,9 +822,9 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     let solid_svg_path = std::env::temp_dir().join("cadaclysm-smoke-rust-solid.svg");
     rounded.svg(&solid_svg_path, &SvgOptions::default()).map_err(e)?;
     check(std::fs::metadata(&solid_svg_path).is_ok_and(|m| m.len() > 0), "Solid::svg wrote an empty file")?;
-    let bad_fov = SvgOptions { fov: 200.0, ..Default::default() };
-    check(rounded.svg_text(&bad_fov).is_err(), "blacksmith svg: fov=200 was accepted")?;
-    println!("blacksmith svg: solid text, file written, fov=200 refused");
+    let bad_fov = SvgOptions { fov: 3.5, ..Default::default() };
+    check(rounded.svg_text(&bad_fov).is_err(), "blacksmith svg: fov=3.5 rad was accepted")?;
+    println!("blacksmith svg: solid text, file written, fov=3.5 rad refused");
 
     // A profile's own plane, top by default -- pinned against an explicit iso call, not
     // just checked non-empty, so a silently-iso default would fail this.
@@ -861,9 +866,9 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     check(read.is_closed && read.faces == 15, &format!("the read body is not the closed manifold written: {read:?}"))?;
     let imported = Solid::from_node(&body, true).map_err(|err| format!("from_node: {err}"))?;
     drop(back);
-    check(imported.faces().map_err(e)? == faces, "from_node lost faces")?;
+    check(imported.face_count().map_err(e)? == faces, "from_node lost faces")?;
     let opened = Solid::open(&step, None).map_err(|err| format!("open: {err}"))?;
-    check(opened.faces().map_err(e)? == faces, "Solid::open lost faces")?;
+    check(opened.face_count().map_err(e)? == faces, "Solid::open lost faces")?;
     check(Solid::open(&step, Some(1)).is_err(), "Solid::open found a second body in a one-body file")?;
     println!("from_node: {faces} faces after the scene closed; open: the same");
 
@@ -911,21 +916,21 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
 
 fn sheet_verbs(plate: &Solid) -> Result<(), String> {
     let e = |e: cadaclysm_sdk::Error| format!("sheet verbs: {e}");
-    let count = |s: &Solid| s.faces().map_err(e);
+    let count = |s: &Solid| s.face_count().map_err(e);
     let xy = Frame::xy([0.0; 3]);
     let square = Profile::rect(20.0, 20.0).map_err(e)?;
     let sheet = Solid::face(&square, &xy).map_err(e)?;
     let peg = Solid::extrude(&Profile::circle(4.0).map_err(e)?, &Frame::xy([0.0, 0.0, -6.0]), 12.0).map_err(e)?;
     let holed = sheet.trim(&peg, Keep::Outside, DEFAULT_TOLERANCE).map_err(e)?;
     let disc = sheet.trim(&peg, Keep::Inside, DEFAULT_TOLERANCE).map_err(e)?;
-    let top = plate.select_face(&Selector::Max(Axis::Z)).map_err(e)?;
+    let top = plate.faces().max(Z).one().map_err(e)?;
     let lid = plate.face_sheet(top).map_err(e)?;
-    let walls = plate.drop_faces(&[0, 1]).map_err(e)?;
+    let walls = plate.drop_faces([0, 1]).map_err(e)?;
     let slab = Solid::extrude(&square.round(2.0, None, false).map_err(e)?, &xy, 1.0).map_err(e)?;
     let wave = Outline::begin([0.0, 0.0]).and_then(|p| p.bezier_to([20.0, 0.0], [20.0, 20.0], [40.0, 10.0])).and_then(|p| p.end_open()).map_err(e)?;
     let along = SweepPath::along(&wave, &xy, 0.01, true).map_err(e)?;
     let tube = Solid::sweep(&Profile::circle(1.0).map_err(e)?, &Frame::yz([0.0; 3]), &along).map_err(e)?;
-    let on_plane = Workplane::xy().face(&square).and_then(|w| w.solid()).map_err(e)?;
+    let on_plane = Solid::face(&square, &xy).map_err(e)?;
     check(
         count(&sheet)? == 1
             && count(&holed)? >= 1
@@ -963,7 +968,7 @@ fn sheet_verbs(plate: &Solid) -> Result<(), String> {
     // Text: an `i` is two shapes and an `o` one; the `o` extrudes to a watertight ring with spline edges.
     let word = Profile::text("io", 10.0, "", "left", "baseline", 1.0, "ltr", None).map_err(e)?;
     let text_ring = Solid::extrude(&word[2], &xy, 2.0).map_err(e)?;
-    let spline = text_ring.edges().map_err(e)?.iter().any(|edge| edge.kind == "nurbs");
+    let spline = text_ring.edge_rows().map_err(e)?.iter().any(|edge| edge.kind == "nurbs");
     check(word.len() == 3 && spline && text_ring.is_watertight(DEFAULT_TOLERANCE).map_err(e)?, "text: not three shapes with a spline-edged ring")?;
 
     // A reflector: the parabola from rim to rim, closed and revolved -- watertight.
@@ -1024,13 +1029,68 @@ fn frames() -> Result<(), String> {
     let boss = Solid::extrude(&Profile::circle(6.0).map_err(e)?, &Frame::at([10.0, 0.0, 0.0], [1.0, 1.0, 0.0], None).map_err(e)?, 4.0)
         .map_err(e)?;
     check(boss.is_watertight(DEFAULT_TOLERANCE).map_err(e)?, "a boss on a slanted frame leaks")?;
-    let face = lid.select_face(&Selector::Max(Axis::Z)).map_err(e)?;
+    let face = lid.faces().max(Z).one().map_err(e)?;
     let on_top = lid.face_frame(face).map_err(e)?;
     check(on_top.z() == [0.0, 0.0, 1.0] && (on_top.origin()[2] - 22.0).abs() < 1e-9, "the lid's top frame is wrong")?;
     check(
         Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]).is_err(),
         "a left-handed frame was accepted",
     )?;
+    Ok(())
+}
+
+/// The PMI facts, identical in every language: `pmi-block.stp` is a 20 mm block whose bottom
+/// is B-rep face 0 and top face 1 -- datum A on the bottom, flatness 0.05 on the top drawn as
+/// one five-point frame at z = 12, and the linear distance 20 ±0.1 from the bottom (side 0) to
+/// the top (side 1). It sits beside whatever sample this smoke was given.
+fn pmi_checks(sample_path: &str) -> Result<(), String> {
+    let e = |e: cadaclysm_sdk::Error| e.to_string();
+    let samples = Path::new(sample_path).parent().unwrap_or_else(|| Path::new("."));
+    let block = cadaclysm_sdk::open(samples.join("pmi-block.stp")).map_err(e)?;
+    let pmi = block.pmi();
+    check(pmi.len() == 3, &format!("pmi: pmi-block.stp has {} items, not 3", pmi.len()))?;
+    let (datum, flatness, distance) = (&pmi[0], &pmi[1], &pmi[2]);
+    let node = datum.targets.first().ok_or("pmi: datum A has no target")?.node;
+    check(block.node(node).is_some(), "pmi: the targets' node is no node of the scene")?;
+    let face = |index: u32, side: u32| cadaclysm_sdk::PmiTarget { node, element: "face", index, side };
+    let near = |v: Option<f64>, want: f64| v.is_some_and(|v| (v - want).abs() < 1e-12);
+    check(
+        datum.index == 0
+            && datum.kind == "datum"
+            && datum.label == "A"
+            && datum.callout == "A"
+            && datum.type_name.is_empty()
+            && datum.value.is_none()
+            && datum.polylines.is_empty()
+            && datum.targets == [face(0, 0)],
+        &format!("pmi: datum A reads {datum:?}"),
+    )?;
+    check(
+        flatness.kind == "tolerance"
+            && flatness.type_name == "flatness"
+            && flatness.name == "Flatness.1"
+            && near(flatness.value, 0.05)
+            && flatness.callout == "\u{23e5} 0.05"
+            && flatness.modifiers.is_empty()
+            && flatness.datums.is_empty()
+            && flatness.lower.is_none()
+            && flatness.fit.is_empty()
+            && flatness.targets == [face(1, 0)],
+        &format!("pmi: the flatness reads {flatness:?}"),
+    )?;
+    let frame = vec![vec![[-10.0, -10.0, 12.0], [0.0, -10.0, 12.0], [0.0, -5.0, 12.0], [-10.0, -5.0, 12.0], [-10.0, -10.0, 12.0]]];
+    check(flatness.polylines == frame, &format!("pmi: the flatness's frame is {:?}", flatness.polylines))?;
+    check(
+        distance.kind == "dimension"
+            && distance.type_name == "linear_distance"
+            && distance.value == Some(20.0)
+            && near(distance.lower, -0.1)
+            && near(distance.upper, 0.1)
+            && distance.callout == "20 \u{b1}0.1"
+            && distance.targets == [face(0, 0), face(1, 1)],
+        &format!("pmi: the distance reads {distance:?}"),
+    )?;
+    println!("pmi: {}", pmi.iter().map(|p| p.callout.as_str()).collect::<Vec<_>>().join(" | "));
     Ok(())
 }
 
@@ -1533,7 +1593,7 @@ fn mechanisms() -> Result<(), String> {
         (
             Box::new(|| arm.pair("back", "orbital", &xy0, &PairOptions::default())),
             "pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, \
-             spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)",
+             spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)",
         ),
         (Box::new(|| arm.pair("back", "screw", &xy0, &PairOptions::default())), "pair: a screw needs a non-zero pitch"),
         (
@@ -1972,8 +2032,8 @@ fn fem_reader(scene: &Scene, is_cube: bool, path: &str) -> Result<(), String> {
         "fem: the cube's own mesh is not watertight with both censuses empty and no crossings",
     )?;
     check(
-        mesh.min_angle() > 0.0 && mesh.min_angle() <= 60.0 && (mesh.worst_triangle() as usize) < triangles.len() && mesh.longest_edge() > 0.0,
-        &format!("fem: the quality figures read {} deg, triangle {}, longest {}", mesh.min_angle(), mesh.worst_triangle(), mesh.longest_edge()),
+        mesh.min_angle() > 0.0 && mesh.min_angle() <= std::f64::consts::FRAC_PI_3 + 1e-12 && (mesh.worst_triangle() as usize) < triangles.len() && mesh.longest_edge() > 0.0,
+        &format!("fem: the quality figures read {} rad, triangle {}, longest {}", mesh.min_angle(), mesh.worst_triangle(), mesh.longest_edge()),
     )?;
     if is_cube {
         check(nodes.len() == 8 && triangles.len() == 12, &format!("fem: the cube meshed to {} nodes, {} triangles", nodes.len(), triangles.len()))?;
@@ -2334,7 +2394,7 @@ fn rhino3dm_checks() -> Result<(), String> {
     const MAGIC: &[u8] = b"3D Geometry File Format ";
     let boxed = |s: &Solid, what: &str| -> Result<(), String> {
         let volume = s.mass(0.0).map_err(e)?.volume;
-        let faces = s.faces().map_err(e)?;
+        let faces = s.face_count().map_err(e)?;
         check(faces == 6 && (volume - 6000.0).abs() <= 6e-6, &format!("3dm: {what} reads back as {faces} faces, volume {volume}"))
     };
     let brick = Solid::cuboid(10.0, 20.0, 30.0).map_err(e)?;
@@ -2354,7 +2414,7 @@ fn rhino3dm_checks() -> Result<(), String> {
 
         let moved = Solid::cylinder(4.0, 10.0).map_err(e)?.translate(40.0, 0.0, 0.0).map_err(e)?;
         blacksmith::write_3dm(&out, &[&brick, &moved], Unit::Metre).map_err(e)?;
-        let faces = Solid::open_all(&out).map_err(e)?.iter().map(|s| s.faces()).collect::<Result<Vec<_>, _>>().map_err(e)?;
+        let faces = Solid::open_all(&out).map_err(e)?.iter().map(|s| s.face_count()).collect::<Result<Vec<_>, _>>().map_err(e)?;
         check(faces == vec![6, 3], &format!("3dm: two solids read back with faces {faces:?}"))?;
         check(blacksmith::rhino3dm_bytes(&[&brick, &moved], Unit::Inch).map_err(e)?.starts_with(MAGIC), "3dm: the module bytes are not an openNURBS file")?;
 
@@ -2368,7 +2428,7 @@ fn rhino3dm_checks() -> Result<(), String> {
         check(rig.rhino3dm_bytes(Unit::Millimetre).map_err(e)?.starts_with(MAGIC), "3dm: the assembly bytes are not an openNURBS file")?;
         rig.write_3dm(&out, Unit::Millimetre).map_err(e)?;
         let placed = Solid::open_all(&out).map_err(e)?;
-        let boxes = placed.iter().all(|s| s.faces().ok() == Some(6));
+        let boxes = placed.iter().all(|s| s.face_count().ok() == Some(6));
         check(placed.len() == 3 && boxes, &format!("3dm: the assembly reads back as {} solids", placed.len()))?;
         Ok(())
     })();
@@ -2440,8 +2500,8 @@ fn drawings() -> Result<(), String> {
     let volume = Solid::extrude(&outline[0], &xy, 1.0).and_then(|s| s.mass(0.0)).map_err(e)?.volume;
     check((volume - (1200.0 - 25.0 * std::f64::consts::PI)).abs() < 1e-2, &format!("projected_outline: the hole is not a hole ({volume})"))?;
 
-    let el = (1.0f64 / 2f64.sqrt()).atan().to_degrees();
-    let words = |hidden| SvgOptions { azimuth: Some(45.0), elevation: Some(el), hidden, ..SvgOptions::default() };
+    let el = (1.0f64 / 2f64.sqrt()).atan();
+    let words = |hidden| SvgOptions { azimuth: Some(std::f64::consts::FRAC_PI_4), elevation: Some(el), hidden, ..SvgOptions::default() };
     let removed = cube.svg_text(&words(SvgHidden::Removed)).map_err(e)?;
     check(removed.contains("<g id=\"solid-0\"") && !removed.contains("solid-0-hidden"), "svg: hidden removed draws no hidden group")?;
     let dashed = cube.svg_text(&words(SvgHidden::Dashed)).map_err(e)?;

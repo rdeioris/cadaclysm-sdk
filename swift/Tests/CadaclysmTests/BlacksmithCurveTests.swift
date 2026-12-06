@@ -68,7 +68,7 @@ final class BlacksmithCurveTests: XCTestCase {
         XCTAssertEqual(again.count, flat.count)
         for (g, w) in zip(again, flat) { XCTAssertEqual(g, w, accuracy: 1e-9) }
         let cylinder = try Solid.extrude(try Profile.fromBeziers(flat), try Frame.xy(), 1)
-        for i in 0..<(try cylinder.faces) {
+        for i in 0..<(try cylinder.faceCount) {
             let kind = try cylinder.faceKind(i)
             XCTAssertTrue(kind == "cylinder" || kind == "plane", kind)
         }

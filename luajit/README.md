@@ -8,7 +8,7 @@ The same object model as the Python module, name for name.
 | File | What it is |
 | --- | --- |
 | `cadaclysm.lua` | The reader: `Scene`, `Node`, `Placement`, `Mesh`, `Polylines`, `Surfaces`, `Brep` ... |
-| `cadaclysm_blacksmith.lua` | The kernel: `Profile`, `Path`, `Workplane`, `Solid`, `Frame`, `Selector` ... |
+| `cadaclysm_blacksmith.lua` | The kernel: `Profile`, `Path`, `Solid`, `Frame`, `Query` ... |
 | `cadaclysm_cdef.lua`, `cadaclysm_blacksmith_cdef.lua` | The C headers as `ffi.cdef` text, **generated** by `gen_cdef.py` (in the repository); do not edit |
 | `cadaclysm_love.lua` | LÖVE helper: meshes into `love.graphics` meshes, a lit 3D pass, 2D line work in one draw call |
 | `cadaclysm_lovr.lua` | LÖVR helper: meshes and edges into LÖVR meshes, a lit shader, a camera, a table-top placement |
@@ -29,7 +29,7 @@ scene:close()
 
 local bs = require("cadaclysm_blacksmith")
 local part = bs.Solid.cuboid(20, 20, 20)
-part = part:fillet(part.edges, 2)
+part = part:fillet(part.edge_rows, 2)
 part:step("box.stp")
 ```
 
@@ -48,7 +48,7 @@ lists every call.
 
 ```lua
 local view = require("cadaclysm_view")
-view.use_wgpu()                    -- the GPU window; the terminal is the default
+view.use_wgpu()                    -- the GPU window (the default on Windows; the terminal elsewhere)
 part:show()                        -- blocks until the window is closed
 local camera = scene:view({ view = "top" })
 local v = view.View.offscreen(800, 600)
@@ -75,7 +75,7 @@ m:seek_move(m:info().moves)        -- m:set_colour_by("tool"), m:set_overlays(pa
 ## Notes
 
 - **Fields, not calls.** What Python spells as a property is a field here
-  (`node.name`, `bounds.size`, `solid.faces`); what Python calls is a method
+  (`node.name`, `bounds.size`, `solid.face_count`); what Python calls is a method
   (`scene:query(filter)`, `solid:fillet(edges, 2)`). `Path.end` is `path:end_()`,
   `end` being a Lua keyword.
 - **Borrowed memory.** Mesh and polyline pointers point into the scene; views keep

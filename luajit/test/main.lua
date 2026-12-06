@@ -115,7 +115,7 @@ function t.fixture(rel)
 end
 
 -- A flavour of the single library that leaves a call out (the writers and parts in the
--- kernel and kernel-reader flavours, the node API in the kernel flavour) raises the
+-- kernel flavour, the node API in the kernel flavour) raises the
 -- flavour's own message from it. A case that reaches such a call is skipped, naming the
 -- call; any other failure, on any library, stays a failure. On the full flavour and the
 -- separate libraries no call raises it, and nothing here changes a result.
@@ -136,7 +136,7 @@ end
 -- ---- run ---------------------------------------------------------------------------
 
 local files = {}
-for _, name in ipairs({ "reader_test", "blacksmith_test", "document_test", "view_test", "finalize_test" }) do
+for _, name in ipairs({ "reader_test", "blacksmith_test", "document_test", "query_test", "view_test", "finalize_test" }) do
   local f = io.open(here .. "/" .. name .. ".lua", "rb")
   if f then
     f:close()

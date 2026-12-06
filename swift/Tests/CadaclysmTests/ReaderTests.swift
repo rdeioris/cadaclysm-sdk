@@ -426,11 +426,11 @@ final class ReaderTests: XCTestCase {
         }
 
         // Refusals surface as the library's own words, thrown as a CadaclysmError.
-        XCTAssertThrowsError(try scene.svgText(SvgOptions(fov: 200))) { error in
+        XCTAssertThrowsError(try scene.svgText(SvgOptions(fov: 3.5))) { error in
             XCTAssertTrue((error as? CadaclysmError)?.message.contains("fov") ?? false)
         }
         XCTAssertThrowsError(try scene.svgText(SvgOptions(margin: -1)))
-        XCTAssertThrowsError(try node.svgText(SvgOptions(fov: 200)))
+        XCTAssertThrowsError(try node.svgText(SvgOptions(fov: 3.5)))
     }
 
     /// The escape hatch native libraries take (cadaclysm_render_add_scene): the live handle
@@ -764,6 +764,52 @@ final class ReaderTests: XCTestCase {
         XCTAssertFalse(bracket.isMeshed)
         XCTAssertEqual(scene.realizeMeshes(skipSurfaced: false), 3)
         XCTAssertTrue(bracket.isMeshed)
+    }
+
+    /// The PMI facts, identical in every language: samples/pmi-block.stp is a 20 mm block whose
+    /// bottom is B-rep face 0 and top face 1 -- datum A on the bottom, flatness 0.05 on the top
+    /// drawn as one five-point frame at z = 12, and the linear distance 20 ±0.1 from the bottom
+    /// (side 0) to the top (side 1). The cube carries none.
+    func testPmiReadsTheBlockItemByItem() throws {
+        let scene = try Cadaclysm.open(try sample("samples/pmi-block.stp"))
+        defer { scene.close() }
+        let pmi = scene.pmi
+        XCTAssertEqual(pmi.count, 3)
+        guard pmi.count == 3, let node = pmi[0].targets.first?.node else { return XCTFail("pmi: \(pmi)") }
+        XCTAssertLessThan(node, scene.nodes.count)
+        func face(_ index: Int, _ side: Int) -> PmiTarget { PmiTarget(node: node, element: "face", index: index, side: side) }
+        let (datum, flatness, distance) = (pmi[0], pmi[1], pmi[2])
+        XCTAssertEqual(datum.index, 0)
+        XCTAssertEqual(datum.kind, "datum")
+        XCTAssertEqual(datum.label, "A")
+        XCTAssertEqual(datum.callout, "A")
+        XCTAssertEqual(datum.type, "")
+        XCTAssertNil(datum.value)
+        XCTAssertTrue(datum.polylines.isEmpty)
+        XCTAssertEqual(datum.targets, [face(0, 0)])
+        XCTAssertEqual(flatness.kind, "tolerance")
+        XCTAssertEqual(flatness.type, "flatness")
+        XCTAssertEqual(flatness.name, "Flatness.1")
+        XCTAssertEqual(flatness.value ?? .nan, 0.05, accuracy: 1e-12)
+        XCTAssertEqual(flatness.callout, "\u{23E5} 0.05")
+        XCTAssertEqual(flatness.modifiers, [])
+        XCTAssertEqual(flatness.datums, [])
+        XCTAssertNil(flatness.lower)
+        XCTAssertEqual(flatness.fit, "")
+        XCTAssertEqual(flatness.targets, [face(1, 0)])
+        XCTAssertEqual(flatness.polylines, [[SIMD3(-10, -10, 12), SIMD3(0, -10, 12), SIMD3(0, -5, 12), SIMD3(-10, -5, 12), SIMD3(-10, -10, 12)]])
+        XCTAssertEqual(distance.kind, "dimension")
+        XCTAssertEqual(distance.type, "linear_distance")
+        XCTAssertEqual(distance.value, 20)
+        XCTAssertEqual(distance.lower ?? .nan, -0.1, accuracy: 1e-12)
+        XCTAssertEqual(distance.upper ?? .nan, 0.1, accuracy: 1e-12)
+        XCTAssertEqual(distance.callout, "20 \u{B1}0.1")
+        XCTAssertEqual(distance.targets, [face(0, 0), face(1, 1)])
+
+        let plain = try Cadaclysm.open(try sample(cube))
+        defer { plain.close() }
+        XCTAssertTrue(plain.pmi.isEmpty)
+        XCTAssertTrue(plain.pmiViews.isEmpty)
     }
 
     /// The mechanism facts, identical in every language: two links `base` and `arm`, each
@@ -1281,7 +1327,7 @@ final class ReaderTests: XCTestCase {
         XCTAssertEqual(try mesh.foldedEdges.count, 0)
         XCTAssertEqual(try mesh.crossings.count, 0)
         XCTAssertGreaterThan(mesh.minAngle, 0)
-        XCTAssertLessThanOrEqual(mesh.minAngle, 60)
+        XCTAssertLessThanOrEqual(mesh.minAngle, .pi / 3 + 1e-12)
         XCTAssertLessThan(mesh.worstTriangle, 12)
         // The cube is 20 a side, so a face diagonal is the longest edge any triangle of it has.
         XCTAssertEqual(mesh.longestEdge, 20 * 2.0.squareRoot(), accuracy: 1e-9)

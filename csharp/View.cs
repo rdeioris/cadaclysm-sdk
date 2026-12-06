@@ -1,4 +1,5 @@
-// Drawing through cadaclysm_view.h: the terminal by default, the GPU window with
+// Drawing through cadaclysm_view.h: by default the GPU window on Windows (where its library is
+// found, else the terminal) and the terminal elsewhere (else the GPU window); the GPU window with
 // ViewLibrary.UseWgpu(), a host's window with View.InWindow, or offscreen with View.Offscreen.
 //
 //     ViewLibrary.UseWgpu();
@@ -24,6 +25,8 @@ namespace Cadaclysm.Views;
 public sealed class ViewException : Exception
 {
     public ViewException(string message) : base(message) { }
+    /// <summary>Where the search looked, when it found no library (the default's fallback); else null.</summary>
+    internal string? Searched { get; init; }
 }
 
 // ---- the ABI's structs, one field per line (tests/bindings.rs reads them) ------------------
@@ -73,6 +76,8 @@ internal unsafe struct RawViewPick
     public int ViewportLabel;
     public uint Segment;
     public float DistancePx;
+    public uint HasT;
+    public double T;
 }
 
 /// <summary>CadaclysmViewEventPick: the pick inside an input event, CadaclysmViewPick as 1.26 laid the
@@ -132,16 +137,25 @@ internal unsafe struct RawClipPlane
     public fixed float OutlineColour[3];
     public float OutlineWidth;
     public uint Reserved;
+    // 1.40: the cap's opacity (0 read as 1).
+    public float CapAlpha;
+    public uint Reserved140;
 }
 
 /// <summary>A clip plane as <see cref="View.ClipPlane(uint)"/> answers it (view ABI 1.31): what lies on the side
 /// `Normal` (unit length) points to is hidden; `Cap` (3 numbers in 0..1, or null) fills the cut of every body and
-/// `Hatch` (likewise, only with a cap) lines it at `HatchAngle` degrees from the plane's first axis, `HatchSpacing`
+/// `Hatch` (likewise, only with a cap) lines it at `HatchAngle` radians from the plane's first axis (π/4 by default), `HatchSpacing`
 /// apart in model units (0: automatic, a fiftieth of the scene's size), `HatchWidth` points wide -- the defaults
 /// where there is no hatch. 1.32: `Outline` (3 numbers in 0..1, or null) draws the cut as a line `OutlineWidth`
-/// points wide (1 where there is no outline).</summary>
+/// points wide (1 where there is no outline). 1.40: `CapAlpha` (0..1) the cap's opacity, below 1 a screen-door
+/// translucent cap, the cut body's inside showing through it (1 for an opaque cap or none).</summary>
 public readonly record struct ClipPlane(double[] Point, double[] Normal, float[]? Cap = null, float[]? Hatch = null,
-    float HatchAngle = 45f, float HatchSpacing = 0f, float HatchWidth = 1f, float[]? Outline = null, float OutlineWidth = 1f);
+    float HatchAngle = 0.785398163f /* 45 degrees */, float HatchSpacing = 0f, float HatchWidth = 1f, float[]? Outline = null, float OutlineWidth = 1f,
+    float CapAlpha = 1f);
+
+/// <summary>A viewport's camera in <see cref="View.SetCamera"/>'s words (view ABI 1.40): its eye and what it looks at
+/// (3 numbers each, world) and its screen up (3 numbers, unit).</summary>
+public sealed record CameraLook(double[] Eye, double[] Target, float[] Up);
 
 /// <summary>How a clip set's planes combine (CADACLYSM_VIEW_CLIP_*, view ABI 1.32): Intersection (the default) draws
 /// where every plane keeps, Cutaway hides only where every plane hides; Inherit is a viewport's: no set of its own,
@@ -256,6 +270,26 @@ internal struct RawViewMesh
     public IntPtr Edges;
     public uint EdgeCount;
     public IntPtr Rgb;
+}
+
+/// <summary>CadaclysmViewDecal (1.40): 152 bytes on a 64-bit target, the C layout's padding
+/// after Size and Repeat included.</summary>
+internal unsafe struct RawViewDecal
+{
+    public uint Size;
+    public IntPtr Image;
+    public uint ImageLen;
+    public uint Projection;
+    public fixed double Centre[3];
+    public fixed double Right[3];
+    public fixed double Up[3];
+    public double Width;
+    public double Height;
+    public double Depth;
+    public uint Mode;
+    public fixed float Repeat[2];
+    public IntPtr Faces;
+    public uint FaceCount;
 }
 
 internal unsafe struct RawViewImage
@@ -404,6 +438,9 @@ internal unsafe struct RawViewInputEvent
     public uint SnapGuideCount;
     public uint Pad1;
     public fixed double SnapGuides[12];
+    public uint PickHasT;
+    public uint Pad2;
+    public double PickT;
 }
 
 // 1.10, bound only: nothing in this file fills one yet (C#'s viewport-camera API comes later).
@@ -477,6 +514,10 @@ internal static unsafe class ViewNative
     [DllImport(Lib)] internal static extern uint cadaclysm_view_show(ViewHandle view, SceneHandle scene);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_remove(ViewHandle view, uint item);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_item_count(ViewHandle view);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_items(ViewHandle view, uint* output, uint capacity);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_grid_style(ViewHandle view, uint axes, double step, double extent, uint fit);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_set_surfaces(ViewHandle view, uint surfaces);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_surfaces(ViewHandle view);
@@ -537,6 +578,8 @@ internal static unsafe class ViewNative
     [DllImport(Lib)] internal static extern uint cadaclysm_view_show_lines(ViewHandle view, float* segments, uint segmentCount, float* rgb);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_show_points(ViewHandle view, float* positions, uint pointCount, float* rgb, float sizePx);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_show_curves(ViewHandle view, float* beziers, uint curveCount, float* rgb);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_nurbs(ViewHandle view, uint* degrees, uint* counts, uint n, double* controls, double* knots, float* rgb);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_profiles(ViewHandle view, double* beziers, uint bezierCount, uint* segments, uint* profileBezierCounts, uint profileCount, float* rgb);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_show_image(ViewHandle view, RawViewImage* image);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_set_colour(ViewHandle view, uint item, float* rgb);
@@ -568,7 +611,7 @@ internal static unsafe class ViewNative
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_set_snap_points(ViewHandle view, uint item, float* xyz, nuint count, byte* label);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
-    internal static extern bool cadaclysm_view_set_snap_base(ViewHandle view, float* xyz, float stepDeg);
+    internal static extern bool cadaclysm_view_set_snap_base(ViewHandle view, float* xyz, float step);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_set_viewport_label(ViewHandle view, uint viewport, byte* text, float* colour);
     // 1.31: clip planes.
@@ -665,6 +708,31 @@ internal static unsafe class ViewNative
     internal static extern bool cadaclysm_view_set_textures(ViewHandle view, [MarshalAs(UnmanagedType.I1)] bool on);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_textures(ViewHandle view);
+    // 1.35: a read scene's PMI.
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_pmi(ViewHandle view, uint item, float* rgb);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_hide_pmi(ViewHandle view, uint item);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_pmi_at(ViewHandle view, uint picked, uint segment, uint* scene);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_pmi_highlight(ViewHandle view, uint item, uint pmi, float* rgb);
+    // 1.40: instanced items, looks and decals.
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_instances(ViewHandle view, uint source, double* placements, uint count, float* rgb);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_instances(ViewHandle view, uint item, double* placements, uint count, float* rgb);
+    [DllImport(Lib)] internal static extern long cadaclysm_view_instance_count(ViewHandle view, uint item);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_look(ViewHandle view, uint item, uint material, float opacity);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_decal(ViewHandle view, uint target, RawViewDecal* decal);
+    // 1.41: compiled materials and averaged stills.
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_material(ViewHandle view, uint item, [MarshalAs(UnmanagedType.LPUTF8Str)] string? wgsl, [MarshalAs(UnmanagedType.LPUTF8Str)] string? reflection, [MarshalAs(UnmanagedType.LPUTF8Str)] string? values);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_material_value(ViewHandle view, uint item, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, float* value, uint count);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_material_texture(ViewHandle view, uint item, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, byte* bytes, nuint len);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_samples(ViewHandle view, uint samples);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_samples(ViewHandle view);
     // 1.10: the viewport cameras (bound; C#'s own API for them comes later).
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_viewport_camera(ViewHandle view, uint viewport, RawViewViewportCamera* camera);
@@ -674,6 +742,10 @@ internal static unsafe class ViewNative
     internal static extern bool cadaclysm_view_set_viewport_rects(ViewHandle view, uint* rects, uint count);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_aim(ViewHandle view, uint viewport, float* direction, float* up);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_look_at(ViewHandle view, uint viewport, double* eye, double* target, float* up);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_looking_at(ViewHandle view, uint viewport, double* eyeOut, double* targetOut, float* upOut);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_set_pivot(ViewHandle view, uint viewport, float* point);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
@@ -711,6 +783,43 @@ internal static unsafe class ViewNative
         ? throw new ViewException($"text \"{text}\": a NUL character cannot be shown (the C string ends there)")
         : text;
 
+    /// <summary>A compiled material's values as cadaclysm_view_set_material reads them (view ABI 1.41): a JSON
+    /// object of uniform names to arrays of numbers, in name order; null for none. A value not finite (JSON has no
+    /// NaN) is refused before the call.</summary>
+    internal static string? MaterialValuesJson(IReadOnlyDictionary<string, float[]>? values)
+    {
+        if (values is null || values.Count == 0) return null;
+        var out_ = new System.Text.StringBuilder("{");
+        bool first = true;
+        foreach (var name in values.Keys.OrderBy(k => k, StringComparer.Ordinal))
+        {
+            if (!first) out_.Append(',');
+            first = false;
+            out_.Append('"');
+            foreach (char c in name)
+            {
+                if (c == '"' || c == '\\') out_.Append('\\').Append(c);
+                else if (c < 0x20) out_.Append("\\u").Append(((int)c).ToString("x4", System.Globalization.CultureInfo.InvariantCulture));
+                else out_.Append(c);
+            }
+            out_.Append("\":[");
+            var numbers = values[name] ?? Array.Empty<float>();
+            for (int i = 0; i < numbers.Length; i++)
+            {
+                if (!float.IsFinite(numbers[i])) throw new ViewException($"material value '{name}': not a finite number");
+                if (i > 0) out_.Append(',');
+                out_.Append(numbers[i].ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            }
+            out_.Append(']');
+        }
+        return out_.Append('}').ToString();
+    }
+
+    /// <summary>A material string as the C call takes it: a NUL inside is refused.</summary>
+    internal static string MaterialText(string text, string what) => text.Contains('\0')
+        ? throw new ViewException($"{what}: a NUL character cannot be passed (the C string ends there)")
+        : text;
+
     /// <summary>The library's own reason, bare; Python's fallback when it gave none.</summary>
     internal static ViewException Failure()
     {
@@ -719,7 +828,8 @@ internal static unsafe class ViewNative
     }
 }
 
-/// <summary>Which view library draws: the terminal (default), the wgpu window library, or a path.
+/// <summary>Which view library draws: the terminal, the wgpu window library, or a path. By default the wgpu
+/// window library on Windows where it is found, else the terminal; elsewhere the terminal, else the wgpu one.
 /// The runtime binds a `DllImport` name once per process, so the choice is fixed at the first
 /// view (asking <see cref="Name"/> or <see cref="Kind"/> fixes nothing): after that a `Use*` naming
 /// another library is refused.</summary>
@@ -759,8 +869,29 @@ public static unsafe class ViewLibrary
             ? $"no view library: the terminal library was not found (searched: {where}) "
                 + "-- reinstall cadaclysm, set CADACLYSM_TERMINAL_LIBRARY to the library, or set CADACLYSM_VIEW"
             : $"no view library: {name} was not found (searched: {where}) "
-                + $"-- reinstall cadaclysm, set {variable} to it, or ViewLibrary.UseTerminal()");
+                + $"-- reinstall cadaclysm, set {variable} to it, or ViewLibrary.UseTerminal()") { Searched = where };
     }
+
+    /// <summary>The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: on Windows
+    /// the GPU window library where it is found, else the terminal; elsewhere the
+    /// terminal, else the GPU window library. Only a library the search did not find falls back:
+    /// CADACLYSM_VIEW_LIBRARY or CADACLYSM_TERMINAL_LIBRARY naming nothing is its own error. `windows` and
+    /// `find` ("terminal" or "wgpu" to its path) stand in for the platform and Find (tests).</summary>
+    internal static string FindDefault(bool windows, Func<string, string> find)
+    {
+        var searched = new List<string>();
+        foreach (var which in windows ? new[] { "wgpu", "terminal" } : new[] { "terminal", "wgpu" })
+        {
+            try { return find(which); }
+            catch (ViewException e) when (e.Searched is not null) { searched.Add(e.Searched); }
+        }
+        throw new ViewException($"no view library: neither {FileName("cadaclysm" + "_view")} nor the terminal library was found "
+            + $"(searched: {string.Join("; ", searched)}) -- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY or "
+            + "CADACLYSM_TERMINAL_LIBRARY to a library, or set CADACLYSM_VIEW");
+    }
+
+    private static string FindDefault() => FindDefault(OperatingSystem.IsWindows(), which => which == "wgpu"
+        ? Find("cadaclysm" + "_view", "CADACLYSM_VIEW_LIBRARY") : Find("cadaclysm" + "_terminal", "CADACLYSM_TERMINAL_LIBRARY"));
 
     /// <summary>Where a library named `name` is looked for from `here`: beside it, then where the NuGet package
     /// puts it (Loader.PackageDirectories), then every ancestor's lib/, and only then every ancestor's
@@ -782,7 +913,7 @@ public static unsafe class ViewLibrary
         return searched;
     }
 
-    /// <summary>Draw with the terminal library (the default). Before the first view only.</summary>
+    /// <summary>Draw with the terminal library (the default off Windows). Before the first view only.</summary>
     public static string UseTerminal() => Use(Find("cadaclysm" + "_terminal", "CADACLYSM_TERMINAL_LIBRARY"));
 
     /// <summary>Draw with the GPU window library, cadaclysm_view. Before the first view only.</summary>
@@ -816,8 +947,8 @@ public static unsafe class ViewLibrary
     }
 
     /// <summary>Why the library at `path`, answering `version` from cadaclysm_view_abi_version, is
-    /// refused -- null when this wrapper takes it (1.33 or a later 1.x).</summary>
-    internal const uint AbiMinor = 33;
+    /// refused -- null when this wrapper takes it (1.41 or a later 1.x).</summary>
+    internal const uint AbiMinor = 41;
 
     internal static string? AbiRefusal(string path, uint version)
     {
@@ -838,6 +969,15 @@ public static unsafe class ViewLibrary
         // 1.31: set_clip_plane and clip_plane.
         // 1.32: the clip plane's outline, set_clip_mode, clip_mode and viewports' own clip sets.
         // 1.33: set_textures and textures.
+        // 1.34: image_of (C only for now).
+        // 1.35: a read scene's PMI -- show_pmi, hide_pmi, pmi_at and set_pmi_highlight.
+        // 1.36: show_nurbs and show_profiles, picks with t (ShowNurbs, pickable ShowProfiles, Pick.T).
+        // 1.37: item_count, items and set_grid_style (ItemCount, Items, SetGrid).
+        // 1.38: no call (a camera animation). 1.39: the Android and UIKit window kinds.
+        // 1.40: show_instances, set_instances, instance_count, set_look and show_decal (ShowInstances,
+        // Item.SetInstances, Item.InstanceCount, Item.SetLook, ShowMesh's material and opacity, ShowDecal).
+        // 1.41: set_material, set_material_value, set_material_texture, set_samples and samples (Item.SetMaterial,
+        // Item.SetMaterialValue, Item.SetMaterialTexture, View.Samples).
         return major != 1 || minor < AbiMinor ? $"{path}: view ABI {major}.{minor}, this wrapper needs 1.{AbiMinor} or a later 1.x" : null;
     }
 
@@ -876,7 +1016,8 @@ public static unsafe class ViewLibrary
         }
     }
 
-    /// <summary>The library's name, choosing the default (`CADACLYSM_VIEW`, else the terminal) if none was.
+    /// <summary>The library's name, choosing the default (`CADACLYSM_VIEW`, else on Windows the GPU window where
+    /// found, else the terminal; elsewhere the terminal, else the GPU window) if none was.
     /// Asking binds nothing: another library may still be chosen until the first view.</summary>
     public static string Name { get { Choose(); return _name; } }
 
@@ -895,7 +1036,7 @@ public static unsafe class ViewLibrary
         }
     }
 
-    /// <summary>Loads the default library (`CADACLYSM_VIEW`, else the terminal) when none was chosen; binds nothing.</summary>
+    /// <summary>Loads the default library (`CADACLYSM_VIEW`, else <see cref="FindDefault()"/>'s) when none was chosen; binds nothing.</summary>
     private static void Choose()
     {
         lock (Gate)
@@ -903,7 +1044,8 @@ public static unsafe class ViewLibrary
             if (_handle != IntPtr.Zero) return;
             var chosen = Environment.GetEnvironmentVariable("CADACLYSM_VIEW");
             if (chosen == "wgpu") UseWgpu();
-            else if (string.IsNullOrEmpty(chosen) || chosen == "terminal") UseTerminal();
+            else if (chosen == "terminal") UseTerminal();
+            else if (string.IsNullOrEmpty(chosen)) Use(FindDefault());
             else Use(chosen);
         }
     }
@@ -1006,6 +1148,34 @@ public sealed record ShowOptions(string View = "iso", double? Azimuth = null, do
     bool Edges = true, uint Width = 0, uint Height = 0, string? Title = null, double? Tolerance = null, Colour? Rgb = null,
     [property: Obsolete("use Rgb with a string")] string? RgbText = null);
 
+/// <summary>An image laid on an item's faces by <see cref="View.ShowDecal(Item, byte[], DecalOptions)"/> (view ABI
+/// 1.40), in the item's own coordinates (before its placement). <see cref="Projection"/> "planar" -- straight along
+/// Right x Up onto the faces looking towards it; <see cref="Centre"/> the image's centre, <see cref="Right"/> its x,
+/// <see cref="Up"/> its y (made square to Right) -- or "cylindrical": wrapped round the axis through Centre,
+/// <see cref="Axis"/> (Right) the axis, the image's y along it, and <see cref="Towards"/> (Up) from the axis towards
+/// the image's centre. <see cref="Width"/> and <see cref="Height"/> in model units (cylindrical: the width is the arc
+/// length at the surface); a planar <see cref="Depth"/> keeps it to the surface within Depth / 2 of its plane (0:
+/// any). <see cref="Mode"/> "overlay" (printed over the faces, by its alpha) or "replace" (in place of the triangles it
+/// covers, the image repeating, a texel under half alpha a hole). <see cref="Repeat"/>: how often the image repeats
+/// across and up. <see cref="Faces"/>: the face numbers (as a pick answers) that take it; null, every face.</summary>
+public sealed class DecalOptions
+{
+    public string Projection { get; init; } = "planar";
+    public double[] Centre { get; init; } = new double[3];
+    public double[]? Right { get; init; }
+    public double[]? Up { get; init; }
+    /// <summary>Cylindrical: the axis -- another name for <see cref="Right"/>.</summary>
+    public double[]? Axis { get => Right; init => Right = value; }
+    /// <summary>Cylindrical: from the axis towards the image's centre -- another name for <see cref="Up"/>.</summary>
+    public double[]? Towards { get => Up; init => Up = value; }
+    public double Width { get; init; }
+    public double Height { get; init; }
+    public double Depth { get; init; }
+    public string Mode { get; init; } = "overlay";
+    public float[] Repeat { get; init; } = { 1f, 1f };
+    public uint[]? Faces { get; init; }
+}
+
 /// <summary>ShowText's options: a white 12 px label, bottom-left on its anchor, by default.</summary>
 public sealed class TextOptions
 {
@@ -1042,7 +1212,7 @@ public sealed record ViewEvent(string Type, float X = 0, float Y = 0, uint Butto
 /// LayerMask: the user layers drawn here, bit n for layer n (<see cref="Item.SetUserLayer"/>), every one by default.</summary>
 public sealed record Viewport(uint[] Rect, float[] View, float[] Projection, float[] Eye, string Grid = "none", uint LayerMask = 0xFFFFFFFFu);
 
-/// <summary>A CAM tool: Shape is flat, ball, drill, vbit or bullnose; the flute length, a V-bit's angle and a bull-nose's corner radius are 0 where they mean nothing.</summary>
+/// <summary>A CAM tool: Shape is flat, ball, drill, vbit or bullnose; the flute length, a V-bit's included angle (radians, in (0, π)) and a bull-nose's corner radius are 0 where they mean nothing.</summary>
 public sealed record MachiningTool(uint Number, string Shape, double Diameter, double FluteLength = 0, double Angle = 0, double CornerRadius = 0);
 
 /// <summary>One program of a job: the tool that runs it and its G-code.</summary>
@@ -1114,7 +1284,7 @@ public sealed unsafe class Machining : Item
 /// kernel edge index -- null for a face, a point, a glyph, a label or an overlay; DistancePx, how far the cursor was
 /// from the wire (0 for a face).</summary>
 public sealed record Pick(uint Item, uint Node, uint Face, uint Clicks = 1, float[]? Point = null, bool Overlay = false, int ViewportLabel = -1,
-    uint? Segment = null, float DistancePx = 0);
+    uint? Segment = null, float DistancePx = 0, double? T = null);
 
 /// <summary>One thing in a rectangle (view ABI 1.30, <see cref="View.PickRect"/>): its Item, its Kind -- "face" (numbered
 /// as a pick numbers it), "node" (an item with no face ranges), "segment" (a lines item's segment or a curves item's
@@ -1189,7 +1359,7 @@ public sealed unsafe class Overlay : Item
 /// was from it, and Clicks: 0 for <c>View.Snap</c> and a hover, 1 for a click's snap, 2 for a double click's.
 /// 1.30: the kinds "end", "intersection", "point" and "alignment" too; Edge is a lines item's segment, a curves item's
 /// Bezier or a kernel solid's kernel edge index; Label, the point's label for a "point" snap, else the kind's name;
-/// LockedAngle, the angle in degrees where the lock (<see cref="View.SetSnapBase"/>) turned the point, else null; and
+/// LockedAngle, the angle in radians (0..2π) where the lock (<see cref="View.SetSnapBase"/>) turned the point, else null; and
 /// Guides, the 0-2 guides drawn (an alignment's, or the lock's ray).</summary>
 public sealed record Snap(string Kind, double[] Point, uint Item, uint Node, uint Face, uint? Edge, float[] Tangent,
     float[] Axis, double Radius, float DistancePx, uint Clicks, string Label, float? LockedAngle, SnapGuide[] Guides);
@@ -1263,7 +1433,7 @@ public unsafe class Item
     public void Remove()
     {
         Ok(ViewNative.cadaclysm_view_remove(View.Live("cadaclysm_view_remove"), Id));
-        lock (View.Items) View.Items.Remove(Id);
+        lock (View.Registry) View.Registry.Remove(Id);
         Shown = null;
     }
 
@@ -1451,6 +1621,83 @@ public unsafe class Item
         Ok(ViewNative.cadaclysm_view_set_finish(View.Live("cadaclysm_view_set_finish"), Id, f));
     }
 
+    /// <summary>The item shaded in `material` (view ABI 1.40) -- "default", "plastic", "metal", "matte", "paint",
+    /// "brushed" or "glass", as <see cref="View.ShowSolid(Solid, double, float[], string, float?, uint[])"/> names them --
+    /// at `opacity` (0..1, 1 opaque): any shaded item, a mesh (whose show takes no material of its own), a scene, a solid,
+    /// an instanced item. The opacity scales the alphas the item was shown with. Uploads again, as a show does.</summary>
+    /// <remarks>Another material name is refused before the call; the library refuses an overlay, an image, a text or
+    /// points, an opacity outside 0..1, and (the render view library) all but the default material at full opacity, with
+    /// its own reason.</remarks>
+    public void SetLook(string material = "default", float opacity = 1f)
+    {
+        uint m = View.MaterialOf(material);
+        Ok(ViewNative.cadaclysm_view_set_look(View.Live("cadaclysm_view_set_look"), Id, m, opacity));
+    }
+
+    /// <summary>The item drawn through a compiled (shadewire) material (view ABI 1.41), in place of its own colour and
+    /// finish: `wgsl` and `reflection` as shadewire writes them for the WGSL target, `values` its uniforms by name (a
+    /// colour3 three numbers, a float one), then each of `textures` (the reflection's `file` for it, or its index as
+    /// "0", to an encoded PNG, JPEG, WebP or KTX2) given in its own <see cref="SetMaterialTexture"/>, in name order;
+    /// until then they sample white. A null `wgsl` draws the item as before.</summary>
+    /// <remarks>The library refuses a reflection or a value that does not fit, a contract version it does not read, and
+    /// (the terminal and render view libraries) every material, with its own reason.</remarks>
+    public void SetMaterial(string? wgsl, string reflection = "", IReadOnlyDictionary<string, float[]>? values = null,
+                            IReadOnlyDictionary<string, byte[]>? textures = null)
+    {
+        if (wgsl is null)
+        {
+            Ok(ViewNative.cadaclysm_view_set_material(View.Live("cadaclysm_view_set_material"), Id, null, null, null));
+            return;
+        }
+        string code = ViewNative.MaterialText(wgsl, "material"), shape = ViewNative.MaterialText(reflection ?? "", "material");
+        string? json = ViewNative.MaterialValuesJson(values);
+        Ok(ViewNative.cadaclysm_view_set_material(View.Live("cadaclysm_view_set_material"), Id, code, shape, json));
+        if (textures is null) return;
+        foreach (var name in textures.Keys.OrderBy(k => k, StringComparer.Ordinal)) SetMaterialTexture(name, textures[name]);
+    }
+
+    /// <summary>One uniform of the item's material set (view ABI 1.41): a float one number, a colour3 three -- the
+    /// pipeline kept, only its block written, what a slider drives.</summary>
+    /// <remarks>The library refuses an item with no material and a name the material has not (naming those it has).</remarks>
+    public void SetMaterialValue(string name, params float[] value)
+    {
+        string n = ViewNative.MaterialText(name ?? throw new ViewException("material value: a name, not null"), $"material value '{name}'");
+        var h = View.Live("cadaclysm_view_set_material_value");
+        var v = value ?? Array.Empty<float>();
+        fixed (float* p = View.NonNull(v))
+            Ok(ViewNative.cadaclysm_view_set_material_value(h, Id, n, p, (uint)v.Length));
+    }
+
+    /// <summary>One texture of the item's material given an encoded image (PNG, JPEG, WebP or KTX2) (view ABI 1.41), by
+    /// the reflection's `file` for it or its index as "0", replacing one given before.</summary>
+    public void SetMaterialTexture(string name, byte[] image)
+    {
+        string n = ViewNative.MaterialText(name ?? throw new ViewException("material texture: a name, not null"), $"material texture '{name}'");
+        var h = View.Live("cadaclysm_view_set_material_texture");
+        var bytes = image ?? Array.Empty<byte>();
+        fixed (byte* p = View.NonNull(bytes))
+            Ok(ViewNative.cadaclysm_view_set_material_texture(h, Id, n, p, (nuint)bytes.Length));
+    }
+
+    /// <summary>An instanced item's (<see cref="View.ShowInstances(Item, IReadOnlyList{double[]}, IReadOnlyList{Colour})"/>)
+    /// placements and colours replaced, as ShowInstances takes them (view ABI 1.40): the mesh kept, only the instances
+    /// written.</summary>
+    /// <remarks>The library refuses an item that is not an instanced item and a placement that does not fit.</remarks>
+    public void SetInstances(IReadOnlyList<double[]> placements, IReadOnlyList<Colour>? colours = null)
+    {
+        var (flat, rgb) = View.InstancesOf(placements, colours);
+        var h = View.Live("cadaclysm_view_set_instances");
+        fixed (double* p = View.NonNull(flat)) fixed (float* c = rgb)
+            Ok(ViewNative.cadaclysm_view_set_instances(h, Id, p, (uint)placements.Count, c));
+    }
+
+    /// <summary>How many instances the item draws (view ABI 1.40); null where it is not an instanced item.</summary>
+    public long? InstanceCount()
+    {
+        long n = ViewNative.cadaclysm_view_instance_count(View.Live("cadaclysm_view_instance_count"), Id);
+        return n < 0 ? null : n;
+    }
+
     /// <summary>Draws the item's edges in <paramref name="rgb"/> -- `"#rgb"`, `"#rrggbb"` or a CSS colour
     /// name, any case -- over the view's <see cref="View.SetEdgeColour(string, bool)"/>, the item's colour and
     /// a solid's own edge paint; null takes the view's colour again.</summary>
@@ -1524,6 +1771,47 @@ public unsafe class Item
     }
 
     public void FrameNode(uint node) => Ok(ViewNative.cadaclysm_view_frame_node(View.Live("cadaclysm_view_frame_node"), Id, node));
+
+    /// <summary><see cref="ShowPmi(float[])"/> with the colour as text (`"#rgb"`, `"#rrggbb"`, a CSS name); null is the
+    /// default drafting blue.</summary>
+    public uint ShowPmi(string? rgb) => ShowPmi(ViewNative.Colour(rgb));
+
+    /// <summary>Draws the PMI of this item, a scene <see cref="View.Show(object, float[], double)"/> showed (view ABI
+    /// 1.35): every PMI item's presentation polylines as one line item in `rgb` (null: a drafting blue), on top of the
+    /// parts, and every item's callout as a label, in the document's coordinates as the scene was shown. Showing it
+    /// again replaces what was drawn (a new colour); removing the item takes it away too. The number of PMI items the
+    /// scene has (0 for a file with none, where nothing is drawn).</summary>
+    /// <remarks>Other than three numbers is refused before the call; the library refuses an item that is not a shown
+    /// scene, a colour that is not finite and a reader older than PMI with its own reason.</remarks>
+    public uint ShowPmi(float[]? rgb = null)
+    {
+        View.Exact(rgb, 3, "PMI colour");
+        var h = View.Live("cadaclysm_view_show_pmi");
+        uint n;
+        fixed (float* c = rgb) n = ViewNative.cadaclysm_view_show_pmi(h, Id, c);
+        if (n == View.PmiNone) throw ViewNative.Failure();
+        return n;
+    }
+
+    /// <summary>Takes away the PMI <see cref="ShowPmi(float[])"/> drew for this item, and its highlight (view ABI 1.35):
+    /// false where none is drawn.</summary>
+    public bool HidePmi() => ViewNative.cadaclysm_view_hide_pmi(View.Live("cadaclysm_view_hide_pmi"), Id);
+
+    /// <summary><see cref="SetPmiHighlight(uint?, float[])"/> with the colour as text; null is the default orange.</summary>
+    public void SetPmiHighlight(uint? index, string? rgb) => SetPmiHighlight(index, ViewNative.Colour(rgb));
+
+    /// <summary>Lights PMI item `index` of this scene (view ABI 1.35; numbered as the reader's PMI calls number it) in
+    /// `rgb` (null: orange): the faces and edges it targets drawn over the part, its own polylines and its label. One
+    /// item of a scene is lit at a time: this replaces the last; a null `index` clears it. Targets a reader cannot place
+    /// are left unlit.</summary>
+    /// <remarks>Other than three numbers is refused before the call; the library refuses an item whose PMI is not drawn,
+    /// an index past the last and a colour that is not finite with its own reason.</remarks>
+    public void SetPmiHighlight(uint? index, float[]? rgb = null)
+    {
+        View.Exact(rgb, 3, "PMI highlight colour");
+        var h = View.Live("cadaclysm_view_set_pmi_highlight");
+        fixed (float* c = rgb) Ok(ViewNative.cadaclysm_view_set_pmi_highlight(h, Id, index ?? View.PmiNone, c));
+    }
 }
 
 public sealed unsafe class View : IDisposable
@@ -1554,6 +1842,14 @@ public sealed unsafe class View : IDisposable
     {
         ["default"] = 0, ["plastic"] = 1, ["metal"] = 2, ["matte"] = 3, ["paint"] = 4, ["brushed"] = 5, ["glass"] = 6,
     };
+
+    /// <summary>A material's CADACLYSM_VIEW_MATERIAL_* number, or a ViewException naming the seven.</summary>
+    internal static uint MaterialOf(string? material) =>
+        material is not null && Materials.TryGetValue(material, out uint m) ? m
+            : throw new ViewException($"material: '{material}' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'");
+
+    private static readonly Dictionary<string, uint> DecalProjections = new() { ["planar"] = 0, ["cylindrical"] = 1 };
+    private static readonly Dictionary<string, uint> DecalModes = new() { ["overlay"] = 0, ["replace"] = 1 };
     private static readonly Dictionary<string, uint> TextModes = new() { ["label"] = 0, ["world"] = 1 };
     private const uint TextScreen = 2;   // CADACLYSM_VIEW_TEXT_SCREEN (1.24): an overlay's text
     private static readonly Dictionary<string, uint> Events = new()
@@ -1563,12 +1859,14 @@ public sealed unsafe class View : IDisposable
     private static readonly Dictionary<string, uint> Grids = new() { ["none"] = 0, ["top"] = 1, ["front"] = 2, ["right"] = 3 };
     private static readonly Dictionary<string, uint> LodMotion = new() { ["detailed"] = 0, ["smooth"] = 1 };
     private static readonly Dictionary<string, uint> SurfaceKinds = new() { ["exact"] = 0, ["triangles"] = 1 };
+    private static readonly Dictionary<string, uint> GridFits = new() { ["steady"] = 0, ["follow"] = 1, ["hold"] = 2 };
     private static readonly Dictionary<string, uint> LightingKinds = new() { ["headlight"] = 0, ["studio"] = 1 };
     private static readonly Dictionary<string, uint> Pointers = new() { ["mouse"] = 0, ["touch"] = 1, ["pen"] = 2 };
     private static readonly Dictionary<string, (double Az, double El)> Views = new()
     {
-        ["front"] = (-90, 0), ["back"] = (90, 0), ["left"] = (180, 0), ["right"] = (0, 0),
-        ["top"] = (-90, 90), ["bottom"] = (-90, -90), ["iso"] = (-50, 28),
+        // Radians, as Python's VIEWS: iso is -50 and 28 degrees.
+        ["front"] = (-Math.PI / 2, 0), ["back"] = (Math.PI / 2, 0), ["left"] = (Math.PI, 0), ["right"] = (0, 0),
+        ["top"] = (-Math.PI / 2, Math.PI / 2), ["bottom"] = (-Math.PI / 2, -Math.PI / 2), ["iso"] = (-50 * Math.PI / 180, 28 * Math.PI / 180),
     };
     private const uint InputClose = 1, NoneComing = 0xFFFFFFFF;
     private const uint NavigationFly = 1;   // CADACLYSM_VIEW_NAVIGATION_FLY (ORBIT is 0)
@@ -1584,7 +1882,7 @@ public sealed unsafe class View : IDisposable
     private bool _windowClosed;
     private bool _drawn;
     private readonly int _thread = Environment.CurrentManagedThreadId;
-    internal readonly Dictionary<uint, Item> Items = new();
+    internal readonly Dictionary<uint, Item> Registry = new();
 
     /// <summary>Tests only: makes the view `Show()`/`View()` draw into, in place of a window of the
     /// library's own (so a test opens none on a desktop).</summary>
@@ -1683,7 +1981,7 @@ public sealed unsafe class View : IDisposable
     {
         if (id == 0) throw ViewNative.Failure();
         var item = new Item(this, id, shown);
-        lock (Items) Items[id] = item;
+        lock (Registry) Registry[id] = item;
         return item;
     }
 
@@ -1691,7 +1989,7 @@ public sealed unsafe class View : IDisposable
     {
         if (id == 0) throw ViewNative.Failure();
         var item = new Overlay(this, id, shown, anchor);
-        lock (Items) Items[id] = item;
+        lock (Registry) Registry[id] = item;
         return item;
     }
 
@@ -1728,13 +2026,16 @@ public sealed unsafe class View : IDisposable
 
     // ---- showing
 
-    /// <summary>A blacksmith Solid, a Scene or a Node, by handle.</summary>
+    /// <summary>A blacksmith Solid, a Scene, a Node, a Profile or a NurbsCurve (or a list of them), by handle.</summary>
     public Item Show(object obj, float[]? rgb = null, double tolerance = 0.05) => obj switch
     {
         Solid solid => ShowSolid(solid, tolerance, rgb),
         Scene scene => ShowScene(scene),
         Node node => ShowNode(node),
-        _ => throw new ViewException($"show: a Solid, Scene or Node, not {obj?.GetType().Name ?? "null"}"),
+        Profile profile => ShowProfiles(profile, rgb),
+        NurbsCurve curve => ShowNurbs(curve, rgb),
+        IEnumerable<NurbsCurve> curves => ShowNurbs(curves, rgb),
+        _ => throw new ViewException($"show: a Solid, Scene, Node, Profile or NurbsCurve, not {obj?.GetType().Name ?? "null"}"),
     };
 
     /// <summary><see cref="Show(object, float[], double)"/> with the colour as text (`"#rgb"`, `"#rrggbb"`, a CSS name).</summary>
@@ -1752,9 +2053,7 @@ public sealed unsafe class View : IDisposable
     public Item ShowSolid(Solid solid, double tolerance = 0.05, float[]? rgb = null, string? material = null, float? opacity = null, uint[]? faces = null)
     {
         Exact(rgb, 3, "showSolid rgb");
-        uint m = 0;
-        if (material is not null && !Materials.TryGetValue(material, out m))
-            throw new ViewException($"material: '{material}' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'");
+        uint m = material is null ? 0 : MaterialOf(material);
         if (material is null && opacity is null && faces is null)
         {
             var h = Live("cadaclysm_view_show_solid");
@@ -1798,12 +2097,32 @@ public sealed unsafe class View : IDisposable
     /// is not NULL, so an empty list stays an empty list here too; the count passed is still 0.</summary>
     internal static T[] NonNull<T>(T[] a) where T : unmanaged => a.Length == 0 ? new T[1] : a;
 
-    /// <summary><see cref="ShowMesh(float[], uint[], float[], float[], float[])"/> with the colour as text.</summary>
-    public Item ShowMesh(float[] positions, uint[] indices, float[]? normals, float[]? edges, string rgb) =>
-        ShowMesh(positions, indices, normals, edges, ViewNative.Colour(rgb));
+    /// <summary><see cref="ShowMesh(float[], uint[], float[], float[], float[], string, float?)"/> with the colour as text.</summary>
+    public Item ShowMesh(float[] positions, uint[] indices, float[]? normals, float[]? edges, string rgb, string? material = null, float? opacity = null) =>
+        ShowMesh(positions, indices, normals, edges, ViewNative.Colour(rgb), material, opacity);
 
-    /// <summary>Three floats a vertex, three indices a triangle; normals (one a position) and edges (six floats a segment) may be null.</summary>
-    public Item ShowMesh(float[] positions, uint[] indices, float[]? normals = null, float[]? edges = null, float[]? rgb = null)
+    /// <summary>Three floats a vertex, three indices a triangle; normals (one a position) and edges (six floats a segment) may be null.
+    /// `material` and `opacity` (view ABI 1.40): either given, <see cref="Item.SetLook"/> right after the show (a material
+    /// unset is "default", an opacity 1); a refusal there removes the item and is thrown.</summary>
+    public Item ShowMesh(float[] positions, uint[] indices, float[]? normals = null, float[]? edges = null, float[]? rgb = null,
+        string? material = null, float? opacity = null)
+    {
+        if (material is not null) MaterialOf(material);
+        var item = ShowMeshOnly(positions, indices, normals, edges, rgb);
+        if (material is null && opacity is null) return item;
+        try
+        {
+            item.SetLook(material ?? "default", opacity ?? 1f);
+        }
+        catch (ViewException)
+        {
+            try { item.Remove(); } catch (ViewException) { }
+            throw;
+        }
+        return item;
+    }
+
+    private Item ShowMeshOnly(float[] positions, uint[] indices, float[]? normals, float[]? edges, float[]? rgb)
     {
         if (positions is null || indices is null) throw new ViewException("showMesh: positions and indices are required");
         if (normals is not null && normals.Length != positions.Length)
@@ -1822,6 +2141,93 @@ public sealed unsafe class View : IDisposable
             return NewItem(ViewNative.cadaclysm_view_show_mesh(h, &m), null);
         }
     }
+
+    /// <summary>Placements and colours as the instance calls take them: sixteen doubles a placement and, where
+    /// colours are given, three floats an instance (a negative first one for none of its own).</summary>
+    internal static (double[] Flat, float[]? Rgb) InstancesOf(IReadOnlyList<double[]> placements, IReadOnlyList<Colour>? colours)
+    {
+        if (placements is null) throw new ViewException("instances: the placements, not null");
+        if (colours is not null && colours.Count != placements.Count)
+            throw new ViewException($"{colours.Count} colours for {placements.Count} placements: one an instance, or none");
+        var flat = new double[16 * placements.Count];
+        for (var k = 0; k < placements.Count; k++)
+        {
+            var m = placements[k] ?? throw new ViewException($"placement {k}: 16 numbers, not null");
+            Exact(m, 16, $"placement {k}");
+            Array.Copy(m, 0, flat, 16 * k, 16);
+        }
+        if (colours is null) return (flat, null);
+        var rgb = new float[3 * colours.Count];
+        for (var k = 0; k < colours.Count; k++)
+        {
+            var c = colours[k].IsNone ? null : colours[k].Rgb($"instance {k} colour");
+            if (c is null) { rgb[3 * k] = -1f; continue; }
+            Array.Copy(c, 0, rgb, 3 * k, 3);
+        }
+        return (flat, rgb);
+    }
+
+    /// <summary><see cref="ShowInstances(Item, IReadOnlyList{double[]}, IReadOnlyList{Colour})"/> by the source's id.</summary>
+    public Item ShowInstances(uint source, IReadOnlyList<double[]> placements, IReadOnlyList<Colour>? colours = null)
+    {
+        var (flat, rgb) = InstancesOf(placements, colours);
+        var h = Live("cadaclysm_view_show_instances");
+        fixed (double* p = NonNull(flat)) fixed (float* c = rgb)
+            return NewItem(ViewNative.cadaclysm_view_show_instances(h, source, p, (uint)placements.Count, c), null);
+    }
+
+    /// <summary>Item `source`'s triangles drawn at each placement as one new item, uploaded once (view ABI 1.40). A
+    /// placement is sixteen doubles, a column-major 4x4, world from the source's own coordinates (the source's placement
+    /// is not applied: the identity draws an instance where the source was shown). `colours`: null, or one an instance --
+    /// its own colour, default or "none" for none of its own (the item's colour, <see cref="Item.SetColour(float[])"/>,
+    /// else the source's). The source's material and opacity are the instances' (<see cref="Item.SetLook"/>). The new
+    /// item draws triangles only; the source stays shown -- hide or remove it if only the instances should draw.</summary>
+    /// <remarks>The library refuses a source with no triangles (an overlay, an image, a text, points, an instanced item),
+    /// a placement not finite or not invertible, and (the terminal and the render view library) instances at all.</remarks>
+    public Item ShowInstances(Item source, IReadOnlyList<double[]> placements, IReadOnlyList<Colour>? colours = null) =>
+        ShowInstances(source.Id, placements, colours);
+
+    /// <summary><see cref="ShowDecal(Item, byte[], DecalOptions)"/> by the target's id.</summary>
+    public Item ShowDecal(uint target, byte[] image, DecalOptions options)
+    {
+        if (image is null) throw new ViewException("showDecal: the image's bytes, not null");
+        if (options is null) throw new ViewException("showDecal: the options, not null");
+        if (options.Projection is null || !DecalProjections.TryGetValue(options.Projection, out uint projection))
+            throw new ViewException($"projection: '{options.Projection}' is not 'planar' or 'cylindrical'");
+        if (options.Mode is null || !DecalModes.TryGetValue(options.Mode, out uint mode))
+            throw new ViewException($"mode: '{options.Mode}' is not 'overlay' or 'replace'");
+        var centre = Exact(options.Centre, 3, "decal centre") ?? throw new ViewException("decal centre: 3 numbers, not null");
+        var right = Exact(options.Right, 3, "decal right") ?? throw new ViewException("decal right: 3 numbers, not null");
+        var up = Exact(options.Up, 3, "decal up") ?? throw new ViewException("decal up: 3 numbers, not null");
+        var repeat = Exact(options.Repeat, 2, "decal repeat") ?? new[] { 1f, 1f };
+        var h = Live("cadaclysm_view_show_decal");
+        fixed (byte* bytes = NonNull(image)) fixed (uint* f = options.Faces is null ? null : NonNull(options.Faces))
+        {
+            var raw = new RawViewDecal
+            {
+                Size = (uint)sizeof(RawViewDecal), Image = (IntPtr)bytes, ImageLen = (uint)image.Length, Projection = projection,
+                Width = options.Width, Height = options.Height, Depth = options.Depth, Mode = mode,
+                Faces = (IntPtr)f, FaceCount = (uint)(options.Faces?.Length ?? 0),
+            };
+            for (var i = 0; i < 3; i++)
+            {
+                raw.Centre[i] = centre[i];
+                raw.Right[i] = right[i];
+                raw.Up[i] = up[i];
+            }
+            raw.Repeat[0] = repeat[0];
+            raw.Repeat[1] = repeat[1];
+            return NewItem(ViewNative.cadaclysm_view_show_decal(h, target, &raw), null);
+        }
+    }
+
+    /// <summary>`image` -- the bytes of a PNG, JPEG, WebP or KTX2 file -- laid on item `target`'s faces as a new item
+    /// (view ABI 1.40; see <see cref="DecalOptions"/>), in the target's material: it takes the target's placement,
+    /// visibility and layer, and goes when the target goes.</summary>
+    /// <remarks>A projection or mode name other than DecalOptions' is refused before the call; the library refuses a
+    /// target with no surface, an empty or unreadable image, a size or axis that makes no rectangle, nothing of the
+    /// target under it, and (the terminal and the render view library) decals at all, with its own reason.</remarks>
+    public Item ShowDecal(Item target, byte[] image, DecalOptions options) => ShowDecal(target.Id, image, options);
 
     /// <summary><see cref="ShowLines(float[], float[])"/> with the colour as text.</summary>
     public Item ShowLines(float[] segments, string rgb) => ShowLines(segments, ViewNative.Colour(rgb));
@@ -1951,7 +2357,7 @@ public sealed unsafe class View : IDisposable
                 var id = ViewNative.cadaclysm_view_show_machining(h, &raw);
                 if (id == 0) throw ViewNative.Failure();
                 var shown = new Machining(this, id);
-                lock (Items) Items[id] = shown;
+                lock (Registry) Registry[id] = shown;
                 return shown;
             }
         }
@@ -2055,6 +2461,81 @@ public sealed unsafe class View : IDisposable
         fixed (float* b = NonNull(beziers)) fixed (float* c = rgb)
             return NewItem(ViewNative.cadaclysm_view_show_curves(h, b, (uint)beziers.Length / 16, c), null);
     }
+
+    /// <summary>Profiles drawn exact as their curves in their plane at z = 0: one item in <paramref name="rgb"/> (else the curve colour).</summary>
+    public Item ShowProfiles(IEnumerable<Profile> profiles, float[]? rgb = null)
+    {
+        var beziers = new List<double>();
+        var segments = new List<uint>();
+        var counts = new List<uint>();
+        foreach (var p in profiles ?? throw new ViewException("showProfiles: profiles, not null"))
+        {
+            if (p is null) throw new ViewException("showProfiles: a profile, not null");
+            var b = p.Beziers();
+            beziers.AddRange(b);
+            segments.AddRange(p.BezierSegments());
+            counts.Add((uint)(b.Length / 16));
+        }
+        if (counts.Count == 0) throw new ViewException("showProfiles: no profiles");
+        Exact(rgb, 3, "showProfiles rgb");
+        var h = Live("cadaclysm_view_show_profiles");
+        var bz = beziers.ToArray();
+        var sg = segments.ToArray();
+        var pc = counts.ToArray();
+        fixed (double* b = bz) fixed (uint* s = sg) fixed (uint* n = pc) fixed (float* c = rgb)
+            return NewItem(ViewNative.cadaclysm_view_show_profiles(h, b, (uint)sg.Length, s, n, (uint)pc.Length, c), null);
+    }
+
+    /// <summary>One kernel NurbsCurve drawn exact, as one item in <paramref name="rgb"/> (else the curve colour).</summary>
+    public Item ShowNurbs(NurbsCurve curve, float[]? rgb = null) =>
+        ShowNurbs(new[] { curve ?? throw new ViewException("ShowNurbs takes NURBS curves") }, rgb);
+
+    /// <summary><see cref="ShowNurbs(NurbsCurve, float[])"/> with the colour as text.</summary>
+    public Item ShowNurbs(NurbsCurve curve, string rgb) => ShowNurbs(curve, ViewNative.Colour(rgb));
+
+    /// <summary><see cref="ShowNurbs(IEnumerable{NurbsCurve}, float[])"/> with the colour as text.</summary>
+    public Item ShowNurbs(IEnumerable<NurbsCurve> curves, string rgb) => ShowNurbs(curves, ViewNative.Colour(rgb));
+
+    /// <summary>Kernel NurbsCurves drawn exact, as one item in one colour. Curve i is node i; a pick's
+    /// <see cref="Pick.Segment"/> is the Bezier piece hit and <see cref="Pick.T"/> the curve parameter there.</summary>
+    public Item ShowNurbs(IEnumerable<NurbsCurve> curves, float[]? rgb = null)
+    {
+        var degrees = new List<uint>();
+        var counts = new List<uint>();
+        var controls = new List<double>();
+        var knots = new List<double>();
+        foreach (var c in curves ?? throw new ViewException("ShowNurbs takes NURBS curves"))
+        {
+            if (c is null) throw new ViewException("ShowNurbs takes NURBS curves");
+            var pts = c.ControlPoints;
+            var w = c.Weights;
+            degrees.Add((uint)c.Degree);
+            counts.Add((uint)pts.Length);
+            for (var i = 0; i < pts.Length; i++)
+            {
+                controls.Add(pts[i].X); controls.Add(pts[i].Y); controls.Add(pts[i].Z); controls.Add(w[i]);
+            }
+            knots.AddRange(c.Knots);
+        }
+        if (degrees.Count == 0) throw new ViewException("ShowNurbs: no curves");
+        Exact(rgb, 3, "ShowNurbs rgb");
+        var h = Live("cadaclysm_view_show_nurbs");
+        var d = degrees.ToArray();
+        var n = counts.ToArray();
+        var cp = controls.ToArray();
+        var kn = knots.ToArray();
+        fixed (uint* dp = d) fixed (uint* np = n) fixed (double* cpp = cp) fixed (double* kp = kn) fixed (float* col = rgb)
+            return NewItem(ViewNative.cadaclysm_view_show_nurbs(h, dp, np, (uint)d.Length, cpp, kp, col), null);
+    }
+
+    /// <summary><see cref="ShowProfiles(IEnumerable{Profile}, float[])"/> with the colour as text.</summary>
+    public Item ShowProfiles(IEnumerable<Profile> profiles, string rgb) => ShowProfiles(profiles, ViewNative.Colour(rgb));
+
+    /// <summary><see cref="ShowProfiles(IEnumerable{Profile}, float[])"/> for one profile.</summary>
+    public Item ShowProfiles(Profile profile, float[]? rgb = null) => ShowProfiles(new[] { profile ?? throw new ViewException("showProfiles: a profile, not null") }, rgb);
+
+    /// <summary><see cref="ShowProfiles(Profile, float[])"/> with the colour as text.</summary>
+    public Item ShowProfiles(Profile profile, string rgb) => ShowProfiles(new[] { profile ?? throw new ViewException("showProfiles: a profile, not null") }, rgb);
 
     /// <summary>`corners`: twelve floats, bottom-left, bottom-right, top-right, top-left; rgba rows from the top, w * h * 4 bytes.</summary>
     public Item ShowImage(float[] corners, byte[] rgba, uint width, uint height, float opacity = 1)
@@ -2267,6 +2748,41 @@ public sealed unsafe class View : IDisposable
     /// after the key is let go; Tab toggles it; Frame, Standard and Focus leave it.</summary>
     public string Navigation => ViewNative.cadaclysm_view_navigation(Live("cadaclysm_view_navigation")) == NavigationFly ? "fly" : "orbit";
 
+    /// <summary>Puts viewport `viewport`'s camera at `eye` looking at `target` (3 numbers each, world; view ABI 1.40),
+    /// keeping its kind and projection: an orbit camera orbits `target` at the eye's distance, a fly camera stands at
+    /// `eye`, an ortho camera turns square to the view, centred on `target`, `up` its screen up (null: +Y for a look
+    /// along Z, else +Z; read only by an ortho camera).</summary>
+    /// <remarks>Other than three numbers is refused before the call; the library refuses a value not finite, `eye`
+    /// on `target`, a fixed camera and no such viewport with its own reason; the render view library refuses
+    /// it.</remarks>
+    public void SetCamera(double[] eye, double[] target, float[]? up = null, uint viewport = 0)
+    {
+        Exact(eye ?? throw new ViewException("camera eye: 3 numbers, not null"), 3, "camera eye");
+        Exact(target ?? throw new ViewException("camera target: 3 numbers, not null"), 3, "camera target");
+        if (up is not null) Exact(up, 3, "camera up");
+        var h = Live("cadaclysm_view_look_at");
+        fixed (double* e = eye)
+        fixed (double* t = target)
+        fixed (float* u = up)
+            Ok(ViewNative.cadaclysm_view_look_at(h, viewport, e, t, up is null ? null : u));
+    }
+
+    /// <summary>Viewport `viewport`'s camera in <see cref="SetCamera"/>'s words (view ABI 1.40): its eye, what it
+    /// looks at and its screen up.</summary>
+    /// <remarks>The library refuses a viewport past the last with its own reason.</remarks>
+    public CameraLook Camera(uint viewport = 0)
+    {
+        var eye = new double[3];
+        var target = new double[3];
+        var up = new float[3];
+        var h = Live("cadaclysm_view_looking_at");
+        fixed (double* e = eye)
+        fixed (double* t = target)
+        fixed (float* u = up)
+            Ok(ViewNative.cadaclysm_view_looking_at(h, viewport, e, t, u));
+        return new CameraLook(eye, target, up);
+    }
+
     public void SetViewports(IReadOnlyList<Viewport> list)
     {
         var grids = new uint[list.Count];
@@ -2343,6 +2859,15 @@ public sealed unsafe class View : IDisposable
     {
         get => ViewNative.cadaclysm_view_textures(Live("cadaclysm_view_textures"));
         set => Ok(ViewNative.cadaclysm_view_set_textures(Live("cadaclysm_view_set_textures"), value));
+    }
+
+    /// <summary>How many frames a resting view and an image average, at most 256 (view ABI 1.41): translucency (a
+    /// hashed alpha test) converges to the exact blend and the edges are anti-aliased. 0, the default: 16 where
+    /// something is translucent, one where nothing is. The terminal and render view libraries refuse setting it.</summary>
+    public uint Samples
+    {
+        get => ViewNative.cadaclysm_view_samples(Live("cadaclysm_view_samples"));
+        set => Ok(ViewNative.cadaclysm_view_set_samples(Live("cadaclysm_view_set_samples"), value));
     }
 
     // CADACLYSM_VIEW_LAYER_EDGES, _CURVES and _ISOCURVES: the layers the line colours take.
@@ -2468,7 +2993,7 @@ public sealed unsafe class View : IDisposable
 
     /// <summary>Sets clip-plane slot `slot` (0..5, view ABI 1.31): what lies on the side `normal` points to is hidden, in
     /// every viewport; a point is drawn only where every set plane keeps it. `cap` fills the cut of every body, `hatch`
-    /// (only with a cap) lines it at `hatchAngle` degrees, `hatchSpacing` apart in model units (0: automatic), each
+    /// (only with a cap) lines it at `hatchAngle` radians, `hatchSpacing` apart in model units (0: automatic), each
     /// `hatchWidth` points wide (see <see cref="global::Cadaclysm.Views.ClipPlane"/>). Clips the surfaces, edges, curves,
     /// lines, points, glyphs, picks and snaps; not the grid, text, images, overlays or the machining stock.</summary>
     /// <remarks>Other than three numbers for the point or normal is refused before the call; the library refuses a slot
@@ -2476,12 +3001,15 @@ public sealed unsafe class View : IDisposable
     /// width above 100 points with its own reason. The terminal and render view libraries draw no clip planes and refuse
     /// every plane. 1.32: `outline` draws the cut as a line `outlineWidth` points wide (0: 1; the library refuses a
     /// width above 100 points); a viewport with a clip set of its own (SetViewportClipPlane) draws with that
-    /// instead.</remarks>
+    /// instead. 1.40: the cap's opacity is `capAlpha` where given, else the cap's fourth number (text or three
+    /// numbers: 1); below 1 the cap is screen-door translucent (0 reads as 1; the library refuses one outside
+    /// 0..1).</remarks>
     public void SetClipPlane(uint slot, double[] point, double[] normal, Colour? cap = null, Colour? hatch = null,
-        float hatchAngle = 45f, float hatchSpacing = 0f, float hatchWidth = 1f, Colour? outline = null, float outlineWidth = 1f)
+        float hatchAngle = 0.785398163f /* 45 degrees */, float hatchSpacing = 0f, float hatchWidth = 1f, Colour? outline = null, float outlineWidth = 1f,
+        float? capAlpha = null)
     {
         var h = Live("cadaclysm_view_set_clip_plane");
-        var raw = RawPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth);
+        var raw = RawPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth, capAlpha);
         Ok(ViewNative.cadaclysm_view_set_clip_plane(h, slot, &raw));
     }
 
@@ -2489,14 +3017,14 @@ public sealed unsafe class View : IDisposable
     /// <see cref="ClipPlane(uint)"/> answers one).</summary>
     public void SetClipPlane(uint slot, ClipPlane plane) =>
         SetClipPlane(slot, plane.Point, plane.Normal, plane.Cap, plane.Hatch, plane.HatchAngle, plane.HatchSpacing, plane.HatchWidth,
-            plane.Outline, plane.OutlineWidth);
+            plane.Outline, plane.OutlineWidth, plane.CapAlpha);
 
     private static RawClipPlane RawPlane(double[] point, double[] normal, Colour? cap, Colour? hatch,
-        float hatchAngle, float hatchSpacing, float hatchWidth, Colour? outline, float outlineWidth)
+        float hatchAngle, float hatchSpacing, float hatchWidth, Colour? outline, float outlineWidth, float? capAlpha)
     {
         Exact(point ?? throw new ViewException("clip plane point: 3 numbers, not null"), 3, "clip plane point");
         Exact(normal ?? throw new ViewException("clip plane normal: 3 numbers, not null"), 3, "clip plane normal");
-        float[]? capRgb = global::Cadaclysm.Views.Colour.Given(cap) && !cap!.Value.IsNone ? cap.Value.Rgb("clip plane cap") : null;
+        float[]? capRgb = global::Cadaclysm.Views.Colour.Given(cap) && !cap!.Value.IsNone ? cap.Value.Rgba("clip plane cap") : null;
         float[]? hatchRgb = global::Cadaclysm.Views.Colour.Given(hatch) && !hatch!.Value.IsNone ? hatch.Value.Rgb("clip plane hatch") : null;
         float[]? outlineRgb = global::Cadaclysm.Views.Colour.Given(outline) && !outline!.Value.IsNone ? outline.Value.Rgb("clip plane outline") : null;
         var raw = new RawClipPlane
@@ -2504,6 +3032,7 @@ public sealed unsafe class View : IDisposable
             Size = (uint)sizeof(RawClipPlane), Cap = capRgb is null ? 0u : 1u, Hatch = hatchRgb is null ? 0u : 1u,
             HatchAngle = hatchAngle, HatchSpacing = hatchSpacing, HatchWidth = hatchWidth,
             Outline = outlineRgb is null ? 0u : 1u, OutlineWidth = outlineWidth,
+            CapAlpha = capAlpha ?? (capRgb is null ? 1f : capRgb[3]),
         };
         for (int i = 0; i < 3; i++)
         {
@@ -2523,9 +3052,9 @@ public sealed unsafe class View : IDisposable
         float[]? capRgb = raw.Cap != 0 ? new[] { raw.CapColour[0], raw.CapColour[1], raw.CapColour[2] } : null;
         float[]? outlineRgb = raw.Outline != 0 ? new[] { raw.OutlineColour[0], raw.OutlineColour[1], raw.OutlineColour[2] } : null;
         float outlineWidth = raw.Outline != 0 ? raw.OutlineWidth : 1f;
-        if (raw.Hatch == 0) return new ClipPlane(point, normal, capRgb, Outline: outlineRgb, OutlineWidth: outlineWidth);
+        if (raw.Hatch == 0) return new ClipPlane(point, normal, capRgb, Outline: outlineRgb, OutlineWidth: outlineWidth, CapAlpha: raw.CapAlpha);
         return new ClipPlane(point, normal, capRgb, new[] { raw.HatchColour[0], raw.HatchColour[1], raw.HatchColour[2] },
-            raw.HatchAngle, raw.HatchSpacing, raw.HatchWidth, outlineRgb, outlineWidth);
+            raw.HatchAngle, raw.HatchSpacing, raw.HatchWidth, outlineRgb, outlineWidth, raw.CapAlpha);
     }
 
     /// <summary>Empties clip-plane slot `slot` (view ABI 1.31); an empty slot stays so. Every view library takes it.</summary>
@@ -2564,17 +3093,18 @@ public sealed unsafe class View : IDisposable
     /// <remarks>The library refuses what SetClipPlane refuses, a viewport past the last and one past 7 with its own
     /// reason.</remarks>
     public void SetViewportClipPlane(uint viewport, uint slot, double[] point, double[] normal, Colour? cap = null, Colour? hatch = null,
-        float hatchAngle = 45f, float hatchSpacing = 0f, float hatchWidth = 1f, Colour? outline = null, float outlineWidth = 1f)
+        float hatchAngle = 0.785398163f /* 45 degrees */, float hatchSpacing = 0f, float hatchWidth = 1f, Colour? outline = null, float outlineWidth = 1f,
+        float? capAlpha = null)
     {
         var h = Live("cadaclysm_view_set_viewport_clip_plane");
-        var raw = RawPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth);
+        var raw = RawPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth, capAlpha);
         Ok(ViewNative.cadaclysm_view_set_viewport_clip_plane(h, viewport, slot, &raw));
     }
 
     /// <summary>Sets slot `slot` of viewport `viewport`'s own clip set from a <see cref="global::Cadaclysm.Views.ClipPlane"/>.</summary>
     public void SetViewportClipPlane(uint viewport, uint slot, ClipPlane plane) =>
         SetViewportClipPlane(viewport, slot, plane.Point, plane.Normal, plane.Cap, plane.Hatch, plane.HatchAngle, plane.HatchSpacing,
-            plane.HatchWidth, plane.Outline, plane.OutlineWidth);
+            plane.HatchWidth, plane.Outline, plane.OutlineWidth, plane.CapAlpha);
 
     /// <summary>Empties slot `slot` of viewport `viewport`'s own clip set (view ABI 1.32); the viewport keeps a set of
     /// its own (<see cref="SetViewportClipMode"/> with Inherit drops it).</summary>
@@ -2660,6 +3190,26 @@ public sealed unsafe class View : IDisposable
         return false;
     }
 
+    /// <summary>CADACLYSM_VIEW_PMI_NONE (view ABI 1.35): no PMI item -- what clears a highlight, and what show_pmi and
+    /// pmi_at answer for none.</summary>
+    public const uint PmiNone = uint.MaxValue;
+
+    /// <summary>The PMI item a pick landed on (view ABI 1.35): a segment of a scene's PMI lines, its label, or what
+    /// lights it each name that PMI item -- the scene's <see cref="Item"/> and the item's index (as the reader's PMI
+    /// calls number it, what <see cref="Item.SetPmiHighlight(uint?, float[])"/> takes); null for anything else (a
+    /// null pick too).</summary>
+    public (Item Scene, uint Index)? PmiAt(Pick? pick)
+    {
+        var h = Live("cadaclysm_view_pmi_at");
+        if (pick is null) return null;
+        uint scene = 0;
+        var index = ViewNative.cadaclysm_view_pmi_at(h, pick.Item, pick.Segment ?? uint.MaxValue, &scene);
+        if (index == PmiNone || scene == 0) return null;
+        Item? item;
+        lock (Registry) Registry.TryGetValue(scene, out item);
+        return (item ?? new Item(this, scene, null), index);
+    }
+
     /// <summary><see cref="SetSnap(string[], float, bool)"/> with the library's default aperture and the marker drawn:
     /// "default", "all", or any of the kinds' names; no names is "default", as Python's <c>set_snap()</c>; null switches snapping off.</summary>
     public void SetSnap(params string[]? kinds) => SetSnap(kinds, 0f, true);
@@ -2727,6 +3277,44 @@ public sealed unsafe class View : IDisposable
     /// <summary>Hides the snap marker and drops any snap asked or answered and not yet read.</summary>
     public void ClearSnap() => Void("cadaclysm_view_clear_snap", h => ViewNative.cadaclysm_view_clear_snap(h));
 
+    /// <summary>How many items are shown (view ABI 1.37): meshes, scenes, solids, lines, curves, points, text, images,
+    /// stocks and overlays, whatever <see cref="Item.Remove"/> takes. What a scene's PMI draws is not counted.</summary>
+    public uint ItemCount() => ViewNative.cadaclysm_view_item_count(Live("cadaclysm_view_item_count"));
+
+    /// <summary>The shown items in drawing order (view ABI 1.37): the scene's items as they were shown, then the
+    /// overlays. An item this wrapper made is the object it returned; one it has no object for is an
+    /// <see cref="Item"/> made from the id.</summary>
+    public IReadOnlyList<Item> Items()
+    {
+        var h = Live("cadaclysm_view_items");
+        for (;;)
+        {
+            uint total = ViewNative.cadaclysm_view_items(h, null, 0);
+            var ids = new uint[Math.Max(total, 1u)];
+            uint got;
+            fixed (uint* p = ids) got = ViewNative.cadaclysm_view_items(h, p, total);
+            if (got > total) continue;   // items came between the calls: ask again
+            var list = new List<Item>((int)got);
+            lock (Registry)
+                for (int i = 0; i < got; i++)
+                    list.Add(Registry.TryGetValue(ids[i], out var known) ? known : new Item(this, ids[i], null));
+            return list;
+        }
+    }
+
+    /// <summary>The ground grid's look (view ABI 1.37): `axes` draws the coloured axis lines, `step` is the line spacing
+    /// and `extent` its half-size in world units (null: automatic, from the scene), and `fit` is how automatic values
+    /// follow the scene: "steady" (the default), "follow" (laid again as items come and go) or "hold" (kept as first
+    /// laid).</summary>
+    /// <remarks>An unknown `fit` and a non-finite `step` or `extent` are refused before the call; the library refuses
+    /// a negative one with its own reason. The render view library refuses the call.</remarks>
+    public void SetGrid(bool axes = false, double? step = null, double? extent = null, string fit = "steady")
+    {
+        uint code = Named(GridFits, fit, "SetGrid fit");
+        double s = FiniteOr0(step, "SetGrid step"), e = FiniteOr0(extent, "SetGrid extent");
+        Ok(ViewNative.cadaclysm_view_set_grid_style(Live("cadaclysm_view_set_grid_style"), axes ? 1u : 0u, s, e, code));
+    }
+
     /// <summary>The plane "grid" and "plane" snaps land on, in place of the ground grid: through `origin`, its grid
     /// lines along `xAxis` (default 1, 0, 0) and across it, `step` apart (0: the ground grid's spacing), square to
     /// `normal` (default 0, 0, 1). The axes need not be unit length, but must not be parallel. A null `origin`
@@ -2775,22 +3363,22 @@ public sealed unsafe class View : IDisposable
     }
 
     /// <summary>The angle lock (view ABI 1.30): snaps that land on no point kind turn about `point` (world, three numbers)
-    /// onto the nearest multiple of `stepDeg` (0 &lt; step &lt;= 180), in the work plane's directions or the plane facing
+    /// onto the nearest multiple of `step` radians (0 &lt; step &lt;= π; default 15°), in the work plane's directions or the plane facing
     /// the eye; the answer is kind "plane" with its LockedAngle and the lock's ray as its guide. Null clears it (a NULL
     /// point goes to the library, the step ignored).</summary>
     /// <remarks>Other than three numbers is refused before the call; the library refuses a point that is not finite and a
     /// step out of range with its own reason. The terminal and render view libraries refuse it.</remarks>
-    public void SetSnapBase(double[]? point, float stepDeg = 15)
+    public void SetSnapBase(double[]? point, float step = 0.261799388f /* 15 degrees */)
     {
         var h = Live("cadaclysm_view_set_snap_base");
         if (point is null)
         {
-            Ok(ViewNative.cadaclysm_view_set_snap_base(h, null, stepDeg));
+            Ok(ViewNative.cadaclysm_view_set_snap_base(h, null, step));
             return;
         }
         Exact(point, 3, "snap base");
         var xyz = new[] { (float)point[0], (float)point[1], (float)point[2] };
-        fixed (float* p = xyz) Ok(ViewNative.cadaclysm_view_set_snap_base(h, p, stepDeg));
+        fixed (float* p = xyz) Ok(ViewNative.cadaclysm_view_set_snap_base(h, p, step));
     }
 
     /// <summary>How far a pick reaches for lines, curves, points and glyphs (view ABI 1.30), in points (times the screen
@@ -2926,7 +3514,7 @@ public sealed unsafe class View : IDisposable
             4 => new WheelEvent(raw.X, raw.Y, raw.WheelY, shift, ctrl, alt, meta),
             5 or 6 => new KeyEvent(KeyName(raw), raw.Kind == 5, shift, ctrl, alt, meta, raw.Repeat != 0),
             7 => new ResizeEvent(raw.Width, raw.Height),
-            8 => new PickEvent(PickOf(raw.Pick, raw.PickViewportLabel, raw.PickSegment, raw.PickDistancePx)),
+            8 => new PickEvent(PickOf(raw.Pick, raw.PickViewportLabel, raw.PickSegment, raw.PickDistancePx, raw.PickHasT, raw.PickT)),
             9 => new SnapEvent(SnapOf(raw)),
             10 => new CloseEvent(CameraOf(new[] { raw.Camera.Eye[0], raw.Camera.Eye[1], raw.Camera.Eye[2] },
                 new[] { raw.Camera.Target[0], raw.Camera.Target[1], raw.Camera.Target[2] },
@@ -2961,14 +3549,14 @@ public sealed unsafe class View : IDisposable
     internal static Pick? PickOf(RawViewPick raw) =>
         raw.Item == 0 && raw.ViewportLabel < 0 ? null : new Pick(raw.Item, raw.Node, raw.Face, raw.Clicks,
             raw.HasPoint != 0 ? new[] { raw.Point[0], raw.Point[1], raw.Point[2] } : null, raw.Overlay != 0, raw.ViewportLabel,
-            raw.Segment == SnapNoEdge ? null : raw.Segment, raw.DistancePx);
+            raw.Segment == SnapNoEdge ? null : raw.Segment, raw.DistancePx, raw.HasT != 0 ? raw.T : null);
 
     /// <summary>An input event's pick (CadaclysmViewEventPick) as the answer, as PickOf reads a pick; the label, segment
     /// and distance are the event's own tail.</summary>
-    internal static Pick? PickOf(RawViewEventPick raw, int label, uint segment, float distancePx) =>
+    internal static Pick? PickOf(RawViewEventPick raw, int label, uint segment, float distancePx, uint hasT = 0, double t = 0) =>
         raw.Item == 0 && label < 0 ? null : new Pick(raw.Item, raw.Node, raw.Face, raw.Clicks,
             raw.HasPoint != 0 ? new[] { raw.Point[0], raw.Point[1], raw.Point[2] } : null, raw.Overlay != 0, label,
-            segment == SnapNoEdge ? null : segment, distancePx);
+            segment == SnapNoEdge ? null : segment, distancePx, hasT != 0 ? t : null);
 
     /// <summary>The buffer a frame of `width` x `height` is read into: a size nobody can allocate is the wrapper's error.</summary>
     internal static byte[] FrameBuffer(ulong width, ulong height)
@@ -3098,10 +3686,10 @@ public sealed unsafe class View : IDisposable
             throw new ViewException("close: a view belongs to the thread that made it");
         lock (Open) Open.Remove(this);
         _handle.Dispose();   // destroy first: the library lets go of what it shows, then the items drop it
-        lock (Items)
+        lock (Registry)
         {
-            foreach (var item in Items.Values) item.Shown = null;
-            Items.Clear();
+            foreach (var item in Registry.Values) item.Shown = null;
+            Registry.Clear();
         }
     }
 
@@ -3124,7 +3712,7 @@ public sealed unsafe class View : IDisposable
         {
             if (v._handle.IsClosed) continue;
             List<Item> showing;
-            lock (v.Items) showing = v.Items.Values.Where(i => ReferenceEquals(i.Shown, obj) || (i.Shown is Node n && ReferenceEquals(n.Scene, obj))).ToList();
+            lock (v.Registry) showing = v.Registry.Values.Where(i => ReferenceEquals(i.Shown, obj) || (i.Shown is Node n && ReferenceEquals(n.Scene, obj))).ToList();
             if (showing.Count == 0) continue;
             if (v._thread != Environment.CurrentManagedThreadId) foreign++;
             else if (v._windowClosed) v.Dispose();
@@ -3160,7 +3748,7 @@ public sealed unsafe class View : IDisposable
 
     // ---- show() and view() on the objects
 
-    /// <summary>cadaclysm_view.py's _camera: azimuth and elevation as Show takes them.</summary>
+    /// <summary>cadaclysm_view.py's _camera: azimuth and elevation, in radians, as Show takes them.</summary>
     internal static Camera CameraOf(float[] eye, float[] target, float[] up, bool ortho, Pick? pick, bool yUp)
     {
         double[] d = { eye[0] - target[0], eye[1] - target[1], eye[2] - target[2] };
@@ -3173,10 +3761,10 @@ public sealed unsafe class View : IDisposable
         if (Math.Sqrt(d[0] * d[0] + d[1] * d[1]) < 1e-4)
         {
             var sign = d[2] < 0 ? -1.0 : 1.0;
-            azimuth = Math.Atan2(-sign * u[1], -sign * u[0]) * 180 / Math.PI;
+            azimuth = Math.Atan2(-sign * u[1], -sign * u[0]);
         }
-        else azimuth = Math.Atan2(d[1], d[0]) * 180 / Math.PI;
-        var elevation = Math.Asin(Math.Clamp(d[2], -1, 1)) * 180 / Math.PI;
+        else azimuth = Math.Atan2(d[1], d[0]);
+        var elevation = Math.Asin(Math.Clamp(d[2], -1, 1));
         return new Camera(eye, target, up, ortho, azimuth, elevation, pick);
     }
 
@@ -3190,12 +3778,12 @@ public sealed unsafe class View : IDisposable
         var az = o.Azimuth ?? b.Az;
         var el = o.Elevation ?? b.El;
         var h = Live("cadaclysm_view_standard");
-        if (el >= 90 && az == -90) ViewNative.cadaclysm_view_standard(h, Standards["top"]);
+        if (el >= Math.PI / 2 - 1e-9 && Math.Abs(az + Math.PI / 2) <= 1e-9) ViewNative.cadaclysm_view_standard(h, Standards["top"]);
         else
         {
             ViewNative.cadaclysm_view_standard(h, Standards["front"]);
-            var dx = (float)(-((az + 90) * Math.PI / 180) / OrbitPerPixel);
-            var dy = (float)(el * Math.PI / 180 / OrbitPerPixel);
+            var dx = (float)(-(az + Math.PI / 2) / OrbitPerPixel);
+            var dy = (float)(el / OrbitPerPixel);
             if (dx != 0 || dy != 0) ViewNative.cadaclysm_view_orbit(h, dx, dy);
         }
         ViewNative.cadaclysm_view_frame(h, 0);

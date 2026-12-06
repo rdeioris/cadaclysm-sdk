@@ -26,7 +26,7 @@ private let upperTriangle: (positions: [P3], triangles: [SIMD3<UInt32>]) =
 
 /// The face of body `body` whose reading at `p` lies at `p`.
 private func faceHolding(_ gauge: ThicknessGauge, _ solid: Solid, _ body: Int, _ p: P3) throws -> Int {
-    for f in 0..<(try solid.faces) {
+    for f in 0..<(try solid.faceCount) {
         if let r = try gauge.thicknessAt(body: body, face: f, point: p, maximum: 100, sharpAngle: 0.5),
            abs(r.point.x - p.x) < 1e-9, abs(r.point.y - p.y) < 1e-9, abs(r.point.z - p.z) < 1e-9 {
             return f
@@ -81,7 +81,7 @@ final class BlacksmithThicknessTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(m.triangles.count, 12)
         XCTAssertEqual(m.normals.count, m.positions.count)
         XCTAssertGreaterThan(m.positions.count, 0)
-        for f in m.faces { XCTAssertLessThan(Int(f), try plate.faces) }
+        for f in m.faces { XCTAssertLessThan(Int(f), try plate.faceCount) }
         for t in m.triangles { for k in [t.x, t.y, t.z] { XCTAssertLessThan(Int(k), m.positions.count) } }
         for n in m.normals { XCTAssertEqual((n * n).sum().squareRoot(), 1, accuracy: 1e-9) }
         let rows = try g.thickness(maximum: 100, sharpAngle: 0.5)

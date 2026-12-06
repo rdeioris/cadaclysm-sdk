@@ -75,7 +75,7 @@ static bs::Solid cube() { return must(bs::Solid::cuboid(2, 2, 2), "cuboid"); }
 static std::uint32_t top_face(const bs::Solid& solid) {
     std::uint32_t best = 0;
     double highest = -INF_VALUE;
-    for (std::uint32_t f = 0; f < solid.faces(); ++f) {
+    for (std::uint32_t f = 0; f < solid.face_count(); ++f) {
         double z = must(solid.face_inner_point(f), "face_inner_point").point[2];
         if (z > highest) {
             highest = z;
@@ -93,7 +93,7 @@ static bs::Solid bored_cube() {
 
 // The first face whose smallest radius is finite.
 static std::uint32_t curved_face(const bs::Solid& solid) {
-    for (std::uint32_t f = 0; f < solid.faces(); ++f) {
+    for (std::uint32_t f = 0; f < solid.face_count(); ++f) {
         if (must(solid.face_minimum_radius(f), "face_minimum_radius").radius < INF_VALUE) return f;
     }
     std::fprintf(stderr, "FAIL: no curved face\n");
@@ -152,12 +152,12 @@ static Result<void> edge_convexity_on_a_box_and_a_pocket() {
     bs::Solid box = cube();
     CADACLYSM_TRY(kinds, box.edges_convexity());
     check(kinds == std::vector<std::string>(12, "convex"), "a cube's 12 edges are convex");
-    CADACLYSM_TRY(convex, box.convex_edges());
+    CADACLYSM_TRY(convex, box.edges().convex().all());
     Indices all;
     for (std::uint32_t i = 0; i < 12; ++i) all.push_back(i);
-    check(convex == all, "convex_edges " + list(convex));
-    CADACLYSM_TRY(concave, box.concave_edges());
-    check(concave.empty(), "concave_edges " + list(concave));
+    check(convex == all, "edges().convex() " + list(convex));
+    CADACLYSM_TRY(concave, box.edges().concave().all());
+    check(concave.empty(), "edges().concave() " + list(concave));
     CADACLYSM_TRY(c, box.edge_convexity(3, 0.0));
     check(c.kind == "convex" && c.samples == 16, "edge 3: " + c.kind + " at " + std::to_string(c.samples));
     check(within(c.angle_min, HALF_PI, 1e-12) && within(c.angle_max, HALF_PI, 1e-12),
@@ -166,7 +166,7 @@ static Result<void> edge_convexity_on_a_box_and_a_pocket() {
     bs::Solid block = must(must(bs::Solid::cuboid(40, 30, 10), "block").translate(0, 0, 5), "translate");
     bs::Solid pocket = must(must(bs::Solid::cuboid(20, 10, 8), "pocket").translate(0, 0, 6), "translate");
     bs::Solid pocketed = must(block.cut(pocket, std::nullopt), "cut");
-    CADACLYSM_TRY(inside, pocketed.concave_edges());
+    CADACLYSM_TRY(inside, pocketed.edges().concave().all());
     check(inside.size() == 8, "a pocket's concave edges " + list(inside));
     refused(box.edges_convexity(-0.1), "edges_convexity: the angular tolerance -0.1 is not in [0, pi/2)", "edges_convexity at -0.1");
     refused(box.edge_convexity(12), "edge_convexity: edge 12 of 12", "edge_convexity past the end");
@@ -186,7 +186,7 @@ static Result<void> tangent_chains_split_a_box_and_join_a_filleted_one() {
     Indices all;
     for (std::uint32_t i = 0; i < 12; ++i) all.push_back(i);
     CADACLYSM_TRY(rounded, box.fillet(all, 0.3));
-    std::uint32_t n = rounded.faces();
+    std::uint32_t n = rounded.face_count();
     Indices every;
     for (std::uint32_t f = 0; f < n; ++f) every.push_back(f);
     CADACLYSM_TRY(one, rounded.tangent_face_groups());
@@ -270,6 +270,202 @@ static Result<void> area_properties_of_a_plate_with_a_hole() {
     return {};
 }
 
+// Each Bezier's segment (1.36): one per Bezier, in order, a segment split into several Beziers
+// repeating its index; a rectangle's four sides are 0..3, a hole's follow on.
+static Result<void> bezier_segments_number_each_bezier() {
+    CADACLYSM_TRY(plate, bs::Profile::rect(6, 2));
+    CADACLYSM_TRY(rect_b, plate.beziers());
+    CADACLYSM_TRY(rect_s, plate.bezier_segments());
+    check(rect_s == (std::vector<std::uint32_t>{0, 1, 2, 3}) && rect_s.size() == rect_b.size() / 16,
+          "a rectangle's segments 0..3, got " + std::to_string(rect_s.size()));
+    CADACLYSM_TRY(hole, bs::Profile::circle(0.5));
+    CADACLYSM_TRY(holed, plate.with_hole(hole));
+    CADACLYSM_TRY(holed_b, holed.beziers());
+    CADACLYSM_TRY(holed_s, holed.bezier_segments());
+    check(holed_s.size() == holed_b.size() / 16 && holed_s.size() > rect_s.size(), "a holed plate: one segment index a Bezier");
+    check(holed_s.back() > rect_s.back(), "the hole's segments are numbered on from the outline's");
+    // A three-quarter arc is one segment in several Beziers: its index repeats.
+    CADACLYSM_TRY(arc, bs::Profile::arc({0, 0}, 2, 0, 1.5 * PI));
+    CADACLYSM_TRY(arc_b, arc.beziers());
+    CADACLYSM_TRY(arc_s, arc.bezier_segments());
+    check(arc_s.size() == arc_b.size() / 16 && arc_s.size() > 1, "an arc splits into several Beziers: " + std::to_string(arc_s.size()));
+    bool repeats = false;
+    for (std::size_t i = 1; i < arc_s.size(); ++i) repeats = repeats || arc_s[i] == arc_s[i - 1];
+    check(repeats, "a split segment repeats its index");
+    return {};
+}
+
+// The face whose outward normal (by face_frame) leans furthest along `direction`.
+static std::uint32_t face_toward(const bs::Solid& solid, const Vec3& direction) {
+    std::uint32_t best = 0;
+    double lean = -INF_VALUE;
+    for (std::uint32_t f = 0; f < solid.face_count(); ++f) {
+        Vec3 z = must(solid.face_frame(f), "face_frame").z();
+        double l = z[0] * direction[0] + z[1] * direction[1] + z[2] * direction[2];
+        if (l > lean) {
+            best = f;
+            lean = l;
+        }
+    }
+    return best;
+}
+
+// The straight edge whose axis_of_edge starts on the line through `position` (NaN: any) and runs
+// along `direction` (either way).
+static std::uint32_t line_edge(const bs::Solid& solid, const Vec3& position, const Vec3& direction) {
+    std::vector<bs::Edge> edges = must(solid.edge_rows(), "edges");
+    for (std::uint32_t e = 0; e < edges.size(); ++e) {
+        Result<bs::Ray> ax = solid.axis_of_edge(e);
+        if (!ax) continue;
+        Vec3 p = ax->position(), d = ax->direction();
+        bool on = true;
+        for (int i = 0; i < 3; ++i) {
+            if (!std::isnan(position[i]) && !(std::fabs(p[i] - position[i]) < 1e-9)) on = false;
+        }
+        if (on && std::fabs(std::fabs(d[0] * direction[0] + d[1] * direction[1] + d[2] * direction[2]) - 1) < 1e-9) return e;
+    }
+    std::fprintf(stderr, "FAIL: no such edge\n");
+    std::exit(1);
+}
+
+static std::vector<std::string> hit_kinds(const std::vector<bs::SurfaceHit>& hits) {
+    std::vector<std::string> out;
+    for (const bs::SurfaceHit& h : hits) out.push_back(h.kind);
+    return out;
+}
+
+static bool near3(const Vec3& a, const Vec3& b, double tol) {
+    return within(a[0], b[0], tol) && within(a[1], b[1], tol) && within(a[2], b[2], tol);
+}
+
+// Python's test_face_geometry_surface_pairs_entity_distance_and_references.
+static Result<void> face_geometry_references() {
+    const double nan = std::nan("");
+    using Kinds = std::vector<std::string>;
+    // 1. A face's surface as data.
+    CADACLYSM_TRY(cyl, bs::Solid::cylinder(2.5, 4));
+    auto kinds_of = [](const bs::Solid& s) {
+        Kinds kinds;
+        for (std::uint32_t f = 0; f < s.face_count(); ++f) kinds.push_back(must(s.face_geometry(f), "face_geometry").kind);
+        return kinds;
+    };
+    Kinds kinds = kinds_of(cyl);
+    Kinds sorted = kinds;
+    std::sort(sorted.begin(), sorted.end());
+    check(sorted == Kinds{"cylinder", "plane", "plane"}, "cylinder face kinds");
+    const std::uint32_t wall = static_cast<std::uint32_t>(std::find(kinds.begin(), kinds.end(), "cylinder") - kinds.begin());
+    const std::uint32_t flat = static_cast<std::uint32_t>(std::find(kinds.begin(), kinds.end(), "plane") - kinds.begin());
+    CADACLYSM_TRY(g, cyl.face_geometry(wall));
+    check(g.radius && within(*g.radius, 2.5, 1e-12), "wall radius");
+    check(g.frame && within(std::fabs(g.frame->z()[2]), 1, 1e-12) && !g.half_angle, "wall frame");
+    CADACLYSM_TRY(ax, cyl.axis_of_face(wall));
+    check(within(ax.position()[0], 0, 1e-12) && within(ax.position()[1], 0, 1e-12) && within(std::fabs(ax.direction()[2]), 1, 1e-12),
+          "wall axis");
+    check(g.axis().has_value() && !must(cyl.face_geometry(flat), "face_geometry").axis().has_value(), "axes of the wall and a plane");
+    refused(cyl.face_geometry(99), "face_geometry: ", "face_geometry(99)");
+    refused(cyl.axis_of_face(flat), "axis_of_face: ", "axis_of_face(plane)");
+
+    // 2. Exact surface pairs.
+    CADACLYSM_TRY(xy, bs::Frame::xy());
+    CADACLYSM_TRY(xz, bs::Frame::xz());
+    const double c45 = std::cos(PI / 4);
+    CADACLYSM_TRY(hits, bs::Surface::plane(xy).intersect(bs::Surface::plane(xz), 1e-9));
+    check(hit_kinds(hits) == Kinds{"line"}, "plane-plane: one line");
+    if (hits.size() == 1) {
+        check(within(std::fabs((*hits[0].direction)[0]), 1, 1e-12) && near3(*hits[0].point, {0, 0, 0}, 1e-9) && hits[0].curve.has_value(),
+              "plane-plane line");
+    }
+    CADACLYSM_TRY(tilted, bs::Frame::make({0, 0, 0}, {1, 0, 0}, {0, c45, c45}, {0, -c45, c45}));
+    CADACLYSM_TRY(ellipse, bs::Surface::plane(tilted).intersect(bs::Surface::cylinder(xy, 2), 1e-9));
+    check(hit_kinds(ellipse) == Kinds{"ellipse"}, "tilted plane-cylinder: one ellipse");
+    if (ellipse.size() == 1) {
+        double r1 = *ellipse[0].r1, r2 = *ellipse[0].r2;
+        check(within((std::max)(r1, r2), 2 / c45, 1e-9) && within((std::min)(r1, r2), 2, 1e-9), "ellipse radii");
+    }
+    bs::Surface ball = bs::Surface::sphere(xy, 5);
+    CADACLYSM_TRY(z3, bs::Frame::xy({0, 0, 3}));
+    CADACLYSM_TRY(circle, bs::Surface::plane(z3).intersect(ball, 1e-9));
+    check(hit_kinds(circle) == Kinds{"circle"} && within(*circle[0].radius, 4, 1e-9) && within(circle[0].frame->origin()[2], 3, 1e-9),
+          "plane-sphere circle");
+    CADACLYSM_TRY(z5, bs::Frame::xy({0, 0, 5}));
+    CADACLYSM_TRY(touch, bs::Surface::plane(z5).intersect(ball, 1e-9));
+    check(hit_kinds(touch) == Kinds{"point"} && near3(*touch[0].point, {0, 0, 5}, 1e-6) && touch[0].tangent, "plane-sphere touch");
+    CADACLYSM_TRY(z6, bs::Frame::xy({0, 0, 6}));
+    CADACLYSM_TRY(miss, bs::Surface::plane(z6).intersect(ball, 1e-9));
+    check(miss.empty(), "plane past the sphere: no hits");
+    CADACLYSM_TRY(spheres, ball.intersect(bs::Surface::sphere(z6, 5), 1e-9));
+    check(hit_kinds(spheres) == Kinds{"circle"} && within(*spheres[0].radius, 4, 1e-9), "sphere-sphere circle");
+    CADACLYSM_TRY(same, bs::Surface::plane(xy).intersect(bs::Surface::plane(xy), 1e-9));
+    check(hit_kinds(same) == Kinds{"coincident"}, "plane-plane coincident");
+    refused(bs::Surface::sphere(xy, -1).intersect(ball, 1e-9), "surface_intersect: ", "a negative sphere");
+
+    // 3. Distance between chosen faces, edges and vertices.
+    CADACLYSM_TRY(a, bs::Solid::cuboid(2, 2, 2));
+    CADACLYSM_TRY(b, a.translate(5, 0, 0));
+    const std::uint32_t fa = face_toward(a, {1, 0, 0}), fb = face_toward(b, {-1, 0, 0});
+    CADACLYSM_TRY(d, a.entity_distance("face", fa, b, "face", fb, 1e-6));
+    check(within(d.distance, 3, 1e-6) && within(d.point_a[0], 1, 1e-9) && within(d.point_b[0], 4, 1e-9), "face-face distance");
+    check(!std::isnan(d.parameters_a[0]) && d.refined, "face-face parameters and refined");
+    CADACLYSM_TRY(own, a.entity_distance("face", fa, a, "face", face_toward(a, {-1, 0, 0}), 1e-6));
+    check(within(own.distance, 2, 1e-6), "own faces");
+    const std::uint32_t side = line_edge(a, {1, nan, nan}, {0, 0, 1});
+    CADACLYSM_TRY(de, a.entity_distance("edge", side, b, "face", fb, 1e-6));
+    check(within(de.distance, 3, 1e-9) && !std::isnan(de.parameters_a[0]), "edge-face distance");
+    CADACLYSM_TRY(db, a.entity_distance("body", 0, b, "body", 0, 1e-6));
+    check(within(db.distance, 3, 1e-6), "body-body distance");
+    refused(a.entity_distance("face", 99, b, "body", 0), "entity_distance: ", "entity_distance face 99");
+
+    // 4. Reference planes, axes and points off a cube.
+    const bs::Solid& cube = a;
+    const std::uint32_t top = face_toward(a, {0, 0, 1});
+    const std::uint32_t e = line_edge(cube, {nan, 1, 1}, {1, 0, 0});
+    CADACLYSM_TRY(f0, cube.frame_at_angle(e, 0, top));
+    check(near3(f0.z(), {0, 0, 1}, 1e-12), "frame_at_angle 0");
+    CADACLYSM_TRY(f90, cube.frame_at_angle(e, HALF_PI, top));
+    check(within(std::fabs(f90.z()[1]), 1, 1e-12) && within(f90.origin()[1], 1, 1e-12), "frame_at_angle 90");
+    CADACLYSM_TRY(t, cube.frame_tangent(top, {0.3, 0.2, 5}));
+    check(within(t.origin()[2], 1, 1e-12) && near3(t.z(), {0, 0, 1}, 1e-12), "frame_tangent");
+    const std::uint32_t other = line_edge(cube, {nan, -1, 1}, {1, 0, 0});
+    CADACLYSM_TRY(through, cube.frame_through_edges(e, other));
+    check(within(std::fabs(through.z()[2]), 1, 1e-12) && within(through.origin()[2], 1, 1e-12), "frame_through_edges");
+    CADACLYSM_TRY(normal, cube.frame_normal_to_edge(e, 0.5));
+    check(within(std::fabs(normal.z()[0]), 1, 1e-12), "frame_normal_to_edge");
+    CADACLYSM_TRY(z1, bs::Frame::xy({0, 0, 1}));
+    CADACLYSM_TRY(y2, bs::Frame::xz({0, 2, 0}));
+    CADACLYSM_TRY(meet, bs::Frame::axis_of_planes(z1, y2));
+    check(within(meet.position()[1], 2, 1e-12) && within(meet.position()[2], 1, 1e-12) && within(std::fabs(meet.direction()[0]), 1, 1e-12),
+          "axis_of_planes");
+    refused(bs::Frame::axis_of_planes(xy, z1), "axis_of_planes: ", "parallel planes");
+    CADACLYSM_TRY(up, cube.axis_normal(top, {0.1, 0.1, 9}));
+    check(within(up.direction()[2], 1, 1e-12), "axis_normal");
+    CADACLYSM_TRY(x2, bs::Frame::yz({2, 0, 0}));
+    CADACLYSM_TRY(y3, bs::Frame::xz({0, 3, 0}));
+    CADACLYSM_TRY(p, bs::Frame::point_three_planes(z1, x2, y3));
+    check(near3(p, {2, 3, 1}, 1e-12), "point_three_planes");
+    CADACLYSM_TRY(quarter, bs::Frame::yz({0.25, 0, 0}));
+    CADACLYSM_TRY(pe, cube.point_edge_plane(e, quarter));
+    check(near3(pe, {0.25, 1, 1}, 1e-12), "point_edge_plane");
+    const std::uint32_t across = line_edge(cube, {1, nan, 1}, {0, 1, 0});
+    CADACLYSM_TRY(corner, cube.point_edge_edge(e, across, 1e-9));
+    check(near3(corner, {1, 1, 1}, 1e-12), "point_edge_edge");
+    Result<Vec3> parallel = cube.point_edge_edge(e, other, 1e-9);
+    check(!parallel && parallel.error().message.find("parallel") != std::string::npos, "point_edge_edge of parallel edges");
+    CADACLYSM_TRY(tube, bs::Solid::cylinder(2, 3));
+    std::vector<bs::Edge> tube_edges = must(tube.edge_rows(), "edges");
+    std::uint32_t ring = 0;
+    while (ring < tube_edges.size() && tube_edges[ring].kind != "circle") ++ring;
+    check(ring < tube_edges.size(), "the tube has a circle edge");
+    CADACLYSM_TRY(centre, tube.point_centre(ring));
+    check(within(centre[0], 0, 1e-12) && within(centre[1], 0, 1e-12), "point_centre");
+    CADACLYSM_TRY(ring_axis, tube.axis_of_edge(ring));
+    check(within(std::fabs(ring_axis.direction()[2]), 1, 1e-12), "axis_of_edge of a circle");
+    Kinds tube_kinds = kinds_of(tube);
+    const std::uint32_t tw = static_cast<std::uint32_t>(std::find(tube_kinds.begin(), tube_kinds.end(), "cylinder") - tube_kinds.begin());
+    CADACLYSM_TRY(tt, tube.frame_tangent(tw, {5, 0, 1}));
+    check(within(tt.origin()[0], 2, 1e-9) && near3(tt.z(), {1, 0, 0}, 1e-9), "frame_tangent on the tube");
+    return {};
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         Result<void> loaded = bs::license(argv[1]);
@@ -290,6 +486,8 @@ int main(int argc, char** argv) {
         {"angles_between_faces_edges_and_points", angles_between_faces_edges_and_points},
         {"minimum_radius_of_a_bore_and_a_plane", minimum_radius_of_a_bore_and_a_plane},
         {"area_properties_of_a_plate_with_a_hole", area_properties_of_a_plate_with_a_hole},
+        {"bezier_segments_number_each_bezier", bezier_segments_number_each_bezier},
+        {"face_geometry_references", face_geometry_references},
     };
     for (const Test& t : tests) {
         int before = failures;

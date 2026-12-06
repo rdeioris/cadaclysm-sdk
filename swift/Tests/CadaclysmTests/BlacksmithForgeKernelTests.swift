@@ -103,16 +103,16 @@ final class BlacksmithForgeKernelTests: XCTestCase {
 
     func testDocumentProbeReadsThroughResultsAndLeavesTheDocument() throws {
         let doc = try holedDocument()
-        XCTAssertEqual(try doc.resultSolid("cut").faces, 7)
+        XCTAssertEqual(try doc.resultSolid("cut").faceCount, 7)
         let saved = try doc.save()
         let revision = try doc.revision()
         try doc.probe(setOp("pin", #"{"at": [50, 0, -15]}"#), ["cut"]) { statuses in
             let cut = objects(statuses).first { $0["id"] as? String == "cut" }
             XCTAssertEqual(cut?["state"] as? String, "ok", statuses)
-            XCTAssertEqual(try doc.resultSolid("cut").faces, 6, "the probe's cut: the pin moved clear")
+            XCTAssertEqual(try doc.resultSolid("cut").faceCount, 6, "the probe's cut: the pin moved clear")
             XCTAssertTrue(refusal { try doc.apply(#"{"op": "remove", "id": "cut"}"#) }?.contains("a probe is open") ?? false)
         }
-        XCTAssertEqual(try doc.resultSolid("cut").faces, 7, "the document's cut again")
+        XCTAssertEqual(try doc.resultSolid("cut").faceCount, 7, "the document's cut again")
         XCTAssertEqual(try doc.save(), saved)
         XCTAssertEqual(try doc.revision(), revision)
         // The probe ends on an error too, and the error is passed on.

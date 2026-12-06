@@ -157,6 +157,8 @@ __all__ = [
     "Node",
     "Pair",
     "Placement",
+    "Pmi",
+    "PmiView",
     "Polylines",
     "Pose",
     "Recurrence",
@@ -273,7 +275,7 @@ UV_WORLD = 0x200
 
 
 def _options(convention, schema=None, colors=False, source_meters_per_unit=0.0, lightmap_resolution=0,
-             recognize_tolerance=0.0):
+             recognize_tolerance=0.0, heal=None):
     """A `CadaclysmOpenOptions` built from this module's arguments.
 
     Returns the struct *and the objects it points into*: ctypes will happily let
@@ -305,6 +307,13 @@ def _options(convention, schema=None, colors=False, source_meters_per_unit=0.0, 
     # Not checked here: the library refuses a negative, NaN or infinite tolerance by name.
     options.recognize_tolerance = float(recognize_tolerance)
     held = []
+    if heal is not None:
+        # The steps as JSON text: a str as it is, lists and dicts dumped. Not checked here: the
+        # library refuses an unknown operator or parameter naming the step.
+        import json as _json
+        text = (heal if isinstance(heal, str) else _json.dumps(heal)).encode()
+        held.append(text)
+        options.heal = text
     if schema is not None:
         encoded = str(schema).encode()
         array = (c_char_p * 1)(encoded)
@@ -424,6 +433,7 @@ class _OpenOptions(ctypes.Structure):
         ("lightmap_resolution", c_uint32),
         # Declared because init writes it; exposed on `open` in the next change.
         ("recognize_tolerance", c_double),
+        ("heal", ctypes.c_char_p),
     ]
 
 
@@ -989,6 +999,39 @@ _ENTRY_POINTS = [
     ("cadaclysm_calendar_add_work", c_uint32,
      [c_void_p, c_uint32, c_double, c_double, c_double, POINTER(c_double)]),
     ("cadaclysm_calendar_error_message", c_char_p, [c_uint32]),
+    ("cadaclysm_pmi_count", c_uint32, [c_void_p]),
+    ("cadaclysm_pmi_kind", ctypes.c_int32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_kind_name", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_type", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_name", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_label", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_text", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_callout", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_value", c_double, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_lower", c_double, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_upper", c_double, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_fit", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_modifier_count", c_uint32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_modifier", c_char_p, [c_void_p, c_uint32, c_uint32]),
+    ("cadaclysm_pmi_datum_count", c_uint32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_datum_label", c_char_p, [c_void_p, c_uint32, c_uint32]),
+    ("cadaclysm_pmi_datum_modifiers", c_char_p, [c_void_p, c_uint32, c_uint32]),
+    ("cadaclysm_pmi_target_count", c_uint32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_target", c_bool,
+     [c_void_p, c_uint32, c_uint32, POINTER(c_uint32), POINTER(c_uint32), POINTER(c_uint32), POINTER(c_uint32)]),
+    ("cadaclysm_pmi_polyline_count", c_uint32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_polyline", c_uint32, [c_void_p, c_uint32, c_uint32, POINTER(c_double), c_uint32]),
+    ("cadaclysm_pmi_unit_size", c_double, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_unit_second_size", c_double, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_unit_area", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_view_count", c_uint32, [c_void_p]),
+    ("cadaclysm_pmi_view_name", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_view_camera", c_bool, [c_void_p, c_uint32, POINTER(c_double)]),
+    ("cadaclysm_pmi_view_perspective", ctypes.c_int32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_view_item_count", c_uint32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_view_item", c_uint32, [c_void_p, c_uint32, c_uint32]),
+    ("cadaclysm_pmi_view_clip_plane_count", c_uint32, [c_void_p, c_uint32]),
+    ("cadaclysm_pmi_view_clip_plane", c_bool, [c_void_p, c_uint32, c_uint32, POINTER(c_double)]),
     ("cadaclysm_pose", c_void_p,
      [c_void_p, POINTER(c_uint32), POINTER(c_uint32), POINTER(c_double), c_uint32, c_uint32]),
     ("cadaclysm_pose_state", c_void_p, [c_void_p, c_uint32, c_uint32]),
@@ -1065,7 +1108,7 @@ _ENTRY_POINTS = [
 #: The libraries that carry the node API, in the order they are looked for: the single
 #: library's flavours that hold it, then the separate library of earlier releases.
 #: As `cadaclysm-capi-rt`'s `READER_STEMS`.
-_LIBRARY_STEMS = ['cadaclysm', 'cadaclysm_kernel_reader', 'cadaclysm_reader', 'cadaclysm_capi']
+_LIBRARY_STEMS = ['cadaclysm', 'cadaclysm_formats', 'cadaclysm_kernel_reader', 'cadaclysm_reader', 'cadaclysm_capi']
 
 
 def _library_names() -> list[str]:
@@ -1166,8 +1209,8 @@ def _lib() -> ctypes.CDLL:
         flavoured = _flavour_of(library)
         if flavoured is not None and "nodes" not in flavoured[1].split(","):
             raise CadaclysmError(
-                f"{path}: the '{flavoured[0]}' flavour has no node API; load cadaclysm, "
-                "cadaclysm_kernel_reader or cadaclysm_reader")
+                f"{path}: the '{flavoured[0]}' flavour has no node API; load cadaclysm "
+                "or cadaclysm_formats")
         for name, restype, argtypes in _ENTRY_POINTS:
             # A library older than this file is the likeliest reason a symbol is
             # missing, and `getattr` on a CDLL reports it as a bare AttributeError
@@ -1193,7 +1236,7 @@ def _lib() -> ctypes.CDLL:
 
 
 def flavour() -> str:
-    """Which library this is: `"full"`, `"kernel-reader"` or `"reader"` for a flavour of the
+    """Which library this is: `"full"`, `"kernel"` or `"formats"` for a flavour of the
     single library, `"reader"` for the separate `cadaclysm_capi` of earlier releases."""
     _lib()
     return _flavour[0]
@@ -1273,7 +1316,7 @@ def _svg_options(default_up: str, *, view: str = "iso", az: float | None = None,
                  isocurves: bool = False, polylines: bool = False, silhouettes: bool = True) -> _SvgOptions:
     """`Scene.svg`/`Node.svg`'s keywords, packed into `CadaclysmSvgOptions`: `view`
     through the view's own table (`cadaclysm_view.VIEWS`, the one `show` reads
-    too), `az`/`el` over it, `up` from the scene's convention unless given, colours
+    too), `az`/`el` over it and `fov` in radians, `up` from the scene's convention unless given, colours
     as `"#rgb"`, `"#rrggbb"`, a CSS colour name or an (r, g, b) triple in 0..255."""
     VIEWS = _viewer().VIEWS   # the one table both show() and svg() read, found the way show() finds it
 
@@ -3006,6 +3049,123 @@ class WorkCalendar:
         return out.value
 
 
+_PMI_ELEMENTS = ("face", "edge", "body")
+
+
+def _pmi_number(value: float) -> "float | None":
+    return None if math.isnan(value) else value
+
+
+class Pmi:
+    """One item of the file's PMI: a datum, datum target, dimension, geometric tolerance,
+    note or surface finish, or drawn presentation that presents none of them. From
+    `Scene.pmi`; copied out of the scene when that is read, so it outlives the scene.
+
+    `kind` is `"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`,
+    `"surface_finish"` or `"graphical"`. `value`, `lower` and `upper` are in document
+    length units (radians for an angular dimension), None where the file gives none.
+    `targets` are `(node, element, index, side)`: the node's index in `Scene.nodes`,
+    `"face"`, `"edge"` or `"body"`, the face's position among the node's B-rep faces or
+    the B-rep's id for the edge (0 for the body), and 0, or 1 for the second side of a
+    location dimension.
+
+    A per-unit tolerance's zone holds over `unit_size` (document length units): a length,
+    or, per unit area (`unit_area` `"square"`, `"rectangular"` or `"circular"`), a square's
+    side, a rectangle's first side (`unit_second_size` its second), a circle's diameter.
+    `unit_size` and `unit_second_size` are None and `unit_area` `""` for a zone over the
+    whole feature; the callout writes the unit after the zone (`"⏥ 0.05/25×25"`)."""
+
+    __slots__ = ("index", "kind", "type", "name", "label", "text", "callout", "value", "lower", "upper",
+                 "fit", "modifiers", "datums", "targets", "polylines", "unit_size", "unit_second_size",
+                 "unit_area")
+
+    def __init__(self, scene: "Scene", index: int):
+        library, handle, i = _lib(), scene._handle, index
+        self.index = index
+        self.kind = _text(library.cadaclysm_pmi_kind_name(handle, i))
+        self.type = _text(library.cadaclysm_pmi_type(handle, i))
+        self.name = _text(library.cadaclysm_pmi_name(handle, i))
+        self.label = _text(library.cadaclysm_pmi_label(handle, i))
+        self.text = _text(library.cadaclysm_pmi_text(handle, i))
+        self.callout = _text(library.cadaclysm_pmi_callout(handle, i))
+        self.value = _pmi_number(library.cadaclysm_pmi_value(handle, i))
+        self.lower = _pmi_number(library.cadaclysm_pmi_lower(handle, i))
+        self.upper = _pmi_number(library.cadaclysm_pmi_upper(handle, i))
+        self.fit = _text(library.cadaclysm_pmi_fit(handle, i))
+        self.modifiers = [
+            _text(library.cadaclysm_pmi_modifier(handle, i, m))
+            for m in range(library.cadaclysm_pmi_modifier_count(handle, i))
+        ]
+        self.datums = []
+        for d in range(library.cadaclysm_pmi_datum_count(handle, i)):
+            joined = _text(library.cadaclysm_pmi_datum_modifiers(handle, i, d))
+            self.datums.append((_text(library.cadaclysm_pmi_datum_label(handle, i, d)),
+                                joined.split(",") if joined else []))
+        self.targets = []
+        node, element, at, side = c_uint32(), c_uint32(), c_uint32(), c_uint32()
+        for k in range(library.cadaclysm_pmi_target_count(handle, i)):
+            library.cadaclysm_pmi_target(handle, i, k, ctypes.byref(node), ctypes.byref(element),
+                                         ctypes.byref(at), ctypes.byref(side))
+            self.targets.append((node.value, _PMI_ELEMENTS[element.value], at.value, side.value))
+        self.polylines = []
+        for p in range(library.cadaclysm_pmi_polyline_count(handle, i)):
+            n = library.cadaclysm_pmi_polyline(handle, i, p, None, 0)
+            flat = (c_double * (3 * n))()
+            library.cadaclysm_pmi_polyline(handle, i, p, flat, n)
+            self.polylines.append([(flat[3 * k], flat[3 * k + 1], flat[3 * k + 2]) for k in range(n)])
+        self.unit_size = _pmi_number(library.cadaclysm_pmi_unit_size(handle, i))
+        self.unit_second_size = _pmi_number(library.cadaclysm_pmi_unit_second_size(handle, i))
+        self.unit_area = _text(library.cadaclysm_pmi_unit_area(handle, i))
+
+    def __repr__(self) -> str:
+        return f"<Pmi {self.index} {self.kind} {self.callout!r}>"
+
+
+class PmiView:
+    """One saved view of the file: a named camera and the PMI items it shows. From
+    `Scene.pmi_views`; copied out of the scene when that is read, so it outlives the scene.
+
+    `eye` is where the camera stands, in document coordinates; `direction` the unit vector
+    it looks along and `up` the unit vector up on the screen. `perspective` is True for a
+    central projection, False for a parallel one. `view_plane_distance` runs from the eye
+    to the view plane, where the view window is `window_width` by `window_height`;
+    `front_clip` and `back_clip` are the clipping planes' distances from the eye, None
+    where the view does not clip -- all in document length units. `clip_planes` are the
+    view's section planes, each `(point, normal)` -- a point on the plane and its unit
+    normal, in document coordinates: the model is shown only behind every one, on the side
+    each normal points away from; empty for a view that does not cut. `items` are the
+    indices into `Scene.pmi` of the items the view shows, ascending."""
+
+    __slots__ = ("index", "name", "eye", "direction", "up", "perspective", "view_plane_distance",
+                 "window_width", "window_height", "front_clip", "back_clip", "clip_planes", "items")
+
+    def __init__(self, scene: "Scene", index: int):
+        library, handle, v = _lib(), scene._handle, index
+        self.index = index
+        self.name = _text(library.cadaclysm_pmi_view_name(handle, v))
+        camera = (c_double * 14)()
+        library.cadaclysm_pmi_view_camera(handle, v, camera)
+        self.eye = (camera[0], camera[1], camera[2])
+        self.direction = (camera[3], camera[4], camera[5])
+        self.up = (camera[6], camera[7], camera[8])
+        self.view_plane_distance = camera[9]
+        self.window_width = camera[10]
+        self.window_height = camera[11]
+        self.front_clip = _pmi_number(camera[12])
+        self.back_clip = _pmi_number(camera[13])
+        self.perspective = library.cadaclysm_pmi_view_perspective(handle, v) == 1
+        self.clip_planes = []
+        plane = (c_double * 6)()
+        for k in range(library.cadaclysm_pmi_view_clip_plane_count(handle, v)):
+            library.cadaclysm_pmi_view_clip_plane(handle, v, k, plane)
+            self.clip_planes.append(((plane[0], plane[1], plane[2]), (plane[3], plane[4], plane[5])))
+        self.items = [library.cadaclysm_pmi_view_item(handle, v, k)
+                      for k in range(library.cadaclysm_pmi_view_item_count(handle, v))]
+
+    def __repr__(self) -> str:
+        return f"<PmiView {self.index} {self.name!r} {len(self.items)} items>"
+
+
 class Pose:
     """A posed mechanism: `Scene.pose`, `Scene.pose_state` or `Sequence.pose`'s answer. The document itself
     is unchanged.
@@ -4174,7 +4334,7 @@ class FemMesh:
 
     @property
     def min_angle(self) -> float:
-        """The smallest interior angle of any triangle, in degrees."""
+        """The smallest interior angle of any triangle, in radians."""
         return self._live.min_angle
 
     @property
@@ -5201,6 +5361,19 @@ class Scene:
         return [WorkCalendar(self, i) for i in range(_lib().cadaclysm_calendar_count(self._handle))]
 
     @property
+    def pmi(self) -> "list[Pmi]":
+        """The file's PMI -- datums, dimensions, geometric tolerances, notes and their
+        drawn presentation -- in the reader's order, each a `Pmi`; empty for a file that
+        carries none."""
+        return [Pmi(self, i) for i in range(_lib().cadaclysm_pmi_count(self._handle))]
+
+    @property
+    def pmi_views(self) -> "list[PmiView]":
+        """The file's saved views -- named cameras, each showing some of `pmi` -- in the
+        file's order, each a `PmiView`; empty for a file that carries none."""
+        return [PmiView(self, v) for v in range(_lib().cadaclysm_pmi_view_count(self._handle))]
+
+    @property
     def sequences(self) -> "list[Sequence]":
         """The file's motion sequences, in file order; empty for a file that records
         none."""
@@ -5446,7 +5619,7 @@ class Scene:
 
     def show(self, **options: Unpack[_ShowWords]) -> None:
         """Draw every visible placement with the viewer in use. Keywords: view= (front
-        back left right top bottom iso), az=, el=, zoom=, up= (default from the convention
+        back left right top bottom iso), az=, el= (radians), zoom=, up= (default from the convention
         the scene was opened with), edges= (the B-rep edges over the shapes; on the
         terminal library, edges=False also hides free curves -- the two share one layer
         there), width=, height=, hint=. No tolerance=: a document is drawn at the
@@ -5467,8 +5640,8 @@ class Scene:
         """Every visible placement's wireframe as SVG, from the camera the keywords
         describe -- the same words `show` takes, read by the library itself rather
         than a viewer: view= (front back left right top bottom iso), az=, el= over
-        it, up= (default from the convention this scene was opened with), fov= (0,
-        the default, is orthographic), size=(width, height), margin= (fraction of
+        it (radians), up= (default from the convention this scene was opened with), fov= (radians;
+        0, the default, is orthographic; else 1 to 179 degrees), size=(width, height), margin= (fraction of
         the content's extent left each side), tolerance= (how far a written curve
         may stray, in page units), stroke=, width= (the stroke's, in page units),
         background= (`None` for transparent), edges=, curves=, isocurves=,
@@ -5566,7 +5739,8 @@ def resolve_schema(model: str | os.PathLike[str],
 
 def open(path: str | os.PathLike[str], schema: str | os.PathLike[str] | None = None,  # noqa: A001 - the verb
          convention: int = Convention.NATIVE, colors: bool = False,
-         lightmap_resolution: int = 0, recognize_tolerance: float = 0.0) -> Scene:
+         lightmap_resolution: int = 0, recognize_tolerance: float = 0.0,
+         heal: "str | list | dict | None" = None) -> Scene:
     """Open a CAD file.
 
     `schema` names an EXPRESS schema (`.exp`) beyond the ones built into the
@@ -5591,6 +5765,16 @@ def open(path: str | os.PathLike[str], schema: str | os.PathLike[str] | None = N
     cones, spheres or tori, and edge curves that are lines, circles or ellipses,
     come back exact, as `Brep.recognize` would make them. 0 (the default) is
     off; 1e-6 is the usual ask. Meshes are unchanged.
+
+    `heal` runs every B-rep body the scene hands out (`Node.brep`) through a
+    healing pipeline: a list of steps, or ``{"name": ..., "steps": [...]}``, as
+    JSON text or Python lists and dicts, each step ``{"op": ..., parameters}``
+    with `op` one of ``"sew"``, ``"heal"``, ``"recognize"``,
+    ``"convert_to_nurbs"``, ``"convert_to_revolution"`` and
+    ``"restrict_bsplines"`` -- the records `cadaclysm_blacksmith.Solid.process`
+    takes. After `recognize_tolerance`'s recognition where both are given. None
+    (the default) is off; a body a step refuses comes back as read, the refusal
+    among `Scene.geometry_diagnostics`. Meshes are unchanged.
 
     There is no `surfaces` argument, and there used to be. Every body now carries
     both descriptions -- its triangles and its trimmed surfaces -- and builds
@@ -5624,7 +5808,7 @@ def open(path: str | os.PathLike[str], schema: str | os.PathLike[str] | None = N
     # `ap203e2_mim_lf.exp`.
     if schema is not None and Path(schema).is_dir():
         options, _held = _options(convention, schema, colors, lightmap_resolution=lightmap_resolution,
-                                   recognize_tolerance=recognize_tolerance)
+                                   recognize_tolerance=recognize_tolerance, heal=heal)
         pointer = library.cadaclysm_open(str(path).encode(), ctypes.byref(options))
         if pointer:
             return Scene(pointer, path, Path(schema), int(convention))
@@ -5633,7 +5817,7 @@ def open(path: str | os.PathLike[str], schema: str | os.PathLike[str] | None = N
     chosen, fallbacks = resolve_schema(path, schema)
     for candidate in [chosen] if chosen is not None or not fallbacks else fallbacks:
         options, _held = _options(convention, candidate, colors, lightmap_resolution=lightmap_resolution,
-                                   recognize_tolerance=recognize_tolerance)
+                                   recognize_tolerance=recognize_tolerance, heal=heal)
         pointer = library.cadaclysm_open(str(path).encode(), ctypes.byref(options))
         if pointer:
             return Scene(pointer, path, candidate, int(convention))
@@ -5643,7 +5827,8 @@ def open(path: str | os.PathLike[str], schema: str | os.PathLike[str] | None = N
 def open_memory(data: bytes | bytearray | memoryview, format: str,  # noqa: A002
                 schema: str | os.PathLike[str] | None = None, name: str = "<memory>",
                 convention: int = Convention.NATIVE, colors: bool = False,
-                lightmap_resolution: int = 0, recognize_tolerance: float = 0.0) -> Scene:
+                lightmap_resolution: int = 0, recognize_tolerance: float = 0.0,
+                heal: "str | list | dict | None" = None) -> Scene:
     """Open a CAD file already in bytes.
 
     `format` names the kind as an extension would — `"step"`, `"ifc"`, `"igs"`,
@@ -5663,10 +5848,20 @@ def open_memory(data: bytes | bytearray | memoryview, format: str,  # noqa: A002
     cones, spheres or tori, and edge curves that are lines, circles or ellipses,
     come back exact, as `Brep.recognize` would make them. 0 (the default) is
     off; 1e-6 is the usual ask. Meshes are unchanged.
+
+    `heal` runs every B-rep body the scene hands out (`Node.brep`) through a
+    healing pipeline: a list of steps, or ``{"name": ..., "steps": [...]}``, as
+    JSON text or Python lists and dicts, each step ``{"op": ..., parameters}``
+    with `op` one of ``"sew"``, ``"heal"``, ``"recognize"``,
+    ``"convert_to_nurbs"``, ``"convert_to_revolution"`` and
+    ``"restrict_bsplines"`` -- the records `cadaclysm_blacksmith.Solid.process`
+    takes. After `recognize_tolerance`'s recognition where both are given. None
+    (the default) is off; a body a step refuses comes back as read, the refusal
+    among `Scene.geometry_diagnostics`. Meshes are unchanged.
     """
     buffer = (ctypes.c_uint8 * len(data)).from_buffer_copy(data)
     options, _held = _options(convention, schema, colors, lightmap_resolution=lightmap_resolution,
-                                   recognize_tolerance=recognize_tolerance)
+                                   recognize_tolerance=recognize_tolerance, heal=heal)
     pointer = _lib().cadaclysm_open_memory(
         buffer,
         len(data),

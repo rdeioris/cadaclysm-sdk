@@ -218,8 +218,8 @@ static void the_edge_row() {
     check(r.kind_a == "edge" && r.kind_b == "edge" && r.edge_a && r.edge_b,
           "the edge row's features read " + feature(r.kind_a, r.index_a, r.edge_a) + ", " + feature(r.kind_b, r.index_b, r.edge_b));
     if (!r.edge_a || !r.edge_b) return;
-    std::vector<bs::Edge> edges_a = must(a.edges(), "edges");
-    std::vector<bs::Edge> edges_b = must(b.edges(), "edges");
+    std::vector<bs::Edge> edges_a = must(a.edge_rows(), "edges");
+    std::vector<bs::Edge> edges_b = must(b.edge_rows(), "edges");
     check(*r.edge_a < edges_a.size(), "a's edge " + std::to_string(*r.edge_a) + " is past its " + std::to_string(edges_a.size()) + " edges");
     if (*r.edge_a < edges_a.size()) {
         for (const std::array<Vec3, 2>& segment : edges_a[*r.edge_a].segments) {

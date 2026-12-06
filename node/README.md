@@ -9,29 +9,53 @@ declarations that call it, need it).
 
 ## Install
 
-The package is not on npm. From your own project, install it from the SDK
-checkout, after `fetch.py` has put the libraries in the SDK's `lib/`:
-
 ```bash
-npm install /path/to/cadaclysm-sdk/node
+npm install cadaclysm
 ```
 
-and then, in your script:
+The platform package (`@cadaclysm/win32-x64`, `linux-x64`, `linux-arm64`,
+`darwin-arm64` or `darwin-x64`) comes with it and carries the native libraries
+for the machine. The package is ES modules; a CommonJS file uses
+`await import('cadaclysm')`. Every program calls `await load()` once, before
+anything else:
 
 ```js
-const cad = require('cadaclysm');
-const bs = require('cadaclysm/blacksmith');
+import { load, open } from 'cadaclysm';
+import { Profile, Solid } from 'cadaclysm/blacksmith';
+
+await load();
 ```
 
-Or skip the install and require the files by path:
+`load(options)` binds the backend: the native libraries, or the WebAssembly
+build. Every field is optional.
+
+| option | meaning |
+| --- | --- |
+| `backend` | `'auto'` (default): native in Node when the platform library is found, else wasm. `'native'` or `'wasm'` force one. |
+| `wasm` | A wasm package's module (`await import('@cadaclysm/wasm-kernel')`). Node only: defaults to `@cadaclysm/wasm`. In a browser it is required. |
+| `license` | The license's text, a path (Node) or a URL. |
+| `library` | Node: a directory or file holding the native library, searched first. |
+| `files` | Browser: a `Map` of the files paths name, by base name; writes land here too. |
+
+It resolves to `{ kind: 'native' | 'wasm' }` and throws a `LoadError` when
+nothing can be bound. The wasm packages are `@cadaclysm/wasm`,
+`@cadaclysm/wasm-kernel-view`, `-formats-view`, `-view`, `-kernel-formats`, `-kernel` and `-formats`.
+
+In a browser the kernel and the View work (`cadaclysm/blacksmith`, with
+`backend: 'wasm'`; see [In the browser](#in-the-browser) below); only the reader
+follows. `host.js` uses top-level
+`await`, so a bundler must target `es2022` or later: with Vite, `build: { target: 'es2022' }`
+and `optimizeDeps.esbuildOptions.target: 'es2022'` for the dev server.
+
+Or skip the install and import the files by path (they need `koffi`, so run
+`npm install` once in `cadaclysm-sdk/node`; `host.js`, `load.js`,
+`wasm-adapter.js` and `worker.js` stay beside them):
 
 ```js
-const cad = require('/path/to/cadaclysm-sdk/node/cadaclysm.js');
-const bs = require('/path/to/cadaclysm-sdk/node/cadaclysm_blacksmith.js');
+import { load, open } from '/path/to/cadaclysm-sdk/node/cadaclysm.js';
+import * as bs from '/path/to/cadaclysm-sdk/node/cadaclysm_blacksmith.js';
+await load();
 ```
-
-(then `koffi` has to be installed where those files can find it: `npm install`
-once in `cadaclysm-sdk/node`).
 
 The wrappers find the libraries on their own: beside themselves, then in
 `lib/` of any directory above (the SDK layout), then in `target/release` of
@@ -43,6 +67,61 @@ CADACLYSM_LIBRARY=/path/to/cadaclysm.dll node my-script.js
 ```
 
 Each variable takes the library itself or the directory holding it.
+
+## In the browser
+
+The kernel and the View run in a page from the npm packages alone. With an import map and a
+CDN, no install and no bundler:
+
+```html
+<canvas id="view" style="width: 100%; height: 100vh; touch-action: none"></canvas>
+<script type="importmap">
+{ "imports": {
+  "cadaclysm/": "https://cdn.jsdelivr.net/npm/cadaclysm@VERSION/",
+  "@cadaclysm/wasm": "https://cdn.jsdelivr.net/npm/@cadaclysm/wasm@VERSION/index.js"
+} }
+</script>
+```
+
+**On the page** -- every call synchronous after `View.create`:
+
+```js
+import * as wasm from "@cadaclysm/wasm";
+import { load, Profile, Solid } from "cadaclysm/cadaclysm_blacksmith.js";
+import { View } from "cadaclysm/cadaclysm_view.js";
+
+await load({ backend: "wasm", wasm, license: "./cadaclysm.lic" });
+const view = await View.create(document.getElementById("view"));
+const nut = Solid.extrude(Profile.circumscribedPolygon([0, 0], 8.5, 6), [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], 8)
+  .cut(Solid.cylinder(5, 20).translate(0, 0, -6));
+view.showSolid(nut, 0.05, "#c8ccd2", { material: "metal" });
+```
+
+**In a worker** -- the page stays live while the kernel works; the same calls, awaited:
+
+```js
+import { startBlacksmith } from "cadaclysm/cadaclysm_blacksmith_async.js";
+
+const { kernel, view } = await startBlacksmith({ canvas: document.getElementById("view"), license: "./cadaclysm.lic" });
+const { Profile, Solid } = kernel;
+const nut = Solid.extrude(Profile.circumscribedPolygon([0, 0], 8.5, 6), [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1], 8)
+  .cut(Solid.cylinder(5, 20).translate(0, 0, -6));
+await view.showSolid(nut, 0.05, "#c8ccd2", { material: "metal" });
+```
+
+The View is Node's: the same members, with `pick`, `snap` and `image` answering Promises.
+`new View`, `View.inWindow`, `View.offscreen`, `run`, `nextEvent`, `closeWindow` and `save` are Node's alone; `showMachining` and
+`Item.setFinish` are not in the browser yet; `showScene`, `showNode` and the scene calls on an
+item need the reader, which the browser does not load yet. `startBlacksmith` finds its worker
+beside its own file, so a bundler cannot carry it: serve the `cadaclysm` and `@cadaclysm/wasm`
+package folders as static files (for example copy them into the public folder), import
+`startBlacksmith` from the served `cadaclysm` folder's URL instead of through the bundler, and pass
+`wasm: "<served URL of @cadaclysm/wasm's index.js>"`. `View.create` on the page bundles normally.
+
+Through the worker the view's properties (`surfaces`, `lighting`, `textures`, `occludedStyle`,
+`clipMode`) are read-only: choose surfaces, lighting and background at start with
+`startBlacksmith({ view: { surfaces: "exact", lighting: "studio", background: [1, 1, 1] } })`. The
+`set*` methods all work, awaited.
 
 ## The license
 
@@ -57,17 +136,19 @@ the file where the library looks -- `CADACLYSM_LICENSE` naming it, or
 it in:
 
 ```js
-const cad = require('cadaclysm');
-cad.license('/path/to/cadaclysm.lic');   // the text of the file works too
-console.log(cad.licenseInfo());          // never null: the license line, or `unlicensed`
+import { load, license, licenseInfo } from 'cadaclysm';
+await load({ license: '/path/to/cadaclysm.lic' });   // the text of the file works too
+license('/path/to/cadaclysm.lic');                   // or later, by itself
+console.log(licenseInfo());          // never null: the license line, or `unlicensed`
 ```
 
 ## Reading a file
 
 ```js
-const cad = require('cadaclysm');
+import { load, open } from 'cadaclysm';
+await load();
 
-const scene = cad.open('model.stp');
+const scene = open('model.stp');
 for (const node of scene.walk()) {
   console.log('  '.repeat(node.depth) + node.label);
 }
@@ -117,13 +198,14 @@ replacing a built-in of the same name.
 ## Building a solid
 
 ```js
-const { Axis, Profile, Selector, Workplane } = require('cadaclysm/blacksmith');
+import { Frame, Profile, Solid, Z, load } from 'cadaclysm/blacksmith';
+await load();
 
 const outline = Profile.rect(80, 40).withHole(Profile.circle(4)).withHole(Profile.slot([25, 0], 24, 5));
-const plate = Workplane.xy().extrude(outline, 6).solid();
-const pin = Workplane.fromSolid(plate).faces(Selector.max(Axis.Z)).workplane().cylinder(4, 10).solid();
+const plate = Solid.extrude(outline, Frame.xy(), 6);
+const pin = Solid.cylinder(4, 10).place(plate.faceFrame(plate.faces().max(Z)));
 const part = plate.join(pin);
-const corners = part.edges().filter((e) => e.isLine && Math.abs(e.direction[2]) > 0.99);
+const corners = part.edges().linear().parallel(Z);
 part.fillet(corners, 1).step('plate.stp');
 ```
 
@@ -201,24 +283,25 @@ scene.svg('model.svg', { view: 'iso', curves: true, isocurves: true });
 ```
 
 `view` is one of `SvgView`'s names (`'front' | 'back' | 'left' | 'right' |
-'top' | 'bottom' | 'iso'`), which fills `azimuth`/`elevation` in degrees
+'top' | 'bottom' | 'iso'`), which fills `azimuth`/`elevation` in radians
 unless they are given directly; `up` ('y' or 'z') falls back to the scene's
 own convention (a solid -- `Solid.svgText`/`Solid.svg`/`writeSvgText`/
 `writeSvg` in `cadaclysm/blacksmith`, drawing several at once -- always 'z',
 carrying no convention of its own). `stroke` and `background` take `'#rgb'`,
 `'#rrggbb'`, a CSS colour name or an `[r, g, b]` triple (0..255); `background` left out is no
 `<rect>` at all, the page left transparent. A refused option (`fov` outside
-`0..179`, say) throws with the field named. `svgAsync()` is the worker-thread
+1° to 179° in radians, say) throws with the field named. `svgAsync()` is the worker-thread
 twin of `svgText`, on `Scene`, `Node` and the kernel's `Solid` alike.
 
 ## Drawing
 
-`require('cadaclysm/view')` draws through `cadaclysm_view.h`: the terminal by default, a GPU
+`import { View, useWgpu } from 'cadaclysm/view'` draws through `cadaclysm_view.h`: by default the GPU window on
+Windows and the terminal elsewhere (each falling back to the other where it is not found), a GPU
 window of its own with `useWgpu()`, a host's window with `View.inWindow`, or offscreen with
 `View.offscreen` (no display: SSH, CI). Solids and scenes are drawn by handle, exactly.
 
 ```js
-const view = require('cadaclysm/view');
+import * as view from 'cadaclysm/view';
 view.useWgpu();
 part.show();                       // the shared window shows the part; returns at once
 scene.show({ view: 'top' });       // replaces what the shared window shows
@@ -256,7 +339,7 @@ booleans, fillets and shells can take seconds to minutes. Each has an
 `...Async` twin returning a Promise and running on a worker thread:
 
 ```js
-const scene = await cad.openAsync('big.stp');
+const scene = await openAsync('big.stp')   // import { openAsync } from 'cadaclysm';
 const building = scene.realizeAllAsync();
 const poll = setInterval(() => console.log(scene.realized, 'of', scene.realizeTotal), 500);
 await building;                           // scene.cancel() stops it from the main thread

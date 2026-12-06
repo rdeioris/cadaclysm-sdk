@@ -4,7 +4,7 @@ The cadaclysm C ABIs as Rust types: open a CAD file, walk its parts and borrow
 their meshes (the reader), and build, combine, fillet and write exact solids (the
 kernel, in the `blacksmith` module), both from one library, `cadaclysm`. The
 same object model as the Python, C#, Go, Java and Node wrappers -- `Scene`,
-`Node`, `Placement`, `Mesh`; `Profile`, `Solid`, `Frame`, `Workplane` -- over the
+`Node`, `Placement`, `Mesh`; `Profile`, `Solid`, `Frame`, `Query` -- over the
 same prebuilt libraries.
 
 It carries **no cadaclysm source**. The crate opens the libraries (`.dll`, `.so`,
@@ -47,16 +47,13 @@ fn main() -> cadaclysm_sdk::Result<()> {
 ```
 
 ```rust
-use cadaclysm_sdk::blacksmith::{Axis, Profile, Selector, Workplane, DEFAULT_TOLERANCE};
+use cadaclysm_sdk::blacksmith::{Frame, Profile, Solid, DEFAULT_TOLERANCE, Z};
 
 fn main() -> cadaclysm_sdk::Result<()> {
     let outline = Profile::rect(80.0, 40.0)?.with_hole(&Profile::circle(4.0)?)?;
-    let plate = Workplane::xy().extrude(&outline, 6.0)?.solid()?;
-    let pin = Workplane::from_solid(&plate)
-        .faces(&Selector::Max(Axis::Z))?
-        .on_face()?
-        .cylinder(5.0, 10.0)?
-        .solid()?;
+    let plate = Solid::extrude(&outline, &Frame::xy([0.0; 3]), 6.0)?;
+    let top = plate.face_frame(plate.faces().planar().facing(Z).max(Z))?;
+    let pin = Solid::cylinder(5.0, 10.0)?.place(&top)?;
     plate.join(&pin, DEFAULT_TOLERANCE)?.step("plate.stp", None, Default::default())
 }
 ```
@@ -155,7 +152,9 @@ view.save("view.png")?;                        // or view.image()? for the pixel
   opacity, faces })`: a `Material`, an opacity, and only some faces -- a trim's ghost), `show_scene(&scene)`,
   `show_node(node)` by handle; `show_mesh`, `show_lines`, `show_points` (`&[[f32; 3]]`, a
   disc of `size_px` pixels a point), `show_curves` (rational cubic
-  Béziers, `[[x, y, z, w]; 4]` each), `show_image` by value -- these need no reader or
+  Béziers, `[[x, y, z, w]; 4]` each), `show_nurbs` (NURBS curves, drawn exact as one item; a
+  click names the curve, its piece and the parameter `t`), `show_profiles` (kernel profiles, drawn exact as their
+  curves at z = 0), `show_image` by value -- these need no reader or
   kernel loaded. A solid, scene or node shown by handle is borrowed by the view: dropping
   it first does not compile.
 - **Machining.** `show_machining(&programs, [min, max], part, &options)` plays a CAM job on a
@@ -209,7 +208,8 @@ view.save("view.png")?;                        // or view.image()? for the pixel
 
 ### Which library
 
-`view::use_terminal()` (the default), `view::use_wgpu()`, or
+`view::use_terminal()`, `view::use_wgpu()` (by default the GPU window on Windows and the
+terminal elsewhere, each falling back to the other where it is not found), or
 `view::use_library("path/to/library")?` for any library implementing `cadaclysm_view.h`;
 or set `CADACLYSM_VIEW` to `terminal`, `wgpu` or a path. `CADACLYSM_TERMINAL_LIBRARY` and
 `CADACLYSM_VIEW_LIBRARY` point at the two libraries when they are not beside the program.
@@ -218,7 +218,7 @@ or set `CADACLYSM_VIEW` to `terminal`, `wgpu` or a path. `CADACLYSM_TERMINAL_LIB
 ## In the browser
 
 Built for `wasm32-unknown-unknown`, the crate runs the kernel in a web page: the same
-`blacksmith` API -- `Profile`, `Solid`, `Workplane`, STEP text -- answered by the cadaclysm
+`blacksmith` API -- `Profile`, `Solid`, `Frame`, STEP text -- answered by the cadaclysm
 web package instead of a native library, and the same `view::View`, drawing through the
 package's `View`. Download the web package, `cadaclysm-<version>-web.zip`, from the
 [SDK's releases](https://github.com/rdeioris/cadaclysm-sdk/releases) and serve its `pkg/`
@@ -306,7 +306,8 @@ version of the `wasm-bindgen` crate in your `Cargo.lock`. Your app's wasm is sma
 the package's: an app that builds and draws one part is about 0.4 MB, the package 15.7 MB.
 
 Not in the browser yet: reading files (the reader), `health`, a solid's history,
-`n_sided_patch` and the FEM mesh, which fail saying so; calls that write a file, such as
+`n_sided_patch` (and its guided form), the matched loft and network, and the FEM mesh,
+which fail saying so; calls that write a file, such as
 `Solid::sat`, fail too -- use their text or bytes form (`sat_text`) and save the result
 from the page. Checked with plain `wasm-bindgen --target web` in Chrome; Trunk and bundlers
 such as Vite are untested.

@@ -1,13 +1,13 @@
 // cadaclysm::flavour() / features() and blacksmith::flavour() / features(): the library
 // CADACLYSM_FLAVOUR linked answers for itself, and the separate libraries answer "reader"
-// and "kernel" with no features. Under the reader flavour there is no kernel to ask.
+// and "kernel" with no features. Under the formats flavour there is no kernel to ask.
 //
-//     cadaclysm_flavour_test full|kernel-reader|reader|separate
+//     cadaclysm_flavour_test full|formats|separate
 #include <cstdio>
 #include <string>
 
 #include <cadaclysm/cadaclysm.hpp>
-#ifndef CADACLYSM_FLAVOUR_TEST_READER
+#ifndef CADACLYSM_FLAVOUR_TEST_FORMATS
 #include <cadaclysm/cadaclysm_blacksmith.hpp>
 #endif
 
@@ -25,7 +25,7 @@ static bool has(const std::string& features, const std::string& feature) {
 
 int main(int argc, char** argv) {
     if (argc != 2) {
-        std::fprintf(stderr, "usage: cadaclysm_flavour_test full|kernel-reader|reader|separate\n");
+        std::fprintf(stderr, "usage: cadaclysm_flavour_test full|formats|separate\n");
         return 2;
     }
     const std::string linked = argv[1];
@@ -37,10 +37,10 @@ int main(int argc, char** argv) {
     } else {
         expect(flavour == linked, "the linked library answers '" + flavour + "', not '" + linked + "'");
         expect(has(features, "nodes"), "'" + features + "' has no nodes");
-        expect(has(features, "kernel") == (linked != "reader"),
+        expect(has(features, "kernel") == (linked != "formats"),
                "'" + features + "' and the kernel disagree with '" + linked + "'");
     }
-#ifndef CADACLYSM_FLAVOUR_TEST_READER
+#ifndef CADACLYSM_FLAVOUR_TEST_FORMATS
     const std::string kernel = cadaclysm::blacksmith::flavour();
     const std::string kernel_features = cadaclysm::blacksmith::features();
     if (linked == "separate") {

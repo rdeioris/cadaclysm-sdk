@@ -16,12 +16,10 @@
 # CADACLYSM_FLAVOUR picks the library every target links:
 #   full      (the default) cadaclysm, the reader and the kernel in one library: cadaclysm::reader,
 #             cadaclysm::blacksmith and cadaclysm::cadaclysm all name it;
-#   reader    cadaclysm_reader, the reader alone: cadaclysm::reader and cadaclysm::cadaclysm name
-#             it, and linking cadaclysm::blacksmith fails to generate;
-#   kernel-reader  cadaclysm_kernel_reader, under the same three names as full; a kernel
-#             writer or parts call the flavour leaves out fails to link;
 #   kernel    cadaclysm_kernel: cadaclysm::blacksmith and cadaclysm::cadaclysm name it, and
 #             linking cadaclysm::reader (or cadaclysm::view, which needs the reader) fails;
+#   formats   cadaclysm_formats, the file formats alone: cadaclysm::reader and
+#             cadaclysm::cadaclysm name it, and linking cadaclysm::blacksmith fails to generate;
 #   separate  cadaclysm_capi and cadaclysm_blacksmith, the two libraries of earlier releases;
 #             cadaclysm::cadaclysm links both.
 # The default is full, or in a release archive that archive's own flavour (archive.py stamps
@@ -33,10 +31,11 @@ endif()
 set(_cadaclysm_default_flavour full)
 if(NOT CADACLYSM_FLAVOUR)
   set(_cadaclysm_flavour "${_cadaclysm_default_flavour}")
-elseif(CADACLYSM_FLAVOUR MATCHES "^(full|kernel-reader|kernel|reader|separate)$")
+elseif(CADACLYSM_FLAVOUR MATCHES "^(full|kernel|formats|separate)$")
   set(_cadaclysm_flavour "${CADACLYSM_FLAVOUR}")
 else()
-  message(FATAL_ERROR "cadaclysm: CADACLYSM_FLAVOUR=${CADACLYSM_FLAVOUR}: use full, kernel-reader, kernel, reader or separate (default ${_cadaclysm_default_flavour})")
+  # The 0.16 names reader and kernel-reader land here too.
+  message(FATAL_ERROR "cadaclysm: CADACLYSM_FLAVOUR must be full, kernel, formats or separate (got ${CADACLYSM_FLAVOUR}, default ${_cadaclysm_default_flavour})")
 endif()
 
 get_filename_component(_cadaclysm_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
@@ -105,13 +104,9 @@ function(_cadaclysm_import_optional target stem)
   endif()
 endfunction()
 
-if(_cadaclysm_flavour STREQUAL "full" OR _cadaclysm_flavour STREQUAL "kernel-reader")
+if(_cadaclysm_flavour STREQUAL "full")
   # One file under every name, so $<TARGET_FILE:...> of any of them is the library to stage.
-  if(_cadaclysm_flavour STREQUAL "full")
-    set(_cadaclysm_stem cadaclysm)
-  else()
-    set(_cadaclysm_stem cadaclysm_kernel_reader)
-  endif()
+  set(_cadaclysm_stem cadaclysm)
   _cadaclysm_import(cadaclysm::cadaclysm ${_cadaclysm_stem})
   _cadaclysm_import(cadaclysm::reader ${_cadaclysm_stem})
   _cadaclysm_import(cadaclysm::blacksmith ${_cadaclysm_stem})
@@ -122,13 +117,13 @@ elseif(_cadaclysm_flavour STREQUAL "kernel")
   add_library(cadaclysm::reader INTERFACE IMPORTED GLOBAL)
   set_target_properties(cadaclysm::reader PROPERTIES INTERFACE_LINK_LIBRARIES
     cadaclysm::the_kernel_flavour_has_no_reader__configure_with_CADACLYSM_FLAVOUR_full)
-elseif(_cadaclysm_flavour STREQUAL "reader")
-  _cadaclysm_import(cadaclysm::cadaclysm cadaclysm_reader)
-  _cadaclysm_import(cadaclysm::reader cadaclysm_reader)
+elseif(_cadaclysm_flavour STREQUAL "formats")
+  _cadaclysm_import(cadaclysm::cadaclysm cadaclysm_formats)
+  _cadaclysm_import(cadaclysm::reader cadaclysm_formats)
   # The refusal: generating anything that links this names the missing target below.
   add_library(cadaclysm::blacksmith INTERFACE IMPORTED GLOBAL)
   set_target_properties(cadaclysm::blacksmith PROPERTIES INTERFACE_LINK_LIBRARIES
-    cadaclysm::the_reader_flavour_has_no_kernel__configure_with_CADACLYSM_FLAVOUR_full)
+    cadaclysm::the_formats_flavour_has_no_kernel__configure_with_CADACLYSM_FLAVOUR_full)
 else()
   _cadaclysm_import(cadaclysm::reader cadaclysm_capi)
   _cadaclysm_import(cadaclysm::blacksmith cadaclysm_blacksmith)

@@ -9,8 +9,8 @@ final class FlavourTests: XCTestCase {
 #if CADACLYSM_SEPARATE
         XCTAssertEqual(Cadaclysm.flavour(), "reader")
         XCTAssertEqual(Cadaclysm.features(), "")
-#elseif CADACLYSM_READER
-        XCTAssertEqual(Cadaclysm.flavour(), "reader")
+#elseif CADACLYSM_FORMATS
+        XCTAssertEqual(Cadaclysm.flavour(), "formats")
         XCTAssertTrue(features.contains("nodes"), Cadaclysm.features())
         XCTAssertFalse(features.contains("kernel"), Cadaclysm.features())
 #else

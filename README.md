@@ -19,18 +19,18 @@ website (the WebAssembly builds), Startup or Standard, at
 
     python fetch.py                    # the latest release's archive for this machine -> lib/ and include/
     python fetch.py v0.4.4             # a specific one
-    python fetch.py --flavour reader   # a smaller flavour of the library
+    python fetch.py --flavour formats  # a smaller flavour of the library
 
 or download an archive from the releases page and unpack its `lib/` and
 `include/` here.
 
-The library comes in four flavours, an archive each from v0.14.2, and every
-license covers all four: the flavour is a size choice. `full` (the default,
-`cadaclysm`) has the kernel, every reader and every writer; `kernel-reader`
-(`cadaclysm_kernel_reader`) leaves out the kernel's B-rep writers (STEP, SAT,
-.brep and Rhino 3dm), its IFC export and the parts catalogues; `kernel`
+The library comes in three flavours, an archive each, and every
+license covers all three: the flavour is a size choice. `full` (the default,
+`cadaclysm`) has the kernel, every reader and every writer; `kernel`
 (`cadaclysm_kernel`) is the kernel and the Document with no file formats;
-`reader` (`cadaclysm_reader`) is the readers, the mesher and the mesh exports. `fetch.py` first clears the libraries an
+`formats` (`cadaclysm_formats`) is the file formats alone: the readers, the mesher
+and the mesh exports. (Releases up to 0.16 had four, `kernel-reader` and `reader`; `fetch.py`
+refuses those names now: `reader` became `formats`, and `kernel-reader` is gone, use `full`.) `fetch.py` first clears the libraries an
 earlier fetch left in `lib/`, so one flavour is there at a time.
 
 For Python there is a shorter way: `pip install cadaclysm` installs both
@@ -66,7 +66,9 @@ unsupported.
 ### Platforms and signing
 
 Prebuilt libraries cover Windows x64, macOS 11+ (universal, Intel and
-Apple Silicon in one file) and Linux x64/arm64 (glibc 2.17+). The binaries
+Apple Silicon in one file) and Linux x64/arm64 (glibc 2.17+, and musl 1.2+ for
+Alpine and other musl-based containers: the `-musl` archives, the library without the
+view libraries; `fetch.py` picks them on a musl system). The binaries
 are **not code-signed** yet (each release's notes say so per archive). On macOS, a library downloaded by a
 browser is quarantined and `dlopen` refuses to load it; either fetch with
 `fetch.py` (which does not set the quarantine attribute) or clear it
@@ -93,7 +95,7 @@ writes it here: the key is the one in your purchase email, and this drops
 whenever the license changes -- a renewal, a unit or a plan changed through the
 customer portal -- to pick up the new file the same way. On its own it fetches
 no library, so it refuses `--flavour`; give a tag to fetch one as well:
-`python fetch.py latest --flavour reader --license KEY`.
+`python fetch.py latest --flavour formats --license KEY`.
 
 ## Languages
 

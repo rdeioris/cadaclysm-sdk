@@ -49,4 +49,39 @@ extension View {
         }
         return try showOverlayCurves(beziers, own: own, anchor: anchor, x: x, y: y, style: style)
     }
+
+    /// Profiles drawn exact as their curves in their plane at z = 0: one item in `rgb` (nil: the curve colour).
+    public func showProfiles(_ profiles: [Profile], rgb: (any Colour)? = nil) throws -> Item {
+        if profiles.isEmpty { throw ViewError("show_profiles: no profiles") }
+        var beziers: [Double] = [], segments: [UInt32] = [], counts: [UInt32] = []
+        for p in profiles {
+            let b = try p.beziers()
+            beziers += b
+            segments += try p.bezierSegments()
+            counts.append(UInt32(b.count / 16))
+        }
+        return try showProfiles(beziers: beziers, segments: segments, profileBezierCounts: counts, rgb: rgb)
+    }
+
+    /// NURBS curves drawn exact as one item in `rgb` (nil: the curve colour); curve i is node i.
+    public func showNurbs(_ curves: [NurbsCurve], rgb: (any Colour)? = nil) throws -> Item {
+        if curves.isEmpty { throw ViewError("show_nurbs: no curves") }
+        var degrees: [UInt32] = [], counts: [UInt32] = [], controls: [Double] = [], knots: [Double] = []
+        for c in curves {
+            let pts = try c.controlPoints, w = try c.weights
+            degrees.append(UInt32(c.degree))
+            counts.append(UInt32(pts.count))
+            for (i, p) in pts.enumerated() { controls += [p.x, p.y, p.z, w[i]] }
+            knots += try c.knots
+        }
+        return try showNurbs(degrees: degrees, counts: counts, controls: controls, knots: knots, rgb: rgb)
+    }
+
+    public func showNurbs(_ curve: NurbsCurve, rgb: (any Colour)? = nil) throws -> Item {
+        try showNurbs([curve], rgb: rgb)
+    }
+
+    public func showProfiles(_ profile: Profile, rgb: (any Colour)? = nil) throws -> Item {
+        try showProfiles([profile], rgb: rgb)
+    }
 }

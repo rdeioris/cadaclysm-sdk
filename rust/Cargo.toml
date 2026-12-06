@@ -1,6 +1,6 @@
 [package]
 name = "cadaclysm-sdk"
-version = "0.16.1"
+version = "0.17.0"
 edition = "2021"
 rust-version = "1.70"
 description = "Read CAD files (STEP, IGES, IFC, Rhino 3dm, ACIS SAT, OCCT BREP, OpenSCAD) and build exact B-rep solids, over the prebuilt cadaclysm libraries loaded at run time."
@@ -58,6 +58,10 @@ web-sys = { version = "0.3.77", features = [
     "Url",
     "Worker",
 ] }
+
+# Only the tests read JSON: the shared query fixture (tests/query.rs).
+[dev-dependencies]
+serde_json = "1"
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.50"

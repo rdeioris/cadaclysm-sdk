@@ -214,6 +214,32 @@ typedef enum CadaclysmCalendarStatus {
   CADACLYSM_CALENDAR_STATUS_TOO_LONG = 5,
 } CadaclysmCalendarStatus;
 
+typedef enum CadaclysmPmiKind {
+
+  CADACLYSM_PMI_DATUM = 0,
+
+  CADACLYSM_PMI_DATUM_TARGET = 1,
+
+  CADACLYSM_PMI_DIMENSION = 2,
+
+  CADACLYSM_PMI_TOLERANCE = 3,
+
+  CADACLYSM_PMI_NOTE = 4,
+
+  CADACLYSM_PMI_SURFACE_FINISH = 5,
+
+  CADACLYSM_PMI_GRAPHICAL = 6,
+} CadaclysmPmiKind;
+
+typedef enum CadaclysmPmiElement {
+
+  CADACLYSM_PMI_ELEMENT_FACE = 0,
+
+  CADACLYSM_PMI_ELEMENT_EDGE = 1,
+
+  CADACLYSM_PMI_ELEMENT_BODY = 2,
+} CadaclysmPmiElement;
+
 typedef struct CadaclysmBrep CadaclysmBrep;
 
 typedef struct CadaclysmFemMesh CadaclysmFemMesh;
@@ -283,6 +309,8 @@ typedef struct CadaclysmOpenOptions {
   uint32_t lightmap_resolution;
 
   double recognize_tolerance;
+
+  const char *heal;
 } CadaclysmOpenOptions;
 
 typedef struct CadaclysmBounds {
@@ -1157,6 +1185,10 @@ struct CadaclysmPolylines64 cadaclysm_node_surface_isocurves64(const struct Cada
 struct CadaclysmPolylines64 cadaclysm_node_edges64(const struct CadaclysmScene *scene,
                                                    uint32_t node);
 
+const uint32_t *cadaclysm_node_edge_ids(const struct CadaclysmScene *scene,
+                                        uint32_t node,
+                                        uint32_t *count);
+
 struct CadaclysmPolylines64 cadaclysm_node_curves64(const struct CadaclysmScene *scene,
                                                     uint32_t node);
 
@@ -1406,5 +1438,97 @@ const uint32_t *cadaclysm_node_mesh_faces(const struct CadaclysmScene *scene,
                                           uint32_t node,
                                           uint32_t *count);
 
+const uint32_t *cadaclysm_node_mesh_brep_faces(const struct CadaclysmScene *scene,
+                                               uint32_t node,
+                                               uint32_t *count);
+
 double cadaclysm_node_mesh_deviation(const struct CadaclysmScene *scene, uint32_t node);
+
+uint32_t cadaclysm_pmi_count(const struct CadaclysmScene *scene);
+
+int32_t cadaclysm_pmi_kind(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_kind_name(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_type(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_name(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_label(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_text(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_callout(const struct CadaclysmScene *scene, uint32_t item_index);
+
+double cadaclysm_pmi_value(const struct CadaclysmScene *scene, uint32_t item_index);
+
+double cadaclysm_pmi_lower(const struct CadaclysmScene *scene, uint32_t item_index);
+
+double cadaclysm_pmi_upper(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_fit(const struct CadaclysmScene *scene, uint32_t item_index);
+
+uint32_t cadaclysm_pmi_modifier_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_modifier(const struct CadaclysmScene *scene,
+                                   uint32_t item_index,
+                                   uint32_t modifier);
+
+uint32_t cadaclysm_pmi_datum_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_datum_label(const struct CadaclysmScene *scene,
+                                      uint32_t item_index,
+                                      uint32_t datum);
+
+const char *cadaclysm_pmi_datum_modifiers(const struct CadaclysmScene *scene,
+                                          uint32_t item_index,
+                                          uint32_t datum);
+
+uint32_t cadaclysm_pmi_target_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+bool cadaclysm_pmi_target(const struct CadaclysmScene *scene,
+                          uint32_t item_index,
+                          uint32_t target,
+                          uint32_t *node,
+                          uint32_t *element_kind,
+                          uint32_t *index,
+                          uint32_t *side);
+
+double cadaclysm_pmi_unit_size(const struct CadaclysmScene *scene, uint32_t item_index);
+
+double cadaclysm_pmi_unit_second_size(const struct CadaclysmScene *scene, uint32_t item_index);
+
+const char *cadaclysm_pmi_unit_area(const struct CadaclysmScene *scene, uint32_t item_index);
+
+uint32_t cadaclysm_pmi_view_count(const struct CadaclysmScene *scene);
+
+const char *cadaclysm_pmi_view_name(const struct CadaclysmScene *scene, uint32_t view_index);
+
+bool cadaclysm_pmi_view_camera(const struct CadaclysmScene *scene,
+                               uint32_t view_index,
+                               double *out);
+
+int32_t cadaclysm_pmi_view_perspective(const struct CadaclysmScene *scene, uint32_t view_index);
+
+uint32_t cadaclysm_pmi_view_item_count(const struct CadaclysmScene *scene, uint32_t view_index);
+
+uint32_t cadaclysm_pmi_view_item(const struct CadaclysmScene *scene,
+                                 uint32_t view_index,
+                                 uint32_t item);
+
+uint32_t cadaclysm_pmi_view_clip_plane_count(const struct CadaclysmScene *scene,
+                                             uint32_t view_index);
+
+bool cadaclysm_pmi_view_clip_plane(const struct CadaclysmScene *scene,
+                                   uint32_t view_index,
+                                   uint32_t plane,
+                                   double *out);
+
+uint32_t cadaclysm_pmi_polyline_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+uint32_t cadaclysm_pmi_polyline(const struct CadaclysmScene *scene,
+                                uint32_t item_index,
+                                uint32_t polyline,
+                                double *points_out,
+                                uint32_t capacity);
 ]]

@@ -32,7 +32,7 @@ func _ready() -> void:
 	$Millimetres/Body.mesh = upright.array_mesh(0.02)
 	$Millimetres/Edges.mesh = upright.edge_mesh(0.02)
 	$Camera.frame($Millimetres.transform * upright.bounds)             # the box in metres
-	$Hud/Title.text = "%d faces, built in %.0f ms" % [solid.faces, took]
+	$Hud/Title.text = "%d faces, built in %.0f ms" % [solid.face_count, took]
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if event.pressed and event.keycode == KEY_S:

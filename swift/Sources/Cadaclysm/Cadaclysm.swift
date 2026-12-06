@@ -184,7 +184,7 @@ public enum ValueKind: Int, Sendable {
 public func version() -> String { borrowed(cadaclysm_version()) }
 
 /// Which library the build linked (CADACLYSM_FLAVOUR, see Package.swift): `"full"` or
-/// `"reader"` for a flavour of the single library, `"reader"` for the separate
+/// `"full"`, `"kernel"` or `"formats"` for a flavour of the single library, `"reader"` for the separate
 /// `cadaclysm_capi` of earlier releases.
 public func flavour() -> String {
 #if CADACLYSM_SEPARATE
@@ -375,7 +375,7 @@ public func resolveSchema(_ model: String, schema: String?) throws -> (chosen: S
 
 /// `CadaclysmOpenOptions` for these arguments, alive for the duration of `body`.
 private func withOptions<R>(_ convention: Convention, schema: String?, colors: Bool, lightmapResolution: UInt32,
-                            recognizeTolerance: Double,
+                            recognizeTolerance: Double, heal: String?,
                             _ body: (UnsafePointer<CadaclysmOpenOptions>) -> R) -> R {
     var options = CadaclysmOpenOptions()
     cadaclysm_open_options_init(&options)
@@ -387,6 +387,16 @@ private func withOptions<R>(_ convention: Convention, schema: String?, colors: B
     options.colors = colors ? UInt32(CADACLYSM_COLORS_PER_FACE.rawValue) : UInt32(CADACLYSM_COLORS_NONE.rawValue)
     options.lightmap_resolution = lightmapResolution
     options.recognize_tolerance = recognizeTolerance
+    guard let heal = heal else { return withSchema(&options, schema, body) }
+    return heal.withCString { steps in
+        options.heal = steps
+        return withSchema(&options, schema, body)
+    }
+}
+
+/// `options` with `schema` as its one schema (none for nil), alive for the duration of `body`.
+private func withSchema<R>(_ options: inout CadaclysmOpenOptions, _ schema: String?,
+                           _ body: (UnsafePointer<CadaclysmOpenOptions>) -> R) -> R {
     guard let schema = schema else {
         return withUnsafePointer(to: &options) { body($0) }
     }
@@ -410,12 +420,19 @@ private func withOptions<R>(_ convention: Convention, schema: String?, colors: B
 /// face, read back as `Node.lightmapUvs`; 0 for none. `recognizeTolerance` recognizes every B-rep
 /// body the scene hands out (`Node.brep`) at this tolerance, as `Brep.recognize` would: NURBS
 /// planes, cylinders, cones, spheres and tori, and line, circle and ellipse edge curves, come back
-/// exact; 0 (the default) is off, 1e-6 the usual ask, and meshes are unchanged. A `.zip` opens its
-/// first readable member; `Scene.sourceName` says which.
+/// exact; 0 (the default) is off, 1e-6 the usual ask, and meshes are unchanged. `heal` runs every
+/// B-rep body the scene hands out through a healing pipeline (OCCT's `DE_ShapeFixParameters`):
+/// JSON text, a list of steps or `{"name": ..., "steps": [...]}`, each `{"op": ..., parameters}`
+/// with `op` one of `sew`, `heal`, `recognize`, `convert_to_nurbs`, `convert_to_revolution` and
+/// `restrict_bsplines` -- the records `Solid.process` takes -- after `recognizeTolerance`'s
+/// recognition where both are set; nil (the default) is off. A body a step refuses is handed out
+/// as read; steps that do not parse, or name an unknown operator or parameter, make the open
+/// throw. A `.zip` opens its first readable member; `Scene.sourceName` says which.
 ///
 /// Throws `CadaclysmError` carrying the library's reason; never returns a dead scene.
 public func open(_ path: String, schema: String? = nil, convention: Convention = .native,
-                 colors: Bool = false, lightmapResolution: UInt32 = 0, recognizeTolerance: Double = 0) throws -> Scene {
+                 colors: Bool = false, lightmapResolution: UInt32 = 0, recognizeTolerance: Double = 0,
+                 heal: String? = nil) throws -> Scene {
     guard FileManager.default.fileExists(atPath: path) else {
         throw CadaclysmError("\(path): no such file")
     }
@@ -425,7 +442,7 @@ public func open(_ path: String, schema: String? = nil, convention: Convention =
     // itself declares, which is the only authority on the matter.
     if let schema = schema, isDirectory(schema) {
         if let handle = withOptions(convention, schema: schema, colors: colors, lightmapResolution: lightmapResolution,
-                                    recognizeTolerance: recognizeTolerance, { cadaclysm_open(path, $0) }) {
+                                    recognizeTolerance: recognizeTolerance, heal: heal, { cadaclysm_open(path, $0) }) {
             return Scene(handle: handle, path: path, schemaPath: schema, convention: convention)
         }
         throw CadaclysmError("\(name): \(lastError())")
@@ -435,7 +452,7 @@ public func open(_ path: String, schema: String? = nil, convention: Convention =
     let candidates: [String?] = chosen != nil || fallbacks.isEmpty ? [chosen] : fallbacks
     for candidate in candidates {
         if let handle = withOptions(convention, schema: candidate, colors: colors, lightmapResolution: lightmapResolution,
-                                    recognizeTolerance: recognizeTolerance, { cadaclysm_open(path, $0) }) {
+                                    recognizeTolerance: recognizeTolerance, heal: heal, { cadaclysm_open(path, $0) }) {
             return Scene(handle: handle, path: path, schemaPath: candidate, convention: convention)
         }
     }
@@ -450,10 +467,11 @@ public func open(_ path: String, schema: String? = nil, convention: Convention =
 /// copied; `data` can be reused as soon as this returns. Otherwise as `open`.
 public func openMemory(_ data: Data, format: String, schema: String? = nil, name: String = "<memory>",
                        convention: Convention = .native, colors: Bool = false,
-                       lightmapResolution: UInt32 = 0, recognizeTolerance: Double = 0) throws -> Scene {
+                       lightmapResolution: UInt32 = 0, recognizeTolerance: Double = 0,
+                       heal: String? = nil) throws -> Scene {
     let handle = data.withUnsafeBytes { bytes in
         withOptions(convention, schema: schema, colors: colors, lightmapResolution: lightmapResolution,
-                    recognizeTolerance: recognizeTolerance) { options in
+                    recognizeTolerance: recognizeTolerance, heal: heal) { options in
             cadaclysm_open_memory(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, format, options)
         }
     }
@@ -464,10 +482,11 @@ public func openMemory(_ data: Data, format: String, schema: String? = nil, name
 /// `openMemory` over a byte array.
 public func openMemory(_ bytes: [UInt8], format: String, schema: String? = nil, name: String = "<memory>",
                        convention: Convention = .native, colors: Bool = false,
-                       lightmapResolution: UInt32 = 0, recognizeTolerance: Double = 0) throws -> Scene {
+                       lightmapResolution: UInt32 = 0, recognizeTolerance: Double = 0,
+                       heal: String? = nil) throws -> Scene {
     try openMemory(Data(bytes), format: format, schema: schema, name: name,
                 convention: convention, colors: colors, lightmapResolution: lightmapResolution,
-                recognizeTolerance: recognizeTolerance)
+                recognizeTolerance: recognizeTolerance, heal: heal)
 }
 
 // ---- views over library memory ------------------------------------------------------------------
@@ -1979,6 +1998,247 @@ public struct WorkDuration: Equatable {
     public let seconds: Double
 }
 
+/// One element a `Pmi` annotates.
+public struct PmiTarget: Hashable {
+    /// The node's index in `Scene.nodes`.
+    public let node: Int
+    /// `"face"`, `"edge"` or `"body"`.
+    public let element: String
+    /// The face's position among the node's B-rep faces, the B-rep's id for the edge, 0 for the body.
+    public let index: Int
+    /// 0, or 1 for the second side of a location dimension, which runs from side 0 to side 1.
+    public let side: Int
+
+    public init(node: Int, element: String, index: Int, side: Int) {
+        self.node = node
+        self.element = element
+        self.index = index
+        self.side = side
+    }
+}
+
+/// One compartment of a tolerance's datum reference frame: a letter (`"A"`) or a common datum
+/// (`"A-B"`), with its modifiers.
+public struct PmiDatum: Hashable {
+    public let label: String
+    public let modifiers: [String]
+
+    public init(label: String, modifiers: [String]) {
+        self.label = label
+        self.modifiers = modifiers
+    }
+}
+
+/// One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note or
+/// surface finish, or drawn presentation that presents none of them. From `Scene.pmi`; copied
+/// out of the scene when that is read, so it outlives the scene.
+public struct Pmi {
+    /// Its position in `Scene.pmi`.
+    public let index: Int
+    /// `"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`, `"surface_finish"`
+    /// or `"graphical"`.
+    public let kind: String
+    /// A tolerance's class (`"flatness"`, `"position"`, ...) or a dimension's (`"diameter"`,
+    /// `"linear_distance"`, ...); `""` where the kind has no subtype.
+    public let type: String
+    /// The file's own name for it, `""` where it gives none.
+    public let name: String
+    /// A datum's letter (`"A"`) or a datum target's id (`"A1"`); `""` otherwise.
+    public let label: String
+    /// A note's text, or anything else the file says about the item in words.
+    public let text: String
+    /// The item as a drawing writes it, with the standard symbols.
+    public let callout: String
+    /// A dimension's nominal or a tolerance's zone, in document length units (radians for an
+    /// angular dimension), or nil where the file gives none.
+    public let value: Double?
+    /// A dimension's signed deviation below the nominal, or nil.
+    public let lower: Double?
+    /// A dimension's signed deviation above the nominal, or nil.
+    public let upper: Double?
+    /// A limits-and-fits class (`"H7"`, `"g6"`), `""` where there is none.
+    public let fit: String
+    /// Its modifiers: `"M"`, `"L"`, `"P"`, ... and words for the rest (`"all_around"`, ...).
+    public let modifiers: [String]
+    /// A tolerance's datum reference frame, in compartment order.
+    public let datums: [PmiDatum]
+    /// What it annotates, sorted and without repeats.
+    public let targets: [PmiTarget]
+    /// Its drawn presentation, polylines of points in the document's coordinates.
+    public let polylines: [[SIMD3<Double>]]
+    /// A per-unit tolerance's unit, in document length units: the length the zone holds over,
+    /// or, per unit area, a square's side, a rectangle's first side, a circle's diameter; nil
+    /// for a zone over the whole feature. The callout writes it after the zone
+    /// (`"⏥ 0.05/25×25"`).
+    public let unitSize: Double?
+    /// A rectangular unit area's second side, or nil.
+    public let unitSecondSize: Double?
+    /// `""` for a unit length (or no unit), else `"square"`, `"rectangular"` or `"circular"`.
+    public let unitArea: String
+
+    /// An item from its fields: what the kernel's `Solid.pmi` builds, each target's node 0 and
+    /// no polylines.
+    public init(index: Int, kind: String, type: String, name: String, label: String, text: String, callout: String,
+                value: Double?, lower: Double?, upper: Double?, fit: String, modifiers: [String], datums: [PmiDatum],
+                targets: [PmiTarget], polylines: [[SIMD3<Double>]] = [], unitSize: Double? = nil,
+                unitSecondSize: Double? = nil, unitArea: String = "") {
+        self.index = index
+        self.kind = kind
+        self.type = type
+        self.name = name
+        self.label = label
+        self.text = text
+        self.callout = callout
+        self.value = value
+        self.lower = lower
+        self.upper = upper
+        self.fit = fit
+        self.modifiers = modifiers
+        self.datums = datums
+        self.targets = targets
+        self.polylines = polylines
+        self.unitSize = unitSize
+        self.unitSecondSize = unitSecondSize
+        self.unitArea = unitArea
+    }
+}
+
+/// One saved view of the file: a named camera and the PMI items it shows. From
+/// `Scene.pmiViews`; copied out of the scene when that is read, so it outlives the scene.
+public struct PmiView {
+    /// Its position in `Scene.pmiViews`.
+    public let index: Int
+    /// The file's name for it.
+    public let name: String
+    /// Where the camera stands, in document coordinates.
+    public let eye: SIMD3<Double>
+    /// The unit vector the camera looks along.
+    public let direction: SIMD3<Double>
+    /// The unit vector up on the screen.
+    public let up: SIMD3<Double>
+    /// True for a central projection, false for a parallel one.
+    public let perspective: Bool
+    /// From the eye to the view plane, in document length units.
+    public let viewPlaneDistance: Double
+    /// The view window's width on the view plane.
+    public let windowWidth: Double
+    /// The view window's height on the view plane.
+    public let windowHeight: Double
+    /// The front clipping plane's distance from the eye, nil where the view does not clip.
+    public let frontClip: Double?
+    /// The back clipping plane's distance from the eye, nil where the view does not clip.
+    public let backClip: Double?
+    /// The section planes the view cuts the model with: it is shown only behind every one.
+    /// Empty for a view that does not cut.
+    public let clipPlanes: [PmiClipPlane]
+    /// The indices into `Scene.pmi` of the items the view shows, ascending.
+    public let items: [Int]
+
+    /// A view from its fields: what the kernel's `Solid.pmiViews` builds.
+    public init(index: Int, name: String, eye: SIMD3<Double>, direction: SIMD3<Double>, up: SIMD3<Double>,
+                perspective: Bool, viewPlaneDistance: Double, windowWidth: Double, windowHeight: Double,
+                frontClip: Double?, backClip: Double?, clipPlanes: [PmiClipPlane], items: [Int]) {
+        self.index = index
+        self.name = name
+        self.eye = eye
+        self.direction = direction
+        self.up = up
+        self.perspective = perspective
+        self.viewPlaneDistance = viewPlaneDistance
+        self.windowWidth = windowWidth
+        self.windowHeight = windowHeight
+        self.frontClip = frontClip
+        self.backClip = backClip
+        self.clipPlanes = clipPlanes
+        self.items = items
+    }
+}
+
+/// A saved view's section plane (`PmiView.clipPlanes`): a point on it and its unit normal, in
+/// document coordinates. The view keeps the model on the side the normal points away from.
+public struct PmiClipPlane: Equatable {
+    public let point: SIMD3<Double>
+    public let normal: SIMD3<Double>
+
+    public init(point: SIMD3<Double>, normal: SIMD3<Double>) {
+        self.point = point
+        self.normal = normal
+    }
+}
+
+private let pmiElements = ["face", "edge", "body"]
+
+private func readPmiView(_ handle: OpaquePointer, _ index: UInt32) -> PmiView {
+    func number(_ v: Double) -> Double? { v.isNaN ? nil : v }
+    var c = [Double](repeating: .nan, count: 14)
+    _ = c.withUnsafeMutableBufferPointer { cadaclysm_pmi_view_camera(handle, index, $0.baseAddress) }
+    let items = (0..<cadaclysm_pmi_view_item_count(handle, index)).map { Int(cadaclysm_pmi_view_item(handle, index, $0)) }
+    var planes: [PmiClipPlane] = []
+    for k in 0..<cadaclysm_pmi_view_clip_plane_count(handle, index) {
+        var p = [Double](repeating: .nan, count: 6)
+        let ok = p.withUnsafeMutableBufferPointer { cadaclysm_pmi_view_clip_plane(handle, index, k, $0.baseAddress) }
+        if !ok { break }
+        planes.append(PmiClipPlane(point: SIMD3(p[0], p[1], p[2]), normal: SIMD3(p[3], p[4], p[5])))
+    }
+    return PmiView(
+        index: Int(index),
+        name: borrowed(cadaclysm_pmi_view_name(handle, index)),
+        eye: SIMD3(c[0], c[1], c[2]),
+        direction: SIMD3(c[3], c[4], c[5]),
+        up: SIMD3(c[6], c[7], c[8]),
+        perspective: cadaclysm_pmi_view_perspective(handle, index) == 1,
+        viewPlaneDistance: c[9],
+        windowWidth: c[10],
+        windowHeight: c[11],
+        frontClip: number(c[12]),
+        backClip: number(c[13]),
+        clipPlanes: planes,
+        items: items)
+}
+
+private func readPmi(_ handle: OpaquePointer, _ index: UInt32) -> Pmi {
+    func number(_ v: Double) -> Double? { v.isNaN ? nil : v }
+    let modifiers = (0..<cadaclysm_pmi_modifier_count(handle, index)).map { borrowed(cadaclysm_pmi_modifier(handle, index, $0)) }
+    let datums = (0..<cadaclysm_pmi_datum_count(handle, index)).map { d -> PmiDatum in
+        let joined = borrowed(cadaclysm_pmi_datum_modifiers(handle, index, d))
+        return PmiDatum(label: borrowed(cadaclysm_pmi_datum_label(handle, index, d)),
+                        modifiers: joined.isEmpty ? [] : joined.split(separator: ",").map(String.init))
+    }
+    var targets: [PmiTarget] = []
+    for k in 0..<cadaclysm_pmi_target_count(handle, index) {
+        var node: UInt32 = 0, element: UInt32 = 0, at: UInt32 = 0, side: UInt32 = 0
+        guard cadaclysm_pmi_target(handle, index, k, &node, &element, &at, &side), Int(element) < pmiElements.count else { continue }
+        targets.append(PmiTarget(node: Int(node), element: pmiElements[Int(element)], index: Int(at), side: Int(side)))
+    }
+    let polylines = (0..<cadaclysm_pmi_polyline_count(handle, index)).map { p -> [SIMD3<Double>] in
+        let n = cadaclysm_pmi_polyline(handle, index, p, nil, 0)
+        var flat = [Double](repeating: 0, count: 3 * Int(n))
+        if n > 0 {
+            flat.withUnsafeMutableBufferPointer { _ = cadaclysm_pmi_polyline(handle, index, p, $0.baseAddress, n) }
+        }
+        return (0..<Int(n)).map { SIMD3(flat[3 * $0], flat[3 * $0 + 1], flat[3 * $0 + 2]) }
+    }
+    return Pmi(
+        index: Int(index),
+        kind: borrowed(cadaclysm_pmi_kind_name(handle, index)),
+        type: borrowed(cadaclysm_pmi_type(handle, index)),
+        name: borrowed(cadaclysm_pmi_name(handle, index)),
+        label: borrowed(cadaclysm_pmi_label(handle, index)),
+        text: borrowed(cadaclysm_pmi_text(handle, index)),
+        callout: borrowed(cadaclysm_pmi_callout(handle, index)),
+        value: number(cadaclysm_pmi_value(handle, index)),
+        lower: number(cadaclysm_pmi_lower(handle, index)),
+        upper: number(cadaclysm_pmi_upper(handle, index)),
+        fit: borrowed(cadaclysm_pmi_fit(handle, index)),
+        modifiers: modifiers,
+        datums: datums,
+        targets: targets,
+        polylines: polylines,
+        unitSize: number(cadaclysm_pmi_unit_size(handle, index)),
+        unitSecondSize: number(cadaclysm_pmi_unit_second_size(handle, index)),
+        unitArea: borrowed(cadaclysm_pmi_unit_area(handle, index)))
+}
+
 /// A sequence between two tasks of one schedule. From `WorkSchedule.links`.
 public struct TaskLink {
     /// The predecessor.
@@ -3071,7 +3331,7 @@ public final class FemMesh: NativeMemoryOwner {
     /// **And it is which contract the census is reporting under**: read `openEdges`.
     public var fromMesh: Bool { raw.from_mesh }
 
-    /// The smallest interior angle of any triangle, in degrees. There is always one: a body that
+    /// The smallest interior angle of any triangle, in radians. There is always one: a body that
     /// meshed to no triangles is a refusal, not a mesh.
     public var minAngle: Double { raw.min_angle }
 
@@ -3715,34 +3975,34 @@ public enum Up: Sendable, Equatable {
 }
 
 /// One of the seven camera angles `SvgOptions.view` understands -- the same table
-/// `cadaclysm_view.VIEWS` gives Python's `show()` and `svg()` both. Degrees (azimuth,
+/// `cadaclysm_view.VIEWS` gives Python's `show()` and `svg()` both. Radians (azimuth,
 /// elevation): see `angles`.
 public enum SvgView: Sendable {
-    /// (-90, 0) -- looking from -Y.
+    /// (-π/2, 0) -- looking from -Y.
     case front
-    /// (90, 0) -- looking from +Y.
+    /// (π/2, 0) -- looking from +Y.
     case back
-    /// (180, 0) -- looking from -X.
+    /// (π, 0) -- looking from -X.
     case left
     /// (0, 0) -- looking from +X.
     case right
-    /// (-90, 90) -- looking straight down.
+    /// (-π/2, π/2) -- looking straight down.
     case top
-    /// (-90, -90) -- looking straight up.
+    /// (-π/2, -π/2) -- looking straight up.
     case bottom
-    /// (-50, 28) -- the viewer's own default angle.
+    /// (-50°, 28°), in radians -- the viewer's own default angle.
     case iso
 
-    /// This view's (azimuth, elevation) in degrees.
+    /// This view's (azimuth, elevation) in radians.
     public var angles: (Double, Double) {
         switch self {
-        case .front: return (-90, 0)
-        case .back: return (90, 0)
-        case .left: return (180, 0)
+        case .front: return (-Double.pi / 2, 0)
+        case .back: return (Double.pi / 2, 0)
+        case .left: return (Double.pi, 0)
         case .right: return (0, 0)
-        case .top: return (-90, 90)
-        case .bottom: return (-90, -90)
-        case .iso: return (-50, 28)
+        case .top: return (-Double.pi / 2, Double.pi / 2)
+        case .bottom: return (-Double.pi / 2, -Double.pi / 2)
+        case .iso: return (-50 * Double.pi / 180, 28 * Double.pi / 180)
         }
     }
 }
@@ -3824,15 +4084,15 @@ public struct SvgOptions: Sendable {
     /// front back left right top bottom iso -- fills `azimuth`/`elevation` unless they are set
     /// directly. Default `.iso`.
     public var view: SvgView
-    /// Degrees about the up axis from +X, overriding `view`'s: -90 looks from -Y, the front.
+    /// Radians about the up axis from +X, overriding `view`'s: -π/2 looks from -Y, the front.
     /// `nil` keeps `view`'s own.
     public var azimuth: Double?
-    /// Degrees above the horizon, overriding `view`'s. `nil` keeps `view`'s own.
+    /// Radians above the horizon, overriding `view`'s. `nil` keeps `view`'s own.
     public var elevation: Double?
     /// `nil` keeps the scene's own convention -- `.y` for `.unity`/`.yUp`, `.z` otherwise (and
     /// always `.z` over the kernel, a solid carrying no convention of its own).
     public var up: Up?
-    /// Vertical field of view in degrees; 0 (the default) is orthographic.
+    /// Vertical field of view in radians (1° to 179°); 0 (the default) is orthographic.
     public var fov: Double
     /// The page's viewBox width, page units; 0 is 1000.
     public var width: Double
@@ -4094,6 +4354,22 @@ public final class Scene: NativeMemoryOwner, CustomStringConvertible {
     public var schedules: [WorkSchedule] {
         let handle = live()
         return (0..<Int(cadaclysm_schedule_count(handle))).map { WorkSchedule(self, $0) }
+    }
+
+    /// The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+    /// presentation -- in the reader's order; empty for a file that carries none.
+    public var pmi: [Pmi] {
+        let handle = live()
+        // The kind code is -1 past the end: an item the count promised and the scene does not
+        // answer ends the list rather than reading as empty strings.
+        return (0..<cadaclysm_pmi_count(handle)).prefix { cadaclysm_pmi_kind(handle, $0) >= 0 }.map { readPmi(handle, $0) }
+    }
+
+    /// The file's saved views -- named cameras, each showing some of `pmi` -- in the file's
+    /// order; empty for a file that carries none.
+    public var pmiViews: [PmiView] {
+        let handle = live()
+        return (0..<cadaclysm_pmi_view_count(handle)).map { readPmiView(handle, $0) }
     }
 
     /// The file's work calendars -- `IfcWorkCalendar`, when work happens. Empty for a file that

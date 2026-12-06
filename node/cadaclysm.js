@@ -1,8 +1,8 @@
-'use strict';
 /**
  * The cadaclysm C ABI, as JavaScript objects: this file is the whole binding.
  *
- *     const cad = require('cadaclysm');
+ *     import * as cad from 'cadaclysm';
+ *     await cad.load();
  *     const scene = cad.open('model.stp');
  *     for (const node of scene.walk()) console.log('  '.repeat(node.depth) + node.label);
  *     for (const node of scene.nodes()) if (node.canMesh) node.saveMesh(`${node.index}.stl`);
@@ -18,10 +18,12 @@
  * and `close()`. Strings are copied too. The one thing that must not outlive
  * the scene is the scene.
  */
-const fs = require('node:fs');
-const os = require('node:os');
-const path = require('node:path');
-const koffi = require('koffi');
+import * as host from './host.js';
+import { fs, path, env, here, platformPackageDir } from './host.js';
+import { backend, loaded, readerModule, viewModule } from './load.js';
+// koffi is an optional dependency, and none is there in a browser: the declarations below run
+// against this stub and keep nothing, so the module still evaluates (the reader is native-only).
+const koffi = host.koffi ?? { struct: () => null, array: () => null, pointer: () => null, opaque: () => null, alias: () => null, proto: () => null, types: {}, disposable: () => null };
 // `using x = ...` looks up Symbol.dispose: Node 22 aliases it to Symbol.for('nodejs.dispose'),
 // a V8 with its own Symbol.dispose does not, so name the one this runtime uses.
 const DISPOSE = typeof Symbol.dispose === 'symbol' ? Symbol.dispose : Symbol.for('nodejs.dispose');
@@ -70,10 +72,11 @@ const ValueKind = Object.freeze({ NONE: 0, TEXT: 1, INTEGER: 2, REAL: 3, BOOLEAN
  * library's flavours that hold it, then the separate library of earlier releases.
  * As `cadaclysm-capi-rt`'s `READER_STEMS`.
  */
-const LIBRARY_STEMS = ['cadaclysm', 'cadaclysm_kernel_reader', 'cadaclysm_reader', 'cadaclysm_capi'];
+const LIBRARY_STEMS = ['cadaclysm', 'cadaclysm_formats', 'cadaclysm_kernel_reader', 'cadaclysm_reader', 'cadaclysm_capi'];
 
 /** `LIBRARY_STEMS` as this platform names the files. */
 function libraryNames() {
+  if (!host.isNode) return [];
   if (process.platform === 'win32') return LIBRARY_STEMS.map((s) => `${s}.dll`);
   const suffix = process.platform === 'darwin' ? 'dylib' : 'so';
   return LIBRARY_STEMS.map((s) => `lib${s}.${suffix}`);
@@ -90,13 +93,13 @@ function ancestors(dir) {
 
 /** The candidates the ladder tries after the environment, in order. */
 function _searchedPaths() {
-  const here = __dirname;
-  const places = [here];
+  const dir = here(import.meta.url);
+  const places = [dir];
   // An SDK checkout keeps the library in `lib/` beside the wrappers; the
   // repository this example ships in keeps it in `target/release` (or
   // `target/debug`, a fallback for a machine that only built that).
-  for (const a of ancestors(here)) places.push(path.join(a, 'lib'));
-  for (const a of ancestors(here)) places.push(path.join(a, 'target', 'release'), path.join(a, 'target', 'debug'));
+  for (const a of ancestors(dir)) places.push(path.join(a, 'lib'));
+  for (const a of ancestors(dir)) places.push(path.join(a, 'target', 'release'), path.join(a, 'target', 'debug'));
   // Each place is asked for every name, in order: one library of any flavour
   // that holds the node API, else the separate library of earlier releases.
   return places.flatMap((place) => libraryNames().map((name) => path.join(place, name)));
@@ -110,13 +113,20 @@ function _notFoundMessage(searched) {
 
 /**
  * Where the shared library is, preferring a release build over a debug one.
- * `CADACLYSM_LIBRARY` first (a file, or a directory holding it), then beside
+ * `load({ library })` first, then `CADACLYSM_LIBRARY` (each a file, or a directory
+ * holding it), then the platform package (`@cadaclysm/<platform>-<arch>`, `-musl` added on musl Linux), then beside
  * this file, then `lib/` in any ancestor (the SDK layout), then `target/release`
  * or `target/debug` in any ancestor (this repository's layout). Each place is
- * asked for every name in `LIBRARY_STEMS`, in order.
+ * asked for every name in `LIBRARY_STEMS`, in order. Answers before `load()` too.
  */
 function libraryPath() {
-  const override = process.env.CADACLYSM_LIBRARY;
+  const chosen = loaded() ? backend().library : null;
+  if (chosen) {
+    if (!fs.existsSync(chosen)) throw new CadaclysmError(`load({ library: ${chosen} }) names nothing that exists`);
+    if (!fs.statSync(chosen).isDirectory()) return chosen;
+    for (const name of libraryNames()) if (fs.existsSync(path.join(chosen, name))) return path.join(chosen, name);
+  }
+  const override = env.CADACLYSM_LIBRARY;
   if (override) {
     if (fs.existsSync(override) && fs.statSync(override).isDirectory()) {
       for (const name of libraryNames()) if (fs.existsSync(path.join(override, name))) return path.join(override, name);
@@ -125,6 +135,8 @@ function libraryPath() {
     }
     throw new CadaclysmError(`CADACLYSM_LIBRARY=${override} names nothing that exists`);
   }
+  const pkg = platformPackageDir();
+  if (pkg) for (const name of libraryNames()) if (fs.existsSync(path.join(pkg, name))) return path.join(pkg, name);
   const searched = _searchedPaths();
   for (const candidate of searched) if (fs.existsSync(candidate)) return candidate;
   throw new CadaclysmError(_notFoundMessage(searched));
@@ -181,8 +193,8 @@ const CadaclysmOpenOptions = koffi.struct('CadaclysmOpenOptions', {
   pick: 'CadaclysmPick *',
   pick_user: 'void *',
   lightmap_resolution: 'uint32_t',
-  // Declared because init writes it; exposed on `open` in the next change.
   recognize_tolerance: 'double',
+  heal: 'const char *',
 });
 const CadaclysmBounds = koffi.struct('CadaclysmBounds', {
   min: koffi.array('float', 3),
@@ -480,12 +492,14 @@ function _bind(l, proto, flavoured) {
  * when called. A flavour with no node API (the kernel flavour) is refused here.
  */
 function _lib() {
+  if (backend().kind === 'wasm') readerModule();   // throws: the reader is native-only for now
   if (library) return library;
+  if (!host.koffi) throw new CadaclysmError('koffi is not installed: npm install koffi');
   const found = libraryPath();
   const l = koffi.load(found);
   const flavoured = _flavourOf(l);
   if (flavoured && !flavoured[1].split(',').includes('nodes')) {
-    throw new CadaclysmError(`${found}: the '${flavoured[0]}' flavour has no node API; load cadaclysm, cadaclysm_kernel_reader or cadaclysm_reader`);
+    throw new CadaclysmError(`${found}: the '${flavoured[0]}' flavour has no node API; load cadaclysm or cadaclysm_formats`);
   }
   const f = (proto) => _bind(l, proto, flavoured);
   library = {
@@ -694,6 +708,43 @@ function _lib() {
     task_link: f('bool cadaclysm_task_link(const CadaclysmScene *scene, uint32_t s, uint32_t l, _Out_ uint32_t *from, _Out_ uint32_t *to, _Out_ uint32_t *kind, _Out_ double *lag, _Out_ bool *has_lag)'),
     task_link_kind_name: f('const char *cadaclysm_task_link_kind_name(const CadaclysmScene *scene, uint32_t s, uint32_t l)'),
     schedule_at: f('int64_t cadaclysm_schedule_at(const CadaclysmScene *scene, uint32_t s, double date, uint32_t dates, CadaclysmElementState *out, uint32_t capacity)'),
+    // PMI: each item's fields one call each (NaN for a number the file gives none), its lists by
+    // count and index, a target's four parts through out-parameters, a polyline sized first.
+    pmi_count: f('uint32_t cadaclysm_pmi_count(const CadaclysmScene *scene)'),
+    pmi_kind: f('int32_t cadaclysm_pmi_kind(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_kind_name: f('const char *cadaclysm_pmi_kind_name(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_type: f('const char *cadaclysm_pmi_type(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_name: f('const char *cadaclysm_pmi_name(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_label: f('const char *cadaclysm_pmi_label(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_text: f('const char *cadaclysm_pmi_text(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_callout: f('const char *cadaclysm_pmi_callout(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_value: f('double cadaclysm_pmi_value(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_lower: f('double cadaclysm_pmi_lower(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_upper: f('double cadaclysm_pmi_upper(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_fit: f('const char *cadaclysm_pmi_fit(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_modifier_count: f('uint32_t cadaclysm_pmi_modifier_count(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_modifier: f('const char *cadaclysm_pmi_modifier(const CadaclysmScene *scene, uint32_t i, uint32_t m)'),
+    pmi_datum_count: f('uint32_t cadaclysm_pmi_datum_count(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_datum_label: f('const char *cadaclysm_pmi_datum_label(const CadaclysmScene *scene, uint32_t i, uint32_t d)'),
+    pmi_datum_modifiers: f('const char *cadaclysm_pmi_datum_modifiers(const CadaclysmScene *scene, uint32_t i, uint32_t d)'),
+    pmi_target_count: f('uint32_t cadaclysm_pmi_target_count(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_target: f('bool cadaclysm_pmi_target(const CadaclysmScene *scene, uint32_t i, uint32_t k, _Out_ uint32_t *node, _Out_ uint32_t *element_kind, _Out_ uint32_t *index, _Out_ uint32_t *side)'),
+    pmi_polyline_count: f('uint32_t cadaclysm_pmi_polyline_count(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_polyline: f('uint32_t cadaclysm_pmi_polyline(const CadaclysmScene *scene, uint32_t i, uint32_t p, _Out_ double *points_out, uint32_t capacity)'),
+    // A per-unit tolerance's unit (NaN for no size, "" for a zone over the whole feature).
+    pmi_unit_size: f('double cadaclysm_pmi_unit_size(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_unit_second_size: f('double cadaclysm_pmi_unit_second_size(const CadaclysmScene *scene, uint32_t i)'),
+    pmi_unit_area: f('const char *cadaclysm_pmi_unit_area(const CadaclysmScene *scene, uint32_t i)'),
+    // The saved views: a name, the camera's 14 numbers through one out-array, the projection
+    // (1 perspective, 0 parallel, -1 past the views) and the items shown by count and index.
+    pmi_view_count: f('uint32_t cadaclysm_pmi_view_count(const CadaclysmScene *scene)'),
+    pmi_view_name: f('const char *cadaclysm_pmi_view_name(const CadaclysmScene *scene, uint32_t v)'),
+    pmi_view_camera: f('bool cadaclysm_pmi_view_camera(const CadaclysmScene *scene, uint32_t v, _Out_ double *out)'),
+    pmi_view_perspective: f('int32_t cadaclysm_pmi_view_perspective(const CadaclysmScene *scene, uint32_t v)'),
+    pmi_view_item_count: f('uint32_t cadaclysm_pmi_view_item_count(const CadaclysmScene *scene, uint32_t v)'),
+    pmi_view_item: f('uint32_t cadaclysm_pmi_view_item(const CadaclysmScene *scene, uint32_t v, uint32_t k)'),
+    pmi_view_clip_plane_count: f('uint32_t cadaclysm_pmi_view_clip_plane_count(const CadaclysmScene *scene, uint32_t v)'),
+    pmi_view_clip_plane: f('bool cadaclysm_pmi_view_clip_plane(const CadaclysmScene *scene, uint32_t v, uint32_t k, _Out_ double *out)'),
     // IFC work calendars: when work happens, each a list of working and exception work times,
     // and the queries over them. The queries return a status; `calendar_error_message` is its text.
     calendar_count: f('uint32_t cadaclysm_calendar_count(const CadaclysmScene *scene)'),
@@ -784,7 +835,7 @@ function _doubles(ptr, n) {
 // ---- module-level functions --------------------------------------------------
 
 /**
- * Which library this is: `'full'`, `'kernel-reader'` or `'reader'` for a flavour
+ * Which library this is: `'full'`, `'kernel'` or `'formats'` for a flavour
  * of the single library, `'reader'` for the separate `cadaclysm_capi` of earlier
  * releases.
  */
@@ -1151,13 +1202,14 @@ function _rows(flat) {
 const SVG_TRANSPARENT = 0xFFFFFFFF;
 
 /**
- * The seven camera angles `SvgOptions.view` understands, degrees
- * `[azimuth, elevation]` -- the same table `cadaclysm_view.VIEWS` gives
+ * The seven camera angles `SvgOptions.view` understands, radians
+ * `[azimuth, elevation]` (iso is -50 and 28 degrees) -- the same table `cadaclysm_view.VIEWS` gives
  * Python's `show()` and `svg()` both.
  */
 const SvgView = Object.freeze({
-  front: Object.freeze([-90, 0]), back: Object.freeze([90, 0]), left: Object.freeze([180, 0]), right: Object.freeze([0, 0]),
-  top: Object.freeze([-90, 90]), bottom: Object.freeze([-90, -90]), iso: Object.freeze([-50, 28]),
+  front: Object.freeze([-Math.PI / 2, 0]), back: Object.freeze([Math.PI / 2, 0]), left: Object.freeze([Math.PI, 0]), right: Object.freeze([0, 0]),
+  top: Object.freeze([-Math.PI / 2, Math.PI / 2]), bottom: Object.freeze([-Math.PI / 2, -Math.PI / 2]),
+  iso: Object.freeze([-50 * Math.PI / 180, 28 * Math.PI / 180]),
 });
 
 /** [r, g, b] in 0..1 from colour text -- '#rgb', '#rrggbb' or a CSS colour name -- read by the
@@ -2046,6 +2098,112 @@ function _calendarCheck(status) {
   if (status !== 0) throw new CadaclysmError(_text(_lib().calendar_error_message(status)));
 }
 
+const _PMI_ELEMENTS = ['face', 'edge', 'body'];
+
+/**
+ * One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note
+ * or surface finish, or drawn presentation that presents none of them. From `Scene.pmi()`;
+ * copied out of the scene when that is read, so it outlives the scene. `kind` is
+ * `'datum'`, `'datum_target'`, `'dimension'`, `'tolerance'`, `'note'`, `'surface_finish'`
+ * or `'graphical'`; `value`, `lower` and `upper` are in document length units (radians for
+ * an angular dimension), null where the file gives none; `datums` are `[label, modifiers]`
+ * pairs; `targets` are `[node, element, index, side]`: the node's index, `'face'`,
+ * `'edge'` or `'body'`, the face's position among the node's B-rep faces or the B-rep's id
+ * for the edge (0 for the body), and 0, or 1 for the second side of a location dimension;
+ * `polylines` are lists of `[x, y, z]` points in the document's coordinates.
+ *
+ * A per-unit tolerance's zone holds over `unitSize` (document length units): a length, or,
+ * per unit area (`unitArea` `'square'`, `'rectangular'` or `'circular'`), a square's side, a
+ * rectangle's first side (`unitSecondSize` its second), a circle's diameter. `unitSize` and
+ * `unitSecondSize` are null and `unitArea` `''` for a zone over the whole feature; the
+ * callout writes the unit after the zone (`'⏥ 0.05/25×25'`).
+ */
+class Pmi {
+  constructor(scene, index) {
+    const l = _lib(); const h = scene._handle; const i = index;
+    const number = (v) => (Number.isNaN(v) ? null : v);
+    this.index = index;
+    this.kind = _text(l.pmi_kind_name(h, i));
+    this.type = _text(l.pmi_type(h, i));
+    this.name = _text(l.pmi_name(h, i));
+    this.label = _text(l.pmi_label(h, i));
+    this.text = _text(l.pmi_text(h, i));
+    this.callout = _text(l.pmi_callout(h, i));
+    this.value = number(l.pmi_value(h, i));
+    this.lower = number(l.pmi_lower(h, i));
+    this.upper = number(l.pmi_upper(h, i));
+    this.fit = _text(l.pmi_fit(h, i));
+    this.modifiers = [];
+    for (let m = 0, n = l.pmi_modifier_count(h, i); m < n; m++) this.modifiers.push(_text(l.pmi_modifier(h, i, m)));
+    this.datums = [];
+    for (let d = 0, n = l.pmi_datum_count(h, i); d < n; d++) {
+      const joined = _text(l.pmi_datum_modifiers(h, i, d));
+      this.datums.push([_text(l.pmi_datum_label(h, i, d)), joined ? joined.split(',') : []]);
+    }
+    this.targets = [];
+    for (let k = 0, n = l.pmi_target_count(h, i); k < n; k++) {
+      const node = new Uint32Array(1); const element = new Uint32Array(1); const at = new Uint32Array(1); const side = new Uint32Array(1);
+      l.pmi_target(h, i, k, node, element, at, side);
+      this.targets.push([node[0], _PMI_ELEMENTS[element[0]], at[0], side[0]]);
+    }
+    this.polylines = [];
+    for (let p = 0, n = l.pmi_polyline_count(h, i); p < n; p++) {
+      const count = l.pmi_polyline(h, i, p, null, 0);
+      // koffi passes a zero-length typed array as null, which the call reads as "count only".
+      const flat = new Float64Array(Math.max(1, 3 * count));
+      if (count) l.pmi_polyline(h, i, p, flat, count);
+      const points = [];
+      for (let k = 0; k < count; k++) points.push([flat[3 * k], flat[3 * k + 1], flat[3 * k + 2]]);
+      this.polylines.push(points);
+    }
+    this.unitSize = number(l.pmi_unit_size(h, i));
+    this.unitSecondSize = number(l.pmi_unit_second_size(h, i));
+    this.unitArea = _text(l.pmi_unit_area(h, i));
+  }
+}
+
+/**
+ * One saved view of the file: a named camera and the PMI items it shows. From
+ * `Scene.pmiViews()`; copied out of the scene when that is read, so it outlives the scene.
+ *
+ * `eye` is where the camera stands, in document coordinates; `direction` the unit vector it
+ * looks along and `up` the unit vector up on the screen. `perspective` is true for a central
+ * projection, false for a parallel one. `viewPlaneDistance` runs from the eye to the view
+ * plane, where the view window is `windowWidth` by `windowHeight`; `frontClip` and
+ * `backClip` are the clipping planes' distances from the eye, null where the view does not
+ * clip -- all in document length units. `clipPlanes` are the view's section planes, each
+ * `{ point: [x, y, z], normal: [x, y, z] }` in document coordinates: the model is shown only
+ * behind every one, on the side each normal points away from; empty for a view that does not
+ * cut. `items` are the indices into `Scene.pmi()` of the items the view shows, ascending.
+ */
+class PmiView {
+  constructor(scene, index) {
+    const l = _lib(); const h = scene._handle; const v = index;
+    const number = (x) => (Number.isNaN(x) ? null : x);
+    this.index = index;
+    this.name = _text(l.pmi_view_name(h, v));
+    const camera = new Float64Array(14);
+    l.pmi_view_camera(h, v, camera);
+    this.eye = [camera[0], camera[1], camera[2]];
+    this.direction = [camera[3], camera[4], camera[5]];
+    this.up = [camera[6], camera[7], camera[8]];
+    this.viewPlaneDistance = camera[9];
+    this.windowWidth = camera[10];
+    this.windowHeight = camera[11];
+    this.frontClip = number(camera[12]);
+    this.backClip = number(camera[13]);
+    this.perspective = l.pmi_view_perspective(h, v) === 1;
+    this.clipPlanes = [];
+    const plane = new Float64Array(6);
+    for (let k = 0, n = l.pmi_view_clip_plane_count(h, v); k < n; k++) {
+      if (!l.pmi_view_clip_plane(h, v, k, plane)) break;
+      this.clipPlanes.push({ point: [plane[0], plane[1], plane[2]], normal: [plane[3], plane[4], plane[5]] });
+    }
+    this.items = [];
+    for (let k = 0, n = l.pmi_view_item_count(h, v); k < n; k++) this.items.push(l.pmi_view_item(h, v, k));
+  }
+}
+
 /**
  * When work happens (`IfcWorkCalendar`). From `Scene.calendars()` or `Task.calendar`.
  *
@@ -2169,9 +2327,9 @@ class Pose {
    * posed transform handed to the view (`cadaclysm_view_set_node_transforms`). An unposed
    * pose (`scene.pose([])`) draws exactly what `Scene.show` does.
    */
-  show(options = {}) { return require('./cadaclysm_view')._present(this._scene, { ...options, up: options.up ?? this._scene._defaultUp() }, 'show', this._transforms); }
+  show(options = {}) { return viewModule()._present(this._scene, { ...options, up: options.up ?? this._scene._defaultUp() }, 'show', this._transforms); }
   /** `Pose.show`'s orbiting twin; returns what `Scene.view` returns. */
-  view(options = {}) { return require('./cadaclysm_view')._present(this._scene, { ...options, up: options.up ?? this._scene._defaultUp() }, 'view', this._transforms); }
+  view(options = {}) { return viewModule()._present(this._scene, { ...options, up: options.up ?? this._scene._defaultUp() }, 'view', this._transforms); }
 }
 
 /**
@@ -2223,9 +2381,9 @@ class Node {
   constructor(scene, index) { this.scene = scene; this.index = index; }
   equals(other) { return other instanceof Node && other.index === this.index && other.scene === this.scene; }
   /** Draw it with the view library in use: on the wgpu library, in the one shared window (returns at once); elsewhere, a still. Options as `ShowOptions`. */
-  show(options = {}) { return require('./cadaclysm_view')._present(this, { ...options, up: options.up ?? this.scene._defaultUp() }, 'show'); }
+  show(options = {}) { return viewModule()._present(this, { ...options, up: options.up ?? this.scene._defaultUp() }, 'show'); }
   /** Orbit it until the window is closed; the camera it was left at, and the last pick. */
-  view(options = {}) { return require('./cadaclysm_view')._present(this, { ...options, up: options.up ?? this.scene._defaultUp() }, 'view'); }
+  view(options = {}) { return viewModule()._present(this, { ...options, up: options.up ?? this.scene._defaultUp() }, 'view'); }
   get name() { return _text(_lib().node_name(this.scene._handle, this.index)); }
   get id() { return _text(_lib().node_id(this.scene._handle, this.index)); }
   get kind() { return _text(_lib().node_kind(this.scene._handle, this.index)); }
@@ -2539,9 +2697,10 @@ class Scene {
     if (this._pointer === null) return;
     if (this._busy) throw new CadaclysmError(`busy: ${this._busy} in progress`);
     // Items of a view that show this scene go first: the view reads it in place until they do.
-    // Looked up, never resolved: a cadaclysm.js copied without its view module has nothing to release.
-    const viewModule = require.cache[path.join(__dirname, 'cadaclysm_view.js')];
-    if (viewModule) viewModule.exports._release(this);
+    // Looked up, never loaded here: without the view module there is nothing to release.
+    let view = null;
+    try { view = viewModule(); } catch (_) { /* no view module bound */ }
+    if (view) view._release(this);
     const pointer = this._pointer;
     this._pointer = null;
     if (_finalizer) _finalizer.unregister(this);
@@ -2549,9 +2708,9 @@ class Scene {
   }
   [DISPOSE]() { this.close(); }
   /** Draw it with the view library in use: on the wgpu library, in the one shared window (returns at once); elsewhere, a still. Options as `ShowOptions`. */
-  show(options = {}) { return require('./cadaclysm_view')._present(this, { ...options, up: options.up ?? this._defaultUp() }, 'show'); }
+  show(options = {}) { return viewModule()._present(this, { ...options, up: options.up ?? this._defaultUp() }, 'show'); }
   /** Orbit it until the window is closed; the camera it was left at, and the last pick. */
-  view(options = {}) { return require('./cadaclysm_view')._present(this, { ...options, up: options.up ?? this._defaultUp() }, 'view'); }
+  view(options = {}) { return viewModule()._present(this, { ...options, up: options.up ?? this._defaultUp() }, 'view'); }
   // -- the file --
   get version() { return version(); }
   get schema() { return _text(_lib().schema(this._handle)); }
@@ -2636,6 +2795,20 @@ class Scene {
   schedules() {
     const out = [];
     for (let i = 0, n = _lib().schedule_count(this._handle); i < n; i++) out.push(new WorkSchedule(this, i));
+    return out;
+  }
+  /** The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+   *  presentation -- in the reader's order, each a `Pmi`; empty for a file that carries none. */
+  pmi() {
+    const out = [];
+    for (let i = 0, n = _lib().pmi_count(this._handle); i < n; i++) out.push(new Pmi(this, i));
+    return out;
+  }
+  /** The file's saved views -- named cameras, each showing some of `pmi()` -- in the file's
+   *  order, each a `PmiView`; empty for a file that carries none. */
+  pmiViews() {
+    const out = [];
+    for (let v = 0, n = _lib().pmi_view_count(this._handle); v < n; v++) out.push(new PmiView(this, v));
     return out;
   }
   /** The file's IFC work calendars, in file order. Empty for a file that records none. */
@@ -3136,7 +3309,7 @@ class FemMesh {
    * reporting under**: read `openEdges()`.
    */
   get fromMesh() { return Boolean(this._live.from_mesh); }
-  /** The smallest interior angle of any triangle, in degrees. */
+  /** The smallest interior angle of any triangle, in radians. */
   get minAngle() { return this._live.min_angle; }
   /** The triangle with that angle: an index into `triangles()`. */
   get worstTriangle() { return this._live.worst_triangle; }
@@ -3251,9 +3424,9 @@ function resolveSchema(model, schema) {
   return { chosen: null, fallbacks: available };
 }
 
-/** A `CadaclysmOpenOptions` object from `{ schema, convention, colors, sourceMetersPerUnit, lightmapResolution, recognizeTolerance }`. */
+/** A `CadaclysmOpenOptions` object from `{ schema, convention, colors, sourceMetersPerUnit, lightmapResolution, recognizeTolerance, heal }`. */
 function _options({ schema = null, convention = Convention.NATIVE, colors = false, sourceMetersPerUnit = 0, lightmapResolution = 0,
-  recognizeTolerance = 0 } = {}) {
+  recognizeTolerance = 0, heal = null } = {}) {
   const texels = Number(lightmapResolution);
   if (!Number.isInteger(texels) || texels < 0 || texels > 0xFFFFFFFF) {
     throw new RangeError(`lightmapResolution must be 0 (off) or a texel count in 32 bits, not ${lightmapResolution}`);
@@ -3269,6 +3442,9 @@ function _options({ schema = null, convention = Convention.NATIVE, colors = fals
   o.lightmap_resolution = texels;
   // Not checked here: the library refuses a negative, NaN or infinite tolerance by name.
   o.recognize_tolerance = Number(recognizeTolerance);
+  // JSON steps (text, or arrays and objects made into it); null is off. Not checked here either:
+  // the library refuses text that does not parse, an unknown operator or parameter, by step.
+  o.heal = heal == null ? null : typeof heal === 'string' ? heal : JSON.stringify(heal);
   if (schema != null) { o.schemas = [String(schema)]; o.schema_count = 1; }
   return o;
 }
@@ -3299,7 +3475,10 @@ function _openRaw(filePath, options = {}) {
  * OR'd with `FILE_UNITS`/`UV_WORLD`), `colors`, `sourceMetersPerUnit`,
  * `lightmapResolution` (0 = off; else read `Node.lightmapUvs`),
  * `recognizeTolerance` (0 = off; else every `Node.brep` comes back recognized
- * at that tolerance, as `Brep.recognize` would; 1e-6 is the usual ask).
+ * at that tolerance, as `Brep.recognize` would; 1e-6 is the usual ask),
+ * `heal` (null = off; else a healing pipeline every `Node.brep` goes through,
+ * the steps of the kernel's `Solid.process` as JSON text or arrays and objects:
+ * `[{ op: 'recognize', tolerance: 1e-6 }]`; bad steps refuse the open).
  * Throws `CadaclysmError` with the library's reason; never returns null.
  */
 function open(filePath, options = {}) {
@@ -3324,9 +3503,12 @@ function openMemory(bytes, format, options = {}) {
 // ---- the async twins --------------------------------------------------------------
 
 let _worker = null;
-function _run(message, transfer, onProgress) {
-  if (!_worker) _worker = require('./worker');
-  return _worker.run('reader', message, transfer, onProgress).catch((e) => { throw new CadaclysmError(e.message); });
+/** Throws `LoadError` before `load()` and over the wasm (the reader is native-only for now): before any worker starts. */
+function _nativeOnly() { if (backend().kind === 'wasm') readerModule(); }
+async function _run(message, transfer, onProgress) {
+  _nativeOnly();
+  const w = _worker ?? (_worker = await import('./worker.js'));
+  return w.run('reader', message, transfer, onProgress).catch((e) => { throw new CadaclysmError(e.message); });
 }
 
 /**
@@ -3341,6 +3523,7 @@ function _addressOf(pointer) { return typeof pointer === 'bigint' ? pointer : ko
 
 /** `open`, on a worker thread. */
 async function openAsync(filePath, options = {}) {
+  _nativeOnly();
   filePath = String(filePath);
   if (!fs.existsSync(filePath)) throw new CadaclysmError(`${filePath}: no such file`);
   const { address, schemaPath } = await _run({ op: 'open', path: filePath, options: { ...options, schema: options.schema == null ? null : String(options.schema) } });
@@ -3349,6 +3532,7 @@ async function openAsync(filePath, options = {}) {
 
 /** `openMemory`, on a worker thread; `bytes` is copied to the worker. */
 async function openMemoryAsync(bytes, format, options = {}) {
+  _nativeOnly();
   const { name = '<memory>', ...rest } = options;
   const buffer = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8')
     : bytes instanceof ArrayBuffer ? Buffer.from(bytes) : Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
@@ -3360,13 +3544,14 @@ async function openMemoryAsync(bytes, format, options = {}) {
   return new Scene(address, name, rest.schema == null ? null : String(rest.schema), Number(rest.convention ?? Convention.NATIVE));
 }
 
-module.exports = {
+export { load, LoadError } from './load.js';
+export {
   CadaclysmError, NONE, Convention, ValueKind, SvgView,
   libraryPath, flavour, features, version, buildDate, license, licenseInfo, licenseNoticeCount, meshFormats, formats, lodLevels,
   svgOptionsDefaults,
-  _lib, _text, _lastError, _floats, _uint32s, _doubles, _searchedPaths, _notFoundMessage, _libraryNames: libraryNames,
+  _lib, _text, _lastError, _floats, _uint32s, _doubles, _searchedPaths, _notFoundMessage, libraryNames as _libraryNames,
   Bounds, Bounds64, Attribute, Brep, HealthReport, FreeEdge, FreeWire, SmallFeature, Cracks, HealReport, HealFix, HealRefusal,
-  _healthReport, _healReport, _healFlags, RecognizeReport, RecognizedFace, RecognizeRefusal, RecognizedEdge, _recognizeReport, Placement, Node, Link, Joint, Pair, Freedom, State, StateValue, Segment, Sequence, ElementState, TaskTime, TaskLink, Task, WorkSchedule, Recurrence, WorkTime, WorkCalendar, Pose, Scene, open, openMemory, _openRaw, openAsync, openMemoryAsync, declaredSchema, resolveSchema, _options, _rows, _attribute,
+  _healthReport, _healReport, _healFlags, RecognizeReport, RecognizedFace, RecognizeRefusal, RecognizedEdge, _recognizeReport, Placement, Node, Link, Joint, Pair, Freedom, State, StateValue, Segment, Sequence, ElementState, TaskTime, TaskLink, Task, WorkSchedule, Recurrence, WorkTime, WorkCalendar, Pmi, PmiView, Pose, Scene, open, openMemory, _openRaw, openAsync, openMemoryAsync, declaredSchema, resolveSchema, _options, _rows, _attribute,
   Mesh, Mesh64, Polylines, Beziers, Beziers64, Face, Surfaces, Collision, CollisionHull, Material, Image, Meshlets, pickFile, pickSave,
   FemMesh, FemEdge, FemVertex,
   _meshOf, _mesh64Of, _polylinesOf, _beziersOf, _beziers64Of, _surfacesOf, _svgOptions,

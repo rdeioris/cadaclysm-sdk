@@ -24,7 +24,7 @@ local function flange()
     :cut(Solid.cylinder(9, boss + 40):translate(0, 0, -20))
   -- Round the circle where the boss meets the disc: the one curved edge at z = 8, r = 16.
   local joint = {}
-  for _, edge in ipairs(body.edges) do
+  for _, edge in ipairs(body.edge_rows) do
     local p = edge.segments[1][1]
     if not edge.is_line and math.abs(p[3] - 8) < 1e-6 and math.abs(math.sqrt(p[1] ^ 2 + p[2] ^ 2) - 16) < 1e-6 then
       joint[#joint + 1] = edge
@@ -68,7 +68,7 @@ function love.draw()
   CL.draw(mesh, nil, { 0.74, 0.70, 0.64 })
   CL.end3d()
   love.graphics.setColor(0.94, 0.93, 0.91)
-  love.graphics.print(("%d holes, a %d mm boss: %d faces, built in %.0f ms"):format(holes, boss, part.faces,
+  love.graphics.print(("%d holes, a %d mm boss: %d faces, built in %.0f ms"):format(holes, boss, part.face_count,
     took * 1000), 24, 20)
   love.graphics.setColor(0.6, 0.59, 0.56)
   love.graphics.print("up/down holes   left/right boss   S writes flange.stp", 24, 46)

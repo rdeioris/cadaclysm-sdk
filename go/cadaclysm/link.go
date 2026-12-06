@@ -1,4 +1,4 @@
-//go:build !cadaclysm_reader && !cadaclysm_separate
+//go:build !cadaclysm_formats && !cadaclysm_separate
 
 package cadaclysm
 

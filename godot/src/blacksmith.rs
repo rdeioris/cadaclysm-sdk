@@ -5,13 +5,17 @@
 //! `CadaclysmSymmetryReport`, `CadaclysmCurvatureTurns`, `CadaclysmHighlightKink`), the draft records
 //! (`CadaclysmDraftPoint`, `CadaclysmFaceDraft`), sheet metal and unrolling (`CadaclysmSheetRule`,
 //! `CadaclysmSheetInfo`, `CadaclysmBendInfo`, `CadaclysmFlatPattern`, `CadaclysmFlatBend`, `CadaclysmBend`,
-//! `CadaclysmUnrolled`, `CadaclysmSquished`), the answers of
+//! `CadaclysmUnrolled`, `CadaclysmSquished`), frames and weldments (`CadaclysmSection`,
+//! `CadaclysmWeldment`, `CadaclysmMember`, `CadaclysmCutList`, `CadaclysmCutGroup`), structure systems
+//! (`CadaclysmStructureSystem`), joint inference (`CadaclysmJointCandidate`), the answers of
 //! the point, edge and face queries (`CadaclysmFacePoint`, `CadaclysmEdgePoint`, `CadaclysmEdgeConvexity`,
-//! `CadaclysmAngle`, `CadaclysmMinimumRadius`, `CadaclysmAreaProperties`, `CadaclysmDeviation`), the feature
+//! `CadaclysmAngle`, `CadaclysmMinimumRadius`, `CadaclysmAreaProperties`, `CadaclysmDeviation`), the face
+//! analyses (`CadaclysmFaceCurvature`, `CadaclysmValueRange`, `CadaclysmFaceCurvatureMap`, `CadaclysmFaceSlope`,
+//! `CadaclysmFaceDeviation`, `CadaclysmEdgeTangentPlane`), the feature
 //! patterns and their records (`CadaclysmPattern`, `CadaclysmPatternReport`, `CadaclysmHoleReport`),
-//! `CadaclysmSpot`, `CadaclysmWorkplane`, `CadaclysmSolidFemMesh`, the 2D sketcher (`CadaclysmSketch`,
+//! `CadaclysmSpot`, `CadaclysmSolidFemMesh`, the 2D sketcher (`CadaclysmSketch`,
 //! `CadaclysmSolveReport`, `CadaclysmDof`, `CadaclysmPartDof`), the R-tree (`CadaclysmRTree`,
-//! `CadaclysmRTreeHit`, `CadaclysmRTreePair`), `CadaclysmInterpolator`, `CadaclysmAnimation` and `CadaclysmAnimationTrack`, the regions of a merge
+//! `CadaclysmRTreeHit`, `CadaclysmRTreePair`), `CadaclysmInterpolator`, `CadaclysmMorph`, `CadaclysmAnimation` and `CadaclysmAnimationTrack`, the regions of a merge
 //! (`CadaclysmRegion`, `CadaclysmFaceSide`), `CadaclysmHistory` and the CAM surface --
 //! `CadaclysmTool`, `CadaclysmStock`, `CadaclysmJob`, `CadaclysmProgram`, `CadaclysmOperation`,
 //! `CadaclysmReport` and `CadaclysmReportItem`.
@@ -39,7 +43,7 @@ use godot::prelude::*;
 use sdk::blacksmith as bs;
 
 use crate::meshes;
-use crate::reader::{self, CadaclysmMesh, CadaclysmNode, CadaclysmPolylines, CadaclysmScene};
+use crate::reader::{self, CadaclysmMesh, CadaclysmNode, CadaclysmPmi, CadaclysmPmiView, CadaclysmPolylines, CadaclysmScene};
 use crate::{clear_error, dict, fail, gs, ok, os_path};
 
 // ---- reading arguments -------------------------------------------------------------
@@ -839,26 +843,62 @@ fn slant(v: &Variant, what: &str) -> Option<bs::Slant> {
     Some(bs::Slant { at, grad })
 }
 
-/// A face selector: `">Z"`/`"<X"`..., an index, or a normal.
-fn selector(v: &Variant, what: &str) -> Option<bs::Selector> {
-    match v.get_type() {
-        VariantType::INT => Some(bs::Selector::Index(index(v.to::<i64>(), what)?)),
-        VariantType::STRING | VariantType::STRING_NAME => {
-            let text = v.to_string();
-            let t = text.trim();
-            let axis = match t.get(1..).map(str::to_ascii_lowercase).as_deref() {
-                Some("x") => Some(bs::Axis::X),
-                Some("y") => Some(bs::Axis::Y),
-                Some("z") => Some(bs::Axis::Z),
-                _ => None,
-            };
-            match (t.chars().next(), axis) {
-                (Some('>'), Some(axis)) => Some(bs::Selector::Max(axis)),
-                (Some('<'), Some(axis)) => Some(bs::Selector::Min(axis)),
-                _ => fail(format!("{what}: a selector is \">X\", \"<Z\"..., a face index or a normal, not {text:?}")),
-            }
+/// A direction or point for a query: a `Vector3` holds floats, so each component is narrowed to
+/// the shortest decimal that reads back as that float (0.1 stays 0.1, not 0.10000000149011612);
+/// numbers and arrays keep their doubles.
+fn query_v3(v: &Variant, what: &str) -> Option<[f64; 3]> {
+    let mut out = v3(v, what)?;
+    if v.get_type() == VariantType::VECTOR3 {
+        for c in &mut out {
+            *c = format!("{}", *c as f32).parse().unwrap_or(*c);
         }
-        _ => Some(bs::Selector::Normal(v3(v, what)?)),
+    }
+    Some(out)
+}
+
+/// A `CadaclysmQuery` argument, if `v` is one: `Some(Some(query))`. A filter (the bare steps of
+/// `CadaclysmQuery.filter()`) has no root and is refused (`Some(None)`, reported); anything else is
+/// `None`, left to the caller's own reading.
+fn query_arg(v: &Variant, what: &str) -> Option<Option<bs::Query>> {
+    let Ok(q) = v.try_to::<Gd<CadaclysmQuery>>() else { return None };
+    let q = q.bind();
+    if q.filter {
+        return Some(fail(format!("{what}: a filter has no faces, edges or vertices: start from CadaclysmQuery.faces(), .edges() or .vertices()")));
+    }
+    Some(Some(q.query.clone()))
+}
+
+/// Edges: a `CadaclysmQuery` of edges (resolved on the solid the call is made on), or indices as
+/// `indices` reads them.
+fn edge_ids(v: &Variant, what: &str) -> Option<bs::EdgeIds> {
+    if let Some(q) = query_arg(v, what) {
+        return Some(q?.into());
+    }
+    Some(indices(v, what)?.into())
+}
+
+/// Faces: a `CadaclysmQuery` of faces, or indices (ints, a packed array).
+fn face_ids(v: &Variant, what: &str) -> Option<bs::FaceIds> {
+    if let Some(q) = query_arg(v, what) {
+        return Some(q?.into());
+    }
+    if v.get_type() == VariantType::INT {
+        return Some(vec![index(v.to::<i64>(), what)?].into());
+    }
+    Some(indices(v, what)?.into())
+}
+
+/// One face: an int, or a `CadaclysmQuery` that must pick exactly one.
+fn face_id(v: &Variant, what: &str) -> Option<bs::FaceId> {
+    if let Some(q) = query_arg(v, what) {
+        return Some(q?.into());
+    }
+    match v.get_type() {
+        VariantType::INT => match u32::try_from(v.to::<i64>()) {
+            Ok(f) => Some(f.into()),
+            Err(_) => fail(format!("{what}: no face {v}")),
+        },
+        _ => fail(format!("{what}: expected a face index or a CadaclysmQuery of faces, not {v}")),
     }
 }
 
@@ -920,6 +960,15 @@ fn aabb(lo: [f64; 3], hi: [f64; 3]) -> Aabb {
 }
 
 /// The objects of class `T` a list holds, or a failure naming the first that is not.
+/// `wrap`'s planes, a flat array of 6 numbers a plane (origin xyz, normal xyz), as pairs;
+/// refused for a length that is not a multiple of 6.
+fn wrap_planes(planes: &PackedFloat64Array) -> Option<Vec<([f64; 3], [f64; 3])>> {
+    if planes.len() % 6 != 0 {
+        return fail(format!("wrap: planes is {} numbers, not 6 a plane (origin, normal)", planes.len()));
+    }
+    Some(planes.as_slice().chunks_exact(6).map(|c| ([c[0], c[1], c[2]], [c[3], c[4], c[5]])).collect())
+}
+
 fn object_list<T>(list: &AnyArray, what: &str) -> Option<Vec<Gd<T>>>
 where
     T: GodotClass + Inherits<RefCounted>,
@@ -1059,6 +1108,173 @@ fn profile_svg_options(options: &VarDictionary) -> VarDictionary {
 
 // ---- CadaclysmBlacksmith --------------------------------------------------------------------
 
+/// A part property's value from a Variant: a `String` (or `StringName`) is text, an `int` or
+/// `float` a number, `{"date": "YYYY-MM-DD"}` a date; anything else refused (`what: ...`).
+fn property_value(value: &Variant, what: &str) -> Option<bs::PropertyValue> {
+    match value.get_type() {
+        VariantType::STRING | VariantType::STRING_NAME => Some(bs::PropertyValue::Text(value.to_string())),
+        VariantType::INT => Some(bs::PropertyValue::Number(value.to::<i64>() as f64)),
+        VariantType::FLOAT => Some(bs::PropertyValue::Number(value.to::<f64>())),
+        VariantType::DICTIONARY => {
+            let d = value.to::<VarDictionary>();
+            match d.get("date") {
+                Some(date) if d.len() == 1 && date.get_type() == VariantType::STRING => Some(bs::PropertyValue::date(date.to_string())),
+                _ => fail(format!("{what}: a property value is text, a number or {{\"date\": \"YYYY-MM-DD\"}}, not {value}")),
+            }
+        }
+        _ => fail(format!("{what}: a property value is text, a number or {{\"date\": \"YYYY-MM-DD\"}}, not {value}")),
+    }
+}
+
+/// A typed attribute value from GDScript: a `String` (text), an `int` or a `float` (a number),
+/// or a Dictionary `{"point": p}` or `{"vector": v}` (`p`, `v` a `Vector3` or three numbers) --
+/// or what `attribute_value` answers, `{kind, text, number, numbers}`.
+fn attribute_value_arg(value: &Variant, what: &str) -> Option<bs::AttributeValue> {
+    let refuse = || fail(format!("{what}: an attribute value is text, a number, {{\"point\": p}} or {{\"vector\": v}}, not {value}"));
+    match value.get_type() {
+        VariantType::STRING | VariantType::STRING_NAME => Some(bs::AttributeValue::Text(value.to_string())),
+        VariantType::INT => Some(bs::AttributeValue::Number(value.to::<i64>() as f64)),
+        VariantType::FLOAT => Some(bs::AttributeValue::Number(value.to::<f64>())),
+        VariantType::DICTIONARY => {
+            let d = value.to::<VarDictionary>();
+            if d.len() == 1 {
+                if let Some(p) = d.get("point") {
+                    return v3(&p, what).map(bs::AttributeValue::Point);
+                }
+                if let Some(v) = d.get("vector") {
+                    return v3(&v, what).map(bs::AttributeValue::Vector);
+                }
+            }
+            let kind = d.get("kind").map(|k| k.to_string()).unwrap_or_default();
+            match kind.as_str() {
+                "text" => d.get("text").filter(|t| t.get_type() == VariantType::STRING).map(|t| bs::AttributeValue::Text(t.to_string())).or_else(refuse),
+                "number" => match d.get("number") {
+                    Some(n) if n.get_type() == VariantType::FLOAT || n.get_type() == VariantType::INT => Some(bs::AttributeValue::Number(n.to::<f64>())),
+                    _ => refuse(),
+                },
+                "point" | "vector" => {
+                    let numbers = v3(&d.get("numbers").unwrap_or_default(), what)?;
+                    Some(if kind == "point" { bs::AttributeValue::Point(numbers) } else { bs::AttributeValue::Vector(numbers) })
+                }
+                _ => refuse(),
+            }
+        }
+        _ => refuse(),
+    }
+}
+
+/// A typed attribute value as GDScript reads it: `{kind, text, number, numbers}` -- `kind`
+/// `"text"`, `"number"`, `"point"` or `"vector"`; `text` the text form (`"2.5"`, `"[1,2,3]"`);
+/// `number` a number's value, else `null`; `numbers` a point's or vector's three doubles, else
+/// empty.
+fn attribute_value_out(v: &bs::AttributeValue) -> VarDictionary {
+    dict(&[
+        ("kind", gs(v.kind()).to_variant()),
+        ("text", gs(v.text_form()).to_variant()),
+        ("number", number_or_null(v.as_number())),
+        ("numbers", v.as_triple().map_or_else(PackedFloat64Array::new, |t| doubles(&t)).to_variant()),
+    ])
+}
+
+/// A topological entity kind: its word (`"solid"`, `"lump"`, `"shell"`, `"face"`, `"loop"`,
+/// `"coedge"`, `"edge"`, `"vertex"`) or its code, 0 to 7.
+fn topo_kind_arg(v: &Variant, what: &str) -> Option<bs::TopoKind> {
+    const KINDS: [bs::TopoKind; 8] = [
+        bs::TopoKind::Solid,
+        bs::TopoKind::Lump,
+        bs::TopoKind::Shell,
+        bs::TopoKind::Face,
+        bs::TopoKind::Loop,
+        bs::TopoKind::Coedge,
+        bs::TopoKind::Edge,
+        bs::TopoKind::Vertex,
+    ];
+    const WORDS: [&str; 8] = ["solid", "lump", "shell", "face", "loop", "coedge", "edge", "vertex"];
+    let code = match v.get_type() {
+        VariantType::INT => usize::try_from(v.to::<i64>()).ok(),
+        VariantType::STRING | VariantType::STRING_NAME => WORDS.iter().position(|w| *w == v.to_string()),
+        _ => None,
+    };
+    match code.and_then(|c| KINDS.get(c)) {
+        Some(k) => Some(*k),
+        None => fail(format!("{what}: {v} is not a topology kind (solid, lump, shell, face, loop, coedge, edge, vertex, or 0 to 7)")),
+    }
+}
+
+/// Unit conversion, unit expressions and formatting, with no document: the parser a
+/// document's expressions read `3 in` with, on its own (OCCT's `UnitsAPI`, Fusion's
+/// `UnitsManager`). A unit text is unit words -- lengths `mm cm m in ft um km yd`, angles
+/// `deg rad`, masses `mg g kg t lb oz`, times `ms s min h`, forces `N kN lbf`, pressures `Pa kPa
+/// MPa GPa bar psi`, energies `J kJ`, powers `W kW` -- each with an optional integer power,
+/// joined by `*` or `/`, brackets grouping: `"mm"`, `"in^3"`, `"deg/mm"`, `"kg/m^3"`, `"N*m"`.
+/// Numbers in the SDK's own calls carry no unit (they are in model units); these convert at
+/// the edges. Errors land in `Cadaclysm.last_error()`.
+#[derive(GodotClass)]
+#[class(no_init, base = Object)]
+pub struct CadaclysmUnits;
+
+#[godot_api]
+impl CadaclysmUnits {
+    /// `value` in unit `from` as a number in unit `to` (`convert(1, "in", "mm")` is 25.4).
+    /// `NAN` for a unit that does not read and for two units of different dimensions, the
+    /// reason (`convert: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn convert(value: f64, from: GString, to: GString) -> f64 {
+        ok(bs::Units::convert(value, &from.to_string(), &to.to_string())).unwrap_or(f64::NAN)
+    }
+
+    /// `text`, a unit expression with no names (`"1 in + 3 mm"`, `"2 mm * 3 mm"`,
+    /// `"pi * 1 rad"`), as a number in `unit`. A bare number is in `unit` already
+    /// (`evaluate("2 + 1 in", "in")` is 3). `NAN` with the parser's words, for a name, or for a
+    /// result of another dimension (`evaluate: ...`, in `Cadaclysm.last_error()`).
+    #[func]
+    fn evaluate(text: GString, unit: GString) -> f64 {
+        ok(bs::Units::evaluate(&text.to_string(), &unit.to_string())).unwrap_or(f64::NAN)
+    }
+
+    /// `value` (a number in `unit`) with `precision` decimals and the unit: `"12.700 mm"`; a
+    /// negative `precision` writes the shortest text that reads back to the same number. `""`
+    /// for a unit that does not read or a value that is not finite (`format: ...`).
+    #[func]
+    fn format(value: f64, unit: GString, #[opt(default = 3)] precision: i64) -> GString {
+        let Ok(precision) = i32::try_from(precision) else {
+            return gs(fail::<String>(format!("format: precision {precision} out of range")).unwrap_or_default());
+        };
+        gs(ok(bs::Units::format(value, &unit.to_string(), precision)).unwrap_or_default())
+    }
+
+    /// The unit words, an Array of Dictionaries `{name, quantity, si}` (`mm`, `length`, 0.001),
+    /// `si` the metres or radians one is.
+    #[func]
+    fn list() -> Variant {
+        match ok(bs::Units::list()) {
+            Some(text) => godot::classes::Json::parse_string(&text),
+            None => Variant::nil(),
+        }
+    }
+
+    /// `unit` written plainly: each word once with its total power, the raised ones first, then
+    /// `/` each lowered one (`"mm*mm/s"` is `"mm^2/s"`, `"(N*m)/(N)"` is `"m"`), `"1"` where
+    /// nothing is left; the words are kept (`"in*mm"` stays). `""` for a unit that does not read
+    /// (`simplify: ...`, in `Cadaclysm.last_error()`).
+    #[func]
+    fn simplify(unit: GString) -> GString {
+        gs(ok(bs::Units::simplify(&unit.to_string())).unwrap_or_default())
+    }
+
+    /// A value with its unit read from `text`, a Dictionary `{value, unit}`: a number then a
+    /// unit (`"12.5 mm"`, `"3 N*m/m"`) keeps that unit, simplified (`3`, `"N"`); any other
+    /// expression with no names (`"1 in + 3 mm"`) comes back in its dimension's base unit --
+    /// `mm`, `rad`, `kg` and `s` to their powers (`28.4`, `"mm"`); a bare number has the unit
+    /// `"1"` (FeatureScript's `evaluateExpression`). `null` with the parser's words or for a name
+    /// (`parse: ...`, in `Cadaclysm.last_error()`).
+    #[func]
+    fn parse(text: GString) -> Variant {
+        ok(bs::Units::parse(&text.to_string()))
+            .map_or(Variant::nil(), |q| dict(&[("value", q.value.to_variant()), ("unit", gs(&q.unit).to_variant())]).to_variant())
+    }
+}
+
 /// The kernel library itself: its version, its license, and STEP for several solids at
 /// once. Its errors land in `Cadaclysm.last_error()` like the reader's.
 #[derive(GodotClass)]
@@ -1196,7 +1412,8 @@ impl CadaclysmBlacksmith {
     /// `"boolean.mesh_budget"`, `"boolean.finest_tolerance"`,
     /// `"profile_boolean.point_budget"`, `"measure.default_accuracy"`,
     /// `"step.validation_properties"`, `"step.validation_accuracy"`,
-    /// `"tolerance.relative"`, `"tolerance.angular"` or `"intersect.free_form_exact"`. False -- and
+    /// `"tolerance.relative"`, `"tolerance.angular"`, `"intersect.free_form_exact"` or
+    /// `"boolean.free_form_exact"` or `"boolean.fuzzy_value"`. False -- and
     /// nothing changed -- for a name that is not an option or a value it does not take,
     /// the reason in `Cadaclysm.last_error()`. The step pair stamps a written STEP part
     /// file with each body's measured area, volume and centroid, there for the kernel
@@ -1206,9 +1423,71 @@ impl CadaclysmBlacksmith {
     /// route take free-form faces too (NURBS, extrusion, revolution and sum faces, held
     /// exactly) rather than send them to the mesh route; off by default, since an exact
     /// answer there costs several times the mesh route's.
+    /// `"boolean.free_form_exact"` (0 or 1, default 0) does the same for join, cut, common and split:
+    /// their exact route takes free-form faces too, and where it cannot certify a step it
+    /// refuses and the mesh route answers, as with it off; off by default, since the attempt
+    /// costs time on a free-form body.
+    /// `"boolean.fuzzy_value"` (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
+    /// section work at the larger of their tolerance and it, so faces, edges and vertices
+    /// within it of one another are taken as one.
     #[func]
     fn set_option(name: GString, value: f64) -> bool {
         ok(bs::set_option(&name.to_string(), value)).is_some()
+    }
+
+    /// Every physical material, an Array of Dictionaries: the built-in table (steels,
+    /// aluminiums, titanium, brass, copper, ABS, PLA, PETG, nylons, woods; typical handbook
+    /// values) less any a user material shadows, then the user materials in the order they were
+    /// defined. Each `{name, density (kg/m^3), youngs_modulus (Pa), poisson_ratio,
+    /// yield_strength (Pa), thermal_expansion (1/K)}`, an unknown figure `null`.
+    #[func]
+    fn materials() -> Variant {
+        match ok(bs::materials()) {
+            Some(text) => godot::classes::Json::parse_string(&text),
+            None => Variant::nil(),
+        }
+    }
+
+    /// The physical material called `name` (any case; `steel`, `aluminium`, `stainless
+    /// steel`, `titanium`, `nylon`, `brass`, `copper` name a representative built-in), a user
+    /// one before a built-in, as a Dictionary. Empty for an unknown name, the reason
+    /// (`material: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn material(name: GString) -> VarDictionary {
+        let Some(text) = ok(bs::material(&name.to_string())) else { return VarDictionary::new() };
+        godot::classes::Json::parse_string(&text).try_to::<VarDictionary>().unwrap_or_default()
+    }
+
+    /// Define (or redefine) a user material, process-wide: `density` in kg/m^3, the moduli in
+    /// Pa, `thermal_expansion` in 1/K, `NAN` for unknown. It shadows a built-in of the same
+    /// name; a part whose `material` property names it weighs by its density. `false` for a
+    /// figure out of range, the reason (`define_material: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn define_material(
+        name: GString,
+        density: f64,
+        #[opt(default = f64::NAN)] youngs_modulus: f64,
+        #[opt(default = f64::NAN)] poisson_ratio: f64,
+        #[opt(default = f64::NAN)] yield_strength: f64,
+        #[opt(default = f64::NAN)] thermal_expansion: f64,
+    ) -> bool {
+        let known = |v: f64| (!v.is_nan()).then_some(v);
+        ok(bs::define_material(
+            &name.to_string(),
+            density,
+            known(youngs_modulus),
+            known(poisson_ratio),
+            known(yield_strength),
+            known(thermal_expansion),
+        ))
+        .is_some()
+    }
+
+    /// Remove the user material `name`; whether there was one (a built-in it shadowed shows
+    /// again; a built-in cannot be removed).
+    #[func]
+    fn forget_material(name: GString) -> bool {
+        ok(bs::forget_material(&name.to_string())).unwrap_or(false)
     }
 
     /// A kernel option's value, by its name: what `set_option` last set, else its default.
@@ -1232,6 +1511,329 @@ impl CadaclysmBlacksmith {
         let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
         let Some(held) = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>() else { return f64::NAN };
         ok(bs::effective_tolerance(&held)).unwrap_or(f64::NAN)
+    }
+
+    /// The section table's designations, in table order: square and rectangular hollow
+    /// sections (`SHS`, `RHS`), round tube (`CHS`), angles (`L`), channels (`UPE`) and I-beams
+    /// (`IPE`). Each draws with `CadaclysmProfile.section`.
+    #[func]
+    fn section_names() -> PackedStringArray {
+        ok(bs::section_names()).unwrap_or_default().iter().map(gs).collect()
+    }
+
+    /// The table's section `designation` (matched ignoring case and spaces) as its dimensions, a
+    /// `CadaclysmSection`. `null` for a name not in the table, with the reason
+    /// (`section_dimensions: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn section(designation: GString) -> Option<Gd<CadaclysmSection>> {
+        ok(bs::section(&designation.to_string())).map(CadaclysmSection::wrap)
+    }
+
+    /// `solids` grouped into identical bodies (equal up to a rigid motion, mirror images
+    /// apart), with each group's length, end angles and volume -- a weldment's cut list, a
+    /// `CadaclysmCutList`. `tags` one per solid (empty: none); a group keeps its first body's.
+    /// `tolerance` `NAN` (the default) is the solids' effective one. `null` on a failure, with the
+    /// reason (`cut_list: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn cut_list(
+        solids: AnyArray,
+        #[opt(default = &PackedStringArray::new())] tags: PackedStringArray,
+        #[opt(default = f64::NAN)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmCutList>> {
+        let owners = object_list::<CadaclysmSolid>(&solids, "cut_list: solids")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+        let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+        let names: Vec<String> = tags.as_slice().iter().map(GString::to_string).collect();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let tags = (!names.is_empty()).then_some(names.as_slice());
+        ok(bs::cut_list(&held, tags, given(tolerance))).map(CadaclysmCutList::wrap)
+    }
+
+    /// A ray shot from `origin` along `direction` (each a `Vector3` or three numbers) through
+    /// `solids` (an `Array` of `CadaclysmSolid`s), reflected off each face it strikes about the
+    /// face's outward normal (Rhino's `Intersection.RayShoot`): the strikes in order, at most
+    /// `max_reflections`, ending early where the ray leaves every body. An `Array` of `{point,
+    /// body, face, normal}` (`body` an index into `solids`; point and normal three doubles each),
+    /// or `null` with the reason (`ray_shoot: ...`) in `Cadaclysm.last_error()`: no solids, a
+    /// direction with no length or `max_reflections` 0. `tolerance` `NAN` (the default) is the
+    /// bodies' effective one.
+    #[func]
+    fn ray_shoot(
+        solids: AnyArray,
+        origin: Variant,
+        direction: Variant,
+        #[opt(default = 10)] max_reflections: i64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let owners = object_list::<CadaclysmSolid>(&solids, "ray_shoot: solids")?;
+            let origin = at(&origin, "ray_shoot")?;
+            let direction = at(&direction, "ray_shoot")?;
+            let max_reflections = index(max_reflections, "ray_shoot: max_reflections")?;
+            let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+            let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+            ok(bs::ray_shoot(&held, origin, direction, max_reflections, given(tolerance)))
+        })();
+        let Some(rows) = found else { return Variant::nil() };
+        let list: VarArray = rows
+            .iter()
+            .map(|b| {
+                dict(&[
+                    ("point", doubles(&b.point).to_variant()),
+                    ("body", i64::from(b.body).to_variant()),
+                    ("face", i64::from(b.face).to_variant()),
+                    ("normal", doubles(&b.normal).to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// Points projected onto `solids` (an `Array` of `CadaclysmSolid`s) along `direction` (a
+    /// `Vector3` or three numbers) -- Rhino's `Intersection.ProjectPointsToBreps`: where the whole
+    /// line through each of `points` (a `PackedVector3Array` or an array of points) along
+    /// `direction`, ahead of it and behind, meets the bodies' faces, by point then by `t`. An
+    /// `Array` of `{index, target, element, t, point}` (`index` the point's, `target` the body's
+    /// index into `solids`, `element` the face; the hit is `point + t direction`), or `null` with
+    /// the reason (`project_points_to_solids: ...`) in `Cadaclysm.last_error()`: no solids or a
+    /// direction with no length. `tolerance` `NAN` (the default) is the bodies' effective one.
+    #[func]
+    fn project_points_to_solids(solids: AnyArray, points: Variant, direction: Variant, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let what = "project_points_to_solids";
+        let found = (|| {
+            let owners = object_list::<CadaclysmSolid>(&solids, "project_points_to_solids: solids")?;
+            let points = point_list(&points, what)?;
+            let direction = at(&direction, what)?;
+            let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+            let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+            ok(bs::project_points_to_solids(&held, &points, direction, given(tolerance)))
+        })();
+        found.map_or(Variant::nil(), |rows| projected_rows(&rows).to_variant())
+    }
+
+    /// Points projected onto `meshes` (an `Array` of `CadaclysmTriangleMesh`es) along `direction`
+    /// -- Rhino's `Intersection.ProjectPointsToMeshes`: rows as `project_points_to_solids`'s,
+    /// `target` the mesh's index and `element` the triangle. `null` with the reason
+    /// (`project_points_to_meshes: ...`) in `Cadaclysm.last_error()`: no meshes, a closed mesh or
+    /// a direction with no length.
+    #[func]
+    fn project_points_to_meshes(meshes: AnyArray, points: Variant, direction: Variant) -> Variant {
+        let what = "project_points_to_meshes";
+        let found = (|| {
+            let owners = object_list::<CadaclysmTriangleMesh>(&meshes, "project_points_to_meshes: meshes")?;
+            let points = point_list(&points, what)?;
+            let direction = at(&direction, what)?;
+            let guards: Vec<GdRef<CadaclysmTriangleMesh>> = owners.iter().map(Gd::bind).collect();
+            let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::TriangleMesh>>>()?;
+            ok(bs::project_points_to_meshes(&held, &points, direction))
+        })();
+        found.map_or(Variant::nil(), |rows| projected_rows(&rows).to_variant())
+    }
+
+    /// The convex solid enclosing `solids` (an `Array` of `CadaclysmSolid`s), its faces pushed out
+    /// by `offset` (NX's wrap geometry): every body lies inside it, and each face plane stands
+    /// between `offset` and `offset + tolerance` off the bodies' convex hull -- exactly `offset`
+    /// where every body is planar; curved bodies are followed by their mesh at `tolerance` (`NAN`,
+    /// the default: the bodies' effective tolerance). `planes`, a flat `PackedFloat64Array` of 6
+    /// numbers a plane (origin xyz, normal xyz), at most 8, split the geometry first: each side is
+    /// wrapped on its own and the wraps united. `null` with the reason (`wrap: ...`) in
+    /// `Cadaclysm.last_error()`: no solids, a negative `offset`, a plane with a zero normal, more
+    /// than 8 planes, or bodies that span no volume.
+    #[func]
+    fn wrap(
+        solids: AnyArray,
+        #[opt(default = 0.0)] offset: f64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+        #[opt(default = &PackedFloat64Array::new())] planes: PackedFloat64Array,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let owners = object_list::<CadaclysmSolid>(&solids, "wrap: solids")?;
+        let planes = wrap_planes(&planes)?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+        let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+        ok(bs::wrap(&held, offset, given(tolerance), &planes)).map(CadaclysmSolid::wrap)
+    }
+
+    /// Every pair of `meshes` (an `Array` of `CadaclysmTriangleMesh`es) -- or, with `others` (an
+    /// array of meshes; `null` for one set), every mesh of `meshes` against every one
+    /// of `others` -- that penetrates, touches or comes within `clearance` (Rhino's `MeshClash` and
+    /// `MeshInterference`), in pair order, as an `Array` of `{a, b, kind, distance, on_a, on_b,
+    /// triangle_a, triangle_b, depth, crossings}`: `a`, `b` the mesh indices (one set: `a < b`; two
+    /// sets: `a` indexes `meshes`, `b` `others`); `kind` `"penetrating"`, `"touching"` or
+    /// `"too_close"`; `distance` the gap (0 penetrating); `on_a`, `on_b` the closest pair, three
+    /// doubles each; `triangle_a`, `triangle_b` the triangles those lie on (-1 where a vertex
+    /// stands for its mesh); `depth` how deep the deepest vertex of either lies inside the other;
+    /// `crossings` how many triangle pairs cross. `tolerance` `NAN` (the default): rounding.
+    /// `allowed` index pairs, flat `[a0, b0, a1, b1, ...]`, are never asked. `null` with the
+    /// reason (`triangle_mesh_clash: ...`) in `Cadaclysm.last_error()`: an empty set, an `allowed`
+    /// pair out of range, a `clearance` negative or not finite.
+    #[func]
+    fn mesh_clash(
+        meshes: AnyArray,
+        others: Variant,
+        #[opt(default = 0.0)] clearance: f64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+        #[opt(default = &PackedInt32Array::new())] allowed: PackedInt32Array,
+    ) -> Variant {
+        let what = "triangle_mesh_clash";
+        let found = (|| {
+            let first = object_list::<CadaclysmTriangleMesh>(&meshes, "triangle_mesh_clash: meshes")?;
+            let second = if others.is_nil() {
+                None
+            } else {
+                let Ok(list) = others.try_to::<AnyArray>() else {
+                    return fail(format!("{what}: others is null or an array of CadaclysmTriangleMeshes, not {others}"));
+                };
+                Some(object_list::<CadaclysmTriangleMesh>(&list, "triangle_mesh_clash: others")?)
+            };
+            let pairs = allowed_pairs(&allowed, what)?;
+            let first_guards: Vec<GdRef<CadaclysmTriangleMesh>> = first.iter().map(Gd::bind).collect();
+            let first_held = first_guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::TriangleMesh>>>()?;
+            let second_guards: Option<Vec<GdRef<CadaclysmTriangleMesh>>> = second.as_ref().map(|s| s.iter().map(Gd::bind).collect());
+            let second_held = match &second_guards {
+                Some(guards) => Some(guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::TriangleMesh>>>()?),
+                None => None,
+            };
+            ok(bs::mesh_clash(&first_held, second_held.as_deref(), clearance, given(tolerance), &pairs))
+        })();
+        let Some(rows) = found else { return Variant::nil() };
+        let triangle = |t: Option<u32>| t.map_or(-1, i64::from);
+        let list: VarArray = rows
+            .iter()
+            .map(|c| {
+                dict(&[
+                    ("a", i64::from(c.a).to_variant()),
+                    ("b", i64::from(c.b).to_variant()),
+                    ("kind", c.kind.to_variant()),
+                    ("distance", c.distance.to_variant()),
+                    ("on_a", doubles(&c.on_a).to_variant()),
+                    ("on_b", doubles(&c.on_b).to_variant()),
+                    ("triangle_a", triangle(c.triangle_a).to_variant()),
+                    ("triangle_b", triangle(c.triangle_b).to_variant()),
+                    ("depth", c.depth.to_variant()),
+                    ("crossings", i64::from(c.crossings).to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// The joints solids `a` and `b` suggest, best first, as `CadaclysmJointCandidate`s, each
+    /// solid placed by its frame (`frame_a`, `frame_b`: twelve numbers, a `CadaclysmFrame`'s
+    /// `raw`; empty, the default, where it is) -- concentric cylinders or circular edges that fit
+    /// (radii within 10%) give `revolute` and `cylindrical` (revolute first when a shoulder stops
+    /// the slide), a pin between two facing walls `pin_slot`, matching spheres `spherical`,
+    /// coplanar faces facing each other `planar`. `pick_a` / `pick_b` keep those resting on one
+    /// face of that solid (a face index; -1, the default, the whole body), or one edge-table edge
+    /// when `pick_a_edge` / `pick_b_edge`. `tolerance` `NAN` (the default) is the inputs'
+    /// effective one. An empty array where nothing fits, and on a refusal (a pick past the last
+    /// face or edge, `infer_joints: ...`), the reason then in `Cadaclysm.last_error()`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn infer_joints(
+        a: Gd<CadaclysmSolid>,
+        b: Gd<CadaclysmSolid>,
+        #[opt(default = &PackedFloat64Array::new())] frame_a: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] frame_b: PackedFloat64Array,
+        #[opt(default = -1)] pick_a: i64,
+        #[opt(default = -1)] pick_b: i64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+        #[opt(default = false)] pick_a_edge: bool,
+        #[opt(default = false)] pick_b_edge: bool,
+    ) -> Array<Gd<CadaclysmJointCandidate>> {
+        let found = (|| {
+            let fa = optional_frame(&frame_a, "infer_joints: frame_a")?;
+            let fb = optional_frame(&frame_b, "infer_joints: frame_b")?;
+            let pa = joint_pick(pick_a, pick_a_edge, "infer_joints: pick_a")?;
+            let pb = joint_pick(pick_b, pick_b_edge, "infer_joints: pick_b")?;
+            let (a, b) = (a.bind(), b.bind());
+            ok(bs::infer_joints(a.held()?, b.held()?, fa.as_ref(), fb.as_ref(), pa, pb, given(tolerance)))
+        })();
+        found.unwrap_or_default().into_iter().map(CadaclysmJointCandidate::wrap).collect()
+    }
+
+    /// 2D true-shape nesting (Fusion's arrange, 2D): the closed `profiles` (an array of
+    /// `CadaclysmProfile`s; holes kept, so small parts drop into them) packed onto sheets
+    /// `sheet_width` x `sheet_height`: `quantities` copies of each (empty: one each), higher
+    /// `priorities` first (empty: 0 each), at most `max_sheets` sheets (0: as many as needed), at
+    /// least `spacing` apart and `margin` inside the edges, turned in `rotations` equal steps (1
+    /// none, 4 every 90 degrees), on a grid of `resolution` (`NAN`: the larger sheet side / 400),
+    /// curves chorded within `tolerance` (`NAN`: resolution / 10). The same answer on every run. A
+    /// Dictionary: `placements` (Dictionaries `part`, `copy`, `sheet`, `angle` and `transform`, six
+    /// doubles `[a, b, c, d, e, f]` taking the part's `(x, y)` to `(a x + b y + c, d x + e y + f)`
+    /// on its sheet), `unplaced` (`[part, copy]` pairs), `sheets`, `sheet_utilisation` (one per
+    /// sheet) and `utilisation`. `null` on a failure, with the reason (`nest: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn nest(
+        profiles: AnyArray,
+        sheet_width: f64,
+        sheet_height: f64,
+        #[opt(default = &PackedInt64Array::new())] quantities: PackedInt64Array,
+        #[opt(default = &PackedInt64Array::new())] priorities: PackedInt64Array,
+        #[opt(default = 0)] max_sheets: i64,
+        #[opt(default = 0.0)] spacing: f64,
+        #[opt(default = 0.0)] margin: f64,
+        #[opt(default = 4)] rotations: i64,
+        #[opt(default = f64::NAN)] resolution: f64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+    ) -> Variant {
+        let nested = (|| {
+            let owners = object_list::<CadaclysmProfile>(&profiles, "nest: profiles")?;
+            let guards: Vec<GdRef<CadaclysmProfile>> = owners.iter().map(Gd::bind).collect();
+            let held: Vec<&bs::Profile> = guards.iter().map(|g| &g.profile).collect();
+            let quantities = match quantities.as_slice() {
+                [] => None,
+                q => Some(q.iter().map(|&n| index(n, "nest: quantities")).collect::<Option<Vec<u32>>>()?),
+            };
+            let priorities = match priorities.as_slice() {
+                [] => None,
+                p => Some(
+                    p.iter()
+                        .map(|&n| i32::try_from(n).ok().or_else(|| fail(format!("nest: priority {n} is out of range"))))
+                        .collect::<Option<Vec<i32>>>()?,
+                ),
+            };
+            let options = bs::NestOptions {
+                quantities,
+                priorities,
+                max_sheets: index(max_sheets, "nest: max_sheets")?,
+                spacing,
+                margin,
+                rotations: index(rotations, "nest: rotations")?,
+                resolution: given(resolution),
+                tolerance: given(tolerance),
+            };
+            ok(bs::nest(&held, sheet_width, sheet_height, &options))
+        })();
+        let Some(n) = nested else { return Variant::nil() };
+        let placements: Array<VarDictionary> = n
+            .placements
+            .iter()
+            .map(|p| {
+                dict(&[
+                    ("part", i64::from(p.part).to_variant()),
+                    ("copy", i64::from(p.copy).to_variant()),
+                    ("sheet", i64::from(p.sheet).to_variant()),
+                    ("angle", p.angle.to_variant()),
+                    ("transform", doubles(&p.transform).to_variant()),
+                ])
+            })
+            .collect();
+        let mut unplaced = VarArray::new();
+        for &(part, copy) in &n.unplaced {
+            unplaced.push(&PackedInt64Array::from([i64::from(part), i64::from(copy)].as_slice()).to_variant());
+        }
+        dict(&[
+            ("placements", placements.to_variant()),
+            ("unplaced", unplaced.to_variant()),
+            ("sheets", i64::from(n.sheets).to_variant()),
+            ("sheet_utilisation", doubles(&n.sheet_utilisation).to_variant()),
+            ("utilisation", n.utilisation.to_variant()),
+        ])
+        .to_variant()
     }
 
     /// The angle at `vertex` between the arms to `a` and to `b` (each a `Vector3` or three
@@ -1310,6 +1912,37 @@ impl CadaclysmBlacksmith {
         found.unwrap_or_default().into_iter().map(CadaclysmProfile::wrap).collect()
     }
 
+    /// The spun profile of `solids` about the axis through `axis_point` along `axis_direction`
+    /// (Fusion's createSpunProfile): the region the bodies sweep when spun about the axis, cut by
+    /// the half plane through the axis toward `toward`. Profile x is the distance from the axis, y
+    /// the height along it from the axis point. Plane, cylinder, cone, sphere and torus faces and
+    /// line and circle edges give exact lines, arcs and hyperbolas; free-form folds are fitted
+    /// within `tolerance` (0: a millionth of the outline's size). `{profiles, deviation, fitted}`:
+    /// the closed `CadaclysmProfile`s (outer loops counter-clockwise, holes clockwise), the worst
+    /// distance of a fitted piece from the exact outline (0 when nothing was fitted) and how many
+    /// pieces were fitted. `null` for no solids or a `toward` along the axis, with the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn spun_profile(solids: AnyArray, axis_point: Variant, axis_direction: Variant, toward: Variant, #[opt(default = 0.0)] tolerance: f64) -> Variant {
+        let found = (|| {
+            let w = "spun_profile";
+            let axis = [v3(&axis_point, &format!("{w}: axis_point"))?, v3(&axis_direction, &format!("{w}: axis_direction"))?];
+            let toward = v3(&toward, &format!("{w}: toward"))?;
+            let owners = object_list::<CadaclysmSolid>(&solids, "spun_profile: solids")?;
+            let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+            let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+            ok(bs::spun_profile(&held, &axis, toward, Some(tolerance)))
+        })();
+        match found {
+            Some(spun) => {
+                let profiles: Array<Gd<CadaclysmProfile>> = spun.profiles.into_iter().map(CadaclysmProfile::wrap).collect();
+                dict(&[("profiles", profiles.to_variant()), ("deviation", spun.deviation.to_variant()), ("fitted", i64::from(spun.fitted).to_variant())])
+                    .to_variant()
+            }
+            None => Variant::nil(),
+        }
+    }
+
     /// A DXF file's closed loops as `CadaclysmProfile`s: its lines, arcs, circles, ellipses,
     /// polylines and splines (blocks inserted) chained end to end within `tolerance` (NaN, the
     /// default: the effective tolerance over the drawing's extents) into closed loops, holes
@@ -1319,6 +1952,18 @@ impl CadaclysmBlacksmith {
     fn dxf_profiles(text: GString, #[opt(default = f64::NAN)] tolerance: f64) -> Array<Gd<CadaclysmProfile>> {
         let t = (!tolerance.is_nan()).then_some(tolerance);
         ok(bs::dxf_profiles(&text.to_string(), t)).unwrap_or_default().into_iter().map(CadaclysmProfile::wrap).collect()
+    }
+
+    /// An SVG file's closed shapes as `CadaclysmProfile`s: its paths, rectangles (rounded
+    /// too), circles, ellipses and polygons, each with its groups' transforms, every curve
+    /// exact, y flipped so the drawing reads upright -- chained and nested as `dxf_profiles`
+    /// does, in the file's user units. `tolerance` NaN (the default): the effective tolerance
+    /// over the drawing's extents. Empty, with the reason in `Cadaclysm.last_error()`, for text
+    /// with no `<svg>` element or a path or transform that cannot be read.
+    #[func]
+    fn svg_profiles(text: GString, #[opt(default = f64::NAN)] tolerance: f64) -> Array<Gd<CadaclysmProfile>> {
+        let t = (!tolerance.is_nan()).then_some(tolerance);
+        ok(bs::svg_profiles(&text.to_string(), t)).unwrap_or_default().into_iter().map(CadaclysmProfile::wrap).collect()
     }
 
     /// The path of `ap203.exp` where one is found; `""` otherwise. Not needed to write
@@ -1831,6 +2476,28 @@ impl CadaclysmFrame {
         ok(bs::Frame::new(o, x, y, z)).map(CadaclysmFrame::wrap)
     }
 
+    /// The line the planes of `a` and `b` (each a `CadaclysmFrame`, a `Transform3D` or 12
+    /// numbers) meet on, as a `CadaclysmRay`: its point nearest the world origin and its unit
+    /// direction `a.z x b.z`. `null` with the reason (`axis_of_planes: ...`) in
+    /// `Cadaclysm.last_error()` for parallel planes.
+    #[func]
+    fn axis_of_planes(a: Variant, b: Variant) -> Option<Gd<CadaclysmRay>> {
+        let (a, b) = (frame(&a, "axis_of_planes: a")?, frame(&b, "axis_of_planes: b")?);
+        ok(bs::Frame::axis_of_planes(&a, &b)).map(CadaclysmRay::wrap)
+    }
+
+    /// The point the planes of `a`, `b` and `c` share, three doubles. Empty, with the reason
+    /// (`point_three_planes: ...`) in `Cadaclysm.last_error()`, for planes that meet in no single
+    /// point.
+    #[func]
+    fn point_three_planes(a: Variant, b: Variant, c: Variant) -> PackedFloat64Array {
+        let found = (|| {
+            let (a, b, c) = (frame(&a, "point_three_planes: a")?, frame(&b, "point_three_planes: b")?, frame(&c, "point_three_planes: c")?);
+            ok(bs::Frame::point_three_planes(&a, &b, &c))
+        })();
+        found.map(|p| doubles(&p)).unwrap_or_default()
+    }
+
     /// Twelve numbers -- origin, x, y, z -- (or four triples, or a `Transform3D`) checked
     /// as `create` checks them. `frame()` itself reads a raw array **unchecked**
     /// (`bs::Frame::raw_unchecked`, so a kernel call taking a frame is refused in the
@@ -1961,6 +2628,16 @@ impl CadaclysmFrame {
 
 /// A transform argument: a `CadaclysmTransform`, or 16 numbers row-major (four rows of
 /// four too), checked as `CadaclysmTransform.from_rows` checks them.
+/// Healing steps as the library reads them: a String of JSON as it is, an Array or a
+/// Dictionary written as JSON. `None` (and `last_error`, `<what>: ...`) for anything else.
+pub(crate) fn json_steps(v: &Variant, what: &str) -> Option<String> {
+    match v.get_type() {
+        VariantType::STRING | VariantType::STRING_NAME => Some(v.to_string()),
+        VariantType::ARRAY | VariantType::DICTIONARY => Some(godot::classes::Json::stringify(v).to_string()),
+        _ => fail(format!("{what}: expected JSON steps (a String, an Array or a Dictionary), not {v}")),
+    }
+}
+
 fn transform_arg(v: &Variant, what: &str) -> Option<bs::Transform> {
     if let Ok(t) = v.try_to::<Gd<CadaclysmTransform>>() {
         return Some(t.bind().transform);
@@ -4755,6 +5432,35 @@ impl CadaclysmProfile {
         Self::made(bs::Profile::rect(w, h))
     }
 
+    /// The section table's `designation` (see `CadaclysmBlacksmith.section_names`; matched
+    /// ignoring case and spaces, `"SHS 40x40x3"`, `"ipe 100"`) as an exact profile centred on its
+    /// bounding box, `h` along y. Tubes have their hole. `null` for a name not in the table, with
+    /// the reason (`section_profile: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn section(designation: GString) -> Option<Gd<CadaclysmProfile>> {
+        Self::made(bs::Profile::section(&designation.to_string()))
+    }
+
+    /// A section of `kind` (`"square_tube"`, `"rect_tube"`, `"round_tube"`, `"angle"`,
+    /// `"channel"` or `"i_beam"`) from its dimensions, as `section` draws the table's: depth `h`,
+    /// width `b`, wall or web `t`, flange `tf` (channels and I-beams), root radius `r1` and toe or
+    /// outer radius `r2`. `null` for another kind or dimensions that draw no section
+    /// (`section_custom: ...`).
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn section_custom(
+        kind: GString,
+        h: f64,
+        b: f64,
+        t: f64,
+        #[opt(default = 0.0)] tf: f64,
+        #[opt(default = 0.0)] r1: f64,
+        #[opt(default = 0.0)] r2: f64,
+    ) -> Option<Gd<CadaclysmProfile>> {
+        let kind = ok(kind.to_string().parse::<bs::SectionKind>())?;
+        Self::made(bs::Profile::section_custom(kind, h, b, t, tf, r1, r2))
+    }
+
     /// A circle of radius `r` about the origin.
     #[func]
     fn circle(r: f64) -> Option<Gd<CadaclysmProfile>> {
@@ -4823,6 +5529,84 @@ impl CadaclysmProfile {
         let points = points2(&points, "spline")?;
         let weights = (!weights.is_empty()).then(|| weights.as_slice().to_vec());
         Self::made(bs::Profile::spline(&points, index(degree, "spline: degree")?, weights.as_deref(), closed))
+    }
+
+    /// The planar curve of `degree` (1 to 7) through `points` in order, chord-length parameters
+    /// (OCCT's `Geom2dAPI_Interpolate`), as a one-segment profile -- `CadaclysmNurbsCurve.through`
+    /// in the plane. `closed` makes it periodic, smooth through its own start, and the profile
+    /// closes on itself; open, it starts on the first point and ends on the last, and
+    /// `start_tangent` / `end_tangent` (two numbers; empty, the default: free) are the directions
+    /// it leaves and arrives along (their length does not matter). `null` (the
+    /// reason, `profile_through: ...`, in `Cadaclysm.last_error()`) for a degree out of range, too
+    /// few points, a point not finite or repeating the one before, end tangents on a closed curve.
+    #[func]
+    fn through(
+        points: Variant,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = false)] closed: bool,
+        #[opt(default = &PackedFloat64Array::new())] start_tangent: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] end_tangent: PackedFloat64Array,
+    ) -> Option<Gd<CadaclysmProfile>> {
+        let points = points2(&points, "profile_through")?;
+        let tangent = |v: &PackedFloat64Array, what: &str| -> Option<Option<[f64; 2]>> {
+            match v.as_slice() {
+                [] => Some(None),
+                &[x, y] => Some(Some([x, y])),
+                other => fail(format!("{what}: expected 2 numbers or none, got {}", other.len())),
+            }
+        };
+        let start = tangent(&start_tangent, "profile_through: start_tangent")?;
+        let end = tangent(&end_tangent, "profile_through: end_tangent")?;
+        Self::made(bs::Profile::through(&points, index(degree, "profile_through: degree")?, closed, start, end))
+    }
+
+    /// A planar curve of `degree` (1 to 7) within `tolerance` of every point, through the first
+    /// and the last -- least squares with as few control points as reach the tolerance (OCCT's
+    /// `Geom2dAPI_PointsToBSpline`, the algorithm of `CadaclysmNurbsCurve.fit`) -- as a one-segment
+    /// open profile, with the largest distance from a point to it: `{profile, error}`. `null` (the
+    /// reason, `profile_fit: ...`, in `Cadaclysm.last_error()`) for a degree out of range, a
+    /// tolerance not positive, too few points, a tolerance that cannot be reached.
+    #[func]
+    fn fit(points: Variant, #[opt(default = 3)] degree: i64, #[opt(default = 1e-3)] tolerance: f64) -> Variant {
+        let found = (|| {
+            let points = points2(&points, "profile_fit")?;
+            ok(bs::Profile::fit(&points, index(degree, "profile_fit: degree")?, tolerance))
+        })();
+        match found {
+            Some((profile, error)) => dict(&[("profile", CadaclysmProfile::wrap(profile).to_variant()), ("error", error.to_variant())]).to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// The planar curve of the formulas `x(t)`, `y(t)` over `t` (two numbers; empty for
+    /// `[0, 1]`) as a one-segment profile -- closed on itself where its ends meet -- with the
+    /// fit's largest deviation from the formulas: `{profile, error}`. The formulas, units (angles
+    /// in radians) and settings are `CadaclysmNurbsCurve.from_equation`'s; `null` on a refusal
+    /// (`profile_equation: ...` in `Cadaclysm.last_error()`).
+    #[func]
+    fn equation(
+        x: GString,
+        y: GString,
+        t: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = 1e-4)] tolerance: f64,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = -1)] closed: i64,
+        #[opt(default = 0)] max_points: i64,
+        #[opt(default = "t")] var: GString,
+    ) -> Variant {
+        let w = "profile_equation";
+        let found = (|| {
+            let t = equation_range(&t, w)?;
+            let params = equation_numbers(&params, w)?;
+            let options = equation_options(tolerance, degree, closed, max_points, &var, w)?;
+            let named: Vec<(&str, f64)> = params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+            ok(bs::Profile::equation(&x.to_string(), &y.to_string(), t, &named, &options))
+        })();
+        match found {
+            Some((profile, error)) => dict(&[("profile", CadaclysmProfile::wrap(profile).to_variant()), ("error", error.to_variant())]).to_variant(),
+            None => Variant::nil(),
+        }
     }
 
     /// An outline drawn a segment at a time from `start`: a `CadaclysmPath`.
@@ -5008,6 +5792,17 @@ impl CadaclysmProfile {
             }
         };
         ok(self.profile.beziers(at.as_ref())).map(|v| doubles(&v)).unwrap_or_default()
+    }
+
+    /// For each Bezier of `beziers()`, in order, the profile segment it came from (the outline's
+    /// segments from 0, then each hole's numbered on): a segment drawn as several Beziers (an
+    /// arc, a circle) repeats its index, so there is one index a Bezier (`beziers().size() / 16`).
+    /// Empty, with the reason logged, on a refusal.
+    #[func]
+    fn bezier_segments(&self) -> PackedInt32Array {
+        ok(self.profile.bezier_segments())
+            .map(|v| v.into_iter().map(|x| x as i32).collect())
+            .unwrap_or_default()
     }
 
     /// A profile from piece definitions in `curve.polycurve`'s `pieces` grammar, as the JSON
@@ -5198,6 +5993,37 @@ impl CadaclysmProfile {
         ok(self.profile.area_properties(Some(accuracy))).map(CadaclysmAreaProperties::wrap)
     }
 
+    /// The medial axis of this closed region, holes allowed (OCCT's `BRepMAT2d`): the points
+    /// inside it with two or more nearest boundary points, as branches between junctions and ends
+    /// -- a convex corner (radius 0), a junction, or the centre of a boundary arc curving round the
+    /// material. An `Array` of `{points, radii, curve, error, closed}` a branch: `points` its
+    /// points end to end (each a `PackedFloat64Array` of x, y, on the axis to rounding), `radii`
+    /// the distance to the boundary at each, `curve` a cubic spline through them (a one-segment
+    /// open `CadaclysmProfile`) fitted within `tolerance` (0, the default: the profile's effective
+    /// tolerance), `error` the largest distance from a point to it, `closed` for a branch that
+    /// closes on itself (the axis of a ring), whose last point repeats its first. `null` (the
+    /// reason, `profile_medial_axis: ...`, in `Cadaclysm.last_error()`) for a region whose loops
+    /// cross.
+    #[func]
+    fn medial_axis(&self, #[opt(default = 0.0)] tolerance: f64) -> Variant {
+        let Some(branches) = ok(self.profile.medial_axis(Some(tolerance))) else { return Variant::nil() };
+        let list: VarArray = branches
+            .into_iter()
+            .map(|b| {
+                let points: VarArray = b.points.iter().map(|p| doubles(p).to_variant()).collect();
+                dict(&[
+                    ("points", points.to_variant()),
+                    ("radii", doubles(&b.radii).to_variant()),
+                    ("curve", CadaclysmProfile::wrap(b.curve).to_variant()),
+                    ("error", b.error.to_variant()),
+                    ("closed", b.closed.to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
     /// The point `s` of arc length from the start of the outer loop, as a `CadaclysmAt`
     /// whose `segment` is the side it lies on. `s` is 0 to the perimeter; `accuracy` is
     /// relative, in (0, 1): 0 or less is the default; NaN, infinite or 1 or more is
@@ -5366,6 +6192,25 @@ impl CadaclysmProfile {
     #[func]
     fn regions(profiles: AnyArray, #[opt(default = 1e-6)] tolerance: f64) -> Array<Gd<CadaclysmProfile>> {
         Self::several(&profiles, "regions", |refs| bs::Profile::regions(refs, tolerance))
+    }
+
+    /// The segments a pattern hatch of this profile draws (OCCT's `Hatch_Hatcher` /
+    /// `Geom2dHatch`): the outline filled, holes left out, `pattern` (`ANSI31`, `ANSI37`,
+    /// `ANSI32` / `STEEL`) turned `angle` radians and its spacing times `scale`, read in the
+    /// profile's units as millimetres (ANSI31's lines are 3.175 apart). An `Array` of
+    /// `PackedFloat64Array`s, each segment's ends `[x0, y0, x1, y1]` -- what a page's `add_hatch`
+    /// draws, unmoved -- or `null` with the reason (`profile_hatch_lines: ...`) in
+    /// `Cadaclysm.last_error()` for an unknown pattern or a scale not positive.
+    #[func]
+    fn hatch_lines(
+        &self,
+        #[opt(default = "ANSI31")] pattern: GString,
+        #[opt(default = 0.0)] angle: f64,
+        #[opt(default = 1.0)] scale: f64,
+    ) -> Variant {
+        let Some(segments) = ok(self.profile.hatch_lines(&pattern.to_string(), angle, scale)) else { return Variant::nil() };
+        let list: VarArray = segments.iter().map(|(a, b)| doubles(&[a[0], a[1], b[0], b[1]]).to_variant()).collect();
+        list.to_variant()
     }
 
     /// Where `point` (a `Vector2` or two numbers) lies against this closed profile: "on"
@@ -5688,13 +6533,22 @@ impl CadaclysmSweepPath {
         Self::made(bs::SweepPath::along(&curve.bind().profile, &f, tolerance, open))
     }
 
+    /// The path the chain `chain` (a `CadaclysmCompositeCurve`) runs along: a straight piece a
+    /// straight piece, a piece on a circle (within `tolerance`) an exact arc, and any other piece
+    /// fitted with 3D biarcs -- arcs tangent to each other and to the curve -- within `tolerance`
+    /// (`NAN`, the default: the tolerance the chain was made at).
+    #[func]
+    fn along_composite(chain: Gd<CadaclysmCompositeCurve>, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSweepPath>> {
+        Self::made(bs::SweepPath::along_composite(&chain.bind().chain, optional_number(tolerance)))
+    }
+
     #[func]
     fn line_to(&mut self, point: Variant) -> Option<Gd<CadaclysmSweepPath>> {
         let point = v3(&point, "line_to: point")?;
         self.step(|p| p.line_to(point))
     }
 
-    /// Turn `angle` radians (in (0, 2π]) about the axis through `centre` along `axis`.
+    /// Turn `angle` radians (in [-2π, 0) or (0, 2π]; negative turns the other way) about the axis through `centre` along `axis`.
     #[func]
     fn arc(&mut self, centre: Variant, axis: Variant, angle: f64) -> Option<Gd<CadaclysmSweepPath>> {
         let (centre, axis) = (v3(&centre, "arc: centre")?, v3(&axis, "arc: axis")?);
@@ -7520,7 +8374,320 @@ impl CadaclysmNearestObject {
     }
 }
 
+// ---- CadaclysmSurface (face geometry and exact surface pairs) ----------------------------
+
+/// A surface as data, unbounded: what `CadaclysmSolid.face_geometry` reads off a face (Fusion's
+/// `BRepFace.geometry`, Revit's `CylindricalSurface`/`ConicalSurface`/`RevolvedSurface`), or an
+/// analytic one made here to intersect (`plane`, `cylinder`, `cone`, `sphere`, `torus`).
+///
+/// `kind` is `"plane"`, `"cylinder"`, `"cone"`, `"sphere"`, `"torus"`, `"nurbs"`,
+/// `"revolution"`, `"extrusion"` or `"other"` (the words `face_kind` uses). `frame`: a plane's own
+/// frame (z its normal); a cylinder's, cone's or torus's z is its axis; a sphere's origin its
+/// centre; a revolution's origin is on its axis and its z along it; an extrusion's origin the
+/// profile's start and z its direction. A cylinder's and a sphere's `radius`; a cone's `radius`
+/// at the frame's origin and `half_angle` (radians: the radius grows by `tan(half_angle)` per
+/// unit along z); a torus's `major` and `minor`. A revolution's and an extrusion's `profile` (a
+/// `CadaclysmNurbsCurve`, world coordinates), an extrusion's `direction` (the vector the profile
+/// slides along, its length included); a NURBS face's `nurbs` (a `CadaclysmNurbsSurface`).
+/// `reversed`: the face's outward side is against the surface's own normal. `axis`: a cylinder's,
+/// cone's, torus's or revolution's axis as a `CadaclysmRay`. Fields a kind does not use are
+/// `null`. Immutable.
+///
+/// ```gdscript
+/// var hits = CadaclysmSurface.plane(CadaclysmFrame.xy(Vector3(0, 0, 3))).intersect(CadaclysmSurface.sphere(CadaclysmFrame.xy(), 5))
+/// # [{kind = "circle", radius = 4, ...}]
+/// ```
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmSurface {
+    surface: bs::Surface,
+    profile_gd: Option<Gd<CadaclysmNurbsCurve>>,
+    nurbs_gd: Option<Gd<CadaclysmNurbsSurface>>,
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    #[var(get = get_frame, no_set)]
+    frame: PhantomVar<Variant>,
+    #[var(get = get_radius, no_set)]
+    radius: PhantomVar<Variant>,
+    #[var(get = get_half_angle, no_set)]
+    half_angle: PhantomVar<Variant>,
+    #[var(get = get_major, no_set)]
+    major: PhantomVar<Variant>,
+    #[var(get = get_minor, no_set)]
+    minor: PhantomVar<Variant>,
+    #[var(get = get_reversed, no_set)]
+    reversed: PhantomVar<bool>,
+    #[var(get = get_profile, no_set)]
+    profile: PhantomVar<Variant>,
+    #[var(get = get_direction, no_set)]
+    direction: PhantomVar<Variant>,
+    #[var(get = get_nurbs, no_set)]
+    nurbs: PhantomVar<Variant>,
+    #[var(get = get_axis, no_set)]
+    axis: PhantomVar<Variant>,
+}
+
+impl CadaclysmSurface {
+    fn wrap(mut surface: bs::Surface) -> Gd<CadaclysmSurface> {
+        let profile_gd = surface.profile.take().map(CadaclysmNurbsCurve::wrap);
+        let nurbs_gd = surface.nurbs.take().map(CadaclysmNurbsSurface::wrap);
+        Gd::from_object(CadaclysmSurface {
+            surface,
+            profile_gd,
+            nurbs_gd,
+            kind: PhantomVar::default(),
+            frame: PhantomVar::default(),
+            radius: PhantomVar::default(),
+            half_angle: PhantomVar::default(),
+            major: PhantomVar::default(),
+            minor: PhantomVar::default(),
+            reversed: PhantomVar::default(),
+            profile: PhantomVar::default(),
+            direction: PhantomVar::default(),
+            nurbs: PhantomVar::default(),
+            axis: PhantomVar::default(),
+        })
+    }
+
+    fn made(frame_v: &Variant, what: &str, build: impl FnOnce(&bs::Frame) -> bs::Surface) -> Option<Gd<CadaclysmSurface>> {
+        let f = frame(frame_v, what)?;
+        Some(CadaclysmSurface::wrap(build(&f)))
+    }
+}
+
+fn number_or_null(v: Option<f64>) -> Variant {
+    v.map_or(Variant::nil(), |x| x.to_variant())
+}
+
+/// `hits` (a `Surface.intersect` answer) as an `Array` of `{kind, tangent, point, direction,
+/// frame, radius, r1, r2, separation, curve}`.
+fn surface_hit_rows(hits: Vec<bs::SurfaceHit>) -> VarArray {
+    hits.into_iter()
+        .map(|h| {
+            dict(&[
+                ("kind", gs(h.kind).to_variant()),
+                ("tangent", h.tangent.to_variant()),
+                ("point", h.point.map_or(Variant::nil(), |p| vector3(p).to_variant())),
+                ("raw_point", h.point.map_or(Variant::nil(), |p| doubles(&p).to_variant())),
+                ("direction", h.direction.map_or(Variant::nil(), |p| vector3(p).to_variant())),
+                ("raw_direction", h.direction.map_or(Variant::nil(), |p| doubles(&p).to_variant())),
+                ("frame", h.frame.map_or(Variant::nil(), |f| CadaclysmFrame::wrap(f).to_variant())),
+                ("radius", number_or_null(h.radius)),
+                ("r1", number_or_null(h.r1)),
+                ("r2", number_or_null(h.r2)),
+                ("separation", number_or_null(h.separation)),
+                ("curve", h.curve.map_or(Variant::nil(), |c| CadaclysmNurbsCurve::wrap(c).to_variant())),
+            ])
+            .to_variant()
+        })
+        .collect()
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmSurface {
+    fn to_string(&self) -> GString {
+        let s = &self.surface;
+        gs(format!("Surface(kind={}, radius={:?}, half_angle={:?}, major={:?}, minor={:?})", s.kind, s.radius, s.half_angle, s.major, s.minor))
+    }
+}
+
+#[godot_api]
+impl CadaclysmSurface {
+    /// The plane of `frame` (a `CadaclysmFrame`, a `Transform3D` or 12 numbers), z its normal.
+    #[func]
+    fn plane(frame: Variant) -> Option<Gd<CadaclysmSurface>> {
+        Self::made(&frame, "Surface.plane: frame", bs::Surface::plane)
+    }
+
+    /// The cylinder of `radius` about `frame`'s z.
+    #[func]
+    fn cylinder(frame: Variant, radius: f64) -> Option<Gd<CadaclysmSurface>> {
+        Self::made(&frame, "Surface.cylinder: frame", |f| bs::Surface::cylinder(f, radius))
+    }
+
+    /// The cone of `radius` on the frame's x-y plane, widening by `tan(half_angle)` per unit
+    /// along its z.
+    #[func]
+    fn cone(frame: Variant, radius: f64, half_angle: f64) -> Option<Gd<CadaclysmSurface>> {
+        Self::made(&frame, "Surface.cone: frame", |f| bs::Surface::cone(f, radius, half_angle))
+    }
+
+    /// The sphere of `radius` about `frame`'s origin.
+    #[func]
+    fn sphere(frame: Variant, radius: f64) -> Option<Gd<CadaclysmSurface>> {
+        Self::made(&frame, "Surface.sphere: frame", |f| bs::Surface::sphere(f, radius))
+    }
+
+    /// The torus of `major` and `minor` radii about `frame`'s z.
+    #[func]
+    fn torus(frame: Variant, major: f64, minor: f64) -> Option<Gd<CadaclysmSurface>> {
+        Self::made(&frame, "Surface.torus: frame", |f| bs::Surface::torus(f, major, minor))
+    }
+
+    /// The kind: `"plane"`, `"cylinder"`, `"cone"`, `"sphere"`, `"torus"`, `"nurbs"`,
+    /// `"revolution"`, `"extrusion"` or `"other"`.
+    #[func]
+    fn get_kind(&self) -> GString {
+        gs(self.surface.kind)
+    }
+
+    /// The surface's `CadaclysmFrame`; `null` for a NURBS or another kind.
+    #[func]
+    fn get_frame(&self) -> Variant {
+        self.surface.frame.map_or(Variant::nil(), |f| CadaclysmFrame::wrap(f).to_variant())
+    }
+
+    /// A cylinder's or sphere's radius, a cone's at the frame's origin; `null` otherwise.
+    #[func]
+    fn get_radius(&self) -> Variant {
+        number_or_null(self.surface.radius)
+    }
+
+    /// A cone's half-angle in radians; `null` otherwise.
+    #[func]
+    fn get_half_angle(&self) -> Variant {
+        number_or_null(self.surface.half_angle)
+    }
+
+    /// A torus's major radius; `null` otherwise.
+    #[func]
+    fn get_major(&self) -> Variant {
+        number_or_null(self.surface.major)
+    }
+
+    /// A torus's minor radius; `null` otherwise.
+    #[func]
+    fn get_minor(&self) -> Variant {
+        number_or_null(self.surface.minor)
+    }
+
+    /// Whether the face's outward side is against the surface's own normal.
+    #[func]
+    fn get_reversed(&self) -> bool {
+        self.surface.reversed
+    }
+
+    /// A revolution's or an extrusion's profile, a `CadaclysmNurbsCurve`; `null` otherwise.
+    #[func]
+    fn get_profile(&self) -> Variant {
+        self.profile_gd.as_ref().map_or(Variant::nil(), |c| c.to_variant())
+    }
+
+    /// An extrusion's direction (its length included) as a `Vector3`; `null` otherwise.
+    #[func]
+    fn get_direction(&self) -> Variant {
+        self.surface.direction.map_or(Variant::nil(), |d| vector3(d).to_variant())
+    }
+
+    /// A NURBS face's surface, a `CadaclysmNurbsSurface`; `null` otherwise.
+    #[func]
+    fn get_nurbs(&self) -> Variant {
+        self.nurbs_gd.as_ref().map_or(Variant::nil(), |s| s.to_variant())
+    }
+
+    /// A cylinder's, cone's, torus's or revolution's axis as a `CadaclysmRay` (its frame's origin
+    /// and z); `null` for any other kind.
+    #[func]
+    fn get_axis(&self) -> Variant {
+        self.surface.axis().map_or(Variant::nil(), |r| CadaclysmRay::wrap(r).to_variant())
+    }
+
+    /// Where this surface and `other` meet, both analytic (Rhino's exact pairs `PlanePlane`,
+    /// `PlaneSphere`, `SphereSphere`, OCCT's `IntAna`), as an `Array` of `{kind, tangent, point,
+    /// raw_point, direction, raw_direction, frame, radius, r1, r2, separation, curve}`: `kind`
+    /// `"line"` (`point` on it, nearest this surface's origin, and its unit `direction`),
+    /// `"circle"` (`frame`, `radius`), `"ellipse"` (`frame`, `r1` along its x, `r2` along its y),
+    /// `"point"` (a contact no curve passes through), `"coincident"` (`separation` a lower bound
+    /// on the worst gap) or `"curve"` (an open conic or a traced branch, within `tolerance`, `NAN`
+    /// the default: the effective one); `tangent` true where the normals agree along it; `curve`
+    /// the meeting as an exact `CadaclysmNurbsCurve` for every curve kind; fields a kind does not
+    /// use `null`. Empty where they do not meet; `null` with the reason (`surface_intersect: ...`)
+    /// in `Cadaclysm.last_error()` for a NURBS, revolution or extrusion side, a radius not
+    /// positive or a bad half-angle.
+    #[func]
+    fn intersect(&self, other: Gd<CadaclysmSurface>, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let other = other.bind();
+        ok(self.surface.intersect(&other.surface, given(tolerance))).map_or(Variant::nil(), |hits| surface_hit_rows(hits).to_variant())
+    }
+}
+
+// ---- the intersection and query rows: Dictionaries, as Python's records name their fields ----
+
+/// `rows` (a `Solid.curve_hits` / `ray_hits` answer) as an `Array` of `{kind, face, t0, t1,
+/// point0, point1, uv0, uv1, distance, normal}`: points and normals three doubles each, `uv0` /
+/// `uv1` two doubles or `null` where the foot lies on the face's boundary.
+fn face_hit_rows(rows: &[bs::FaceHit]) -> VarArray {
+    let uv = |p: Option<[f64; 2]>| p.map_or(Variant::nil(), |p| doubles(&p).to_variant());
+    rows.iter()
+        .map(|h| {
+            dict(&[
+                ("kind", gs(h.kind).to_variant()),
+                ("face", i64::from(h.face).to_variant()),
+                ("t0", h.t0.to_variant()),
+                ("t1", h.t1.to_variant()),
+                ("point0", doubles(&h.point0).to_variant()),
+                ("point1", doubles(&h.point1).to_variant()),
+                ("uv0", uv(h.uv0)),
+                ("uv1", uv(h.uv1)),
+                ("distance", h.distance.to_variant()),
+                ("normal", doubles(&h.normal).to_variant()),
+            ])
+            .to_variant()
+        })
+        .collect()
+}
+
+/// `rows` (a `project_points_to_solids` / `_meshes` answer) as an `Array` of `{index, target,
+/// element, t, point}`, the point three doubles.
+fn projected_rows(rows: &[bs::ProjectedPoint]) -> VarArray {
+    rows.iter()
+        .map(|h| {
+            dict(&[
+                ("index", i64::from(h.index).to_variant()),
+                ("target", i64::from(h.target).to_variant()),
+                ("element", i64::from(h.element).to_variant()),
+                ("t", h.t.to_variant()),
+                ("point", doubles(&h.point).to_variant()),
+            ])
+            .to_variant()
+        })
+        .collect()
+}
+
+/// `rows` (a `TriangleMesh.line_hits` / `polyline_hits` answer) as an `Array` of `{t, triangle,
+/// barycentric, point}`, the last two three doubles each.
+fn mesh_hit_rows(rows: &[bs::MeshHit]) -> VarArray {
+    rows.iter()
+        .map(|h| {
+            dict(&[
+                ("t", h.t.to_variant()),
+                ("triangle", i64::from(h.triangle).to_variant()),
+                ("barycentric", doubles(&h.barycentric).to_variant()),
+                ("point", doubles(&h.point).to_variant()),
+            ])
+            .to_variant()
+        })
+        .collect()
+}
+
 // ---- CadaclysmTriangleMesh, CadaclysmMeshPoint, CadaclysmCurveMeshFoot ----------------------
+
+/// A mesh primitive's grid `divisions` from GDScript: empty for one cell along each axis, else
+/// exactly `N` counts, each refused by `what`'s name where it does not fit a `u32`.
+fn mesh_divisions<const N: usize>(divisions: &PackedInt64Array, what: &str) -> Option<[u32; N]> {
+    let values = divisions.as_slice();
+    if values.is_empty() {
+        return Some([1; N]);
+    }
+    if values.len() != N {
+        return fail(format!("{what}: divisions are {N} whole numbers, got {}", values.len()));
+    }
+    let mut out = [1; N];
+    for (slot, &v) in out.iter_mut().zip(values) {
+        *slot = rtree_u32(v, what, "divisions")?;
+    }
+    Some(out)
+}
 
 /// The nearest point of a `CadaclysmTriangleMesh` to a query point
 /// (`CadaclysmTriangleMesh.closest_point`). Exact: no tolerance, no `refined` figure. `point` lies
@@ -7813,6 +8980,35 @@ impl CadaclysmTriangleMesh {
             None => fail("triangle_mesh: closed"),
         }
     }
+
+    /// `silhouette` and `silhouette_from`: the chains as Dictionaries, empty on a failure.
+    fn silhouette_of(&self, perspective: bool, v: Variant, boundary: bool, plane: PackedFloat64Array) -> Array<VarDictionary> {
+        let found = (|| {
+            let what = if perspective { "mesh_silhouette: eye" } else { "mesh_silhouette: direction" };
+            let v = v3(&v, what)?;
+            let plane = match plane.as_slice() {
+                [] => None,
+                [a, b, c, d, e, f] => Some(([*a, *b, *c], [*d, *e, *f])),
+                other => return fail(format!("mesh_silhouette: plane: expected 6 numbers (a point and a normal) or none, got {}", other.len())),
+            };
+            let mesh = self.held()?;
+            ok(if perspective { mesh.silhouette_from(v, boundary, plane) } else { mesh.silhouette(v, boundary, plane) })
+        })();
+        found
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                let raw: Vec<f64> = c.points.iter().flatten().copied().collect();
+                let points: PackedVector3Array = c.points.iter().map(|&p| vector3(p)).collect();
+                dict(&[
+                    ("curve", CadaclysmNurbsCurve::wrap(c.curve).to_variant()),
+                    ("points", points.to_variant()),
+                    ("raw_points", doubles(&raw).to_variant()),
+                    ("closed", c.closed.to_variant()),
+                ])
+            })
+            .collect()
+    }
 }
 
 #[godot_api]
@@ -7827,6 +9023,28 @@ impl IRefCounted for CadaclysmTriangleMesh {
 
 #[godot_api]
 impl CadaclysmTriangleMesh {
+    /// The implicit field `f(x, y, z)` -- inside where it is negative -- over the box `bounds` (six
+    /// numbers, `[x0, y0, z0, x1, y1, z1]`), meshed watertight by dual contouring at `voxel`. The
+    /// field is cut by the box, so what reaches it closes on its faces; sharp creases stay sharp.
+    /// `f` is text in the document's expression language over `x`, `y`, `z` and `params` (a
+    /// Dictionary, `{}` for none), with the fields `gyroid(x, y, z, cell)`, `schwarz_p(...)`,
+    /// `diamond(...)`, the blends `smin(a, b, k)`, `smax(a, b, k)` and `metaballs(x, y, z, centres,
+    /// radii)`; `max_voxels` 0 is 256^3 samples. `{mesh, report}` -- the report `{volume,
+    /// deviation, samples, triangles, closed}`; empty on a refusal (`triangle_mesh_from_implicit:
+    /// ...` in `Cadaclysm.last_error()`).
+    #[func]
+    fn from_implicit(f: GString, bounds: PackedFloat64Array, voxel: f64, params: VarDictionary, #[opt(default = 0)] max_voxels: i64) -> VarDictionary {
+        let w = "triangle_mesh_from_implicit";
+        (|| {
+            let bounds = implicit_bounds(&bounds, w)?;
+            let params = equation_numbers(&params, w)?;
+            let max_voxels = index(max_voxels, &format!("{w}: max_voxels"))?;
+            ok(bs::TriangleMesh::from_implicit(&f.to_string(), &named_numbers(&params), bounds, voxel, max_voxels))
+        })()
+        .map(|(mesh, r)| dict(&[("mesh", CadaclysmTriangleMesh::wrap(mesh).to_variant()), ("report", implicit_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
     /// The mesh of `positions` (a `PackedVector3Array`, or an array of points -- the array keeps
     /// a double's precision) and `triangles` (a flat `PackedInt32Array` / `PackedInt64Array`,
     /// three indices a triangle, or an array of triples). `null` with the reason in
@@ -7838,6 +9056,17 @@ impl CadaclysmTriangleMesh {
         let positions = rtree_points(&positions, "triangle_mesh_new", "point")?;
         let triangles = triangle_indices(&triangles, "triangle_mesh_new")?;
         ok(bs::TriangleMesh::new(&positions, &triangles)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// The mesh as one file's bytes in `format`, any `Cadaclysm.mesh_file` writes (`"stl"`,
+    /// `"stl-ascii"`, `"obj"`, `"glb"`, `"gltf"`, `"3mf"`, `"ply"`, `"ply-ascii"`): the file's one
+    /// body, uncoloured (a light grey in a glTF), 3MF in millimetres. `name` the body's (empty:
+    /// `Mesh`). Empty, with the reason in `Cadaclysm.last_error()`, on a refusal.
+    #[func]
+    fn file(&self, #[opt(default = "stl")] format: GString, #[opt(default = "")] name: GString) -> PackedByteArray {
+        let Some(m) = self.held() else { return PackedByteArray::new() };
+        let name = name.to_string();
+        ok(m.file(&format.to_string(), Some(name.as_str()))).map(|b| PackedByteArray::from(b.as_slice())).unwrap_or_default()
     }
 
     /// How many vertices the mesh holds; 0 on a closed mesh, with the reason in
@@ -7868,6 +9097,24 @@ impl CadaclysmTriangleMesh {
         bounds.map(|(lo, hi)| PackedFloat64Array::from(&[lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]][..])).unwrap_or_default()
     }
 
+    /// The mesh's measures as a Dictionary (Fusion's `MeshBody.area`/`volume`, Rhino's
+    /// `Mesh.Volume`): `area` the triangles' total area; `volume` what they enclose, signed by the
+    /// winding (positive for a closed mesh wound outward; meaningful only for a closed one); and
+    /// `centroid` (three doubles) of that volume, or of the triangles' area where the volume is
+    /// zero to rounding (an open or flat mesh). Empty on a closed mesh, with the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn measure(&self) -> VarDictionary {
+        let Some(m) = self.held().and_then(|m| ok(m.measure())) else {
+            return VarDictionary::default();
+        };
+        dict(&[
+            ("area", m.area.to_variant()),
+            ("volume", m.volume.to_variant()),
+            ("centroid", PackedFloat64Array::from(m.centroid.as_slice()).to_variant()),
+        ])
+    }
+
     /// The nearest point of the mesh to `p` (a `Vector3` or three numbers), as a
     /// `CadaclysmMeshPoint` -- exact, the lower triangle where several share the point.
     /// `max_distance` NaN (the default) or `INF` is no limit; a point on the mesh is within 0.
@@ -7895,6 +9142,657 @@ impl CadaclysmTriangleMesh {
     ) -> Option<Gd<CadaclysmCurveMeshFoot>> {
         let mesh = self.held()?;
         ok(mesh.curve_closest_points(&curve.bind().curve, Some(max_distance))).flatten().map(CadaclysmCurveMeshFoot::wrap)
+    }
+
+    /// Where the line `origin + t direction` (each a `Vector3` or three numbers), `t` in
+    /// `[t0, t1]`, passes through the mesh's triangles, in increasing `t`: the default range is a
+    /// ray (Rhino's `Intersection.MeshRay`), `(0, 1)` the segment to `origin + direction`
+    /// (`MeshLine`), `(-INF, INF)` a whole line. Exact per triangle; a line in a triangle's plane
+    /// does not hit it; one hit where triangles share an edge or a vertex, the lowest triangle's.
+    /// An `Array` of `{t, triangle, barycentric, point}` (the weights on the triangle's corners in
+    /// index order and the point, three doubles each), or `null` with the reason
+    /// (`triangle_mesh_line_hits: ...`) in `Cadaclysm.last_error()`: a closed mesh, a direction
+    /// with no length or `t1 < t0`.
+    #[func]
+    fn line_hits(
+        &self,
+        origin: Variant,
+        direction: Variant,
+        #[opt(default = 0.0)] t0: f64,
+        #[opt(default = f64::INFINITY)] t1: f64,
+    ) -> Variant {
+        let found = (|| {
+            let mesh = self.held()?;
+            let origin = at(&origin, "triangle_mesh_line_hits")?;
+            let direction = at(&direction, "triangle_mesh_line_hits")?;
+            ok(mesh.line_hits(origin, direction, t0, t1))
+        })();
+        found.map_or(Variant::nil(), |rows| mesh_hit_rows(&rows).to_variant())
+    }
+
+    /// `count` points spread at random over the triangles, each getting its share by area
+    /// (Onshape's `evMeshPoints`): an `Array` of `{point, triangle}` (the point three doubles);
+    /// the same `seed` gives the same points on every platform. `null` with the reason
+    /// (`triangle_mesh_sample_points: ...`) in `Cadaclysm.last_error()` for a closed mesh, a mesh
+    /// with no area, or a count or seed out of range.
+    #[func]
+    fn sample_points(&self, count: i64, #[opt(default = 0)] seed: i64) -> Variant {
+        let found = (|| {
+            let mesh = self.held()?;
+            let count = index(count, "triangle_mesh_sample_points: count")?;
+            let seed = index(seed, "triangle_mesh_sample_points: seed")?;
+            ok(mesh.sample_points(count, seed))
+        })();
+        let Some(rows) = found else { return Variant::nil() };
+        let list: VarArray = rows
+            .iter()
+            .map(|s| dict(&[("point", doubles(&s.point).to_variant()), ("triangle", i64::from(s.triangle).to_variant())]).to_variant())
+            .collect();
+        list.to_variant()
+    }
+
+    /// Where the polyline through `points` (a `PackedVector3Array` or an array of points)
+    /// passes through the mesh (Rhino's `Intersection.MeshPolyline`), in order along it, as
+    /// `line_hits` answers, `t` the segment index plus the fraction along it. `null` with the
+    /// reason (`triangle_mesh_polyline_hits: ...`) in `Cadaclysm.last_error()` for fewer than two
+    /// points.
+    #[func]
+    fn polyline_hits(&self, points: Variant) -> Variant {
+        let found = (|| {
+            let mesh = self.held()?;
+            let points = point_list(&points, "triangle_mesh_polyline_hits")?;
+            ok(mesh.polyline_hits(&points))
+        })();
+        found.map_or(Variant::nil(), |rows| mesh_hit_rows(&rows).to_variant())
+    }
+
+    /// The mesh cut by the plane through `origin` with `normal` (each a `Vector3` or three
+    /// numbers; Rhino's `Intersection.MeshPlane`): an `Array` of `{curve, points, raw_points,
+    /// closed}`, one a polyline -- `curve` the degree-1 `CadaclysmNurbsCurve` through its `points`
+    /// (a `PackedVector3Array`; `raw_points` the doubles, three a point), `closed` where it comes
+    /// back to its start. A triangle lying in the plane gives its region's outline, an edge
+    /// touching the plane from one side nothing. `null` with the reason
+    /// (`triangle_mesh_plane_section: ...`) in `Cadaclysm.last_error()` for a normal of zero length.
+    #[func]
+    fn plane_section(&self, origin: Variant, normal: Variant) -> Variant {
+        let found = (|| {
+            let mesh = self.held()?;
+            let origin = at(&origin, "triangle_mesh_plane_section")?;
+            let normal = at(&normal, "triangle_mesh_plane_section")?;
+            ok(mesh.plane_section(origin, normal))
+        })();
+        let Some(sections) = found else { return Variant::nil() };
+        let list: VarArray = sections
+            .into_iter()
+            .map(|s| {
+                let raw: Vec<f64> = s.points.iter().flatten().copied().collect();
+                let points: PackedVector3Array = s.points.iter().map(|&p| vector3(p)).collect();
+                dict(&[
+                    ("curve", CadaclysmNurbsCurve::wrap(s.curve).to_variant()),
+                    ("points", points.to_variant()),
+                    ("raw_points", doubles(&raw).to_variant()),
+                    ("closed", s.closed.to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// Where `point` (a `Vector3` or three numbers) lies against the mesh (Rhino's
+    /// `Mesh.IsPointInside`): `"on"` within `tolerance` of a triangle (`NAN`, the default: to
+    /// rounding), else `"inside"` where the mesh's winding number about it is more than one half,
+    /// else `"outside"`. `""` with the reason (`triangle_mesh_contains: ...`) in
+    /// `Cadaclysm.last_error()` on a closed mesh or a point that is not finite.
+    #[func]
+    fn contains(&self, point: Variant, #[opt(default = f64::NAN)] tolerance: f64) -> GString {
+        let found = (|| {
+            let mesh = self.held()?;
+            let point = at(&point, "triangle_mesh_contains")?;
+            ok(mesh.contains(point, given(tolerance)))
+        })();
+        found.map(gs).unwrap_or_default()
+    }
+
+    /// The mesh's vertices, in index order, as a `PackedVector3Array` of floats; empty on a closed
+    /// mesh. `raw_positions` gives the doubles.
+    #[func]
+    fn positions(&self) -> PackedVector3Array {
+        let points = self.held().and_then(|m| ok(m.positions())).unwrap_or_default();
+        points.into_iter().map(vector3).collect()
+    }
+
+    /// `positions` as doubles, three a vertex. Empty on a closed mesh.
+    #[func]
+    fn raw_positions(&self) -> PackedFloat64Array {
+        let points = self.held().and_then(|m| ok(m.positions())).unwrap_or_default();
+        doubles(&points.into_iter().flatten().collect::<Vec<f64>>())
+    }
+
+    /// The mesh's triangles, in order, flat: three vertex indices a triangle (the winding kept),
+    /// as `create` takes them. Empty on a closed mesh.
+    #[func]
+    fn indices(&self) -> PackedInt64Array {
+        let triangles = self.held().and_then(|m| ok(m.indices())).unwrap_or_default();
+        ids_out(&triangles.into_iter().flatten().collect::<Vec<u32>>())
+    }
+
+    /// The mesh's defects (Rhino's `Mesh.Check`), counted on its own vertex indices -- nothing is
+    /// welded first -- as a Dictionary: `vertices`, `triangles`, `unused_vertices`,
+    /// `degenerate_triangles` (a repeated vertex or no area), `duplicate_triangles` (the same
+    /// three vertices as an earlier one), `boundary_edges` (of one triangle), `boundary_loops`
+    /// (holes), `non_manifold_edges` (of three or more), `disoriented_edges` (two triangles
+    /// walking it the same way), `components` (edge-connected), `closed` (no boundary,
+    /// non-manifold, degenerate or duplicate, and oriented) and `oriented` (no disoriented edge).
+    /// An empty Dictionary, the reason in `Cadaclysm.last_error()`, on a closed mesh.
+    #[func]
+    fn check(&self) -> VarDictionary {
+        let Some(c) = self.held().and_then(|m| ok(m.check())) else { return VarDictionary::new() };
+        let count = |n: u32| i64::from(n).to_variant();
+        dict(&[
+            ("vertices", count(c.vertices)),
+            ("triangles", count(c.triangles)),
+            ("unused_vertices", count(c.unused_vertices)),
+            ("degenerate_triangles", count(c.degenerate_triangles)),
+            ("duplicate_triangles", count(c.duplicate_triangles)),
+            ("boundary_edges", count(c.boundary_edges)),
+            ("boundary_loops", count(c.boundary_loops)),
+            ("non_manifold_edges", count(c.non_manifold_edges)),
+            ("disoriented_edges", count(c.disoriented_edges)),
+            ("components", count(c.components)),
+            ("closed", c.closed.to_variant()),
+            ("oriented", c.oriented.to_variant()),
+        ])
+    }
+
+    /// This mesh repaired (Rhino's `Weld`, `CullDegenerateFaces`, `CullUnusedVertices`,
+    /// `UnifyNormals`; Fusion's mesh repair "rebuild"), as `{mesh, report}`: points within
+    /// `weld_tolerance` welded (transitively; 0 or NaN, the default: a millionth of the box
+    /// diagonal), degenerate and duplicate triangles and unused vertices dropped, each
+    /// edge-connected piece oriented consistently and each closed one pointed outward, a void
+    /// inside another inward. Non-manifold edges are kept. `report` counts `welded_vertices`,
+    /// `unused_vertices`, `degenerate_triangles`, `duplicate_triangles` and `flipped_triangles`.
+    /// An empty Dictionary, the reason in `Cadaclysm.last_error()`, on a closed mesh, a negative or
+    /// infinite tolerance, or a mesh left with no triangle.
+    #[func]
+    fn repaired(&self, #[opt(default = 0.0)] weld_tolerance: f64) -> VarDictionary {
+        let Some((mesh, r)) = self.held().and_then(|m| ok(m.repaired(Some(weld_tolerance)))) else {
+            return VarDictionary::new();
+        };
+        let count = |n: u32| i64::from(n).to_variant();
+        let report = dict(&[
+            ("welded_vertices", count(r.welded_vertices)),
+            ("unused_vertices", count(r.unused_vertices)),
+            ("degenerate_triangles", count(r.degenerate_triangles)),
+            ("duplicate_triangles", count(r.duplicate_triangles)),
+            ("flipped_triangles", count(r.flipped_triangles)),
+        ]);
+        dict(&[("mesh", CadaclysmTriangleMesh::wrap(mesh).to_variant()), ("report", report.to_variant())])
+    }
+
+    /// This mesh with each boundary loop of at most `max_edges` edges (0, the default: every loop)
+    /// closed by a fair patch (Rhino's `FillHoles`, Fusion's mesh repair "close holes"), as
+    /// `{mesh, filled}`: `filled` the number of loops filled. Each patch continues the surface's
+    /// slope across its rim and walks its rim edges against the mesh, so an oriented mesh stays
+    /// oriented. Weld an STL mesh first (`repaired`): unwelded, every triangle is a hole. An empty
+    /// Dictionary, the reason in `Cadaclysm.last_error()`, on a closed mesh or a `max_edges`
+    /// outside 0 to 4294967295.
+    #[func]
+    fn holes_filled(&self, #[opt(default = 0)] max_edges: i64) -> VarDictionary {
+        let filled = (|| {
+            let m = self.held()?;
+            let max_edges = rtree_u32(max_edges, "triangle_mesh_fill_holes", "max_edges")?;
+            ok(m.holes_filled(Some(max_edges)))
+        })();
+        let Some((mesh, n)) = filled else { return VarDictionary::new() };
+        dict(&[("mesh", CadaclysmTriangleMesh::wrap(mesh).to_variant()), ("filled", i64::from(n).to_variant())])
+    }
+
+    /// This mesh smoothed (Rhino's `Mesh.Smooth`, Fusion's mesh smooth): `iterations` passes of
+    /// `method` -- `"laplacian"` (each point moves `factor` of the way to its edge neighbours'
+    /// mean; shrinks) or `"taubin"` (the default: a Laplacian pass, then one back; does not
+    /// shrink) -- `factor` in (0, 1]. With `keep_boundary` the points on a boundary edge stay put;
+    /// otherwise they move along the boundary only. Points on a non-manifold edge always stay.
+    /// `null`, the reason in `Cadaclysm.last_error()`, on a closed mesh, another method, a factor
+    /// outside (0, 1] or `iterations` outside 0 to 4294967295.
+    #[func]
+    fn smoothed(
+        &self,
+        #[opt(default = 1)] iterations: i64,
+        #[opt(default = 0.5)] factor: f64,
+        #[opt(default = "taubin")] method: GString,
+        #[opt(default = true)] keep_boundary: bool,
+    ) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_smooth";
+        let m = self.held()?;
+        let method = match method.to_string().as_str() {
+            "laplacian" => bs::SmoothMethod::Laplacian,
+            "taubin" => bs::SmoothMethod::Taubin,
+            other => return fail(format!("{WHAT}: method '{other}' is not one of laplacian, taubin")),
+        };
+        let iterations = rtree_u32(iterations, WHAT, "iterations")?;
+        ok(m.smoothed(iterations, factor, method, keep_boundary)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// This mesh made a wall `thickness` thick (Fusion's mesh shell; Rhino's `Mesh.Offset` with
+    /// solidify): the mesh and its offset along the triangles' normals, `direction` `"inside"`
+    /// (the default: the mesh the outer face), `"outside"` (the mesh the inner face) or `"both"`
+    /// (half each way). A box's walls come out exactly `thickness` thick, corners included; an
+    /// open mesh's rims are joined to their offsets, so a sheet comes back closed. Orient the mesh
+    /// first (`repaired`); where the thickness exceeds the local radius of curvature the offset
+    /// crosses itself (`self_intersections` finds it). `null`, the reason in
+    /// `Cadaclysm.last_error()`, on a closed mesh, another direction or a thickness not positive
+    /// and finite.
+    #[func]
+    fn shelled(&self, thickness: f64, #[opt(default = "inside")] direction: GString) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let m = self.held()?;
+        let direction = match direction.to_string().as_str() {
+            "inside" => bs::ShellDirection::Inside,
+            "outside" => bs::ShellDirection::Outside,
+            "both" => bs::ShellDirection::Both,
+            other => return fail(format!("triangle_mesh_shell: direction '{other}' is not one of inside, outside, both")),
+        };
+        ok(m.shelled(thickness, direction)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// Every pair of this mesh's triangles that cross or overlap (Rhino's
+    /// `Mesh.GetSelfIntersections`), ascending, as Dictionaries: triangles `a < b`, `overlap` true
+    /// where they overlap in one plane and false where they cross, and `p` and `q` (`Vector3`s;
+    /// `raw_p` and `raw_q` the doubles) the crossing segment's two ends, or for an overlap two
+    /// far-apart points of it. Triangles sharing a vertex count only where they cross away from
+    /// it, two sharing an edge only where they fold onto each other. Empty, the reason in
+    /// `Cadaclysm.last_error()`, on a closed mesh.
+    #[func]
+    fn self_intersections(&self) -> Array<VarDictionary> {
+        let rows = self.held().and_then(|m| ok(m.self_intersections())).unwrap_or_default();
+        rows.iter()
+            .map(|x| {
+                dict(&[
+                    ("a", i64::from(x.a).to_variant()),
+                    ("b", i64::from(x.b).to_variant()),
+                    ("overlap", x.overlap.to_variant()),
+                    ("p", vector3(x.p).to_variant()),
+                    ("q", vector3(x.q).to_variant()),
+                    ("raw_p", doubles(&x.p).to_variant()),
+                    ("raw_q", doubles(&x.q).to_variant()),
+                ])
+            })
+            .collect()
+    }
+
+    /// This mesh's silhouette seen along `direction` (a `Vector3` or three numbers; a parallel
+    /// view, Fusion's `MeshBody.silhouette`): every edge between a triangle facing the eye and one
+    /// facing away (edge-on and zero-area triangles face away) and, with `boundary`, every rim
+    /// edge of an open mesh, chained into polylines through each vertex where exactly two such
+    /// edges meet. With `plane` (six numbers, a point and a normal; empty, the default, for none)
+    /// every point is projected onto it along the view. One Dictionary per chain: `curve` (a
+    /// degree-1 `CadaclysmNurbsCurve`), `points` (a `PackedVector3Array`; `raw_points` the
+    /// doubles, three a point) and `closed` (the first point repeated last). Empty for no
+    /// silhouette; empty too on failure, with the reason (`mesh_silhouette: ...`) in
+    /// `Cadaclysm.last_error()`, for a zero direction, a zero plane normal or a view in the plane.
+    #[func]
+    fn silhouette(&self, direction: Variant, #[opt(default = true)] boundary: bool, #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array) -> Array<VarDictionary> {
+        self.silhouette_of(false, direction, boundary, plane)
+    }
+
+    /// The silhouette seen from the point `eye` (a perspective view), as `silhouette` reads it;
+    /// with `plane` every point is projected onto it from the eye. Empty on failure
+    /// (`mesh_silhouette: ...`), also for an eye on the plane or a point whose ray runs parallel
+    /// to or away from the plane.
+    #[func]
+    fn silhouette_from(&self, eye: Variant, #[opt(default = true)] boundary: bool, #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array) -> Array<VarDictionary> {
+        self.silhouette_of(true, eye, boundary, plane)
+    }
+
+    // ---- the mesh toolbox: primitives, booleans, editing, evaluation, unwrap ----------------
+
+    /// A closed box from `min` to `max` (each a `Vector3` or three numbers; Rhino's
+    /// `Mesh.CreateFromBox`), each face a grid of `divisions` (x, y, z; each 1..1024; empty, the
+    /// default: one cell a face) cells, two triangles a cell, facing outward. `null`, the reason
+    /// (`triangle_mesh_box: ...`) in `Cadaclysm.last_error()`, for a corner not finite, `min` not
+    /// below `max` on every axis, or a division out of range.
+    #[func]
+    fn box_(min: Variant, max: Variant, #[opt(default = &PackedInt64Array::new())] divisions: PackedInt64Array) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_box";
+        let [nx, ny, nz] = mesh_divisions::<3>(&divisions, WHAT)?;
+        ok(bs::TriangleMesh::box_(at(&min, WHAT)?, at(&max, WHAT)?, [nx, ny, nz])).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// An open grid of `divisions` cells (nx, ny; each 1..1024; empty, the default: one cell) over
+    /// `origin + s x_axis + t y_axis`, `s` and `t` in [0, 1], facing `x_axis × y_axis` (Rhino's
+    /// `Mesh.CreateFromPlane`). `null` (`triangle_mesh_plane: ...`) for axes zero or parallel, or a
+    /// division out of range.
+    #[func]
+    fn plane(
+        origin: Variant,
+        x_axis: Variant,
+        y_axis: Variant,
+        #[opt(default = &PackedInt64Array::new())] divisions: PackedInt64Array,
+    ) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_plane";
+        let d = mesh_divisions::<2>(&divisions, WHAT)?;
+        ok(bs::TriangleMesh::plane(at(&origin, WHAT)?, at(&x_axis, WHAT)?, at(&y_axis, WHAT)?, d)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// A UV sphere (Rhino's `Mesh.CreateFromSphere`): `segments` (3..4096) round the z axis,
+    /// `rings` (2..4096) from pole to pole, each pole one vertex. `null`
+    /// (`triangle_mesh_sphere: ...`) for a radius not positive and finite or a count out of range.
+    #[func]
+    fn sphere(centre: Variant, radius: f64, #[opt(default = 32)] segments: i64, #[opt(default = 16)] rings: i64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_sphere";
+        let c = at(&centre, WHAT)?;
+        let segments = rtree_u32(segments, WHAT, "segments")?;
+        let rings = rtree_u32(rings, WHAT, "rings")?;
+        ok(bs::TriangleMesh::sphere(c, radius, segments, rings)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// An icosphere (Rhino's `Mesh.CreateIcoSphere`): an icosahedron split in four
+    /// `subdivisions` times (0..7), the new points on the sphere -- `20 * 4^n` triangles.
+    #[func]
+    fn ico_sphere(centre: Variant, radius: f64, #[opt(default = 3)] subdivisions: i64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_ico_sphere";
+        let c = at(&centre, WHAT)?;
+        let n = rtree_u32(subdivisions, WHAT, "subdivisions")?;
+        ok(bs::TriangleMesh::ico_sphere(c, radius, n)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// A quad sphere (Rhino's `Mesh.CreateQuadSphere`): a cube of `subdivisions` squared cells a
+    /// face (1..256), spaced at equal angles and pushed onto the sphere, each cell two triangles --
+    /// `12 * n^2` triangles.
+    #[func]
+    fn quad_sphere(centre: Variant, radius: f64, #[opt(default = 8)] subdivisions: i64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_quad_sphere";
+        let c = at(&centre, WHAT)?;
+        let n = rtree_u32(subdivisions, WHAT, "subdivisions")?;
+        ok(bs::TriangleMesh::quad_sphere(c, radius, n)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// A cylinder from `base` to `top` (Rhino's `Mesh.CreateFromCylinder`), `segments` (3..4096)
+    /// round, closed by a fan at each end where `caps`, else an open tube.
+    #[func]
+    fn cylinder(
+        base: Variant,
+        top: Variant,
+        radius: f64,
+        #[opt(default = 32)] segments: i64,
+        #[opt(default = true)] caps: bool,
+    ) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_cylinder";
+        let (b, t) = (at(&base, WHAT)?, at(&top, WHAT)?);
+        let segments = rtree_u32(segments, WHAT, "segments")?;
+        ok(bs::TriangleMesh::cylinder(b, t, radius, segments, caps)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// A cone from the circle of `radius` round `base` to `apex` (Rhino's `Mesh.CreateFromCone`),
+    /// `segments` (3..4096) round, its base closed by a fan where `cap`.
+    #[func]
+    fn cone(
+        base: Variant,
+        apex: Variant,
+        radius: f64,
+        #[opt(default = 32)] segments: i64,
+        #[opt(default = true)] cap: bool,
+    ) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_cone";
+        let (b, a) = (at(&base, WHAT)?, at(&apex, WHAT)?);
+        let segments = rtree_u32(segments, WHAT, "segments")?;
+        ok(bs::TriangleMesh::cone(b, a, radius, segments, cap)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// A torus round `axis` through `centre` (Rhino's `Mesh.CreateFromTorus`): a core circle of
+    /// radius `major`, `segments` round it, a tube of radius `minor` (below `major`),
+    /// `tube_segments` round (each 3..4096).
+    #[func]
+    fn torus(
+        centre: Variant,
+        axis: Variant,
+        major: f64,
+        minor: f64,
+        #[opt(default = 48)] segments: i64,
+        #[opt(default = 24)] tube_segments: i64,
+    ) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_torus";
+        let (c, a) = (at(&centre, WHAT)?, at(&axis, WHAT)?);
+        let segments = rtree_u32(segments, WHAT, "segments")?;
+        let tube_segments = rtree_u32(tube_segments, WHAT, "tube_segments")?;
+        ok(bs::TriangleMesh::torus(c, a, major, minor, segments, tube_segments)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// The planar region inside the closed polyline `outline` (a `PackedVector3Array` or an array
+    /// of points), less its `holes` (an array of such polylines; `[]` for none -- an `Array`
+    /// cannot be an optional argument)
+    /// (Rhino's `Mesh.CreateFromClosedPolyline` and `CreateFromTessellation`): a constrained
+    /// Delaunay triangulation in the outline's best-fit plane, every edge kept and no point added,
+    /// facing the way the outline winds (right-hand rule). A repeated closing point is dropped.
+    /// `null` (`triangle_mesh_from_polylines: ...`) for a loop of fewer than three distinct points,
+    /// loops crossing or touching, a hole outside the outline, or points off the plane.
+    #[func]
+    fn from_polylines(outline: Variant, holes: VarArray) -> Option<Gd<CadaclysmTriangleMesh>> {
+        const WHAT: &str = "triangle_mesh_from_polylines";
+        let outline = rtree_points(&outline, WHAT, "outline point")?;
+        let holes = holes
+            .iter_shared()
+            .enumerate()
+            .map(|(i, h)| rtree_points(&h, WHAT, &format!("hole {i} point")))
+            .collect::<Option<Vec<Vec<[f64; 3]>>>>()?;
+        let refs: Vec<&[[f64; 3]]> = holes.iter().map(Vec::as_slice).collect();
+        ok(bs::TriangleMesh::from_polylines(&outline, &refs)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// A tube of `radius` along `curve` (Rhino's `Mesh.CreateFromCurvePipe`): rings of `segments`
+    /// (3..4096) points on rotation-minimising frames, at stations where the curve sags no more
+    /// than `tolerance` (NaN, the default: a thousandth of its box diagonal) from its chords. A
+    /// closed curve gives a tube closed on itself; an open one is capped where `caps`.
+    #[func]
+    fn pipe(
+        curve: Gd<CadaclysmNurbsCurve>,
+        radius: f64,
+        #[opt(default = 16)] segments: i64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+        #[opt(default = true)] caps: bool,
+    ) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let segments = rtree_u32(segments, "triangle_mesh_pipe", "segments")?;
+        ok(bs::TriangleMesh::pipe(&curve.bind().curve, radius, segments, given(tolerance), caps)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// The open strip `curve` sweeps moved by `direction` (Rhino's
+    /// `Mesh.CreateFromCurveExtrusion`), at the pipe's stations (`tolerance` NaN, the default: a
+    /// thousandth of the curve's box diagonal), facing tangent × direction; a closed curve gives a
+    /// band.
+    #[func]
+    fn extrusion(curve: Gd<CadaclysmNurbsCurve>, direction: Variant, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let d = at(&direction, "triangle_mesh_extrusion")?;
+        ok(bs::TriangleMesh::extrusion(&curve.bind().curve, d, given(tolerance))).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// Everything inside this mesh or `other` (Rhino's `Mesh.CreateBooleanUnion`), a new closed
+    /// mesh. Both must be closed once welded at their default tolerance; they are cut along each
+    /// other, a face they share in one plane kept once. `null` (`triangle_mesh_boolean: ...`) for a
+    /// mesh that is not closed.
+    #[func]
+    fn union(&self, other: Gd<CadaclysmTriangleMesh>) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let g = other.bind();
+        ok(self.held()?.union(g.held()?)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// Everything inside this mesh and outside `other` (Rhino's `Mesh.CreateBooleanDifference`), a
+    /// new closed mesh. `null` (`triangle_mesh_boolean: ...`) for a mesh that is not closed, or an
+    /// empty result.
+    #[func]
+    fn difference(&self, other: Gd<CadaclysmTriangleMesh>) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let g = other.bind();
+        ok(self.held()?.difference(g.held()?)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// Everything inside both meshes (Rhino's `Mesh.CreateBooleanIntersection`), a new closed mesh.
+    /// `null` (`triangle_mesh_boolean: ...`) for a mesh that is not closed, or an empty result
+    /// (meshes apart).
+    #[func]
+    fn intersection(&self, other: Gd<CadaclysmTriangleMesh>) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let g = other.bind();
+        ok(self.held()?.intersection(g.held()?)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// This mesh split by `other` (Rhino's `Mesh.CreateBooleanSplit`), as `{outside, inside}`: the
+    /// part outside it and the part inside it, each closed by `other`'s surface, `null` where
+    /// empty. An empty Dictionary, the reason (`triangle_mesh_split: ...`) in
+    /// `Cadaclysm.last_error()`, for a mesh that is not closed.
+    #[func]
+    fn split(&self, other: Gd<CadaclysmTriangleMesh>) -> VarDictionary {
+        let g = other.bind();
+        let Some((outside, inside)) = self.held().zip(g.held()).and_then(|(m, o)| ok(m.split(o))) else {
+            return VarDictionary::new();
+        };
+        let part = |m: Option<bs::TriangleMesh>| m.map_or(Variant::nil(), |m| CadaclysmTriangleMesh::wrap(m).to_variant());
+        dict(&[("outside", part(outside)), ("inside", part(inside))])
+    }
+    /// This mesh subdivided `levels` times (1..6), each triangle into four, a new mesh (Rhino's
+    /// `CreateRefinedLoopMesh` where `smooth`, else `Subdivide` with flat midpoints); a rim stays a
+    /// curve. `null` (`triangle_mesh_subdivide: ...`) for levels out of range.
+    #[func]
+    fn subdivided(&self, #[opt(default = 1)] levels: i64, #[opt(default = true)] smooth: bool) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let m = self.held()?;
+        let levels = rtree_u32(levels, "triangle_mesh_subdivide", "levels")?;
+        ok(m.subdivided(levels, smooth)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// This mesh reduced to at most `target_triangles` (Rhino's `Mesh.Reduce`) by quadric edge
+    /// collapse, a new mesh. `null` (`triangle_mesh_reduce: ...`) for a target of 0.
+    #[func]
+    fn reduced(&self, target_triangles: i64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        let m = self.held()?;
+        let target = rtree_u32(target_triangles, "triangle_mesh_reduce", "target_triangles")?;
+        ok(m.reduced(target)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// This mesh with every edge shorter than `min_length` collapsed (Rhino's
+    /// `CollapseFacesByEdgeLength`), as `{mesh, collapsed}`: `collapsed` the number of collapses; a
+    /// collapse that would make it non-manifold or turn a triangle over is skipped. An empty
+    /// Dictionary, the reason in `Cadaclysm.last_error()`, on a failure.
+    #[func]
+    fn collapsed_short_edges(&self, min_length: f64) -> VarDictionary {
+        let Some((mesh, n)) = self.held().and_then(|m| ok(m.collapsed_short_edges(min_length))) else {
+            return VarDictionary::new();
+        };
+        dict(&[("mesh", CadaclysmTriangleMesh::wrap(mesh).to_variant()), ("collapsed", i64::from(n).to_variant())])
+    }
+
+    /// The lone offset surface `distance` along the normals (Rhino's `Mesh.Offset` without
+    /// solidify; negative against them), a new mesh with the same triangles. `null`
+    /// (`triangle_mesh_offset: ...`) for a distance of 0.
+    #[func]
+    fn offset(&self, distance: f64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        ok(self.held()?.offset(distance)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// The topological vertices (Rhino's `Mesh.TopologyVertices`): mesh vertices at exactly one
+    /// position are one; an `Array` of `PackedFloat64Array`s of three doubles. `null` with the
+    /// reason in `Cadaclysm.last_error()` on a failure.
+    #[func]
+    fn topology_vertices(&self) -> Variant {
+        let Some(points) = self.held().and_then(|m| ok(m.topology_vertices())) else { return Variant::nil() };
+        points.iter().map(|p| doubles(p).to_variant()).collect::<VarArray>().to_variant()
+    }
+
+    /// The topological vertex of each mesh vertex, in mesh-vertex order. Empty on a failure.
+    #[func]
+    fn topology_vertex_of(&self) -> PackedInt64Array {
+        ids_out(&self.held().and_then(|m| ok(m.topology_vertex_of())).unwrap_or_default())
+    }
+
+    /// The topological edges (Rhino's `Mesh.TopologyEdges`) in the order first met, an `Array`
+    /// of `{a, b, triangles}`: the two topological vertices (lower first) and how many triangles
+    /// meet along the edge (1 naked, 2 manifold, more non-manifold). `null` on a failure.
+    #[func]
+    fn topology_edges(&self) -> Variant {
+        let Some(edges) = self.held().and_then(|m| ok(m.topology_edges())) else { return Variant::nil() };
+        edges
+            .iter()
+            .map(|&(a, b, n)| dict(&[("a", i64::from(a).to_variant()), ("b", i64::from(b).to_variant()), ("triangles", i64::from(n).to_variant())]).to_variant())
+            .collect::<VarArray>()
+            .to_variant()
+    }
+
+    /// The triangles round topological edge `edge`, ascending. Empty with the reason
+    /// (`triangle_mesh_edge_triangles: ...`) in `Cadaclysm.last_error()` for an edge out of range.
+    #[func]
+    fn edge_triangles(&self, edge: i64) -> PackedInt64Array {
+        let found = index(edge, "triangle_mesh_edge_triangles: edge").and_then(|e| ok(self.held()?.edge_triangles(e)));
+        ids_out(&found.unwrap_or_default())
+    }
+
+    /// The naked topological edges (one triangle each), ascending; a closed mesh has none.
+    #[func]
+    fn naked_edges(&self) -> PackedInt64Array {
+        ids_out(&self.held().and_then(|m| ok(m.naked_edges())).unwrap_or_default())
+    }
+
+    /// How many disjoint pieces the mesh is (`DisjointMeshCount`): its triangles grouped where
+    /// they share a topological vertex. 0 with the reason in `Cadaclysm.last_error()` on a failure.
+    #[func]
+    fn disjoint_count(&self) -> i64 {
+        self.held().and_then(|m| ok(m.disjoint_count())).map_or(0, i64::from)
+    }
+
+    /// This mesh with naked edges within `distance` of each other welded or split onto each other
+    /// (Rhino's `HealNakedEdges`, `MatchEdges`), as `{mesh, healed}`: `healed` the number of naked
+    /// edges closed. An empty Dictionary, the reason in `Cadaclysm.last_error()`, on a failure.
+    #[func]
+    fn naked_edges_healed(&self, distance: f64) -> VarDictionary {
+        let Some((mesh, n)) = self.held().and_then(|m| ok(m.naked_edges_healed(distance))) else {
+            return VarDictionary::new();
+        };
+        dict(&[("mesh", CadaclysmTriangleMesh::wrap(mesh).to_variant()), ("healed", i64::from(n).to_variant())])
+    }
+
+    /// This mesh unwelded (Rhino's `Mesh.Unweld`), a new mesh: an edge stays shared only where its
+    /// two triangles' normals are less than `angle` radians (0..pi) apart; 0, the default, gives
+    /// every triangle its own corners. Triangle order is kept.
+    #[func]
+    fn unwelded(&self, #[opt(default = 0.0)] angle: f64) -> Option<Gd<CadaclysmTriangleMesh>> {
+        ok(self.held()?.unwelded(angle)).map(CadaclysmTriangleMesh::wrap)
+    }
+
+    /// The point at `barycentric` (three weights, divided by their sum) on `triangle` (Rhino's
+    /// `Mesh.PointAt`), as three doubles; empty, the reason (`triangle_mesh_point_at: ...`) in
+    /// `Cadaclysm.last_error()`, for a triangle past the count or weights summing to zero.
+    #[func]
+    fn point_at(&self, triangle: i64, barycentric: Variant) -> PackedFloat64Array {
+        const WHAT: &str = "triangle_mesh_point_at";
+        let p = (|| ok(self.held()?.point_at(rtree_u32(triangle, WHAT, "triangle")?, at(&barycentric, WHAT)?)))();
+        p.map(|p| doubles(&p)).unwrap_or_default()
+    }
+
+    /// The unit normal at `barycentric` on `triangle` (Rhino's `Mesh.NormalAt`): the
+    /// angle-weighted vertex normals blended by the weights, as three doubles; empty, the reason
+    /// (`triangle_mesh_normal_at: ...`) in `Cadaclysm.last_error()`, on a failure.
+    #[func]
+    fn normal_at(&self, triangle: i64, barycentric: Variant) -> PackedFloat64Array {
+        const WHAT: &str = "triangle_mesh_normal_at";
+        let n = (|| ok(self.held()?.normal_at(rtree_u32(triangle, WHAT, "triangle")?, at(&barycentric, WHAT)?)))();
+        n.map(|n| doubles(&n)).unwrap_or_default()
+    }
+
+    /// This mesh unwrapped (Rhino's `MeshUnwrapper`, LSCM): charts grown while their triangles'
+    /// normals stay within `max_angle` radians (NaN, the default: 60 degrees) of the chart's, cut
+    /// until each is a disk, flattened by least-squares conformal maps at their true area and
+    /// packed without overlap in 0..1. A Dictionary `{uvs, raw_uvs, charts, chart_count}`: `uvs` a
+    /// `PackedVector2Array` of each triangle's three corner (u, v)s in triangle and corner order
+    /// (`raw_uvs` the doubles, six a triangle), `charts` each triangle's chart (a
+    /// `PackedInt64Array`, numbered from 0 in order of first triangle), `chart_count` how many. An
+    /// empty Dictionary, the reason (`triangle_mesh_unwrap: ...`) in `Cadaclysm.last_error()`, on a
+    /// failure.
+    #[func]
+    fn unwrapped(&self, #[opt(default = f64::NAN)] max_angle: f64) -> VarDictionary {
+        let Some(u) = self.held().and_then(|m| ok(m.unwrapped(given(max_angle)))) else { return VarDictionary::new() };
+        let raw: Vec<f64> = u.uvs.iter().flatten().flatten().copied().collect();
+        let uvs: PackedVector2Array = u.uvs.iter().flatten().map(|&[x, y]| Vector2::new(x as f32, y as f32)).collect();
+        dict(&[
+            ("uvs", uvs.to_variant()),
+            ("raw_uvs", doubles(&raw).to_variant()),
+            ("charts", ids_out(&u.charts).to_variant()),
+            ("chart_count", i64::from(u.chart_count).to_variant()),
+        ])
     }
 
     /// Free the mesh now. Idempotent.
@@ -8321,8 +10219,8 @@ pub struct CadaclysmNurbsSurface {
     /// Whether `close` has freed the surface.
     #[var(get = get_closed, no_set)]
     closed: PhantomVar<bool>,
-    /// On a surface from `offset`, the fit's bound on the distance from the exact surface; `null`
-    /// on any other.
+    /// On a surface from `offset`, `from_equation` or `from_height`, the fit's bound on the
+    /// distance from the exact surface; `null` on any other.
     #[var(get = get_fit_error, no_set)]
     fit_error: PhantomVar<Variant>,
 }
@@ -8472,6 +10370,18 @@ impl CadaclysmNurbsSurface {
         ok(surface.curve_closest_points(&curve.bind().curve, Some(max_distance))).flatten().map(CadaclysmCurveSurfaceFoot::wrap)
     }
 
+    /// Where this untrimmed surface and `other` meet (Rhino's `Intersection.SurfaceSurface`): each
+    /// as its one-face sheet, intersected as `CadaclysmSolid.intersect` intersects two bodies, as a
+    /// `CadaclysmIntersection` (every chain's faces 0). `tolerance` `NAN` (the default) is the
+    /// effective one. `null` with the reason (`nurbs_surface_intersect: ...`) in
+    /// `Cadaclysm.last_error()` on a closed surface or a failure.
+    #[func]
+    fn intersect(&self, other: Gd<CadaclysmNurbsSurface>, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmIntersection>> {
+        let surface = self.held()?;
+        let other = other.bind();
+        ok(surface.intersect(other.held()?, given(tolerance))).map(CadaclysmIntersection::wrap)
+    }
+
     // -- the NURBS toolbox: the net, knots, extension, derivatives, curvature
 
     /// The control net, three doubles a point in a row, row `i` along `u`: point `i * n_v + j`
@@ -8572,6 +10482,26 @@ impl CadaclysmNurbsSurface {
         ok(surface.offset(distance, Some(tolerance))).map(CadaclysmNurbsSurface::wrap)
     }
 
+    /// `profile` revolved once about the axis through `axis_point` along `axis_direction` while
+    /// `rail` scales it (Rhino's CreateRailRevolvedSurface): at each angle the profile is scaled
+    /// about the axis so that its end nearer the rail rides on the rail; with `scale_height` its
+    /// heights along the axis scale the same way. Exact: the two curves' tensor product
+    /// (`fit_error` `null`). `null` for an axis with no direction, a reference end on the axis, or
+    /// (with `scale_height`) one at the axis's height.
+    #[func]
+    fn rail_revolve(
+        profile: Gd<CadaclysmNurbsCurve>,
+        rail: Gd<CadaclysmNurbsCurve>,
+        axis_point: Variant,
+        axis_direction: Variant,
+        #[opt(default = false)] scale_height: bool,
+    ) -> Option<Gd<CadaclysmNurbsSurface>> {
+        let w = "nurbs_surface_rail_revolve";
+        let axis = [v3(&axis_point, &format!("{w}: axis_point"))?, v3(&axis_direction, &format!("{w}: axis_direction"))?];
+        let (profile, rail) = (profile.bind(), rail.bind());
+        ok(bs::NurbsSurface::rail_revolve(&profile.curve, &rail.curve, &axis, scale_height)).map(CadaclysmNurbsSurface::wrap)
+    }
+
     /// This surface and `other` joined along a side they share into one surface (Rhino's
     /// MergeSurfaces): a side of each, any of the four either way along, must be the same curve
     /// within `tolerance` (0: the two nets' effective tolerance); `other` is turned to continue
@@ -8601,8 +10531,73 @@ impl CadaclysmNurbsSurface {
         found.unwrap_or_default().into_iter().map(CadaclysmNurbsSurface::wrap).collect()
     }
 
+    /// The surface of the formulas `x(u, v)`, `y(u, v)`, `z(u, v)` over `u` and `v` (two numbers
+    /// each; empty for `[0, 1]`) -- NX's body by equation, as a sheet: sampled on a grid that
+    /// refines itself where the fit misses, interpolated in the formulas' own parameters (its
+    /// domain is the rectangle, its point at `(u, v)` within `fit_error` of the formulas' point
+    /// there) and checked between the samples. The formulas are text in the document's
+    /// expression language; **angles are radians**. `params` is a Dictionary of the other names
+    /// the formulas read (`{}` for none); `closed_u`, `closed_v` -1 close a direction where its
+    /// opposite sides meet (periodic where the seam is smooth), 0 never, 1 always; `max_points` 0
+    /// is 250000; `frame` (twelve numbers, empty for the world) is where the coordinates are read;
+    /// `vars` names the two variables (empty for `["u", "v"]`). A side whose samples all meet in one point is a pole
+    /// (a sphere's ends). `{surface, report}` -- the report `{error, samples, closed: [u, v],
+    /// periodic: [u, v], poles: [u0, u1, v0, v1]}`; empty on a refusal
+    /// (`nurbs_surface_from_equation: ...` in `Cadaclysm.last_error()`).
+    #[func]
+    fn from_equation(
+        x: GString,
+        y: GString,
+        z: GString,
+        u: PackedFloat64Array,
+        v: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = 1e-3)] tolerance: f64,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = -1)] closed_u: i64,
+        #[opt(default = -1)] closed_v: i64,
+        #[opt(default = 0)] max_points: i64,
+        #[opt(default = &PackedFloat64Array::new())] frame: PackedFloat64Array,
+        #[opt(default = &PackedStringArray::new())] vars: PackedStringArray,
+    ) -> VarDictionary {
+        let w = "nurbs_surface_from_equation";
+        (|| {
+            let (u, v) = (equation_span(&u, "u", w)?, equation_span(&v, "v", w)?);
+            let params = equation_numbers(&params, w)?;
+            let options = equation_surface_options(tolerance, degree, closed_u, closed_v, max_points, &vars, w)?;
+            let frame = optional_frame(&frame, &format!("{w}: frame"))?;
+            ok(bs::NurbsSurface::from_equation(&x.to_string(), &y.to_string(), &z.to_string(), u, v, &named_numbers(&params), &options, frame.as_ref()))
+        })()
+        .map(|(surface, r)| dict(&[("surface", CadaclysmNurbsSurface::wrap(surface).to_variant()), ("report", equation_surface_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// The height field `z = f(x, y)` over `x` and `y` (two numbers each; empty for `[0, 1]`) as a
+    /// surface, as `from_equation` with `x` and `y` its own parameters (never closed):
+    /// `{surface, report}`; empty on a refusal (`nurbs_surface_from_height: ...`).
+    #[func]
+    fn from_height(
+        z: GString,
+        x: PackedFloat64Array,
+        y: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = 1e-3)] tolerance: f64,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = 0)] max_points: i64,
+    ) -> VarDictionary {
+        let w = "nurbs_surface_from_height";
+        (|| {
+            let (x, y) = (equation_span(&x, "x", w)?, equation_span(&y, "y", w)?);
+            let params = equation_numbers(&params, w)?;
+            let options = equation_surface_options(tolerance, degree, -1, -1, max_points, &PackedStringArray::new(), w)?;
+            ok(bs::NurbsSurface::from_height(&z.to_string(), x, y, &named_numbers(&params), &options))
+        })()
+        .map(|(surface, r)| dict(&[("surface", CadaclysmNurbsSurface::wrap(surface).to_variant()), ("report", equation_surface_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
     /// The fit's bound on the distance from the exact surface: set only on a surface from
-    /// `offset`, `null` on any other (or a closed one).
+    /// `offset`, `from_equation` or `from_height`, `null` on any other (or a closed one).
     #[func]
     fn get_fit_error(&self) -> Variant {
         self.surface.as_ref().and_then(bs::NurbsSurface::fit_error).map_or_else(Variant::nil, |e| e.to_variant())
@@ -8623,6 +10618,49 @@ impl CadaclysmNurbsSurface {
     #[func]
     fn curvature(&self, u: f64, v: f64) -> Option<Gd<CadaclysmSurfaceCurvature>> {
         self.held().and_then(|s| ok(s.curvature(u, v))).map(CadaclysmSurfaceCurvature::wrap)
+    }
+
+    /// The point and its derivatives through the third at `(u, v)`, ten arrays of three doubles:
+    /// `S, Su, Sv, Suu, Suv, Svv, Suuu, Suuv, Suvv, Svvv` -- the first six `second_derivatives`'.
+    /// Empty, with the reason (`nurbs_surface_third_derivatives: ...`) in `Cadaclysm.last_error()`,
+    /// for a parameter outside the domain.
+    #[func]
+    fn third_derivatives(&self, u: f64, v: f64) -> Array<PackedFloat64Array> {
+        let found = self.held().and_then(|s| ok(s.third_derivatives(u, v)));
+        found.map_or_else(Array::new, |rows| rows.iter().map(|d| doubles(d)).collect())
+    }
+
+    /// How the principal, Gaussian and mean curvatures change at `(u, v)` along `direction` (a
+    /// `Vector3` or three numbers, any vector not along the normal), exactly, from the third
+    /// derivatives (Onshape's `evFaceCurvatureDerivative`), as a Dictionary: `k1`, `k2` (the
+    /// principal curvatures, as `curvature`), `direction` (the unit direction used -- the one asked,
+    /// its part along the normal taken out -- three doubles),
+    /// `d_k1`, `d_k2`, `d_gaussian`, `d_mean` (the rates per unit length along it), `grad_k1`,
+    /// `grad_k2`, `grad_gaussian`, `grad_mean` (each one's gradient, three doubles: its dot with
+    /// `direction` is the rate) and `umbilic` (a bool: `k1 == k2` there). Empty, with the reason
+    /// (`nurbs_surface_curvature_derivative: ...`) in `Cadaclysm.last_error()`, for a parameter
+    /// outside the domain or not finite, a place with no normal (a pole), or a direction zero, not
+    /// finite or along the normal.
+    #[func]
+    fn curvature_derivative(&self, u: f64, v: f64, direction: Variant) -> VarDictionary {
+        let w = "nurbs_surface_curvature_derivative";
+        let Some(c) = (|| ok(self.held()?.curvature_derivative(u, v, v3(&direction, &format!("{w}: direction"))?)))() else {
+            return VarDictionary::default();
+        };
+        dict(&[
+            ("k1", c.k1.to_variant()),
+            ("k2", c.k2.to_variant()),
+            ("direction", doubles(&c.direction).to_variant()),
+            ("d_k1", c.d_k1.to_variant()),
+            ("d_k2", c.d_k2.to_variant()),
+            ("d_gaussian", c.d_gaussian.to_variant()),
+            ("d_mean", c.d_mean.to_variant()),
+            ("grad_k1", doubles(&c.grad_k1).to_variant()),
+            ("grad_k2", doubles(&c.grad_k2).to_variant()),
+            ("grad_gaussian", doubles(&c.grad_gaussian).to_variant()),
+            ("grad_mean", doubles(&c.grad_mean).to_variant()),
+            ("umbilic", c.umbilic.to_variant()),
+        ])
     }
 
     /// The bicubic Hermite surface through a grid: `u` and `v` the grid's parameters (strictly
@@ -8696,10 +10734,69 @@ fn chamfer_out(c: bs::SketchChamfer) -> VarDictionary {
     ])
 }
 
+/// A sketch fillet as plain data: `arc`, `points` (on `a` and on `b`), `centre`, `corner`,
+/// `tangents`, `radius`.
+fn fillet_out(f: bs::SketchFillet) -> VarDictionary {
+    dict(&[
+        ("arc", i64::from(f.arc).to_variant()),
+        ("points", ids_out(&f.points).to_variant()),
+        ("centre", i64::from(f.centre).to_variant()),
+        ("corner", i64::from(f.corner).to_variant()),
+        ("tangents", ids_out(&f.tangents).to_variant()),
+        ("radius", i64::from(f.radius).to_variant()),
+    ])
+}
+
 /// A sketch pattern as plain data: `copies` (an array of id arrays), `steps`, `dimensions`.
 fn pattern_out(p: bs::SketchPattern) -> VarDictionary {
     let copies: VarArray = p.copies.iter().map(|c| ids_out(c).to_variant()).collect();
     dict(&[("copies", copies.to_variant()), ("steps", ids_out(&p.steps).to_variant()), ("dimensions", ids_out(&p.dimensions).to_variant())])
+}
+
+/// A fitted spline's optional handle: its id, or `null` where it has none.
+fn handle_out(h: Option<u32>) -> Variant {
+    h.map_or(Variant::nil(), |h| i64::from(h).to_variant())
+}
+
+/// A straight slot as plain data: `centres`, `centreline`, `arcs`, `sides`, `points`.
+fn slot_out(s: bs::SketchSlot) -> VarDictionary {
+    dict(&[
+        ("centres", ids_out(&s.centres).to_variant()),
+        ("centreline", i64::from(s.centreline).to_variant()),
+        ("arcs", ids_out(&s.arcs).to_variant()),
+        ("sides", ids_out(&s.sides).to_variant()),
+        ("points", ids_out(&s.points).to_variant()),
+    ])
+}
+
+/// An arc slot as plain data: `centre`, `ends`, `centreline`, `outer`, `inner`, `caps`.
+fn arc_slot_out(s: bs::SketchArcSlot) -> VarDictionary {
+    dict(&[
+        ("centre", i64::from(s.centre).to_variant()),
+        ("ends", ids_out(&s.ends).to_variant()),
+        ("centreline", i64::from(s.centreline).to_variant()),
+        ("outer", i64::from(s.outer).to_variant()),
+        ("inner", i64::from(s.inner).to_variant()),
+        ("caps", ids_out(&s.caps).to_variant()),
+    ])
+}
+
+/// A tangent circle as plain data: `centre`, `circle`, `tangents`, `radius` (`null` for
+/// three tangents).
+fn tangent_circle_out(t: bs::SketchTangentCircle) -> VarDictionary {
+    dict(&[
+        ("centre", i64::from(t.centre).to_variant()),
+        ("circle", i64::from(t.circle).to_variant()),
+        ("tangents", ids_out(&t.tangents).to_variant()),
+        ("radius", handle_out(t.radius)),
+    ])
+}
+
+/// An offset as plain data: `copies` (an array of id arrays, one per side), `connectors`,
+/// `dimensions`.
+fn offset_out(o: bs::SketchOffset) -> VarDictionary {
+    let copies: VarArray = o.copies.iter().map(|c| ids_out(c).to_variant()).collect();
+    dict(&[("copies", copies.to_variant()), ("connectors", ids_out(&o.connectors).to_variant()), ("dimensions", ids_out(&o.dimensions).to_variant())])
 }
 
 /// What a `CadaclysmSketch` solve did, as plain data: `CadaclysmSketch.solve`, `drag`,
@@ -9001,7 +11098,7 @@ impl CadaclysmSketch {
         self.run(f).map(|ids| ids_out(&ids)).unwrap_or_default()
     }
 
-    fn text(&self, f: impl FnOnce(&bs::Sketch) -> Option<sdk::Result<&'static str>>) -> GString {
+    fn named(&self, f: impl FnOnce(&bs::Sketch) -> Option<sdk::Result<&'static str>>) -> GString {
         self.run(f).map(gs).unwrap_or_default()
     }
 
@@ -9150,13 +11247,644 @@ impl CadaclysmSketch {
     /// its four corner points counter-clockwise from `a` and its four sides (side `i` from
     /// corner `i`), held square by horizontal and vertical constraints. Empty on a refusal.
     #[func]
-    fn add_rect(&self, a: Variant, b: Variant) -> VarDictionary {
+    fn add_rect_at(&self, a: Variant, b: Variant) -> VarDictionary {
         self.run(|s| {
-            let a = v2(&a, "sketch_add_rect: a")?;
-            Some(s.add_rect(a, v2(&b, "sketch_add_rect: b")?))
+            let a = v2(&a, "sketch_add_rect_at: a")?;
+            Some(s.add_rect_at(a, v2(&b, "sketch_add_rect_at: b")?))
         })
         .map(|(corners, sides)| dict(&[("corners", ids_out(&corners).to_variant()), ("sides", ids_out(&sides).to_variant())]))
         .unwrap_or_default()
+    }
+
+    /// A circle of radius `r` about a new point at `centre` (a `Vector2` or two numbers):
+    /// `{"centre": ..., "circle": ...}`, the point's id and the circle's. Empty on a refusal.
+    #[func]
+    fn add_circle_at(&self, centre: Variant, r: f64) -> VarDictionary {
+        self.run(|s| Some(s.add_circle_at(v2(&centre, "sketch_add_circle_at: centre")?, r)))
+            .map(|(centre, circle)| dict(&[("centre", i64::from(centre).to_variant()), ("circle", i64::from(circle).to_variant())]))
+            .unwrap_or_default()
+    }
+
+    /// A counter-clockwise arc about a new point at `centre` from a new point at `start` to
+    /// a new point at `end`: `{"centre", "start", "end", "arc"}`, the three points' ids and
+    /// the arc's. Empty on a refusal.
+    #[func]
+    fn add_arc_at(&self, centre: Variant, start: Variant, end: Variant) -> VarDictionary {
+        self.run(|s| {
+            let centre = v2(&centre, "sketch_add_arc_at: centre")?;
+            let start = v2(&start, "sketch_add_arc_at: start")?;
+            Some(s.add_arc_at(centre, start, v2(&end, "sketch_add_arc_at: end")?))
+        })
+        .map(|(centre, start, end, arc)| {
+            dict(&[
+                ("centre", i64::from(centre).to_variant()),
+                ("start", i64::from(start).to_variant()),
+                ("end", i64::from(end).to_variant()),
+                ("arc", i64::from(arc).to_variant()),
+            ])
+        })
+        .unwrap_or_default()
+    }
+
+    /// An ellipse about the point `centre`: the point `major` ends its major radius, the
+    /// point `minor` its minor radius (held square to the major). Its id, `-1` on a refusal.
+    #[func]
+    fn add_ellipse(&self, centre: i64, major: i64, minor: i64) -> i64 {
+        self.id(|s| {
+            let centre = sketch_id(centre, "sketch_add_ellipse: centre")?;
+            let major = sketch_id(major, "sketch_add_ellipse: major")?;
+            Some(s.add_ellipse(centre, major, sketch_id(minor, "sketch_add_ellipse: minor")?))
+        })
+    }
+
+    /// An elliptical arc on the ellipse of `centre`, `major` and `minor` (as `add_ellipse`),
+    /// counter-clockwise from the point `start` to the point `end`, both held on it.
+    #[func]
+    fn add_elliptical_arc(&self, centre: i64, major: i64, minor: i64, start: i64, end: i64) -> i64 {
+        self.id(|s| {
+            let centre = sketch_id(centre, "sketch_add_elliptical_arc: centre")?;
+            let major = sketch_id(major, "sketch_add_elliptical_arc: major")?;
+            let minor = sketch_id(minor, "sketch_add_elliptical_arc: minor")?;
+            let start = sketch_id(start, "sketch_add_elliptical_arc: start")?;
+            Some(s.add_elliptical_arc(centre, major, minor, start, sketch_id(end, "sketch_add_elliptical_arc: end")?))
+        })
+    }
+
+    /// A fitted spline: a cubic through the points `points` (an array of ids, at least 2) in
+    /// order, with a tangent handle point at either end (`-1`: a natural end).
+    #[func]
+    fn add_fitted_spline(&self, points: Variant, #[opt(default = -1)] start_handle: i64, #[opt(default = -1)] end_handle: i64) -> i64 {
+        self.id(|s| {
+            let points = sketch_ids(&points, "sketch_add_fitted_spline: points")?;
+            let start = if start_handle < 0 { None } else { Some(sketch_id(start_handle, "sketch_add_fitted_spline: start_handle")?) };
+            let end = if end_handle < 0 { None } else { Some(sketch_id(end_handle, "sketch_add_fitted_spline: end_handle")?) };
+            Some(s.add_fitted_spline(&points, start, end))
+        })
+    }
+
+    /// A line of text from the point `anchor` (its baseline's start) with the point `top`
+    /// above it (their distance the text's height); `font` empty for the built-in one. Its
+    /// glyphs join the sketch's profiles.
+    #[func]
+    fn add_text(&self, anchor: i64, top: i64, text: GString, #[opt(default = "")] font: GString) -> i64 {
+        self.id(|s| {
+            let anchor = sketch_id(anchor, "sketch_add_text: anchor")?;
+            let top = sketch_id(top, "sketch_add_text: top")?;
+            let font = font.to_string();
+            Some(s.add_text(anchor, top, &text.to_string(), (!font.is_empty()).then_some(font.as_str())))
+        })
+    }
+
+    /// A piece of the parabola with vertex `vertex` and focus `focus` from `start` to `end`:
+    /// four different existing points; the solver puts the ends on it. Its id, `-1` on a
+    /// refusal.
+    #[func]
+    fn add_parabola(&self, vertex: i64, focus: i64, start: i64, end: i64) -> i64 {
+        self.id(|s| {
+            let vertex = sketch_id(vertex, "sketch_add_parabola: vertex")?;
+            let focus = sketch_id(focus, "sketch_add_parabola: focus")?;
+            let start = sketch_id(start, "sketch_add_parabola: start")?;
+            Some(s.add_parabola(vertex, focus, start, sketch_id(end, "sketch_add_parabola: end")?))
+        })
+    }
+
+    /// `text` in lines inside the box with corners at the points `corner` and `opposite`, set
+    /// in `font` (empty: the built-in one) at capital height `height`: each newline starts a
+    /// paragraph, words wrap to the box's width, the lines aligned by `halign` (`"left"`,
+    /// `"centre"`, `"right"`) and `valign` (`"top"`, `"middle"`, `"bottom"`). Its id, `-1` on
+    /// a refusal (any other alignment among them).
+    #[func]
+    fn add_text_box(
+        &self,
+        corner: i64,
+        opposite: i64,
+        text: GString,
+        #[opt(default = "")] font: GString,
+        #[opt(default = 1.0)] height: f64,
+        #[opt(default = "left")] halign: GString,
+        #[opt(default = "top")] valign: GString,
+    ) -> i64 {
+        self.id(|s| {
+            let corner = sketch_id(corner, "sketch_add_text_box: corner")?;
+            let opposite = sketch_id(opposite, "sketch_add_text_box: opposite")?;
+            let font = font.to_string();
+            let font = (!font.is_empty()).then_some(font.as_str());
+            Some(s.add_text_box(corner, opposite, &text.to_string(), font, height, &halign.to_string(), &valign.to_string()))
+        })
+    }
+
+    /// `text` in `font` (empty: the built-in one) at capital height `height` along the sketch
+    /// curve `curve`, on its left: from its start at the font's spacing, or spread over the
+    /// whole curve where `fit`. It follows the curve as it moves. Its id, `-1` on a refusal.
+    #[func]
+    fn add_text_path(
+        &self,
+        curve: i64,
+        text: GString,
+        #[opt(default = "")] font: GString,
+        #[opt(default = 1.0)] height: f64,
+        #[opt(default = false)] fit: bool,
+    ) -> i64 {
+        self.id(|s| {
+            let curve = sketch_id(curve, "sketch_add_text_path: curve")?;
+            let font = font.to_string();
+            Some(s.add_text_path(curve, &text.to_string(), (!font.is_empty()).then_some(font.as_str()), height, fit))
+        })
+    }
+
+    /// A reference image `width` x `height` pixels (`rgba`: four bytes a pixel, rows top
+    /// first) with its bottom edge from the point `origin` to the point `along`, its height in
+    /// proportion: never in a profile, saved in the sketch's JSON. Its id, `-1` on a refusal.
+    #[func]
+    fn add_image(&self, origin: i64, along: i64, rgba: PackedByteArray, width: i64, height: i64) -> i64 {
+        self.id(|s| {
+            let origin = sketch_id(origin, "sketch_add_image: origin")?;
+            let along = sketch_id(along, "sketch_add_image: along")?;
+            let Ok(w) = u32::try_from(width) else { return fail(format!("sketch_add_image: width {width} is not a pixel count")) };
+            let Ok(h) = u32::try_from(height) else { return fail(format!("sketch_add_image: height {height} is not a pixel count")) };
+            Some(s.add_image(origin, along, rgba.as_slice(), w, h))
+        })
+    }
+
+    /// The image `id`'s size in pixels, `Vector2i(width, height)`; `(0, 0)` on a refusal.
+    #[func]
+    fn image_size(&self, id: i64) -> Vector2i {
+        self.run(|s| Some(s.image_size(sketch_id(id, "sketch_image_size: id")?)))
+            .map(|(w, h)| Vector2i::new(w as i32, h as i32))
+            .unwrap_or_default()
+    }
+
+    /// The image `id`'s pixels, `width * height * 4` bytes, rows top first; empty on a
+    /// refusal.
+    #[func]
+    fn image_rgba(&self, id: i64) -> PackedByteArray {
+        self.run(|s| Some(s.image_rgba(sketch_id(id, "sketch_image_rgba: id")?)))
+            .map(|b| PackedByteArray::from(b.as_slice()))
+            .unwrap_or_default()
+    }
+
+    /// The image `id`'s four corners in space on the plane of `frame` (a `CadaclysmFrame`, a
+    /// `Transform3D` or twelve numbers) -- bottom-left, bottom-right, top-right, top-left --
+    /// as the View's `show_image` places it. Empty on a refusal.
+    #[func]
+    fn image_corners(&self, id: i64, frame: Variant) -> PackedVector3Array {
+        self.run(|s| {
+            let id = sketch_id(id, "sketch_image_corners: id")?;
+            Some(s.image_corners(id, &self::frame(&frame, "sketch_image_corners: frame")?))
+        })
+        .map(|corners| corners.iter().map(|&c| vector3(c)).collect())
+        .unwrap_or_default()
+    }
+
+    /// An ellipse about a new point at `centre` whose major radius runs to a new point at
+    /// `major`, its minor radius `minor` square to it on its left:
+    /// `{"centre", "major", "minor", "ellipse"}`. Empty on a refusal.
+    #[func]
+    fn add_ellipse_at(&self, centre: Variant, major: Variant, minor: f64) -> VarDictionary {
+        self.run(|s| {
+            let centre = v2(&centre, "sketch_add_ellipse_at: centre")?;
+            Some(s.add_ellipse_at(centre, v2(&major, "sketch_add_ellipse_at: major")?, minor))
+        })
+        .map(|(c, a, b, e)| {
+            dict(&[
+                ("centre", i64::from(c).to_variant()),
+                ("major", i64::from(a).to_variant()),
+                ("minor", i64::from(b).to_variant()),
+                ("ellipse", i64::from(e).to_variant()),
+            ])
+        })
+        .unwrap_or_default()
+    }
+
+    /// An elliptical arc on `add_ellipse_at`'s ellipse, counter-clockwise from `start` to
+    /// `end` (each projected onto it): `{"centre", "major", "minor", "start", "end", "arc"}`.
+    /// Empty on a refusal.
+    #[func]
+    fn add_elliptical_arc_at(&self, centre: Variant, major: Variant, minor: f64, start: Variant, end: Variant) -> VarDictionary {
+        self.run(|s| {
+            let centre = v2(&centre, "sketch_add_elliptical_arc_at: centre")?;
+            let major = v2(&major, "sketch_add_elliptical_arc_at: major")?;
+            let start = v2(&start, "sketch_add_elliptical_arc_at: start")?;
+            Some(s.add_elliptical_arc_at(centre, major, minor, start, v2(&end, "sketch_add_elliptical_arc_at: end")?))
+        })
+        .map(|(c, a, b, st, e, arc)| {
+            dict(&[
+                ("centre", i64::from(c).to_variant()),
+                ("major", i64::from(a).to_variant()),
+                ("minor", i64::from(b).to_variant()),
+                ("start", i64::from(st).to_variant()),
+                ("end", i64::from(e).to_variant()),
+                ("arc", i64::from(arc).to_variant()),
+            ])
+        })
+        .unwrap_or_default()
+    }
+
+    /// A fitted spline through new points at `points` (a `PackedVector2Array` or an array of
+    /// points, at least 2), with tangent handles at new points `start_handle` / `end_handle`
+    /// (`null`: a natural end; both are stated, a `Variant` taking no default in Godot):
+    /// `{"spline", "start_handle", "end_handle", "points"}`, a handle `null` where absent.
+    /// Empty on a refusal.
+    #[func]
+    fn add_fitted_spline_at(&self, points: Variant, start_handle: Variant, end_handle: Variant) -> VarDictionary {
+        self.run(|s| {
+            let points = points2(&points, "sketch_add_fitted_spline_at: points")?;
+            let start = if start_handle.is_nil() { None } else { Some(v2(&start_handle, "sketch_add_fitted_spline_at: start_handle")?) };
+            let end = if end_handle.is_nil() { None } else { Some(v2(&end_handle, "sketch_add_fitted_spline_at: end_handle")?) };
+            Some(s.add_fitted_spline_at(&points, start, end))
+        })
+        .map(|(spline, start, end, points)| {
+            dict(&[
+                ("spline", i64::from(spline).to_variant()),
+                ("start_handle", handle_out(start)),
+                ("end_handle", handle_out(end)),
+                ("points", ids_out(&points).to_variant()),
+            ])
+        })
+        .unwrap_or_default()
+    }
+
+    /// A line of text at a new anchor point `anchor`, `size` tall (a capital's height), its
+    /// baseline turned `angle` radians counter-clockwise from x, `font` empty for the
+    /// built-in one: `{"anchor", "top", "text"}`. Empty on a refusal.
+    #[func]
+    fn add_text_at(&self, anchor: Variant, size: f64, text: GString, #[opt(default = 0.0)] angle: f64, #[opt(default = "")] font: GString) -> VarDictionary {
+        self.run(|s| {
+            let anchor = v2(&anchor, "sketch_add_text_at: anchor")?;
+            let font = font.to_string();
+            Some(s.add_text_at(anchor, size, &text.to_string(), angle, (!font.is_empty()).then_some(font.as_str())))
+        })
+        .map(|(a, t, e)| dict(&[("anchor", i64::from(a).to_variant()), ("top", i64::from(t).to_variant()), ("text", i64::from(e).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// A rigid curve from the formulas `x`, `y` (text in the document's expression language;
+    /// angles in radians, so `cos(2 * pi * t)` is one turn over `t` in 0..1) over `t` (two numbers;
+    /// empty for `[0, 1]`), fitted within `tolerance`. `params` is a Dictionary of the other
+    /// values the formulas read: numbers, or `"=expression"` text over the sketch's parameters,
+    /// re-read before each solve; `var` names the sampling variable. Constraints move and turn
+    /// the curve, never bend it: `{"start", "end", "curve"}`. Empty on a refusal.
+    #[func]
+    fn add_equation_curve_at(
+        &self,
+        x: GString,
+        y: GString,
+        t: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = "t")] var: GString,
+        #[opt(default = 1e-4)] tolerance: f64,
+    ) -> VarDictionary {
+        let w = "sketch_add_equation_curve_at";
+        self.run(|s| {
+            let t = equation_range(&t, w)?;
+            let params = equation_params(&params, w, true)?;
+            let named: Vec<(&str, bs::EquationParam)> = params.iter().map(|(k, v)| (k.as_str(), v.clone())).collect();
+            let var = var.to_string();
+            Some(s.add_equation_curve_at(&x.to_string(), &y.to_string(), t, &named, if var.is_empty() { "t" } else { &var }, tolerance))
+        })
+        .map(|(a, e, c)| dict(&[("start", i64::from(a).to_variant()), ("end", i64::from(e).to_variant()), ("curve", i64::from(c).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// The fitted spline `id`'s tangent handle points: `{"start", "end"}`, each `null` where
+    /// it has none. Empty on a refusal.
+    #[func]
+    fn spline_handles(&self, id: i64) -> VarDictionary {
+        self.run(|s| Some(s.spline_handles(sketch_id(id, "sketch_spline_handles: id")?)))
+            .map(|(start, end)| dict(&[("start", handle_out(start)), ("end", handle_out(end))]))
+            .unwrap_or_default()
+    }
+
+    /// The text entity `id`'s string; empty on a refusal.
+    #[func]
+    fn text(&self, id: i64) -> GString {
+        self.run(|s| Some(s.text(sketch_id(id, "sketch_text: id")?))).map(|t| gs(&t)).unwrap_or_default()
+    }
+
+    /// The text entity `id`'s font, as given (empty for the built-in one, and on a refusal).
+    #[func]
+    fn text_font(&self, id: i64) -> GString {
+        self.run(|s| Some(s.text_font(sketch_id(id, "sketch_text_font: id")?))).map(|t| gs(&t)).unwrap_or_default()
+    }
+
+    /// Replace the text entity `id`'s string; `false` on a refusal.
+    #[func]
+    fn set_text(&self, id: i64, text: GString) -> bool {
+        self.done(|s| Some(s.set_text(sketch_id(id, "sketch_set_text: id")?, &text.to_string())))
+    }
+
+    /// A straight slot `width` wide between arc centres at new points `a` and `b`: two
+    /// half-circle caps joined tangent to two sides, the caps' radii held equal.
+    /// `{"centres", "centreline", "arcs", "sides", "points"}` (the arcs about centre 0, then
+    /// centre 1; `points` empty here). Empty on a refusal.
+    #[func]
+    fn add_slot_at(&self, a: Variant, b: Variant, width: f64) -> VarDictionary {
+        self.run(|s| {
+            let a = v2(&a, "sketch_add_slot_at: a")?;
+            Some(s.add_slot_at(a, v2(&b, "sketch_add_slot_at: b")?, width))
+        })
+        .map(slot_out)
+        .unwrap_or_default()
+    }
+
+    /// `add_slot_at`'s slot centred on a new point at `centre` (held at the centreline's
+    /// midpoint, among `points`) with one arc centre at `end`.
+    #[func]
+    fn add_slot_centre_at(&self, centre: Variant, end: Variant, width: f64) -> VarDictionary {
+        self.run(|s| {
+            let centre = v2(&centre, "sketch_add_slot_centre_at: centre")?;
+            Some(s.add_slot_centre_at(centre, v2(&end, "sketch_add_slot_centre_at: end")?, width))
+        })
+        .map(slot_out)
+        .unwrap_or_default()
+    }
+
+    /// `add_slot_at`'s slot whose caps' tips are new points at `a` and `b` (among `points`),
+    /// held on the centreline and the caps, so the overall length can be dimensioned.
+    #[func]
+    fn add_slot_overall_at(&self, a: Variant, b: Variant, width: f64) -> VarDictionary {
+        self.run(|s| {
+            let a = v2(&a, "sketch_add_slot_overall_at: a")?;
+            Some(s.add_slot_overall_at(a, v2(&b, "sketch_add_slot_overall_at: b")?, width))
+        })
+        .map(slot_out)
+        .unwrap_or_default()
+    }
+
+    /// An arc slot `width` wide whose centreline is the counter-clockwise arc about a new
+    /// point at `centre` from `start` to `end`: outer and inner arcs joined by half-circle
+    /// caps. `{"centre", "ends", "centreline", "outer", "inner", "caps"}`. Empty on a refusal.
+    #[func]
+    fn add_arc_slot_at(&self, centre: Variant, start: Variant, end: Variant, width: f64) -> VarDictionary {
+        self.run(|s| {
+            let centre = v2(&centre, "sketch_add_arc_slot_at: centre")?;
+            let start = v2(&start, "sketch_add_arc_slot_at: start")?;
+            Some(s.add_arc_slot_at(centre, start, v2(&end, "sketch_add_arc_slot_at: end")?, width))
+        })
+        .map(arc_slot_out)
+        .unwrap_or_default()
+    }
+
+    /// `add_arc_slot_at`'s slot with its centreline the arc from `start` through `through`
+    /// to `end`.
+    #[func]
+    fn add_arc_slot_through_at(&self, start: Variant, through: Variant, end: Variant, width: f64) -> VarDictionary {
+        self.run(|s| {
+            let start = v2(&start, "sketch_add_arc_slot_through_at: start")?;
+            let through = v2(&through, "sketch_add_arc_slot_through_at: through")?;
+            Some(s.add_arc_slot_through_at(start, through, v2(&end, "sketch_add_arc_slot_through_at: end")?, width))
+        })
+        .map(arc_slot_out)
+        .unwrap_or_default()
+    }
+
+    /// A circle of radius `r` tangent to the curves `a` and `b` (lines, circles or arcs) on
+    /// the sides of them `hint` is on (left or right of a line, inside or outside a circle);
+    /// held by two tangents and a driving radius dimension:
+    /// `{"centre", "circle", "tangents", "radius"}`. Empty on a refusal.
+    #[func]
+    fn add_circle_two_tangents(&self, a: i64, b: i64, r: f64, hint: Variant) -> VarDictionary {
+        self.run(|s| {
+            let a = sketch_id(a, "sketch_add_circle_two_tangents: a")?;
+            let b = sketch_id(b, "sketch_add_circle_two_tangents: b")?;
+            Some(s.add_circle_two_tangents(a, b, r, v2(&hint, "sketch_add_circle_two_tangents: hint")?))
+        })
+        .map(tangent_circle_out)
+        .unwrap_or_default()
+    }
+
+    /// The circle tangent to the curves `a`, `b` and `c` (lines, circles or arcs) on the
+    /// sides of them `hint` is on; held by three tangents (`radius` `null`).
+    #[func]
+    fn add_circle_three_tangents(&self, a: i64, b: i64, c: i64, hint: Variant) -> VarDictionary {
+        self.run(|s| {
+            let a = sketch_id(a, "sketch_add_circle_three_tangents: a")?;
+            let b = sketch_id(b, "sketch_add_circle_three_tangents: b")?;
+            let c = sketch_id(c, "sketch_add_circle_three_tangents: c")?;
+            Some(s.add_circle_three_tangents(a, b, c, v2(&hint, "sketch_add_circle_three_tangents: hint")?))
+        })
+        .map(tangent_circle_out)
+        .unwrap_or_default()
+    }
+
+    /// Cut the line, arc or elliptical arc `curve` in two at the point on it nearest `at`:
+    /// the curve keeps its start, a new piece runs on to its end. `{"point", "second"}`, the
+    /// new joint point and the new piece. Empty on a refusal.
+    #[func]
+    fn split(&self, curve: i64, at: Variant) -> VarDictionary {
+        self.run(|s| {
+            let curve = sketch_id(curve, "sketch_split: curve")?;
+            Some(s.split(curve, v2(&at, "sketch_split: at")?))
+        })
+        .map(|(p, q)| dict(&[("point", i64::from(p).to_variant()), ("second", i64::from(q).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// Break the line, arc or circle `curve` where the curves crossing it either side of the
+    /// point picked at `near` cross it, each cut held on its cutter: the pieces, in order
+    /// along it (C's `sketch_break`; `break` is a GDScript keyword).
+    #[func]
+    fn break_curve(&self, curve: i64, near: Variant) -> PackedInt64Array {
+        self.ids(|s| {
+            let curve = sketch_id(curve, "sketch_break: curve")?;
+            Some(s.break_curve(curve, v2(&near, "sketch_break: near")?))
+        })
+    }
+
+    /// Take away the stretch of the line, arc or circle `curve` picked at `near`, between
+    /// the crossings either side (or its ends); a curve nothing crosses goes whole. The pieces
+    /// left, in order along it (empty when it went whole, and on a refusal).
+    #[func]
+    fn trim(&self, curve: i64, near: Variant) -> PackedInt64Array {
+        self.ids(|s| {
+            let curve = sketch_id(curve, "sketch_trim: curve")?;
+            Some(s.trim(curve, v2(&near, "sketch_trim: near")?))
+        })
+    }
+
+    /// Run the line or arc `curve` on from its `end` (`"start"` or `"end"`) to the nearest
+    /// curve ahead, the end held there: `{"point", "target", "constraint"}`, the moved end
+    /// point, the curve it reached and the constraint holding it. Empty on a refusal.
+    #[func]
+    fn extend(&self, curve: i64, #[opt(default = "end")] end: GString) -> VarDictionary {
+        self.run(|s| Some(s.extend(sketch_id(curve, "sketch_extend: curve")?, &end.to_string())))
+            .map(|(p, t, k)| {
+                dict(&[("point", i64::from(p).to_variant()), ("target", i64::from(t).to_variant()), ("constraint", i64::from(k).to_variant())])
+            })
+            .unwrap_or_default()
+    }
+
+    /// Copy the chain `curves` (an array of ids: lines and arcs joined end to end, in order,
+    /// or one circle) `distance` to the left of its travel (negative: its right; a circle
+    /// runs counter-clockwise), or to both sides with `two_sided`; the copies are held
+    /// parallel or concentric and meet where the chain does, and one dimension named
+    /// `offsetN` holds the distance -- the others read it. `{"copies", "connectors",
+    /// "dimensions"}`, `copies[k][i]` side `k`'s copy of curve `i` (the positive side first).
+    /// Empty on a refusal.
+    #[func]
+    fn offset(&self, curves: Variant, distance: f64, #[opt(default = false)] two_sided: bool) -> VarDictionary {
+        self.run(|s| Some(s.offset(&sketch_ids(&curves, "sketch_offset: curves")?, distance, two_sided)))
+            .map(offset_out)
+            .unwrap_or_default()
+    }
+
+    /// `solid`'s `edges` (`CadaclysmEdge`s or their indices) projected onto the plane of `frame`
+    /// -- this sketch's plane in space (a `CadaclysmFrame`, a `Transform3D` or twelve numbers:
+    /// origin, x, y; the normal is x × y) -- as fixed geometry (SOLIDWORKS' convert entities,
+    /// Fusion's `Sketch.project`): one entity id an edge, in order. A line stays a line (a point
+    /// where it runs along the normal); a circle or an ellipse is a circle or an arc where it lies
+    /// parallel to the sketch, a line where it stands square to it, else an ellipse or an
+    /// elliptical arc; a NURBS a NURBS on its projected control points -- all exact. Fixed
+    /// entities stay where they are and are constrained and dimensioned against like references
+    /// (`is_reference` is true); they bound profiles unless `construction`. All or nothing: an
+    /// edge past the end or with no exact curve, or a frame with x and y parallel, is refused
+    /// (empty, the reason in `Cadaclysm.last_error()`).
+    #[func]
+    fn project_edges(&self, solid: Gd<CadaclysmSolid>, edges: Variant, frame: Variant, #[opt(default = false)] construction: bool) -> PackedInt64Array {
+        let solid = solid.bind();
+        self.ids(|s| {
+            let edges = indices(&edges, "sketch_project_edges: edges")?;
+            let frame = self::frame(&frame, "sketch_project_edges: frame")?;
+            Some(s.project_edges(solid.held()?, &edges, &frame, construction))
+        })
+    }
+
+    /// Every boundary edge of `solid`'s `faces` (an array of indices) -- an edge two of them
+    /// share once, in the edge table's order -- projected as `project_edges` projects them.
+    #[func]
+    fn project_faces(&self, solid: Gd<CadaclysmSolid>, faces: Variant, frame: Variant, #[opt(default = false)] construction: bool) -> PackedInt64Array {
+        let solid = solid.bind();
+        self.ids(|s| {
+            let faces = indices(&faces, "sketch_project_faces: faces")?;
+            let frame = self::frame(&frame, "sketch_project_faces: frame")?;
+            Some(s.project_faces(solid.held()?, &faces, &frame, construction))
+        })
+    }
+
+    /// Where the plane of `frame` cuts `solid` (Fusion's `intersectWithSketchPlane`,
+    /// SOLIDWORKS' intersection curves), as fixed geometry: each section curve split at its
+    /// corners, each piece a line where it is straight, a circle or an arc where it lies on one,
+    /// else a NURBS. `tolerance` 0: the solid's own. A plane missing the solid adds nothing (an
+    /// empty array).
+    #[func]
+    fn intersect_plane(
+        &self,
+        solid: Gd<CadaclysmSolid>,
+        frame: Variant,
+        #[opt(default = false)] construction: bool,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> PackedInt64Array {
+        let solid = solid.bind();
+        self.ids(|s| {
+            let frame = self::frame(&frame, "sketch_intersect_plane: frame")?;
+            Some(s.intersect_plane(solid.held()?, &frame, construction, Some(tolerance)))
+        })
+    }
+
+    /// Face `face` of `solid` (a `CadaclysmFace`'s index) as a fixed surface entity (kind
+    /// `"surface"`) seen in the plane of `frame`, for `on_surface`, `parallel_to_surface`,
+    /// `perpendicular_to_surface` and `surface_distance`: a planar, cylindrical, conical,
+    /// spherical or toroidal face. Its id, `-1` on a refusal (another kind of face, one past
+    /// the end).
+    #[func]
+    fn reference_face(&self, solid: Gd<CadaclysmSolid>, face: i64, frame: Variant) -> i64 {
+        let solid = solid.bind();
+        self.id(|s| {
+            let Ok(face) = u32::try_from(face) else { return fail(format!("sketch_reference_face: face {face} is not an index")) };
+            let frame = self::frame(&frame, "sketch_reference_face: frame")?;
+            Some(s.reference_face(solid.held()?, face, &frame))
+        })
+    }
+
+    /// The outline of `solid`'s `faces` (face indices; empty, the default: every face)
+    /// seen along the normal of `frame` -- where each face turns away from the eye -- projected
+    /// onto its plane as fixed geometry: lines and circles where the surface gives them exactly,
+    /// else a polyline within `tolerance` (0: the solid's own). A body of flat faces adds
+    /// nothing (an empty array).
+    #[func]
+    fn project_silhouette(
+        &self,
+        solid: Gd<CadaclysmSolid>,
+        frame: Variant,
+        #[opt(default = &PackedInt64Array::new())] faces: PackedInt64Array,
+        #[opt(default = false)] construction: bool,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> PackedInt64Array {
+        let solid = solid.bind();
+        self.ids(|s| {
+            let frame = self::frame(&frame, "sketch_project_silhouette: frame")?;
+            let faces: Vec<u32> = faces.as_slice().iter().map(|&i| index(i, "sketch_project_silhouette: faces")).collect::<Option<_>>()?;
+            Some(s.project_silhouette(solid.held()?, &frame, (!faces.is_empty()).then_some(faces.as_slice()), construction, Some(tolerance)))
+        })
+    }
+
+    /// Where each of `solid`'s `edges` (`CadaclysmEdge`s or their indices) passes through the
+    /// plane of `frame`, as fixed points (SOLIDWORKS' and FeatureScript's pierce): every
+    /// crossing, in order along each edge; none for an edge missing the plane or lying in it.
+    #[func]
+    fn pierce_edges(&self, solid: Gd<CadaclysmSolid>, edges: Variant, frame: Variant) -> PackedInt64Array {
+        let solid = solid.bind();
+        self.ids(|s| {
+            let edges = indices(&edges, "sketch_pierce_edges: edges")?;
+            let frame = self::frame(&frame, "sketch_pierce_edges: frame")?;
+            Some(s.pierce_edges(solid.held()?, &edges, &frame))
+        })
+    }
+
+    // ---- blocks
+
+    /// A block named `name` of `entities` (an array of ids), placed about the point `base`:
+    /// the entities stay where they are, the definition every instance copies. Its id, `-1`
+    /// on a refusal (an empty or used name; a surface, an image or a text on a curve among
+    /// the entities).
+    #[func]
+    fn define_block(&self, name: GString, entities: Variant, base: i64) -> i64 {
+        self.id(|s| {
+            let entities = sketch_ids(&entities, "sketch_define_block: entities")?;
+            Some(s.define_block(&name.to_string(), &entities, sketch_id(base, "sketch_define_block: base")?))
+        })
+    }
+
+    /// An instance of `block` with its base at (`x`, `y`), turned `angle` radians
+    /// counter-clockwise, solved: `[at, dir, copies...]` -- its insertion point, its direction
+    /// point and a copy of each of the definition's entities in order, each point held by a
+    /// `"placed"` constraint. Empty on a refusal (`last_ids` names a conflict).
+    #[func]
+    fn insert_block(&self, block: i64, x: f64, y: f64, #[opt(default = 0.0)] angle: f64) -> PackedInt64Array {
+        self.ids(|s| Some(s.insert_block(sketch_id(block, "sketch_insert_block: block")?, x, y, angle)))
+    }
+
+    /// The live blocks' ids, in the order they were defined.
+    #[func]
+    fn blocks(&self) -> PackedInt64Array {
+        self.ids(|s| Some(s.blocks()))
+    }
+
+    /// The block `block`'s name; empty on a refusal.
+    #[func]
+    fn block_name(&self, block: i64) -> GString {
+        self.run(|s| Some(s.block_name(sketch_id(block, "sketch_block_name: block")?))).map(|t| gs(&t)).unwrap_or_default()
+    }
+
+    /// The block `block`'s definition: `[base, entities...]`. Empty on a refusal.
+    #[func]
+    fn block_definition(&self, block: i64) -> PackedInt64Array {
+        self.ids(|s| Some(s.block_definition(sketch_id(block, "sketch_block_definition: block")?)))
+    }
+
+    /// How many instances `block` has; `-1` on a refusal.
+    #[func]
+    fn block_instance_count(&self, block: i64) -> i64 {
+        self.id(|s| Some(s.block_instance_count(sketch_id(block, "sketch_block_instance_count: block")?)))
+    }
+
+    /// The block `block`'s `index`th instance: `[at, dir, copies...]`. Empty on a refusal.
+    #[func]
+    fn block_instance(&self, block: i64, index: i64) -> PackedInt64Array {
+        self.ids(|s| {
+            let block = sketch_id(block, "sketch_block_instance: block")?;
+            Some(s.block_instance(block, sketch_id(index, "sketch_block_instance: index")?))
+        })
     }
 
     /// A regular polygon of `sides` (3 to 1024) about `centre`, corner 0 at `vertex`, its
@@ -9164,12 +11892,12 @@ impl CadaclysmSketch {
     /// corners and sides counter-clockwise from the vertex (side `i` from corner `i`).
     /// Dimension either circle to size it. Empty on a refusal.
     #[func]
-    fn add_polygon(&self, centre: Variant, vertex: Variant, sides: i64) -> VarDictionary {
+    fn add_polygon_at(&self, centre: Variant, vertex: Variant, sides: i64) -> VarDictionary {
         self.run(|s| {
-            let centre = v2(&centre, "sketch_add_polygon: centre")?;
-            let vertex = v2(&vertex, "sketch_add_polygon: vertex")?;
-            let Ok(sides) = u32::try_from(sides) else { return fail(format!("sketch_add_polygon: {sides} sides is not a count")) };
-            Some(s.add_polygon(centre, vertex, sides))
+            let centre = v2(&centre, "sketch_add_polygon_at: centre")?;
+            let vertex = v2(&vertex, "sketch_add_polygon_at: vertex")?;
+            let Ok(sides) = u32::try_from(sides) else { return fail(format!("sketch_add_polygon_at: {sides} sides is not a count")) };
+            Some(s.add_polygon_at(centre, vertex, sides))
         })
         .map(|p| {
             dict(&[
@@ -9200,6 +11928,31 @@ impl CadaclysmSketch {
     fn chamfer_angle(&self, a: i64, b: i64, da: f64, angle: f64) -> VarDictionary {
         self.run(|s| Some(s.chamfer_angle(sketch_id(a, "sketch_chamfer_angle: a")?, sketch_id(b, "sketch_chamfer_angle: b")?, da, angle)))
             .map(chamfer_out)
+            .unwrap_or_default()
+    }
+
+    /// Rounds the corner where the lines `a` and `b` meet with an arc of `radius` tangent to
+    /// both: each line is trimmed back to its tangent point, tangents hold the arc at both
+    /// joints and a driving radius dimension sizes it; the old corner stays as the virtual
+    /// sharp. `{"arc", "points", "centre", "corner", "tangents", "radius"}`: `points` the
+    /// tangent points on `a` and on `b`, `corner` the old corner point, `tangents` the two
+    /// tangent constraints, `radius` the radius dimension. Empty on a refusal (a radius whose
+    /// tangent points would not fall inside both lines, parallel lines, ...; the sketch
+    /// unchanged).
+    #[func]
+    fn fillet(&self, a: i64, b: i64, radius: f64) -> VarDictionary {
+        self.run(|s| Some(s.fillet(sketch_id(a, "sketch_fillet: a")?, sketch_id(b, "sketch_fillet: b")?, radius)))
+            .map(fillet_out)
+            .unwrap_or_default()
+    }
+
+    /// As `fillet`, the radius an `"=expression"` (`"=3 * 2"`), evaluated again before every
+    /// solve.
+    #[func]
+    fn fillet_expr(&self, a: i64, b: i64, radius: GString) -> VarDictionary {
+        let radius = radius.to_string();
+        self.run(|s| Some(s.fillet(sketch_id(a, "sketch_fillet: a")?, sketch_id(b, "sketch_fillet: b")?, radius.as_str())))
+            .map(fillet_out)
             .unwrap_or_default()
     }
 
@@ -9268,10 +12021,12 @@ impl CadaclysmSketch {
         self.ids(|s| Some(s.auto_constrain(tolerance, dimensions)))
     }
 
-    /// The kind of the entity `id`: `"point"`, `"line"`, `"circle"`, `"arc"` or `"free_curve"`.
+    /// The kind of the entity `id`: `"point"`, `"line"`, `"circle"`, `"arc"`, `"free_curve"`,
+    /// `"ellipse"`, `"elliptical_arc"`, `"fitted_spline"`, `"text"`, `"equation_curve"`,
+    /// `"parabola"`, `"surface"`, `"text_box"`, `"text_path"` or `"image"`.
     #[func]
     fn kind(&self, id: i64) -> GString {
-        self.text(|s| Some(s.kind(sketch_id(id, "sketch_kind: id")?)))
+        self.named(|s| Some(s.kind(sketch_id(id, "sketch_kind: id")?)))
     }
 
     /// Every entity id, ascending.
@@ -9509,6 +12264,41 @@ impl CadaclysmSketch {
         })
     }
 
+    /// The point `entity` on the surface entity `surface` (from `reference_face`), or a line's
+    /// both ends on a planar one.
+    #[func]
+    fn on_surface(&self, entity: i64, surface: i64) -> i64 {
+        self.id(|s| Some(s.on_surface(sketch_id(entity, "on_surface: entity")?, sketch_id(surface, "on_surface: surface")?)))
+    }
+
+    /// The line `line` parallel to the planar surface entity `surface`.
+    #[func]
+    fn parallel_to_surface(&self, line: i64, surface: i64) -> i64 {
+        self.id(|s| Some(s.parallel_to_surface(sketch_id(line, "parallel_to_surface: line")?, sketch_id(surface, "parallel_to_surface: surface")?)))
+    }
+
+    /// The line `line` along the planar surface entity `surface`'s normal as the sketch plane
+    /// sees it.
+    #[func]
+    fn perpendicular_to_surface(&self, line: i64, surface: i64) -> i64 {
+        self.id(|s| {
+            let line = sketch_id(line, "perpendicular_to_surface: line")?;
+            Some(s.perpendicular_to_surface(line, sketch_id(surface, "perpendicular_to_surface: surface")?))
+        })
+    }
+
+    /// A block's hold: the point `b` at `at + R(a - base)`, `R` the turn of `at` -> `dir` (all
+    /// points), as `insert_block` places each copy.
+    #[func]
+    fn placed(&self, a: i64, b: i64, base: i64, at: i64, dir: i64) -> i64 {
+        self.id(|s| {
+            let a = sketch_id(a, "placed: a")?;
+            let b = sketch_id(b, "placed: b")?;
+            let base = sketch_id(base, "placed: base")?;
+            Some(s.placed(a, b, base, sketch_id(at, "placed: at")?, sketch_id(dir, "placed: dir")?))
+        })
+    }
+
     /// The entity `entity` held where it is now.
     #[func]
     fn fix(&self, entity: i64) -> i64 {
@@ -9609,6 +12399,82 @@ impl CadaclysmSketch {
         self.id(|s| Some(s.diameter(sketch_id(circle, "diameter: circle")?, value, driving)))
     }
 
+    /// The circles or arcs `a` and `b` held concentric with `b`'s radius less `a`'s at
+    /// `value` (signed).
+    #[func]
+    fn concentric_distance(&self, a: i64, b: i64, value: f64, #[opt(default = true)] driving: bool) -> i64 {
+        self.id(|s| Some(s.concentric_distance(sketch_id(a, "concentric_distance: a")?, sketch_id(b, "concentric_distance: b")?, value, driving)))
+    }
+
+    /// The major radius of the ellipse or elliptical arc `ellipse`, `value`.
+    #[func]
+    fn major_radius(&self, ellipse: i64, value: f64, #[opt(default = true)] driving: bool) -> i64 {
+        self.id(|s| Some(s.major_radius(sketch_id(ellipse, "major_radius: ellipse")?, value, driving)))
+    }
+
+    /// The minor radius of the ellipse or elliptical arc `ellipse`, `value`.
+    #[func]
+    fn minor_radius(&self, ellipse: i64, value: f64, #[opt(default = true)] driving: bool) -> i64 {
+        self.id(|s| Some(s.minor_radius(sketch_id(ellipse, "minor_radius: ellipse")?, value, driving)))
+    }
+
+    /// The point or line `entity` `value` from the surface entity `surface` (a line from a
+    /// planar one), on the side `sense` names.
+    #[func]
+    fn surface_distance(
+        &self,
+        entity: i64,
+        surface: i64,
+        value: f64,
+        #[opt(default = true)] driving: bool,
+        #[opt(default = "auto")] sense: GString,
+    ) -> i64 {
+        self.id(|s| {
+            let entity = sketch_id(entity, "surface_distance: entity")?;
+            Some(s.surface_distance(entity, sketch_id(surface, "surface_distance: surface")?, value, driving, &sense.to_string()))
+        })
+    }
+
+    /// Twice the point `point`'s distance from the line `axis`, `value`: a revolve's diameter.
+    #[func]
+    fn centreline_distance(
+        &self,
+        point: i64,
+        axis: i64,
+        value: f64,
+        #[opt(default = true)] driving: bool,
+        #[opt(default = "auto")] sense: GString,
+    ) -> i64 {
+        self.id(|s| {
+            let point = sketch_id(point, "centreline_distance: point")?;
+            Some(s.centreline_distance(point, sketch_id(axis, "centreline_distance: axis")?, value, driving, &sense.to_string()))
+        })
+    }
+
+    /// The conic free curve `conic`'s rho, `w / (1 + w)` of its weight, `value` (between 0
+    /// and 1).
+    #[func]
+    fn rho(&self, conic: i64, value: f64, #[opt(default = true)] driving: bool) -> i64 {
+        self.id(|s| Some(s.rho(sketch_id(conic, "rho: conic")?, value, driving)))
+    }
+
+    /// The point or line `entity` `value` from the circle or arc `circle`'s near (`sense`
+    /// `"positive"`, the default) or far (`"negative"`) tangent.
+    #[func]
+    fn tangent_distance(
+        &self,
+        entity: i64,
+        circle: i64,
+        value: f64,
+        #[opt(default = true)] driving: bool,
+        #[opt(default = "positive")] sense: GString,
+    ) -> i64 {
+        self.id(|s| {
+            let entity = sketch_id(entity, "tangent_distance: entity")?;
+            Some(s.tangent_distance(entity, sketch_id(circle, "tangent_distance: circle")?, value, driving, &sense.to_string()))
+        })
+    }
+
     // ---- reading constraints back
 
     /// Every constraint id, ascending.
@@ -9620,7 +12486,7 @@ impl CadaclysmSketch {
     /// The kind of the constraint `id`: the name of the method that added it.
     #[func]
     fn constraint_kind(&self, id: i64) -> GString {
-        self.text(|s| Some(s.constraint_kind(sketch_id(id, "sketch_constraint_kind: id")?)))
+        self.named(|s| Some(s.constraint_kind(sketch_id(id, "sketch_constraint_kind: id")?)))
     }
 
     /// The entities the constraint `id` holds, in the order its method takes them.
@@ -9649,14 +12515,14 @@ impl CadaclysmSketch {
     /// The sense of the constraint `id`: `"auto"`, `"positive"` or `"negative"`.
     #[func]
     fn constraint_sense(&self, id: i64) -> GString {
-        self.text(|s| Some(s.constraint_sense(sketch_id(id, "sketch_constraint_sense: id")?)))
+        self.named(|s| Some(s.constraint_sense(sketch_id(id, "sketch_constraint_sense: id")?)))
     }
 
     /// The end of the constraint `id`: `"start"` or `"end"` (`"start"` for every kind but
     /// `tangent_at_end`).
     #[func]
     fn constraint_end(&self, id: i64) -> GString {
-        self.text(|s| Some(s.constraint_end(sketch_id(id, "sketch_constraint_end: id")?)))
+        self.named(|s| Some(s.constraint_end(sketch_id(id, "sketch_constraint_end: id")?)))
     }
 
     /// Whether the constraint `id` is a tangent `from_profile` put at a joint; `false` for an
@@ -11988,9 +14854,273 @@ impl CadaclysmInterpolator {
     }
 }
 
+// ---- CadaclysmMorph -----------------------------------------------------------------------
+
+/// A space morph, as Rhino's `Rhino.Geometry.Morphs`: a map of space applied to points, a
+/// triangle mesh, a `CadaclysmNurbsCurve`, a `CadaclysmNurbsSurface` or a `CadaclysmSolid`. Made
+/// by `twist`, `bend`, `taper`, `stretch`, `flow`, `splop`, `sporph` or `maelstrom`;
+/// `with_options` gives a copy with Rhino's `Tolerance`, `QuickPreview` and `PreserveStructure`.
+///
+/// Points and mesh vertices map exactly. A curve, a surface and a solid's faces are refitted as
+/// cubic NURBS over their own parameters within the tolerance, and the result's `fit_error` is
+/// the deviation reached -- 0 where the morph is affine over the object and the result is the
+/// mapped geometry itself. A point argument is a `Vector3` or three numbers (an array keeps a
+/// double's precision); a point answered is a `PackedFloat64Array` of three. It never changes
+/// once made. A call that fails answers `null` (or empty), with the reason in
+/// `Cadaclysm.last_error()`. `close()` frees it; so does the last reference going.
+///
+/// ```gdscript
+/// var twist := CadaclysmMorph.twist([0, 0, 0], [0, 0, 10], PI / 2)
+/// print(twist.point([1, 0, 5]))   # [0.7071..., 0.7071..., 5]
+/// ```
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmMorph {
+    morph: Option<bs::Morph>,
+    /// `"twist"`, `"bend"`, `"taper"`, `"stretch"`, `"flow"`, `"splop"`, `"sporph"` or
+    /// `"maelstrom"`; empty on a closed morph.
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    /// Whether `close` has freed the morph.
+    #[var(get = get_closed, no_set)]
+    closed: PhantomVar<bool>,
+}
+
+impl CadaclysmMorph {
+    fn wrap(morph: bs::Morph) -> Gd<CadaclysmMorph> {
+        Gd::from_object(CadaclysmMorph { morph: Some(morph), kind: PhantomVar::default(), closed: PhantomVar::default() })
+    }
+
+    fn made(result: sdk::Result<bs::Morph>) -> Option<Gd<CadaclysmMorph>> {
+        ok(result).map(CadaclysmMorph::wrap)
+    }
+
+    fn held(&self) -> Option<&bs::Morph> {
+        match &self.morph {
+            Some(morph) => Some(morph),
+            None => fail("morph: closed"),
+        }
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmMorph {
+    fn to_string(&self) -> GString {
+        match &self.morph {
+            Some(morph) => gs(format!("{morph:?}")),
+            None => gs("Morph(closed)"),
+        }
+    }
+}
+
+#[godot_api]
+impl CadaclysmMorph {
+    /// Space turned about the axis `start -> end` by 0 at `start` and `angle` radians at `end`
+    /// (right-handed), in proportion between. `infinite` keeps turning past both ends; otherwise
+    /// space before `start` stays and space past `end` turns by the whole angle.
+    #[func]
+    fn twist(start: Variant, end: Variant, angle: f64, #[opt(default = false)] infinite: bool) -> Option<Gd<CadaclysmMorph>> {
+        let w = "morph_twist";
+        Self::made(bs::Morph::twist(at(&start, w)?, at(&end, w)?, angle, infinite))
+    }
+
+    /// The spine `start -> end` laid on a circle tangent to it at `start`, keeping its length:
+    /// through `point` (`angle` 0), or toward it by `angle` radians over the spine. `straight`
+    /// runs space past the spine's end on straight along the bent end's tangent (otherwise it
+    /// keeps bending round the circle); `symmetric` bends space behind `start` the mirror way.
+    #[func]
+    fn bend(
+        start: Variant,
+        end: Variant,
+        point: Variant,
+        #[opt(default = 0.0)] angle: f64,
+        #[opt(default = true)] straight: bool,
+        #[opt(default = false)] symmetric: bool,
+    ) -> Option<Gd<CadaclysmMorph>> {
+        let w = "morph_bend";
+        Self::made(bs::Morph::bend(at(&start, w)?, at(&end, w)?, at(&point, w)?, angle, straight, symmetric))
+    }
+
+    /// Space across the axis `start -> end` scaled from 1 at `start` to
+    /// `end_radius / start_radius` at `end`, linearly between. `flat` (a direction across the
+    /// axis; empty, the default, tapers round) scales that direction only. `infinite` keeps
+    /// tapering past both ends; otherwise space before `start` stays and space past `end` takes
+    /// the end's factor.
+    #[func]
+    fn taper(
+        start: Variant,
+        end: Variant,
+        start_radius: f64,
+        end_radius: f64,
+        #[opt(default = &PackedFloat64Array::new())] flat: PackedFloat64Array,
+        #[opt(default = false)] infinite: bool,
+    ) -> Option<Gd<CadaclysmMorph>> {
+        let w = "morph_taper";
+        let flat = match flat.as_slice() {
+            [] => None,
+            [x, y, z] => Some([*x, *y, *z]),
+            other => return fail(format!("{w}: flat is 3 numbers or none, got {}", other.len())),
+        };
+        Self::made(bs::Morph::taper(at(&start, w)?, at(&end, w)?, start_radius, end_radius, flat, infinite))
+    }
+
+    /// The span `start -> end` stretched (or squeezed) along it to `new_length`; space before
+    /// `start` stays, space past `end` moves with it.
+    #[func]
+    fn stretch(start: Variant, end: Variant, new_length: f64) -> Option<Gd<CadaclysmMorph>> {
+        let w = "morph_stretch";
+        Self::made(bs::Morph::stretch(at(&start, w)?, at(&end, w)?, new_length))
+    }
+
+    /// Space along `source` carried to `target`: a point's nearest point on `source` and its
+    /// offset there, in `source`'s rotation-minimising frame, are laid at the matching place on
+    /// `target` -- by the fraction of length, or with `prevent_stretching` by length itself.
+    #[func]
+    fn flow(
+        source: Gd<CadaclysmNurbsCurve>,
+        target: Gd<CadaclysmNurbsCurve>,
+        #[opt(default = false)] prevent_stretching: bool,
+    ) -> Option<Gd<CadaclysmMorph>> {
+        Self::made(bs::Morph::flow(&source.bind().curve, &target.bind().curve, prevent_stretching))
+    }
+
+    /// The neighbourhood of `plane` (a frame) laid on `surface` at its parameters `(u, v)`,
+    /// turned by `angle` radians about the plane's normal and scaled by `scale`.
+    #[func]
+    fn splop(
+        plane: Variant,
+        surface: Gd<CadaclysmNurbsSurface>,
+        u: f64,
+        v: f64,
+        #[opt(default = 1.0)] scale: f64,
+        #[opt(default = 0.0)] angle: f64,
+    ) -> Option<Gd<CadaclysmMorph>> {
+        let plane = frame(&plane, "morph_splop")?;
+        let surface = surface.bind();
+        Self::made(bs::Morph::splop(&plane, surface.held()?, u, v, scale, angle))
+    }
+
+    /// Space near `source` carried to `target`: a point's nearest point on `source` and its
+    /// height along the normal there are laid at the same normalised parameters on `target`.
+    #[func]
+    fn sporph(source: Gd<CadaclysmNurbsSurface>, target: Gd<CadaclysmNurbsSurface>) -> Option<Gd<CadaclysmMorph>> {
+        let (source, target) = (source.bind(), target.bind());
+        Self::made(bs::Morph::sporph(source.held()?, target.held()?))
+    }
+
+    /// Space turned about `plane`'s normal through its origin by `angle` radians within
+    /// `radius0` of that axis, fading linearly to none at `radius1`.
+    #[func]
+    fn maelstrom(plane: Variant, radius0: f64, radius1: f64, angle: f64) -> Option<Gd<CadaclysmMorph>> {
+        let plane = frame(&plane, "morph_maelstrom")?;
+        Self::made(bs::Morph::maelstrom(&plane, radius0, radius1, angle))
+    }
+
+    /// A copy with Rhino's options: `tolerance` how far a refit or a mesh's chord may stray from
+    /// the true morph (0: a share of each object's size); `quick_preview` moves a mesh's vertices
+    /// without splitting edges, and curves, surfaces and solids by their control points;
+    /// `preserve_structure` moves NURBS control points only, degrees and knots kept.
+    #[func]
+    fn with_options(
+        &self,
+        #[opt(default = 0.0)] tolerance: f64,
+        #[opt(default = false)] quick_preview: bool,
+        #[opt(default = false)] preserve_structure: bool,
+    ) -> Option<Gd<CadaclysmMorph>> {
+        Self::made(self.held()?.with_options(Some(tolerance), quick_preview, preserve_structure))
+    }
+
+    /// Free the handle now. Idempotent; a call after it refuses (`morph: closed`).
+    #[func]
+    fn close(&mut self) {
+        self.morph = None;
+    }
+
+    /// Whether `close` has freed the morph.
+    #[func]
+    fn get_closed(&self) -> bool {
+        self.morph.is_none()
+    }
+
+    /// `"twist"`, `"bend"`, `"taper"`, `"stretch"`, `"flow"`, `"splop"`, `"sporph"` or
+    /// `"maelstrom"`; empty on a closed morph, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn get_kind(&self) -> GString {
+        self.held().and_then(|m| ok(m.kind())).map_or_else(GString::new, gs)
+    }
+
+    /// `p` morphed, exactly: three doubles. Empty for a point that is not three numbers or not
+    /// finite.
+    #[func]
+    fn point(&self, p: Variant) -> PackedFloat64Array {
+        let Some(morph) = self.held() else { return PackedFloat64Array::new() };
+        let Some(p) = at(&p, "morph_points") else { return PackedFloat64Array::new() };
+        ok(morph.point(p)).map_or_else(PackedFloat64Array::new, |q| doubles(&q))
+    }
+
+    /// `points` (a `PackedVector3Array` or an array of points) morphed, exactly: three doubles
+    /// each, in a row.
+    #[func]
+    fn points(&self, points: Variant) -> PackedFloat64Array {
+        let Some(morph) = self.held() else { return PackedFloat64Array::new() };
+        let Some(points) = point_list(&points, "morph_points") else { return PackedFloat64Array::new() };
+        ok(morph.points(&points)).map_or_else(PackedFloat64Array::new, |q| flat_triples(&q))
+    }
+
+    /// A triangle mesh morphed: `positions` (a `PackedVector3Array` or an array of points) and
+    /// `triangles` (three vertex indices each, in a row) in; a dictionary out, `positions` three
+    /// doubles each in a row and `triangles` three indices each in a row. Without quick preview,
+    /// every edge whose morphed midpoint strays from its morphed chord by more than the tolerance
+    /// is split first (its two triangles with it), so the vertices are the input's then the new
+    /// midpoints; with it, the vertices move and nothing is split. `null` on a refusal.
+    #[func]
+    fn mesh(&self, positions: Variant, triangles: PackedInt32Array) -> Variant {
+        let w = "morph_mesh";
+        let Some(morph) = self.held() else { return Variant::nil() };
+        let Some(positions) = point_list(&positions, w) else { return Variant::nil() };
+        let Some(flat) = packed_indices(&triangles, w) else { return Variant::nil() };
+        if flat.len() % 3 != 0 {
+            fail::<()>(format!("{w}: {} indices are not whole triangles", flat.len()));
+            return Variant::nil();
+        }
+        let tris: Vec<[u32; 3]> = flat.chunks_exact(3).map(|t| [t[0], t[1], t[2]]).collect();
+        match ok(morph.mesh(&positions, &tris)) {
+            Some(moved) => {
+                let indices: PackedInt32Array = moved.triangles.iter().flatten().map(|&i| i as i32).collect();
+                dict(&[("positions", flat_triples(&moved.positions).to_variant()), ("triangles", indices.to_variant())]).to_variant()
+            }
+            None => Variant::nil(),
+        }
+    }
+
+    /// `curve` morphed; its `fit_error` is the deviation from the true morph (0 where exact).
+    #[func]
+    fn curve(&self, curve: Gd<CadaclysmNurbsCurve>) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let morph = self.held()?;
+        ok(morph.curve(&curve.bind().curve)).map(CadaclysmNurbsCurve::wrap)
+    }
+
+    /// `surface` morphed over its own domain; its `fit_error` is the deviation (0 where exact).
+    #[func]
+    fn surface(&self, surface: Gd<CadaclysmNurbsSurface>) -> Option<Gd<CadaclysmNurbsSurface>> {
+        let morph = self.held()?;
+        let surface = surface.bind();
+        ok(morph.surface(surface.held()?)).map(CadaclysmNurbsSurface::wrap)
+    }
+
+    /// `solid` morphed, colours and name kept; its `fit_error` is the deviation (0 where the
+    /// morph moved the whole body affinely and the result is exact).
+    #[func]
+    fn solid(&self, solid: Gd<CadaclysmSolid>) -> Option<Gd<CadaclysmSolid>> {
+        let morph = self.held()?;
+        let solid = solid.bind();
+        CadaclysmSolid::made(morph.solid(solid.held()?))
+    }
+}
+
 // ---- CadaclysmAnimation and CadaclysmAnimationTrack ---------------------------------------
 
-/// A channel from GDScript's `int` (a `CadaclysmAnimation.CHANNEL_*`), refused outside 0 to 6
+/// A channel from GDScript's `int` (a `CadaclysmAnimation.CHANNEL_*`), refused outside 0 to 8
 /// before any call, as the C library refuses it.
 fn animation_channel(channel: i64) -> Option<bs::AnimationChannel> {
     match u32::try_from(channel).ok().and_then(bs::AnimationChannel::from_code) {
@@ -12237,7 +15367,7 @@ impl CadaclysmAnimation {
     /// An offset, 3 numbers a key; composed last into its target's placement.
     #[constant]
     const CHANNEL_TRANSLATE: i64 = 0;
-    /// Degrees about the track's axis through its pivot (right-handed), 1 number a key.
+    /// Radians about the track's axis through its pivot (right-handed), 1 number a key.
     #[constant]
     const CHANNEL_ROTATE: i64 = 1;
     /// Factors along x, y, z about the track's pivot, 3 numbers a key; composed first.
@@ -12255,6 +15385,12 @@ impl CadaclysmAnimation {
     /// A number or vector the host reads as it likes: any dimension of at least 1.
     #[constant]
     const CHANNEL_VALUE: i64 = 6;
+    /// Where a camera stands, 3 numbers a key; with a look track on the same target, a camera.
+    #[constant]
+    const CHANNEL_EYE: i64 = 7;
+    /// The point a camera looks at, 3 numbers a key.
+    #[constant]
+    const CHANNEL_LOOK: i64 = 8;
 
     /// An animation with no tracks. (`new` is GDScript's own, so the constructor is `create`.)
     #[func]
@@ -12297,7 +15433,7 @@ impl CadaclysmAnimation {
         self.added(&target, bs::AnimationChannel::Translate, &keys, mode, "animation_add_track")
     }
 
-    /// A rotate track: keys `[time, degrees]`, about `axis` (+Z by default, any non-zero vector,
+    /// A rotate track: keys `[time, radians]`, about `axis` (+Z by default, any non-zero vector,
     /// taken as a direction) through `pivot` (the origin by default), right-handed. Each is an
     /// array of three numbers (`[x, y, z]`, which keeps a double's precision; empty for the
     /// default). One that is not three numbers is refused before the call (`animation: pivot is 2
@@ -12313,11 +15449,11 @@ impl CadaclysmAnimation {
             fail::<()>("animation: closed");
             return -1;
         };
-        // Plain degrees take the SDK's helper, which checks the pivot first; anything else goes
+        // Plain angles take the SDK's helper, which checks the pivot first; anything else goes
         // to the kernel as it is, which refuses the dimension.
         if keys.iter().all(|(_, v)| v.len() == 1) {
-            let degrees: Vec<(f64, f64)> = keys.iter().map(|(t, v)| (*t, v[0])).collect();
-            return ok(animation.rotate(&target.to_string(), &degrees, pivot, axis, mode)).map_or(-1, |k| k as i64);
+            let radians: Vec<(f64, f64)> = keys.iter().map(|(t, v)| (*t, v[0])).collect();
+            return ok(animation.rotate(&target.to_string(), &radians, pivot, axis, mode)).map_or(-1, |k| k as i64);
         }
         ok(animation.add_track(&target.to_string(), bs::AnimationChannel::Rotate, &keys, mode)).map_or(-1, |k| k as i64)
     }
@@ -12369,6 +15505,64 @@ impl CadaclysmAnimation {
     #[func]
     fn value(&mut self, target: GString, keys: Variant, #[opt(default = 1)] mode: i64) -> i64 {
         self.added(&target, bs::AnimationChannel::Value, &keys, mode, "animation_add_track")
+    }
+
+    /// An eye track -- where a camera stands: keys `[time, Vector3]` (or `[time, [x, y, z]]`).
+    /// With a look track on the same target, a camera (`camera_at`). The track index, -1 on a
+    /// refusal.
+    #[func]
+    fn eye(&mut self, target: GString, keys: Variant, #[opt(default = 1)] mode: i64) -> i64 {
+        self.added(&target, bs::AnimationChannel::Eye, &keys, mode, "animation_add_track")
+    }
+
+    /// A look track -- the point a camera looks at: keys `[time, Vector3]` (or `[time, [x, y,
+    /// z]]`); one key holds it there. The track index, -1 on a refusal.
+    #[func]
+    fn look(&mut self, target: GString, keys: Variant, #[opt(default = 1)] mode: i64) -> i64 {
+        self.added(&target, bs::AnimationChannel::Look, &keys, mode, "animation_add_track")
+    }
+
+    /// The camera at time `t`: 6 numbers, the eye's x, y, z then the look point's. The camera is
+    /// the first target, in order of appearance, keying both an eye and a look track, each read
+    /// from its last track on that target. Empty with `Cadaclysm.last_error()` empty when no
+    /// target keys a camera; empty with the reason for a `t` NaN or infinite
+    /// (`animation_camera_at: t NaN is not finite`).
+    #[func]
+    fn camera_at(&self, t: f64) -> PackedFloat64Array {
+        let Some(animation) = self.held() else { return PackedFloat64Array::new() };
+        match ok(animation.camera_at(t)) {
+            Some(Some((eye, look))) => PackedFloat64Array::from([eye[0], eye[1], eye[2], look[0], look[1], look[2]].as_slice()),
+            _ => PackedFloat64Array::new(),
+        }
+    }
+
+    /// Key a camera along `curve` (a `CadaclysmNurbsCurve`) from `start` to `end` seconds on
+    /// `target`: an eye track of `count` keys at even fractions of the curve's length, read by
+    /// `mode`, so the camera moves at a constant speed. With a `look_ahead` above 0 (a fraction of
+    /// the length, at most 1) a look track too, at the point that much further along: around again
+    /// on a closed curve, on along the end tangent past an open curve's end. With 0 (the default),
+    /// only the eye: key the look with `look`. The eye track's index (the look track is the next),
+    /// -1 on a refusal in the kernel's words (`animation_add_camera_path: the end 1 is not after
+    /// the start 2`), which adds no track.
+    #[func]
+    fn camera_path(
+        &mut self,
+        target: GString,
+        curve: Gd<CadaclysmNurbsCurve>,
+        start: f64,
+        end: f64,
+        count: i64,
+        #[opt(default = 0.0)] look_ahead: f64,
+        #[opt(default = 1)] mode: i64,
+    ) -> i64 {
+        let Some(mode) = interpolator_mode(mode, "animation") else { return -1 };
+        let Some(animation) = &mut self.animation else {
+            fail::<()>("animation: closed");
+            return -1;
+        };
+        // A negative count reaches the kernel as 0, which it refuses in its own words.
+        let count = usize::try_from(count).unwrap_or(0);
+        ok(animation.camera_path(&target.to_string(), &curve.bind().curve, start, end, count, look_ahead, mode)).map_or(-1, |k| k as i64)
     }
 
     /// Set the pivot and axis (arrays of three numbers; empty for the origin and +Z) of the rotate
@@ -12918,6 +16112,15 @@ fn optional_v3(v: &PackedFloat64Array, what: &str) -> Option<Option<[f64; 3]>> {
     }
 }
 
+/// A sheet trim's `keep`, `"front"` or `"back"`, refused under `what`'s name.
+fn sheet_keep(keep: &GString, what: &str) -> Option<bs::SheetKeep> {
+    match keep.to_string().as_str() {
+        "front" => Some(bs::SheetKeep::Front),
+        "back" => Some(bs::SheetKeep::Back),
+        other => fail(format!("{what}: keep must be 'front' or 'back', not '{other}'")),
+    }
+}
+
 /// An optional number: `NAN` (the default) is none.
 fn optional_number(x: f64) -> Option<f64> {
     (!x.is_nan()).then_some(x)
@@ -12976,6 +16179,21 @@ fn with_curves<R>(list: &AnyArray, what: &str, f: impl FnOnce(&[&bs::NurbsCurve]
     f(&refs)
 }
 
+/// `loops` (an array of loops, each an array of `CadaclysmNurbsCurve`s) as the SDK's builder calls take them.
+fn with_loops<R>(loops: &AnyArray, what: &str, f: impl FnOnce(&[&[&bs::NurbsCurve]]) -> Option<R>) -> Option<R> {
+    let mut lists: Vec<Vec<Gd<CadaclysmNurbsCurve>>> = Vec::new();
+    for item in loops.iter_shared() {
+        let Ok(inner) = item.try_to::<VarArray>() else {
+            return fail(format!("{what}: a loop is an array of CadaclysmNurbsCurves, not {item}"));
+        };
+        lists.push(object_list::<CadaclysmNurbsCurve>(&inner, what)?);
+    }
+    let guards: Vec<Vec<GdRef<CadaclysmNurbsCurve>>> = lists.iter().map(|l| l.iter().map(|c| c.bind()).collect()).collect();
+    let refs: Vec<Vec<&bs::NurbsCurve>> = guards.iter().map(|l| l.iter().map(|g| &g.curve).collect()).collect();
+    let slices: Vec<&[&bs::NurbsCurve]> = refs.iter().map(|l| l.as_slice()).collect();
+    f(&slices)
+}
+
 /// Points as the curve hands them back: three doubles each, in a row.
 fn flat_triples(points: &[[f64; 3]]) -> PackedFloat64Array {
     points.iter().flatten().copied().collect()
@@ -13027,6 +16245,9 @@ pub struct CadaclysmNurbsCurve {
     /// largest distance found between it and what it was fitted to; `null` on any other.
     #[var(get = get_fit_error, no_set)]
     fit_error: PhantomVar<Variant>,
+    /// On a curve from `from_equation`, how many samples it took; `null` on any other.
+    #[var(get = get_samples, no_set)]
+    samples: PhantomVar<Variant>,
 }
 
 impl CadaclysmNurbsCurve {
@@ -13041,6 +16262,7 @@ impl CadaclysmNurbsCurve {
             is_rational: PhantomVar::default(),
             is_closed: PhantomVar::default(),
             fit_error: PhantomVar::default(),
+            samples: PhantomVar::default(),
         })
     }
 
@@ -13112,6 +16334,19 @@ impl CadaclysmNurbsCurve {
         Self::made(bs::NurbsCurve::through(&points, degree, closed, start, end))
     }
 
+    /// The cubic Hermite spline through `points` with first derivatives `tangents` there (one per
+    /// point, each a `Vector3` or three numbers; Revit's `HermiteSpline`): the parameter runs 0,
+    /// 1, 2, ... from point to point, each span the cubic Bezier `P_i, P_i + T_i / 3,
+    /// P_(i+1) - T_(i+1) / 3, P_(i+1)`. `null`, with the reason (`nurbs_curve_hermite: ...`) in
+    /// `Cadaclysm.last_error()`, for fewer than two points, a different number of tangents, or a
+    /// coordinate that is not finite.
+    #[func]
+    fn hermite(points: Variant, tangents: Variant) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let points = point_list(&points, "nurbs_curve_hermite")?;
+        let tangents = point_list(&tangents, "nurbs_curve_hermite")?;
+        Self::made(bs::NurbsCurve::hermite(&points, &tangents))
+    }
+
     /// A curve of `degree` within `tolerance` of every point, through the first and the last
     /// (least squares); its `fit_error` is the largest distance from a point to it.
     #[func]
@@ -13119,6 +16354,41 @@ impl CadaclysmNurbsCurve {
         let points = point_list(&points, "nurbs_curve_fit")?;
         let degree = index(degree, "nurbs_curve_fit: degree")?;
         Self::made(bs::NurbsCurve::fit(&points, degree, Some(tolerance)))
+    }
+
+    /// The curve of the formulas `x(t)`, `y(t)`, `z(t)` over `t` (two numbers; empty for
+    /// `[0, 1]`) -- SOLIDWORKS' equation-driven curve, NX's law curve by equation: sampled
+    /// adaptively, fitted in the formulas' own parameter (its domain is `t`, and `point(t)` lies
+    /// within `fit_error` of the formulas' point at `t`) and checked against the formulas between
+    /// the samples too. `fit_error` is the largest deviation found, `samples` how many samples it
+    /// took. The formulas are text in the document's expression language; **angles are
+    /// radians**: `cos(2 * pi * t)` over `t` in 0..1 is one turn. `params` is a Dictionary of the
+    /// other names the formulas read (`{"r": 5}`, `{}` for none; a Dictionary cannot default in
+    /// GDExtension, so `y`, `z`, `t` and `params` are always given); `closed` -1 closes the curve where its ends
+    /// meet, 0 never, 1 always; `max_points` 0 is 5000; `frame` (twelve numbers, empty for the
+    /// world) is where the formulas' coordinates are read; `var` names the sampling variable.
+    /// `null` on a refusal (`nurbs_curve_from_equation: ...` in `Cadaclysm.last_error()`).
+    #[func]
+    fn from_equation(
+        x: GString,
+        y: GString,
+        z: GString,
+        t: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = 1e-4)] tolerance: f64,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = -1)] closed: i64,
+        #[opt(default = 0)] max_points: i64,
+        #[opt(default = &PackedFloat64Array::new())] frame: PackedFloat64Array,
+        #[opt(default = "t")] var: GString,
+    ) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let w = "nurbs_curve_from_equation";
+        let t = equation_range(&t, w)?;
+        let params = equation_numbers(&params, w)?;
+        let options = equation_options(tolerance, degree, closed, max_points, &var, w)?;
+        let frame = optional_frame(&frame, &format!("{w}: frame"))?;
+        let named: Vec<(&str, f64)> = params.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        Self::made(bs::NurbsCurve::from_equation(&x.to_string(), &y.to_string(), &z.to_string(), t, &named, &options, frame.as_ref()))
     }
 
     /// The smoothest curve of `degree` (3 to 7) within `tolerance` of every point, through the
@@ -13180,6 +16450,31 @@ impl CadaclysmNurbsCurve {
         Self::made(bs::NurbsCurve::spiral(&axis, start, pitch, turns, optional_number(end_radius)))
     }
 
+    /// The space curve whose projection along `direction_a` is `a` and along `direction_b` is
+    /// `b` (FeatureScript's `projectCurves`: two sketches' curves, each direction its sketch's
+    /// normal) -- where the sheets the two curves sweep along their directions cross. Each
+    /// result is a cubic within `tolerance` (0: both curves' own) of the exact crossing (`exact`
+    /// false, `error` how far), running as `a` runs; stretches meeting end to end are one curve,
+    /// `closed` where it comes back to its start. Pieces of either curve flat along
+    /// `direction_a × direction_b` are left out; no overlap is an empty array. A direction zero
+    /// or the two parallel is refused: empty, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn from_two_views(
+        a: Gd<CadaclysmNurbsCurve>,
+        direction_a: Variant,
+        b: Gd<CadaclysmNurbsCurve>,
+        direction_b: Variant,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Array<Gd<CadaclysmSectionCurve>> {
+        let w = "nurbs_curve_from_two_views";
+        let found = (|| {
+            let da = v3(&direction_a, &format!("{w}: direction_a"))?;
+            let db = v3(&direction_b, &format!("{w}: direction_b"))?;
+            ok(bs::NurbsCurve::from_two_views(&a.bind().curve, da, &b.bind().curve, db, Some(tolerance)))
+        })();
+        found.unwrap_or_default().into_iter().map(CadaclysmSectionCurve::wrap).collect()
+    }
+
     /// The pieces of face `face`'s isocurve that lie inside its trims (Rhino's
     /// `TrimAwareIsoCurve`), in order along it: along `u` at `v = at` when `along_u`, else along
     /// `v` at `u = at`. Each one's `fit_error` is 0 where exact (every surface kind but a sampled
@@ -13200,7 +16495,8 @@ impl CadaclysmNurbsCurve {
 
     /// The curve bridging `a` (at its end when `a_end`, else its start) to `b` (at its end when
     /// `b_end`, else its start): `continuity` 1 matches position and tangent (a cubic), 2 also
-    /// the curvature (a quintic); `bulge` (positive) scales how far the tangents reach.
+    /// the curvature (a quintic), 3 also the curvature's rate of change (G3, a septic); `bulge`
+    /// (positive) scales how far the tangents reach.
     #[func]
     fn blend(
         a: Gd<CadaclysmNurbsCurve>,
@@ -13224,9 +16520,11 @@ impl CadaclysmNurbsCurve {
     }
 
     /// `count` curves blending evenly from this curve to `other`, the `i`-th at the fraction
-    /// `(i + 1) / (count + 1)`, as an array. `method` is `"plain"`, `"matching"` or
-    /// `"sampling"`; `samples` (0 for none) is required by sampling and refused by the others.
-    /// `align` lines `other` up with this curve first. `tolerance` 0: the curves' effective
+    /// `(i + 1) / (count + 1)`, as an array. `method` is `"plain"`, `"matching"`, `"sampling"`,
+    /// `"corresponded"` (`other`'s start and direction searched first for the blend that bends
+    /// least) or `"rigid"` (the same search, each piece turned and scaled so the tweens keep
+    /// their length; flat curves that wind differently still pass through a cusp); `samples` (0 for none) is required by the last three and refused by the
+    /// others. `align` lines `other` up with this curve first; corresponded and rigid ignore it. `tolerance` 0: the curves' effective
     /// tolerance. Empty on failure, with the reason in `Cadaclysm.last_error()`.
     #[func]
     fn tween(
@@ -13648,6 +16946,11 @@ impl CadaclysmNurbsCurve {
         self.curve.fit_error().map_or_else(Variant::nil, |e| e.to_variant())
     }
 
+    #[func]
+    fn get_samples(&self) -> Variant {
+        self.curve.samples().map_or_else(Variant::nil, |n| i64::from(n).to_variant())
+    }
+
     /// The point at parameter `t` (inside the domain), three doubles; empty on a refusal, with
     /// the reason in `Cadaclysm.last_error()`.
     #[func]
@@ -13791,6 +17094,79 @@ impl CadaclysmNurbsCurve {
         ok(self.curve.curvature(t)).map(CadaclysmCurvature::wrap)
     }
 
+    /// The torsion at `t` (Rhino's `TorsionAt`): how fast the osculating plane turns about the
+    /// tangent per unit length, positive for a right-handed helix; 0 where the curve is straight
+    /// or planar. `NAN`, with the reason (`nurbs_curve_torsion: ...`) in
+    /// `Cadaclysm.last_error()`, outside the domain or where there is no tangent.
+    #[func]
+    fn torsion(&self, t: f64) -> f64 {
+        ok(self.curve.torsion(t)).unwrap_or(f64::NAN)
+    }
+
+    /// How fast the curvature changes along the curve at `t`, per unit length (dk/ds;
+    /// Onshape's `evEdgeCurvatureDerivative`), exactly; where the curve is straight (an
+    /// inflection), the rate the curvature's size grows from zero. `NAN`, with the reason
+    /// (`nurbs_curve_curvature_derivative: ...`) in `Cadaclysm.last_error()`, outside the domain
+    /// or where there is no tangent.
+    #[func]
+    fn curvature_derivative(&self, t: f64) -> f64 {
+        ok(self.curve.curvature_derivative(t)).unwrap_or(f64::NAN)
+    }
+
+    /// This curve as a line segment, a circle or arc, or an ellipse or elliptic arc within
+    /// `tolerance` (`NAN`, the default: the curve's effective one) -- Rhino's
+    /// `TryGetLine/Arc/Circle/Ellipse` and `TryGetPlane`, OCCT's `GeomConvert_CurveToAnaCurve`. A
+    /// Dictionary `{kind, deviation, center, x_axis, normal, radius, minor_radius, angles, start,
+    /// end, plane}`: `kind` "none", "line", "circle", "arc", "ellipse" or "elliptic_arc";
+    /// `deviation` the worst (`null` for none); `center` (a line's start), `x_axis` (a line's
+    /// unit direction, a circle's towards the start, an ellipse's major axis) and `normal` (zero
+    /// for a line) three doubles each; `radius` (a line's length, the radius, the major
+    /// semi-axis) and `minor_radius`; `angles` `[a0, a1]` from `x_axis`; `start`, `end`; `plane`
+    /// `{point, normal}` it lies in within the tolerance, or `null`. `null` with the reason
+    /// (`nurbs_curve_recognize: ...`) in `Cadaclysm.last_error()` for a negative tolerance.
+    #[func]
+    fn recognize(&self, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let Some(r) = ok(self.curve.recognize(given(tolerance))) else { return Variant::nil() };
+        let plane = r.plane.map_or(Variant::nil(), |(p, n)| dict(&[("point", doubles(&p).to_variant()), ("normal", doubles(&n).to_variant())]).to_variant());
+        dict(&[
+            ("kind", gs(r.kind).to_variant()),
+            ("deviation", r.deviation.map_or(Variant::nil(), |d| d.to_variant())),
+            ("center", doubles(&r.center).to_variant()),
+            ("x_axis", doubles(&r.x_axis).to_variant()),
+            ("normal", doubles(&r.normal).to_variant()),
+            ("radius", r.radius.to_variant()),
+            ("minor_radius", r.minor_radius.to_variant()),
+            ("angles", doubles(&r.angles).to_variant()),
+            ("start", doubles(&r.start).to_variant()),
+            ("end", doubles(&r.end).to_variant()),
+            ("plane", plane),
+        ])
+        .to_variant()
+    }
+
+    /// This curve lowered to `degree` within `tolerance` (`NAN`, the default: the curve's
+    /// effective one) -- OCCT's degree reduction, ACIS's `bs3_curve_reduce`: a non-rational
+    /// B-spline over the same domain from the same start to the same end; its `fit_error` is the
+    /// largest distance between the two at equal parameters. `null` with the reason
+    /// (`nurbs_curve_reduce_degree: ...`) in `Cadaclysm.last_error()` for a degree of 0 or not
+    /// below this one's, or a tolerance no fit reaches.
+    #[func]
+    fn reduce_degree(&self, degree: i64, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let degree = index(degree, "nurbs_curve_reduce_degree: degree")?;
+        Self::made(self.curve.reduce_degree(degree, given(tolerance)))
+    }
+
+    /// Rotation-minimising frames at the parameters `ts` (Rhino's `GetPerpendicularFrames`), as
+    /// `CadaclysmFrame`s: each origin on the curve, its x the unit tangent, its y and z turned
+    /// about it no more than the curve turns them -- propagated from the curve's start, so a
+    /// frame is the same whichever others are asked for. Empty, with the reason
+    /// (`nurbs_curve_perpendicular_frames: ...`) in `Cadaclysm.last_error()`, for a parameter
+    /// outside the domain or where the curve has no tangent; an empty `ts` gives an empty array.
+    #[func]
+    fn perpendicular_frames(&self, ts: PackedFloat64Array) -> Array<Gd<CadaclysmFrame>> {
+        ok(self.curve.perpendicular_frames(ts.as_slice())).unwrap_or_default().into_iter().map(CadaclysmFrame::wrap).collect()
+    }
+
     /// The curve's length as a `CadaclysmLength`, to the relative `accuracy` (0 asks for the
     /// default).
     #[func]
@@ -13917,6 +17293,66 @@ impl CadaclysmNurbsCurve {
         let solid = solid.bind();
         let found = (|| Some(self.curve.face_hits(solid.held()?, index(face, "nurbs_curve_face_hits: face")?, Some(tolerance))))();
         Self::samples(found)
+    }
+
+    /// Where this curve and `other` meet within `tolerance` (Rhino's `Intersection.CurveCurve`, in
+    /// space): crossings, touches and overlaps, in order along this curve, with the parameters on
+    /// both. Exact: a stretch is dropped only where its Bezier hull proves it farther than
+    /// `tolerance`; meetings closer than the tolerance merge. An `Array` of `{overlap, touch, a0,
+    /// a1, b0, b1, point_a0, point_a1, point_b0, point_b1, distance}` (a point: `overlap` false,
+    /// `a0 == a1`, `b0 == b1`; an overlap: this curve's `a0..a1` along `other`'s `b0..b1`; `touch`
+    /// a point where the tangents are parallel; the points three doubles each, on this curve at
+    /// `a0`/`a1` and on `other` at `b0`/`b1`; `distance` the least gap there), empty where they do
+    /// not meet; `null` with the reason (`nurbs_curve_curve_hits: ...`) in
+    /// `Cadaclysm.last_error()` for an invalid curve or tolerance. `tolerance` `NAN` (the default)
+    /// is the effective one.
+    #[func]
+    fn curve_hits(&self, other: Gd<CadaclysmNurbsCurve>, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let Some(rows) = ok(self.curve.curve_hits(&other.bind().curve, given(tolerance))) else { return Variant::nil() };
+        let list: VarArray = rows
+            .iter()
+            .map(|h| {
+                dict(&[
+                    ("overlap", h.overlap.to_variant()),
+                    ("touch", h.touch.to_variant()),
+                    ("a0", h.a0.to_variant()),
+                    ("a1", h.a1.to_variant()),
+                    ("b0", h.b0.to_variant()),
+                    ("b1", h.b1.to_variant()),
+                    ("point_a0", doubles(&h.point_a0).to_variant()),
+                    ("point_a1", doubles(&h.point_a1).to_variant()),
+                    ("point_b0", doubles(&h.point_b0).to_variant()),
+                    ("point_b1", doubles(&h.point_b1).to_variant()),
+                    ("distance", h.distance.to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// How far apart this curve and `other` run (Rhino's `Curve.GetDistancesBetweenCurves`): the
+    /// largest distance from a point of either curve to the other, within `tolerance` of the true
+    /// one, and the smallest, exact. A Dictionary `{max_distance, max_t_a, max_t_b, max_a, max_b,
+    /// min_distance, min_t_a, min_t_b, min_a, min_b}` (`_a` on this curve, `_b` on `other`; the
+    /// points three doubles each), or `null` with the reason (`nurbs_curve_deviation: ...`) in
+    /// `Cadaclysm.last_error()`. `tolerance` `NAN` (the default) is the effective one.
+    #[func]
+    fn deviation(&self, other: Gd<CadaclysmNurbsCurve>, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let Some(d) = ok(self.curve.deviation(&other.bind().curve, given(tolerance))) else { return Variant::nil() };
+        dict(&[
+            ("max_distance", d.max_distance.to_variant()),
+            ("max_t_a", d.max_t_a.to_variant()),
+            ("max_t_b", d.max_t_b.to_variant()),
+            ("max_a", doubles(&d.max_a).to_variant()),
+            ("max_b", doubles(&d.max_b).to_variant()),
+            ("min_distance", d.min_distance.to_variant()),
+            ("min_t_a", d.min_t_a.to_variant()),
+            ("min_t_b", d.min_t_b.to_variant()),
+            ("min_a", doubles(&d.min_a).to_variant()),
+            ("min_b", doubles(&d.min_b).to_variant()),
+        ])
+        .to_variant()
     }
 
     /// This curve faired: the smoothest curve of `degree` (3 to 7) within `tolerance` of it,
@@ -14570,6 +18006,159 @@ fn page_units(units: &GString, what: &str) -> Option<bs::PageUnits> {
     }
 }
 
+/// An equation's range `t` from GDScript: two numbers, `{t0, t1}`; empty for `[0, 1]`.
+fn equation_range(t: &PackedFloat64Array, what: &str) -> Option<(f64, f64)> {
+    match t.as_slice() {
+        [] => Some((0.0, 1.0)),
+        [t0, t1] => Some((*t0, *t1)),
+        other => fail(format!("{what}: t must be two numbers, t0 and t1, got {}", other.len())),
+    }
+}
+
+/// An equation's `params` from GDScript: a Dictionary of names and numbers -- or, where
+/// `text` (a sketch's equation curve), `"=expression"` strings over the sketch's parameters.
+fn equation_params(params: &VarDictionary, what: &str, text: bool) -> Option<Vec<(String, bs::EquationParam)>> {
+    let mut out = Vec::new();
+    for (k, v) in params.iter_shared() {
+        let name = k.to_string();
+        let value = match v.get_type() {
+            VariantType::INT => bs::EquationParam::Number(v.to::<i64>() as f64),
+            VariantType::FLOAT => bs::EquationParam::Number(v.to::<f64>()),
+            VariantType::STRING | VariantType::STRING_NAME if text => bs::EquationParam::Expression(v.to_string()),
+            _ => return fail(format!("{what}: param {name} must be a number{}, not {v}", if text { " or =expression text" } else { "" })),
+        };
+        out.push((name, value));
+    }
+    Some(out)
+}
+
+/// Numbers-only equation params (a curve's or a profile's) as the SDK takes them.
+fn equation_numbers(params: &VarDictionary, what: &str) -> Option<Vec<(String, f64)>> {
+    equation_params(params, what, false)?
+        .into_iter()
+        .map(|(k, v)| match v {
+            bs::EquationParam::Number(n) => Some((k, n)),
+            bs::EquationParam::Expression(_) => fail(format!("{what}: param {k} must be a number")),
+        })
+        .collect()
+}
+
+/// The settings `from_equation` and `CadaclysmProfile.equation` share: `closed` -1 where the
+/// ends meet, 0 never, 1 always; `max_points` 0 for 5000.
+fn equation_options(tolerance: f64, degree: i64, closed: i64, max_points: i64, var: &GString, what: &str) -> Option<bs::EquationOptions> {
+    let closed = match closed {
+        -1 => None,
+        0 => Some(false),
+        1 => Some(true),
+        other => return fail(format!("{what}: closed must be -1 (where the ends meet), 0 or 1, not {other}")),
+    };
+    let var = var.to_string();
+    Some(bs::EquationOptions {
+        tolerance,
+        degree: index(degree, &format!("{what}: degree"))?,
+        closed,
+        max_points: index(max_points, &format!("{what}: max_points"))?,
+        var: if var.is_empty() { "t".to_string() } else { var },
+    })
+}
+
+/// An equation surface's range `name` (`u`, `v`, `x` or `y`) from GDScript: two numbers; empty
+/// for `[0, 1]`.
+fn equation_span(r: &PackedFloat64Array, name: &str, what: &str) -> Option<(f64, f64)> {
+    match r.as_slice() {
+        [] => Some((0.0, 1.0)),
+        [a0, a1] => Some((*a0, *a1)),
+        other => fail(format!("{what}: {name} must be two numbers, {name}0 and {name}1, got {}", other.len())),
+    }
+}
+
+/// An equation's `closed` code from GDScript: -1 where the opposite sides meet, 0 never, 1 always.
+fn equation_closed(closed: i64, what: &str) -> Option<Option<bool>> {
+    match closed {
+        -1 => Some(None),
+        0 => Some(Some(false)),
+        1 => Some(Some(true)),
+        other => fail(format!("{what}: closed must be -1 (where the sides meet), 0 or 1, not {other}")),
+    }
+}
+
+/// The settings the equation surfaces and solids share (the height fields read only `tolerance`,
+/// `degree` and `max_points`): `closed_u`, `closed_v` -1, 0 or 1; `max_points` 0 for 250000;
+/// `vars` the two variables' names (empty for `["u", "v"]`).
+fn equation_surface_options(tolerance: f64, degree: i64, closed_u: i64, closed_v: i64, max_points: i64, vars: &PackedStringArray, what: &str) -> Option<bs::EquationSurfaceOptions> {
+    let vars = match vars.as_slice() {
+        [] => ("u".to_string(), "v".to_string()),
+        [u, v] => (u.to_string(), v.to_string()),
+        other => return fail(format!("{what}: vars must be two names, u and v, got {}", other.len())),
+    };
+    Some(bs::EquationSurfaceOptions {
+        tolerance,
+        degree: index(degree, &format!("{what}: degree"))?,
+        closed: (equation_closed(closed_u, what)?, equation_closed(closed_v, what)?),
+        max_points: index(max_points, &format!("{what}: max_points"))?,
+        vars,
+    })
+}
+
+/// An equation surface's report as a Dictionary: `error`, `samples`, `closed` and `periodic`
+/// (`[u, v]`) and `poles` (`[u0, u1, v0, v1]`).
+fn equation_surface_report(r: &bs::EquationSurfaceReport) -> VarDictionary {
+    let pair = |(a, b): (bool, bool)| VarArray::from(&[a.to_variant(), b.to_variant()]).to_variant();
+    let poles: Vec<Variant> = r.poles.iter().map(|p| p.to_variant()).collect();
+    dict(&[
+        ("error", r.error.to_variant()),
+        ("samples", i64::from(r.samples).to_variant()),
+        ("closed", pair(r.closed)),
+        ("periodic", pair(r.periodic)),
+        ("poles", VarArray::from(poles.as_slice()).to_variant()),
+    ])
+}
+
+/// An implicit mesh's report as a Dictionary: `volume`, `deviation`, `samples`, `triangles`,
+/// `closed`.
+fn implicit_report(r: &bs::ImplicitReport) -> VarDictionary {
+    dict(&[
+        ("volume", r.volume.to_variant()),
+        ("deviation", r.deviation.to_variant()),
+        ("samples", i64::from(r.samples).to_variant()),
+        ("triangles", i64::from(r.triangles).to_variant()),
+        ("closed", r.closed.to_variant()),
+    ])
+}
+
+/// An implicit field's box from GDScript: six numbers, `[x0, y0, z0, x1, y1, z1]`.
+fn implicit_bounds(bounds: &PackedFloat64Array, what: &str) -> Option<[f64; 6]> {
+    match <[f64; 6]>::try_from(bounds.as_slice()) {
+        Ok(b) => Some(b),
+        Err(_) => fail(format!("{what}: bounds must be six numbers (x0, y0, z0, x1, y1, z1), got {}", bounds.len())),
+    }
+}
+
+/// A mesh-to-solid mode by name (`"faceted"`, `"planes"`, `"prismatic"`).
+fn mesh_mode(mode: &GString, what: &str) -> Option<bs::FromMeshMode> {
+    match mode.to_string().as_str() {
+        "faceted" => Some(bs::FromMeshMode::Faceted),
+        "planes" => Some(bs::FromMeshMode::Planes),
+        "prismatic" => Some(bs::FromMeshMode::Prismatic),
+        other => fail(format!("{what}: mode '{other}' is not one of faceted, planes, prismatic")),
+    }
+}
+
+/// A lattice infill's lattice by name (`"gyroid"`, `"schwarz_p"`, `"diamond"`).
+fn lattice_kind(lattice: &GString, what: &str) -> Option<bs::Lattice> {
+    match lattice.to_string().as_str() {
+        "gyroid" => Some(bs::Lattice::Gyroid),
+        "schwarz_p" => Some(bs::Lattice::SchwarzP),
+        "diamond" => Some(bs::Lattice::Diamond),
+        other => fail(format!("{what}: lattice '{other}' is not one of gyroid, schwarz_p, diamond")),
+    }
+}
+
+/// Numbers-only params as the SDK's `&[(&str, f64)]`.
+fn named_numbers(params: &[(String, f64)]) -> Vec<(&str, f64)> {
+    params.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+}
+
 /// An optional frame argument, twelve numbers (a `CadaclysmFrame`'s `raw`): empty for the
 /// world's xy. (A `Variant` has no default in GDExtension, so an optional frame is its numbers.)
 fn optional_frame(v: &PackedFloat64Array, what: &str) -> Option<Option<bs::Frame>> {
@@ -14585,7 +18174,10 @@ fn optional_frame(v: &PackedFloat64Array, what: &str) -> Option<Option<bs::Frame
 /// `"rectangular"`, `"round"`, `"tear"`) cut where a flange is shorter than its edge, its
 /// `relief_width` (0: `T`) and `relief_depth` (0: `T / 2`); the `corner` relief (`"none"`,
 /// `"square"`, `"round"`, `"tear"`) where two bends meet and its `corner_size` (0: `2 T`); the
-/// `miter_gap` between two flanges meeting at a corner (0: `T / 10`). Immutable.
+/// `miter_gap` between two flanges meeting at a corner (0: `T / 10`); the `bend_table` (a
+/// `CadaclysmBendTable`, `null` by default; `with_bend_table` sets it) at whose allowance,
+/// deduction or K-factor `CadaclysmSolid.flat_pattern` lays each bend instead of `k_factor`.
+/// `gauge` reads a rule from a gauge table. Immutable.
 ///
 /// ```gdscript
 /// var rule := CadaclysmSheetRule.create(1.0)
@@ -14622,6 +18214,9 @@ pub struct CadaclysmSheetRule {
     /// The gap between two flanges meeting at a corner; 0 for a tenth of the thickness.
     #[var(get = get_miter_gap, no_set)]
     miter_gap: PhantomVar<f64>,
+    /// The `CadaclysmBendTable` the flat pattern lays the bends at; `null` for none.
+    #[var(get = get_bend_table, no_set)]
+    bend_table: PhantomVar<Variant>,
 }
 
 impl CadaclysmSheetRule {
@@ -14637,6 +18232,7 @@ impl CadaclysmSheetRule {
             corner: PhantomVar::default(),
             corner_size: PhantomVar::default(),
             miter_gap: PhantomVar::default(),
+            bend_table: PhantomVar::default(),
         })
     }
 
@@ -14713,7 +18309,29 @@ impl CadaclysmSheetRule {
             corner,
             corner_size,
             miter_gap,
+            bend_table: None,
         }))
+    }
+
+    /// The rule for gauge `gauge` of `table` (a built-in material, `"steel"`, `"stainless"` or
+    /// `"aluminium"`, or a `CadaclysmGaugeTable`'s CSV or JSON text): its thickness, bend radius
+    /// and K-factor, the rest the defaults. `null` (`gauge_count: ...`, `gauge_rule: ...`) for a
+    /// table that does not read and a gauge it does not list.
+    #[func]
+    fn gauge(table: GString, gauge: GString) -> Option<Gd<CadaclysmSheetRule>> {
+        ok(bs::SheetRule::gauge(&table.to_string(), &gauge.to_string())).map(CadaclysmSheetRule::wrap)
+    }
+
+    /// A copy of this rule laying the bends at `table`'s values (a `CadaclysmBendTable`; `null`:
+    /// none, back to the K-factor).
+    #[func]
+    fn with_bend_table(&self, table: Option<Gd<CadaclysmBendTable>>) -> Gd<CadaclysmSheetRule> {
+        CadaclysmSheetRule::wrap(bs::SheetRule { bend_table: table.map(|t| t.bind().table.clone()), ..self.rule.clone() })
+    }
+
+    #[func]
+    fn get_bend_table(&self) -> Variant {
+        self.rule.bend_table.clone().map_or_else(Variant::nil, |t| CadaclysmBendTable::wrap(t).to_variant())
     }
 
     #[func]
@@ -14759,6 +18377,148 @@ impl CadaclysmSheetRule {
     #[func]
     fn get_miter_gap(&self) -> f64 {
         self.rule.miter_gap
+    }
+}
+
+/// A bend table's and a bend override's kinds, by their C code.
+const BEND_KINDS: [&str; 3] = ["allowance", "deduction", "k_factor"];
+
+fn bend_kind_word(kind: bs::BendKind) -> &'static str {
+    kind.name()
+}
+
+/// A bend table (CSV or JSON text, `CadaclysmBendTable.create`): a bend's allowance, deduction
+/// or K-factor by sheet thickness, inner radius and bend angle, interpolated linearly between the
+/// rows. CSV: a header row of `thickness`, `radius`, `angle` (radians; or `angle_deg` in degrees;
+/// optional in a K-factor table) and one value column named `allowance`, `deduction` or
+/// `k_factor`, then a row per entry. JSON: `{"kind": "deduction", "rows": [...]}`. Set it on a
+/// rule (`CadaclysmSheetRule.with_bend_table`) or pass it to `CadaclysmSolid.flat_pattern_with`
+/// and the flat lays each bend at the table's value. Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmBendTable {
+    table: bs::BendTable,
+    /// The table's CSV or JSON text.
+    #[var(get = get_text, no_set)]
+    text: PhantomVar<GString>,
+    /// `"allowance"`, `"deduction"` or `"k_factor"`.
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+}
+
+impl CadaclysmBendTable {
+    fn wrap(table: bs::BendTable) -> Gd<CadaclysmBendTable> {
+        Gd::from_object(CadaclysmBendTable { table, text: PhantomVar::default(), kind: PhantomVar::default() })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmBendTable {
+    fn to_string(&self) -> GString {
+        gs(format!("BendTable({}, {:?})", bend_kind_word(self.table.kind()), self.table.text()))
+    }
+}
+
+#[godot_api]
+impl CadaclysmBendTable {
+    /// The bend table kinds, by their C code: `"allowance"`, `"deduction"`, `"k_factor"`.
+    #[func]
+    fn bend_kinds() -> PackedStringArray {
+        BEND_KINDS.iter().map(|k| gs(k)).collect()
+    }
+
+    /// The table `text` holds. `null` (`bend_table_kind: ...`) for text that does not read.
+    #[func]
+    fn create(text: GString) -> Option<Gd<CadaclysmBendTable>> {
+        ok(bs::BendTable::new(&text.to_string())).map(CadaclysmBendTable::wrap)
+    }
+
+    /// A table of `kind` (`"allowance"`, `"deduction"` or `"k_factor"`) from `rows`, four doubles
+    /// each in a row: thickness, radius, angle (radians), value. `null` (`bend_table_kind: ...`)
+    /// for a kind not one of those and rows not in fours.
+    #[func]
+    fn from_rows(kind: GString, rows: PackedFloat64Array) -> Option<Gd<CadaclysmBendTable>> {
+        let kind = match kind.to_string().parse::<bs::BendKind>() {
+            Ok(k) => k,
+            Err(e) => return fail(format!("bend_table_kind: {e}")),
+        };
+        if rows.len() % 4 != 0 {
+            return fail(format!("bend_table_kind: rows must be four doubles each, got {}", rows.len()));
+        }
+        let rows: Vec<[f64; 4]> = rows.as_slice().chunks_exact(4).map(|c| [c[0], c[1], c[2], c[3]]).collect();
+        ok(bs::BendTable::from_rows(kind, &rows)).map(CadaclysmBendTable::wrap)
+    }
+
+    /// What the table gives a bend turned `angle` (radians) at inner `radius` in sheet `thickness`
+    /// thick: three doubles, the allowance, the deduction and the K-factor. Past what the table
+    /// lists, an empty array with the reason (`bend_table_lookup: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn lookup(&self, thickness: f64, radius: f64, angle: f64) -> PackedFloat64Array {
+        ok(self.table.lookup(thickness, radius, angle)).map(|v| PackedFloat64Array::from(&v[..])).unwrap_or_default()
+    }
+
+    #[func]
+    fn get_text(&self) -> GString {
+        gs(self.table.text())
+    }
+
+    #[func]
+    fn get_kind(&self) -> GString {
+        gs(bend_kind_word(self.table.kind()))
+    }
+}
+
+/// A material's gauge table (`CadaclysmGaugeTable.create`): a built-in material (`"steel"`:
+/// Manufacturers' Standard Gauge, bend radius `T`, K 0.44; `"stainless"`: US Standard, `T`,
+/// 0.45; `"aluminium"`: Brown & Sharpe, `1.5 T`, 0.43; gauges 3 to 30 in millimetres) or CSV
+/// (`gauge`, `thickness`, optional `bend_radius`, `k_factor`) or JSON
+/// (`{"material": ..., "gauges": [...]}`) text. Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmGaugeTable {
+    gauges: bs::GaugeTable,
+    /// The material name or the table's text, as given.
+    #[var(get = get_table, no_set)]
+    table: PhantomVar<GString>,
+    /// The gauges, in the table's order.
+    #[var(get = get_names, no_set)]
+    names: PhantomVar<PackedStringArray>,
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmGaugeTable {
+    fn to_string(&self) -> GString {
+        gs(format!("GaugeTable({:?})", self.gauges.table()))
+    }
+}
+
+#[godot_api]
+impl CadaclysmGaugeTable {
+    /// The table `table` names or holds, its gauges read. `null` (`gauge_count: ...`) for one
+    /// that does not read.
+    #[func]
+    fn create(table: GString) -> Option<Gd<CadaclysmGaugeTable>> {
+        ok(bs::GaugeTable::new(&table.to_string()))
+            .map(|gauges| Gd::from_object(CadaclysmGaugeTable { gauges, table: PhantomVar::default(), names: PhantomVar::default() }))
+    }
+
+    /// The rule for gauge `gauge` (`"16"`, `"16ga"` and `"16 gauge"` alike): its thickness, bend
+    /// radius and K-factor, the rest the defaults. `null` (`gauge_rule: ...`) for a gauge the
+    /// table does not list.
+    #[func]
+    fn rule(&self, gauge: GString) -> Option<Gd<CadaclysmSheetRule>> {
+        ok(self.gauges.rule(&gauge.to_string())).map(CadaclysmSheetRule::wrap)
+    }
+
+    #[func]
+    fn get_table(&self) -> GString {
+        gs(self.gauges.table())
+    }
+
+    #[func]
+    fn get_names(&self) -> PackedStringArray {
+        self.gauges.names().iter().map(gs).collect()
     }
 }
 
@@ -15065,9 +18825,91 @@ impl CadaclysmBend {
     }
 }
 
+/// A formed feature of a flat pattern (`CadaclysmFlatPattern.forms`): its `kind` (`"louvre"`,
+/// `"dimple"`, `"emboss"`, `"lance"`, `"rib"`, `"gusset"` (`CadaclysmSolid.sheet_gusset`) or
+/// `"punch"` (`CadaclysmSolid.sheet_punch`)), its `centre` (two doubles) and its footprint
+/// seen from the flat's top (`outline`, a closed ring as x, y doubles in a row, the first point
+/// not repeated), in the flat's plane; `lanced` where the press cuts the sheet (louvres and
+/// lances). Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmFlatForm {
+    value: bs::FlatForm,
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    #[var(get = get_centre, no_set)]
+    centre: PhantomVar<PackedFloat64Array>,
+    #[var(get = get_outline, no_set)]
+    outline: PhantomVar<PackedFloat64Array>,
+    #[var(get = get_lanced, no_set)]
+    lanced: PhantomVar<bool>,
+}
+
+impl CadaclysmFlatForm {
+    fn wrap(value: bs::FlatForm) -> Gd<CadaclysmFlatForm> {
+        Gd::from_object(CadaclysmFlatForm {
+            value,
+            kind: PhantomVar::default(),
+            centre: PhantomVar::default(),
+            outline: PhantomVar::default(),
+            lanced: PhantomVar::default(),
+        })
+    }
+
+    fn kind_word(kind: bs::FormKind) -> &'static str {
+        match kind {
+            bs::FormKind::Louvre => "louvre",
+            bs::FormKind::Dimple => "dimple",
+            bs::FormKind::Emboss => "emboss",
+            bs::FormKind::Lance => "lance",
+            bs::FormKind::Rib => "rib",
+            bs::FormKind::Gusset => "gusset",
+            bs::FormKind::Punch => "punch",
+        }
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmFlatForm {
+    fn to_string(&self) -> GString {
+        let v = &self.value;
+        gs(format!(
+            "FlatForm({}, centre={:?}, {} points, lanced={})",
+            Self::kind_word(v.kind),
+            v.centre,
+            v.outline.len(),
+            v.lanced
+        ))
+    }
+}
+
+#[godot_api]
+impl CadaclysmFlatForm {
+    #[func]
+    fn get_kind(&self) -> GString {
+        gs(Self::kind_word(self.value.kind))
+    }
+
+    #[func]
+    fn get_centre(&self) -> PackedFloat64Array {
+        self.value.centre.iter().copied().collect()
+    }
+
+    #[func]
+    fn get_outline(&self) -> PackedFloat64Array {
+        self.value.outline.iter().flatten().copied().collect()
+    }
+
+    #[func]
+    fn get_lanced(&self) -> bool {
+        self.value.lanced
+    }
+}
+
 /// A sheet body laid flat (`CadaclysmSolid.flat_pattern`): its flat `body`, its outline
 /// (`profile`) in its `frame`, the bend zones as drawn (`bends`, `CadaclysmFlatBend`s) and the
-/// part's bends as `CadaclysmSolid.fold_flat` takes them back (`fold_bends`, `CadaclysmBend`s).
+/// part's bends as `CadaclysmSolid.fold_flat` takes them back (`fold_bends`, `CadaclysmBend`s) and the
+/// formed features (`forms`, `CadaclysmFlatForm`s). `trim()` trims it for the blank.
 /// `dxf()` writes it for a cutter; `CadaclysmPage.add_flat_pattern` places it on a drawing.
 /// Immutable; `close()` frees it, as the last reference going does (the frame and the bends,
 /// read when it was made, stay).
@@ -15078,6 +18920,7 @@ pub struct CadaclysmFlatPattern {
     frame_value: bs::Frame,
     bend_rows: Vec<bs::FlatBend>,
     fold_rows: Vec<bs::Bend>,
+    form_rows: Vec<bs::FlatForm>,
     /// The flat body, a new `CadaclysmSolid` each read: the outline extruded the thickness down
     /// from the frame. `null` once closed.
     #[var(get = get_body, no_set)]
@@ -15095,6 +18938,10 @@ pub struct CadaclysmFlatPattern {
     /// The part's bends as `CadaclysmSolid.fold_flat` takes them.
     #[var(get = get_fold_bends, no_set)]
     fold_bends: PhantomVar<Array<Gd<CadaclysmBend>>>,
+    /// The formed features (`CadaclysmSolid.sheet_form`, `sheet_gusset`, `sheet_punch`) the flat
+    /// draws, each with its footprint. `formed_body()` leaves them standing on the blank.
+    #[var(get = get_forms, no_set)]
+    forms: PhantomVar<Array<Gd<CadaclysmFlatForm>>>,
     /// Whether `close` has freed it.
     #[var(get = get_closed, no_set)]
     closed: PhantomVar<bool>,
@@ -15106,12 +18953,14 @@ impl CadaclysmFlatPattern {
             frame_value: flat.frame(),
             bend_rows: flat.bends().to_vec(),
             fold_rows: flat.fold_bends().to_vec(),
+            form_rows: flat.forms().to_vec(),
             flat: Some(flat),
             body: PhantomVar::default(),
             profile: PhantomVar::default(),
             frame: PhantomVar::default(),
             bends: PhantomVar::default(),
             fold_bends: PhantomVar::default(),
+            forms: PhantomVar::default(),
             closed: PhantomVar::default(),
         })
     }
@@ -15162,6 +19011,50 @@ impl CadaclysmFlatPattern {
     }
 
     #[func]
+    fn get_forms(&self) -> Array<Gd<CadaclysmFlatForm>> {
+        self.form_rows.iter().cloned().map(CadaclysmFlatForm::wrap).collect()
+    }
+
+    /// The flat blank with formed features left standing, for a form that is not flattened, as a
+    /// new `CadaclysmSolid`: `forms` (ints) indices into `forms` (empty, the default: every form
+    /// but the gussets). `body` stays the plain blank. `null` (`flat_pattern_formed_body: ...`)
+    /// for an index out of range and a gusset, which crosses a bend and cannot stand on the flat.
+    #[func]
+    fn formed_body(
+        &self,
+        #[opt(default = &PackedInt64Array::new())] forms: PackedInt64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let forms: Vec<u32> = forms.as_slice().iter().map(|&f| index(f, "flat_pattern_formed_body: forms")).collect::<Option<_>>()?;
+        self.held().and_then(|f| ok(f.formed_body(&forms, Some(tolerance)))).map(CadaclysmSolid::wrap)
+    }
+
+    /// The flat trimmed for the blank, as a new `CadaclysmFlatPattern`: a corner `relief`
+    /// (`"none"`, `"square"`, `"round"`, `"tear"`; `relief_size` across, 0 the rule's corner size)
+    /// wherever two bend zones end at a corner, and every convex corner between two straight
+    /// sides off the bend zones broken by `corner_break` (`"none"`, `"fillet"`, `"chamfer"`;
+    /// `break_size` the radius or the leg). The bends, the forms and the folded part are kept.
+    /// `null` (`flat_pattern_trim: ...`) for a word not one of those and a size not positive.
+    #[func]
+    fn trim(
+        &self,
+        #[opt(default = "round")] relief: GString,
+        #[opt(default = 0.0)] relief_size: f64,
+        #[opt(default = "none")] corner_break: GString,
+        #[opt(default = 0.0)] break_size: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmFlatPattern>> {
+        let relief = match relief.to_string().parse::<bs::CornerRelief>() {
+            Ok(r) => r,
+            Err(e) => return fail(format!("flat_pattern_trim: {e}")),
+        };
+        let corner_break = ok(corner_break.to_string().parse::<bs::CornerBreak>())?;
+        self.held()
+            .and_then(|f| ok(f.trim(relief, relief_size, corner_break, break_size, Some(tolerance))))
+            .map(CadaclysmFlatPattern::wrap)
+    }
+
+    #[func]
     fn get_closed(&self) -> bool {
         self.flat.is_none()
     }
@@ -15171,8 +19064,9 @@ impl CadaclysmFlatPattern {
     /// (green) or `BEND_DOWN` (red); `extents` adds the zones' edges on `BEND_EXTENT`, `table` a
     /// ruled table of the bends on `BEND_TABLE`, `labels` a label on each line, `notes` a bend note
     /// under each on `BEND_NOTE`, `dimensions` the overall width and height on `DIMENSION`,
-    /// `folded` the folded part's front view beside the flat on `FOLDED` / `FOLDED_HIDDEN`. `""`
-    /// with the reason in `Cadaclysm.last_error()` on a failure.
+    /// `folded` the folded part's front view beside the flat on `FOLDED` / `FOLDED_HIDDEN`. Every
+    /// formed feature's footprint is on `FORM` (`FORM_LANCE` where the press cuts), labelled with
+    /// `labels`. `""` with the reason in `Cadaclysm.last_error()` on a failure.
     #[func]
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     fn dxf(
@@ -16062,8 +19956,9 @@ impl CadaclysmDeviation {
 
 /// How well an N-sided patch meets (`CadaclysmSolid.patch_report`): `faces` sub-patches, the
 /// worst `boundary` `CadaclysmContinuity` against the neighbours, the worst `internal` across
-/// the patch's own spokes, and `corner_angle` (radians), what no patch can meet at a corner of
-/// the hole.
+/// the patch's own spokes, `corner_angle` (radians), what no patch can meet at a corner of
+/// the hole, and `guides`, the largest distance from the guides to the patch
+/// (`CadaclysmSolid.n_sided_patch_guided`; 0 for a patch with none).
 #[derive(GodotClass)]
 #[class(no_init, base = RefCounted)]
 pub struct CadaclysmPatchReport {
@@ -16080,6 +19975,9 @@ pub struct CadaclysmPatchReport {
     /// The largest angle, in radians, a corner of the hole leaves no patch able to meet.
     #[var(get = get_corner_angle, no_set)]
     corner_angle: PhantomVar<f64>,
+    /// The largest distance from the guides to the patch; 0 for a patch with none.
+    #[var(get = get_guides, no_set)]
+    guides: PhantomVar<f64>,
 }
 
 impl CadaclysmPatchReport {
@@ -16090,6 +19988,7 @@ impl CadaclysmPatchReport {
             boundary: PhantomVar::default(),
             internal: PhantomVar::default(),
             corner_angle: PhantomVar::default(),
+            guides: PhantomVar::default(),
         })
     }
 }
@@ -16127,7 +20026,544 @@ impl CadaclysmPatchReport {
     fn get_corner_angle(&self) -> f64 {
         self.value.corner_angle
     }
+
+    /// The largest distance from the guides to the patch; 0 for a patch with none.
+    #[func]
+    fn get_guides(&self) -> f64 {
+        self.value.guides
+    }
 }
+
+/// The least and greatest of one figure over a face, and where each is (each `*_at` three doubles).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmValueRange {
+    value: bs::ValueRange,
+    /// The least.
+    #[var(get = get_min, no_set)]
+    min: PhantomVar<f64>,
+    /// The greatest.
+    #[var(get = get_max, no_set)]
+    max: PhantomVar<f64>,
+    /// Where the least is, three doubles.
+    #[var(get = get_min_at, no_set)]
+    min_at: PhantomVar<PackedFloat64Array>,
+    /// Where the greatest is, three doubles.
+    #[var(get = get_max_at, no_set)]
+    max_at: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmValueRange {
+    fn wrap(value: bs::ValueRange) -> Gd<CadaclysmValueRange> {
+        Gd::from_object(CadaclysmValueRange {
+            value,
+            min: PhantomVar::default(),
+            max: PhantomVar::default(),
+            min_at: PhantomVar::default(),
+            max_at: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmValueRange {
+    fn to_string(&self) -> GString {
+        gs(format!("ValueRange(min={}, max={})", self.value.min, self.value.max))
+    }
+}
+
+#[godot_api]
+impl CadaclysmValueRange {
+    /// The least.
+    #[func]
+    fn get_min(&self) -> f64 {
+        self.value.min
+    }
+
+    /// The greatest.
+    #[func]
+    fn get_max(&self) -> f64 {
+        self.value.max
+    }
+
+    /// Where the least is, three doubles.
+    #[func]
+    fn get_min_at(&self) -> PackedFloat64Array {
+        doubles(&self.value.min_at)
+    }
+
+    /// Where the greatest is, three doubles.
+    #[func]
+    fn get_max_at(&self) -> PackedFloat64Array {
+        doubles(&self.value.max_at)
+    }
+}
+
+/// A face's bending at one point (`CadaclysmSolid.face_curvature_at`), signed about its outward
+/// normal -- positive bending away from it, as a ball's outside does: the face's `point` and its
+/// surface parameters `uv`, the outward unit `normal`, the larger and smaller principal
+/// curvatures `max` and `min` (1/length) and their unit directions, `gaussian` (`max * min`) and
+/// `mean` (`(max + min) / 2`). Points and directions are three doubles, `uv` two.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmFaceCurvature {
+    value: bs::FaceCurvature,
+    /// The face's point, three doubles.
+    #[var(get = get_point, no_set)]
+    point: PhantomVar<PackedFloat64Array>,
+    /// Its surface parameters, two doubles.
+    #[var(get = get_uv, no_set)]
+    uv: PhantomVar<PackedFloat64Array>,
+    /// The outward unit normal, three doubles.
+    #[var(get = get_normal, no_set)]
+    normal: PhantomVar<PackedFloat64Array>,
+    /// The larger principal curvature.
+    #[var(get = get_max, no_set)]
+    max: PhantomVar<f64>,
+    /// The smaller principal curvature.
+    #[var(get = get_min, no_set)]
+    min: PhantomVar<f64>,
+    /// The unit direction of `max`, three doubles.
+    #[var(get = get_max_direction, no_set)]
+    max_direction: PhantomVar<PackedFloat64Array>,
+    /// The unit direction of `min`, three doubles.
+    #[var(get = get_min_direction, no_set)]
+    min_direction: PhantomVar<PackedFloat64Array>,
+    /// `max * min`.
+    #[var(get = get_gaussian, no_set)]
+    gaussian: PhantomVar<f64>,
+    /// `(max + min) / 2`.
+    #[var(get = get_mean, no_set)]
+    mean: PhantomVar<f64>,
+}
+
+impl CadaclysmFaceCurvature {
+    fn wrap(value: bs::FaceCurvature) -> Gd<CadaclysmFaceCurvature> {
+        Gd::from_object(CadaclysmFaceCurvature {
+            value,
+            point: PhantomVar::default(),
+            uv: PhantomVar::default(),
+            normal: PhantomVar::default(),
+            max: PhantomVar::default(),
+            min: PhantomVar::default(),
+            max_direction: PhantomVar::default(),
+            min_direction: PhantomVar::default(),
+            gaussian: PhantomVar::default(),
+            mean: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmFaceCurvature {
+    fn to_string(&self) -> GString {
+        gs(format!("FaceCurvature(max={}, min={})", self.value.max, self.value.min))
+    }
+}
+
+#[godot_api]
+impl CadaclysmFaceCurvature {
+    /// The face's point, three doubles.
+    #[func]
+    fn get_point(&self) -> PackedFloat64Array {
+        doubles(&self.value.point)
+    }
+
+    /// Its surface parameters, two doubles.
+    #[func]
+    fn get_uv(&self) -> PackedFloat64Array {
+        doubles(&self.value.uv)
+    }
+
+    /// The outward unit normal, three doubles.
+    #[func]
+    fn get_normal(&self) -> PackedFloat64Array {
+        doubles(&self.value.normal)
+    }
+
+    /// The larger principal curvature.
+    #[func]
+    fn get_max(&self) -> f64 {
+        self.value.max
+    }
+
+    /// The smaller principal curvature.
+    #[func]
+    fn get_min(&self) -> f64 {
+        self.value.min
+    }
+
+    /// The unit direction of `max`, three doubles.
+    #[func]
+    fn get_max_direction(&self) -> PackedFloat64Array {
+        doubles(&self.value.max_direction)
+    }
+
+    /// The unit direction of `min`, three doubles.
+    #[func]
+    fn get_min_direction(&self) -> PackedFloat64Array {
+        doubles(&self.value.min_direction)
+    }
+
+    /// `max * min`.
+    #[func]
+    fn get_gaussian(&self) -> f64 {
+        self.value.gaussian
+    }
+
+    /// `(max + min) / 2`.
+    #[func]
+    fn get_mean(&self) -> f64 {
+        self.value.mean
+    }
+}
+
+/// A face's curvature over all of it (`CadaclysmSolid.face_curvature_map`; Fusion's curvature
+/// map): how many `samples` inside its trims were read, the `CadaclysmValueRange` of the
+/// `gaussian`, `mean`, larger (`max`) and smaller (`min`) principal curvature over them, and the
+/// smallest `radius` of curvature (`INF` for a flat face) and where it is (`radius_at`, three
+/// doubles).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmFaceCurvatureMap {
+    value: bs::FaceCurvatureMap,
+    /// How many samples inside the trims were read.
+    #[var(get = get_samples, no_set)]
+    samples: PhantomVar<i64>,
+    /// The range of the Gaussian curvature.
+    #[var(get = get_gaussian, no_set)]
+    gaussian: PhantomVar<Gd<CadaclysmValueRange>>,
+    /// The range of the mean curvature.
+    #[var(get = get_mean, no_set)]
+    mean: PhantomVar<Gd<CadaclysmValueRange>>,
+    /// The range of the larger principal curvature.
+    #[var(get = get_max, no_set)]
+    max: PhantomVar<Gd<CadaclysmValueRange>>,
+    /// The range of the smaller principal curvature.
+    #[var(get = get_min, no_set)]
+    min: PhantomVar<Gd<CadaclysmValueRange>>,
+    /// The smallest radius of curvature, `INF` for a flat face.
+    #[var(get = get_radius, no_set)]
+    radius: PhantomVar<f64>,
+    /// Where it is, three doubles.
+    #[var(get = get_radius_at, no_set)]
+    radius_at: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmFaceCurvatureMap {
+    fn wrap(value: bs::FaceCurvatureMap) -> Gd<CadaclysmFaceCurvatureMap> {
+        Gd::from_object(CadaclysmFaceCurvatureMap {
+            value,
+            samples: PhantomVar::default(),
+            gaussian: PhantomVar::default(),
+            mean: PhantomVar::default(),
+            max: PhantomVar::default(),
+            min: PhantomVar::default(),
+            radius: PhantomVar::default(),
+            radius_at: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmFaceCurvatureMap {
+    fn to_string(&self) -> GString {
+        gs(format!("FaceCurvatureMap(samples={}, radius={})", self.value.samples, self.value.radius))
+    }
+}
+
+#[godot_api]
+impl CadaclysmFaceCurvatureMap {
+    /// How many samples inside the trims were read.
+    #[func]
+    fn get_samples(&self) -> i64 {
+        self.value.samples.into()
+    }
+
+    /// The range of the Gaussian curvature.
+    #[func]
+    fn get_gaussian(&self) -> Gd<CadaclysmValueRange> {
+        CadaclysmValueRange::wrap(self.value.gaussian)
+    }
+
+    /// The range of the mean curvature.
+    #[func]
+    fn get_mean(&self) -> Gd<CadaclysmValueRange> {
+        CadaclysmValueRange::wrap(self.value.mean)
+    }
+
+    /// The range of the larger principal curvature.
+    #[func]
+    fn get_max(&self) -> Gd<CadaclysmValueRange> {
+        CadaclysmValueRange::wrap(self.value.max)
+    }
+
+    /// The range of the smaller principal curvature.
+    #[func]
+    fn get_min(&self) -> Gd<CadaclysmValueRange> {
+        CadaclysmValueRange::wrap(self.value.min)
+    }
+
+    /// The smallest radius of curvature, `INF` for a flat face.
+    #[func]
+    fn get_radius(&self) -> f64 {
+        self.value.radius
+    }
+
+    /// Where it is, three doubles.
+    #[func]
+    fn get_radius_at(&self) -> PackedFloat64Array {
+        doubles(&self.value.radius_at)
+    }
+}
+
+/// A face's slope against a direction (`CadaclysmSolid.face_slope`): how many `samples` were
+/// read and the `CadaclysmValueRange` of the `angle` in radians (0 to `PI`) between the face's
+/// outward normal and the direction -- 0 facing along it, `PI / 2` standing square to it.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmFaceSlope {
+    value: bs::FaceSlope,
+    /// How many samples were read.
+    #[var(get = get_samples, no_set)]
+    samples: PhantomVar<i64>,
+    /// The range of the angle, in radians.
+    #[var(get = get_angle, no_set)]
+    angle: PhantomVar<Gd<CadaclysmValueRange>>,
+}
+
+impl CadaclysmFaceSlope {
+    fn wrap(value: bs::FaceSlope) -> Gd<CadaclysmFaceSlope> {
+        Gd::from_object(CadaclysmFaceSlope {
+            value,
+            samples: PhantomVar::default(),
+            angle: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmFaceSlope {
+    fn to_string(&self) -> GString {
+        gs(format!("FaceSlope(samples={})", self.value.samples))
+    }
+}
+
+#[godot_api]
+impl CadaclysmFaceSlope {
+    /// How many samples were read.
+    #[func]
+    fn get_samples(&self) -> i64 {
+        self.value.samples.into()
+    }
+
+    /// The range of the angle, in radians.
+    #[func]
+    fn get_angle(&self) -> Gd<CadaclysmValueRange> {
+        CadaclysmValueRange::wrap(self.value.angle)
+    }
+}
+
+/// How far points or another face stand off a face (`CadaclysmSolid.points_deviation`,
+/// `CadaclysmSolid.faces_deviation`; apart from the profiles' `CadaclysmDeviation`), each measured to its nearest point of the trimmed face and signed by
+/// the face's outward normal (positive outside): `count` measured and `within` the tolerance,
+/// the largest distance `max` and where (`max_at`), the `mean` and `rms` distance, the most
+/// negative (`low`) and most positive (`high`) signed one, and between two faces the largest
+/// `angle` (radians) between their normals and where (`angle_at`; 0 for points). Points are
+/// three doubles.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmFaceDeviation {
+    value: bs::FaceDeviation,
+    /// How many were measured.
+    #[var(get = get_count, no_set)]
+    count: PhantomVar<i64>,
+    /// How many were within the tolerance.
+    #[var(get = get_within, no_set)]
+    within: PhantomVar<i64>,
+    /// The largest distance.
+    #[var(get = get_max, no_set)]
+    max: PhantomVar<f64>,
+    /// Where it is, three doubles.
+    #[var(get = get_max_at, no_set)]
+    max_at: PhantomVar<PackedFloat64Array>,
+    /// The mean distance.
+    #[var(get = get_mean, no_set)]
+    mean: PhantomVar<f64>,
+    /// The root-mean-square distance.
+    #[var(get = get_rms, no_set)]
+    rms: PhantomVar<f64>,
+    /// The most negative signed distance.
+    #[var(get = get_low, no_set)]
+    low: PhantomVar<f64>,
+    /// The most positive signed distance.
+    #[var(get = get_high, no_set)]
+    high: PhantomVar<f64>,
+    /// Between two faces, the largest angle between their normals, in radians.
+    #[var(get = get_angle, no_set)]
+    angle: PhantomVar<f64>,
+    /// Where it is, three doubles.
+    #[var(get = get_angle_at, no_set)]
+    angle_at: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmFaceDeviation {
+    fn wrap(value: bs::FaceDeviation) -> Gd<CadaclysmFaceDeviation> {
+        Gd::from_object(CadaclysmFaceDeviation {
+            value,
+            count: PhantomVar::default(),
+            within: PhantomVar::default(),
+            max: PhantomVar::default(),
+            max_at: PhantomVar::default(),
+            mean: PhantomVar::default(),
+            rms: PhantomVar::default(),
+            low: PhantomVar::default(),
+            high: PhantomVar::default(),
+            angle: PhantomVar::default(),
+            angle_at: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmFaceDeviation {
+    fn to_string(&self) -> GString {
+        gs(format!("FaceDeviation(count={}, max={})", self.value.count, self.value.max))
+    }
+}
+
+#[godot_api]
+impl CadaclysmFaceDeviation {
+    /// How many were measured.
+    #[func]
+    fn get_count(&self) -> i64 {
+        self.value.count.into()
+    }
+
+    /// How many were within the tolerance.
+    #[func]
+    fn get_within(&self) -> i64 {
+        self.value.within.into()
+    }
+
+    /// The largest distance.
+    #[func]
+    fn get_max(&self) -> f64 {
+        self.value.max
+    }
+
+    /// Where it is, three doubles.
+    #[func]
+    fn get_max_at(&self) -> PackedFloat64Array {
+        doubles(&self.value.max_at)
+    }
+
+    /// The mean distance.
+    #[func]
+    fn get_mean(&self) -> f64 {
+        self.value.mean
+    }
+
+    /// The root-mean-square distance.
+    #[func]
+    fn get_rms(&self) -> f64 {
+        self.value.rms
+    }
+
+    /// The most negative signed distance.
+    #[func]
+    fn get_low(&self) -> f64 {
+        self.value.low
+    }
+
+    /// The most positive signed distance.
+    #[func]
+    fn get_high(&self) -> f64 {
+        self.value.high
+    }
+
+    /// Between two faces, the largest angle between their normals, in radians.
+    #[func]
+    fn get_angle(&self) -> f64 {
+        self.value.angle
+    }
+
+    /// Where it is, three doubles.
+    #[func]
+    fn get_angle_at(&self) -> PackedFloat64Array {
+        doubles(&self.value.angle_at)
+    }
+}
+
+/// A face's tangent plane at a point of one of its edges
+/// (`CadaclysmSolid.face_tangent_plane_at_edge`; Onshape's `evFaceTangentPlaneAtEdge`): the
+/// edge's `point`, the face's outward unit `normal`, the edge's unit `tangent` the way its curve
+/// runs, and the unit direction in the plane square to the edge `inward`, into the face -- each
+/// three doubles.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmEdgeTangentPlane {
+    value: bs::EdgeTangentPlane,
+    /// The edge's point, three doubles.
+    #[var(get = get_point, no_set)]
+    point: PhantomVar<PackedFloat64Array>,
+    /// The face's outward unit normal, three doubles.
+    #[var(get = get_normal, no_set)]
+    normal: PhantomVar<PackedFloat64Array>,
+    /// The edge's unit tangent, three doubles.
+    #[var(get = get_tangent, no_set)]
+    tangent: PhantomVar<PackedFloat64Array>,
+    /// The unit direction into the face, three doubles.
+    #[var(get = get_inward, no_set)]
+    inward: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmEdgeTangentPlane {
+    fn wrap(value: bs::EdgeTangentPlane) -> Gd<CadaclysmEdgeTangentPlane> {
+        Gd::from_object(CadaclysmEdgeTangentPlane {
+            value,
+            point: PhantomVar::default(),
+            normal: PhantomVar::default(),
+            tangent: PhantomVar::default(),
+            inward: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmEdgeTangentPlane {
+    fn to_string(&self) -> GString {
+        gs(format!("EdgeTangentPlane(normal={:?})", self.value.normal))
+    }
+}
+
+#[godot_api]
+impl CadaclysmEdgeTangentPlane {
+    /// The edge's point, three doubles.
+    #[func]
+    fn get_point(&self) -> PackedFloat64Array {
+        doubles(&self.value.point)
+    }
+
+    /// The face's outward unit normal, three doubles.
+    #[func]
+    fn get_normal(&self) -> PackedFloat64Array {
+        doubles(&self.value.normal)
+    }
+
+    /// The edge's unit tangent, three doubles.
+    #[func]
+    fn get_tangent(&self) -> PackedFloat64Array {
+        doubles(&self.value.tangent)
+    }
+
+    /// The unit direction into the face, three doubles.
+    #[func]
+    fn get_inward(&self) -> PackedFloat64Array {
+        doubles(&self.value.inward)
+    }
+}
+
 
 /// What `CadaclysmSolid.mirror_join` did: the `seams` on the plane, the faces `squared` to it and
 /// the furthest a control point `moved` doing it; the seam's worst `gap`, `angle` (radians) and
@@ -16358,17 +20794,19 @@ impl CadaclysmHoleReport {
 }
 
 /// One row of the thread size table (`CadaclysmBlacksmith.thread_sizes`, `thread_size`): its
-/// `family` (`"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"`, `"unf"`), `designation`
-/// (`"M10"`, `"M10x1.25"`, `"1/4-20 UNC"`), `size` (`"M10"`, `"1/4"`), and in millimetres the
-/// `major` diameter, the `pitch`, the basic `minor` diameter `D - 1.082532 P`, the
-/// `pitch_diameter` `D - 0.649519 P`, the `tap_drill` `D - P` (the ~75 % engagement rule, not a
-/// drill chart) and ISO 273's `clearance` holes by fit (a Dictionary `fine`, `medium`, `coarse`;
-/// empty for a UN row or a size ISO 273 has no row for).
+/// `family` (`"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"`, `"unf"`, and the tapered pipe
+/// threads `"npt"` and `"bspt"`), `designation` (`"M10"`, `"M10x1.25"`, `"1/4-20 UNC"`, `"1/2-14
+/// NPT"`, `"R1/2"`), `size` (`"M10"`, `"1/4"`), and in millimetres the `major` diameter (a pipe
+/// thread's at the small end of its gauge length), the `pitch`, the basic `minor` diameter `D -
+/// 5/4 H`, the `pitch_diameter` `D - 3/4 H`, the `tap_drill` `D - P` (the ~75 % engagement rule,
+/// not a drill chart) and the `clearance` holes by fit (a Dictionary `fine`, `medium`, `coarse`:
+/// ISO 273's for a metric row, the inch chart's close, normal and loose for a UN row; empty for a
+/// pipe thread or a size with no row).
 #[derive(GodotClass)]
 #[class(no_init, base = RefCounted)]
 pub struct CadaclysmThreadSize {
     value: bs::ThreadSize,
-    /// `"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"` or `"unf"`.
+    /// `"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"`, `"unf"`, `"npt"` or `"bspt"`.
     #[var(get = get_family, no_set)]
     family: PhantomVar<GString>,
     /// `"M10"`, `"M10x1.25"`, `"1/4-20 UNC"`, `"#10-32 UNF"`.
@@ -16392,7 +20830,7 @@ pub struct CadaclysmThreadSize {
     /// `D - P`: the ~75 % engagement rule, not a drill chart (M6 5.0, M10 8.5).
     #[var(get = get_tap_drill, no_set)]
     tap_drill: PhantomVar<f64>,
-    /// ISO 273's clearance holes by fit, `{"fine": .., "medium": .., "coarse": ..}`; empty for a UN row or a size ISO 273 has no row for.
+    /// The clearance holes by fit, `{"fine": .., "medium": .., "coarse": ..}`; empty for a pipe thread or a size with no row.
     #[var(get = get_clearance, no_set)]
     clearance: PhantomVar<VarDictionary>,
 }
@@ -16423,7 +20861,7 @@ impl IRefCounted for CadaclysmThreadSize {
 
 #[godot_api]
 impl CadaclysmThreadSize {
-    /// `"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"` or `"unf"`.
+    /// `"iso_metric_coarse"`, `"iso_metric_fine"`, `"unc"`, `"unf"`, `"npt"` or `"bspt"`.
     #[func]
     fn get_family(&self) -> GString {
         gs(match self.value.family {
@@ -16431,6 +20869,8 @@ impl CadaclysmThreadSize {
             bs::ThreadFamily::IsoMetricFine => "iso_metric_fine",
             bs::ThreadFamily::Unc => "unc",
             bs::ThreadFamily::Unf => "unf",
+            bs::ThreadFamily::Npt => "npt",
+            bs::ThreadFamily::Bspt => "bspt",
         })
     }
 
@@ -16476,7 +20916,7 @@ impl CadaclysmThreadSize {
         self.value.tap_drill
     }
 
-    /// ISO 273's clearance holes by fit, `{"fine": .., "medium": .., "coarse": ..}`; empty for a UN row or a size ISO 273 has no row for.
+    /// The clearance holes by fit, `{"fine": .., "medium": .., "coarse": ..}`; empty for a pipe thread or a size with no row.
     #[func]
     fn get_clearance(&self) -> VarDictionary {
         let mut d = VarDictionary::new();
@@ -16607,7 +21047,8 @@ impl CadaclysmThreadReport {
 
 /// A cosmetic thread as a face carries it (`CadaclysmSolid.cosmetic_thread`, or a tapped hole
 /// not modelled): the `designation` (`""` for an explicit form), `major`, `pitch`, the span's
-/// `length` and `offset`, and whether it is `internal`, `left_handed`, `reverse`.
+/// `length` and `offset`, whether it is `internal`, `left_handed`, `reverse`, its `starts` (1 for
+/// an ordinary thread) and its `taper` (the radius grown per unit along the span; 0 parallel).
 #[derive(GodotClass)]
 #[class(no_init, base = RefCounted)]
 pub struct CadaclysmThreadRecord {
@@ -16636,6 +21077,12 @@ pub struct CadaclysmThreadRecord {
     /// True where the span starts from the face's other end.
     #[var(get = get_reverse, no_set)]
     reverse: PhantomVar<bool>,
+    /// Threads side by side; 1 for an ordinary thread.
+    #[var(get = get_starts, no_set)]
+    starts: PhantomVar<i64>,
+    /// The radius grown per unit along the span; 0 parallel.
+    #[var(get = get_taper, no_set)]
+    taper: PhantomVar<f64>,
 }
 
 impl CadaclysmThreadRecord {
@@ -16650,6 +21097,8 @@ impl CadaclysmThreadRecord {
             internal: PhantomVar::default(),
             left_handed: PhantomVar::default(),
             reverse: PhantomVar::default(),
+            starts: PhantomVar::default(),
+            taper: PhantomVar::default(),
         })
     }
 }
@@ -16709,6 +21158,423 @@ impl CadaclysmThreadRecord {
     #[func]
     fn get_reverse(&self) -> bool {
         self.value.reverse
+    }
+
+    /// Threads side by side; 1 for an ordinary thread.
+    #[func]
+    fn get_starts(&self) -> i64 {
+        self.value.starts.into()
+    }
+
+    /// The radius grown per unit along the span; 0 parallel.
+    #[func]
+    fn get_taper(&self) -> f64 {
+        self.value.taper
+    }
+}
+
+/// A wrap's kind as GDScript reads it: `"exact"`, `"developed"`, `"projected"` or `"best_fit"`.
+fn wrap_kind(kind: bs::WrapKind) -> GString {
+    gs(match kind {
+        bs::WrapKind::Exact => "exact",
+        bs::WrapKind::Developed => "developed",
+        bs::WrapKind::Projected => "projected",
+        bs::WrapKind::BestFit => "best_fit",
+    })
+}
+
+/// What a wrap did (`CadaclysmSolid.wrap_curve`, `wrap_profiles`, `scribe`, `emboss_tool`): the
+/// map's `kind` (`"exact"` on planes, cylinders and cones; `"developed"` through a developable
+/// spline's grid; `"projected"`; `"best_fit"` on a face that is not developable), the refit's
+/// largest `deviation` from the true map, and how the map stretches lengths, wrapped over flat:
+/// `stretch` as `[min, max, mean]` (1 where exact).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmWrapReport {
+    value: bs::WrapReport,
+    /// `"exact"`, `"developed"`, `"projected"` or `"best_fit"`.
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    /// The refit's largest deviation from the true map.
+    #[var(get = get_deviation, no_set)]
+    deviation: PhantomVar<f64>,
+    /// Wrapped length over flat: `[min, max, mean]`.
+    #[var(get = get_stretch, no_set)]
+    stretch: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmWrapReport {
+    fn wrap(value: bs::WrapReport) -> Gd<CadaclysmWrapReport> {
+        Gd::from_object(CadaclysmWrapReport {
+            value,
+            kind: PhantomVar::default(),
+            deviation: PhantomVar::default(),
+            stretch: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmWrapReport {
+    fn to_string(&self) -> GString {
+        gs(format!("{:?}", self.value))
+    }
+}
+
+#[godot_api]
+impl CadaclysmWrapReport {
+    /// `"exact"`, `"developed"`, `"projected"` or `"best_fit"`.
+    #[func]
+    fn get_kind(&self) -> GString {
+        wrap_kind(self.value.kind)
+    }
+
+    /// The refit's largest deviation from the true map.
+    #[func]
+    fn get_deviation(&self) -> f64 {
+        self.value.deviation
+    }
+
+    /// Wrapped length over flat: `[min, max, mean]`.
+    #[func]
+    fn get_stretch(&self) -> PackedFloat64Array {
+        doubles(&self.value.stretch)
+    }
+}
+
+/// What `CadaclysmSolid.emboss` did: a `CadaclysmWrapReport`'s `kind`, `deviation` and `stretch`,
+/// and `faces_added`, the result's faces on no surface of the body.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmEmbossReport {
+    value: bs::EmbossReport,
+    /// `"exact"`, `"developed"`, `"projected"` or `"best_fit"`.
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    /// The refit's largest deviation from the true map.
+    #[var(get = get_deviation, no_set)]
+    deviation: PhantomVar<f64>,
+    /// Wrapped length over flat: `[min, max, mean]`.
+    #[var(get = get_stretch, no_set)]
+    stretch: PhantomVar<PackedFloat64Array>,
+    /// Faces of the result on no surface of the body.
+    #[var(get = get_faces_added, no_set)]
+    faces_added: PhantomVar<i64>,
+}
+
+impl CadaclysmEmbossReport {
+    fn wrap(value: bs::EmbossReport) -> Gd<CadaclysmEmbossReport> {
+        Gd::from_object(CadaclysmEmbossReport {
+            value,
+            kind: PhantomVar::default(),
+            deviation: PhantomVar::default(),
+            stretch: PhantomVar::default(),
+            faces_added: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmEmbossReport {
+    fn to_string(&self) -> GString {
+        gs(format!("{:?}", self.value))
+    }
+}
+
+#[godot_api]
+impl CadaclysmEmbossReport {
+    /// `"exact"`, `"developed"`, `"projected"` or `"best_fit"`.
+    #[func]
+    fn get_kind(&self) -> GString {
+        wrap_kind(self.value.kind)
+    }
+
+    /// The refit's largest deviation from the true map.
+    #[func]
+    fn get_deviation(&self) -> f64 {
+        self.value.deviation
+    }
+
+    /// Wrapped length over flat: `[min, max, mean]`.
+    #[func]
+    fn get_stretch(&self) -> PackedFloat64Array {
+        doubles(&self.value.stretch)
+    }
+
+    /// Faces of the result on no surface of the body.
+    #[func]
+    fn get_faces_added(&self) -> i64 {
+        self.value.faces_added.into()
+    }
+}
+
+/// What `CadaclysmSolid.indent` did: the `bulges` joined on the far side, the pieces `dropped`
+/// (the tool's way in) and the press `direction` used.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmIndentReport {
+    value: bs::IndentReport,
+    /// Bulges joined on the far side.
+    #[var(get = get_bulges, no_set)]
+    bulges: PhantomVar<i64>,
+    /// Pieces dropped: the tool's way in.
+    #[var(get = get_dropped, no_set)]
+    dropped: PhantomVar<i64>,
+    /// The press direction used.
+    #[var(get = get_direction, no_set)]
+    direction: PhantomVar<Vector3>,
+}
+
+impl CadaclysmIndentReport {
+    fn wrap(value: bs::IndentReport) -> Gd<CadaclysmIndentReport> {
+        Gd::from_object(CadaclysmIndentReport {
+            value,
+            bulges: PhantomVar::default(),
+            dropped: PhantomVar::default(),
+            direction: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmIndentReport {
+    fn to_string(&self) -> GString {
+        gs(format!("{:?}", self.value))
+    }
+}
+
+#[godot_api]
+impl CadaclysmIndentReport {
+    /// Bulges joined on the far side.
+    #[func]
+    fn get_bulges(&self) -> i64 {
+        self.value.bulges.into()
+    }
+
+    /// Pieces dropped: the tool's way in.
+    #[func]
+    fn get_dropped(&self) -> i64 {
+        self.value.dropped.into()
+    }
+
+    /// The press direction used.
+    #[func]
+    fn get_direction(&self) -> Vector3 {
+        vector3(self.value.direction)
+    }
+}
+
+/// What `CadaclysmSolid.hole_stack` did: the `holes` drilled, the `faces_added`, and each hole's
+/// far face along its axis (`exits`, one a point).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmStackReport {
+    value: bs::StackReport,
+    /// Holes drilled, one a point.
+    #[var(get = get_holes, no_set)]
+    holes: PhantomVar<i64>,
+    /// Faces of the result on no surface of the body.
+    #[var(get = get_faces_added, no_set)]
+    faces_added: PhantomVar<i64>,
+    /// Per hole, the distance along its axis to where it last leaves the material.
+    #[var(get = get_exits, no_set)]
+    exits: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmStackReport {
+    fn wrap(value: bs::StackReport) -> Gd<CadaclysmStackReport> {
+        Gd::from_object(CadaclysmStackReport {
+            value,
+            holes: PhantomVar::default(),
+            faces_added: PhantomVar::default(),
+            exits: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmStackReport {
+    fn to_string(&self) -> GString {
+        gs(format!("{:?}", self.value))
+    }
+}
+
+#[godot_api]
+impl CadaclysmStackReport {
+    /// Holes drilled, one a point.
+    #[func]
+    fn get_holes(&self) -> i64 {
+        self.value.holes.into()
+    }
+
+    /// Faces of the result on no surface of the body.
+    #[func]
+    fn get_faces_added(&self) -> i64 {
+        self.value.faces_added.into()
+    }
+
+    /// Per hole, the distance along its axis to where it last leaves the material.
+    #[func]
+    fn get_exits(&self) -> PackedFloat64Array {
+        doubles(&self.value.exits)
+    }
+}
+
+/// One element of `CadaclysmSolid.hole_stack`'s near or far stack. Build with `bore` (a
+/// counterbore, a clearance or plain bore), `countersink`, `taper` or `tapped`. Angles in radians;
+/// a `depth` of `NAN` (the near stack's last element only) runs on to the far stack or the hole's
+/// end. `numbers` are the C ABI's seven: kind, diameter, depth (NaN open), angle, thread row,
+/// thread length (NaN: the element's depth), thread flags.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmHoleElement {
+    element: bs::HoleElement,
+    /// The C ABI's seven numbers.
+    #[var(get = get_numbers, no_set)]
+    numbers: PhantomVar<PackedFloat64Array>,
+}
+
+impl CadaclysmHoleElement {
+    fn wrap(element: bs::HoleElement) -> Gd<CadaclysmHoleElement> {
+        Gd::from_object(CadaclysmHoleElement { element, numbers: PhantomVar::default() })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmHoleElement {
+    fn to_string(&self) -> GString {
+        gs(format!("{:?}", self.element))
+    }
+}
+
+#[godot_api]
+impl CadaclysmHoleElement {
+    /// A straight bore `diameter` across, `depth` deep (`NAN`: open).
+    #[func]
+    fn bore(diameter: f64, #[opt(default = f64::NAN)] depth: f64) -> Gd<CadaclysmHoleElement> {
+        Self::wrap(bs::HoleElement::bore(diameter, optional_number(depth)))
+    }
+
+    /// A cone of included `angle` (90 degrees by default) from `diameter` down to the next
+    /// element's diameter.
+    #[func]
+    fn countersink(diameter: f64, #[opt(default = 1.5707963267948966)] angle: f64) -> Gd<CadaclysmHoleElement> {
+        Self::wrap(bs::HoleElement::countersink(diameter, angle))
+    }
+
+    /// A cone from `diameter` narrowing by the half angle `angle` over `depth`.
+    #[func]
+    fn taper(diameter: f64, angle: f64, depth: f64) -> Gd<CadaclysmHoleElement> {
+        Self::wrap(bs::HoleElement::taper(diameter, angle, depth))
+    }
+
+    /// A tapped bore: `size` from the thread table (a pipe thread's -- `"1/8-27 NPT"` -- taps a
+    /// tapered bore with a tapered thread, its small end at the element's end), `depth` deep
+    /// (`NAN`: open), `diameter` 0 the tap drill, the thread `thread_length` long (`NAN`: the
+    /// element's depth), `left_handed`, `starts` (1 to 255) and `modelled` (false: the bore
+    /// alone). `null`, the reason (`hole_stack: ...`) in `Cadaclysm.last_error()`, for a size not
+    /// in the table or a count of starts out of range.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn tapped(
+        size: GString,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = 0.0)] diameter: f64,
+        #[opt(default = f64::NAN)] thread_length: f64,
+        #[opt(default = false)] left_handed: bool,
+        #[opt(default = 1)] starts: i64,
+        #[opt(default = true)] modelled: bool,
+    ) -> Option<Gd<CadaclysmHoleElement>> {
+        let starts = thread_starts(starts, "hole_stack")?;
+        let options = bs::TappedOptions { diameter, thread_length: optional_number(thread_length), left_handed, starts, modelled };
+        ok(bs::HoleElement::tapped(&size.to_string(), optional_number(depth), &options)).map(Self::wrap)
+    }
+
+    /// The C ABI's seven numbers.
+    #[func]
+    fn get_numbers(&self) -> PackedFloat64Array {
+        doubles(&self.element.numbers)
+    }
+}
+
+/// A thread's `starts` from GDScript's `int`, refused (as the library words it) out of 1 to 255.
+fn thread_starts(starts: i64, call: &str) -> Option<u32> {
+    match u32::try_from(starts) {
+        Ok(n @ 1..=255) => Some(n),
+        _ => fail(format!("{call}: starts {starts} is not a whole number from 1 to 255")),
+    }
+}
+
+/// A wrap's mapping: no plane (empty) is the length-true mapping, an optional `anchor`; a plane
+/// (twelve numbers, a `CadaclysmFrame`'s `raw`) the projected one, an optional `direction`.
+fn wrap_options(
+    anchor: &PackedFloat64Array,
+    plane: &PackedFloat64Array,
+    direction: &PackedFloat64Array,
+    tolerance: f64,
+    call: &str,
+) -> Option<bs::WrapOptions> {
+    Some(bs::WrapOptions {
+        anchor: optional_v3(anchor, &format!("{call}: anchor"))?,
+        plane: optional_frame(plane, &format!("{call}: plane"))?,
+        direction: optional_v3(direction, &format!("{call}: direction"))?,
+        tolerance: Some(tolerance),
+    })
+}
+
+/// The wrap and hole stack calls' shared argument handling.
+impl CadaclysmSolid {
+    /// `emboss` and `emboss_tool`'s shared call: the profiles bound, the mapping read.
+    #[allow(clippy::too_many_arguments)]
+    fn embossed<R>(
+        &self,
+        call: &str,
+        face: &Variant,
+        profiles: &AnyArray,
+        anchor: &PackedFloat64Array,
+        plane: &PackedFloat64Array,
+        direction: &PackedFloat64Array,
+        tolerance: f64,
+        f: impl FnOnce(&bs::Solid, bs::FaceId, &[&bs::Profile], &bs::WrapOptions) -> sdk::Result<R>,
+    ) -> Option<R> {
+        let face = face_id(face, call)?;
+        let options = wrap_options(anchor, plane, direction, tolerance, call)?;
+        let list = object_list::<CadaclysmProfile>(profiles, &format!("{call}: profiles"))?;
+        let guards: Vec<GdRef<CadaclysmProfile>> = list.iter().map(|p| p.bind()).collect();
+        let refs: Vec<&bs::Profile> = guards.iter().map(|g| &g.profile).collect();
+        ok(f(self.held()?, face, &refs, &options))
+    }
+
+    /// `hole_stack` and `hole_stack_tool`'s arguments: the points, the two stacks, the options.
+    #[allow(clippy::too_many_arguments)]
+    fn stack_args(
+        call: &str,
+        points: &Variant,
+        near: &AnyArray,
+        far: &AnyArray,
+        direction: &PackedFloat64Array,
+        extent: &GString,
+        depth: f64,
+        face: i64,
+        tip_angle: f64,
+        tolerance: f64,
+    ) -> Option<(Vec<[f64; 3]>, Vec<bs::HoleElement>, Vec<bs::HoleElement>, bs::HoleStackOptions)> {
+        let points = match numbers(points, false) {
+            Some(values) if values.len() == 3 => vec![[values[0], values[1], values[2]]],
+            _ => point_list(points, &format!("{call}: points"))?,
+        };
+        let elements = |list: &AnyArray| -> Option<Vec<bs::HoleElement>> {
+            Some(object_list::<CadaclysmHoleElement>(list, &format!("{call}: a stack"))?.iter().map(|e| e.bind().element).collect())
+        };
+        let options = bs::HoleStackOptions {
+            direction: optional_v3(direction, &format!("{call}: direction"))?,
+            extent: ok(extent.to_string().parse::<bs::HoleExtent>())?,
+            depth: optional_number(depth),
+            face: Self::int_face(face, call)?,
+            tip_angle,
+            tolerance: Some(tolerance),
+        };
+        Some((points, elements(near)?, elements(far)?, options))
     }
 }
 
@@ -16996,6 +21862,286 @@ fn patch_boundary(item: &Variant, i: usize) -> Option<BoundaryArg> {
     fail(format!("n_sided_patch: boundary {i} is a CadaclysmNurbsCurve, [sheet, side, level] or a Dictionary, not {item}"))
 }
 
+/// `f` on the boundaries `boundaries` holds (each as `patch_boundary` reads it), as the SDK takes them.
+fn with_patch_rows<R>(boundaries: &AnyArray, f: impl FnOnce(&[bs::PatchBoundary<'_>]) -> Option<R>) -> Option<R> {
+    let args: Vec<BoundaryArg> = boundaries.iter_shared().enumerate().map(|(i, b)| patch_boundary(&b, i)).collect::<Option<_>>()?;
+    let sheets: Vec<GdRef<CadaclysmSolid>> = args
+        .iter()
+        .filter_map(|b| match b {
+            BoundaryArg::Side { sheet, .. } => Some(sheet.bind()),
+            BoundaryArg::Curve(_) => None,
+        })
+        .collect();
+    let curves: Vec<GdRef<CadaclysmNurbsCurve>> = args
+        .iter()
+        .filter_map(|b| match b {
+            BoundaryArg::Curve(curve) => Some(curve.bind()),
+            BoundaryArg::Side { .. } => None,
+        })
+        .collect();
+    let (mut sheet, mut curve) = (sheets.iter(), curves.iter());
+    let mut rows = Vec::with_capacity(args.len());
+    for b in &args {
+        rows.push(match b {
+            BoundaryArg::Side { side, face, level, range, .. } => {
+                bs::PatchBoundary::side(sheet.next()?.held()?, *side).face(*face).level(*level).range(range.0, range.1)
+            }
+            BoundaryArg::Curve(_) => bs::PatchBoundary::curve(&curve.next()?.curve),
+        });
+    }
+    f(&rows)
+}
+
+/// A face a matched loft's end or network's side meets, as given (`None`: free).
+struct FaceMatchArg {
+    solid: Gd<CadaclysmSolid>,
+    face: u32,
+    level: u32,
+    weight: f64,
+}
+
+/// A face match: `null` (free), `[solid, face]` (G1), `[solid, face, level]`, or a
+/// `Dictionary` with `solid`, `face` and any of `level` (1) and `weight` (1) -- unknown keys
+/// refused in Python's words.
+fn face_match(item: &Variant, what: &str) -> Option<Option<FaceMatchArg>> {
+    if item.is_nil() {
+        return Some(None);
+    }
+    let solid_of = |v: &Variant| match v.try_to::<Gd<CadaclysmSolid>>() {
+        Ok(solid) => Some(solid),
+        Err(_) => fail(format!("{what}: a face match's solid is not a CadaclysmSolid: {v}")),
+    };
+    if let Ok(d) = item.try_to::<VarDictionary>() {
+        let (mut solid, mut face, mut level, mut weight) = (None, 0, 1, 1.0);
+        let mut unknown = Vec::new();
+        for (key, value) in d.iter_shared() {
+            match key.try_to::<GString>().map(|k| k.to_string()).as_deref() {
+                Ok("solid") => solid = Some(solid_of(&value)?),
+                Ok("face") => face = boundary_u32(&value, &format!("{what}: face"))?,
+                Ok("level") => level = boundary_u32(&value, &format!("{what}: level"))?,
+                Ok("weight") => match value.try_to::<f64>() {
+                    Ok(w) => weight = w,
+                    Err(_) => return fail(format!("{what}: weight: expected a number, not {value}")),
+                },
+                _ => unknown.push(format!("'{key}'")),
+            }
+        }
+        if !unknown.is_empty() {
+            unknown.sort();
+            return fail(format!("{what}: a face match has unknown keys [{}]", unknown.join(", ")));
+        }
+        let Some(solid) = solid else { return fail(format!("{what}: a face match has no solid")) };
+        return Some(Some(FaceMatchArg { solid, face, level, weight }));
+    }
+    if let Ok(row) = item.try_to::<VarArray>() {
+        if !(2..=3).contains(&row.len()) {
+            return fail(format!("{what}: a face match is [solid, face] or [solid, face, level]"));
+        }
+        let solid = solid_of(&row.at(0))?;
+        let face = boundary_u32(&row.at(1), &format!("{what}: face"))?;
+        let level = if row.len() == 3 { boundary_u32(&row.at(2), &format!("{what}: level"))? } else { 1 };
+        return Some(Some(FaceMatchArg { solid, face, level, weight: 1.0 }));
+    }
+    fail(format!("{what}: a face match is null, [solid, face, level] or a Dictionary, not {item}"))
+}
+
+/// A face match's solid, borrowed for the call, and the SDK's `FaceMatch` over it.
+fn face_match_of<'a>(arg: &Option<FaceMatchArg>, guard: &'a Option<GdRef<'a, CadaclysmSolid>>) -> Option<Option<bs::FaceMatch<'a>>> {
+    match (arg, guard) {
+        (Some(m), Some(g)) => Some(Some(bs::FaceMatch::new(g.held()?, m.face).level(m.level).weight(m.weight))),
+        _ => Some(None),
+    }
+}
+
+/// The `CadaclysmContinuity` records a matched sheet carries, as an `Array`.
+fn continuity_array(report: &[bs::Continuity]) -> Array<Gd<CadaclysmContinuity>> {
+    report.iter().map(|c| CadaclysmContinuity::wrap(*c)).collect()
+}
+
+// ---- CadaclysmFeatureBound, CadaclysmFeatureSpec ----------------------------------------------
+
+/// The constructors of a feature side's end (`CadaclysmSolid.extrude_feature`,
+/// `revolve_feature`, `sweep_feature`): each a Dictionary `{kind, value, face, point, normal,
+/// offset}` -- `kind` `"none"` (no second side; a sweep's whole path), `"distance"` (`value`
+/// along the sweep -- for a revolution an angle in radians), `"through_all"` (past the bound
+/// body's box; a revolution's full turn), `"to_next"` (up to the next change between air and
+/// material), `"to_face"` (the bound body's `face`), `"to_body"`, `"to_point"` (the plane
+/// through `point` square to the sweep; a revolution's half-plane through the axis and it) or
+/// `"to_plane"` (through `point` square to `normal`); `offset` runs past the bound along the
+/// sweep (negative, short of it). A key left out is its default (`"none"`, 0, no face, the
+/// origin).
+#[derive(GodotClass)]
+#[class(no_init, base = Object)]
+pub struct CadaclysmFeatureBound;
+
+#[godot_api]
+impl CadaclysmFeatureBound {
+    /// No side: `{kind: "none"}`.
+    #[func]
+    fn none() -> VarDictionary {
+        dict(&[("kind", "none".to_variant())])
+    }
+
+    /// `value` along the sweep (for a revolution an angle in radians).
+    #[func]
+    fn distance(value: f64) -> VarDictionary {
+        dict(&[("kind", "distance".to_variant()), ("value", value.to_variant())])
+    }
+
+    /// Past the bound body's box; a revolution's full turn.
+    #[func]
+    fn through_all() -> VarDictionary {
+        dict(&[("kind", "through_all".to_variant())])
+    }
+
+    /// Up to the next change between air and material.
+    #[func]
+    fn to_next() -> VarDictionary {
+        dict(&[("kind", "to_next".to_variant())])
+    }
+
+    /// Up to the bound body's `face`, then `offset` past it.
+    #[func]
+    fn to_face(face: i64, #[opt(default = 0.0)] offset: f64) -> VarDictionary {
+        dict(&[("kind", "to_face".to_variant()), ("face", face.to_variant()), ("offset", offset.to_variant())])
+    }
+
+    /// Up to the bound body, then `offset` past it.
+    #[func]
+    fn to_body(#[opt(default = 0.0)] offset: f64) -> VarDictionary {
+        dict(&[("kind", "to_body".to_variant()), ("offset", offset.to_variant())])
+    }
+
+    /// Up to the plane through `point` (a `Vector3` or three numbers) square to the sweep (a
+    /// revolution's half-plane through the axis and it), then `offset` past it.
+    #[func]
+    fn to_point(point: Variant, #[opt(default = 0.0)] offset: f64) -> VarDictionary {
+        dict(&[("kind", "to_point".to_variant()), ("point", point), ("offset", offset.to_variant())])
+    }
+
+    /// Up to the plane through `point` square to `normal` (each a `Vector3` or three numbers),
+    /// then `offset` past it.
+    #[func]
+    fn to_plane(point: Variant, normal: Variant, #[opt(default = 0.0)] offset: f64) -> VarDictionary {
+        dict(&[("kind", "to_plane".to_variant()), ("point", point), ("normal", normal), ("offset", offset.to_variant())])
+    }
+}
+
+/// The constructors of one feature: a Dictionary `{side1, side2, operation, start,
+/// start_offset, start_face, thin_inside, thin_outside}` -- `side1` along the sweep (an
+/// extrusion's frame z, a revolution's right-handed turn, a sweep's path) and `side2` the other
+/// way, each a `CadaclysmFeatureBound` Dictionary (`side2` left out: none); `operation`
+/// `"new_body"` (the default), `"join"`, `"cut"` or `"intersect"` against the target; `start`
+/// `"profile"` (the default), `"offset"` (`start_offset` along the sweep) or `"face"` (on the
+/// bound body's `start_face`, moved `start_offset`) -- an extrusion's only; thin walls
+/// `thin_inside` in from a closed profile's loops and `thin_outside` out (left and right of an
+/// open chain), both 0 (the default) for a full section. Set further keys on what these return.
+#[derive(GodotClass)]
+#[class(no_init, base = Object)]
+pub struct CadaclysmFeatureSpec;
+
+#[godot_api]
+impl CadaclysmFeatureSpec {
+    /// A feature ending at `side1` (a `CadaclysmFeatureBound` Dictionary), no second side,
+    /// combined with the target by `operation`.
+    #[func]
+    fn create(side1: VarDictionary, #[opt(default = "new_body")] operation: GString) -> VarDictionary {
+        dict(&[("side1", side1.to_variant()), ("operation", operation.to_variant())])
+    }
+
+    /// Mid-plane: `total` split evenly either side of the profile.
+    #[func]
+    fn symmetric(total: f64, #[opt(default = "new_body")] operation: GString) -> VarDictionary {
+        let half = CadaclysmFeatureBound::distance(total / 2.0);
+        dict(&[("side1", half.to_variant()), ("side2", half.duplicate_shallow().to_variant()), ("operation", operation.to_variant())])
+    }
+}
+
+/// An optional face index from a feature Dictionary: absent, `null` or negative is none.
+fn feature_face(value: &Variant, what: &str) -> Option<Option<u32>> {
+    if value.is_nil() {
+        return Some(None);
+    }
+    match number(value) {
+        Some(f) if f < 0.0 => Some(None),
+        Some(f) if f.fract() == 0.0 && f <= f64::from(u32::MAX) => Some(Some(f as u32)),
+        _ => fail(format!("{what} is a face index, not {value}")),
+    }
+}
+
+/// A number from a feature Dictionary, refused by `what` where it is not one.
+fn feature_number(value: &Variant, what: &str) -> Option<f64> {
+    match number(value) {
+        Some(x) => Some(x),
+        None => fail(format!("{what} is a number, not {value}")),
+    }
+}
+
+/// A word from a feature Dictionary, parsed by the SDK (its refusal names the choices).
+fn feature_word<T: std::str::FromStr>(value: &Variant, what: &str) -> Option<T>
+where
+    T::Err: std::fmt::Display,
+{
+    match value.try_to::<GString>() {
+        Ok(s) => ok(s.to_string().parse::<T>()),
+        Err(_) => fail(format!("{what} is a String, not {value}")),
+    }
+}
+
+/// A `CadaclysmFeatureBound` Dictionary as the SDK's bound; `None` (and the reason) for a key it
+/// does not know or a value of the wrong kind.
+fn feature_bound(value: &Variant, what: &str) -> Option<bs::FeatureBound> {
+    let Ok(d) = value.try_to::<VarDictionary>() else { return fail(format!("{what} is a Dictionary, not {value}")) };
+    let mut b = bs::FeatureBound::default();
+    for (key, value) in d.iter_shared() {
+        let key = key.to_string();
+        let at = format!("{what}.{key}");
+        match key.as_str() {
+            "kind" => b.kind = feature_word(&value, &at)?,
+            "value" => b.value = feature_number(&value, &at)?,
+            "face" => b.face = feature_face(&value, &at)?,
+            "point" => b.point = v3(&value, &at)?,
+            "normal" => b.normal = v3(&value, &at)?,
+            "offset" => b.offset = feature_number(&value, &at)?,
+            other => return fail(format!("{what} has no {other:?}; it takes kind, value, face, point, normal, offset")),
+        }
+    }
+    Some(b)
+}
+
+/// A `CadaclysmFeatureSpec` Dictionary as the SDK's spec; `None` (and the reason, starting with
+/// the call's name) for a key it does not know, a value of the wrong kind, or no `side1`.
+fn feature_spec(spec: &VarDictionary, call: &str) -> Option<bs::FeatureSpec> {
+    let mut s = bs::FeatureSpec::default();
+    let mut side1 = false;
+    for (key, value) in spec.iter_shared() {
+        let key = key.to_string();
+        let at = format!("{call}: spec.{key}");
+        match key.as_str() {
+            "side1" => {
+                s.side1 = feature_bound(&value, &at)?;
+                side1 = true;
+            }
+            "side2" => s.side2 = feature_bound(&value, &at)?,
+            "operation" => s.operation = feature_word(&value, &at)?,
+            "start" => s.start = feature_word(&value, &at)?,
+            "start_offset" => s.start_offset = feature_number(&value, &at)?,
+            "start_face" => s.start_face = feature_face(&value, &at)?,
+            "thin_inside" => s.thin_inside = feature_number(&value, &at)?,
+            "thin_outside" => s.thin_outside = feature_number(&value, &at)?,
+            other => {
+                return fail(format!(
+                    "{call}: spec has no {other:?}; it takes side1, side2, operation, start, start_offset, start_face, thin_inside, thin_outside"
+                ))
+            }
+        }
+    }
+    if !side1 {
+        return fail(format!("{call}: spec needs a side1"));
+    }
+    Some(s)
+}
+
 // ---- CadaclysmSolid ----------------------------------------------------------------------
 
 /// An exact B-rep solid (or open sheet). Immutable: every operation returns a new one,
@@ -17013,10 +22159,10 @@ fn patch_boundary(item: &Variant, i: usize) -> Option<BoundaryArg> {
 #[class(no_init, base = RefCounted)]
 pub struct CadaclysmSolid {
     solid: Option<bs::Solid>,
-    #[var(get = get_faces, no_set)]
-    faces: PhantomVar<i64>,
-    #[var(get = get_edges, no_set)]
-    edges: PhantomVar<Array<Gd<CadaclysmEdge>>>,
+    #[var(get = get_face_count, no_set)]
+    face_count: PhantomVar<i64>,
+    #[var(get = get_edge_rows, no_set)]
+    edge_rows: PhantomVar<Array<Gd<CadaclysmEdge>>>,
     #[var(get = get_bounds, no_set)]
     bounds: PhantomVar<Aabb>,
     #[var(get = get_colour, no_set)]
@@ -17035,16 +22181,26 @@ pub struct CadaclysmSolid {
     style_identification: PhantomVar<GString>,
     #[var(get = get_inexact_trims, no_set)]
     inexact_trims: PhantomVar<i64>,
+    #[var(get = get_converted, no_set)]
+    converted: PhantomVar<i64>,
     #[var(get = get_is_tracked, no_set)]
     is_tracked: PhantomVar<bool>,
     #[var(get = get_attributes, no_set)]
     attributes: PhantomVar<VarDictionary>,
+    #[var(get = get_pmi, no_set)]
+    pmi: PhantomVar<Array<Gd<CadaclysmPmi>>>,
+    #[var(get = get_pmi_views, no_set)]
+    pmi_views: PhantomVar<Array<Gd<CadaclysmPmiView>>>,
     #[var(get = get_vertex_count, no_set)]
     vertex_count: PhantomVar<i64>,
     #[var(get = get_sheet_error, no_set)]
     sheet_error: PhantomVar<Variant>,
     #[var(get = get_patch_report, no_set)]
     patch_report: PhantomVar<Variant>,
+    #[var(get = get_match_report, no_set)]
+    match_report: PhantomVar<Variant>,
+    #[var(get = get_fit_error, no_set)]
+    fit_error: PhantomVar<Variant>,
 }
 
 type Made = sdk::Result<bs::Solid>;
@@ -17053,8 +22209,8 @@ impl CadaclysmSolid {
     pub(crate) fn wrap(solid: bs::Solid) -> Gd<CadaclysmSolid> {
         Gd::from_object(CadaclysmSolid {
             solid: Some(solid),
-            faces: PhantomVar::default(),
-            edges: PhantomVar::default(),
+            face_count: PhantomVar::default(),
+            edge_rows: PhantomVar::default(),
             bounds: PhantomVar::default(),
             colour: PhantomVar::default(),
             manifold: PhantomVar::default(),
@@ -17064,11 +22220,16 @@ impl CadaclysmSolid {
             style_location: PhantomVar::default(),
             style_identification: PhantomVar::default(),
             inexact_trims: PhantomVar::default(),
+            converted: PhantomVar::default(),
             is_tracked: PhantomVar::default(),
             attributes: PhantomVar::default(),
+            pmi: PhantomVar::default(),
+            pmi_views: PhantomVar::default(),
             vertex_count: PhantomVar::default(),
             sheet_error: PhantomVar::default(),
             patch_report: PhantomVar::default(),
+            match_report: PhantomVar::default(),
+            fit_error: PhantomVar::default(),
         })
     }
 
@@ -17208,11 +22369,8 @@ impl CadaclysmSolid {
     }
 
     /// The faces `draft` and `draft_two_sided` take: an int, or a list of them.
-    fn draft_faces(faces: &Variant) -> Option<Vec<u32>> {
-        if faces.get_type() == VariantType::INT {
-            return Some(vec![Self::face_index(faces.to::<i64>(), "draft")?]);
-        }
-        indices(faces, "draft: faces")
+    fn draft_faces(faces: &Variant) -> Option<bs::FaceIds> {
+        face_ids(faces, "draft: faces")
     }
 
     /// A pattern's placements: `CadaclysmTransform`s or 16 numbers each.
@@ -17229,7 +22387,7 @@ impl CadaclysmSolid {
         extent: &GString,
         depth: f64,
         tip_angle: f64,
-        face: i64,
+        face: Option<bs::FaceId>,
         head: &GString,
         head_diameter: f64,
         head_depth: f64,
@@ -17242,7 +22400,6 @@ impl CadaclysmSolid {
             Some(values) if values.len() == 3 => vec![[values[0], values[1], values[2]]],
             _ => point_list(points, &format!("{call}: points"))?,
         };
-        let face = if face < 0 { None } else { Some(index(face, &format!("{call}: face"))?) };
         let options = bs::HoleOptions {
             direction: optional_v3(direction, &format!("{call}: direction"))?,
             extent,
@@ -17345,6 +22502,15 @@ impl CadaclysmSolid {
         out.into_read_only()
     }
 
+    /// Typed attributes as a `Dictionary` of `attribute_value` Dictionaries, empty on a failure.
+    fn typed_attribute_dictionary(found: Option<std::collections::BTreeMap<String, bs::AttributeValue>>) -> VarDictionary {
+        let mut out = VarDictionary::new();
+        for (k, v) in found.unwrap_or_default() {
+            out.set(&gs(&k), &attribute_value_out(&v));
+        }
+        out
+    }
+
     fn text_or_null(text: Option<Option<String>>) -> Variant {
         text.flatten().map_or_else(Variant::nil, |t| gs(t).to_variant())
     }
@@ -17417,6 +22583,15 @@ impl CadaclysmSolid {
         Self::made(bs::Solid::sphere(r))
     }
 
+    /// An ellipsoid of semi-axes `rx`, `ry`, `rz` along x, y and z about the origin
+    /// (FeatureScript's `fEllipsoid`): the unit sphere stretched, exact, its one face a rational
+    /// NURBS (equal radii give the sphere itself). `null`, with the reason (`ellipsoid: ...`) in
+    /// `Cadaclysm.last_error()`, for a radius that is not positive and finite.
+    #[func]
+    fn ellipsoid(rx: f64, ry: f64, rz: f64) -> Option<Gd<CadaclysmSolid>> {
+        Self::made(bs::Solid::ellipsoid(rx, ry, rz))
+    }
+
     /// A torus about z: `major` from the axis to the tube's centre, `minor` the tube's
     /// radius.
     #[func]
@@ -17465,6 +22640,61 @@ impl CadaclysmSolid {
     fn extrude_open_tapered(profile: Gd<CadaclysmProfile>, frame: Variant, height: f64, taper: f64) -> Option<Gd<CadaclysmSolid>> {
         let f = self::frame(&frame, "extrude_open_tapered: frame")?;
         Self::made(bs::Solid::extrude_open_tapered(&profile.bind().profile, &f, height, taper))
+    }
+
+    /// The draft sheet of `profile` drawn on `frame` (OCCT's `BRepOffsetAPI_MakeDraft`): the
+    /// curve, open or closed, swept along the frame's `z` while leaning `angle` radians out of it
+    /// to the right of its walk (outward for a closed curve walked counter-clockwise; in, when
+    /// negative) -- exact walls, a plane off a line and a cone off an arc, straight corners
+    /// mitred. Without `stop` (pass `null`: GDScript cannot default an object argument) the walls
+    /// run `length` (back along `-z` when negative); with a closed `stop` body (a
+    /// `CadaclysmSolid`) they run along `z` (back when
+    /// `length` is negative) until they enter it, and only the walls still reaching back to the
+    /// curve are kept. `tolerance` 0 is the inputs' effective tolerance. `null` (the reason,
+    /// `draft_sheet: ...`, in `Cadaclysm.last_error()`) for an angle of a right angle or more, a
+    /// length of zero without a stop, a draft that closes the curve, a stop body behind the
+    /// curve's plane or never reached.
+    #[func]
+    fn draft_sheet(
+        profile: Gd<CadaclysmProfile>,
+        frame: Variant,
+        angle: f64,
+        length: f64,
+        stop: Option<Gd<CadaclysmSolid>>,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let f = self::frame(&frame, "draft_sheet: frame")?;
+        let guard = stop.as_ref().map(|s| s.bind());
+        let held = match &guard {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        Self::made(bs::Solid::draft_sheet(&profile.bind().profile, &f, angle, length, held, Some(tolerance)))
+    }
+
+    /// `spine` (a closed profile on `frame`, holes allowed) evolved by `profile` (OCCT's
+    /// `BRepOffsetAPI_MakeEvolved`): `profile` is drawn in the spine's offset plane, its `x` the
+    /// distance out from the spine's boundary (negative inside) and its `y` the height along the
+    /// frame's `z`, its sides straight. Every side sweeps a band -- the spine offset to the side's
+    /// start ruled to the spine offset to its end. `closed` (the default) reads the profile as a
+    /// closed region and returns the closed solid; otherwise the bands come back as a shell.
+    /// `join` `"sharp"` (the default) mitres the spine's corners at every offset, `"round"` rounds
+    /// the ones the offset pulls apart (that needs the profile wholly on one side of a spine with
+    /// corners). `tolerance` 0 is the inputs' effective tolerance. `null` (the reason,
+    /// `evolved: ...`, in `Cadaclysm.last_error()`) for another `join`, a profile side that is not
+    /// a line, an offset along the profile that changes the spine's shape.
+    #[func]
+    fn evolved(
+        spine: Gd<CadaclysmProfile>,
+        frame: Variant,
+        profile: Gd<CadaclysmProfile>,
+        #[opt(default = true)] closed: bool,
+        #[opt(default = "sharp")] join: GString,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let f = self::frame(&frame, "evolved: frame")?;
+        let join = ok(join.to_string().parse::<bs::EvolvedJoin>())?;
+        Self::made(bs::Solid::evolved(&spine.bind().profile, &f, &profile.bind().profile, closed, join, Some(tolerance)))
     }
 
     /// `extrude` between two planes, each a number (flat at that height) or a slant
@@ -17563,6 +22793,102 @@ impl CadaclysmSolid {
         let f = self::frame(&frame, "sweep: frame")?;
         let path = path.bind();
         Self::made(bs::Solid::sweep(&profile.bind().profile, &f, path.held()?))
+    }
+
+    /// `profile` on `frame` extruded as a CAD feature (Fusion's extents, SOLIDWORKS' end
+    /// conditions): each side of `spec` (a `CadaclysmFeatureSpec` Dictionary) ends at a distance,
+    /// through all, up to next, a face, a body, a vertex or a plane; it may start off the profile
+    /// or on a face, have thin walls, and join, cut or intersect `target` in one call. Faces and
+    /// bodies are read off `bound` (`null`: the target). Pass `null` for no `target` or `bound`
+    /// (GDScript cannot default an object argument). Ends on a plane (a distance, a vertex, a
+    /// plane, a planar face's whole plane, through all) are exact caps; a cylinder, sphere or
+    /// torus face, a body or the next change cut a long tool down by booleans, keeping the piece
+    /// holding the start. `tolerance` 0 is the inputs' effective tolerance. `null` (the reason,
+    /// `extrude_feature: ...`, in `Cadaclysm.last_error()`) for an operation with no target, an
+    /// extent with no body to read, a face past the end, a plane holding the sweep, a face on
+    /// another surface, a bound never met, an open chain without thin walls.
+    #[func]
+    fn extrude_feature(
+        profile: Gd<CadaclysmProfile>,
+        frame: Variant,
+        spec: VarDictionary,
+        target: Option<Gd<CadaclysmSolid>>,
+        bound: Option<Gd<CadaclysmSolid>>,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let f = self::frame(&frame, "extrude_feature: frame")?;
+        let spec = feature_spec(&spec, "extrude_feature")?;
+        let (tg, bg) = (target.as_ref().map(|s| s.bind()), bound.as_ref().map(|s| s.bind()));
+        let target = match &tg {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        let bound = match &bg {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        Self::made(bs::Solid::extrude_feature(&profile.bind().profile, &f, &spec, target, bound, Some(tolerance)))
+    }
+
+    /// `profile` on `frame` revolved as a feature about the axis through the sketch points `a`
+    /// and `b` (as `revolve_in_plane`): side one turns right-handed about `b - a`, side two the
+    /// other way, distances angles in radians. Through all is a full turn; a vertex, or a plane
+    /// or planar face holding the axis, ends it at the exact angle; any other end is side one's,
+    /// side two then an angle or none. Offsets and start options are refused. `null` (the
+    /// reason, `revolve_feature: ...`) besides as `extrude_feature`.
+    #[func]
+    fn revolve_feature(
+        profile: Gd<CadaclysmProfile>,
+        frame: Variant,
+        a: Variant,
+        b: Variant,
+        spec: VarDictionary,
+        target: Option<Gd<CadaclysmSolid>>,
+        bound: Option<Gd<CadaclysmSolid>>,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let f = self::frame(&frame, "revolve_feature: frame")?;
+        let (a, b) = (v2(&a, "revolve_feature: a")?, v2(&b, "revolve_feature: b")?);
+        let spec = feature_spec(&spec, "revolve_feature")?;
+        let (tg, bg) = (target.as_ref().map(|s| s.bind()), bound.as_ref().map(|s| s.bind()));
+        let target = match &tg {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        let bound = match &bg {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        Self::made(bs::Solid::revolve_feature(&profile.bind().profile, &f, a, b, &spec, target, bound, Some(tolerance)))
+    }
+
+    /// `profile` on `frame` swept along `path` as a feature (as `sweep`): side one `"none"` for
+    /// the whole path, or up to a face, a body, the next change or a plane along it -- OCCT's
+    /// pipe feature up to a face; no second side, start option or offset. `null` (the reason,
+    /// `sweep_feature: ...`) besides as `extrude_feature`.
+    #[func]
+    fn sweep_feature(
+        profile: Gd<CadaclysmProfile>,
+        frame: Variant,
+        path: Gd<CadaclysmSweepPath>,
+        spec: VarDictionary,
+        target: Option<Gd<CadaclysmSolid>>,
+        bound: Option<Gd<CadaclysmSolid>>,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let f = self::frame(&frame, "sweep_feature: frame")?;
+        let spec = feature_spec(&spec, "sweep_feature")?;
+        let path = path.bind();
+        let (tg, bg) = (target.as_ref().map(|s| s.bind()), bound.as_ref().map(|s| s.bind()));
+        let target = match &tg {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        let bound = match &bg {
+            Some(g) => Some(g.held()?),
+            None => None,
+        };
+        Self::made(bs::Solid::sweep_feature(&profile.bind().profile, &f, path.held()?, &spec, target, bound, Some(tolerance)))
     }
 
     /// `sweep` for a curve: one wall per segment per piece, no caps.
@@ -17673,9 +22999,150 @@ impl CadaclysmSolid {
             .unwrap_or_default()
     }
 
+    /// The solid the formulas' surface bounds (NX's body by equation): the surface as
+    /// `CadaclysmNurbsSurface.from_equation` fits it (the same arguments); one closed both ways
+    /// (a torus), or closed one way with poles at the other's ends (a sphere), is the solid's
+    /// whole boundary. An open surface is thickened by `thickness` along its normal (`d/du x
+    /// d/dv`; against it when negative). Its `fit_error` is the report's `error`.
+    /// `{body, report}`; empty on a refusal (`solid_from_equation: ...`), as the surface refuses
+    /// and for an open surface with no thickness.
+    #[func]
+    fn from_equation(
+        x: GString,
+        y: GString,
+        z: GString,
+        u: PackedFloat64Array,
+        v: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = 0.0)] thickness: f64,
+        #[opt(default = 1e-3)] tolerance: f64,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = -1)] closed_u: i64,
+        #[opt(default = -1)] closed_v: i64,
+        #[opt(default = 0)] max_points: i64,
+        #[opt(default = &PackedFloat64Array::new())] frame: PackedFloat64Array,
+        #[opt(default = &PackedStringArray::new())] vars: PackedStringArray,
+    ) -> VarDictionary {
+        let w = "solid_from_equation";
+        (|| {
+            let (u, v) = (equation_span(&u, "u", w)?, equation_span(&v, "v", w)?);
+            let params = equation_numbers(&params, w)?;
+            let options = equation_surface_options(tolerance, degree, closed_u, closed_v, max_points, &vars, w)?;
+            let frame = optional_frame(&frame, &format!("{w}: frame"))?;
+            ok(bs::Solid::from_equation(&x.to_string(), &y.to_string(), &z.to_string(), u, v, &named_numbers(&params), &options, frame.as_ref(), thickness))
+        })()
+        .map(|(solid, r)| dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("report", equation_surface_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// The solid between the height field `z = f(x, y)` (as
+    /// `CadaclysmNurbsSurface.from_height`) and the plane `z = base`: the field's surface, four
+    /// walls and a floor. `{body, report}`; empty on a refusal (`solid_from_height: ...`), as the
+    /// surface refuses and where the field reaches the base.
+    #[func]
+    fn from_height(
+        z: GString,
+        x: PackedFloat64Array,
+        y: PackedFloat64Array,
+        params: VarDictionary,
+        #[opt(default = 0.0)] base: f64,
+        #[opt(default = 1e-3)] tolerance: f64,
+        #[opt(default = 3)] degree: i64,
+        #[opt(default = 0)] max_points: i64,
+    ) -> VarDictionary {
+        let w = "solid_from_height";
+        (|| {
+            let (x, y) = (equation_span(&x, "x", w)?, equation_span(&y, "y", w)?);
+            let params = equation_numbers(&params, w)?;
+            let options = equation_surface_options(tolerance, degree, -1, -1, max_points, &PackedStringArray::new(), w)?;
+            ok(bs::Solid::from_height(&z.to_string(), x, y, &named_numbers(&params), &options, base))
+        })()
+        .map(|(solid, r)| dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("report", equation_surface_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// The solid inside the implicit field `f(x, y, z) < 0` within `bounds`: the mesh
+    /// `CadaclysmTriangleMesh.from_implicit` makes (the same arguments), made a B-rep in `mode`
+    /// as `from_mesh` does (`"faceted"`, `"planes"` -- the box's flat cuts one face each -- or
+    /// `"prismatic"`). `{body, report}`; empty on a refusal (`solid_from_implicit: ...`), as the
+    /// mesh refuses, for another `mode` and for a mesh that does not close.
+    #[func]
+    fn from_implicit(
+        f: GString,
+        bounds: PackedFloat64Array,
+        voxel: f64,
+        params: VarDictionary,
+        #[opt(default = "faceted")] mode: GString,
+        #[opt(default = 0)] max_voxels: i64,
+    ) -> VarDictionary {
+        let w = "solid_from_implicit";
+        (|| {
+            let mode = mesh_mode(&mode, w)?;
+            let bounds = implicit_bounds(&bounds, w)?;
+            let params = equation_numbers(&params, w)?;
+            let max_voxels = index(max_voxels, &format!("{w}: max_voxels"))?;
+            ok(bs::Solid::from_implicit(&f.to_string(), &named_numbers(&params), bounds, voxel, max_voxels, mode))
+        })()
+        .map(|(solid, r)| dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("report", implicit_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// This solid as a skin `wall` thick filled with a lattice -- `lattice` `"gyroid"`,
+    /// `"schwarz_p"` or `"diamond"`, one period every `cell`, its sheet `thickness` thick --
+    /// meshed watertight at `voxel` (`max_voxels` 0: 256^3). `{mesh, report}`; empty on a refusal
+    /// (`triangle_mesh_lattice_infill: ...`) for an open solid, a length that is not positive,
+    /// another `lattice` or a grid over `max_voxels`.
+    #[func]
+    fn lattice_infill_mesh(
+        &self,
+        wall: f64,
+        cell: f64,
+        thickness: f64,
+        voxel: f64,
+        #[opt(default = "gyroid")] lattice: GString,
+        #[opt(default = 0)] max_voxels: i64,
+    ) -> VarDictionary {
+        let w = "triangle_mesh_lattice_infill";
+        (|| {
+            let lattice = lattice_kind(&lattice, w)?;
+            let max_voxels = index(max_voxels, &format!("{w}: max_voxels"))?;
+            ok(self.held()?.lattice_infill_mesh(wall, cell, thickness, voxel, lattice, max_voxels))
+        })()
+        .map(|(mesh, r)| dict(&[("mesh", CadaclysmTriangleMesh::wrap(mesh).to_variant()), ("report", implicit_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
+    /// `lattice_infill_mesh`'s mesh made a solid in `mode` (`"faceted"`, `"planes"` or
+    /// `"prismatic"`), as `from_mesh` does. `{body, report}`; empty on a refusal
+    /// (`solid_lattice_infill: ...`) as the mesh refuses, for another `mode`, and for a mesh that
+    /// does not close.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn lattice_infill(
+        &self,
+        wall: f64,
+        cell: f64,
+        thickness: f64,
+        voxel: f64,
+        #[opt(default = "gyroid")] lattice: GString,
+        #[opt(default = "faceted")] mode: GString,
+        #[opt(default = 0)] max_voxels: i64,
+    ) -> VarDictionary {
+        let w = "solid_lattice_infill";
+        (|| {
+            let lattice = lattice_kind(&lattice, w)?;
+            let mode = mesh_mode(&mode, w)?;
+            let max_voxels = index(max_voxels, &format!("{w}: max_voxels"))?;
+            ok(self.held()?.lattice_infill(wall, cell, thickness, voxel, lattice, max_voxels, mode))
+        })()
+        .map(|(solid, r)| dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("report", implicit_report(&r).to_variant())]))
+        .unwrap_or_default()
+    }
+
     /// The body a CAD file holds (STEP, ACIS, Rhino, OCCT `.brep`, IGES, IFC or OpenSCAD), read
-    /// where it draws, in the file's own units and axes. A file of several bodies needs
-    /// `body` (from 0, in drawing order), or `open_all`.
+    /// where it draws, in the file's own units and axes. A file of several bodies opens as their
+    /// `compound` (each body one of its `lumps()`); `body` (from 0, in drawing order) picks one,
+    /// `open_all` gives them apart.
     #[func]
     fn open(path: GString, #[opt(default = -1)] body: i64) -> Option<Gd<CadaclysmSolid>> {
         let body = usize::try_from(body).ok();
@@ -17728,8 +23195,8 @@ impl CadaclysmSolid {
     /// gives a closed solid. `tolerance` 0 is the solid's effective tolerance. `null` for a face
     /// this solid has not, a distance that is 0, NaN or infinite, or an offset that folds over.
     #[func]
-    fn offset_face(&self, face: i64, distance: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
-        let face = Self::face_index(face, "solid_offset_face")?;
+    fn offset_face(&self, face: Variant, distance: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let face = face_id(&face, "solid_offset_face")?;
         self.then(|s| s.offset_face(face, distance, Some(tolerance)))
     }
 
@@ -17775,6 +23242,69 @@ impl CadaclysmSolid {
     fn split_along_silhouette(&self, direction: Variant, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
         let direction = v3(&direction, "split_along_silhouette: direction")?;
         self.then(|s| s.split_along_silhouette(direction, Some(tolerance)))
+    }
+
+    /// This solid with edge `edge` (an index from `edges`, the one `fillet` takes, or a
+    /// `CadaclysmEdge`) split at each of `fractions` (a number, or an array or packed array of
+    /// them, in any order) of its length, measured from the start of its curve's range as
+    /// `edge_point_at_length` measures: one edge more per fraction, every face as it was -- same
+    /// surfaces, order, area, colours and marks. Where the edge already ran through a vertex its
+    /// pieces there come apart too. `tolerance` 0: the solid's effective tolerance. `null` (the
+    /// reason, `split_edge: ...`, in `Cadaclysm.last_error()`) for an edge past the end, no
+    /// fractions, a fraction not finite, not strictly between 0 and 1 or given twice, or an edge
+    /// with no edge id to cut by.
+    #[func]
+    fn split_edge(&self, edge: Variant, fractions: Variant, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let edge = edge_arg(&edge, "split_edge: edge")?;
+        let fractions = match number(&fractions) {
+            Some(x) => vec![x],
+            None => match numbers(&fractions, false) {
+                Some(values) => values,
+                None => return fail(format!("split_edge: fractions must be a number or a list of numbers, not {fractions}")),
+            },
+        };
+        self.then(|s| s.split_edge(edge, &fractions, Some(tolerance)))
+    }
+
+    /// This solid's isoclines against the pull `direction` (a `Vector3` or three numbers,
+    /// normalised) at the draft angle `angle` (radians, inside (-`PI / 2`, `PI / 2`)): the curves
+    /// on its faces where the draft angle `asin(n . d)` (as `draft_angle_at` reads it) is `angle`
+    /// (Onshape's isoclines), trimmed to their faces. One Dictionary per curve: `curve` (a
+    /// `CadaclysmNurbsCurve`), `face` (the face it lies on), `closed` and `exact` (bools: exact
+    /// circles and lines on spheres, cylinders and cones) and `error` (the fit error of the cubic
+    /// fitted at `tolerance` elsewhere, 0 where exact; `tolerance` 0 the solid's effective one). An
+    /// angle of 0 is the silhouette. A face leaning at `angle` all over (a plane) gives no curve,
+    /// a body with none an empty array; empty too on failure, with the reason (`isoclines: ...`)
+    /// in `Cadaclysm.last_error()`, for a direction zero or not finite or an angle not finite or
+    /// not inside (-`PI / 2`, `PI / 2`).
+    #[func]
+    fn isoclines(&self, direction: Variant, angle: f64, #[opt(default = 0.0)] tolerance: f64) -> Array<VarDictionary> {
+        let found = (|| ok(self.held()?.isoclines(v3(&direction, "isoclines: direction")?, angle, Some(tolerance))))();
+        found
+            .unwrap_or_default()
+            .into_iter()
+            .map(|c| {
+                dict(&[
+                    ("curve", CadaclysmNurbsCurve::wrap(c.curve).to_variant()),
+                    ("face", i64::from(c.face).to_variant()),
+                    ("closed", c.closed.to_variant()),
+                    ("exact", c.exact.to_variant()),
+                    ("error", c.error.to_variant()),
+                ])
+            })
+            .collect()
+    }
+
+    /// This solid with its faces split along its isoclines (`isoclines`, same arguments): every
+    /// face the curve crosses cut into the part leaning more than `angle` and the part leaning
+    /// less, still one closed body (`split_along_silhouette` is this at 0). Every piece keeps the
+    /// colour and marks of its face, as `split_faces` gives them. `null` (the reason,
+    /// `split_along_isocline: ...`, in `Cadaclysm.last_error()`) for what `isoclines` refuses,
+    /// isoclines crossing no face, and a split the imprint cannot make.
+    #[func]
+    fn split_along_isocline(&self, direction: Variant, angle: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let direction = v3(&direction, "split_along_isocline: direction")?;
+        self.then(|s| s.split_along_isocline(direction, angle, Some(tolerance)))
     }
 
     /// This solid with face `face` untrimmed (Fusion's UntrimFeatures, Rhino's RemoveHoles and
@@ -17877,11 +23407,1098 @@ impl CadaclysmSolid {
         self.with(&other, |a, b| a.merge_surfaces(b, Some(tolerance))).map(CadaclysmSolid::wrap)
     }
 
-    /// This solid without the faces at `faces`: the rest keep their order.
+    /// This solid with its faces divided along their own isolines, still one closed body with
+    /// more faces (OCCT's ShapeUpgrade_ShapeDivide*): `how` `"closed"` cuts every face that goes
+    /// all the way round its surface into `figure` pieces (a whole 2 to 64; 0, the default, is 2)
+    /// along each direction it closes -- a cylinder's wall in halves, a torus in quarters;
+    /// `"angle"` cuts every face of a cylinder, cone, sphere, torus or surface of revolution
+    /// turning further than `figure` radians round its axis into equal turns; `"area"` cuts every
+    /// face larger than `figure` into a grid of pieces no larger, as square as the face allows;
+    /// `"continuity"` cuts every face whose surface is only C0 inside it at those knots, so each
+    /// piece is C1 (`figure` unused). Every cut is the surface's exact isoline, and an edge a cut
+    /// ends on is split on both its faces. A face whose cuts would run into a pole (a sphere's
+    /// meridians, a cone's rulings to its apex) is left whole. Each piece keeps its face's colour
+    /// and attributes; the first keeps its id, the others get new ids whose origin is the face.
+    /// `tolerance` 0 is the solid's effective tolerance. `null` for another `how`, a figure out of
+    /// range or a body that is not a manifold.
     #[func]
-    fn drop_faces(&self, faces: PackedInt32Array) -> Option<Gd<CadaclysmSolid>> {
-        let faces = packed_indices(&faces, "drop_faces: face")?;
-        self.then(|s| s.drop_faces(&faces))
+    fn divide_faces(&self, how: GString, #[opt(default = 0.0)] figure: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        const WHAT: &str = "divide_faces";
+        let how = match how.to_string().as_str() {
+            "closed" if figure == 0.0 => bs::Divide::Closed(2),
+            "closed" if figure.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&figure) => bs::Divide::Closed(figure as u32),
+            "closed" => return fail(format!("{WHAT}: {figure} pieces: a closed face is divided into a whole 2 to 64")),
+            "angle" => bs::Divide::Angle(figure),
+            "area" => bs::Divide::Area(figure),
+            "continuity" => bs::Divide::Continuity,
+            other => return fail(format!("{WHAT}: how is 'closed', 'angle', 'area' or 'continuity', not '{other}'")),
+        };
+        self.then(|s| s.divide_faces(how, Some(tolerance)))
+    }
+
+    /// This solid with its small solids healed away (OCCT's ShapeFix_FixSmallSolid): each closed
+    /// lump -- an edge-connected run of faces -- with less volume than `volume`, or narrower than
+    /// `width` (twice its volume over its area: a slab's thickness), `"remove"`d, `"merge"`d into
+    /// the solid it touches (kept where it touches none), or `"merge_else_remove"` (the default).
+    /// A threshold 0 is not asked; at least one must be. A merge is the exact union with the
+    /// solid, not small itself, whose boundary comes within `tolerance` of it (the nearest, then
+    /// the largest), and must come out one closed solid. An open sheet is never small. Returns
+    /// `{solid, removed, merged, kept}`: the healed solid and how many small solids were removed,
+    /// merged and kept; kept faces keep their colours, ids and attributes. `tolerance` 0 is the
+    /// solid's effective tolerance. `null` for another `mode`, no threshold or a body whose every
+    /// solid is small.
+    #[func]
+    fn heal_small_solids(
+        &self,
+        #[opt(default = 0.0)] volume: f64,
+        #[opt(default = 0.0)] width: f64,
+        #[opt(default = "merge_else_remove")] mode: GString,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let healed = (|| {
+            let mode = ok(mode.to_string().parse::<bs::SmallSolidMode>())?;
+            let asked = |t: f64| (t > 0.0).then_some(t);
+            let healed = ok(self.held()?.heal_small_solids(asked(volume), asked(width), mode, Some(tolerance)))?;
+            Some(dict(&[
+                ("solid", CadaclysmSolid::wrap(healed.solid).to_variant()),
+                ("removed", i64::from(healed.removed).to_variant()),
+                ("merged", i64::from(healed.merged).to_variant()),
+                ("kept", i64::from(healed.kept).to_variant()),
+            ]))
+        })();
+        healed.map(|d| d.to_variant()).unwrap_or_default()
+    }
+
+    /// This solid rebuilt with sub-shapes replaced or removed, every face that uses one rebuilt
+    /// with it so the shared topology stays one (OCCT's BRepTools_ReShape). `changes` names them,
+    /// all of this solid as it is: faces by index, edges as `CadaclysmEdge`s or indices into
+    /// `edges`, vertices by index into the vertex list (`vertex_count`). `remove_faces` leaves
+    /// their edges open on their neighbours; each `[face, sheet]` of `replace_faces` puts the
+    /// sheet's faces in its place, each rim edge of the sheet running where an edge of the face
+    /// ran becoming that edge. `remove_edges` joins the two faces either side of each into one --
+    /// only faces on one surface (a split put back); each `[edge, curve]` of `replace_edges` gives
+    /// the edge that `CadaclysmNurbsCurve` on every face, between its two vertices.
+    /// `remove_vertices` joins the two edges at each into one -- only edges on one curve; each
+    /// `[vertex, point]` of `replace_vertices` moves it there (a `Vector3` or three numbers),
+    /// every edge ending at it with it, refused off any of its faces. Vertices go first, then
+    /// edges, then faces. A kept face keeps its colour, id and attributes; a sheet's faces and a
+    /// joined face take the face they replace. `tolerance` 0 is the solid's effective tolerance.
+    /// `null` for a key it does not know, nothing asked, an index out of range, a sub-shape named
+    /// twice, an edge changed whose vertex changes too, and each refusal above.
+    #[func]
+    fn reshape(&self, changes: VarDictionary, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        const WHAT: &str = "reshape";
+        let known = ["remove_edges", "remove_faces", "remove_vertices", "replace_edges", "replace_faces", "replace_vertices"];
+        for key in changes.keys_array().iter_shared() {
+            let key = key.to_string();
+            if known.binary_search(&key.as_str()).is_err() {
+                return fail(format!("{WHAT}: no change called {key:?}: {}", known.join(", ")));
+            }
+        }
+        let list = |key: &str| -> Option<Vec<u32>> {
+            match changes.get(key) {
+                None => Some(Vec::new()),
+                Some(v) => indices(&v, &format!("{WHAT}: {key}")),
+            }
+        };
+        // Each `[at, with]` pair of `key`, `at` read as `indices` reads an item.
+        let pairs = |key: &str| -> Option<(Vec<u32>, Vec<Variant>)> {
+            let Some(v) = changes.get(key) else { return Some((Vec::new(), Vec::new())) };
+            let Ok(list) = v.try_to::<AnyArray>() else { return fail(format!("{WHAT}: {key}: expected an array of pairs, not {v}")) };
+            let (mut at, mut with) = (Vec::new(), Vec::new());
+            for (i, p) in list.iter_shared().enumerate() {
+                let pair = match p.try_to::<AnyArray>() {
+                    Ok(pair) if pair.len() == 2 => pair,
+                    _ => return fail(format!("{WHAT}: {key}[{i}] is not a pair: {p}")),
+                };
+                let mut first = VarArray::new();
+                first.push(&pair.at(0));
+                at.push(indices(&first.to_variant(), &format!("{WHAT}: {key}[{i}]"))?[0]);
+                with.push(pair.at(1));
+            }
+            Some((at, with))
+        };
+        let (remove_faces, remove_edges, remove_vertices) = (list("remove_faces")?, list("remove_edges")?, list("remove_vertices")?);
+        let (face_at, sheets) = pairs("replace_faces")?;
+        let (edge_at, curves) = pairs("replace_edges")?;
+        let (vertex_at, points) = pairs("replace_vertices")?;
+        let sheets: Vec<Gd<CadaclysmSolid>> = sheets
+            .iter()
+            .map(|s| s.try_to::<Gd<CadaclysmSolid>>().ok().or_else(|| fail(format!("{WHAT}: replace_faces: expected a CadaclysmSolid sheet, not {s}"))))
+            .collect::<Option<_>>()?;
+        let curves: Vec<Gd<CadaclysmNurbsCurve>> = curves
+            .iter()
+            .map(|c| c.try_to::<Gd<CadaclysmNurbsCurve>>().ok().or_else(|| fail(format!("{WHAT}: replace_edges: expected a CadaclysmNurbsCurve, not {c}"))))
+            .collect::<Option<_>>()?;
+        let points: Vec<[f64; 3]> = points.iter().map(|p| v3(p, &format!("{WHAT}: replace_vertices"))).collect::<Option<_>>()?;
+        let sheet_guards: Vec<GdRef<CadaclysmSolid>> = sheets.iter().map(|s| s.bind()).collect();
+        let curve_guards: Vec<GdRef<CadaclysmNurbsCurve>> = curves.iter().map(|c| c.bind()).collect();
+        let replace_faces: Vec<(u32, &bs::Solid)> = face_at.iter().zip(&sheet_guards).map(|(&f, g)| Some((f, g.held()?))).collect::<Option<_>>()?;
+        let replace_edges: Vec<(u32, &bs::NurbsCurve)> = edge_at.iter().zip(&curve_guards).map(|(&e, g)| (e, &g.curve)).collect();
+        let replace_vertices: Vec<(u32, [f64; 3])> = vertex_at.into_iter().zip(points).collect();
+        let r = bs::Reshape {
+            remove_faces: &remove_faces,
+            replace_faces: &replace_faces,
+            remove_edges: &remove_edges,
+            replace_edges: &replace_edges,
+            remove_vertices: &remove_vertices,
+            replace_vertices: &replace_vertices,
+        };
+        self.then(|s| s.reshape(&r, Some(tolerance)))
+    }
+
+    /// This solid with the faces at `faces` replaced by face `target_face` of `target` -- its
+    /// surface, trimmed to fit (Fusion's ReplaceFaceFeatures). The faces go; every face beside
+    /// them is grown or cut back on its own surface until it meets the target's surface -- the
+    /// edge it shared with them becomes the exact curve the two surfaces meet on, and each
+    /// straight edge running up to it is carried along its line -- and the target's surface,
+    /// trimmed by those new edges, closes the solid, facing the way the replaced faces faced. A
+    /// box's top replaced by a slanted plane is the box cut (or grown) to the plane; by a sphere,
+    /// a domed box. A NURBS face beside them too small to reach the target is grown past its side
+    /// first. The new face is the last face of the result and takes the first replaced face's
+    /// colour, id and attributes; the others keep theirs, in their order. `tolerance` 0 is the
+    /// bodies' effective tolerance. `null` for no faces or one this solid has not, a solid that is
+    /// not closed, a target face the target has not, an edge to carry that is not straight, an
+    /// edge the target cuts back past its far end, a target the faces beside never reach or meet
+    /// in no curve, a target cutting through any other edge of the solid, and a result that does
+    /// not close.
+    #[func]
+    fn replace_faces(
+        &self,
+        faces: PackedInt64Array,
+        target: Gd<CadaclysmSolid>,
+        #[opt(default = 0)] target_face: i64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let faces = faces.as_slice().iter().map(|&f| Self::face_index(f, "replace_faces")).collect::<Option<Vec<u32>>>()?;
+        let target_face = Self::face_index(target_face, "replace_faces")?;
+        self.with(&target, |s, t| s.replace_faces(&faces, t, target_face, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// `faces` as indices, `call` named in the refusal for a negative one.
+    fn face_list(faces: &PackedInt64Array, call: &str) -> Option<Vec<u32>> {
+        faces.as_slice().iter().map(|&f| Self::face_index(f, call)).collect()
+    }
+
+    /// `kinds` (`"hole"`, `"round"`, `"chamfer"`, `"boss"`, `"pocket"`; empty for all) as kinds.
+    fn feature_kinds(kinds: &PackedStringArray) -> Option<Vec<bs::FeatureKind>> {
+        kinds.as_slice().iter().map(|k| ok(k.to_string().parse::<bs::FeatureKind>())).collect()
+    }
+
+    /// This body with `faces` taken away and the gap they leave dealt with as `mode` says:
+    /// `"heal"` grows the faces round the gap on their own surfaces until they close it (a boss,
+    /// a pocket, a hole taken off, a round or a chamfer taken back), each new edge the exact
+    /// curve the faces meet on; `"patch"` fills each ring of edges round the gap with a flat face
+    /// of its own; `"open"` leaves the gap open, a sheet. The faces left keep their order,
+    /// colour, id and attributes; a patch comes after them with the first deleted face's.
+    /// `tolerance` 0 is the body's effective tolerance. `null` for an unknown mode, no faces or
+    /// one the body has not, every face, a body that is not closed (to heal or patch), and a gap
+    /// the faces round it cannot close, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn delete_faces(&self, faces: PackedInt64Array, #[opt(default = "heal")] mode: GString, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let mode = ok(mode.to_string().parse::<bs::DeleteMode>())?;
+        let faces = Self::face_list(&faces, "delete_faces")?;
+        self.then(|s| s.delete_faces(&faces, mode, Some(tolerance)))
+    }
+
+    /// This body with `faces` carried through the rigid map `t` (a `CadaclysmTransform`, or 16
+    /// numbers: a rotation and a translation) and the faces round them following -- each grown
+    /// or cut back on its own surface, its edges made again as the exact curves they now meet
+    /// on: a hole moved across its face, a boss slid or turned, a wall leaned. A free-form face
+    /// moves with its control points. Every face keeps its index, colour, id and attributes.
+    /// `tolerance` 0 is the body's effective tolerance. `null` for no faces or one the body has
+    /// not, a map that is not rigid, faces round them that do not meet the moved ones, and a
+    /// move too large for the edges to follow.
+    #[func]
+    fn move_faces(&self, faces: PackedInt64Array, t: Variant, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let faces = Self::face_list(&faces, "move_faces")?;
+        let t = transform_arg(&t, "move_faces: t")?;
+        self.then(|s| s.move_faces(&faces, &t, Some(tolerance)))
+    }
+
+    /// This body with each of `faces` moved `distance` out along its own normal (in where
+    /// negative) and the faces round them following: a plane slid, a cylinder's, cone's,
+    /// sphere's or torus's radius changed about the same axis, a free-form face offset within the
+    /// tolerance. Unlike `offset`, only these faces move. Every face keeps its index, colour, id
+    /// and attributes. `null` for no faces or one the body has not, a distance zero or not
+    /// finite, a surface that cannot be offset that far, and as `move_faces`.
+    #[func]
+    fn offset_faces(&self, faces: PackedInt64Array, distance: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let faces = Self::face_list(&faces, "offset_faces")?;
+        self.then(|s| s.offset_faces(&faces, distance, Some(tolerance)))
+    }
+
+    /// This body with the round faces among `faces` (cylinders, cones, spheres, tori) given
+    /// `radius` about the same axis and the faces round them following. Every face keeps its
+    /// index, colour, id and attributes. `null` for no faces or one the body has not, a radius
+    /// not positive and finite, a face that is not round, and as `move_faces`.
+    #[func]
+    fn resize_faces(&self, faces: PackedInt64Array, radius: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let faces = Self::face_list(&faces, "resize_faces")?;
+        self.then(|s| s.resize_faces(&faces, radius, Some(tolerance)))
+    }
+
+    /// The holes, rounds, chamfers, bosses and pockets of this body among `kinds` (any of
+    /// `"hole"`, `"round"`, `"chamfer"`, `"boss"`, `"pocket"`; empty for all) no larger than
+    /// `max_size` (0 for any size), one Dictionary each: `kind`, `faces` (a `PackedInt64Array`,
+    /// ascending) and `size` (a hole's diameter, a round's radius, a chamfer's distance, a boss's
+    /// or pocket's largest extent). A face belongs to one feature at most. Holes, bosses and
+    /// pockets come first, then rounds and chamfers by face. Empty on failure -- an unknown kind,
+    /// a size negative or not finite -- with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn detect_features(&self, #[opt(default = &PackedStringArray::new())] kinds: PackedStringArray, #[opt(default = 0.0)] max_size: f64) -> Array<VarDictionary> {
+        let found = (|| {
+            let kinds = Self::feature_kinds(&kinds)?;
+            ok(self.held()?.detect_features(&kinds, max_size))
+        })();
+        let kind_name = |k: bs::FeatureKind| match k {
+            bs::FeatureKind::Hole => "hole",
+            bs::FeatureKind::Round => "round",
+            bs::FeatureKind::Chamfer => "chamfer",
+            bs::FeatureKind::Boss => "boss",
+            bs::FeatureKind::Pocket => "pocket",
+        };
+        found
+            .unwrap_or_default()
+            .into_iter()
+            .map(|f| dict(&[("kind", gs(kind_name(f.kind)).to_variant()), ("faces", ids_out(&f.faces).to_variant()), ("size", f.size.to_variant())]))
+            .collect()
+    }
+
+    /// This body with the features `detect_features(kinds, max_size)` finds deleted and healed:
+    /// all in one edit where they heal together, else one at a time, each that does not heal
+    /// left. A body with none comes back as it is. The faces left keep their colour, id and
+    /// attributes. `tolerance` 0 is the body's effective tolerance. `null` as `detect_features`.
+    #[func]
+    fn remove_features(
+        &self,
+        #[opt(default = &PackedStringArray::new())] kinds: PackedStringArray,
+        #[opt(default = 0.0)] max_size: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let kinds = Self::feature_kinds(&kinds)?;
+        self.then(|s| s.remove_features(&kinds, max_size, Some(tolerance)))
+    }
+
+    /// This body with the feature `faces` make -- a boss, a rib, a pocket, a hole: faces whose
+    /// border with the rest is one or more flat rings -- copied through each of `transforms`
+    /// (`CadaclysmTransform`s or 16 numbers each: rotations, translations or reflections):
+    /// closed by flat patches into a tool, each copy joined on (a boss) or cut away (a pocket, a
+    /// hole). The original stays. `null` for no faces or one the body has not, faces that do not
+    /// close into a feature, no transforms, a map that stretches or shears, and the boolean's own
+    /// refusals.
+    #[func]
+    fn pattern_faces(&self, faces: PackedInt64Array, transforms: AnyArray, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let faces = Self::face_list(&faces, "pattern_faces")?;
+        let transforms = Self::transforms(&transforms, "pattern_faces")?;
+        self.then(|s| s.pattern_faces(&faces, &transforms, Some(tolerance)))
+    }
+
+    /// This body with faces `face_a` and `face_b` extended -- or cut back -- until they meet
+    /// (Rhino's Brep.ExtendBrepFacesToConnect): on each, the free edge nearest the other face's
+    /// surface is moved onto that surface, the straight edges beside it carried along their lines
+    /// to it, the edge itself the exact curve the two surfaces meet on; where the two new edges
+    /// have the same ends the faces share one edge there, joined. Every face keeps its index,
+    /// colour, id and attributes. `tolerance` 0 is the body's effective tolerance. `null` for a
+    /// face the body has not, the same face twice, a face with no free edge, an edge beside the
+    /// moved one that another face shares or that is not straight, an edge cut back past its far
+    /// end, and surfaces that meet in no curve through the moved corners.
+    #[func]
+    fn extend_faces_to_connect(&self, face_a: i64, face_b: i64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let face_a = Self::face_index(face_a, "extend_faces_to_connect")?;
+        let face_b = Self::face_index(face_b, "extend_faces_to_connect")?;
+        self.then(|s| s.extend_faces_to_connect(face_a, face_b, Some(tolerance)))
+    }
+
+    /// This body with a dome `height` high on planar face `face` (SOLIDWORKS `InsertDome`). The
+    /// face's outer loop gives a centre (its area centroid) and a reach (its furthest point from
+    /// the centre); `shape` `"spherical"` (the default) is the sphere through that furthest point
+    /// whose top stands `height` above the centre, `"elliptical"` the half ellipsoid of revolution
+    /// with the reach across and `height` up -- both exact. On a disc the cap's rim is the face's
+    /// edge; on any other face the cap is cut back to the face's prism, rising straight from its
+    /// edges. `inward` cuts the same cap into the body (a dish) instead of joining it. `tolerance`
+    /// 0 is the input's effective tolerance. `null` for another `shape`, a height not positive or
+    /// a face that is not planar.
+    #[func]
+    fn dome(
+        &self,
+        face: i64,
+        height: f64,
+        #[opt(default = "spherical")] shape: GString,
+        #[opt(default = false)] inward: bool,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = index(face, "dome: face")?;
+        let shape = ok(shape.to_string().parse::<bs::DomeShape>())?;
+        self.then(|s| s.dome(face, height, shape, inward, Some(tolerance)))
+    }
+
+    /// `tool` (a closed solid) copied over planar face `face` on a grid, as many copies as fit,
+    /// and applied by `op` (`"cut"` or `"join"`) -- SOLIDWORKS' fill pattern. `layout`
+    /// `"square"` (rows and columns `spacing` apart), `"hexagonal"` (each copy `spacing` from its
+    /// six neighbours) or `"circular"` (rings `spacing` apart round the origin). The grid lies in
+    /// the face's plane through `origin` (three numbers; empty: the face's boundary centroid), its
+    /// first axis the face frame's x turned `angle` radians about the outward normal. The tool as
+    /// given is the copy at the origin, the others it moved; a copy is kept when the circle round
+    /// it seen along the normal lies inside the face `margin` clear of every edge. An array
+    /// `[solid, report]`, the report `{instances, skipped, booleans, missed}` (copies placed, grid
+    /// points inside the face but crossing its edges or margin, booleans run, copies that missed
+    /// the body), or `null` with the reason in `Cadaclysm.last_error()`: another `op` or `layout`,
+    /// a face that is not planar, a spacing not positive, or no copy that fits.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn fill_pattern(
+        &self,
+        face: i64,
+        tool: Gd<CadaclysmSolid>,
+        op: GString,
+        spacing: f64,
+        #[opt(default = "square")] layout: GString,
+        #[opt(default = 0.0)] margin: f64,
+        #[opt(default = 0.0)] angle: f64,
+        #[opt(default = &PackedFloat64Array::new())] origin: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let face = index(face, "fill_pattern: face")?;
+            let op = ok(op.to_string().parse::<bs::FeatureOp>())?;
+            let layout = ok(layout.to_string().parse::<bs::FillLayout>())?;
+            let origin = match origin.as_slice() {
+                [] => None,
+                &[x, y, z] => Some([x, y, z]),
+                other => return fail(format!("fill_pattern: origin is 3 numbers, got {}", other.len())),
+            };
+            let options = bs::FillOptions { layout, margin, angle, origin, tolerance: Some(tolerance) };
+            self.with(&tool, |a, b| a.fill_pattern(face, b, op, spacing, &options))
+        })();
+        match found {
+            Some((solid, r)) => {
+                let report = dict(&[
+                    ("instances", i64::from(r.instances).to_variant()),
+                    ("skipped", i64::from(r.skipped).to_variant()),
+                    ("booleans", i64::from(r.booleans).to_variant()),
+                    ("missed", i64::from(r.missed).to_variant()),
+                ]);
+                varray![&CadaclysmSolid::wrap(solid), &report].to_variant()
+            }
+            None => Variant::nil(),
+        }
+    }
+
+    /// `bodies` (an `Array` of `CadaclysmSolid`s) drilled along one axis by one hole series
+    /// (SOLIDWORKS' hole series): the axis from `point` along `direction` (each a `Vector3` or
+    /// three numbers); the bodies it enters, nearest first, are the series -- the first (the
+    /// start) drilled through with `start_diameter` and the head (`"simple"`, `"counterbore"`
+    /// `head_diameter` by `head_depth`, `"countersink"` `head_diameter` at `head_angle`, from its
+    /// entry), each middle one through with `middle_diameter`, the last (the end) with
+    /// `end_diameter`, through (`end_depth` `NAN`, the default), or blind `end_depth` deep from
+    /// its entry with a drill point of `tip_angle` (118 degrees by default). Bodies the axis
+    /// misses come back as they were. `{bodies, roles, entries}`: the bodies in the order given,
+    /// each one's role (`"start"`, `"middle"`, `"end"` or `"missed"`) and its entry distance along
+    /// the axis from the point (`NAN` for a body missed); or `null` with the reason in
+    /// `Cadaclysm.last_error()`: another `head`, a zero direction, a diameter not positive, fewer
+    /// than two bodies on the axis, or a body's own hole refusals.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn hole_series(
+        bodies: AnyArray,
+        point: Variant,
+        direction: Variant,
+        start_diameter: f64,
+        middle_diameter: f64,
+        end_diameter: f64,
+        #[opt(default = "simple")] head: GString,
+        #[opt(default = 0.0)] head_diameter: f64,
+        #[opt(default = 0.0)] head_depth: f64,
+        #[opt(default = 1.5707963267948966)] head_angle: f64,
+        #[opt(default = f64::NAN)] end_depth: f64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let owners = object_list::<CadaclysmSolid>(&bodies, "hole_series: bodies")?;
+            let point = at(&point, "hole_series")?;
+            let direction = at(&direction, "hole_series")?;
+            let head = match head.to_string().as_str() {
+                "simple" => bs::HoleHead::Simple,
+                "counterbore" => bs::HoleHead::Counterbore,
+                "countersink" => bs::HoleHead::Countersink,
+                other => return fail(format!("hole_series: head is 'simple', 'counterbore' or 'countersink', not '{other}'")),
+            };
+            let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+            let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+            let options =
+                bs::HoleSeriesOptions { head, head_diameter, head_depth, head_angle, end_depth: given(end_depth), tip_angle, tolerance: Some(tolerance) };
+            ok(bs::hole_series(&held, point, direction, start_diameter, middle_diameter, end_diameter, &options))
+        })();
+        let Some(res) = found else { return Variant::nil() };
+        let roles: PackedStringArray = res
+            .roles
+            .iter()
+            .map(|r| {
+                GString::from(match r {
+                    bs::SeriesRole::Missed => "missed",
+                    bs::SeriesRole::Start => "start",
+                    bs::SeriesRole::Middle => "middle",
+                    bs::SeriesRole::End => "end",
+                })
+            })
+            .collect();
+        let bodies: Array<Gd<CadaclysmSolid>> = res.bodies.into_iter().map(CadaclysmSolid::wrap).collect();
+        dict(&[("bodies", bodies.to_variant()), ("roles", roles.to_variant()), ("entries", doubles(&res.entries).to_variant())]).to_variant()
+    }
+
+    /// The solid on `point`'s side (a `Vector3` or three numbers) of face `face`'s whole surface,
+    /// for a boolean with `reach` (OCCT's `BRepPrimAPI_MakeHalfSpace`). Bounded, not infinite: a
+    /// finite solid covering `reach` with room to spare, so cutting, joining or intersecting
+    /// `reach` with it is what the infinite half-space would give. A plane gives a box standing on
+    /// it; a cylinder, sphere or torus their inside, or a box round `reach` less it outside.
+    /// `tolerance` 0 is the inputs' effective tolerance. `null` for a cone, a surface of
+    /// revolution or a NURBS face, or a point on the surface.
+    #[func]
+    fn half_space(&self, face: i64, point: Variant, reach: Gd<CadaclysmSolid>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let face = index(face, "half_space: face")?;
+        let point = at(&point, "half_space")?;
+        self.with(&reach, |a, b| a.half_space(face, point, b, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// This body's faces sampled as points (OCCT's `BRepLib_PointCloudShape`): `count` points, or
+    /// `density` points per unit area -- one of the two, the other left at its default (`count`
+    /// 0, `density` `NAN`) -- spread evenly by area, each on its face's exact surface with the
+    /// face's outward unit normal. The same body, count, tolerance and `seed` give the same points
+    /// everywhere. An `Array` of `{point, normal, face}` (point and normal three doubles each), or
+    /// `null` with the reason in `Cadaclysm.last_error()`: neither or both of `count` and
+    /// `density`, a density not positive, or more than 10 000 000 points.
+    #[func]
+    fn point_cloud(
+        &self,
+        #[opt(default = 0)] count: i64,
+        #[opt(default = f64::NAN)] density: f64,
+        #[opt(default = 0)] seed: i64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let count = if count == 0 { None } else { Some(index(count, "point_cloud: count")?) };
+            ok(self.held()?.point_cloud(count, given(density), seed as u64, Some(tolerance)))
+        })();
+        let Some(points) = found else { return Variant::nil() };
+        let list: VarArray = points
+            .iter()
+            .map(|c| {
+                dict(&[
+                    ("point", doubles(&c.point).to_variant()),
+                    ("normal", doubles(&c.normal).to_variant()),
+                    ("face", i64::from(c.face).to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// How far each edge's exact 3D curve strays from each face it bounds (OCCT's
+    /// `BRepLib_CheckCurveOnSurface`), one row an edge and face: the lifted pcurve's distance from
+    /// the curve where the edge has a pcurve, else the curve's distance from the face's surface;
+    /// the worst, refined, and where along the curve it is. An `Array` of `{edge, face, deviation,
+    /// parameter, pcurve_parameter}` (`edge` the index `edges` uses; `pcurve_parameter` `NAN`
+    /// where the edge has no pcurve), empty for a body with no edges; `null` on failure.
+    #[func]
+    fn edge_deviations(&self) -> Variant {
+        let Some(rows) = self.held().and_then(|s| ok(s.edge_deviations())) else { return Variant::nil() };
+        let list: VarArray = rows
+            .iter()
+            .map(|r| {
+                dict(&[
+                    ("edge", i64::from(r.edge).to_variant()),
+                    ("face", i64::from(r.face).to_variant()),
+                    ("deviation", r.deviation.to_variant()),
+                    ("parameter", r.parameter.to_variant()),
+                    ("pcurve_parameter", r.pcurve_parameter.to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// Where `curve` meets this solid's faces (Rhino's `Intersection.CurveBrep`; with `face` >= 0
+    /// only that face, `CurveBrepFace`) within `tolerance`, in order along the curve: crossings,
+    /// touches and overlaps (the curve along a face; its overlap curve is the curve trimmed to
+    /// `t0..t1`). Exact, no mesh; a crossing through an edge two faces share is one hit, on the
+    /// lower face. An `Array` of `{kind, face, t0, t1, point0, point1, uv0, uv1, distance, normal}`
+    /// (`kind` `"cross"`, `"touch"` or `"overlap"`; the curve's points at `t0`/`t1` and the
+    /// face's unit outward normal at `point0`, three doubles each; the face's `uv0`/`uv1` two
+    /// doubles, `null` where the foot lies on the face's boundary), empty where it misses; `null`
+    /// with the reason (`solid_curve_hits: ...`) in `Cadaclysm.last_error()` for a face past the
+    /// solid's or an invalid curve. `face` -1 (the default) is every face; `tolerance` `NAN` (the
+    /// default) the solid's effective one.
+    #[func]
+    fn curve_hits(&self, curve: Gd<CadaclysmNurbsCurve>, #[opt(default = f64::NAN)] tolerance: f64, #[opt(default = -1)] face: i64) -> Variant {
+        let found = (|| {
+            let face = if face == -1 { None } else { Some(index(face, "solid_curve_hits: face")?) };
+            ok(self.held()?.curve_hits(&curve.bind().curve, given(tolerance), face))
+        })();
+        found.map_or(Variant::nil(), |rows| face_hit_rows(&rows).to_variant())
+    }
+
+    /// Where the ray from `origin` along `direction` (each a `Vector3` or three numbers) meets
+    /// this solid's faces, in order along it (FeatureScript's `evRaycast`), as `curve_hits`
+    /// answers, `t` the ray's parameter in units of `direction`'s length. `null` with the reason
+    /// (`solid_ray_hits: ...`) in `Cadaclysm.last_error()` for a direction with no length.
+    #[func]
+    fn ray_hits(&self, origin: Variant, direction: Variant, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let found = (|| {
+            let origin = at(&origin, "solid_ray_hits")?;
+            let direction = at(&direction, "solid_ray_hits")?;
+            ok(self.held()?.ray_hits(origin, direction, given(tolerance)))
+        })();
+        found.map_or(Variant::nil(), |rows| face_hit_rows(&rows).to_variant())
+    }
+
+    /// This body's wrap: `CadaclysmBlacksmith.wrap` of this one solid -- the convex solid around
+    /// it, its faces `offset` out, split by `planes` (6 numbers a plane) first. `null` with the
+    /// reason (`wrap: ...`) in `Cadaclysm.last_error()` on a refusal.
+    #[func]
+    fn wrapped(
+        &self,
+        #[opt(default = 0.0)] offset: f64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+        #[opt(default = &PackedFloat64Array::new())] planes: PackedFloat64Array,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let planes = wrap_planes(&planes)?;
+        ok(self.held()?.wrapped(offset, given(tolerance), &planes)).map(CadaclysmSolid::wrap)
+    }
+
+    /// A point strictly inside this closed solid (Rhino's `Brep.GetPointInside`), three doubles:
+    /// a ray shot inward from a point inside one of its faces, the midpoint to its next hit, kept
+    /// where the solid classifies it inside at `tolerance` (`NAN`, the default: the effective
+    /// one). Empty, with the reason (`solid_point_inside: ...`) in `Cadaclysm.last_error()`, where
+    /// no face gives one (an open body).
+    #[func]
+    fn point_inside(&self, #[opt(default = f64::NAN)] tolerance: f64) -> PackedFloat64Array {
+        self.held().and_then(|s| ok(s.point_inside(given(tolerance)))).map(|p| doubles(&p)).unwrap_or_default()
+    }
+
+    /// Face `face`'s surface as data (Fusion's `BRepFace.geometry`, FeatureScript's
+    /// `evSurfaceDefinition`), a `CadaclysmSurface`: a plane's frame; a cylinder's, cone's,
+    /// sphere's or torus's frame and radii (the half-angle of a cone); a revolution's axis and
+    /// profile; an extrusion's profile and direction; a NURBS face's `CadaclysmNurbsSurface`. Its
+    /// trims are not part of it. `null` with the reason (`face_geometry: ...`) in
+    /// `Cadaclysm.last_error()` for a face out of range or one with no surface.
+    #[func]
+    fn face_geometry(&self, face: i64) -> Option<Gd<CadaclysmSurface>> {
+        let face = Self::face_index(face, "face_geometry")?;
+        ok(self.held()?.face_geometry(face)).map(CadaclysmSurface::wrap)
+    }
+
+    /// The shells: sets of faces connected through shared edges, numbered by their lowest face,
+    /// as an `Array` of `{index, kind, faces}` -- `kind` `"outer"` (closed, enclosing positive
+    /// volume), `"void"` (closed, enclosing negative volume: a cavity) or `"open"` (with a naked
+    /// edge: a sheet, or a body with a hole in its skin), `faces` a `PackedInt32Array` of the
+    /// shell's faces, ascending. A wire body has none. `null` with the reason in
+    /// `Cadaclysm.last_error()` on a failure.
+    #[func]
+    fn shells(&self) -> Variant {
+        let Some(shells) = self.held().and_then(|s| ok(s.shells())) else {
+            return Variant::nil();
+        };
+        shells
+            .into_iter()
+            .map(|s| {
+                dict(&[
+                    ("index", i64::from(s.index).to_variant()),
+                    ("kind", gs(s.kind).to_variant()),
+                    ("faces", s.faces.iter().map(|&f| f as i32).collect::<PackedInt32Array>().to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect::<VarArray>()
+            .to_variant()
+    }
+
+    /// The shell face `face` is on (an index into `shells()`), or -1 with the reason
+    /// (`face_shell: ...`) in `Cadaclysm.last_error()` for a face out of range.
+    #[func]
+    fn face_shell(&self, face: i64) -> i64 {
+        Self::face_index(face, "face_shell").and_then(|f| ok(self.held()?.face_shell(f))).map_or(-1, i64::from)
+    }
+
+    /// The loops bounding face `face`, in the brep's order (the first is not always the outer),
+    /// as an `Array` of `{face, index, kind, coedges, edges}`: `kind` `"outer"` or `"inner"` (a
+    /// hole; a band's two rims are both outer); `edges` a `PackedInt32Array` of the edges round
+    /// the loop in its order, each once; `coedges` an `Array` of `{face, loop, index, edge,
+    /// sense, start, end, degenerate, trim_type, iso}` along the loop's walk -- `edge`, `start`
+    /// and `end` are `null` where none (a singular coedge has no edge), `sense` whether it runs
+    /// along its edge's curve, `degenerate` collapsed to a point in space (a cone's apex),
+    /// `trim_type` `"unknown"`, `"boundary"`, `"mated"`, `"seam"` or `"singular"`, `iso`
+    /// `"none"`, `"u_iso"`, `"v_iso"`, `"west"`, `"south"`, `"east"` or `"north"`. `null` with the
+    /// reason (`face_loop_count: ...`) in `Cadaclysm.last_error()` for a face out of range.
+    #[func]
+    fn face_loops(&self, face: i64) -> Variant {
+        let Some(face) = Self::face_index(face, "face_loops") else {
+            return Variant::nil();
+        };
+        let Some(loops) = self.held().and_then(|s| ok(s.face_loops(face))) else {
+            return Variant::nil();
+        };
+        let id = |v: Option<u32>| v.map_or(Variant::nil(), |x| i64::from(x).to_variant());
+        loops
+            .into_iter()
+            .map(|l| {
+                let coedges: VarArray = l
+                    .coedges
+                    .iter()
+                    .map(|c| {
+                        dict(&[
+                            ("face", i64::from(c.face).to_variant()),
+                            ("loop", i64::from(c.loop_index).to_variant()),
+                            ("index", i64::from(c.index).to_variant()),
+                            ("edge", id(c.edge)),
+                            ("sense", c.sense.to_variant()),
+                            ("start", id(c.start)),
+                            ("end", id(c.end)),
+                            ("degenerate", c.degenerate.to_variant()),
+                            ("trim_type", gs(c.trim_type).to_variant()),
+                            ("iso", gs(c.iso).to_variant()),
+                        ])
+                        .to_variant()
+                    })
+                    .collect();
+                dict(&[
+                    ("face", i64::from(l.face).to_variant()),
+                    ("index", i64::from(l.index).to_variant()),
+                    ("kind", gs(l.kind).to_variant()),
+                    ("coedges", coedges.to_variant()),
+                    ("edges", l.edges.iter().map(|&e| e as i32).collect::<PackedInt32Array>().to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect::<VarArray>()
+            .to_variant()
+    }
+
+    /// Coedge `coedge` of loop `loop_index` of face `face` as a curve in the face's surface
+    /// parameters (`u`, `v` as x and y, z = 0), in the coedge's direction: a
+    /// `CadaclysmNurbsCurve`. `null` with the reason (`coedge_pcurve: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn coedge_pcurve(&self, face: i64, loop_index: i64, coedge: i64) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let face = Self::face_index(face, "coedge_pcurve")?;
+        let (l, c) = (index(loop_index, "coedge_pcurve: loop")?, index(coedge, "coedge_pcurve: coedge")?);
+        ok(self.held()?.coedge_pcurve(face, l, c)).map(CadaclysmNurbsCurve::wrap)
+    }
+
+    /// Coedge `coedge` of loop `loop_index` of face `face`'s piece of curve in space, in the
+    /// coedge's direction: a `CadaclysmNurbsCurve`. `null` with the reason (`coedge_curve: ...`)
+    /// in `Cadaclysm.last_error()`.
+    #[func]
+    fn coedge_curve(&self, face: i64, loop_index: i64, coedge: i64) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let face = Self::face_index(face, "coedge_curve")?;
+        let (l, c) = (index(loop_index, "coedge_curve: loop")?, index(coedge, "coedge_curve: coedge")?);
+        ok(self.held()?.coedge_curve(face, l, c)).map(CadaclysmNurbsCurve::wrap)
+    }
+
+    /// The vertices on edge `edge` in order along it (a closed edge's one vertex once), a
+    /// `PackedInt32Array`. Empty with the reason (`edge_vertices: ...`) in
+    /// `Cadaclysm.last_error()` for an edge out of range.
+    #[func]
+    fn edge_vertices(&self, edge: i64) -> PackedInt32Array {
+        let found = index(edge, "edge_vertices: edge").and_then(|e| ok(self.held()?.edge_vertices(e)));
+        found.unwrap_or_default().iter().map(|&v| v as i32).collect()
+    }
+
+    /// The edges with vertex `vertex` on them, ascending, a `PackedInt32Array`. Empty with the
+    /// reason (`vertex_edges: ...`) in `Cadaclysm.last_error()` for a vertex out of range.
+    #[func]
+    fn vertex_edges(&self, vertex: i64) -> PackedInt32Array {
+        let found = index(vertex, "vertex_edges: vertex").and_then(|v| ok(self.held()?.vertex_edges(v)));
+        found.unwrap_or_default().iter().map(|&e| e as i32).collect()
+    }
+
+    /// Face `face`'s flags as a Dictionary `{periodic_u, period_u, periodic_v, period_v,
+    /// reversed, cap, singular_u, singular_v}`: `period_u` and `period_v` `null` where not
+    /// periodic; `reversed` where the face's outward side is against its surface's normal; `cap`
+    /// `null`, `"start"` or `"end"` (the face lies on a cap plane the building extrude or partial
+    /// revolve recorded); `singular_u` and `singular_v` where a side of the face's parameter box
+    /// collapses to a point. `null` with the reason (`face_flags: ...`) in `Cadaclysm.last_error()`
+    /// for a face out of range.
+    #[func]
+    fn face_flags(&self, face: i64) -> Variant {
+        let Some(f) = Self::face_index(face, "face_flags").and_then(|f| ok(self.held()?.face_flags(f))) else {
+            return Variant::nil();
+        };
+        dict(&[
+            ("periodic_u", f.periodic_u.to_variant()),
+            ("period_u", number_or_null(f.period_u)),
+            ("periodic_v", f.periodic_v.to_variant()),
+            ("period_v", number_or_null(f.period_v)),
+            ("reversed", f.reversed.to_variant()),
+            ("cap", f.cap.map_or(Variant::nil(), |c| gs(c).to_variant())),
+            ("singular_u", f.singular_u.to_variant()),
+            ("singular_v", f.singular_v.to_variant()),
+        ])
+        .to_variant()
+    }
+
+    /// Edge `edge`'s flags as a Dictionary `{closed, seam, faces, degenerate}`: `closed` where its
+    /// two ends are one vertex, `seam` where both its sides are one face, `faces` how many faces
+    /// it borders (0 a wire edge, 1 naked, 2 mated, more non-manifold). `null` with the reason
+    /// (`edge_flags: ...`) in `Cadaclysm.last_error()` for an edge out of range.
+    #[func]
+    fn edge_flags(&self, edge: i64) -> Variant {
+        let Some(f) = index(edge, "edge_flags: edge").and_then(|e| ok(self.held()?.edge_flags(e))) else {
+            return Variant::nil();
+        };
+        dict(&[
+            ("closed", f.closed.to_variant()),
+            ("seam", f.seam.to_variant()),
+            ("faces", i64::from(f.faces).to_variant()),
+            ("degenerate", f.degenerate.to_variant()),
+        ])
+        .to_variant()
+    }
+
+    /// A one-face sheet on the analytic surface `kind` (0 plane, 1 cylinder, 2 cone, 3 sphere, 4
+    /// torus) given as fourteen doubles -- a frame (origin, x, y, z: twelve doubles), then `a`
+    /// and `b` (a cylinder's or a sphere's radius and 0; a cone's radius at the origin and
+    /// half-angle; a torus's major and minor radii; a plane's two 0) -- bounded by `loops`, an
+    /// array of loops, each an array of `CadaclysmNurbsCurve`s (the outer loop first, each loop
+    /// closed, every curve on the surface within `tolerance`; `NAN`, the default, is the
+    /// library's). `null` with the reason (`face_from: ...`, `face_from_surface: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn face_from_surface(kind: i64, surface: PackedFloat64Array, loops: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let Ok(kind) = i32::try_from(kind) else {
+            return fail("face_from_surface: kind is not a surface kind");
+        };
+        let Ok(values) = <[f64; 14]>::try_from(surface.as_slice()) else {
+            return fail(format!("face_from_surface: the surface is 14 numbers, not {}", surface.len()));
+        };
+        with_loops(&loops, "face_from_surface: loops", |l| Self::made(bs::Solid::face_from_surface(kind, &values, l, given(tolerance))))
+    }
+
+    /// `face_from_surface` on the NURBS surface `surface` (a `CadaclysmNurbsSurface`): the loops
+    /// are curves in space on it. `null` with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn face_from_nurbs(surface: Gd<CadaclysmNurbsSurface>, loops: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let surface = surface.bind();
+        let held = surface.held()?;
+        with_loops(&loops, "face_from_nurbs: loops", |l| Self::made(bs::Solid::face_from_nurbs(held, l, given(tolerance))))
+    }
+
+    /// `face_from_surface` on the surface face `face` of `solid` lies on, whatever its kind -- a
+    /// revolution, an extrusion, a NURBS face included: the way to take a solid apart and rebuild
+    /// it face by face (each loop's coedges' `coedge_curve`s are curves on that surface). The new
+    /// face's bounds are the loops given, not the old face's. `null` with the reason
+    /// (`face_from_face: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn face_from_face(solid: Gd<CadaclysmSolid>, face: i64, loops: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let face = Self::face_index(face, "face_from_face")?;
+        let solid = solid.bind();
+        let held = solid.held()?;
+        with_loops(&loops, "face_from_face: loops", |l| Self::made(bs::Solid::face_from_face(held, face, l, given(tolerance))))
+    }
+
+    /// `face_from_surface` or `face_from_nurbs` on a `CadaclysmSurface` as `face_geometry`
+    /// returns it: a NURBS surface goes to the second, an analytic one to the first. A
+    /// revolution or an extrusion is refused (`face_from_surface: ...`): use `face_from_face`.
+    #[func]
+    fn face_from(surface: Gd<CadaclysmSurface>, loops: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let surface = surface.bind();
+        if let Some(nurbs) = &surface.nurbs_gd {
+            let nurbs = nurbs.bind();
+            let held = nurbs.held()?;
+            return with_loops(&loops, "face_from: loops", |l| Self::made(bs::Solid::face_from_nurbs(held, l, given(tolerance))));
+        }
+        with_loops(&loops, "face_from: loops", |l| Self::made(bs::Solid::face_from(&surface.surface, l, given(tolerance))))
+    }
+
+    /// A wire body of one edge: `curve` (a `CadaclysmNurbsCurve`) from parameter `t0` to `t1`
+    /// (either order), within its domain. Its edge is edge 0, its ends vertices 0 and 1. `null`
+    /// with the reason (`edge_from: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn edge_from(curve: Gd<CadaclysmNurbsCurve>, t0: f64, t1: f64) -> Option<Gd<CadaclysmSolid>> {
+        let curve = curve.bind();
+        Self::made(bs::Solid::edge_from(&curve.curve, t0, t1))
+    }
+
+    /// A wire body of `curves` (an array of `CadaclysmNurbsCurve`s), one edge each over its whole
+    /// domain; ends within `tolerance` (`NAN`, the default: the library's) of each other are
+    /// welded into one vertex. The curves need not chain: a wire body may branch (a T is three
+    /// edges with one vertex on all three). `null` with the reason (`wire_from: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn wire_from(curves: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        with_curves(&curves, "wire_from: curves", |c| Self::made(bs::Solid::wire_from(c, given(tolerance))))
+    }
+
+    /// The `sheets` (an array of `CadaclysmSolid`s) sewn into one closed solid: each turned where
+    /// its sense disagrees with its neighbours, then joined at `tolerance`; the result must
+    /// close. `null` with the reason (`solid_from_faces: 4 edges are unpaired: (sheet 0 edge 2),
+    /// ...`) in `Cadaclysm.last_error()`; for an open result call `shell_from_faces`.
+    #[func]
+    fn solid_from_faces(sheets: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let list = object_list::<CadaclysmSolid>(&sheets, "solid_from_faces: sheets")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = list.iter().map(|s| s.bind()).collect();
+        let held: Vec<&bs::Solid> = guards.iter().map(|g| g.held()).collect::<Option<_>>()?;
+        Self::made(bs::Solid::solid_from_faces(&held, given(tolerance)))
+    }
+
+    /// The `sheets` joined into one body as they are, open or closed -- `join_sheets` without its
+    /// report. `null` with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn shell_from_faces(sheets: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let list = object_list::<CadaclysmSolid>(&sheets, "shell_from_faces: sheets")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = list.iter().map(|s| s.bind()).collect();
+        let held: Vec<&bs::Solid> = guards.iter().map(|g| g.held()).collect::<Option<_>>()?;
+        Self::made(bs::Solid::shell_from_faces(&held, given(tolerance)))
+    }
+
+    /// The least distance between a chosen entity of this solid and one of `other` (this solid
+    /// again for two of its own) -- Fusion's `measureMinimumDistance`, FeatureScript's
+    /// `evDistance` -- as a Dictionary `{distance, point_a, point_b, raw_point_a, raw_point_b,
+    /// parameters_a, parameters_b, error, refined}`. Each side is a kind (`"body"`, `"face"`,
+    /// `"edge"`, `"vertex"`) and its index (a face's row, an edge's -- `edges` -- a vertex's;
+    /// ignored for a body). Points are `Vector3`s (`raw_*` three doubles); parameters two doubles
+    /// each (a face's `u v`, an edge's `t` and NaN, NaN NaN for a vertex or a body). Exact for a
+    /// vertex against anything but a body and for two edges; seeded on the meshes at `tolerance`
+    /// (`NAN`, the default: the effective one) for a face or a body, `error` saying how far the
+    /// distance may lie above the true one, `refined` false where the search fell back to the
+    /// mesh. `null` with the reason (`entity_distance: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn entity_distance(
+        &self,
+        kind_a: GString,
+        index_a: i64,
+        other: Gd<CadaclysmSolid>,
+        kind_b: GString,
+        index_b: i64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let ka = ok(bs::EntityKind::from_word(&kind_a.to_string()))?;
+            let kb = ok(bs::EntityKind::from_word(&kind_b.to_string()))?;
+            let ia = index(index_a, "entity_distance: index")?;
+            let ib = index(index_b, "entity_distance: index")?;
+            self.with(&other, |a, b| a.entity_distance(ka, ia, b, kb, ib, given(tolerance)))
+        })();
+        match found {
+            Some(d) => dict(&[
+                ("distance", d.distance.to_variant()),
+                ("point_a", vector3(d.point_a).to_variant()),
+                ("point_b", vector3(d.point_b).to_variant()),
+                ("raw_point_a", doubles(&d.point_a).to_variant()),
+                ("raw_point_b", doubles(&d.point_b).to_variant()),
+                ("parameters_a", doubles(&d.parameters_a).to_variant()),
+                ("parameters_b", doubles(&d.parameters_b).to_variant()),
+                ("error", d.error.to_variant()),
+                ("refined", d.refined.to_variant()),
+            ])
+            .to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// The plane through straight edge `edge` at `angle` radians to the plane of flat face `face`
+    /// (-1, the default: the first flat face meeting on the edge), turned about the edge by the
+    /// right-hand rule -- 0 is the face's own plane. Origin the edge's start, x along it. `null`
+    /// with the reason (`frame_at_angle: ...`) in `Cadaclysm.last_error()` for a curved edge, a
+    /// face that is not flat, or an edge off the face's plane.
+    #[func]
+    fn frame_at_angle(&self, edge: i64, angle: f64, #[opt(default = -1)] face: i64) -> Option<Gd<CadaclysmFrame>> {
+        let edge = Self::edge_index(edge, "frame_at_angle")?;
+        let face = if face < 0 { None } else { Some(Self::face_index(face, "frame_at_angle")?) };
+        ok(self.held()?.frame_at_angle(edge, angle, face)).map(CadaclysmFrame::wrap)
+    }
+
+    /// The plane tangent to face `face` where it comes nearest `point` (a `Vector3` or three
+    /// numbers): origin there, z the face's outward normal, x as `CadaclysmFrame.at` lays it.
+    /// `null` with the reason (`frame_tangent: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn frame_tangent(&self, face: i64, point: Variant) -> Option<Gd<CadaclysmFrame>> {
+        let face = Self::face_index(face, "frame_tangent")?;
+        let point = at(&point, "frame_tangent")?;
+        ok(self.held()?.frame_tangent(face, point)).map(CadaclysmFrame::wrap)
+    }
+
+    /// The plane through two straight edges that cross or run parallel; origin `edge_a`'s start,
+    /// x along it. `null` with the reason (`frame_through_edges: ...`) in `Cadaclysm.last_error()`
+    /// for a curved edge, two edges on one line, or skew edges.
+    #[func]
+    fn frame_through_edges(&self, edge_a: i64, edge_b: i64) -> Option<Gd<CadaclysmFrame>> {
+        let a = Self::edge_index(edge_a, "frame_through_edges")?;
+        let b = Self::edge_index(edge_b, "frame_through_edges")?;
+        ok(self.held()?.frame_through_edges(a, b)).map(CadaclysmFrame::wrap)
+    }
+
+    /// The plane square to edge `edge` at arc length `length` along it from its start: origin
+    /// there, z the tangent. `null` with the reason (`frame_normal_to_edge: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn frame_normal_to_edge(&self, edge: i64, length: f64) -> Option<Gd<CadaclysmFrame>> {
+        let edge = Self::edge_index(edge, "frame_normal_to_edge")?;
+        ok(self.held()?.frame_normal_to_edge(edge, length)).map(CadaclysmFrame::wrap)
+    }
+
+    /// The axis of a cylinder, cone, torus or revolution face, as a `CadaclysmRay` (a point on it
+    /// and its unit direction) -- FeatureScript's `evAxis`. `null` with the reason
+    /// (`axis_of_face: ...`) in `Cadaclysm.last_error()` for any other kind.
+    #[func]
+    fn axis_of_face(&self, face: i64) -> Option<Gd<CadaclysmRay>> {
+        let face = Self::face_index(face, "axis_of_face")?;
+        ok(self.held()?.axis_of_face(face)).map(CadaclysmRay::wrap)
+    }
+
+    /// A straight edge's line (its start and unit direction), or a circular or elliptical edge's
+    /// axis through its centre, as a `CadaclysmRay`. `null` with the reason (`axis_of_edge: ...`)
+    /// in `Cadaclysm.last_error()`.
+    #[func]
+    fn axis_of_edge(&self, edge: i64) -> Option<Gd<CadaclysmRay>> {
+        let edge = Self::edge_index(edge, "axis_of_edge")?;
+        ok(self.held()?.axis_of_edge(edge)).map(CadaclysmRay::wrap)
+    }
+
+    /// The outward normal of face `face` where it comes nearest `point` (a `Vector3` or three
+    /// numbers), as a `CadaclysmRay`. `null` with the reason (`axis_normal: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn axis_normal(&self, face: i64, point: Variant) -> Option<Gd<CadaclysmRay>> {
+        let face = Self::face_index(face, "axis_normal")?;
+        let point = at(&point, "axis_normal")?;
+        ok(self.held()?.axis_normal(face, point)).map(CadaclysmRay::wrap)
+    }
+
+    /// Where two edges meet, three doubles: two straight edges' infinite lines (within
+    /// `tolerance` of each other; `NAN`, the default: the effective one), any other pair where
+    /// the edges themselves meet, the first along `edge_a`. Empty, with the reason
+    /// (`point_edge_edge: ...`) in `Cadaclysm.last_error()`, for parallel lines and edges that do
+    /// not meet.
+    #[func]
+    fn point_edge_edge(&self, edge_a: i64, edge_b: i64, #[opt(default = f64::NAN)] tolerance: f64) -> PackedFloat64Array {
+        let found = (|| {
+            let a = Self::edge_index(edge_a, "point_edge_edge")?;
+            let b = Self::edge_index(edge_b, "point_edge_edge")?;
+            ok(self.held()?.point_edge_edge(a, b, given(tolerance)))
+        })();
+        found.map(|p| doubles(&p)).unwrap_or_default()
+    }
+
+    /// Where edge `edge` crosses the plane of `frame` (a `CadaclysmFrame`, a `Transform3D` or 12
+    /// numbers), three doubles: a straight edge's infinite line, another edge's first crossing
+    /// along it. Empty, with the reason (`point_edge_plane: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn point_edge_plane(&self, edge: i64, frame: Variant) -> PackedFloat64Array {
+        let found = (|| {
+            let edge = Self::edge_index(edge, "point_edge_plane")?;
+            let f = self::frame(&frame, "point_edge_plane: frame")?;
+            ok(self.held()?.point_edge_plane(edge, &f))
+        })();
+        found.map(|p| doubles(&p)).unwrap_or_default()
+    }
+
+    /// The centre of a circular or elliptical edge, three doubles. Empty, with the reason
+    /// (`point_centre: ...`) in `Cadaclysm.last_error()`, for any other curve.
+    #[func]
+    fn point_centre(&self, edge: i64) -> PackedFloat64Array {
+        let found = (|| {
+            let edge = Self::edge_index(edge, "point_centre")?;
+            ok(self.held()?.point_centre(edge))
+        })();
+        found.map(|p| doubles(&p)).unwrap_or_default()
+    }
+
+    /// The mid-surface of this thin body (SOLIDWORKS' mid-surface): the sheet halfway between its
+    /// paired opposite faces. Two faces pair where one is an offset of the other laid behind it
+    /// across the material (parallel planes; coaxial cylinders, cones, spheres and tori; free forms
+    /// by sampling), each the other's nearest; paired faces are grouped by thickness and one side
+    /// of each group offset half its thickness inward as one sheet. A face with no partner is a
+    /// side where it lies within a wall's thickness of one, else it is reported in `unmatched`.
+    /// `max_thickness` bounds how far apart two paired faces may lie (`NAN`, the default: a
+    /// quarter of the body's diagonal); `tolerance` 0 is the input's effective tolerance. A
+    /// Dictionary `{sheet, patches, unmatched}`: the sheet (a `CadaclysmSolid`), one Dictionary
+    /// `{face, source, partner, thickness, area}` per face of it (the sheet's face, the body's face
+    /// offset to make it, the first body face facing it across the wall, the wall thickness, the
+    /// patch's area), and the unmatched body faces (a `PackedInt64Array`); or `null` with the
+    /// reason (`mid_surface: ...`) in `Cadaclysm.last_error()` where no two faces pair.
+    #[func]
+    fn mid_surface(&self, #[opt(default = f64::NAN)] max_thickness: f64, #[opt(default = 0.0)] tolerance: f64) -> Variant {
+        let Some(m) = self.held().and_then(|s| ok(s.mid_surface(given(max_thickness), Some(tolerance)))) else { return Variant::nil() };
+        let patches: VarArray = m
+            .patches
+            .iter()
+            .map(|p| {
+                dict(&[
+                    ("face", i64::from(p.face).to_variant()),
+                    ("source", i64::from(p.source).to_variant()),
+                    ("partner", i64::from(p.partner).to_variant()),
+                    ("thickness", p.thickness.to_variant()),
+                    ("area", p.area.to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        let unmatched: PackedInt64Array = m.unmatched.iter().map(|&f| i64::from(f)).collect();
+        dict(&[("sheet", CadaclysmSolid::wrap(m.sheet).to_variant()), ("patches", patches.to_variant()), ("unmatched", unmatched.to_variant())])
+            .to_variant()
+    }
+
+    /// The spine of this pipe-like body from planar face `start` to planar face `end` (OCCT's
+    /// `BRepOffsetAPI_MiddlePath`): a cubic B-spline through the centroids of sections cut square
+    /// to it, marched from the start face. A prism's is the straight line between its end faces'
+    /// centroids, a tube's its bore's centre line. The curve's `fit_error` is the largest distance
+    /// from it to a section centroid between the marched ones; `tolerance` 0 is the input's
+    /// effective tolerance. `null` (`middle_path: ...`) for a face missing or not a plane, one face
+    /// given twice, or a march that does not reach the end face.
+    #[func]
+    fn middle_path(&self, start: i64, end: i64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmNurbsCurve>> {
+        let start = index(start, "middle_path: start")?;
+        let end = index(end, "middle_path: end")?;
+        self.held().and_then(|s| ok(s.middle_path(start, end, Some(tolerance)))).map(CadaclysmNurbsCurve::wrap)
+    }
+
+    /// Edges that coincide across faces that are not sewn (OCCT's
+    /// `BRepOffsetAPI_FindContigousEdges`): the free edges of `solids` (an `Array` of
+    /// `CadaclysmSolid`s) -- bordered by one face -- that run along one another within `tolerance`
+    /// (`NAN`, the default: the bodies' effective tolerance). An `Array` of Dictionaries `{body_a,
+    /// edge_a, face_a, body_b, edge_b, face_b, gap, overlap, full}`: each edge's body (index into
+    /// `solids`), its index into that body's `edges` and the face it borders; the widest gap over
+    /// the stretch they share, that stretch's length, and `full` where each lies along the whole of
+    /// the other (sewable as it is). Whole pairs come first; empty where nothing coincides. Nothing
+    /// is changed. `null` (`contiguous_edges: ...`) for no solids.
+    #[func]
+    fn contiguous_edges(solids: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Variant {
+        let found = (|| {
+            let owners = object_list::<CadaclysmSolid>(&solids, "contiguous_edges: solids")?;
+            let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+            let held = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>()?;
+            ok(bs::contiguous_edges(&held, given(tolerance)))
+        })();
+        let Some(pairs) = found else { return Variant::nil() };
+        let list: VarArray = pairs
+            .iter()
+            .map(|p| {
+                dict(&[
+                    ("body_a", i64::from(p.body_a).to_variant()),
+                    ("edge_a", i64::from(p.edge_a).to_variant()),
+                    ("face_a", i64::from(p.face_a).to_variant()),
+                    ("body_b", i64::from(p.body_b).to_variant()),
+                    ("edge_b", i64::from(p.edge_b).to_variant()),
+                    ("face_b", i64::from(p.face_b).to_variant()),
+                    ("gap", p.gap.to_variant()),
+                    ("overlap", p.overlap.to_variant()),
+                    ("full", p.full.to_variant()),
+                ])
+                .to_variant()
+            })
+            .collect();
+        list.to_variant()
+    }
+
+    /// This solid without the faces at `faces` (ints, a packed array or a `CadaclysmQuery` of faces): the rest keep their order.
+    #[func]
+    fn drop_faces(&self, faces: Variant) -> Option<Gd<CadaclysmSolid>> {
+        let faces = face_ids(&faces, "drop_faces: face")?;
+        self.then(|s| s.drop_faces(faces))
     }
 
     /// A sheet raised `height` along its faces' normals into a solid.
@@ -17962,6 +24579,106 @@ impl CadaclysmSolid {
         self.held().map_or(0, |s| s.inexact_trims().into())
     }
 
+    // -- shape customisation and the healing pipeline
+
+    /// This solid with every NURBS face and edge curve outside the caps refitted within them
+    /// (OCCT's `ShapeCustom_BSplineRestriction`), beside what was done, as a Dictionary
+    /// `{body, report}`: `body` a new `CadaclysmSolid` (this one is left as it was, colours and
+    /// name kept), `report` `{tolerance, surfaces, curves, max_deviation, refused}` -- the
+    /// tolerance used, how many surfaces and edge curves were refitted, the furthest a refit
+    /// moved, and how many no fit within the caps brought within the tolerance (left as they
+    /// were). The caps: a degree no higher than `max_degree`, no more than `max_segments` spans
+    /// either way (0, the default, no cap on either), and `continuity` (0 C0, 1 C1, 2 C2) at
+    /// every interior knot. Each refit keeps its domain and lies within `tolerance` of the old
+    /// geometry (0, a negative or NaN: `1e-4` of the body's diagonal). Analytic and swept faces
+    /// have no degree: `convert_to_nurbs` them first. An empty Dictionary on failure (a negative
+    /// cap or continuity, a continuity past 2, a degree cap not above it), with the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn restrict_bsplines(
+        &self,
+        #[opt(default = 0)] max_degree: i64,
+        #[opt(default = 0)] max_segments: i64,
+        #[opt(default = 0)] continuity: i64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> VarDictionary {
+        let count = |n: i64| u32::try_from(n).ok();
+        let (Some(degree), Some(segments), Some(continuity)) = (count(max_degree), count(max_segments), count(continuity)) else {
+            fail::<()>("restrict_bsplines: the caps and the continuity must be from 0 to 4294967295");
+            return VarDictionary::new();
+        };
+        let cap = |n: u32| (n > 0).then_some(n);
+        let tolerance = (tolerance > 0.0).then_some(tolerance);
+        let Some((solid, r)) = self.held().and_then(|s| ok(s.restrict_bsplines(cap(degree), cap(segments), continuity, tolerance))) else {
+            return VarDictionary::new();
+        };
+        let report = dict(&[
+            ("tolerance", r.tolerance.to_variant()),
+            ("surfaces", i64::from(r.surfaces).to_variant()),
+            ("curves", i64::from(r.curves).to_variant()),
+            ("max_deviation", r.max_deviation.to_variant()),
+            ("refused", i64::from(r.refused).to_variant()),
+        ]);
+        dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("report", report.to_variant())])
+    }
+
+    /// This solid with every cylinder, cone, sphere and torus rewritten as the exact surface of
+    /// revolution it is (OCCT's `ShapeCustom_ConvertToRevolution`): a line or an arc spun about
+    /// the axis, with the same parameters, so no trim changes. Colours and name kept; the
+    /// result's `converted` says how many surfaces were. `recognize` takes them back. `null` on
+    /// failure, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn convert_to_revolution(&self) -> Option<Gd<CadaclysmSolid>> {
+        self.then(|s| s.convert_to_revolution())
+    }
+
+    /// On a solid from `convert_to_revolution`, how many surfaces that call converted; 0 on
+    /// every other solid.
+    #[func]
+    fn get_converted(&self) -> i64 {
+        self.held().map_or(0, |s| s.converted().into())
+    }
+
+    /// This solid through a healing pipeline (OCCT's `ShapeProcess`), beside one report record
+    /// a step, as a Dictionary `{body, report}`: `body` a new `CadaclysmSolid`, `report` an Array
+    /// of Dictionaries, each with `op`, `name` where the step gave one, `changed` (what the step
+    /// changed) and the operator's own figures (the library's JSON report, parsed). `steps` is
+    /// JSON text, or an Array or a Dictionary written as JSON: a list of steps, or
+    /// `{"name": ..., "steps": [...]}`; a step is `{"op": ..., "name"?: ..., parameters}` with
+    /// `op` one of `"sew"` (`tolerance`, `vertex`), `"heal"` (`tolerance`, `edges`, `faces`,
+    /// `holes`), `"recognize"` (`tolerance`), `"convert_to_nurbs"` (`level`),
+    /// `"convert_to_revolution"` and `"restrict_bsplines"` (`max_degree`, `max_segments`,
+    /// `continuity`, `tolerance`), run in order. An empty Dictionary on failure -- JSON that
+    /// does not parse, an unknown operator or parameter, a value of the wrong kind, a step that
+    /// refuses -- with the reason, naming the step, in `Cadaclysm.last_error()`.
+    #[func]
+    fn process(&self, steps: Variant) -> VarDictionary {
+        let Some(text) = json_steps(&steps, "process") else { return VarDictionary::new() };
+        let Some((solid, report)) = self.held().and_then(|s| ok(s.process(&text))) else {
+            return VarDictionary::new();
+        };
+        let report = godot::classes::Json::parse_string(&report);
+        dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("report", report)])
+    }
+
+    /// This solid placed by `t` (a `CadaclysmTransform`, or 16 numbers row-major) made rigid
+    /// (OCCT's `BRepTools_PurgeLocations`), as a Dictionary `{body, rigid}`: the part of `t`
+    /// that scales, shears or mirrors baked into `body`, a new `CadaclysmSolid`, and `rigid`
+    /// the proper rigid rest of `t` (a rotation with no reflection, and the translation) as a
+    /// `CadaclysmTransform` -- placing `body` by `rigid` is placing this solid by `t`. A
+    /// uniform scale or a mirror keeps every surface's kind; a non-uniform scale or a shear
+    /// turns the curved ones into their exact NURBS, and `body.inexact_trims` counts the trims
+    /// that lost (as `transform`'s). An empty Dictionary on failure (a singular `t`), with the
+    /// reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn purge_placement(&self, t: Variant) -> VarDictionary {
+        let Some(t) = transform_arg(&t, "purge_placement") else { return VarDictionary::new() };
+        let Some((solid, rigid)) = self.held().and_then(|s| ok(s.purge_placement(&t))) else {
+            return VarDictionary::new();
+        };
+        dict(&[("body", CadaclysmSolid::wrap(solid).to_variant()), ("rigid", CadaclysmTransform::wrap(rigid).to_variant())])
+    }
+
     // -- naming
 
     /// This solid, named `name` -- see `name`. Refused for an empty name.
@@ -18024,6 +24741,26 @@ impl CadaclysmSolid {
     #[func]
     fn join(&self, other: Gd<CadaclysmSolid>, #[opt(default = 0.05)] tolerance: f64, #[opt(default = false)] merge: bool) -> Option<Gd<CadaclysmSolid>> {
         Self::combined(self.with(&other, |a, b| a.join(b, tolerance)), merge)
+    }
+
+    /// A cosmetic fillet weld along edge `edge`, a concave corner between two faces: a right
+    /// triangle of leg `size` on each face swept along the edge (a line or a circle). A
+    /// dictionary, `bead` the bead's `CadaclysmSolid` and `length` its length; `null` for an edge
+    /// that is not a concave corner of two faces, or a curve neither a line nor a circle, with the
+    /// reason (`weld_bead: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn weld_bead(&self, edge: i64, size: f64) -> Variant {
+        let Some(edge) = index(edge, "weld_bead: edge") else { return Variant::nil() };
+        self.held().and_then(|s| ok(s.weld_bead(edge, size))).map_or_else(Variant::nil, weld_out)
+    }
+
+    /// The rigid motion carrying this body onto `other` as a `CadaclysmFrame` (where the world's
+    /// origin and axes go), or `null` when they are not the same body within `tolerance` (`NAN`,
+    /// the default: 1e-6 of the larger extent). A mirror image is not the same body. `null` also
+    /// on a failure, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn coincidence_transform(&self, other: Gd<CadaclysmSolid>, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmFrame>> {
+        self.with(&other, |a, b| a.coincidence_transform(b, given(tolerance))).flatten().map(CadaclysmFrame::wrap)
     }
 
     /// This solid with `other` removed.
@@ -18185,8 +24922,8 @@ impl CadaclysmSolid {
         #[opt(default = 1e-6)] tolerance: f64,
         #[opt(default = f64::NAN)] radius_end: f64,
     ) -> Option<Gd<CadaclysmSolid>> {
-        let edges = indices(&edges, "fillet: edges")?;
-        self.then(|s| s.fillet_varying(&edges, radius, optional_number(radius_end), tolerance))
+        let edges = edge_ids(&edges, "fillet: edges")?;
+        self.then(|s| s.fillet_varying(edges, radius, optional_number(radius_end), tolerance))
     }
 
     /// A chain of spline edges (`CadaclysmEdge`s or their indices) rounded with the radius
@@ -18199,9 +24936,9 @@ impl CadaclysmSolid {
     /// `tolerance` is the fillet surfaces' fit.
     #[func]
     fn fillet_law(&self, edges: Variant, law: Variant, #[opt(default = 1e-6)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
-        let edges = indices(&edges, "fillet_law: edges")?;
+        let edges = edge_ids(&edges, "fillet_law: edges")?;
         let law: Vec<(f64, f64)> = points2(&law, "fillet_law: law")?.into_iter().map(|[f, r]| (f, r)).collect();
-        self.then(|s| s.fillet_law(&edges, &law, tolerance))
+        self.then(|s| s.fillet_law(edges, &law, tolerance))
     }
 
     /// `fillet` sized by the chord -- the straight distance between the two lines where the round
@@ -18212,8 +24949,27 @@ impl CadaclysmSolid {
     /// edge by chord `c` is `fillet(.., c / sqrt(2))`. `edges`: `CadaclysmEdge`s or their indices.
     #[func]
     fn fillet_chord(&self, edges: Variant, chord: f64, #[opt(default = 1e-6)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
-        let edges = indices(&edges, "fillet_chord: edges")?;
-        self.then(|s| s.fillet_chord(&edges, chord, tolerance))
+        let edges = edge_ids(&edges, "fillet_chord: edges")?;
+        self.then(|s| s.fillet_chord(edges, chord, tolerance))
+    }
+
+    /// `fillet` with the cross-section's shape chosen: `shape` `"circular"` (the default, the
+    /// fillet itself), `"conic"` (a conic of `rho`, strictly between 0 and 1: a parabola at 0.5) or
+    /// `"curvature"` (curvature-continuous, G2). The setbacks are the rolling ball's of `radius`
+    /// whatever the shape; the conic and G2 shapes round each picked edge between any two faces,
+    /// and edges meeting at a corner are refused. `edges`: `CadaclysmEdge`s or their indices.
+    #[func]
+    fn fillet_shaped(
+        &self,
+        edges: Variant,
+        radius: f64,
+        #[opt(default = "circular")] shape: GString,
+        #[opt(default = 0.5)] rho: f64,
+        #[opt(default = 1e-6)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let edges = edge_ids(&edges, "fillet_shaped: edges")?;
+        let shape = ok(shape.to_string().parse::<bs::FilletShape>())?;
+        self.then(|s| s.fillet_shaped(edges, radius, shape, rho, tolerance))
     }
 
     /// `fillet` with two set-backs: each straight edge cut back `distance` along `face` (which every
@@ -18226,14 +24982,14 @@ impl CadaclysmSolid {
     fn fillet_asymmetric(
         &self,
         edges: Variant,
-        face: i64,
+        face: Variant,
         distance: f64,
         distance_other: f64,
         #[opt(default = 1e-6)] tolerance: f64,
     ) -> Option<Gd<CadaclysmSolid>> {
-        let edges = indices(&edges, "fillet_asymmetric: edges")?;
-        let face = Self::face_index(face, "fillet_asymmetric")?;
-        self.then(|s| s.fillet_asymmetric(&edges, face, distance, distance_other, tolerance))
+        let edges = edge_ids(&edges, "fillet_asymmetric: edges")?;
+        let face = face_id(&face, "fillet_asymmetric")?;
+        self.then(|s| s.fillet_asymmetric(edges, face, distance, distance_other, tolerance))
     }
 
     /// A full round: face `centre` replaced by a round tangent to faces `side` and `other_side`
@@ -18280,11 +25036,27 @@ impl CadaclysmSolid {
         self.held().and_then(|s| s.sheet_error()).map_or_else(Variant::nil, |e| e.to_variant())
     }
 
+    /// On a solid from `CadaclysmMorph.solid`, how far its refit strays from the true morph (0
+    /// where exact); on one from `from_equation` or `from_height`, the fit's largest deviation
+    /// from the formulas; `null` on every other solid.
+    #[func]
+    fn get_fit_error(&self) -> Variant {
+        self.held().and_then(|s| s.fit_error()).map_or_else(Variant::nil, |e| e.to_variant())
+    }
+
     /// On a sheet from `n_sided_patch`, the `CadaclysmPatchReport` of how well it meets; `null`
     /// on every other solid.
     #[func]
     fn get_patch_report(&self) -> Variant {
         self.held().and_then(|s| s.patch_report()).map_or_else(Variant::nil, |r| CadaclysmPatchReport::wrap(*r).to_variant())
+    }
+
+    /// On a sheet from `loft_matched`, each end's `CadaclysmContinuity` against its face (start,
+    /// end); from `network_surface_matched`, each side's (first `u`, last `u`, first `v`, last
+    /// `v`) -- all 0 where free. `null` on every other solid.
+    #[func]
+    fn get_match_report(&self) -> Variant {
+        self.held().and_then(|s| s.match_report()).map_or_else(Variant::nil, |r| continuity_array(r).to_variant())
     }
 
     /// A sheet lofted through `sections` (an array of `CadaclysmNurbsCurve`s): one face on one
@@ -18316,6 +25088,109 @@ impl CadaclysmSolid {
         let up = optional_v3(&up, "sweep_rail: up")?;
         let rail = rail.bind();
         with_curves(&sections, "sweep_rail: sections", |c| Self::made(bs::Solid::sweep_rail(&rail.curve, c, frame, up, Some(tolerance))))
+    }
+
+    /// `sections` (an array of `CadaclysmNurbsCurve`s) swept along `rail` under a law: a closed
+    /// body when every section is closed, else a sheet. `guide` (or `null`) steers the frame
+    /// when `options_json` asks for `"frame": "guide"`. `options_json` is one JSON object, empty
+    /// for none: `frame` ("corrected_frenet", "frenet", "fixed", "binormal", "spine", "guide"),
+    /// `up` [x, y, z], `curvilinear`, `guide_scaling` ("none", "scale", "stretch"), `twist`
+    /// (radians, or a law object), `scale` (end scale, or a law), `taper` (radians), `blend`
+    /// ("linear", "smooth"), `solid`. Fitted within `tolerance`; `sheet_error` says how close.
+    #[func]
+    fn sweep_along(
+        rail: Gd<CadaclysmNurbsCurve>,
+        sections: AnyArray,
+        guide: Option<Gd<CadaclysmNurbsCurve>>,
+        #[opt(default = "")] options_json: GString,
+        #[opt(default = 1e-3)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let options = options_json.to_string();
+        let options = (!options.is_empty()).then_some(options.as_str());
+        let rail = rail.bind();
+        let guide = guide.as_ref().map(|g| g.bind());
+        let guide = guide.as_ref().map(|g| &g.curve);
+        with_curves(&sections, "sweep_along: sections", |c| Self::made(bs::Solid::sweep_along(&rail.curve, c, guide, options, Some(tolerance))))
+    }
+
+    /// A variational sweep: the `section_json` sketch (what a sketch's `to_json` returns) drawn
+    /// in the plane square to `path` and solved again at every station, skinned within
+    /// `tolerance` (`sheet_error`). Its "=expressions" read `s` (the fraction of the path
+    /// travelled) and `distance`; `guides` (an array of `CadaclysmNurbsCurve`s, may be empty)
+    /// pin the sketch points named by `guide_points`. `options_json` is one JSON object, empty
+    /// for none: `frame` ("corrected_frenet", "frenet", "fixed", "binormal" with `up`),
+    /// `x_axis` [x, y, z], `guide_points` (sketch point ids), `stations` (2 to 2048), `solid`.
+    /// Refused as `varsweep: ...`.
+    #[func]
+    fn varsweep(
+        path: Gd<CadaclysmNurbsCurve>,
+        section_json: GString,
+        guides: AnyArray,
+        #[opt(default = "")] options_json: GString,
+        #[opt(default = 1e-3)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let section = section_json.to_string();
+        let options = options_json.to_string();
+        let options = (!options.is_empty()).then_some(options.as_str());
+        let path = path.bind();
+        with_curves(&guides, "varsweep: guides", |c| Self::made(bs::Solid::varsweep(&path.curve, &section, c, options, Some(tolerance))))
+    }
+
+    /// A pipe of `radius` along `rail`: a solid round (or `"section"` `"square"`, `"triangle"`)
+    /// bar, hollow with a wall `thickness` thick when that is above 0. `options_json` is one
+    /// JSON object, empty for none: `section`, `caps` ("flat", "none"), `frame`, `up`, `twist`,
+    /// `scale`, `taper`, as `sweep_along` takes them. Fitted within `tolerance` (`sheet_error`).
+    #[func]
+    fn pipe_along(
+        rail: Gd<CadaclysmNurbsCurve>,
+        radius: f64,
+        #[opt(default = 0.0)] thickness: f64,
+        #[opt(default = "")] options_json: GString,
+        #[opt(default = 1e-3)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let options = options_json.to_string();
+        let options = (!options.is_empty()).then_some(options.as_str());
+        let rail = rail.bind();
+        Self::made(bs::Solid::pipe_along(&rail.curve, radius, thickness, options, Some(tolerance)))
+    }
+
+    /// A loft through `sections` (an array of `CadaclysmNurbsCurve`s), guided by `rails` (an array
+    /// of curves, empty for none) or a `centreline` (or `null`). `options_json` is one JSON
+    /// object, empty for none: `degree` (1..7), `closed`, `start` / `end` ("free", "normal" or
+    /// `{"condition": "free"|"normal"|"direction"|"point", "weight", "direction", "point",
+    /// "tangent", "axis"}`), `solid`. Fitted within `tolerance` (`sheet_error`).
+    #[func]
+    fn loft_along(
+        sections: AnyArray,
+        rails: AnyArray,
+        centreline: Option<Gd<CadaclysmNurbsCurve>>,
+        #[opt(default = "")] options_json: GString,
+        #[opt(default = 1e-3)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let options = options_json.to_string();
+        let options = (!options.is_empty()).then_some(options.as_str());
+        let centreline = centreline.as_ref().map(|g| g.bind());
+        let centreline = centreline.as_ref().map(|g| &g.curve);
+        with_curves(&sections, "loft_along: sections", |s| {
+            with_curves(&rails, "loft_along: rails", |r| Self::made(bs::Solid::loft_along(s, r, centreline, options, Some(tolerance))))
+        })
+    }
+
+    /// The surface of `CadaclysmNurbsSurface.rail_revolve` as a one-face sheet, or with `solid` a
+    /// closed body: the profile must be closed, and an open rail is capped by a plane at each end.
+    /// `null` as that call is, and (`solid`) for an open profile.
+    #[func]
+    fn rail_revolve(
+        profile: Gd<CadaclysmNurbsCurve>,
+        rail: Gd<CadaclysmNurbsCurve>,
+        axis_point: Variant,
+        axis_direction: Variant,
+        #[opt(default = false)] scale_height: bool,
+        #[opt(default = false)] solid: bool,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let axis = [v3(&axis_point, "rail_revolve: axis_point")?, v3(&axis_direction, "rail_revolve: axis_direction")?];
+        let (profile, rail) = (profile.bind(), rail.bind());
+        Self::made(bs::Solid::rail_revolve(&profile.curve, &rail.curve, &axis, scale_height, solid))
     }
 
     /// A sheet of `sections` swept between two rails: each section's first end on `rail_a`, its
@@ -18469,7 +25344,7 @@ impl CadaclysmSolid {
     fn draft(&self, faces: Variant, plane: Variant, angle: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
         let faces = Self::draft_faces(&faces)?;
         let plane = frame(&plane, "draft: plane")?;
-        self.then(|s| s.draft(&faces, &plane, angle, Some(tolerance)))
+        self.then(|s| s.draft(faces, &plane, angle, Some(tolerance)))
     }
 
     /// Faces `faces` drafted both ways from the neutral plane `plane` -- a parting line: above it
@@ -18482,7 +25357,28 @@ impl CadaclysmSolid {
     fn draft_two_sided(&self, faces: Variant, plane: Variant, above: f64, below: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
         let faces = Self::draft_faces(&faces)?;
         let plane = frame(&plane, "draft: plane")?;
-        self.then(|s| s.draft_two_sided(&faces, &plane, above, below, Some(tolerance)))
+        self.then(|s| s.draft_two_sided(faces, &plane, above, below, Some(tolerance)))
+    }
+
+    /// The whole solid drafted about a planar parting line (Onshape's body draft): the parting
+    /// edges `edges` (an array or packed array of indices from `edges`, the ones `fillet` takes, or
+    /// `CadaclysmEdge`s) must lie in one plane square to `pull` (a `Vector3` or three numbers);
+    /// every wall -- every face but the planes square to the pull -- is turned about that plane,
+    /// those above it (along `+pull`) to `above` against `+pull` and those below to `below`
+    /// against `-pull` (radians, inside (-`PI / 2`, `PI / 2`)), so for positive angles both sides
+    /// narrow away from the parting line. A parting line round the body's bottom drafts every wall
+    /// one way, to `above`. Walls may be planes, and cylinders and cones along the pull, as
+    /// `draft_two_sided` drafts them; the faces are coloured by where they lie, as a boolean's
+    /// are. `tolerance` 0: the solid's effective tolerance. `null` (the reason, `body_draft: ...`,
+    /// in `Cadaclysm.last_error()`) for no parting edges, an edge the solid does not have, parting
+    /// edges not in one plane square to the pull, a pull zero or not finite, an angle out of range,
+    /// a wall that is a sphere, torus, free-form surface or a cylinder or cone across the pull, and
+    /// what `draft_two_sided` refuses.
+    #[func]
+    fn body_draft(&self, edges: Variant, pull: Variant, above: f64, below: f64, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let edges = edge_ids(&edges, "body_draft: edges")?;
+        let pull = v3(&pull, "body_draft: pull")?;
+        self.then(|s| s.body_draft(edges, pull, above, below, Some(tolerance)))
     }
 
     /// The point of face `face` nearest `point` (a `Vector3` or three numbers) and the draft angle
@@ -18544,7 +25440,7 @@ impl CadaclysmSolid {
             [a, b] => Some([*a, *b]),
             other => return fail(format!("sheet_flange: offsets: expected 2 numbers or none, got {}", other.len())),
         };
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_flange(&edges, angle, length, &rule, offsets, Some(tolerance)))
     }
 
@@ -18568,7 +25464,7 @@ impl CadaclysmSolid {
     ) -> Option<Gd<CadaclysmSolid>> {
         let edges = indices(&edges, "sheet_hem: edges")?;
         let kind = ok(kind.to_string().parse::<bs::HemKind>())?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_hem(&edges, kind, length, &rule, gap, angle, Some(tolerance)))
     }
 
@@ -18592,7 +25488,7 @@ impl CadaclysmSolid {
             Some(v) => return fail(format!("sheet_fold: line: expected 6 numbers, got {}", v.len())),
             None => return fail(format!("sheet_fold: line: expected two points or 6 numbers, not {line}")),
         };
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_fold(face, [[v[0], v[1], v[2]], [v[3], v[4], v[5]]], angle, &rule, Some(tolerance)))
     }
 
@@ -18613,7 +25509,7 @@ impl CadaclysmSolid {
     #[func]
     fn sheet_convert(&self, fixed_face: i64, rule: Gd<CadaclysmSheetRule>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
         let face = Self::face_index(fixed_face, "sheet_convert: fixed_face")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_convert(face, &rule, Some(tolerance)))
     }
 
@@ -18621,7 +25517,7 @@ impl CadaclysmSolid {
     /// (`sheet_corner_relief: ...`) for a body that is not sheet metal.
     #[func]
     fn sheet_corner_relief(&self, rule: Gd<CadaclysmSheetRule>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_corner_relief(&rule, Some(tolerance)))
     }
 
@@ -18668,7 +25564,7 @@ impl CadaclysmSolid {
     ) -> Option<Gd<CadaclysmSolid>> {
         let a = edge_arg(&edge_a, "sheet_join: edge_a")?;
         let b = edge_arg(&edge_b, "sheet_join: edge_b")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_join(a, b, &rule, Some(tolerance)))
     }
 
@@ -18679,7 +25575,7 @@ impl CadaclysmSolid {
     #[func]
     fn sheet_fillet(&self, edges: Variant, radius: f64, rule: Gd<CadaclysmSheetRule>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
         let edges = indices(&edges, "sheet_fillet: edges")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_fillet(&edges, radius, &rule, Some(tolerance)))
     }
 
@@ -18688,8 +25584,148 @@ impl CadaclysmSolid {
     #[func]
     fn sheet_chamfer(&self, edges: Variant, distance: f64, rule: Gd<CadaclysmSheetRule>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
         let edges = indices(&edges, "sheet_chamfer: edges")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.then(|s| s.sheet_chamfer(&edges, distance, &rule, Some(tolerance)))
+    }
+
+    /// A jog on flat broad face `face` along the line through two points `line` (two `Vector3`s
+    /// or triples, or six numbers): the material beyond the line (away from the part's largest
+    /// face) set `offset` off the wall -- towards the side `face` looks to when positive -- by two
+    /// bends of `rule`'s radius turned `angle` (0: a right angle; at most a right angle) and back.
+    /// `dimension` says what the offset measures: `"faces"` (face to face), `"inside"` (the clear
+    /// gap) or `"overall"` (outside to outside). With `fixed_length` the far wall's end stays where
+    /// it was and the flat grows by what the jog takes; otherwise the flat keeps its length. `null`
+    /// (`sheet_jog: ...`) for a dimension not one of those, a bend, a hole or a form in the jog and
+    /// an offset less than the two bends need.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_jog(
+        &self,
+        face: i64,
+        line: Variant,
+        offset: f64,
+        rule: Gd<CadaclysmSheetRule>,
+        #[opt(default = 0.0)] angle: f64,
+        #[opt(default = "faces")] dimension: GString,
+        #[opt(default = false)] fixed_length: bool,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = Self::face_index(face, "sheet_jog: face")?;
+        let v = match numbers(&line, true) {
+            Some(v) if v.len() == 6 => v,
+            Some(v) => return fail(format!("sheet_jog: line: expected 6 numbers, got {}", v.len())),
+            None => return fail(format!("sheet_jog: line: expected two points or 6 numbers, not {line}")),
+        };
+        let dimension = ok(dimension.to_string().parse::<bs::JogDimension>())?;
+        let rule = rule.bind().rule.clone();
+        self.then(|s| s.sheet_jog(face, [[v[0], v[1], v[2]], [v[3], v[4], v[5]]], offset, &rule, angle, dimension, fixed_length, Some(tolerance)))
+    }
+
+    /// Closed corners: where two right-angle flanges off one wall meet square, each flange's wall
+    /// runs on along its edge to meet the other -- `closure` `"butt"` (each to the other's inner
+    /// face, less `gap`), `"overlap"` (the first covers the other's end) or `"underlap"` (the
+    /// second covers the first's). `gap` 0 is `rule`'s miter gap. With no `faces` (ints; empty,
+    /// the default) every such corner is closed, the earlier bend's flange the first wall;
+    /// otherwise only the corners of the flanges whose broad faces are listed. `null`
+    /// (`sheet_close_corners: ...`) for a closure not one of those, no corner to close and a
+    /// flange that carries further bends.
+    #[func]
+    fn sheet_close_corners(
+        &self,
+        rule: Gd<CadaclysmSheetRule>,
+        #[opt(default = "butt")] closure: GString,
+        #[opt(default = &PackedInt64Array::new())] faces: PackedInt64Array,
+        #[opt(default = 0.0)] gap: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let closure = ok(closure.to_string().parse::<bs::Closure>())?;
+        let faces: Vec<u32> = faces.as_slice().iter().map(|&f| index(f, "sheet_close_corners: faces")).collect::<Option<_>>()?;
+        let rule = rule.bind().rule.clone();
+        self.then(|s| s.sheet_close_corners(&rule, closure, &faces, gap, Some(tolerance)))
+    }
+
+    /// A formed feature from the library pressed into flat broad face `face`, centred at `point`,
+    /// its length along `direction` (each a `Vector3` or three numbers; the direction in the
+    /// face's plane): `kind` `"louvre"` (a hood lanced along one long side), `"dimple"` (a
+    /// spherical cap, `width` across), `"emboss"` (a rounded rectangle, `radius` its corners),
+    /// `"lance"` (a bridge lanced along both sides, `radius` its legs' run, 0 the depth) or `"rib"`
+    /// (a round bead along a straight run, its ends rounded). `depth` > 0 stands out of the face,
+    /// < 0 into it; `length` (unused by a dimple) a louvre's, an emboss's and a lance's length, a
+    /// rib's straight run. The form unfolds with its wall and `CadaclysmFlatPattern.forms` lists
+    /// its footprint. `null` (`sheet_form: ...`) for a kind not one of those, a size the sheet
+    /// cannot make and a form that crosses a bend, a hole, the outline or another form.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_form(
+        &self,
+        face: i64,
+        point: Variant,
+        direction: Variant,
+        kind: GString,
+        rule: Gd<CadaclysmSheetRule>,
+        width: f64,
+        depth: f64,
+        #[opt(default = 0.0)] length: f64,
+        #[opt(default = 0.0)] radius: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = Self::face_index(face, "sheet_form: face")?;
+        let point = at(&point, "sheet_form")?;
+        let direction = at(&direction, "sheet_form")?;
+        let kind = ok(kind.to_string().parse::<bs::FormKind>())?;
+        let rule = rule.bind().rule.clone();
+        self.then(|s| s.sheet_form(face, point, direction, kind, &rule, width, depth, length, radius, Some(tolerance)))
+    }
+
+    /// Stiffening gussets pressed across the bend whose face is `face` (either cylinder): the
+    /// first `at` along the bend's line (as `sheet_info`'s bend line runs), then `count - 1` more
+    /// every `spacing`. Each is `width` across its foot and pushes the bend's outside corner in by
+    /// `depth`; its sides lean `draft` (radians), or with `rounded` its crest is a half-round of
+    /// the width. The part stays sheet metal: the flat pattern keeps the plain blank and outlines
+    /// each gusset (a `"gusset"` form). `null` (`sheet_gusset: ...`) for a face that is not a
+    /// bend's, a depth that does not push the bend in, a gusset past the bend's end, one whose legs
+    /// leave the walls and a count below 1.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn sheet_gusset(
+        &self,
+        face: i64,
+        at: f64,
+        rule: Gd<CadaclysmSheetRule>,
+        width: f64,
+        depth: f64,
+        #[opt(default = 0.0)] draft: f64,
+        #[opt(default = false)] rounded: bool,
+        #[opt(default = 1)] count: i64,
+        #[opt(default = 0.0)] spacing: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = Self::face_index(face, "sheet_gusset: face")?;
+        let count = index(count, "sheet_gusset: count")?;
+        let rule = rule.bind().rule.clone();
+        self.then(|s| s.sheet_gusset(face, at, &rule, width, depth, draft, rounded, count, spacing, Some(tolerance)))
+    }
+
+    /// A form punched into flat broad face `face` by the tool body `tool` (a `CadaclysmSolid`),
+    /// standing on that face and pressing out of it: the sheet takes the tool's shape at the
+    /// sheet's thickness, and each of the tool's faces in `removal` (ints; empty, the default: none)
+    /// is cut open. The form unfolds with its wall and `CadaclysmFlatPattern.forms` lists it as a
+    /// `"punch"`; `CadaclysmFlatPattern.formed_body` leaves it standing on the flat. `null`
+    /// (`sheet_punch: ...`) for a tool that does not touch the face, a removal face out of range and
+    /// a form that crosses a bend or the outline.
+    #[func]
+    fn sheet_punch(
+        &self,
+        face: i64,
+        tool: Gd<CadaclysmSolid>,
+        rule: Gd<CadaclysmSheetRule>,
+        #[opt(default = &PackedInt64Array::new())] removal: PackedInt64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = Self::face_index(face, "sheet_punch: face")?;
+        let removal: Vec<u32> = removal.as_slice().iter().map(|&f| index(f, "sheet_punch: removal")).collect::<Option<_>>()?;
+        let rule = rule.bind().rule.clone();
+        self.with(&tool, |s, t| s.sheet_punch(face, t, &rule, &removal, Some(tolerance))).map(CadaclysmSolid::wrap)
     }
 
     /// Whether the body is sheet metal: two broad sides of constant thickness, flat faces and
@@ -18719,14 +25755,61 @@ impl CadaclysmSolid {
     }
 
     /// The body unfolded from flat broad face `fixed_face` under `rule`, as a
-    /// `CadaclysmFlatPattern`: every bend laid flat at its allowance `|angle| (R + K T)`. `null`
-    /// (`flat_pattern: ...`) for a body that is not sheet metal, a face that is not a flat broad
-    /// face, a rule thickness not the body's, and a flat that overlaps itself.
+    /// `CadaclysmFlatPattern`: every bend laid flat at its allowance `|angle| (R + K T)` -- or at
+    /// the rule's `bend_table` value where it has one (`flat_pattern_with` takes a table and
+    /// per-bend overrides). `null` (`flat_pattern: ...`, `flat_pattern_with: ...` with a table)
+    /// for a body that is not sheet metal, a face that is not a flat broad face, a rule thickness
+    /// not the body's, a flat that overlaps itself and a bend the table does not cover.
     #[func]
     fn flat_pattern(&self, fixed_face: i64, rule: Gd<CadaclysmSheetRule>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmFlatPattern>> {
         let face = Self::face_index(fixed_face, "flat_pattern: fixed_face")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         self.held().and_then(|s| ok(s.flat_pattern(face, &rule, Some(tolerance)))).map(CadaclysmFlatPattern::wrap)
+    }
+
+    /// `flat_pattern` with a bend table and per-bend overrides: every bend laid at `bend_table`'s
+    /// value (a `CadaclysmBendTable`; `null`: the rule's, GDScript cannot default an object
+    /// argument), and a bend's own `overrides` over both: an array of `[face, kind, value]`,
+    /// `face` either of the bend's faces (`CadaclysmBendInfo.a_face`/`b_face`), `kind`
+    /// `"allowance"`, `"deduction"` or `"k_factor"` (empty: none). No table and no overrides lay
+    /// exactly what `flat_pattern` lays. `null` (`flat_pattern_with: ...`) for what `flat_pattern`
+    /// refuses, a bend the table does not cover, an override face out of range or kind not one of
+    /// those, and a value that puts a bend's neutral layer outside the sheet.
+    #[func]
+    fn flat_pattern_with(
+        &self,
+        fixed_face: i64,
+        rule: Gd<CadaclysmSheetRule>,
+        bend_table: Option<Gd<CadaclysmBendTable>>,
+        overrides: VarArray,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmFlatPattern>> {
+        let w = "flat_pattern_with";
+        let face = Self::face_index(fixed_face, "flat_pattern_with: fixed_face")?;
+        let rule = rule.bind().rule.clone();
+        let table = bend_table.map(|t| t.bind().table.clone());
+        let mut rows = Vec::with_capacity(overrides.len());
+        for (i, o) in overrides.iter_shared().enumerate() {
+            let Ok(o) = o.try_to::<VarArray>() else {
+                return fail(format!("{w}: override {i} must be [face, kind, value]"));
+            };
+            if o.len() != 3 {
+                return fail(format!("{w}: override {i} must be [face, kind, value]"));
+            }
+            let Ok(f) = o.at(0).try_to::<i64>() else {
+                return fail(format!("{w}: override {i}'s face must be an int"));
+            };
+            let f = index(f, &format!("{w}: override {i}'s face"))?;
+            let kind = match o.at(1).try_to::<GString>().map_err(|_| ()).and_then(|k| k.to_string().parse::<bs::BendKind>().map_err(|_| ())) {
+                Ok(k) => k,
+                Err(()) => return fail(format!("{w}: override {i}'s kind must be one of {}", BEND_KINDS.join(", "))),
+            };
+            let Some(value) = number(&o.at(2)) else {
+                return fail(format!("{w}: override {i}'s value must be a number"));
+            };
+            rows.push(bs::BendOverride::new(f, kind, value));
+        }
+        self.held().and_then(|s| ok(s.flat_pattern_with(face, &rule, table.as_ref(), &rows, Some(tolerance)))).map(CadaclysmFlatPattern::wrap)
     }
 
     /// Faces `faces` (ints; empty, the default: all) laid flat in the xy plane, as a
@@ -18813,7 +25896,7 @@ impl CadaclysmSolid {
         #[opt(default = 0.0)] tolerance: f64,
     ) -> Option<Gd<CadaclysmSolid>> {
         let frame = optional_frame(&frame, "sheet_base: frame")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         let guard = profile.bind();
         Self::made(bs::Solid::sheet_base(&guard.profile, &rule, frame.as_ref(), Some(tolerance)))
     }
@@ -18833,7 +25916,7 @@ impl CadaclysmSolid {
     ) -> Option<Gd<CadaclysmSolid>> {
         let path = points2(&path, "sheet_contour: path")?;
         let frame = optional_frame(&frame, "sheet_contour: frame")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         Self::made(bs::Solid::sheet_contour(&path, width, &rule, frame.as_ref(), Some(tolerance)))
     }
 
@@ -18853,7 +25936,7 @@ impl CadaclysmSolid {
     ) -> Option<Gd<CadaclysmSolid>> {
         let a = point_list(&a, "sheet_lofted_flange: a")?;
         let b = point_list(&b, "sheet_lofted_flange: b")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         Self::made(bs::Solid::sheet_lofted_flange(&a, &b, &rule, Some(tolerance)))
     }
 
@@ -18873,7 +25956,7 @@ impl CadaclysmSolid {
     ) -> Option<Gd<CadaclysmSolid>> {
         let rows: Vec<bs::Bend> = object_list::<CadaclysmBend>(&bends, "fold_flat: bends")?.iter().map(|b| b.bind().value).collect();
         let frame = optional_frame(&frame, "fold_flat: frame")?;
-        let rule = rule.bind().rule;
+        let rule = rule.bind().rule.clone();
         let guard = profile.bind();
         Self::made(bs::Solid::fold_flat(&guard.profile, &rows, &rule, frame.as_ref(), Some(tolerance)))
     }
@@ -18957,18 +26040,6 @@ impl CadaclysmSolid {
         kinds.iter().map(|k| gs(k)).collect()
     }
 
-    /// The indices of the edges whose faces meet concave all along (Fusion's `concaveEdges`).
-    #[func]
-    fn concave_edges(&self, #[opt(default = f64::NAN)] angular_tolerance: f64) -> PackedInt64Array {
-        ids_out(&self.held().and_then(|s| ok(s.concave_edges(Some(angular_tolerance)))).unwrap_or_default())
-    }
-
-    /// The indices of the edges whose faces meet convex all along (Fusion's `convexEdges`).
-    #[func]
-    fn convex_edges(&self, #[opt(default = f64::NAN)] angular_tolerance: f64) -> PackedInt64Array {
-        ids_out(&self.held().and_then(|s| ok(s.convex_edges(Some(angular_tolerance)))).unwrap_or_default())
-    }
-
     /// Face `face` and every face reached from it across edges whose faces meet smoothly
     /// (`edge_convexity` `"smooth"`): breadth first, the face first, then each face's new
     /// neighbours ascending. Fusion's `tangentiallyConnectedFaces`. Empty on failure.
@@ -19028,6 +26099,77 @@ impl CadaclysmSolid {
         self.held().and_then(|s| ok(s.face_minimum_radius(face, samples))).map(CadaclysmMinimumRadius::wrap)
     }
 
+    /// Face `face`'s curvature at its nearest point to `point`, exactly, from the face's own
+    /// surface: a `CadaclysmFaceCurvature`, positive bending away from the outward normal.
+    /// `null` on failure (`face_curvature_at: ...`).
+    #[func]
+    fn face_curvature_at(&self, face: i64, point: Variant) -> Option<Gd<CadaclysmFaceCurvature>> {
+        let face = index(face, "face_curvature_at: face")?;
+        let point = v3(&point, "face_curvature_at: point")?;
+        self.held().and_then(|s| ok(s.face_curvature_at(face, point))).map(CadaclysmFaceCurvature::wrap)
+    }
+
+    /// Face `face`'s curvature over all of it (Fusion's curvature map, NX's face curvature
+    /// analysis): a `samples` x `samples` grid over the face's trims, each sample inside them
+    /// read exactly from its surface, as a `CadaclysmFaceCurvatureMap`. `null` on failure.
+    #[func]
+    fn face_curvature_map(&self, face: i64, #[opt(default = 32)] samples: i64) -> Option<Gd<CadaclysmFaceCurvatureMap>> {
+        let face = index(face, "face_curvature_map: face")?;
+        let samples = index(samples, "face_curvature_map: samples")?;
+        self.held().and_then(|s| ok(s.face_curvature_map(face, samples))).map(CadaclysmFaceCurvatureMap::wrap)
+    }
+
+    /// Face `face`'s slope against `direction` (NX's slope analysis): the range of the angle
+    /// between its outward normal and the direction over a `samples` x `samples` grid, as a
+    /// `CadaclysmFaceSlope`. `null` on failure.
+    #[func]
+    fn face_slope(&self, face: i64, direction: Variant, #[opt(default = 32)] samples: i64) -> Option<Gd<CadaclysmFaceSlope>> {
+        let face = index(face, "face_slope: face")?;
+        let direction = v3(&direction, "face_slope: direction")?;
+        let samples = index(samples, "face_slope: samples")?;
+        self.held().and_then(|s| ok(s.face_slope(face, direction, samples))).map(CadaclysmFaceSlope::wrap)
+    }
+
+    /// How far `points` (a `PackedVector3Array` or an array of points) stand off face `face`
+    /// (NX's deviation gauge), each to its nearest point of the trimmed face, signed by the
+    /// outward normal, as a `CadaclysmFaceDeviation`; `within` counts those within `tolerance`
+    /// (`NAN`, the default: the solid's effective tolerance). `null` on failure.
+    #[func]
+    fn points_deviation(&self, face: i64, points: Variant, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmFaceDeviation>> {
+        let face = index(face, "points_deviation: face")?;
+        let points = point_list(&points, "points_deviation: points")?;
+        self.held().and_then(|s| ok(s.points_deviation(face, &points, given(tolerance)))).map(CadaclysmFaceDeviation::wrap)
+    }
+
+    /// How far face `face` stands off `other`'s face `other_face` (NX's deviation gauge): a
+    /// `samples` x `samples` grid of the first face measured to the second, with the largest
+    /// angle between their normals, as a `CadaclysmFaceDeviation`; `within` counts those within
+    /// `tolerance` (`NAN`, the default: the bodies' effective tolerance). `null` on failure.
+    #[func]
+    fn faces_deviation(
+        &self,
+        face: i64,
+        other: Gd<CadaclysmSolid>,
+        other_face: i64,
+        #[opt(default = 32)] samples: i64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmFaceDeviation>> {
+        let face = index(face, "faces_deviation: face")?;
+        let other_face = index(other_face, "faces_deviation: other_face")?;
+        let samples = index(samples, "faces_deviation: samples")?;
+        self.with(&other, |a, b| a.faces_deviation(face, b, other_face, samples, given(tolerance))).map(CadaclysmFaceDeviation::wrap)
+    }
+
+    /// Face `face`'s tangent plane at `t` (0 to 1) along its edge `edge` (a `CadaclysmEdge` or
+    /// its index; Onshape's `evFaceTangentPlaneAtEdge`), as a `CadaclysmEdgeTangentPlane`.
+    /// `null` for an edge that does not bound the face.
+    #[func]
+    fn face_tangent_plane_at_edge(&self, face: i64, edge: Variant, #[opt(default = 0.5)] t: f64) -> Option<Gd<CadaclysmEdgeTangentPlane>> {
+        let face = index(face, "face_tangent_plane_at_edge: face")?;
+        let edge = edge_arg(&edge, "face_tangent_plane_at_edge: edge")?;
+        self.held().and_then(|s| ok(s.face_tangent_plane_at_edge(face, edge, t))).map(CadaclysmEdgeTangentPlane::wrap)
+    }
+
     /// Face `face` as a sheet of its own, its side `side` bent to meet `other`'s `other_side`
     /// at G`level`: 0 position, 1 tangent plane, 2 curvature. The opposite side stays.
     #[func]
@@ -19074,32 +26216,74 @@ impl CadaclysmSolid {
     /// `CadaclysmNurbsCurve`, met at G0. Its `patch_report` says how well it meets.
     #[func]
     fn n_sided_patch(boundaries: AnyArray, #[opt(default = 1.0)] bulge: f64, #[opt(default = 0.01)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
-        let args: Vec<BoundaryArg> = boundaries.iter_shared().enumerate().map(|(i, b)| patch_boundary(&b, i)).collect::<Option<_>>()?;
-        let sheets: Vec<GdRef<CadaclysmSolid>> = args
-            .iter()
-            .filter_map(|b| match b {
-                BoundaryArg::Side { sheet, .. } => Some(sheet.bind()),
-                BoundaryArg::Curve(_) => None,
-            })
-            .collect();
-        let curves: Vec<GdRef<CadaclysmNurbsCurve>> = args
-            .iter()
-            .filter_map(|b| match b {
-                BoundaryArg::Curve(curve) => Some(curve.bind()),
-                BoundaryArg::Side { .. } => None,
-            })
-            .collect();
-        let (mut sheet, mut curve) = (sheets.iter(), curves.iter());
-        let mut rows = Vec::with_capacity(args.len());
-        for b in &args {
-            rows.push(match b {
-                BoundaryArg::Side { side, face, level, range, .. } => {
-                    bs::PatchBoundary::side(sheet.next()?.held()?, *side).face(*face).level(*level).range(range.0, range.1)
-                }
-                BoundaryArg::Curve(_) => bs::PatchBoundary::curve(&curve.next()?.curve),
-            });
+        with_patch_rows(&boundaries, |rows| Self::made(bs::Solid::n_sided_patch(rows, bulge, Some(tolerance))))
+    }
+
+    /// `n_sided_patch` passing through interior `guides` (an array of `CadaclysmNurbsCurve`s;
+    /// `[]` for none) and `points` (a `PackedVector3Array` or an array of points; `[]` or `null`
+    /// for none) too -- Fusion's patch with
+    /// interior rails and points, Onshape's fill with guides, OCCT's MakeFilling with curve and
+    /// point constraints -- each boundary still met at its level. Its `patch_report.guides` is
+    /// the largest distance from the guides to the patch.
+    #[func]
+    fn n_sided_patch_guided(
+        boundaries: AnyArray,
+        guides: AnyArray,
+        points: Variant,
+        #[opt(default = 1.0)] bulge: f64,
+        #[opt(default = 0.01)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let points = if points.is_nil() { Vec::new() } else { point_list(&points, "n_sided_patch_guided: points")? };
+        with_patch_rows(&boundaries, |rows| {
+            with_curves(&guides, "n_sided_patch_guided: guides", |g| Self::made(bs::Solid::n_sided_patch_guided(rows, g, &points, bulge, Some(tolerance))))
+        })
+    }
+
+    /// The sheet lofted through `sections` (an array of `CadaclysmNurbsCurve`s, `degree` across
+    /// them) with its first section meeting `start`'s face and its last `end`'s -- Onshape's loft
+    /// with MATCH_TANGENT / MATCH_CURVATURE, NX's through curves with G1/G2 to faces. Each is
+    /// `null` (free; pass it for a free end), `[solid, face]` (G1), `[solid, face, level]` (0, 1 or 2) or a Dictionary
+    /// with `solid`, `face`, `level` and `weight` (how fast the loft leaves the face, 1 as it
+    /// would unmatched). Its `match_report` holds each end's `CadaclysmContinuity` against its
+    /// face (start, end; all 0 where free).
+    #[func]
+    fn loft_matched(
+        sections: AnyArray,
+        start: Variant,
+        end: Variant,
+        #[opt(default = 3)] degree: i64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let degree = index(degree, "loft_matched: degree")?;
+        let (start, end) = (face_match(&start, "loft_matched")?, face_match(&end, "loft_matched")?);
+        let (gs_, ge) = (start.as_ref().map(|m| m.solid.bind()), end.as_ref().map(|m| m.solid.bind()));
+        let (ms, me) = (face_match_of(&start, &gs_)?, face_match_of(&end, &ge)?);
+        with_curves(&sections, "loft_matched: sections", |c| Self::made(bs::Solid::loft_matched(c, ms, me, degree)))
+    }
+
+    /// `network_surface` with its four sides meeting faces -- NX's through curve mesh with
+    /// G0/G1/G2 per boundary: `sides` up to four face matches (as `loft_matched` takes them;
+    /// `null` free; `[]` all free) in the order the first `u` curve, the last `u` curve, the first `v` curve,
+    /// the last `v` curve. `sheet_error` is the largest distance from the matched sheet to every
+    /// curve, and `match_report` each side's `CadaclysmContinuity` against its face (all 0 where
+    /// free).
+    #[func]
+    fn network_surface_matched(
+        u_curves: AnyArray,
+        v_curves: AnyArray,
+        sides: AnyArray,
+        #[opt(default = 1e-3)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        if sides.len() > 4 {
+            return fail("network_surface_matched: at most four sides");
         }
-        Self::made(bs::Solid::n_sided_patch(&rows, bulge, Some(tolerance)))
+        let args: Vec<Option<FaceMatchArg>> = sides.iter_shared().map(|m| face_match(&m, "network_surface_matched")).collect::<Option<_>>()?;
+        let guards: Vec<Option<GdRef<CadaclysmSolid>>> = args.iter().map(|m| m.as_ref().map(|m| m.solid.bind())).collect();
+        let matches: Vec<Option<bs::FaceMatch<'_>>> = args.iter().zip(&guards).map(|(m, g)| face_match_of(m, g)).collect::<Option<_>>()?;
+        with_curves(&u_curves, "network_surface_matched: u_curves", |u| {
+            with_curves(&v_curves, "network_surface_matched: v_curves", |v| {
+                Self::made(bs::Solid::network_surface_matched(u, v, &matches, Some(tolerance)))
+            })
+        })
     }
 
     /// The rolling-ball fillet between face `face_a` of `a` and face `face_b` of `b` (their
@@ -19225,6 +26409,191 @@ impl CadaclysmSolid {
         }
     }
 
+    /// Solids from bounding sheets (OCCT's `BOPAlgo_MakerVolume`; Fusion's boundary fill with
+    /// sheets as tools): `bodies` (an array of `CadaclysmSolid`s -- sheets, and closed solids)
+    /// cut through one another, and the closed cells their pieces bound built as solids.
+    /// `points` picks the cells a point lies inside (empty for every cell). The cells come side
+    /// by side in one solid, in cell order, one lump each (`lumps()`), or -- `fuse` -- made one,
+    /// the walls between picked cells gone. `null` with the reason in `Cadaclysm.last_error()`
+    /// for no bodies, bodies that bound no closed cell, a point in no cell or on a wall.
+    #[func]
+    fn fill_cells(
+        bodies: AnyArray,
+        #[opt(default = &PackedVector3Array::new())] points: PackedVector3Array,
+        #[opt(default = false)] fuse: bool,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let list = object_list::<CadaclysmSolid>(&bodies, "fill_cells: bodies")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = list.iter().map(|s| s.bind()).collect();
+        let held: Vec<&bs::Solid> = guards.iter().map(|g| g.held()).collect::<Option<_>>()?;
+        let at: Vec<[f64; 3]> = points.as_slice().iter().map(|p| [p.x, p.y, p.z].map(f64::from)).collect();
+        ok(bs::Solid::fill_cells(&held, &at, fuse, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// `solids` (an array of `CadaclysmSolid`s) glued into one solid with no boolean run (OCCT's
+    /// `BOPAlgo_GlueFull` and `LocOpe_Gluer`): every whole face two of them share -- the same
+    /// surface, the same edges, facing opposite ways, to `tolerance` -- dropped from both and its
+    /// edges joined, every other face kept as it was, in the solids' order, keeping its colour.
+    /// The solids are trusted to touch nowhere but along those faces. `null` with the reason
+    /// (`glue: ...`) in `Cadaclysm.last_error()` for fewer than two solids, an open one, solids
+    /// that share no whole face, a face shared only in part (`join` imprints one on the other),
+    /// two faces that are one but face the same way, and a result that does not close.
+    /// `tolerance` 0: the inputs' effective tolerance.
+    #[func]
+    fn glue(solids: AnyArray, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let list = object_list::<CadaclysmSolid>(&solids, "glue: solids")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = list.iter().map(|s| s.bind()).collect();
+        let held: Vec<&bs::Solid> = guards.iter().map(|g| g.held()).collect::<Option<_>>()?;
+        ok(bs::Solid::glue(&held, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// `targets` combined with `tools` (arrays of `CadaclysmSolid`s; `[]` for a join of the targets
+    /// alone) in one call, in the kernel:
+    /// `"join"` gives one body (every target and tool, joined piece by piece); `"cut"` and
+    /// `"common"` one body per target, in order -- a cut takes the tools whose boxes reach the
+    /// target away at once, a common keeps what the target shares with every tool. Empty, with
+    /// the reason (`boolean_many: target i: ...; ...`, naming every body that failed) in
+    /// `Cadaclysm.last_error()`, or for no targets, a cut or common with no tools, an op not
+    /// listed. `tolerance` 0: the inputs' effective tolerance.
+    #[func]
+    fn boolean_many(
+        targets: AnyArray,
+        tools: AnyArray,
+        #[opt(default = "join")] op: GString,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Array<Gd<CadaclysmSolid>> {
+        let found = (|| {
+            let op = ok(op.to_string().parse::<bs::BooleanOp>())?;
+            let targets = object_list::<CadaclysmSolid>(&targets, "boolean_many: targets")?;
+            let tools = object_list::<CadaclysmSolid>(&tools, "boolean_many: tools")?;
+            let tg: Vec<GdRef<CadaclysmSolid>> = targets.iter().map(|s| s.bind()).collect();
+            let kg: Vec<GdRef<CadaclysmSolid>> = tools.iter().map(|s| s.bind()).collect();
+            let th: Vec<&bs::Solid> = tg.iter().map(|g| g.held()).collect::<Option<_>>()?;
+            let kh: Vec<&bs::Solid> = kg.iter().map(|g| g.held()).collect::<Option<_>>()?;
+            ok(bs::Solid::boolean_many(&th, &kh, op, Some(tolerance)))
+        })();
+        found.unwrap_or_default().into_iter().map(CadaclysmSolid::wrap).collect()
+    }
+
+    /// `solids` (an array of `CadaclysmSolid`s) side by side as one solid, with no boolean run and
+    /// nothing compared (OCCT's `TopoDS_Compound`, `BRep_Builder::MakeCompound`): disjoint,
+    /// touching or overlapping, each keeps its faces, edges and colours, in the solids' order. Its
+    /// bodies are its `lumps()` -- one per connected body given, two touching face to face staying
+    /// two -- and its volume, area and box are the solids' sums and union. It shows as one item and
+    /// writes as one. One solid gives a copy. `null` (`compound: ...`) for no solids and a wire
+    /// body.
+    #[func]
+    fn compound(solids: AnyArray) -> Option<Gd<CadaclysmSolid>> {
+        let list = object_list::<CadaclysmSolid>(&solids, "compound: solids")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = list.iter().map(|s| s.bind()).collect();
+        let held: Vec<&bs::Solid> = guards.iter().map(|g| g.held()).collect::<Option<_>>()?;
+        ok(bs::Solid::compound(&held)).map(CadaclysmSolid::wrap)
+    }
+
+    /// `solids` (an array of `CadaclysmSolid`s) as one compsolid (OCCT's `TopoDS_CompSolid`): a
+    /// body whose cells are the solids, every whole face two of them share kept once as the wall
+    /// between them (the second solid's copy dropped), every other face as it was, keeping its
+    /// colour. Walk it with `cell_count()` and `cell(i)` (or `cells()`); the verbs that need a
+    /// manifold solid refuse it, and `step` writes it as one solid per cell sharing the wall
+    /// faces. One solid is a compsolid of one cell. `null` (`compsolid: ...`) as `glue`, but for
+    /// a result that does not close.
+    #[func]
+    fn compsolid(solids: AnyArray, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let list = object_list::<CadaclysmSolid>(&solids, "compsolid: solids")?;
+        let guards: Vec<GdRef<CadaclysmSolid>> = list.iter().map(|s| s.bind()).collect();
+        let held: Vec<&bs::Solid> = guards.iter().map(|g| g.held()).collect::<Option<_>>()?;
+        ok(bs::Solid::compsolid(&held, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// How many cells this body holds -- its finite regions: 1 for an ordinary solid, one per
+    /// solid of a `compsolid`, one per cell of a merge. 0 on failure, with the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn cell_count(&self) -> i64 {
+        self.held().and_then(|s| ok(s.cell_count())).map(i64::from).unwrap_or(0)
+    }
+
+    /// Cell `index` (`0 .. cell_count()`, in region order) as a closed solid of its own: the
+    /// faces bounding it, each turned to point out of it, each keeping its colour. `null` with
+    /// the reason (`cell: ...`) in `Cadaclysm.last_error()` for an index past the cells.
+    #[func]
+    fn cell(&self, index: i64) -> Option<Gd<CadaclysmSolid>> {
+        let Ok(index) = u32::try_from(index) else {
+            return fail(format!("cell: index is out of range: {index}"));
+        };
+        self.then(|s| s.cell(index))
+    }
+
+    /// Every cell, as `cell(i)` for each `i`: a compsolid's solids, an ordinary solid itself.
+    /// Empty on failure, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn cells(&self) -> Array<Gd<CadaclysmSolid>> {
+        self.held().map(|s| Self::many(s.cells())).unwrap_or_default()
+    }
+
+    /// The pieces of `curves` (an array of `CadaclysmNurbsCurve`s: edges, a wire's curves)
+    /// against this closed solid, by OpenCascade's rules for a solid and an edge: `"common"` keeps
+    /// the pieces inside the solid or on its boundary, `"cut"` (the curves less the solid) and
+    /// `"join"` (the pieces that sit beside the unchanged solid in a fuse) the pieces outside it.
+    /// Each piece is its curve between two crossings, exactly, in curve order. Crossings are found
+    /// by classifying 256 points along each curve and bisecting, so a dip in and out between two
+    /// samples is missed. Empty, with the reason (`curves_boolean: ...`) in
+    /// `Cadaclysm.last_error()`, for an open solid, no curves, an unknown `op`, and nothing kept.
+    #[func]
+    fn curves_boolean(
+        &self,
+        curves: AnyArray,
+        #[opt(default = "common")] op: GString,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Array<Gd<CadaclysmNurbsCurve>> {
+        let found = (|| {
+            let op = ok(op.to_string().parse::<bs::CurvesOp>())?;
+            let s = self.held()?;
+            with_curves(&curves, "curves_boolean: curves", |c| ok(s.curves_boolean(c, op, Some(tolerance))))
+        })();
+        found.unwrap_or_default().into_iter().map(CadaclysmNurbsCurve::wrap).collect()
+    }
+
+    /// This solid made periodic (OCCT's `BOPAlgo_MakePeriodic`, trimmed): along x, y and z
+    /// wherever `period` (a `Vector3` or three numbers) is above 0, trimmed to one period from
+    /// `first` (a `Vector3`, default the origin) in that direction; a period of 0 leaves a direction as it is, and a direction
+    /// along which the solid already lies within its period is not cut. Faces keep their
+    /// colours. `null` with the reason (`make_periodic: ...`) in `Cadaclysm.last_error()` for no
+    /// period above 0, a negative one, an open solid, and a period that leaves nothing.
+    /// `tolerance` 0: the solid's effective tolerance.
+    #[func]
+    fn make_periodic(
+        &self,
+        period: Variant,
+        #[opt(default = Vector3::ZERO)] first: Vector3,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let period = v3(&period, "make_periodic: period")?;
+        let first = [first.x, first.y, first.z].map(f64::from);
+        self.then(|s| s.make_periodic(period, first, Some(tolerance)))
+    }
+
+    /// `counts[k]` copies of this solid along x, y and z (OCCT's `MakePeriodic::XRepeat` and
+    /// kin), copy `i` moved by `i * period[k]` (`period` a `Vector3` or three numbers, `counts`
+    /// a `Vector3i` or three integers), the original the first: glued where they share whole
+    /// faces (a periodic cell's opposite sides), side by side where they do not touch, joined by
+    /// the boolean where they overlap. A count of 1 is no repetition. `null` with the reason
+    /// (`repeat: ...`) in `Cadaclysm.last_error()` for a count of 0 or negative, a direction
+    /// repeated with no period above 0, and more than 4096 copies.
+    #[func]
+    fn repeat(&self, period: Variant, counts: Variant, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let period = v3(&period, "repeat: period")?;
+        let c = v3(&counts, "repeat: counts")?;
+        let mut n = [0u32; 3];
+        for (k, x) in c.into_iter().enumerate() {
+            if x.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&x) {
+                return fail(format!("repeat: counts must be 3 non-negative integers, not {counts}"));
+            }
+            n[k] = x as u32;
+        }
+        self.then(|s| s.repeat(period, n, Some(tolerance)))
+    }
+
     /// This half and its reflection across `plane` (a `CadaclysmFrame`, a `Transform3D` or 12
     /// numbers; its z the plane's normal) joined into one symmetric body -- half a car, a hull or
     /// a bottle modelled once -- the half's faces first. With `snap` above 0, every NURBS face
@@ -19315,7 +26684,7 @@ impl CadaclysmSolid {
     ) -> Variant {
         let found = (|| {
             let (points, options) =
-                Self::hole_args("hole", &points, &direction, &extent, depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance)?;
+                Self::hole_args("hole", &points, &direction, &extent, depth, tip_angle, Self::int_face(face, "hole")?, &head, head_diameter, head_depth, head_angle, tolerance)?;
             ok(self.held()?.hole(&points, diameter, &options))
         })();
         match found {
@@ -19343,7 +26712,7 @@ impl CadaclysmSolid {
         #[opt(default = 0.0)] tolerance: f64,
     ) -> Option<Gd<CadaclysmSolid>> {
         let (points, options) =
-            Self::hole_args("hole_tool", &points, &direction, &extent, depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance)?;
+            Self::hole_args("hole_tool", &points, &direction, &extent, depth, tip_angle, Self::int_face(face, "hole_tool")?, &head, head_diameter, head_depth, head_angle, tolerance)?;
         self.then(|s| s.hole_tool(&points, diameter, &options))
     }
 
@@ -19377,7 +26746,7 @@ impl CadaclysmSolid {
     ) -> Variant {
         let found = (|| {
             let (points, mut options) = Self::hole_args(
-                "hole_threaded", &points, &direction, &extent, depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance,
+                "hole_threaded", &points, &direction, &extent, depth, tip_angle, Self::int_face(face, "hole_threaded")?, &head, head_diameter, head_depth, head_angle, tolerance,
             )?;
             Self::hole_thread(&mut options, &thread, "hole_threaded")?;
             ok(self.held()?.hole(&points, diameter, &options))
@@ -19408,7 +26777,7 @@ impl CadaclysmSolid {
         #[opt(default = 0.0)] tolerance: f64,
     ) -> Option<Gd<CadaclysmSolid>> {
         let (points, mut options) = Self::hole_args(
-            "hole_threaded_tool", &points, &direction, &extent, depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance,
+            "hole_threaded_tool", &points, &direction, &extent, depth, tip_angle, Self::int_face(face, "hole_threaded_tool")?, &head, head_diameter, head_depth, head_angle, tolerance,
         )?;
         Self::hole_thread(&mut options, &thread, "hole_threaded_tool")?;
         self.then(|s| s.hole_tool(&points, diameter, &options))
@@ -19416,6 +26785,123 @@ impl CadaclysmSolid {
 
     /// A tapped hole's thread, a Dictionary `{size, depth, modelled, left_handed}`, into `options`.
     /// `None` (and the reason) for a key it does not know, a value of the wrong kind, or no size.
+    /// The face of a `-1`-is-none int argument.
+    fn int_face(face: i64, call: &str) -> Option<Option<bs::FaceId>> {
+        if face < 0 {
+            return Some(None);
+        }
+        Some(Some(index(face, &format!("{call}: face"))?.into()))
+    }
+
+    /// `hole` ending on `face` (an index, or a `CadaclysmQuery` that picks one face): the extent is
+    /// `"to_face"`. The rest as `hole`.
+    #[func]
+    fn hole_to_face(
+        &self,
+        points: Variant,
+        diameter: f64,
+        face: Variant,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = "simple")] head: GString,
+        #[opt(default = 0.0)] head_diameter: f64,
+        #[opt(default = 0.0)] head_depth: f64,
+        #[opt(default = 1.5707963267948966)] head_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let face = Some(face_id(&face, "hole_to_face: face")?);
+            let (points, options) = Self::hole_args(
+                "hole_to_face", &points, &direction, &GString::from("to_face"), depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance,
+            )?;
+            ok(self.held()?.hole(&points, diameter, &options))
+        })();
+        match found {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmHoleReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// `hole_tool` ending on `face` (an index or a `CadaclysmQuery`); see `hole_to_face`.
+    #[func]
+    fn hole_tool_to_face(
+        &self,
+        points: Variant,
+        diameter: f64,
+        face: Variant,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = "simple")] head: GString,
+        #[opt(default = 0.0)] head_diameter: f64,
+        #[opt(default = 0.0)] head_depth: f64,
+        #[opt(default = 1.5707963267948966)] head_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = Some(face_id(&face, "hole_tool_to_face: face")?);
+        let (points, options) = Self::hole_args(
+            "hole_tool_to_face", &points, &direction, &GString::from("to_face"), depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance,
+        )?;
+        self.then(|s| s.hole_tool(&points, diameter, &options))
+    }
+
+    /// `hole_threaded` ending on `face` (an index or a `CadaclysmQuery`); see `hole_to_face`.
+    #[func]
+    fn hole_threaded_to_face(
+        &self,
+        points: Variant,
+        diameter: f64,
+        thread: VarDictionary,
+        face: Variant,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = "simple")] head: GString,
+        #[opt(default = 0.0)] head_diameter: f64,
+        #[opt(default = 0.0)] head_depth: f64,
+        #[opt(default = 1.5707963267948966)] head_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let face = Some(face_id(&face, "hole_threaded_to_face: face")?);
+            let (points, mut options) = Self::hole_args(
+                "hole_threaded_to_face", &points, &direction, &GString::from("to_face"), depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance,
+            )?;
+            Self::hole_thread(&mut options, &thread, "hole_threaded_to_face")?;
+            ok(self.held()?.hole(&points, diameter, &options))
+        })();
+        match found {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmHoleReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// `hole_threaded_tool` ending on `face` (an index or a `CadaclysmQuery`); see `hole_to_face`.
+    #[func]
+    fn hole_threaded_tool_to_face(
+        &self,
+        points: Variant,
+        diameter: f64,
+        thread: VarDictionary,
+        face: Variant,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = "simple")] head: GString,
+        #[opt(default = 0.0)] head_diameter: f64,
+        #[opt(default = 0.0)] head_depth: f64,
+        #[opt(default = 1.5707963267948966)] head_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let face = Some(face_id(&face, "hole_threaded_tool_to_face: face")?);
+        let (points, mut options) = Self::hole_args(
+            "hole_threaded_tool_to_face", &points, &direction, &GString::from("to_face"), depth, tip_angle, face, &head, head_diameter, head_depth, head_angle, tolerance,
+        )?;
+        Self::hole_thread(&mut options, &thread, "hole_threaded_tool_to_face")?;
+        self.then(|s| s.hole_tool(&points, diameter, &options))
+    }
+
     fn hole_thread(options: &mut bs::HoleOptions, thread: &VarDictionary, call: &str) -> Option<()> {
         for (key, value) in thread.iter_shared() {
             match key.to_string().as_str() {
@@ -19439,7 +26925,7 @@ impl CadaclysmSolid {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn thread_options(pitch: f64, diameter: f64, length: f64, offset: f64, reverse: bool, left_handed: bool, angle: f64, tolerance: f64) -> bs::ThreadOptions {
+    fn thread_options(pitch: f64, diameter: f64, length: f64, offset: f64, reverse: bool, left_handed: bool, angle: f64, starts: u32, tolerance: f64) -> bs::ThreadOptions {
         bs::ThreadOptions {
             pitch: optional_number(pitch),
             diameter: optional_number(diameter),
@@ -19447,15 +26933,18 @@ impl CadaclysmSolid {
             offset,
             reverse,
             left_handed,
-            angle,
+            angle: optional_number(angle),
+            starts,
             tolerance: Some(tolerance),
         }
     }
 
     /// This body with a screw thread cut into cylindrical face `face` -- external on a rod,
     /// internal in a bore (the face's normal decides). The cutter is one coil of the basic ISO
-    /// 68-1 profile at `angle` (the included flank angle, radians; 60 degrees by default), cut in
-    /// one boolean. `size` is a designation (`"M10"`, `"m10 x 1.25"`, `"1/4-20"`:
+    /// 68-1 profile at `angle` (the included flank angle, radians; `NAN`: the size's, 60 degrees,
+    /// a BSPT row's 55), cut in one boolean; `starts` (1 to 255) cuts that many side by side, a
+    /// pitch apart, each of lead `starts x pitch`. On a cone (under 45 degrees) the thread tapers
+    /// with it; a pipe thread's size (`"1/2-14 NPT"`, `"R1/2"`) needs a cone tapering 1 in 16. `size` is a designation (`"M10"`, `"m10 x 1.25"`, `"1/4-20"`:
     /// `CadaclysmBlacksmith.thread_size`'s forgiving lookup; a `CadaclysmThreadSize`'s
     /// `designation`); without one (empty), `pitch` is required and `diameter` is the major
     /// (`NAN`: the face's diameter for a rod, the face as the basic minor for a bore). The face
@@ -19468,7 +26957,7 @@ impl CadaclysmSolid {
     #[allow(clippy::too_many_arguments)]
     fn thread(
         &self,
-        face: i64,
+        face: Variant,
         #[opt(default = "")] size: GString,
         #[opt(default = f64::NAN)] pitch: f64,
         #[opt(default = f64::NAN)] diameter: f64,
@@ -19476,12 +26965,13 @@ impl CadaclysmSolid {
         #[opt(default = 0.0)] offset: f64,
         #[opt(default = false)] reverse: bool,
         #[opt(default = false)] left_handed: bool,
-        #[opt(default = 1.0471975511965976)] angle: f64,
+        #[opt(default = f64::NAN)] angle: f64,
         #[opt(default = 0.0)] tolerance: f64,
+        #[opt(default = 1)] starts: i64,
     ) -> Variant {
         let found = (|| {
-            let face = Self::face_index(face, "thread")?;
-            let o = Self::thread_options(pitch, diameter, length, offset, reverse, left_handed, angle, tolerance);
+            let face = face_id(&face, "thread")?;
+            let o = Self::thread_options(pitch, diameter, length, offset, reverse, left_handed, angle, thread_starts(starts, "thread")?, tolerance);
             ok(self.held()?.thread(face, thread_designation(&size).as_deref(), &o))
         })();
         match found {
@@ -19490,12 +26980,12 @@ impl CadaclysmSolid {
         }
     }
 
-    /// The cutter `thread` cuts with, from the same arguments: one closed coil.
+    /// The cutter `thread` cuts with, from the same arguments: one closed coil a start.
     #[func]
     #[allow(clippy::too_many_arguments)]
     fn thread_tool(
         &self,
-        face: i64,
+        face: Variant,
         #[opt(default = "")] size: GString,
         #[opt(default = f64::NAN)] pitch: f64,
         #[opt(default = f64::NAN)] diameter: f64,
@@ -19503,11 +26993,12 @@ impl CadaclysmSolid {
         #[opt(default = 0.0)] offset: f64,
         #[opt(default = false)] reverse: bool,
         #[opt(default = false)] left_handed: bool,
-        #[opt(default = 1.0471975511965976)] angle: f64,
+        #[opt(default = f64::NAN)] angle: f64,
         #[opt(default = 0.0)] tolerance: f64,
+        #[opt(default = 1)] starts: i64,
     ) -> Option<Gd<CadaclysmSolid>> {
-        let face = Self::face_index(face, "thread_tool")?;
-        let o = Self::thread_options(pitch, diameter, length, offset, reverse, left_handed, angle, tolerance);
+        let face = face_id(&face, "thread_tool")?;
+        let o = Self::thread_options(pitch, diameter, length, offset, reverse, left_handed, angle, thread_starts(starts, "thread_tool")?, tolerance);
         let size = thread_designation(&size);
         self.then(|s| s.thread_tool(face, size.as_deref(), &o))
     }
@@ -19520,7 +27011,7 @@ impl CadaclysmSolid {
     #[allow(clippy::too_many_arguments)]
     fn cosmetic_thread(
         &self,
-        face: i64,
+        face: Variant,
         #[opt(default = "")] size: GString,
         #[opt(default = f64::NAN)] pitch: f64,
         #[opt(default = f64::NAN)] diameter: f64,
@@ -19529,9 +27020,10 @@ impl CadaclysmSolid {
         #[opt(default = false)] reverse: bool,
         #[opt(default = false)] left_handed: bool,
         #[opt(default = 0.0)] tolerance: f64,
+        #[opt(default = 1)] starts: i64,
     ) -> Option<Gd<CadaclysmSolid>> {
-        let face = Self::face_index(face, "cosmetic_thread")?;
-        let o = Self::thread_options(pitch, diameter, length, offset, reverse, left_handed, 1.0471975511965976, tolerance);
+        let face = face_id(&face, "cosmetic_thread")?;
+        let o = Self::thread_options(pitch, diameter, length, offset, reverse, left_handed, f64::NAN, thread_starts(starts, "cosmetic_thread")?, tolerance);
         let size = thread_designation(&size);
         self.then(|s| s.cosmetic_thread(face, size.as_deref(), &o))
     }
@@ -19551,6 +27043,214 @@ impl CadaclysmSolid {
     fn thread_records(&self) -> VarArray {
         let Some(found) = self.held().and_then(|s| ok(s.thread_records())) else { return VarArray::new() };
         found.into_iter().map(|(f, r)| varray![i64::from(f), &CadaclysmThreadRecord::wrap(r)].to_variant()).collect()
+    }
+
+    /// `curve` (a `CadaclysmNurbsCurve`), drawn flat (its x, y; its z a height off the face), laid
+    /// onto face `face` (an index or a `CadaclysmQuery` picking one). Without a `plane` (empty)
+    /// the mapping is length-true: the face's own development -- where `unroll` lays the face
+    /// alone -- inverted, so lengths along the face are kept and the wrapped curve unrolls back to
+    /// itself (exact on planes, cylinders and cones; a face that is not developable takes a best
+    /// fit); `anchor` (three numbers; empty: none) moves the flat origin to that point's place on
+    /// the face. With a `plane` (twelve numbers, a `CadaclysmFrame`'s `raw`) each flat point is the
+    /// plane's, carried along `direction` (three numbers; empty: the plane's normal) onto the face.
+    /// An array `[curve, report]`, the report a `CadaclysmWrapReport`, or `null` with the reason
+    /// (`wrap_curve: ...`) in `Cadaclysm.last_error()` -- an anchor and a plane together among them.
+    #[func]
+    fn wrap_curve(
+        &self,
+        face: Variant,
+        curve: Gd<CadaclysmNurbsCurve>,
+        #[opt(default = &PackedFloat64Array::new())] anchor: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let face = face_id(&face, "wrap_curve")?;
+            let options = wrap_options(&anchor, &plane, &direction, tolerance, "wrap_curve")?;
+            let curve = curve.bind();
+            ok(self.held()?.wrap_curve(face, &curve.curve, &options))
+        })();
+        match found {
+            Some((curve, report)) => varray![&CadaclysmNurbsCurve::wrap(curve), &CadaclysmWrapReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// `profiles` (an array of `CadaclysmProfile`s), drawn flat, laid onto face `face` as one
+    /// sheet (a face a profile), mapped as `wrap_curve` maps. An array `[sheet, report]`, the
+    /// report a `CadaclysmWrapReport`, or `null` with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn wrap_profiles(
+        &self,
+        face: Variant,
+        profiles: AnyArray,
+        #[opt(default = &PackedFloat64Array::new())] anchor: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let face = face_id(&face, "wrap_profiles")?;
+            let options = wrap_options(&anchor, &plane, &direction, tolerance, "wrap_profiles")?;
+            let list = object_list::<CadaclysmProfile>(&profiles, "wrap_profiles: profiles")?;
+            let guards: Vec<GdRef<CadaclysmProfile>> = list.iter().map(|p| p.bind()).collect();
+            let refs: Vec<&bs::Profile> = guards.iter().map(|g| &g.profile).collect();
+            ok(self.held()?.wrap_profiles(face, &refs, &options))
+        })();
+        match found {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmWrapReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// This body with face `face` split along `curves` (an array of `CadaclysmNurbsCurve`s),
+    /// drawn flat and laid onto it as `wrap_curve` lays them (each must close or cross the face
+    /// from edge to edge). The volume is unchanged. An array `[solid, report]`, the report a
+    /// `CadaclysmWrapReport`, or `null` with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn scribe(
+        &self,
+        face: Variant,
+        curves: AnyArray,
+        #[opt(default = &PackedFloat64Array::new())] anchor: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let face = face_id(&face, "scribe")?;
+            let options = wrap_options(&anchor, &plane, &direction, tolerance, "scribe")?;
+            with_curves(&curves, "scribe: curves", |c| ok(self.held()?.scribe(face, c, &options)))
+        })();
+        match found {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmWrapReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// This body with `profiles` (an array of `CadaclysmProfile`s; text: `CadaclysmProfile.text`'s)
+    /// embossed onto face `face`, laid on as `wrap_curve` lays curves: raised `height` along the
+    /// face's outward normal and joined, or recessed (`height` < 0) and cut, the walls leaning in
+    /// toward the far end by `draft` radians (0 to 60 degrees). One boolean. An array
+    /// `[solid, report]`, the report a `CadaclysmEmbossReport`, or `null` with the reason
+    /// (`emboss: ...`) in `Cadaclysm.last_error()` for a height of zero, a draft out of range, or
+    /// a tool that changes nothing.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn emboss(
+        &self,
+        face: Variant,
+        profiles: AnyArray,
+        height: f64,
+        #[opt(default = 0.0)] draft: f64,
+        #[opt(default = &PackedFloat64Array::new())] anchor: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        match self.embossed("emboss", &face, &profiles, &anchor, &plane, &direction, tolerance, |s, f, p, o| s.emboss(f, p, height, draft, o)) {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmEmbossReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// The tool `emboss` joins or cuts, from the same arguments: `[tool, report]`, the report a
+    /// `CadaclysmWrapReport`, or `null`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn emboss_tool(
+        &self,
+        face: Variant,
+        profiles: AnyArray,
+        height: f64,
+        #[opt(default = 0.0)] draft: f64,
+        #[opt(default = &PackedFloat64Array::new())] anchor: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] plane: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        match self.embossed("emboss_tool", &face, &profiles, &anchor, &plane, &direction, tolerance, |s, f, p, o| s.emboss_tool(f, p, height, draft, o)) {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmWrapReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// This body indented by `tool`: the tool offset by `clearance` cut out, and where the tool
+    /// pushes through, a wall `thickness` thick following it joined on the far side; pressed along
+    /// `direction` (three numbers; empty: from the tool's centre to this body's). An array
+    /// `[solid, report]`, the report a `CadaclysmIndentReport`, or `null` with the reason
+    /// (`indent: ...`) in `Cadaclysm.last_error()` for a clearance negative, a thickness not
+    /// positive, a tool that does not offset, or one that misses.
+    #[func]
+    fn indent(
+        &self,
+        tool: Gd<CadaclysmSolid>,
+        clearance: f64,
+        thickness: f64,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let direction = optional_v3(&direction, "indent: direction")?;
+            self.with(&tool, |a, b| a.indent(b, clearance, thickness, direction, Some(tolerance)))
+        })();
+        match found {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmIndentReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// This body drilled at `points` -- one point (a `Vector3` or three numbers), or several (a
+    /// `PackedVector3Array` or an array of points) -- with an advanced hole: the `near`
+    /// `CadaclysmHoleElement`s from the point along the axis, the `far` ones (an empty array for
+    /// none) back from where the axis last leaves the material. The near stack's last element may
+    /// leave its depth open, running to the far stack or the hole's end. `direction`, `extent`,
+    /// `depth`, `face` and `tip_angle` as `hole`'s (a far stack needs a hole that goes through).
+    /// An array `[solid, report]`, the report a `CadaclysmStackReport`, or `null` with the reason
+    /// (`hole_stack: ...`) in `Cadaclysm.last_error()` for an element out of range, stacks that
+    /// overlap, a far stack on a blind hole, and `hole`'s refusals.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn hole_stack(
+        &self,
+        points: Variant,
+        near: AnyArray,
+        far: AnyArray,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = "through")] extent: GString,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = -1)] face: i64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let (points, near, far, options) = Self::stack_args("hole_stack", &points, &near, &far, &direction, &extent, depth, face, tip_angle, tolerance)?;
+            ok(self.held()?.hole_stack(&points, &near, &far, &options))
+        })();
+        match found {
+            Some((solid, report)) => varray![&CadaclysmSolid::wrap(solid), &CadaclysmStackReport::wrap(report)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// The tool `hole_stack` cuts with, from the same arguments.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn hole_stack_tool(
+        &self,
+        points: Variant,
+        near: AnyArray,
+        far: AnyArray,
+        #[opt(default = &PackedFloat64Array::new())] direction: PackedFloat64Array,
+        #[opt(default = "through")] extent: GString,
+        #[opt(default = f64::NAN)] depth: f64,
+        #[opt(default = -1)] face: i64,
+        #[opt(default = 2.0594885173533086)] tip_angle: f64,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let (points, near, far, options) = Self::stack_args("hole_stack_tool", &points, &near, &far, &direction, &extent, depth, face, tip_angle, tolerance)?;
+        self.then(|s| s.hole_stack_tool(&points, &near, &far, &options))
     }
 
     /// This body with a rib along `curve`, an open `CadaclysmNurbsCurve` lying in `plane` (a
@@ -19679,8 +27379,58 @@ impl CadaclysmSolid {
     /// `fillet` with a flat bevel: each edge cut back `distance` along both its faces.
     #[func]
     fn chamfer(&self, edges: Variant, distance: f64, #[opt(default = 1e-6)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let edges = edge_ids(&edges, "chamfer: edges")?;
+        self.then(|s| s.chamfer(edges, distance, tolerance))
+    }
+
+    /// `chamfer` with two set-backs: each edge (`CadaclysmEdge`s or ints) cut back `distance`
+    /// along face `face` (which every edge must border) and `distance_other` along its other
+    /// face, the cut flat -- a cone round a circular edge. Straight and circular edges (a chain
+    /// of tangent ones goes together); two chamfers meet at a corner only with matching
+    /// distances, three never. Equal distances are `chamfer`. `null`, with the reason
+    /// (`chamfer: ...`) in `Cadaclysm.last_error()`, on a refusal.
+    #[func]
+    fn chamfer_two_distances(
+        &self,
+        edges: Variant,
+        face: i64,
+        distance: f64,
+        distance_other: f64,
+        #[opt(default = 1e-6)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
         let edges = indices(&edges, "chamfer: edges")?;
-        self.then(|s| s.chamfer(&edges, distance, tolerance))
+        let face = index(face, "chamfer: face")?;
+        self.then(|s| s.chamfer_two_distances(&edges, face, distance, distance_other, tolerance))
+    }
+
+    /// `chamfer_two_distances` by a distance and an angle: each edge cut back `distance` along
+    /// face `face`, the bevel leaving that face at `angle` (radians, in (0, PI), measured inside
+    /// the material). `null`, with the reason (`chamfer: ...`) in `Cadaclysm.last_error()`, where
+    /// the bevel would never meet the other face, on a rim of a sphere or torus, and on
+    /// `chamfer_two_distances`' refusals.
+    #[func]
+    fn chamfer_angle(
+        &self,
+        edges: Variant,
+        face: i64,
+        distance: f64,
+        angle: f64,
+        #[opt(default = 1e-6)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let edges = indices(&edges, "chamfer: edges")?;
+        let face = index(face, "chamfer: face")?;
+        self.then(|s| s.chamfer_angle(&edges, face, distance, angle, tolerance))
+    }
+
+    /// This body with faces `faces` (indices) turned the other side out -- every face when
+    /// `faces` is empty (the default): a sheet's normal flipped, some faces of it, or a solid
+    /// turned inside out (which then measures as inverted). Each face's loops turn with it;
+    /// flipping twice gives back the same faces. `null`, with the reason (`flip: ...`) in
+    /// `Cadaclysm.last_error()`, for a face past the end or listed twice.
+    #[func]
+    fn flip(&self, #[opt(default = &PackedInt32Array::new())] faces: PackedInt32Array) -> Option<Gd<CadaclysmSolid>> {
+        let faces = packed_indices(&faces, "flip: faces")?;
+        self.then(|s| s.flip(&faces))
     }
 
     /// Face `face` pushed out by `distance` along its outward normal (in, negative) and
@@ -19693,6 +27443,11 @@ impl CadaclysmSolid {
     /// taller and 5 wider.
     #[func]
     fn push_pull(&self, face: Variant, distance: f64, #[opt(default = 0.05)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        if let Some(q) = query_arg(&face, "push_pull") {
+            // a query of faces: one face is a push-pull, several a press-pull on a selection
+            let faces = bs::FaceIds::from(q?);
+            return self.then(|s| s.push_pull_faces(faces, distance, tolerance));
+        }
         if face.get_type() == VariantType::INT {
             let face = Self::face_index(face.to::<i64>(), "push_pull")?;
             return self.then(|s| s.push_pull(face, distance, tolerance));
@@ -19715,6 +27470,101 @@ impl CadaclysmSolid {
     fn split_by_plane(&self, plane: Variant, #[opt(default = 0.05)] tolerance: f64) -> Array<Gd<CadaclysmSolid>> {
         let (Some(f), Some(s)) = (frame(&plane, "split_by_plane: plane"), self.held()) else { return Array::new() };
         Self::many(s.split_by_plane(&f, tolerance))
+    }
+
+    /// This solid split by the open `sheet` -- flat or curved, one face or many -- into every
+    /// piece it cuts it into, each a solid (OCCT's `BRepAlgoAPI_Splitter` with a face for its
+    /// tool; Fusion's split body by a surface). With `extend` a one-face sheet is first run on
+    /// past this solid, so a sheet that stops short still cuts through. `tolerance` 0: the
+    /// inputs' effective tolerance. Empty on failure, the reason (`split_by_sheet: ...`) in
+    /// `Cadaclysm.last_error()`: a body that is not closed, a tool that is not an open sheet, a
+    /// sheet that cuts nothing through (pass `extend`), a tool face lying on a face.
+    #[func]
+    fn split_by_sheet(&self, sheet: Gd<CadaclysmSolid>, #[opt(default = false)] extend: bool, #[opt(default = 0.0)] tolerance: f64) -> Array<Gd<CadaclysmSolid>> {
+        let parts = self.with(&sheet, |a, b| a.split_by_sheet(b, extend, Some(tolerance)));
+        parts.unwrap_or_default().into_iter().map(CadaclysmSolid::wrap).collect()
+    }
+
+    /// This sheet trimmed by the open sheet `tool` (flat or curved): cut where the tool crosses
+    /// it, and the pieces on one side of the tool kept -- `keep` `"front"` those in front of the
+    /// tool's faces (where their normals point), `"back"` those behind, or, `point` (three
+    /// numbers; empty: none) given, those on the side the point lies on (Fusion's trim). With
+    /// `extend` a one-face tool is first run on past this sheet. `null` with the reason
+    /// (`trim_by_sheet: ...`) in `Cadaclysm.last_error()` for a tool that cuts nothing through,
+    /// nothing on the side kept, or a point on the tool.
+    #[func]
+    fn trim_by_sheet(
+        &self,
+        tool: Gd<CadaclysmSolid>,
+        #[opt(default = "front")] keep: GString,
+        #[opt(default = &PackedFloat64Array::new())] point: PackedFloat64Array,
+        #[opt(default = false)] extend: bool,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let keep = sheet_keep(&keep, "trim_by_sheet")?;
+        let point = optional_v3(&point, "trim_by_sheet: point")?;
+        self.with(&tool, |a, b| a.trim_by_sheet(b, keep, point, extend, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// This sheet and `other` trimmed against each other (FeatureScript's `mutualTrim`): this one
+    /// keeps `keep`'s (or `point`'s) side of `other`, `other` keeps `other_keep`'s (or
+    /// `other_point`'s) side of this one, each read as `trim_by_sheet` reads it. Each must cut
+    /// the other through. `[this, other]` trimmed, or `null` with the reason (`mutual_trim: ...`)
+    /// in `Cadaclysm.last_error()`.
+    #[func]
+    fn mutual_trim(
+        &self,
+        other: Gd<CadaclysmSolid>,
+        #[opt(default = "front")] keep: GString,
+        #[opt(default = &PackedFloat64Array::new())] point: PackedFloat64Array,
+        #[opt(default = "front")] other_keep: GString,
+        #[opt(default = &PackedFloat64Array::new())] other_point: PackedFloat64Array,
+        #[opt(default = 0.0)] tolerance: f64,
+    ) -> Variant {
+        let found = (|| {
+            let keep = sheet_keep(&keep, "mutual_trim")?;
+            let other_keep = sheet_keep(&other_keep, "mutual_trim")?;
+            let point = optional_v3(&point, "mutual_trim: point")?;
+            let other_point = optional_v3(&other_point, "mutual_trim: other_point")?;
+            self.with(&other, |a, b| a.mutual_trim(b, keep, point, other_keep, other_point, Some(tolerance)))
+        })();
+        match found {
+            Some((a, b)) => varray![&CadaclysmSolid::wrap(a), &CadaclysmSolid::wrap(b)].to_variant(),
+            None => Variant::nil(),
+        }
+    }
+
+    /// This body with its faces split where `tool` -- an open sheet, flat or curved, or a closed
+    /// body -- crosses them, nothing taken away (split face by a surface): still one body, its
+    /// volume unchanged, with more faces. `null` with the reason (`split_faces_by_sheet: ...`)
+    /// in `Cadaclysm.last_error()` for a tool that crosses no face all the way through, or a tool
+    /// face lying on a face.
+    #[func]
+    fn split_faces_by_sheet(&self, tool: Gd<CadaclysmSolid>, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        self.with(&tool, |a, b| a.split_faces_by_sheet(b, Some(tolerance))).map(CadaclysmSolid::wrap)
+    }
+
+    /// This body with its faces split along the plane through `plane`'s origin (a
+    /// `CadaclysmFrame`, a `Transform3D` or 12 numbers) square to its z, nothing taken away, as
+    /// `split_faces_by_sheet`. `null` with the reason (`split_faces_by_plane: ...`) in
+    /// `Cadaclysm.last_error()` for a plane that crosses no face.
+    #[func]
+    fn split_faces_by_plane(&self, plane: Variant, #[opt(default = 0.0)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let f = frame(&plane, "split_faces_by_plane: plane")?;
+        self.then(|s| s.split_faces_by_plane(&f, Some(tolerance)))
+    }
+
+    /// This body and `other` imprinted on each other, neither fused into the other (ACIS's
+    /// `api_imprint`): each one's faces split where the other crosses them, each still the body
+    /// it was, the two with matching edges along every crossing. Solids and sheets alike.
+    /// `[this, other]` imprinted, or `null` with the reason (`imprint_bodies: ...`) in
+    /// `Cadaclysm.last_error()` for bodies that do not cross or faces lying on one another.
+    #[func]
+    fn imprint_bodies(&self, other: Gd<CadaclysmSolid>, #[opt(default = 0.0)] tolerance: f64) -> Variant {
+        match self.with(&other, |a, b| a.imprint_bodies(b, Some(tolerance))) {
+            Some((a, b)) => varray![&CadaclysmSolid::wrap(a), &CadaclysmSolid::wrap(b)].to_variant(),
+            None => Variant::nil(),
+        }
     }
 
     /// This solid split by the closed `profile` drawn on `frame`, pushed straight
@@ -19804,6 +27654,33 @@ impl CadaclysmSolid {
         self.then(|s| s.shell(thickness, &open, tolerance))
     }
 
+    /// `shell`, with the faces left open given as a `CadaclysmQuery` of faces, or as ints in an
+    /// array or a packed array.
+    #[func]
+    fn shell_with(&self, thickness: f64, open: Variant, #[opt(default = 1e-6)] tolerance: f64) -> Option<Gd<CadaclysmSolid>> {
+        let open = face_ids(&open, "shell: face")?;
+        self.then(|s| s.shell(thickness, open, tolerance))
+    }
+
+    /// `shell` with walls of more than one thickness: face `faces[i]` gets a wall
+    /// `thicknesses[i]` thick, every other face `thickness`. `open` and `faces` are each a
+    /// `CadaclysmQuery` of faces, or ints in an array or a packed array. `null`, the reason
+    /// (`shell_varied: ...`) in `Cadaclysm.last_error()`, for an open face given a wall, a count
+    /// of thicknesses that is not one a face, or a tangent chain given two thicknesses.
+    #[func]
+    fn shell_varied(
+        &self,
+        thickness: f64,
+        open: Variant,
+        faces: Variant,
+        thicknesses: PackedFloat64Array,
+        #[opt(default = 1e-6)] tolerance: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let open = face_ids(&open, "shell_varied: open")?;
+        let faces = face_ids(&faces, "shell_varied: face")?;
+        self.then(|s| s.shell_varied(thickness, open, faces, thicknesses.as_slice(), tolerance))
+    }
+
     /// This sheet made a solid `thickness` thick: its faces, their
     /// twins moved along the faces' normals, and a wall round every open edge.
     #[func]
@@ -19823,14 +27700,23 @@ impl CadaclysmSolid {
         let face = match face {
             -1 => None,
             f => match u32::try_from(f) {
-                Ok(f) if f != bs::NONE => Some(f),
+                Ok(f) if f != bs::NONE => Some(f.into()),
                 _ => {
-                    let count = solid.faces().unwrap_or_default();
+                    let count = solid.face_count().unwrap_or_default();
                     return fail(format!("coloured: face {f} is not one of the solid's {count}"));
                 }
             },
         };
         Self::made(solid.coloured(rgb, face))
+    }
+
+    /// `coloured` with just face `face` coloured, the face given as an index or a `CadaclysmQuery`
+    /// that picks exactly one face.
+    #[func]
+    fn coloured_with(&self, colour: Variant, face: Variant) -> Option<Gd<CadaclysmSolid>> {
+        let rgb = colour_arg(&colour)?;
+        let face = face_id(&face, "coloured")?;
+        self.then(|s| s.coloured(rgb, Some(face)))
     }
 
     /// Its colour, or `null` where it has none.
@@ -19846,7 +27732,7 @@ impl CadaclysmSolid {
         let colour = match u32::try_from(face) {
             Ok(f) => ok(solid.face_colour(f)),
             Err(_) => {
-                let count = solid.faces().unwrap_or_default();
+                let count = solid.face_count().unwrap_or_default();
                 fail(format!("colour: face {face} is not one of the solid's {count}"))
             }
         };
@@ -19874,8 +27760,8 @@ impl CadaclysmSolid {
         if edges.is_nil() {
             return self.then(|s| s.edges_coloured(rgb, None));
         }
-        let edges = indices(&edges, "edges_coloured: edges")?;
-        self.then(|s| s.edges_coloured(rgb, Some(&edges)))
+        let edges = edge_ids(&edges, "edges_coloured: edges")?;
+        self.then(|s| s.edges_coloured(rgb, Some(edges)))
     }
 
     /// Edge `edge`'s colour as drawn -- its own, else the solid's edge colour -- or `null`.
@@ -19885,7 +27771,7 @@ impl CadaclysmSolid {
         let colour = match u32::try_from(edge) {
             Ok(e) => ok(solid.edge_colour(e)),
             Err(_) => {
-                let count = solid.edges().map(|e| e.len()).unwrap_or_default();
+                let count = solid.edge_rows().map(|e| e.len()).unwrap_or_default();
                 fail(format!("edge_colour: edge {edge} is not one of the solid's {count}"))
             }
         };
@@ -19896,8 +27782,8 @@ impl CadaclysmSolid {
 
     /// How many faces it has.
     #[func]
-    fn get_faces(&self) -> i64 {
-        self.held().and_then(|s| ok(s.faces())).unwrap_or_default().into()
+    fn get_face_count(&self) -> i64 {
+        self.held().and_then(|s| ok(s.face_count())).unwrap_or_default().into()
     }
 
     /// What surface `face` lies on: `"plane"`, `"cylinder"`, `"cone"`, `"sphere"`...;
@@ -19908,20 +27794,39 @@ impl CadaclysmSolid {
         gs(kind.unwrap_or_default())
     }
 
-    /// The face a selector picks, or -1: `">Z"` (furthest along +Z), `"<X"` (furthest
-    /// along -X)..., a normal (a `Vector3` or three numbers: the face facing it), or an
-    /// index.
-    #[func]
-    fn select_face(&self, selector: Variant) -> i64 {
-        let Some(selector) = self::selector(&selector, "select_face") else { return -1 };
-        self.held().and_then(|s| ok(s.select_face(&selector))).map_or(-1, i64::from)
+    /// Which faces of this solid, as a `CadaclysmQuery` bound to it: a rule, not a list. Chain
+    /// filters on it and end with `all()` (every index, ascending), `one()` (the single one) or
+    /// `first()` (the lowest):
+    ///
+    /// ```gdscript
+    /// var top := solid.faces().planar().facing(Vector3(0, 0, 1)).max(Vector3(0, 0, 1)).one()
+    /// ```
+    ///
+    /// Verbs that take face indices take a query of faces too.
+    #[func(gd_self)]
+    fn faces(this: Gd<CadaclysmSolid>) -> Gd<CadaclysmQuery> {
+        CadaclysmQuery::bound(bs::Query::faces(), this)
     }
 
-    /// The workplane on `face`: its centre, world X laid onto it and its outward normal,
+    /// Which edges of this solid, as a `CadaclysmQuery` bound to it. The indices are rows of
+    /// `edge_rows`, the ones `fillet` and `chamfer` take.
+    #[func(gd_self)]
+    fn edges(this: Gd<CadaclysmSolid>) -> Gd<CadaclysmQuery> {
+        CadaclysmQuery::bound(bs::Query::edges(), this)
+    }
+
+    /// Which vertices of this solid, as a `CadaclysmQuery` bound to it. The indices are the ones
+    /// `vertex_ref` takes.
+    #[func(gd_self)]
+    fn vertices(this: Gd<CadaclysmSolid>) -> Gd<CadaclysmQuery> {
+        CadaclysmQuery::bound(bs::Query::vertices(), this)
+    }
+
+    /// The frame on `face`: its centre, world X laid onto it and its outward normal,
     /// as `CadaclysmFrame.at` lays them.
     #[func]
-    fn face_frame(&self, face: i64) -> Option<Gd<CadaclysmFrame>> {
-        let face = Self::face_index(face, "face_frame")?;
+    fn face_frame(&self, face: Variant) -> Option<Gd<CadaclysmFrame>> {
+        let face = face_id(&face, "face_frame")?;
         ok(self.held()?.face_frame(face)).map(CadaclysmFrame::wrap)
     }
 
@@ -20104,6 +28009,36 @@ impl CadaclysmSolid {
 
     // -- attributes: text on a solid (written to STEP files) and on its faces (in memory)
 
+    // -- part properties: typed part data (written to STEP and .3dm, read by a BOM)
+
+    /// This solid's part properties, a Dictionary by key: a text value a `String`, a number a
+    /// `float`, a date `{"date": "YYYY-MM-DD"}`. Properties are the part's identity --
+    /// `part_number`, `name`, `description`, `revision`, `material`, `vendor` or any key --
+    /// kept through every verb (a boolean takes its first operand's) and written to STEP on the
+    /// part's product and to `.3dm` as user text. Empty on failure.
+    #[func]
+    fn properties(&self) -> VarDictionary {
+        let Some(text) = self.held().and_then(|s| ok(s.properties())) else { return VarDictionary::new() };
+        godot::classes::Json::parse_string(&text).try_to::<VarDictionary>().unwrap_or_default()
+    }
+
+    /// This solid with part property `key` set to `value` -- a `String`, a number, or
+    /// `{"date": "YYYY-MM-DD"}` -- over any it had: a new solid. `bom` (0 or `"false"`) leaves
+    /// the part out of a bill of materials, `mass` declares its mass there, `density` (or a
+    /// known `material`) is its density. `null` for an empty key, another kind of value or a
+    /// malformed date, the reason (`with_property: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn with_property(&self, key: GString, value: Variant) -> Option<Gd<CadaclysmSolid>> {
+        let value = property_value(&value, "with_property")?;
+        self.then(|s| s.with_property(&key.to_string(), value))
+    }
+
+    /// This solid without part property `key`: a new solid, equal to this one where it had none.
+    #[func]
+    fn without_property(&self, key: GString) -> Option<Gd<CadaclysmSolid>> {
+        self.then(|s| s.without_property(&key.to_string()))
+    }
+
     /// This solid's attributes, a read-only `Dictionary` of `String` keys and values built in
     /// key order. A solid's attributes go with it through every verb (a verb's result takes
     /// its first operand's) and are written to STEP files as user-defined attributes. Empty
@@ -20121,10 +28056,23 @@ impl CadaclysmSolid {
     }
 
     /// This solid with attribute `key` set to `value`, over any it had: a new solid, tracked
-    /// if this one was not. Keys and values are text with no NUL; an empty key is refused.
+    /// if this one was not. Keys are text with no NUL; an empty key is refused. The value is
+    /// text, or typed: an `int` or a `float` (a number), `{"point": p}` or `{"vector": v}` --
+    /// `attribute` reads its text form (`"2.5"`, `"[1,2,3]"`), `attribute_value` the value.
     #[func]
-    fn with_attribute(&self, key: GString, value: GString) -> Option<Gd<CadaclysmSolid>> {
-        self.then(|s| s.with_attribute(&key.to_string(), &value.to_string()))
+    fn with_attribute(&self, key: GString, value: Variant) -> Option<Gd<CadaclysmSolid>> {
+        let value = attribute_value_arg(&value, "with_attribute")?;
+        self.then(|s| s.with_attribute(&key.to_string(), value))
+    }
+
+    /// Attribute `key` as its typed value, `{kind, text, number, numbers}` (`kind` `"text"`,
+    /// `"number"`, `"point"` or `"vector"`; `text` the text form; `number` a number's value,
+    /// else `null`; `numbers` a point's or vector's three doubles), or `null` where this solid
+    /// has none.
+    #[func]
+    fn attribute_value(&self, key: GString) -> Variant {
+        let found = self.held().and_then(|s| ok(s.attribute_value(&key.to_string())));
+        found.flatten().map_or_else(Variant::nil, |v| attribute_value_out(&v).to_variant())
     }
 
     /// This solid with every attribute of `attributes` -- a `Dictionary` of `String` keys and
@@ -20160,12 +28108,201 @@ impl CadaclysmSolid {
         Self::text_or_null(self.held().and_then(|s| ok(s.face_attribute(face, &key.to_string()))))
     }
 
-    /// This solid with face `face`'s attribute `key` set to `value`: a new solid, tracked if
-    /// this one was not. Refused as `with_attribute`, and for a face the solid does not have.
+    /// This solid with face `face`'s attribute `key` set to `value` (text or typed, as
+    /// `with_attribute` takes it): a new solid, tracked if this one was not. Refused as
+    /// `with_attribute`, and for a face the solid does not have.
     #[func]
-    fn with_face_attribute(&self, face: i64, key: GString, value: GString) -> Option<Gd<CadaclysmSolid>> {
+    fn with_face_attribute(&self, face: i64, key: GString, value: Variant) -> Option<Gd<CadaclysmSolid>> {
         let face = Self::face_index(face, "with_face_attribute")?;
-        self.then(|s| s.with_face_attribute(face, &key.to_string(), &value.to_string()))
+        let value = attribute_value_arg(&value, "with_face_attribute")?;
+        self.then(|s| s.with_face_attribute(face, &key.to_string(), value))
+    }
+
+    /// Face `face`'s attribute `key` as its typed value (as `attribute_value`), or `null` where it
+    /// has none (and for a face the solid does not have, the reason in `Cadaclysm.last_error()`).
+    #[func]
+    fn face_attribute_value(&self, face: i64, key: GString) -> Variant {
+        let Some(face) = Self::face_index(face, "face_attribute_value") else { return Variant::nil() };
+        let found = self.held().and_then(|s| ok(s.face_attribute_value(face, &key.to_string())));
+        found.flatten().map_or_else(Variant::nil, |v| attribute_value_out(&v).to_variant())
+    }
+
+    /// This solid with edge `edge`'s (a `CadaclysmEdge` or its index) attribute `key` set to
+    /// `value` (text or typed, as `with_attribute` takes it): a new solid. Edge attributes ride
+    /// through verbs as face attributes do: each piece of a split edge has its parent's. `null`
+    /// with the reason (`with_entity_attribute: ...`) in `Cadaclysm.last_error()` for an edge
+    /// the solid does not have, an empty key or a number that is not finite.
+    #[func]
+    fn with_edge_attribute(&self, edge: Variant, key: GString, value: Variant) -> Option<Gd<CadaclysmSolid>> {
+        let edge = edge_arg(&edge, "with_edge_attribute: edge")?;
+        let value = attribute_value_arg(&value, "with_edge_attribute")?;
+        self.then(|s| s.with_edge_attribute(edge, &key.to_string(), value))
+    }
+
+    /// This solid with vertex `vertex`'s attribute `key` set to `value`: a new solid. A
+    /// vertex's attributes go to the output vertex at its place through a verb. Refused as
+    /// `with_edge_attribute`.
+    #[func]
+    fn with_vertex_attribute(&self, vertex: i64, key: GString, value: Variant) -> Option<Gd<CadaclysmSolid>> {
+        let vertex = index(vertex, "with_vertex_attribute: vertex")?;
+        let value = attribute_value_arg(&value, "with_vertex_attribute")?;
+        self.then(|s| s.with_vertex_attribute(vertex, &key.to_string(), value))
+    }
+
+    /// This solid without edge `edge`'s attribute `key`: a new solid, equal to this one where the
+    /// edge had none.
+    #[func]
+    fn without_edge_attribute(&self, edge: Variant, key: GString) -> Option<Gd<CadaclysmSolid>> {
+        let edge = edge_arg(&edge, "without_edge_attribute: edge")?;
+        self.then(|s| s.without_edge_attribute(edge, &key.to_string()))
+    }
+
+    /// This solid without vertex `vertex`'s attribute `key`.
+    #[func]
+    fn without_vertex_attribute(&self, vertex: i64, key: GString) -> Option<Gd<CadaclysmSolid>> {
+        let vertex = index(vertex, "without_vertex_attribute: vertex")?;
+        self.then(|s| s.without_vertex_attribute(vertex, &key.to_string()))
+    }
+
+    /// Edge `edge`'s attribute `key` as its typed value (as `attribute_value`), or `null` where
+    /// it has none (and for an edge the solid does not have, the reason in
+    /// `Cadaclysm.last_error()`).
+    #[func]
+    fn edge_attribute(&self, edge: Variant, key: GString) -> Variant {
+        let found = edge_arg(&edge, "edge_attribute: edge").and_then(|e| ok(self.held()?.edge_attribute(e, &key.to_string())));
+        found.flatten().map_or_else(Variant::nil, |v| attribute_value_out(&v).to_variant())
+    }
+
+    /// Vertex `vertex`'s attribute `key` as its typed value, or `null` where it has none.
+    #[func]
+    fn vertex_attribute(&self, vertex: i64, key: GString) -> Variant {
+        let found = index(vertex, "vertex_attribute: vertex").and_then(|v| ok(self.held()?.vertex_attribute(v, &key.to_string())));
+        found.flatten().map_or_else(Variant::nil, |v| attribute_value_out(&v).to_variant())
+    }
+
+    /// Edge `edge`'s attributes, a `Dictionary` built in key order of typed values (as
+    /// `attribute_value`). Empty with the reason (`entity_attribute_count: ...`) in
+    /// `Cadaclysm.last_error()` for an edge the solid does not have.
+    #[func]
+    fn edge_attributes(&self, edge: Variant) -> VarDictionary {
+        let found = edge_arg(&edge, "edge_attributes: edge").and_then(|e| ok(self.held()?.edge_attributes(e)));
+        Self::typed_attribute_dictionary(found)
+    }
+
+    /// Vertex `vertex`'s attributes, a `Dictionary` of typed values, as `edge_attributes`.
+    #[func]
+    fn vertex_attributes(&self, vertex: i64) -> VarDictionary {
+        let found = index(vertex, "vertex_attributes: vertex").and_then(|v| ok(self.held()?.vertex_attributes(v)));
+        Self::typed_attribute_dictionary(found)
+    }
+
+    /// The edges bounding face `face`, ascending (Rhino's `BrepFace.AdjacentEdges`). Empty with
+    /// the reason (`face_edges: ...`) in `Cadaclysm.last_error()` for a face out of range.
+    #[func]
+    fn face_edges(&self, face: i64) -> PackedInt64Array {
+        let found = Self::face_index(face, "face_edges").and_then(|f| ok(self.held()?.face_edges(f)));
+        ids_out(&found.unwrap_or_default())
+    }
+
+    /// The faces sharing an edge with face `face`, ascending, the face itself left out (Rhino's
+    /// `BrepFace.AdjacentFaces`). Empty with the reason (`face_adjacent_faces: ...`) on a failure.
+    #[func]
+    fn face_adjacent_faces(&self, face: i64) -> PackedInt64Array {
+        let found = Self::face_index(face, "face_adjacent_faces").and_then(|f| ok(self.held()?.face_adjacent_faces(f)));
+        ids_out(&found.unwrap_or_default())
+    }
+
+    /// The faces with vertex `vertex` on one of their edges, ascending. Empty with the reason
+    /// (`vertex_faces: ...`) on a failure.
+    #[func]
+    fn vertex_faces(&self, vertex: i64) -> PackedInt64Array {
+        let found = index(vertex, "vertex_faces: vertex").and_then(|v| ok(self.held()?.vertex_faces(v)));
+        ids_out(&found.unwrap_or_default())
+    }
+
+    /// The coedges partnering coedge `coedge` of loop `loop_index` of face `face` -- the other
+    /// coedges on its edge -- each a `PackedInt64Array` `[face, loop, coedge]`, in that order: a
+    /// mated edge's coedge has one partner running the other way, a naked edge's none. `null`
+    /// with the reason (`coedge_partners: ...`) in `Cadaclysm.last_error()` on a failure.
+    #[func]
+    fn coedge_partners(&self, face: i64, loop_index: i64, coedge: i64) -> Variant {
+        let found = (|| {
+            let face = Self::face_index(face, "coedge_partners")?;
+            let (l, c) = (index(loop_index, "coedge_partners: loop")?, index(coedge, "coedge_partners: coedge")?);
+            ok(self.held()?.coedge_partners(face, l, c))
+        })();
+        let Some(rows) = found else { return Variant::nil() };
+        rows.iter().map(|&(f, l, c)| ids_out(&[f, l, c]).to_variant()).collect::<VarArray>().to_variant()
+    }
+
+    /// Every `what` under `under` numbered `index` (OCCT's `TopExp::MapShapes`): kinds are the
+    /// words `"solid"`, `"lump"`, `"shell"`, `"face"`, `"loop"`, `"coedge"`, `"edge"`, `"vertex"`
+    /// (or their codes 0 to 7); `under` the solid (`index` ignored), a lump, a shell or a face,
+    /// `what` below it. An `Array`, ascending, each once: an `int` for a lump, shell, face, edge or
+    /// vertex, a `PackedInt64Array` `[face, loop]` for a loop and `[face, loop, coedge]` for a
+    /// coedge. `null` with the reason (`topology_collect: ...`) in `Cadaclysm.last_error()` for a
+    /// `what` not below `under` or an `index` out of range.
+    #[func]
+    fn topology_collect(&self, what: Variant, under: Variant, #[opt(default = 0)] index: i64) -> Variant {
+        let found = (|| {
+            let what = topo_kind_arg(&what, "topology_collect: what")?;
+            let under = topo_kind_arg(&under, "topology_collect: under")?;
+            let i = self::index(index, "topology_collect: index")?;
+            ok(self.held()?.topology_collect(what, under, i))
+        })();
+        let Some(rows) = found else { return Variant::nil() };
+        rows.iter()
+            .map(|r| if r.len() == 1 { i64::from(r[0]).to_variant() } else { ids_out(r).to_variant() })
+            .collect::<VarArray>()
+            .to_variant()
+    }
+
+    /// Whether face `face` of this solid and face `other_face` of `other` lie on the same surface
+    /// (a plane either way round, a cylinder by its axis and radius), overlapping or not: `true`
+    /// or `false`, or `null` with the reason (`faces_same_surface: ...`) in
+    /// `Cadaclysm.last_error()` for a face out of range.
+    #[func]
+    fn faces_same_surface(&self, face: i64, other: Gd<CadaclysmSolid>, other_face: i64) -> Variant {
+        let other = other.bind();
+        let found = (|| {
+            let (a, b) = (Self::face_index(face, "faces_same_surface")?, Self::face_index(other_face, "faces_same_surface")?);
+            ok(self.held()?.faces_same_surface(a, other.held()?, b))
+        })();
+        found.map_or_else(Variant::nil, |y| y.to_variant())
+    }
+
+    /// Whether face `face` of this solid and face `other_face` of `other` are coincident
+    /// (SOLIDWORKS' `IFace2.IsCoincident`): on the same surface and overlapping over some area.
+    /// `true`, `false`, or `null` with the reason (`faces_coincident: ...`) on a failure.
+    #[func]
+    fn faces_coincident(&self, face: i64, other: Gd<CadaclysmSolid>, other_face: i64) -> Variant {
+        let other = other.bind();
+        let found = (|| {
+            let (a, b) = (Self::face_index(face, "faces_coincident")?, Self::face_index(other_face, "faces_coincident")?);
+            ok(self.held()?.faces_coincident(a, other.held()?, b))
+        })();
+        found.map_or_else(Variant::nil, |y| y.to_variant())
+    }
+
+    /// How edge `edge`'s (a `CadaclysmEdge` or its index) faces meet at parameter `t` of its
+    /// curve's range (Rhino's `BrepEdge.ConcavityAt`), as `{kind, angle}`: `kind` as
+    /// `edge_convexity`'s (`"smooth"`, `"convex"`, `"concave"` or `"open"`), `angle` the signed
+    /// turn between the faces' normals there in radians (positive convex). `angular_tolerance`
+    /// `NAN`, the default, is the solid's declared angle. `null` with the reason
+    /// (`edge_convexity_at: ...`) in `Cadaclysm.last_error()` for a `t` outside the range.
+    #[func]
+    fn edge_convexity_at(&self, edge: Variant, t: f64, #[opt(default = f64::NAN)] angular_tolerance: f64) -> Variant {
+        let found = edge_arg(&edge, "edge_convexity_at: edge").and_then(|e| ok(self.held()?.edge_convexity_at(e, t, given(angular_tolerance))));
+        found.map_or_else(Variant::nil, |(kind, angle)| dict(&[("kind", gs(kind).to_variant()), ("angle", angle.to_variant())]).to_variant())
+    }
+
+    /// Whether edge `edge` is a smooth manifold edge (Rhino's `BrepEdge.IsSmoothManifoldEdge`):
+    /// between exactly two faces (or a face's own seam) and smooth all along. `true`, `false`,
+    /// or `null` with the reason (`edge_is_smooth_manifold: ...`) on a failure.
+    #[func]
+    fn edge_is_smooth_manifold(&self, edge: Variant, #[opt(default = f64::NAN)] angular_tolerance: f64) -> Variant {
+        let found = edge_arg(&edge, "edge_is_smooth_manifold: edge").and_then(|e| ok(self.held()?.edge_is_smooth_manifold(e, given(angular_tolerance))));
+        found.map_or_else(Variant::nil, |y| y.to_variant())
     }
 
     /// This solid with every attribute of `attributes` (a `Dictionary` of `String`s) set on
@@ -20185,9 +28322,170 @@ impl CadaclysmSolid {
         self.then(|s| s.without_face_attribute(face, &key.to_string()))
     }
 
-    /// The solid's axis-aligned box, at the same cost whatever its size: its mesh at a
-    /// thousandth of its own extent, so the box is inside the exact one and short of it by at
-    /// most that. `bounds_at` is the box of the mesh at a tolerance you name.
+    /// This solid's PMI -- datums, dimensions, geometric tolerances and notes on its faces and
+    /// edges -- each the reader's `CadaclysmPmi`, read as `CadaclysmScene.pmi`'s are but for the
+    /// node: every target's node is 0, a face by its index on this solid, an edge by its index
+    /// in `edges`; no polylines. Authored with `with_datum`, `with_dimension`, `with_tolerance`
+    /// and `with_note`, or taken from a file by `from_node`. Every verb that carries face and
+    /// edge ids carries the items. Empty for a closed solid.
+    #[func]
+    fn get_pmi(&self) -> Array<Gd<CadaclysmPmi>> {
+        self.held().map(|s| s.pmi()).unwrap_or_default().into_iter().map(CadaclysmPmi::wrap).collect()
+    }
+
+    /// This solid with datum `label` (capital letters: `"A"`, `"AB"`) on face `face`: a new
+    /// solid, tracked if this one was not. Refused past the faces, for a label not capital
+    /// letters and for a letter the solid's datums already use.
+    #[func]
+    fn with_datum(&self, face: i64, label: GString) -> Option<Gd<CadaclysmSolid>> {
+        let face = Self::face_index(face, "with_datum")?;
+        self.then(|s| s.with_datum(face, &label.to_string()))
+    }
+
+    /// This solid with a dimension of class `type_name` -- a size (`"diameter"`, `"radius"`,
+    /// ...) or a location (`"linear_distance"`, `"angular_location"`, ...) -- on `faces` and
+    /// `edges` (ints or `CadaclysmEdge`s): nominal `value` and the signed deviations `lower`
+    /// and `upper` (`NAN`: no bound). A location's first `origin_count` targets (faces, then
+    /// edges) are its origin, the rest its other end.
+    #[func]
+    fn with_dimension(
+        &self,
+        type_name: GString,
+        faces: Variant,
+        edges: Variant,
+        origin_count: i64,
+        value: f64,
+        #[opt(default = f64::NAN)] lower: f64,
+        #[opt(default = f64::NAN)] upper: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let (faces, edges) = (face_ids(&faces, "with_dimension: faces")?, edge_ids(&edges, "with_dimension: edges")?);
+        let origin = index(origin_count, "with_dimension: origin_count")? as usize;
+        self.then(|s| s.with_dimension(&type_name.to_string(), faces, edges, origin, value, optional_number(lower), optional_number(upper)))
+    }
+
+    /// This solid with a geometric tolerance of class `type_name` (`"flatness"`, `"position"`,
+    /// ...) on `faces` and `edges`: zone `value`, its datum reference frame `datums` in
+    /// compartment order (`"A"`, `"A-B"`, `"A(M)"`) and its `modifiers` (`"M"`,
+    /// `"diameter_zone"`, ...).
+    #[func]
+    fn with_tolerance(
+        &self,
+        type_name: GString,
+        faces: Variant,
+        edges: Variant,
+        value: f64,
+        #[opt(default = &PackedStringArray::new())] datums: PackedStringArray,
+        #[opt(default = &PackedStringArray::new())] modifiers: PackedStringArray,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let (faces, edges) = (face_ids(&faces, "with_tolerance: faces")?, edge_ids(&edges, "with_tolerance: edges")?);
+        let datums: Vec<String> = datums.as_slice().iter().map(|d| d.to_string()).collect();
+        let modifiers: Vec<String> = modifiers.as_slice().iter().map(|m| m.to_string()).collect();
+        let datums: Vec<&str> = datums.iter().map(String::as_str).collect();
+        let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
+        self.then(|s| s.with_tolerance(&type_name.to_string(), faces, edges, value, &datums, &modifiers))
+    }
+
+    /// This solid with a note saying `text` on `faces` and `edges`, or, with neither, on the
+    /// solid as a whole.
+    #[func]
+    fn with_note(&self, faces: Variant, edges: Variant, text: GString) -> Option<Gd<CadaclysmSolid>> {
+        let (faces, edges) = (face_ids(&faces, "with_note: faces")?, edge_ids(&edges, "with_note: edges")?);
+        self.then(|s| s.with_note(faces, edges, &text.to_string()))
+    }
+
+    /// This solid without PMI item `index` (its position in `pmi`). Refused past the items,
+    /// and for a datum a tolerance of the solid still names.
+    #[func]
+    fn without_pmi(&self, index: i64) -> Option<Gd<CadaclysmSolid>> {
+        let index = crate::blacksmith::index(index, "without_pmi")?;
+        self.then(|s| s.without_pmi(index))
+    }
+
+    /// This solid with tolerance `index`'s zone held per unit: per unit length where `area` is
+    /// `""`, else per unit area -- `"square"` (`size` its side), `"rectangular"` (`size` by
+    /// `second`) or `"circular"` (`size` its diameter) -- in the solid's units. `size` `NAN`
+    /// makes the zone the whole feature's again; `second` `NAN` is none. The callout then
+    /// writes the unit after the zone (`"⏥ 0.05/25×25"`), and `step` writes it as AP242's
+    /// per-unit tolerance. Refused past the items, for an item not a tolerance, an unknown
+    /// area, a size not finite and positive, a `second` for anything but a rectangle or none
+    /// for one.
+    #[func]
+    fn with_pmi_unit(
+        &self,
+        index: i64,
+        #[opt(default = "")] area: GString,
+        #[opt(default = f64::NAN)] size: f64,
+        #[opt(default = f64::NAN)] second: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let index = crate::blacksmith::index(index, "with_pmi_unit")?;
+        self.then(|s| s.with_pmi_unit(index, &area.to_string(), optional_number(size), optional_number(second)))
+    }
+
+    /// This solid's saved views -- each the reader's `CadaclysmPmiView`, read as
+    /// `CadaclysmScene.pmi_views`' are, in the solid's own frame and units, its `items`
+    /// indices into `pmi`. Authored with `with_pmi_view` or taken from a file by `from_node`.
+    /// A move moves them with the solid; every other verb keeps them, each showing the items
+    /// still on the solid, renumbered as `pmi` is. Empty for a closed solid.
+    #[func]
+    fn get_pmi_views(&self) -> Array<Gd<CadaclysmPmiView>> {
+        self.held().map(|s| s.pmi_views()).unwrap_or_default().into_iter().map(CadaclysmPmiView::wrap).collect()
+    }
+
+    /// This solid with a saved view added after its others: a camera called `name` at `eye`
+    /// looking along `direction`, `up` up on the screen (each a `Vector3` or three numbers), in
+    /// the solid's own frame and units; `perspective` for a central projection; the view plane
+    /// `view_plane_distance` from the eye, the view window `window_width` by `window_height` on
+    /// it; the clipping planes' distances from the eye (`NAN` where it does not clip);
+    /// `clip_planes`, section planes as a point and a normal each, one after the other (the
+    /// reader's `clip_planes` are dictionaries of the two), the model kept on the side each
+    /// normal points away from; and the `items` it shows, indices into
+    /// `pmi`. `step` writes it as an AP242 saved view. Refused: a number not finite, a zero
+    /// direction, up or normal, up along the direction, a negative distance or window side, an
+    /// item past the solid's.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn with_pmi_view(
+        &self,
+        name: GString,
+        eye: Variant,
+        direction: Variant,
+        up: Variant,
+        #[opt(default = false)] perspective: bool,
+        #[opt(default = 0.0)] view_plane_distance: f64,
+        #[opt(default = 0.0)] window_width: f64,
+        #[opt(default = 0.0)] window_height: f64,
+        #[opt(default = f64::NAN)] front_clip: f64,
+        #[opt(default = f64::NAN)] back_clip: f64,
+        #[opt(default = &PackedVector3Array::new())] clip_planes: PackedVector3Array,
+        #[opt(default = &PackedInt64Array::new())] items: PackedInt64Array,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let what = "with_pmi_view";
+        let (eye, direction, up) = (v3(&eye, "with_pmi_view: eye")?, v3(&direction, "with_pmi_view: direction")?, v3(&up, "with_pmi_view: up")?);
+        let pairs = clip_planes.as_slice();
+        if pairs.len() % 2 != 0 {
+            return fail(format!("{what}: clip_planes is a point and a normal a plane, not {} vectors", pairs.len()));
+        }
+        let d = |v: &Vector3| [f64::from(v.x), f64::from(v.y), f64::from(v.z)];
+        let planes: Vec<sdk::PmiClipPlane> = pairs.chunks_exact(2).map(|p| sdk::PmiClipPlane { point: d(&p[0]), normal: d(&p[1]) }).collect();
+        let items: Vec<u32> = items.as_slice().iter().map(|&i| index(i, "with_pmi_view: items")).collect::<Option<_>>()?;
+        self.then(|s| {
+            s.with_pmi_view(&name.to_string(), eye, direction, up, perspective, view_plane_distance, window_width, window_height,
+                optional_number(front_clip), optional_number(back_clip), &planes, &items)
+        })
+    }
+
+    /// This solid without saved view `index` (its position in `pmi_views`). Refused past the
+    /// views.
+    #[func]
+    fn without_pmi_view(&self, index: i64) -> Option<Gd<CadaclysmSolid>> {
+        let index = crate::blacksmith::index(index, "without_pmi_view")?;
+        self.then(|s| s.without_pmi_view(index))
+    }
+
+    /// The solid's exact axis-aligned box, with no mesh: the extremes of its edges and curved
+    /// faces themselves -- tight, a cylinder of radius 3 boxes to exactly ±3 (a body whose
+    /// curved-face trims cannot be drawn falls back to its mesh at a thousandth of its own
+    /// extent). `bounds_at` is the box of the mesh at a tolerance you name.
     #[func]
     fn get_bounds(&self) -> Aabb {
         self.held().and_then(|s| ok(s.bounds())).map(|(lo, hi)| aabb(lo, hi)).unwrap_or_default()
@@ -20234,6 +28532,20 @@ impl CadaclysmSolid {
         self.held().and_then(|s| ok(s.oriented_box(accuracy))).map(CadaclysmOrientedBox::wrap)
     }
 
+    /// The box of least volume found holding this body, in any orientation (OCCT's optimal
+    /// `Bnd_OBB`, Rhino's `Box`, Fusion's minimum oriented box), as a `CadaclysmOrientedBox`:
+    /// axes largest extent first, right-handed; volume `8 * hx * hy * hz`. Searched on the convex
+    /// hull of a sample meshed at a share `accuracy` of the diagonal (0 or less: 1e-4), and grown
+    /// by that much. A numerical optimum: exact when the minimal box has a face flush with a face
+    /// of the hull (boxes, prisms, cylinders, most machined parts), else a local optimum near the
+    /// best such box. Open bodies too, unlike `oriented_box`. `null`, with the reason
+    /// (`minimal_box: ...`) in `Cadaclysm.last_error()`, for an `accuracy` that is NaN, infinite
+    /// or 1 or more.
+    #[func]
+    fn minimal_box(&self, #[opt(default = 0.0)] accuracy: f64) -> Option<Gd<CadaclysmOrientedBox>> {
+        self.held().and_then(|s| ok(s.minimal_box(accuracy))).map(CadaclysmOrientedBox::wrap)
+    }
+
     /// The length of edge `edge` (an index from `edges`, the one `fillet` takes), as a
     /// `CadaclysmLength`, to a relative `accuracy` in (0, 1): 0 or less is the default;
     /// NaN, infinite or 1 or more is refused. `null` on failure (no such edge, a bad
@@ -20242,6 +28554,85 @@ impl CadaclysmSolid {
     fn edge_length(&self, edge: i64, #[opt(default = 0.0)] accuracy: f64) -> Option<Gd<CadaclysmLength>> {
         let Ok(edge) = u32::try_from(edge) else { return fail(format!("edge_length: no edge {edge}")) };
         self.held().and_then(|s| ok(s.edge_length(edge, accuracy))).map(CadaclysmLength::wrap)
+    }
+
+    /// The exact area of face `face` (its row in the face table) to a relative `accuracy` (0 or
+    /// less, the default: the library's, as `mass` takes it) -- Fusion's `BRepFace.area`: the face
+    /// taken out alone and measured as `mass` measures a body, so a body's face areas add up to its
+    /// area within their errors (not `face_size`, nor the display mesh's area). A Dictionary:
+    /// `area` and `area_error` (floats), `accuracy_met` and `from_mesh` (bools, as `mass` reports
+    /// them). Empty, with the reason (`face_area: ...`) in `Cadaclysm.last_error()`, for a face past
+    /// the end or an accuracy that is NaN or infinite.
+    #[func]
+    fn face_area(&self, face: i64, #[opt(default = 0.0)] accuracy: f64) -> VarDictionary {
+        let Some(a) = (|| ok(self.held()?.face_area(index(face, "face_area: face")?, accuracy)))() else {
+            return VarDictionary::default();
+        };
+        dict(&[
+            ("area", a.area.to_variant()),
+            ("area_error", a.area_error.to_variant()),
+            ("accuracy_met", a.accuracy_met.to_variant()),
+            ("from_mesh", a.from_mesh.to_variant()),
+        ])
+    }
+
+    /// The faces `faces` (rows of the face table, the indices `face_area` takes; ints in an array
+    /// or a packed array) as one thin shell of unit areal density, to a relative `accuracy` (0 or
+    /// less, the default: the library's) -- NX's `CreateMeasureFaceBuilder`, SOLIDWORKS's mass
+    /// properties of selected faces: the faces taken out as one sheet and measured as `mass`
+    /// measures a body, so their senses do not matter and they need not close. A Dictionary:
+    /// `area`, `area_error`, `centroid_error`, `inertia_error` (floats), `centroid`,
+    /// `principal_moments` (ascending) and `radii` (of gyration; three floats each), `inertia`
+    /// (about the centroid, the products negated) and `principal_axes` (row `i` the axis of
+    /// moment `i`; nine each, row-major), `accuracy_met` (bool). Empty, with the reason
+    /// (`faces_mass: ...`) in `Cadaclysm.last_error()`, for no faces, a face past the end or named
+    /// twice, an accuracy that is NaN or infinite, and a merge's body.
+    #[func]
+    fn faces_mass(&self, faces: Variant, #[opt(default = 0.0)] accuracy: f64) -> VarDictionary {
+        let Some(m) = (|| ok(self.held()?.faces_mass(&indices(&faces, "faces_mass: face")?, accuracy)))() else {
+            return VarDictionary::default();
+        };
+        let flat = |rows: [[f64; 3]; 3]| PackedFloat64Array::from(rows.concat().as_slice());
+        dict(&[
+            ("area", m.area.to_variant()),
+            ("area_error", m.area_error.to_variant()),
+            ("centroid", PackedFloat64Array::from(m.centroid.as_slice()).to_variant()),
+            ("centroid_error", m.centroid_error.to_variant()),
+            ("inertia", flat(m.inertia).to_variant()),
+            ("inertia_error", m.inertia_error.to_variant()),
+            ("principal_moments", PackedFloat64Array::from(m.principal_moments.as_slice()).to_variant()),
+            ("principal_axes", flat(m.principal_axes).to_variant()),
+            ("radii", PackedFloat64Array::from(m.radii.as_slice()).to_variant()),
+            ("accuracy_met", m.accuracy_met.to_variant()),
+        ])
+    }
+
+    /// The edges `edges` (`CadaclysmEdge`s or the indices `edge_length` and `fillet` take, in an
+    /// array or a packed array) as one wire of unit length density, each over its whole curve, to
+    /// a relative `accuracy` (0 or less, the default): the figures `CadaclysmNurbsCurve.mass` gives
+    /// a curve, in the same Dictionary (`length`, `length_error`, ..., `accuracy_met`,
+    /// `from_polyline`). Empty, with the reason (`edges_mass: ...`) in `Cadaclysm.last_error()`,
+    /// for no edges, an edge past the end or named twice, an edge with no exact curve, and an
+    /// accuracy that is NaN or infinite.
+    #[func]
+    fn edges_mass(&self, edges: Variant, #[opt(default = 0.0)] accuracy: f64) -> VarDictionary {
+        let Some(m) = (|| ok(self.held()?.edges_mass(&indices(&edges, "edges_mass: edge")?, accuracy)))() else {
+            return VarDictionary::default();
+        };
+        let flat = |rows: [[f64; 3]; 3]| PackedFloat64Array::from(rows.concat().as_slice());
+        dict(&[
+            ("length", m.length.to_variant()),
+            ("length_error", m.length_error.to_variant()),
+            ("centroid", PackedFloat64Array::from(m.centroid.as_slice()).to_variant()),
+            ("centroid_error", m.centroid_error.to_variant()),
+            ("inertia", flat(m.inertia).to_variant()),
+            ("inertia_error", m.inertia_error.to_variant()),
+            ("principal_moments", PackedFloat64Array::from(m.principal_moments.as_slice()).to_variant()),
+            ("principal_axes", flat(m.principal_axes).to_variant()),
+            ("radii", PackedFloat64Array::from(m.radii.as_slice()).to_variant()),
+            ("accuracy_met", m.accuracy_met.to_variant()),
+            ("from_polyline", m.from_polyline.to_variant()),
+        ])
     }
 
     /// The point `s` of arc length from the start of edge `edge` (an index from `edges`,
@@ -20589,6 +28980,32 @@ impl CadaclysmSolid {
         self.held().and_then(|s| ok(s.edge_tolerance(edge))).flatten().unwrap_or(f64::NAN)
     }
 
+    /// This body with every edge's and vertex's tolerance worked out from its geometry: an
+    /// edge's the worst of its `edge_deviations` rows, a vertex's the largest of its edges' and
+    /// of its gaps to their curve ends. An edge that meets its trims to rounding noise (1e-9 of
+    /// the extent) is exact and carries no tolerance. Read the result with `is_tolerant`.
+    #[func]
+    fn reset_tolerances(&self) -> Option<Gd<CadaclysmSolid>> {
+        self.then(|s| s.reset_tolerances())
+    }
+
+    /// Whether edge `edge` (an index into `edges`, or the `CadaclysmEdge`) carries a recorded
+    /// tolerance above `threshold` (0 or less: the body's effective tolerance) -- an edge with no
+    /// record is exact. Recorded tolerances come from readers and repairs; `reset_tolerances`
+    /// works them out afresh. `null`, with the reason (`edge_is_tolerant: ...`) in
+    /// `Cadaclysm.last_error()`, for an edge past the end.
+    #[func]
+    fn is_tolerant(&self, edge: Variant, #[opt(default = 0.0)] threshold: f64) -> Variant {
+        let found = (|| {
+            let edge = match edge.try_to::<Gd<CadaclysmEdge>>() {
+                Ok(e) => e.bind().edge.index,
+                Err(_) => index(edge.try_to::<i64>().ok().or_else(|| fail(format!("edge_is_tolerant: expected an int or a CadaclysmEdge, not {edge}")))?, "edge_is_tolerant: edge")?,
+            };
+            ok(self.held()?.is_tolerant(edge, threshold))
+        })();
+        found.map_or(Variant::nil(), |b| b.to_variant())
+    }
+
     /// What this solid declares about its own precision, as a Dictionary: `absolute` (a length)
     /// and `angular` (radians), each `NAN` where nothing declared it (Godot has no null number)
     /// -- read from its file, inherited through every verb from the loosest of its inputs, or set
@@ -20657,10 +29074,10 @@ impl CadaclysmSolid {
         ])
     }
 
-    /// Its edges, whose indices `fillet` and `chamfer` take.
+    /// Its edges, one `CadaclysmEdge` each in the order of the edge table: the indices `fillet` and `chamfer` take.
     #[func]
-    fn get_edges(&self) -> Array<Gd<CadaclysmEdge>> {
-        self.held().and_then(|s| ok(s.edges())).unwrap_or_default().into_iter().map(CadaclysmEdge::wrap).collect()
+    fn get_edge_rows(&self) -> Array<Gd<CadaclysmEdge>> {
+        self.held().and_then(|s| ok(s.edge_rows())).unwrap_or_default().into_iter().map(CadaclysmEdge::wrap).collect()
     }
 
     // -- out
@@ -20966,6 +29383,335 @@ impl CadaclysmSectionCurve {
     }
 }
 
+// ---- CadaclysmCompositeCurve, its foot and its projected curves ---------------------------
+
+/// One stretch of `CadaclysmCompositeCurve.projected`: the `curve` (a `CadaclysmNurbsCurve`,
+/// its `fit_error` is `error`), the `face` it lies on, `closed` where it comes back to its start,
+/// `exact` where it is the wire's exact image (onto a plane), and `error`, how far a fitted one
+/// stands off the exact image (0 where exact).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmProjectedCurve {
+    value: bs::ProjectedCurve,
+    #[var(get = get_curve, no_set)]
+    curve: PhantomVar<Gd<CadaclysmNurbsCurve>>,
+    #[var(get = get_face, no_set)]
+    face: PhantomVar<i64>,
+    #[var(get = get_closed, no_set)]
+    closed: PhantomVar<bool>,
+    #[var(get = get_exact, no_set)]
+    exact: PhantomVar<bool>,
+    #[var(get = get_error, no_set)]
+    error: PhantomVar<f64>,
+}
+
+impl CadaclysmProjectedCurve {
+    fn wrap(value: bs::ProjectedCurve) -> Gd<CadaclysmProjectedCurve> {
+        Gd::from_object(CadaclysmProjectedCurve {
+            value,
+            curve: PhantomVar::default(),
+            face: PhantomVar::default(),
+            closed: PhantomVar::default(),
+            exact: PhantomVar::default(),
+            error: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmProjectedCurve {
+    fn to_string(&self) -> GString {
+        let v = &self.value;
+        gs(format!("ProjectedCurve(face={}, closed={}, exact={}, error={})", v.face, v.closed, v.exact, v.error))
+    }
+}
+
+#[godot_api]
+impl CadaclysmProjectedCurve {
+    /// The curve, a copy each time it is read.
+    #[func]
+    fn get_curve(&self) -> Gd<CadaclysmNurbsCurve> {
+        CadaclysmNurbsCurve::wrap(self.value.curve.clone())
+    }
+
+    /// The face the curve lies on.
+    #[func]
+    fn get_face(&self) -> i64 {
+        self.value.face.into()
+    }
+
+    #[func]
+    fn get_closed(&self) -> bool {
+        self.value.closed
+    }
+
+    #[func]
+    fn get_exact(&self) -> bool {
+        self.value.exact
+    }
+
+    #[func]
+    fn get_error(&self) -> f64 {
+        self.value.error
+    }
+}
+
+/// The nearest point of a `CadaclysmCompositeCurve` (`closest_point`): the chain's parameter
+/// `t`, the `point` (`raw_point` its doubles), its `distance` and the `piece` it lies on (the
+/// earlier on a tie).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmCompositeFoot {
+    foot: bs::CompositeFoot,
+    /// The chain's parameter at the foot.
+    #[var(get = get_t, no_set)]
+    t: PhantomVar<f64>,
+    /// The foot itself.
+    #[var(get = get_point, no_set)]
+    point: PhantomVar<Vector3>,
+    /// `point` as three doubles.
+    #[var(get = get_raw_point, no_set)]
+    raw_point: PhantomVar<PackedFloat64Array>,
+    /// How far the foot lies from the point asked about.
+    #[var(get = get_distance, no_set)]
+    distance: PhantomVar<f64>,
+    /// The piece the foot lies on.
+    #[var(get = get_piece, no_set)]
+    piece: PhantomVar<i64>,
+}
+
+impl CadaclysmCompositeFoot {
+    fn wrap(foot: bs::CompositeFoot) -> Gd<CadaclysmCompositeFoot> {
+        Gd::from_object(CadaclysmCompositeFoot {
+            foot,
+            t: PhantomVar::default(),
+            point: PhantomVar::default(),
+            raw_point: PhantomVar::default(),
+            distance: PhantomVar::default(),
+            piece: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmCompositeFoot {
+    fn to_string(&self) -> GString {
+        let f = &self.foot;
+        gs(format!("CompositeFoot(t={:?}, point={:?}, distance={:?}, piece={})", f.t, f.point, f.distance, f.piece))
+    }
+}
+
+#[godot_api]
+impl CadaclysmCompositeFoot {
+    /// The chain's parameter at the foot.
+    #[func]
+    fn get_t(&self) -> f64 {
+        self.foot.t
+    }
+
+    /// The foot itself.
+    #[func]
+    fn get_point(&self) -> Vector3 {
+        vector3(self.foot.point)
+    }
+
+    /// `point` as three doubles.
+    #[func]
+    fn get_raw_point(&self) -> PackedFloat64Array {
+        doubles(&self.foot.point)
+    }
+
+    /// How far the foot lies from the point asked about.
+    #[func]
+    fn get_distance(&self) -> f64 {
+        self.foot.distance
+    }
+
+    /// The piece the foot lies on.
+    #[func]
+    fn get_piece(&self) -> i64 {
+        self.foot.piece.into()
+    }
+}
+
+/// A chain of curves walked as one curve (OpenCascade's `BRepAdaptor_CompCurve`, Fusion's
+/// `Path`): its pieces laid end to end, each kept as it is (only reversed where it runs the
+/// other way), with one parameter -- piece `i` occupies `[start_i, start_i + its own span]`, the
+/// first starting at 0. At a joint the piece starting there answers. Immutable; a refusal
+/// returns `null` (or an empty value) with the reason in `Cadaclysm.last_error()`.
+///
+/// `projected` carries it onto a solid's faces; `CadaclysmSweepPath.along_composite` turns it
+/// into a path to sweep or pipe along.
+///
+/// ```gdscript
+/// var chain := CadaclysmCompositeCurve.create([a, b, c], 1e-9)
+/// print(chain.length().length)
+/// ```
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmCompositeCurve {
+    chain: bs::CompositeCurve,
+    /// How many pieces the chain holds.
+    #[var(get = get_count, no_set)]
+    count: PhantomVar<i64>,
+    /// The pieces in chain order (`CadaclysmNurbsCurve`s), each running the way the chain does.
+    #[var(get = get_pieces, no_set)]
+    pieces: PhantomVar<Array<Gd<CadaclysmNurbsCurve>>>,
+    /// `[0, total]`, the pieces' spans summed.
+    #[var(get = get_domain, no_set)]
+    domain: PhantomVar<PackedFloat64Array>,
+    /// Whether the chain's end comes back to its start within the tolerance it was made at.
+    #[var(get = get_is_closed, no_set)]
+    is_closed: PhantomVar<bool>,
+}
+
+impl CadaclysmCompositeCurve {
+    fn made(result: sdk::Result<bs::CompositeCurve>) -> Option<Gd<CadaclysmCompositeCurve>> {
+        let chain = ok(result)?;
+        Some(Gd::from_object(CadaclysmCompositeCurve {
+            chain,
+            count: PhantomVar::default(),
+            pieces: PhantomVar::default(),
+            domain: PhantomVar::default(),
+            is_closed: PhantomVar::default(),
+        }))
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmCompositeCurve {
+    fn to_string(&self) -> GString {
+        gs(format!("CompositeCurve(pieces={}, closed={})", self.chain.len(), self.chain.is_closed()))
+    }
+}
+
+#[godot_api]
+impl CadaclysmCompositeCurve {
+    /// `curves` (an array of `CadaclysmNurbsCurve`s) laid end to end into one chain, in whatever
+    /// order and direction makes their ends meet within `tolerance` (`NAN`, the default: their
+    /// effective tolerance): the first keeps its direction, each other is attached at the end of
+    /// the chain it meets, reversed where it runs the other way. `null` for no curves or one
+    /// meeting neither end of the chain. (`new` is GDScript's own, so this is `create`.)
+    #[func]
+    fn create(curves: AnyArray, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmCompositeCurve>> {
+        with_curves(&curves, "composite_curve_new: curves", |refs| Self::made(bs::CompositeCurve::new(refs, optional_number(tolerance))))
+    }
+
+    /// Edges `edges` (ints or `CadaclysmEdge`s) of `solid` laid end to end into one chain, as
+    /// `create` lays curves: each edge's exact curve over its range (Fusion's `Path.create` over
+    /// edges). `tolerance` `NAN`: the solid's effective tolerance.
+    #[func]
+    fn from_edges(solid: Gd<CadaclysmSolid>, edges: Variant, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmCompositeCurve>> {
+        let edges = indices(&edges, "composite_curve_from_edges: edges")?;
+        let solid = solid.bind();
+        Self::made(bs::CompositeCurve::from_edges(solid.held()?, &edges, optional_number(tolerance)))
+    }
+
+    /// How many pieces the chain holds.
+    #[func]
+    fn get_count(&self) -> i64 {
+        self.chain.len().into()
+    }
+
+    /// The pieces in chain order, each a copy running the way the chain does.
+    #[func]
+    fn get_pieces(&self) -> Array<Gd<CadaclysmNurbsCurve>> {
+        CadaclysmNurbsCurve::many(Some(self.chain.pieces()))
+    }
+
+    /// The range piece `i` occupies in the chain's parameter, `[lo, hi]`; empty on a refusal.
+    #[func]
+    fn piece_range(&self, i: i64) -> PackedFloat64Array {
+        let found = (|| ok(self.chain.piece_range(index(i, "composite_curve_piece_range: piece")?)))();
+        found.map_or_else(PackedFloat64Array::new, |(lo, hi)| doubles(&[lo, hi]))
+    }
+
+    /// `[0, total]`, the pieces' spans summed.
+    #[func]
+    fn get_domain(&self) -> PackedFloat64Array {
+        ok(self.chain.domain()).map_or_else(PackedFloat64Array::new, |(lo, hi)| doubles(&[lo, hi]))
+    }
+
+    /// Whether the chain's end comes back to its start within the tolerance it was made at.
+    #[func]
+    fn get_is_closed(&self) -> bool {
+        self.chain.is_closed()
+    }
+
+    /// The point at the chain's parameter `t` (clamped to the domain), three doubles; empty on a
+    /// refusal.
+    #[func]
+    fn point(&self, t: f64) -> PackedFloat64Array {
+        ok(self.chain.point(t)).map_or_else(PackedFloat64Array::new, |p| doubles(&p))
+    }
+
+    /// The point and its derivatives at `t` up to `order` (at most 8), with respect to the
+    /// chain's parameter: `[C, C', C'', ...]`, `order + 1` arrays of three doubles. At a joint,
+    /// the piece starting there. Empty on a refusal.
+    #[func]
+    fn derivatives(&self, t: f64, #[opt(default = 2)] order: i64) -> Array<PackedFloat64Array> {
+        let Some(order) = index(order, "composite_curve_derivatives: order") else { return Array::new() };
+        ok(self.chain.derivatives(t, order)).unwrap_or_default().iter().map(|d| doubles(d)).collect()
+    }
+
+    /// The chain's length as a `CadaclysmLength`, every piece's summed, to the relative
+    /// `accuracy` (0 asks for the default).
+    #[func]
+    fn length(&self, #[opt(default = 0.0)] accuracy: f64) -> Option<Gd<CadaclysmLength>> {
+        ok(self.chain.length(accuracy)).map(CadaclysmLength::wrap)
+    }
+
+    /// The nearest point of the chain to `p` (a `Vector3` or three numbers), as a
+    /// `CadaclysmCompositeFoot`.
+    #[func]
+    fn closest_point(&self, p: Variant) -> Option<Gd<CadaclysmCompositeFoot>> {
+        let p = at(&p, "composite_curve_closest_point")?;
+        ok(self.chain.closest_point(p)).map(CadaclysmCompositeFoot::wrap)
+    }
+
+    /// The chain joined into one `CadaclysmNurbsCurve` (Rhino's `JoinCurves` of its pieces): C0
+    /// at the joints, exact; its own parameter, each piece over `[k, k + 1]`.
+    #[func]
+    fn to_nurbs(&self) -> Option<Gd<CadaclysmNurbsCurve>> {
+        CadaclysmNurbsCurve::made(self.chain.to_nurbs())
+    }
+
+    /// The chain projected onto faces `faces` of `solid` (empty, the default: every face;
+    /// OpenCascade's `BRepAlgo_NormalProjection` and `BRepProj_Projection`): along the direction
+    /// `along` both ways (cylindrical), from the eye at `eye` along the rays through the chain
+    /// (conical), or, with neither (each three numbers, empty for none), along the faces'
+    /// normals -- each point to its nearest point on a face, within `max_distance` (`NAN`: no
+    /// limit). A face receives the stretches whose image lies inside its trims, cut at its edges.
+    /// Each `CadaclysmProjectedCurve` is exact onto a plane and fitted within `tolerance` (`NAN`:
+    /// the solid's effective tolerance) elsewhere. Empty on a refusal too, with the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn projected(
+        &self,
+        solid: Gd<CadaclysmSolid>,
+        #[opt(default = &PackedInt32Array::new())] faces: PackedInt32Array,
+        #[opt(default = &PackedFloat64Array::new())] along: PackedFloat64Array,
+        #[opt(default = &PackedFloat64Array::new())] eye: PackedFloat64Array,
+        #[opt(default = f64::NAN)] max_distance: f64,
+        #[opt(default = f64::NAN)] tolerance: f64,
+    ) -> Array<Gd<CadaclysmProjectedCurve>> {
+        let w = "composite_curve_projected";
+        let solid = solid.bind();
+        let found = (|| {
+            let faces = packed_indices(&faces, &format!("{w}: face"))?;
+            let how = match (optional_v3(&along, &format!("{w}: along"))?, optional_v3(&eye, &format!("{w}: eye"))?) {
+                (Some(_), Some(_)) => return fail(format!("{w}: give `along` or `eye`, not both")),
+                (Some(d), None) => bs::Projection::Along(d),
+                (None, Some(e)) => bs::Projection::FromEye(e),
+                (None, None) => bs::Projection::Normal { max_distance: optional_number(max_distance) },
+            };
+            let faces = (!faces.is_empty()).then_some(faces.as_slice());
+            ok(self.chain.projected(solid.held()?, faces, how, optional_number(tolerance)))
+        })();
+        found.unwrap_or_default().into_iter().map(CadaclysmProjectedCurve::wrap).collect()
+    }
+}
+
 // ---- CadaclysmAssembly --------------------------------------------------------------------
 
 /// A mutable tree of placements: a name, and zero or more solids or other assemblies
@@ -20986,6 +29732,18 @@ impl CadaclysmAssembly {
     fn made(result: sdk::Result<bs::Assembly>) -> Option<Gd<CadaclysmAssembly>> {
         let assembly = ok(result)?;
         Some(Gd::from_init_fn(|base| CadaclysmAssembly { base, assembly: Some(assembly), name: PhantomVar::default() }))
+    }
+
+    /// `bom` and `bom_csv`: `""` for no `group_by`, an empty array for the default columns.
+    fn bom_text(&self, mode: &GString, group_by: &GString, columns: &PackedStringArray, csv: bool) -> Option<String> {
+        let assembly = self.held()?;
+        let group_by = group_by.to_string();
+        let columns: Vec<String> = columns.as_slice().iter().map(|c| c.to_string()).collect();
+        let refs: Vec<&str> = columns.iter().map(String::as_str).collect();
+        let group = (!group_by.is_empty()).then_some(group_by.as_str());
+        let cols = (!refs.is_empty()).then_some(refs.as_slice());
+        let mode = mode.to_string();
+        ok(if csv { assembly.bom_csv(&mode, group, cols) } else { assembly.bom(&mode, group, cols) })
     }
 
     fn held(&self) -> Option<&bs::Assembly> {
@@ -21128,7 +29886,7 @@ impl CadaclysmAssembly {
 
     /// Gives `joint` its pair: `kind` (one of `"revolute"`, `"prismatic"`,
     /// `"cylindrical"`, `"screw"`, `"spherical"`, `"spherical_with_pin"`, `"planar"`,
-    /// `"universal"`, `"homokinetic"`, `"fully_constrained"` or `"unconstrained"`),
+    /// `"universal"`, `"homokinetic"`, `"pin_slot"`, `"fully_constrained"` or `"unconstrained"`),
     /// the contact frame at rest (a `CadaclysmFrame`, a `Transform3D` or twelve
     /// numbers, as `place`'s `frame` takes it), `end_frame` (the same shapes, or
     /// `null` for the pair's own rest frame unmoved), `ranges` (an array of
@@ -21218,6 +29976,210 @@ impl CadaclysmAssembly {
     fn parts(&self) -> PackedStringArray {
         let Some(assembly) = self.held() else { return PackedStringArray::new() };
         ok(assembly.parts()).unwrap_or_default().into_iter().map(gs).collect()
+    }
+
+    /// Sets this assembly's own part property `key` to `value` -- a `String`, a number, or
+    /// `{"date": "YYYY-MM-DD"}`; `null` removes it: the sub-assembly's part data, shared by
+    /// every placement of it, written on its STEP product and read by its bill of materials.
+    /// `false` for an empty key, another kind of value or a malformed date, the reason
+    /// (`assembly_set_property: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn set_property(&self, key: GString, value: Variant) -> bool {
+        let Some(assembly) = self.held() else { return false };
+        if value.is_nil() {
+            return ok(assembly.remove_property(&key.to_string())).is_some();
+        }
+        let Some(value) = property_value(&value, "assembly_set_property") else { return false };
+        ok(assembly.set_property(&key.to_string(), value)).is_some()
+    }
+
+    /// Removes this assembly's own part property `key` (none there: nothing changes).
+    #[func]
+    fn remove_property(&self, key: GString) -> bool {
+        let Some(assembly) = self.held() else { return false };
+        ok(assembly.remove_property(&key.to_string())).is_some()
+    }
+
+    /// This assembly's own part properties, a Dictionary by key. Empty on failure.
+    #[func]
+    fn properties(&self) -> VarDictionary {
+        let Some(text) = self.held().and_then(|a| ok(a.properties())) else { return VarDictionary::new() };
+        godot::classes::Json::parse_string(&text).try_to::<VarDictionary>().unwrap_or_default()
+    }
+
+    /// This assembly's bill of materials, a Dictionary `{mode, columns, rows: [{item, level,
+    /// quantity, kind ("part" or "assembly"), properties, unit_mass, total_mass}], notes}`.
+    /// `mode` is `top` (this assembly's own placements, a sub-assembly one row), `indented`
+    /// (each sub-assembly's rows under it, items `1`, `1.1`, `2`) or `parts` (every solid at any
+    /// depth, quantities multiplied through). Rows group by part identity, or by the value of
+    /// property `group_by` when given (`""`: none); a part with property `bom` 0 or `"false"`
+    /// is left out with everything under it. A row's unit mass is its `mass` property, else its
+    /// volume by its `density` or its `material`'s table density (kg for a model in
+    /// millimetres), else `null` and a line in `notes`. `columns` (empty: `part_number`,
+    /// `name`, `description`, `material`) lists the properties a CSV shows. Empty for another
+    /// mode, the reason (`bom: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn bom(
+        &self,
+        #[opt(default = "top")] mode: GString,
+        #[opt(default = "")] group_by: GString,
+        #[opt(default = &PackedStringArray::new())] columns: PackedStringArray,
+    ) -> VarDictionary {
+        let Some(text) = self.bom_text(&mode, &group_by, &columns, false) else { return VarDictionary::new() };
+        godot::classes::Json::parse_string(&text).try_to::<VarDictionary>().unwrap_or_default()
+    }
+
+    /// `bom` as CSV (RFC 4180, lines ending CRLF): header
+    /// `item,quantity,<columns>,unit_mass,total_mass`, an unknown mass an empty cell. `""` on a
+    /// refusal, the reason (`bom: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn bom_csv(
+        &self,
+        #[opt(default = "top")] mode: GString,
+        #[opt(default = "")] group_by: GString,
+        #[opt(default = &PackedStringArray::new())] columns: PackedStringArray,
+    ) -> GString {
+        gs(self.bom_text(&mode, &group_by, &columns, true).unwrap_or_default())
+    }
+
+    /// The assembly's mass properties at rest, as a Dictionary: every solid under it (placed
+    /// twice, counted twice) weighed by its density -- `densities`' (a Dictionary of name to
+    /// number) by placement path (as `parts` names them), by an ancestor placement's path, or by
+    /// the solid's name, else `density` -- and summed by the parallel-axis theorem; each distinct
+    /// body measured once to the relative `accuracy` (0: the default). A density of 0 lists a
+    /// part and weighs nothing. `{mass, mass_error, volume, volume_error, area, area_error,
+    /// centroid [x, y, z], centroid_error, inertia (about the centroid, three rows),
+    /// inertia_error, inertia_origin, inertia_origin_error, principal_moments (ascending),
+    /// principal_axes, accuracy_met, from_mesh, parts: [{path, name (null when none), density,
+    /// mass, volume, centroid}]}`. An empty Dictionary for an empty assembly, a bad density or
+    /// key, an open part, or a total mass of zero, the reason (`assembly_mass: ...`) in
+    /// `Cadaclysm.last_error()`. (A Dictionary cannot be a default argument: with no
+    /// `densities`, call `mass_properties(density, accuracy)`.)
+    #[func]
+    fn mass_properties_with(
+        &self,
+        densities: VarDictionary,
+        #[opt(default = 1.0)] density: f64,
+        #[opt(default = 0.0)] accuracy: f64,
+    ) -> VarDictionary {
+        let Some(assembly) = self.held() else { return VarDictionary::new() };
+        let mut keys = Vec::with_capacity(densities.len());
+        for (key, value) in densities.iter_shared() {
+            if !matches!(key.get_type(), VariantType::STRING | VariantType::STRING_NAME) {
+                return fail(format!("assembly_mass: a densities key must be a name, not {key}")).unwrap_or_default();
+            }
+            let number = match value.get_type() {
+                VariantType::INT => value.to::<i64>() as f64,
+                VariantType::FLOAT => value.to::<f64>(),
+                _ => return fail(format!("assembly_mass: densities[{key}] must be a number, not {value}")).unwrap_or_default(),
+            };
+            keys.push((key.to_string(), number));
+        }
+        let refs: Vec<(&str, f64)> = keys.iter().map(|(k, v)| (k.as_str(), *v)).collect();
+        let Some(text) = ok(assembly.mass_properties(density, &refs, accuracy)) else { return VarDictionary::new() };
+        godot::classes::Json::parse_string(&text).try_to::<VarDictionary>().unwrap_or_default()
+    }
+
+    /// `mass_properties_with` with no `densities`: every part at `density`.
+    #[func]
+    fn mass_properties(&self, #[opt(default = 1.0)] density: f64, #[opt(default = 0.0)] accuracy: f64) -> VarDictionary {
+        self.mass_properties_with(VarDictionary::new(), density, accuracy)
+    }
+
+    /// Gives joint `joint` the pair `candidate` (a `CadaclysmJointCandidate` from
+    /// `CadaclysmBlacksmith.infer_joints`) proposes: its kind at its frame, the parts where they
+    /// stand; `ranges` as `pair` takes them (`[]` for none). `false` on every refusal
+    /// of `pair`, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn pair_candidate(&self, joint: GString, candidate: Gd<CadaclysmJointCandidate>, ranges: AnyArray) -> bool {
+        let paired = (|| {
+            let ranges = ranges_arg(&ranges, "pair_candidate: ranges")?;
+            let candidate = candidate.bind();
+            ok(self.held()?.pair_candidate(&joint.to_string(), &candidate.value, ranges.as_deref()))
+        })();
+        paired.is_some()
+    }
+
+    /// Appends a step to the exploded view `explode` (its first step makes it) and returns the
+    /// step's index. `components` are placement paths as `parts` spells them (a part, or a
+    /// sub-assembly's path for every part under it). `kind` `"translate"` moves them `amount`
+    /// along `direction` (a `Vector3` or three numbers); `"rotate"` turns them `amount` radians
+    /// about `direction` through `pivot`; `"radial"` moves each part `amount` straight away from
+    /// the axis `direction` through `pivot`. `pivot` three numbers (empty, the default, none: a
+    /// translate takes none); a rotate's is in assembled coordinates and rides the part's
+    /// earlier moves. -1 on a refusal (`explode_step: ...`), the assembly unchanged, the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn explode_step(
+        &self,
+        explode: GString,
+        components: PackedStringArray,
+        kind: GString,
+        direction: Variant,
+        amount: f64,
+        #[opt(default = &PackedFloat64Array::new())] pivot: PackedFloat64Array,
+    ) -> i64 {
+        let step = (|| {
+            let kind = ok(kind.to_string().parse::<bs::ExplodeKind>())?;
+            let direction = v3(&direction, "explode_step: direction")?;
+            let pivot = optional_v3(&pivot, "explode_step: pivot")?;
+            let names: Vec<String> = components.as_slice().iter().map(GString::to_string).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            ok(self.held()?.explode_step(&explode.to_string(), &names, kind, direction, amount, pivot))
+        })();
+        step.map_or(-1, i64::from)
+    }
+
+    /// How many steps the exploded view `explode` has; 0 for an unknown one, the reason
+    /// (`explode_step_count: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn explode_step_count(&self, explode: GString) -> i64 {
+        self.held().and_then(|a| ok(a.explode_step_count(&explode.to_string()))).map_or(0, i64::from)
+    }
+
+    /// Every solid's world placement at `t` of the exploded view `explode`, a `CadaclysmFrame` a
+    /// part in `parts` order: step `k` (from 0) runs over `[k, k+1]`, linearly in distance and
+    /// angle; 0 is assembled, `explode_step_count` fully exploded. Empty for an unknown explode
+    /// or a `t` outside `[0, steps]`, the reason (`exploded_placements: ...`) in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn exploded_placements(&self, explode: GString, t: f64) -> Array<Gd<CadaclysmFrame>> {
+        let placed = self.held().and_then(|a| ok(a.exploded_placements(&explode.to_string(), t)));
+        placed.unwrap_or_default().into_iter().map(CadaclysmFrame::wrap).collect()
+    }
+
+    /// Solid `part`'s explode line (`parts` index), three numbers a point: its reference point
+    /// (the centre of its placed bounds) from assembled to fully exploded, a point at each end of
+    /// every step that moves it, turns sampled every 5 degrees or finer; one point if nothing
+    /// moves it. Empty for an unknown explode or a part past the last, the reason
+    /// (`explode_trail: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn explode_trail(&self, explode: GString, part: i64) -> Array<PackedFloat64Array> {
+        let trail = (|| {
+            let part = index(part, "explode_trail: part")?;
+            ok(self.held()?.explode_trail(&explode.to_string(), part))
+        })();
+        trail.unwrap_or_default().iter().map(|p| doubles(p)).collect()
+    }
+
+    /// `explode_trail` for every solid, in `parts` order: an array of one array of points a
+    /// solid; empty on a refusal.
+    #[func]
+    fn explode_trails(&self, explode: GString) -> VarArray {
+        let trails = self.held().and_then(|a| ok(a.explode_trails(&explode.to_string())));
+        let line = |t: &Vec<[f64; 3]>| t.iter().map(|p| doubles(p)).collect::<Array<PackedFloat64Array>>().to_variant();
+        trails.unwrap_or_default().iter().map(line).collect()
+    }
+
+    /// The exploded view `explode` as a `CadaclysmAnimation`: one target per part a step moves,
+    /// named by its `parts` path; a linear translate track per moving step and a linear rotate
+    /// track per turning step, step `k` over `[k, k+1] * seconds_per_step` (1, the default).
+    /// Played on a View with each target bound to its part, it explodes; seeked back, it
+    /// collapses. `null` for an unknown explode or a `seconds_per_step` not positive and finite,
+    /// the reason (`explode_animation: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn explode_animation(&self, explode: GString, #[opt(default = 1.0)] seconds_per_step: f64) -> Option<Gd<CadaclysmAnimation>> {
+        ok(self.held()?.explode_animation(&explode.to_string(), seconds_per_step)).map(CadaclysmAnimation::wrap)
     }
 
     /// Every pair of this assembly's solids (indexed as `parts` lists them) that
@@ -21333,6 +30295,32 @@ impl CadaclysmAssembly {
         }
     }
 
+    /// Expand compound parts into assemblies (OCCT's `XCAFDoc_Editor::Expand`): a placed part
+    /// whose body is several bodies sharing no edge becomes a sub-assembly named as the
+    /// placement, one part a body placed `"<placement> 1"`, `"<placement> 2"`, ... at the
+    /// identity, so nothing moves; the placement keeps its name, frame and links. `placement`
+    /// names one placement of this assembly; `""` (the default) expands every compound part in
+    /// the whole tree. Returns how many placements were expanded (a part of one body counts
+    /// nothing), or -1 for a placement this assembly does not have or one that places an
+    /// assembly, with the reason in `Cadaclysm.last_error()`.
+    #[func]
+    fn expand(&self, #[opt(default = "")] placement: GString) -> i64 {
+        let placement = placement.to_string();
+        let placement = (!placement.is_empty()).then_some(placement.as_str());
+        self.held().and_then(|a| ok(a.expand(placement))).map_or(-1, i64::from)
+    }
+
+    /// Every length in this assembly and every assembly placed under it times `factor`, about
+    /// the origin (OCCT's `XCAFDoc_Editor::RescaleGeometry`): the parts' bodies, the
+    /// placements' positions, the pairs' contact frames, sliding ranges and state values, screw
+    /// pitches, rack pinions, exploded views' distances and pivots, and gear radii; angles are kept. `false` for a factor that is not
+    /// positive and finite, the assembly then unchanged and the reason in
+    /// `Cadaclysm.last_error()`.
+    #[func]
+    fn rescale(&self, factor: f64) -> bool {
+        self.held().and_then(|a| ok(a.rescale(factor))).is_some()
+    }
+
     /// This assembly as a reader `CadaclysmScene`, through STEP text: see
     /// `CadaclysmSolid.to_scene`.
     #[func]
@@ -21346,165 +30334,6 @@ impl CadaclysmAssembly {
     #[func]
     fn close(&mut self) {
         self.assembly = None;
-    }
-}
-
-// ---- CadaclysmWorkplane ------------------------------------------------------------------
-
-/// The fluent chain: a frame, the solid built so far, and the face last picked. A
-/// build call *replaces* the solid; combine solids with `CadaclysmSolid.join`. Each step
-/// returns the chain itself, or `null` where it fails.
-///
-/// ```gdscript
-/// var plate := CadaclysmWorkplane.xy().extrude(outline, 6).solid()
-/// var pin := CadaclysmWorkplane.from_solid(plate).faces(">Z").workplane().cylinder(4, 10).solid()
-/// ```
-#[derive(GodotClass)]
-#[class(no_init, base = RefCounted)]
-pub struct CadaclysmWorkplane {
-    base: Base<RefCounted>,
-    frame: bs::Frame,
-    solid: Option<Gd<CadaclysmSolid>>,
-    selected: Option<u32>,
-    #[var(rename = frame, get = get_frame, no_set)]
-    frame_: PhantomVar<Gd<CadaclysmFrame>>,
-}
-
-impl CadaclysmWorkplane {
-    fn start(frame: bs::Frame, solid: Option<Gd<CadaclysmSolid>>) -> Gd<CadaclysmWorkplane> {
-        Gd::from_init_fn(|base| CadaclysmWorkplane { base, frame, solid, selected: None, frame_: PhantomVar::default() })
-    }
-
-    /// Hold `made` as the solid built so far, the face selection cleared.
-    fn set(&mut self, made: Option<Gd<CadaclysmSolid>>) -> Option<Gd<CadaclysmWorkplane>> {
-        self.solid = Some(made?);
-        self.selected = None;
-        Some(self.to_gd())
-    }
-
-    fn held(&self, what: &str) -> Option<Gd<CadaclysmSolid>> {
-        match &self.solid {
-            Some(solid) => Some(solid.clone()),
-            None => fail(format!("{what}: the workplane holds no solid (BuildError::Empty)")),
-        }
-    }
-}
-
-#[godot_api]
-impl CadaclysmWorkplane {
-    #[func]
-    fn xy() -> Gd<CadaclysmWorkplane> {
-        CadaclysmWorkplane::start(bs::Frame::xy([0.0; 3]), None)
-    }
-
-    #[func]
-    fn xz() -> Gd<CadaclysmWorkplane> {
-        CadaclysmWorkplane::start(bs::Frame::xz([0.0; 3]), None)
-    }
-
-    #[func]
-    fn yz() -> Gd<CadaclysmWorkplane> {
-        CadaclysmWorkplane::start(bs::Frame::yz([0.0; 3]), None)
-    }
-
-    /// A chain on `frame` (a `CadaclysmFrame`, a `Transform3D` or twelve numbers). Re-checked
-    /// through `bs::Frame::of`, same as `CadaclysmFrame.of`: `self::frame` itself reads raw
-    /// numbers unchecked, and `get_frame` hands the held frame back out as a `CadaclysmFrame`,
-    /// so a frame built here must be as checked as one built any other way.
-    #[func]
-    fn on(frame: Variant) -> Option<Gd<CadaclysmWorkplane>> {
-        let f = self::frame(&frame, "Workplane.on: frame")?;
-        ok(bs::Frame::of(f.raw()))?;
-        clear_error();
-        Some(CadaclysmWorkplane::start(f, None))
-    }
-
-    /// A chain on the XY plane holding `solid`, so faces of it can be picked.
-    #[func]
-    fn from_solid(solid: Gd<CadaclysmSolid>) -> Gd<CadaclysmWorkplane> {
-        CadaclysmWorkplane::start(bs::Frame::xy([0.0; 3]), Some(solid))
-    }
-
-    /// The frame the next build call draws on.
-    #[func]
-    fn get_frame(&self) -> Gd<CadaclysmFrame> {
-        CadaclysmFrame::wrap(self.frame)
-    }
-
-    /// A box placed on the frame.
-    #[func]
-    fn cuboid(&mut self, x: f64, y: f64, z: f64) -> Option<Gd<CadaclysmWorkplane>> {
-        let frame = self.frame;
-        self.set(CadaclysmSolid::made(bs::Solid::cuboid(x, y, z).and_then(|s| s.place(&frame))))
-    }
-
-    /// A cylinder placed on the frame.
-    #[func]
-    fn cylinder(&mut self, r: f64, h: f64) -> Option<Gd<CadaclysmWorkplane>> {
-        let frame = self.frame;
-        self.set(CadaclysmSolid::made(bs::Solid::cylinder(r, h).and_then(|s| s.place(&frame))))
-    }
-
-    /// `profile` extruded `height` from the frame.
-    #[func]
-    fn extrude(&mut self, profile: Gd<CadaclysmProfile>, height: f64) -> Option<Gd<CadaclysmWorkplane>> {
-        let made = CadaclysmSolid::made(bs::Solid::extrude(&profile.bind().profile, &self.frame, height));
-        self.set(made)
-    }
-
-    /// The flat sheet `profile` bounds on the frame.
-    #[func]
-    fn face(&mut self, profile: Gd<CadaclysmProfile>) -> Option<Gd<CadaclysmWorkplane>> {
-        let made = CadaclysmSolid::made(bs::Solid::face(&profile.bind().profile, &self.frame));
-        self.set(made)
-    }
-
-    /// `profile` revolved `angle` radians about the frame's own y axis through its
-    /// origin.
-    #[func]
-    fn revolve(&mut self, profile: Gd<CadaclysmProfile>, angle: f64) -> Option<Gd<CadaclysmWorkplane>> {
-        let axis = [self.frame.origin(), self.frame.y()];
-        let made = CadaclysmSolid::made(bs::Solid::revolve(&profile.bind().profile, &axis, angle));
-        self.set(made)
-    }
-
-    /// Slide the current solid, keeping the face picked: a translation carries every
-    /// face along at the same index.
-    #[func]
-    fn translate(&mut self, dx: f64, dy: f64, dz: f64) -> Option<Gd<CadaclysmWorkplane>> {
-        let held = self.held("translate")?;
-        let moved = held.bind().translate(dx, dy, dz)?;
-        self.solid = Some(moved);
-        Some(self.to_gd())
-    }
-
-    /// Pick a face of the current solid: a selector as `CadaclysmSolid.select_face` takes.
-    #[func]
-    fn faces(&mut self, selector: Variant) -> Option<Gd<CadaclysmWorkplane>> {
-        let held = self.held("faces")?;
-        let selector = self::selector(&selector, "faces")?;
-        let face = held.bind().held().and_then(|s| ok(s.select_face(&selector)))?;
-        self.selected = Some(face);
-        Some(self.to_gd())
-    }
-
-    /// Adopt the frame on the face last picked; a no-op if none is.
-    #[func]
-    fn workplane(&mut self) -> Option<Gd<CadaclysmWorkplane>> {
-        if let (Some(solid), Some(face)) = (&self.solid, self.selected) {
-            let frame = solid.bind().held().and_then(|s| ok(s.face_frame(face)))?;
-            self.frame = frame;
-        }
-        Some(self.to_gd())
-    }
-
-    /// The solid built, or `null` where nothing was.
-    #[func]
-    fn solid(&self) -> Option<Gd<CadaclysmSolid>> {
-        match &self.solid {
-            Some(solid) => Some(solid.clone()),
-            None => fail("solid: nothing was built (BuildError::Empty)"),
-        }
     }
 }
 
@@ -21734,7 +30563,7 @@ impl CadaclysmSolidFemMesh {
         self.with(|m| m.from_mesh()).unwrap_or_default()
     }
 
-    /// The smallest interior angle of any triangle, in degrees. There is always one: a
+    /// The smallest interior angle of any triangle, in radians. There is always one: a
     /// solid that meshed to no triangles is a refusal, not a mesh.
     #[func]
     fn get_min_angle(&self) -> f64 {
@@ -21807,7 +30636,7 @@ impl CadaclysmSolidFemMesh {
 
 /// A cutter: Grbl tool `number` (1 to 255, the `T` word), `diameter` and `flute_length` in
 /// mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed, ramping into its cuts at
-/// `ramp_angle` degrees. Immutable; a `CadaclysmJob` keeps its own copy, so dropping a tool a
+/// `ramp_angle` radians. Immutable; a `CadaclysmJob` keeps its own copy, so dropping a tool a
 /// job has used changes nothing there. Freed when the last reference goes.
 #[derive(GodotClass)]
 #[class(no_init, base = RefCounted)]
@@ -21836,8 +30665,9 @@ impl IRefCounted for CadaclysmTool {
 impl CadaclysmTool {
     /// A flat end mill: Grbl tool `number` (at least 1), `diameter` and `flute_length` in
     /// mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed. It ramps into its cuts
-    /// at `ramp_angle` degrees. Fails for a `number` of 0 or above 255, a size, feed or
-    /// speed not positive and finite, or a `ramp_angle` outside (0, 90].
+    /// at `ramp_angle` radians (default 3 degrees, 0.05235987755982988). Fails for a `number`
+    /// of 0 or above 255, a size, feed or speed not positive and finite, or a `ramp_angle`
+    /// outside (0, PI / 2].
     #[func]
     fn flat(
         number: i64,
@@ -21846,7 +30676,7 @@ impl CadaclysmTool {
         feed: f64,
         plunge: f64,
         rpm: f64,
-        #[opt(default = 3.0)] ramp_angle: f64,
+        #[opt(default = bs::TOOL_DEFAULT_RAMP_ANGLE)] ramp_angle: f64,
     ) -> Option<Gd<CadaclysmTool>> {
         Self::made(bs::Tool::flat(tool_number(number), diameter, flute_length, feed, plunge, rpm, ramp_angle))
     }
@@ -21861,7 +30691,7 @@ impl CadaclysmTool {
         feed: f64,
         plunge: f64,
         rpm: f64,
-        #[opt(default = 3.0)] ramp_angle: f64,
+        #[opt(default = bs::TOOL_DEFAULT_RAMP_ANGLE)] ramp_angle: f64,
     ) -> Option<Gd<CadaclysmTool>> {
         Self::made(bs::Tool::ball(tool_number(number), diameter, flute_length, feed, plunge, rpm, ramp_angle))
     }
@@ -21873,11 +30703,11 @@ impl CadaclysmTool {
         Self::made(bs::Tool::drill(tool_number(number), diameter, flute_length, feed, rpm))
     }
 
-    /// A new tool: this one, ramping into its cuts at `degrees` from the horizontal
-    /// instead. Fails for an angle outside (0, 90].
+    /// A new tool: this one, ramping into its cuts at `angle` radians from the horizontal
+    /// instead. Fails for an angle outside (0, PI / 2].
     #[func]
-    fn with_ramp_angle(&self, degrees: f64) -> Option<Gd<CadaclysmTool>> {
-        Self::made(self.tool.with_ramp_angle(degrees))
+    fn with_ramp_angle(&self, angle: f64) -> Option<Gd<CadaclysmTool>> {
+        Self::made(self.tool.with_ramp_angle(angle))
     }
 }
 
@@ -22209,6 +31039,75 @@ impl CadaclysmPage {
             None => fail("page: closed"),
         }
     }
+
+    fn place_model_view(&mut self, solids: &AnyArray, options: VarDictionary) -> i64 {
+        let Some(owners) = object_list::<CadaclysmSolid>(solids, "page_add_model_view: solids") else { return -1 };
+        let guards: Vec<GdRef<CadaclysmSolid>> = owners.iter().map(Gd::bind).collect();
+        let Some(held) = guards.iter().map(|g| g.held()).collect::<Option<Vec<&bs::Solid>>>() else { return -1 };
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_model_view(&held, Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_derived_view(&mut self, parent: i64, kind: &GString, options: VarDictionary) -> i64 {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_derived_view(parent as i32, &kind.to_string(), Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_dimension(&mut self, view: i64, kind: &GString, options: VarDictionary) -> i64 {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_dimension(view as i32, &kind.to_string(), Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_sketch_dimensions(&mut self, view: i64, sketch: &Gd<CadaclysmSketch>, options: VarDictionary) -> i64 {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let guard = sketch.bind();
+        let Some(sk) = &guard.sketch else { return fail("sketch: closed").unwrap_or(-1) };
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_sketch_dimensions(view as i32, sk, Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_hole_table(&mut self, view: i64, options: VarDictionary) -> i64 {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_hole_table(view as i32, Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_paper(&mut self, options: VarDictionary) -> bool {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return false };
+        ok(page.set_paper(Some(&json)).map(|_| ())).is_some()
+    }
+
+    fn place_layer(&mut self, name: &GString, options: VarDictionary) -> bool {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return false };
+        ok(page.set_layer(&name.to_string(), Some(&json)).map(|_| ())).is_some()
+    }
+
+    fn place_annotation(&mut self, view: i64, kind: &GString, options: VarDictionary) -> i64 {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_annotation(view as i32, &kind.to_string(), Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_table(&mut self, kind: &GString, rows: AnyArray, options: VarDictionary) -> i64 {
+        let mut options = options.duplicate_shallow();
+        options.set("rows", &rows.to_variant());
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_table(&kind.to_string(), Some(&json))).map_or(-1, i64::from)
+    }
+
+    fn place_parts_list(&mut self, assembly: &Gd<CadaclysmAssembly>, options: VarDictionary) -> i64 {
+        let json = godot::classes::Json::stringify(&options.to_variant()).to_string();
+        let guard = assembly.bind();
+        let Some(asm) = guard.held() else { return -1 };
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_parts_list(asm, Some(&json))).map_or(-1, i64::from)
+    }
 }
 
 /// `""` for a layer (or an alignment) left out: the page's own default.
@@ -22332,6 +31231,184 @@ impl CadaclysmPage {
         let Some(f) = guard.held() else { return false };
         let Some(page) = self.held() else { return false };
         ok(page.add_flat_pattern(f, at, extents, table, labels, notes, dimensions, folded).map(|_| ())).is_some()
+    }
+
+    /// Places `solids` (an `Array` of `CadaclysmSolid`s) on the page as a hidden-line view, with
+    /// the defaults (the front view at the origin). The view's number, -1 on a refusal
+    /// (`page_add_model_view: ...`).
+    #[func]
+    fn add_model_view(&mut self, solids: AnyArray) -> i64 {
+        self.place_model_view(&solids, VarDictionary::new())
+    }
+
+    /// `add_model_view` with `options`, a `Dictionary`: `view` (`"front"`, `"top"`, ...), `at`,
+    /// `scale`, `tolerance`, ...
+    #[func]
+    fn add_model_view_with(&mut self, solids: AnyArray, options: VarDictionary) -> i64 {
+        self.place_model_view(&solids, options)
+    }
+
+    /// A view derived from view number `parent`: `kind` is `"projected"`, `"section"`,
+    /// `"detail"`, `"auxiliary"`, ... with its defaults. The new view's number, -1 on a refusal.
+    #[func]
+    fn add_derived_view(&mut self, parent: i64, kind: GString) -> i64 {
+        self.place_derived_view(parent, &kind, VarDictionary::new())
+    }
+
+    /// `add_derived_view` with `options`, that kind's `Dictionary`: `line`, `letter`, `side`,
+    /// `centre`, `radius`, ...
+    #[func]
+    fn add_derived_view_with(&mut self, parent: i64, kind: GString, options: VarDictionary) -> i64 {
+        self.place_derived_view(parent, &kind, options)
+    }
+
+    /// Breaks `view` between `start` and `end` along `axis` (`"x"` or `"y"`), leaving `gap` on
+    /// the paper. The break's number, -1 on a refusal.
+    #[func]
+    fn add_view_break(&mut self, view: i64, start: f64, end: f64, #[opt(default = "x")] axis: GString, #[opt(default = 6.0)] gap: f64) -> i64 {
+        let Some(page) = self.held() else { return -1 };
+        ok(page.add_view_break(view as i32, start, end, &axis.to_string(), gap)).map_or(-1, i64::from)
+    }
+
+    /// Dimensions `view`: `kind` is `"horizontal"`, `"vertical"`, `"angular"`, `"auto"`, ...
+    /// with its defaults. How many dimensions it added, -1 on a refusal.
+    #[func]
+    fn add_dimension(&mut self, view: i64, kind: GString) -> i64 {
+        self.place_dimension(view, &kind, VarDictionary::new())
+    }
+
+    /// `add_dimension` with `options`, that kind's `Dictionary` (`a`, `b`, `vertex`, `prefix`, ...).
+    #[func]
+    fn add_dimension_with(&mut self, view: i64, kind: GString, options: VarDictionary) -> i64 {
+        self.place_dimension(view, &kind, options)
+    }
+
+    /// Draws `sketch`'s driving dimensions on `view`. How many it added, -1 on a refusal.
+    #[func]
+    fn add_sketch_dimensions(&mut self, view: i64, sketch: Gd<CadaclysmSketch>) -> i64 {
+        self.place_sketch_dimensions(view, &sketch, VarDictionary::new())
+    }
+
+    /// `add_sketch_dimensions` with `options` (`{"driven": true}` adds the driven ones too).
+    #[func]
+    fn add_sketch_dimensions_with(&mut self, view: i64, sketch: Gd<CadaclysmSketch>, options: VarDictionary) -> i64 {
+        self.place_sketch_dimensions(view, &sketch, options)
+    }
+
+    /// A table of `view`'s holes. How many rows it holds, -1 on a refusal.
+    #[func]
+    fn add_hole_table(&mut self, view: i64) -> i64 {
+        self.place_hole_table(view, VarDictionary::new())
+    }
+
+    /// `add_hole_table` with `options`, a `Dictionary`.
+    #[func]
+    fn add_hole_table_with(&mut self, view: i64, options: VarDictionary) -> i64 {
+        self.place_hole_table(view, options)
+    }
+
+    /// Gives the page a sheet of paper with the defaults (ISO A3 landscape, ISO 5457 margins,
+    /// a border, the ISO 7200 title block), replacing any it had. `false` with the reason in
+    /// `Cadaclysm.last_error()` on a refusal (`page_set_paper: ...`).
+    #[func]
+    fn set_paper(&mut self) -> bool {
+        self.place_paper(VarDictionary::new())
+    }
+
+    /// `set_paper` with `options`, a `Dictionary`: `size` (`"iso-a0"` ... `"iso-a4"`,
+    /// `"ansi-a"` ... `"ansi-e"` or `[width, height]` mm), `orientation`, `margin`, `border`,
+    /// `zones`, `projection`, `title_block` (`true`, `false` or `{"template", "fields"}`). The
+    /// title block fills from the first model view's solid's properties and the views' scale;
+    /// the given `fields` win.
+    #[func]
+    fn set_paper_with(&mut self, options: VarDictionary) -> bool {
+        self.place_paper(options)
+    }
+
+    /// Defines layer `name` with the defaults. `false` on a refusal (`page_set_layer: ...`).
+    #[func]
+    fn set_layer(&mut self, name: GString) -> bool {
+        self.place_layer(&name, VarDictionary::new())
+    }
+
+    /// `set_layer` with `options`, a `Dictionary`: `colour` (`[r, g, b]` 0..1 or an index
+    /// 1..255), `weight` mm, `linetype` (`"continuous"`, `"hidden"`, `"center"`, `"phantom"`).
+    /// A built-in layer restyled keeps the style; SVG, DXF and PDF all draw it.
+    #[func]
+    fn set_layer_with(&mut self, name: GString, options: VarDictionary) -> bool {
+        self.place_layer(&name, options)
+    }
+
+    /// Annotations on view `view`, or loose on the sheet with `view` -1: `kind` is `"note"`,
+    /// `"balloon"`, `"gdt"`, `"datum"`, `"surface_finish"`, `"centre_marks"`,
+    /// `"centre_lines"`, `"centre_mark"`, `"centre_line"` or `"pmi"`, with its defaults. How
+    /// many it added, -1 on a refusal (`page_add_annotation: ...`).
+    #[func]
+    fn add_annotation(&mut self, view: i64, kind: GString) -> i64 {
+        self.place_annotation(view, &kind, VarDictionary::new())
+    }
+
+    /// `add_annotation` with `options`, that kind's `Dictionary` (`text`, `leader`,
+    /// `characteristic`, `tolerance`, `datums`, `at`, ...).
+    #[func]
+    fn add_annotation_with(&mut self, view: i64, kind: GString, options: VarDictionary) -> i64 {
+        self.place_annotation(view, &kind, options)
+    }
+
+    /// A table on the sheet: `kind` `"revision"` (`rows` each `{"rev", "description", "date",
+    /// "by"}` or an `Array`) or `"general"` (`rows`, the first the header). Its row count, the
+    /// header not counted; -1 on a refusal (`page_add_table: ...`).
+    #[func]
+    fn add_table(&mut self, kind: GString, rows: AnyArray) -> i64 {
+        self.place_table(&kind, rows, VarDictionary::new())
+    }
+
+    /// `add_table` with `options`, a `Dictionary` (`at`, `text_height`).
+    #[func]
+    fn add_table_with(&mut self, kind: GString, rows: AnyArray, options: VarDictionary) -> i64 {
+        self.place_table(&kind, rows, options)
+    }
+
+    /// A parts list from `assembly`'s bill of materials (ITEM, QTY, part number, name,
+    /// material) above the title block. Its row count, -1 on a refusal
+    /// (`page_add_parts_list: ...`).
+    #[func]
+    fn add_parts_list(&mut self, assembly: Gd<CadaclysmAssembly>) -> i64 {
+        self.place_parts_list(&assembly, VarDictionary::new())
+    }
+
+    /// `add_parts_list` with `options`, a `Dictionary`: `columns`, `mode`, `group_by`, `at`,
+    /// `text_height`, and `balloons` a view number to balloon each row on.
+    #[func]
+    fn add_parts_list_with(&mut self, assembly: Gd<CadaclysmAssembly>, options: VarDictionary) -> i64 {
+        self.place_parts_list(&assembly, options)
+    }
+
+    /// The page as a one-page PDF's bytes: the paper's size (else its extents and 10 mm), each
+    /// layer an optional content group. Empty with the reason in `Cadaclysm.last_error()` on a
+    /// failure.
+    #[func]
+    fn pdf(&self) -> PackedByteArray {
+        self.shown().and_then(|p| ok(p.pdf())).map(|b| PackedByteArray::from(b.as_slice())).unwrap_or_default()
+    }
+
+    /// `pages` (an `Array` of `CadaclysmPage`s) as one PDF's bytes, a page each in order; each
+    /// title block's `sheet` reads `n / count` unless its own fields set it. Empty with the
+    /// reason in `Cadaclysm.last_error()` on a refusal (`pages_pdf: no pages` for none).
+    #[func]
+    fn pages_pdf(pages: AnyArray) -> PackedByteArray {
+        let Some(owners) = object_list::<CadaclysmPage>(&pages, "pages_pdf: pages") else { return PackedByteArray::new() };
+        let guards: Vec<GdRef<CadaclysmPage>> = owners.iter().map(Gd::bind).collect();
+        let Some(held) = guards.iter().map(|g| g.shown()).collect::<Option<Vec<&bs::Page>>>() else { return PackedByteArray::new() };
+        ok(bs::pages_pdf(&held)).map(|b| PackedByteArray::from(b.as_slice())).unwrap_or_default()
+    }
+
+    /// The page's views, dimensions and tables as a `Dictionary` (`{}` with the reason in
+    /// `Cadaclysm.last_error()` on a failure).
+    #[func]
+    fn info(&self) -> VarDictionary {
+        let Some(text) = self.shown().and_then(|p| ok(p.info())) else { return VarDictionary::new() };
+        godot::classes::Json::parse_string(&text.to_string()).try_to::<VarDictionary>().unwrap_or_default()
     }
 
     #[func]
@@ -22957,5 +32034,1574 @@ impl CadaclysmJob {
         let Some(job) = self.held() else { return PackedStringArray::new() };
         let written = ok(job.write_camotics(os_path(&path))).unwrap_or_default();
         written.into_iter().map(|p| gs(p.display().to_string())).collect()
+    }
+}
+
+// ---- Frames and weldments: CadaclysmSection, CadaclysmMember, CadaclysmWeldment, CadaclysmCutGroup, CadaclysmCutList
+
+/// A weld's answer as GDScript reads it: `{"bead": CadaclysmSolid, "length": float}`.
+fn weld_out((bead, length): (bs::Solid, f64)) -> Variant {
+    dict(&[("bead", CadaclysmSolid::wrap(bead).to_variant()), ("length", length.to_variant())]).to_variant()
+}
+
+/// A member's or a cut group's two end angles, as GDScript reads a pair.
+fn pair_out((a, b): (f64, f64)) -> PackedFloat64Array {
+    PackedFloat64Array::from([a, b].as_slice())
+}
+
+/// One row of the section table (`CadaclysmBlacksmith.section`): its `designation` as given, its
+/// `kind` (`"square_tube"`, `"rect_tube"`, `"round_tube"`, `"angle"`, `"channel"` or
+/// `"i_beam"`), depth `h`, width `b`, wall or web `t`, flange `tf`, root radius `r1` and toe or
+/// outer radius `r2`. Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmSection {
+    value: bs::Section,
+    #[var(get = get_designation, no_set)]
+    designation: PhantomVar<GString>,
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    #[var(get = get_h, no_set)]
+    h: PhantomVar<f64>,
+    #[var(get = get_b, no_set)]
+    b: PhantomVar<f64>,
+    #[var(get = get_t, no_set)]
+    t: PhantomVar<f64>,
+    #[var(get = get_tf, no_set)]
+    tf: PhantomVar<f64>,
+    #[var(get = get_r1, no_set)]
+    r1: PhantomVar<f64>,
+    #[var(get = get_r2, no_set)]
+    r2: PhantomVar<f64>,
+}
+
+impl CadaclysmSection {
+    fn wrap(value: bs::Section) -> Gd<CadaclysmSection> {
+        Gd::from_object(CadaclysmSection {
+            value,
+            designation: PhantomVar::default(),
+            kind: PhantomVar::default(),
+            h: PhantomVar::default(),
+            b: PhantomVar::default(),
+            t: PhantomVar::default(),
+            tf: PhantomVar::default(),
+            r1: PhantomVar::default(),
+            r2: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmSection {
+    fn to_string(&self) -> GString {
+        let v = &self.value;
+        gs(format!("Section({}, {}, h={}, b={}, t={}, tf={}, r1={}, r2={})", v.designation, v.kind.name(), v.h, v.b, v.t, v.tf, v.r1, v.r2))
+    }
+}
+
+#[godot_api]
+impl CadaclysmSection {
+    #[func]
+    fn get_designation(&self) -> GString {
+        gs(&self.value.designation)
+    }
+
+    #[func]
+    fn get_kind(&self) -> GString {
+        gs(self.value.kind.name())
+    }
+
+    #[func]
+    fn get_h(&self) -> f64 {
+        self.value.h
+    }
+
+    #[func]
+    fn get_b(&self) -> f64 {
+        self.value.b
+    }
+
+    #[func]
+    fn get_t(&self) -> f64 {
+        self.value.t
+    }
+
+    #[func]
+    fn get_tf(&self) -> f64 {
+        self.value.tf
+    }
+
+    #[func]
+    fn get_r1(&self) -> f64 {
+        self.value.r1
+    }
+
+    #[func]
+    fn get_r2(&self) -> f64 {
+        self.value.r2
+    }
+}
+
+/// One structure member (`CadaclysmWeldment.info`, `members`): its line (`start`, `end`, three
+/// doubles each), its `frame` (z along the member, y the profile's up), its stock `length` (long
+/// point to long point), its end cut `angles` (radians from square, `[start, end]`), its `group`
+/// and the member each end stops on (`rests_on`, `[start, end]`, each an index or `null` for a
+/// mitre or a free end). Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmMember {
+    value: bs::Member,
+    #[var(get = get_start, no_set)]
+    start: PhantomVar<PackedFloat64Array>,
+    #[var(get = get_end, no_set)]
+    end: PhantomVar<PackedFloat64Array>,
+    #[var(get = get_frame, no_set)]
+    frame: PhantomVar<Gd<CadaclysmFrame>>,
+    #[var(get = get_length, no_set)]
+    length: PhantomVar<f64>,
+    #[var(get = get_angles, no_set)]
+    angles: PhantomVar<PackedFloat64Array>,
+    #[var(get = get_group, no_set)]
+    group: PhantomVar<i64>,
+    #[var(get = get_rests_on, no_set)]
+    rests_on: PhantomVar<VarArray>,
+}
+
+impl CadaclysmMember {
+    fn wrap(value: bs::Member) -> Gd<CadaclysmMember> {
+        Gd::from_object(CadaclysmMember {
+            value,
+            start: PhantomVar::default(),
+            end: PhantomVar::default(),
+            frame: PhantomVar::default(),
+            length: PhantomVar::default(),
+            angles: PhantomVar::default(),
+            group: PhantomVar::default(),
+            rests_on: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmMember {
+    fn to_string(&self) -> GString {
+        let v = &self.value;
+        gs(format!("Member(length={}, angles={:?}, group={}, rests_on={:?})", v.length, v.angles, v.group, v.rests_on))
+    }
+}
+
+#[godot_api]
+impl CadaclysmMember {
+    #[func]
+    fn get_start(&self) -> PackedFloat64Array {
+        doubles(&self.value.start)
+    }
+
+    #[func]
+    fn get_end(&self) -> PackedFloat64Array {
+        doubles(&self.value.end)
+    }
+
+    #[func]
+    fn get_frame(&self) -> Gd<CadaclysmFrame> {
+        CadaclysmFrame::wrap(self.value.frame)
+    }
+
+    #[func]
+    fn get_length(&self) -> f64 {
+        self.value.length
+    }
+
+    #[func]
+    fn get_angles(&self) -> PackedFloat64Array {
+        pair_out(self.value.angles)
+    }
+
+    #[func]
+    fn get_group(&self) -> i64 {
+        self.value.group.into()
+    }
+
+    #[func]
+    fn get_rests_on(&self) -> VarArray {
+        let rest = |r: Option<u32>| r.map_or_else(Variant::nil, |i| i64::from(i).to_variant());
+        let (a, b) = self.value.rests_on;
+        let mut out = VarArray::new();
+        out.push(&rest(a));
+        out.push(&rest(b));
+        out
+    }
+}
+
+/// A frame of structure members (`CadaclysmWeldment.create`): a profile swept along lines in
+/// groups (`add`), their joints mitred, butted or trimmed (`trim`), with end caps (`end_cap`),
+/// gussets (`gusset`) and joint welds (`weld`). `close()` frees it, as the last reference going
+/// does; every call after refuses (`weldment: closed`).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmWeldment {
+    weldment: Option<bs::Weldment>,
+}
+
+impl CadaclysmWeldment {
+    fn held(&self) -> Option<&bs::Weldment> {
+        match &self.weldment {
+            Some(w) => Some(w),
+            None => fail("weldment: closed"),
+        }
+    }
+
+    fn held_mut(&mut self) -> Option<&mut bs::Weldment> {
+        match &mut self.weldment {
+            Some(w) => Some(w),
+            None => fail("weldment: closed"),
+        }
+    }
+
+    /// `add`'s lines: `[start, end]` pairs of points, or six numbers a line.
+    fn lines(lines: &AnyArray) -> Option<Vec<([f64; 3], [f64; 3])>> {
+        let mut pairs = Vec::with_capacity(lines.len());
+        for (i, line) in lines.iter_shared().enumerate() {
+            match numbers(&line, true) {
+                Some(v) if v.len() == 6 => pairs.push(([v[0], v[1], v[2]], [v[3], v[4], v[5]])),
+                _ => return fail(format!("weldment_add: lines[{i}]: expected [start, end], two points of three numbers, not {line}")),
+            }
+        }
+        Some(pairs)
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmWeldment {
+    fn to_string(&self) -> GString {
+        match &self.weldment {
+            Some(w) => gs(format!("Weldment({} members)", w.member_count())),
+            None => gs("Weldment(closed)"),
+        }
+    }
+}
+
+#[godot_api]
+impl CadaclysmWeldment {
+    /// An empty frame. `tolerance` `NAN` (the default) is the members' effective one.
+    #[func]
+    fn create(#[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmWeldment>> {
+        ok(bs::Weldment::new(given(tolerance))).map(|w| Gd::from_object(CadaclysmWeldment { weldment: Some(w) }))
+    }
+
+    /// A group of members: `profile` swept along each line of `lines` (an array of
+    /// `[start, end]` pairs of points, `Vector3`s or three numbers each, or six numbers a line),
+    /// the profile's `anchor` point (`"origin"`, `"centre"`, `"bottom_left"`, `"bottom"`,
+    /// `"bottom_right"`, `"left"`, `"right"`, `"top_left"`, `"top"`, `"top_right"` or
+    /// `"centroid"`) moved by `offset` (two numbers; empty for none) laid on the line, turned
+    /// `rotation` radians and mirrored about its y axis if `mirror`, its y towards `up` (three
+    /// numbers; empty for +Z). Two ends meeting take the group's `corner` (`"miter"`, `"butt"` or
+    /// `"square"`); an end inside another member's line is trimmed to it; three or more butt on the
+    /// earliest. Returns the first new member's index; -1 on a failure, with the reason
+    /// (`weldment_add: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn add(
+        &mut self,
+        profile: Gd<CadaclysmProfile>,
+        lines: AnyArray,
+        #[opt(default = "centre")] anchor: GString,
+        #[opt(default = &PackedFloat64Array::new())] offset: PackedFloat64Array,
+        #[opt(default = 0.0)] rotation: f64,
+        #[opt(default = false)] mirror: bool,
+        #[opt(default = &PackedFloat64Array::new())] up: PackedFloat64Array,
+        #[opt(default = "miter")] corner: GString,
+    ) -> i64 {
+        let added = (|| {
+            let pairs = Self::lines(&lines)?;
+            let offset = match offset.as_slice() {
+                [] => [0.0, 0.0],
+                [x, y] => [*x, *y],
+                other => return fail(format!("weldment_add: offset: expected 2 numbers or none, got {}", other.len())),
+            };
+            let options = bs::MemberOptions {
+                anchor: ok(anchor.to_string().parse::<bs::WeldAnchor>())?,
+                offset,
+                rotation,
+                mirror,
+                up: optional_v3(&up, "weldment_add: up")?,
+                corner: ok(corner.to_string().parse::<bs::WeldCorner>())?,
+            };
+            let profile = profile.bind();
+            ok(self.held_mut()?.add(&profile.profile, &pairs, &options))
+        })();
+        added.map_or(-1, i64::from)
+    }
+
+    /// The joint where members `a` and `b` meet, cut as `kind` (`"miter"`, `"butt"`,
+    /// `"trim_to_member"` or `"square"`): `butt` runs `a` through and stops `b` on it,
+    /// `trim_to_member` stops `b` on `a` alone. `false` for members that do not meet, with the
+    /// reason (`weldment_trim: ...`) in `Cadaclysm.last_error()`.
+    #[func]
+    fn trim(&mut self, a: i64, b: i64, #[opt(default = "butt")] kind: GString) -> bool {
+        let trimmed = (|| {
+            let kind = ok(kind.to_string().parse::<bs::WeldTrim>())?;
+            let (a, b) = (index(a, "weldment_trim: a")?, index(b, "weldment_trim: b")?);
+            ok(self.held_mut()?.trim(a, b, kind))
+        })();
+        trimmed.is_some()
+    }
+
+    /// How many members it has; -1 once closed.
+    #[func]
+    fn member_count(&self) -> i64 {
+        self.held().map_or(-1, |w| i64::from(w.member_count()))
+    }
+
+    /// Member `i`'s solid, a new `CadaclysmSolid`; `null` for no such member
+    /// (`weldment_member: ...`).
+    #[func]
+    fn member(&self, i: i64) -> Option<Gd<CadaclysmSolid>> {
+        let i = index(i, "weldment_member: i")?;
+        ok(self.held()?.member(i)).map(CadaclysmSolid::wrap)
+    }
+
+    /// Member `i`'s line, frame, length, end angles, group and rests, a `CadaclysmMember`;
+    /// `null` for no such member (`weldment_member_info: ...`).
+    #[func]
+    fn info(&self, i: i64) -> Option<Gd<CadaclysmMember>> {
+        let i = index(i, "weldment_member_info: i")?;
+        ok(self.held()?.info(i)).map(CadaclysmMember::wrap)
+    }
+
+    /// Every member's `info`, in order.
+    #[func]
+    fn members(&self) -> Array<Gd<CadaclysmMember>> {
+        self.held().and_then(|w| ok(w.members())).unwrap_or_default().into_iter().map(CadaclysmMember::wrap).collect()
+    }
+
+    /// Every member's solid, in order.
+    #[func]
+    fn solids(&self) -> Array<Gd<CadaclysmSolid>> {
+        self.held().and_then(|w| ok(w.solids())).unwrap_or_default().into_iter().map(CadaclysmSolid::wrap).collect()
+    }
+
+    /// A plate of `thickness` closing member `member`'s end `end` (0 start, 1 end), its outline
+    /// the profile's outer loop inset `offset`; outside the end unless `inward`. `null` for a
+    /// mitred or butted end (`weldment_end_cap: ...`).
+    #[func]
+    fn end_cap(
+        &self,
+        member: i64,
+        end: i64,
+        thickness: f64,
+        #[opt(default = 0.0)] offset: f64,
+        #[opt(default = false)] inward: bool,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let (member, end) = (index(member, "weldment_end_cap: member")?, index(end, "weldment_end_cap: end")?);
+        ok(self.held()?.end_cap(member, end, thickness, offset, inward)).map(CadaclysmSolid::wrap)
+    }
+
+    /// A triangular plate of `thickness` in the corner of members `a` and `b`, legs `leg_a`
+    /// along `a` and `leg_b` along `b` from their faces, its inner corner chamfered `chamfer`,
+    /// moved `offset` off the members' common plane. `null` on a failure (`weldment_gusset: ...`).
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn gusset(
+        &self,
+        a: i64,
+        b: i64,
+        leg_a: f64,
+        leg_b: f64,
+        thickness: f64,
+        #[opt(default = 0.0)] chamfer: f64,
+        #[opt(default = 0.0)] offset: f64,
+    ) -> Option<Gd<CadaclysmSolid>> {
+        let (a, b) = (index(a, "weldment_gusset: a")?, index(b, "weldment_gusset: b")?);
+        ok(self.held()?.gusset(a, b, leg_a, leg_b, thickness, chamfer, offset)).map(CadaclysmSolid::wrap)
+    }
+
+    /// The fillet weld of leg `size` all round member `b`'s end where it stops on member `a`: a
+    /// dictionary, `bead` the bead's `CadaclysmSolid` and `length` its length. `null` for `b` not
+    /// resting on `a` (`weldment_weld: ...`).
+    #[func]
+    fn weld(&self, a: i64, b: i64, size: f64) -> Variant {
+        let welded = (|| {
+            let (a, b) = (index(a, "weldment_weld: a")?, index(b, "weldment_weld: b")?);
+            ok(self.held()?.weld(a, b, size))
+        })();
+        welded.map_or_else(Variant::nil, weld_out)
+    }
+
+    /// Whether `close` has freed it.
+    #[func]
+    fn is_closed(&self) -> bool {
+        self.weldment.is_none()
+    }
+
+    /// Free it now; the solids and members already read stay.
+    #[func]
+    fn close(&mut self) {
+        self.weldment = None;
+    }
+}
+
+/// One line of a cut list (`CadaclysmCutList.groups`): the identical `bodies` (indices into the
+/// solids given), their `tag`, the stock `length` along the body's axis, the end cut `angles`
+/// (radians from square, `[low, high]`) and one body's `volume`. Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmCutGroup {
+    value: bs::CutGroup,
+    #[var(get = get_bodies, no_set)]
+    bodies: PhantomVar<PackedInt64Array>,
+    #[var(get = get_tag, no_set)]
+    tag: PhantomVar<GString>,
+    #[var(get = get_length, no_set)]
+    length: PhantomVar<f64>,
+    #[var(get = get_angles, no_set)]
+    angles: PhantomVar<PackedFloat64Array>,
+    #[var(get = get_volume, no_set)]
+    volume: PhantomVar<f64>,
+}
+
+impl CadaclysmCutGroup {
+    fn wrap(value: bs::CutGroup) -> Gd<CadaclysmCutGroup> {
+        Gd::from_object(CadaclysmCutGroup {
+            value,
+            bodies: PhantomVar::default(),
+            tag: PhantomVar::default(),
+            length: PhantomVar::default(),
+            angles: PhantomVar::default(),
+            volume: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmCutGroup {
+    fn to_string(&self) -> GString {
+        let v = &self.value;
+        gs(format!("CutGroup(bodies={:?}, tag={:?}, length={}, angles={:?}, volume={})", v.bodies, v.tag, v.length, v.angles, v.volume))
+    }
+}
+
+#[godot_api]
+impl CadaclysmCutGroup {
+    #[func]
+    fn get_bodies(&self) -> PackedInt64Array {
+        ids_out(&self.value.bodies)
+    }
+
+    #[func]
+    fn get_tag(&self) -> GString {
+        gs(&self.value.tag)
+    }
+
+    #[func]
+    fn get_length(&self) -> f64 {
+        self.value.length
+    }
+
+    #[func]
+    fn get_angles(&self) -> PackedFloat64Array {
+        pair_out(self.value.angles)
+    }
+
+    #[func]
+    fn get_volume(&self) -> f64 {
+        self.value.volume
+    }
+}
+
+/// Bodies grouped where they are the same body up to a rigid motion
+/// (`CadaclysmBlacksmith.cut_list`): the `groups` (`CadaclysmCutGroup`s) and the list as `csv`
+/// (`item,quantity,tag,length,angle1,angle2,volume,bodies`, angles in degrees). Read at once;
+/// immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmCutList {
+    value: bs::CutList,
+    #[var(get = get_groups, no_set)]
+    groups: PhantomVar<Array<Gd<CadaclysmCutGroup>>>,
+    #[var(get = get_csv, no_set)]
+    csv: PhantomVar<GString>,
+}
+
+impl CadaclysmCutList {
+    fn wrap(value: bs::CutList) -> Gd<CadaclysmCutList> {
+        Gd::from_object(CadaclysmCutList { value, groups: PhantomVar::default(), csv: PhantomVar::default() })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmCutList {
+    fn to_string(&self) -> GString {
+        gs(format!("CutList({} groups)", self.value.groups.len()))
+    }
+}
+
+#[godot_api]
+impl CadaclysmCutList {
+    #[func]
+    fn get_groups(&self) -> Array<Gd<CadaclysmCutGroup>> {
+        self.value.groups.iter().cloned().map(CadaclysmCutGroup::wrap).collect()
+    }
+
+    #[func]
+    fn get_csv(&self) -> GString {
+        gs(&self.value.csv)
+    }
+}
+
+// ---- Mechanisms plus: CadaclysmJointCandidate, exploded views
+
+/// An index from the SDK's `Option<u32>` as GDScript reads it: an `int`, or `null` for none.
+fn some_index(i: Option<u32>) -> Variant {
+    i.map_or_else(Variant::nil, |i| i64::from(i).to_variant())
+}
+
+/// A pick of `CadaclysmBlacksmith.infer_joints`: -1 the whole body, else a face index, or an
+/// edge-table index when `edge`.
+fn joint_pick(pick: i64, edge: bool, what: &str) -> Option<Option<bs::JointPick>> {
+    if pick == -1 {
+        return Some(None);
+    }
+    let i = index(pick, what)?;
+    Some(Some(if edge { bs::JointPick::Edge(i) } else { bs::JointPick::Face(i) }))
+}
+
+/// A joint `CadaclysmBlacksmith.infer_joints` proposes: its `kind` (a name
+/// `CadaclysmAssembly.pair` takes), the contact `frame` (a `CadaclysmFrame`, in the coordinates
+/// the two frames placed the solids in; the pair's rest values zero), its `score` in (0, 1]
+/// (higher is likelier), a one-line `reason`, and the faces and edge-table edges of each solid it
+/// rests on (`face_a`, `face_b`, `edge_a`, `edge_b`: an index, or `null` for none). Apply one
+/// with `CadaclysmAssembly.pair_candidate`. Immutable.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmJointCandidate {
+    value: bs::JointCandidate,
+    #[var(get = get_kind, no_set)]
+    kind: PhantomVar<GString>,
+    #[var(get = get_frame, no_set)]
+    frame: PhantomVar<Gd<CadaclysmFrame>>,
+    #[var(get = get_score, no_set)]
+    score: PhantomVar<f64>,
+    #[var(get = get_reason, no_set)]
+    reason: PhantomVar<GString>,
+    #[var(get = get_face_a, no_set)]
+    face_a: PhantomVar<Variant>,
+    #[var(get = get_face_b, no_set)]
+    face_b: PhantomVar<Variant>,
+    #[var(get = get_edge_a, no_set)]
+    edge_a: PhantomVar<Variant>,
+    #[var(get = get_edge_b, no_set)]
+    edge_b: PhantomVar<Variant>,
+}
+
+impl CadaclysmJointCandidate {
+    fn wrap(value: bs::JointCandidate) -> Gd<CadaclysmJointCandidate> {
+        Gd::from_object(CadaclysmJointCandidate {
+            value,
+            kind: PhantomVar::default(),
+            frame: PhantomVar::default(),
+            score: PhantomVar::default(),
+            reason: PhantomVar::default(),
+            face_a: PhantomVar::default(),
+            face_b: PhantomVar::default(),
+            edge_a: PhantomVar::default(),
+            edge_b: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmJointCandidate {
+    fn to_string(&self) -> GString {
+        let v = &self.value;
+        gs(format!("JointCandidate({}, score={}, {:?})", v.kind, v.score, v.reason))
+    }
+}
+
+#[godot_api]
+impl CadaclysmJointCandidate {
+    #[func]
+    fn get_kind(&self) -> GString {
+        gs(&self.value.kind)
+    }
+
+    #[func]
+    fn get_frame(&self) -> Gd<CadaclysmFrame> {
+        CadaclysmFrame::wrap(self.value.frame)
+    }
+
+    #[func]
+    fn get_score(&self) -> f64 {
+        self.value.score
+    }
+
+    #[func]
+    fn get_reason(&self) -> GString {
+        gs(&self.value.reason)
+    }
+
+    #[func]
+    fn get_face_a(&self) -> Variant {
+        some_index(self.value.face_a)
+    }
+
+    #[func]
+    fn get_face_b(&self) -> Variant {
+        some_index(self.value.face_b)
+    }
+
+    #[func]
+    fn get_edge_a(&self) -> Variant {
+        some_index(self.value.edge_a)
+    }
+
+    #[func]
+    fn get_edge_b(&self) -> Variant {
+        some_index(self.value.edge_b)
+    }
+}
+
+// ---- Structure systems: CadaclysmStructureSystem
+
+/// A structure member's laying as GDScript gives it, read into the SDK's options; refused under
+/// `what`'s name for an anchor, offset or up that is not one.
+fn structure_options(
+    what: &str,
+    anchor: &GString,
+    offset: &PackedFloat64Array,
+    rotation: f64,
+    mirror: bool,
+    up: &PackedFloat64Array,
+    tag: &GString,
+) -> Option<bs::StructureOptions> {
+    let offset = match offset.as_slice() {
+        [] => [0.0, 0.0],
+        [x, y] => [*x, *y],
+        other => return fail(format!("{what}: offset: expected 2 numbers or none, got {}", other.len())),
+    };
+    let anchor = match anchor.to_string().parse::<bs::WeldAnchor>() {
+        Ok(a) => a,
+        Err(_) => return fail(format!("{what}: unknown anchor '{anchor}'")),
+    };
+    let tag = tag.to_string();
+    Some(bs::StructureOptions {
+        anchor,
+        offset,
+        rotation,
+        mirror,
+        up: optional_v3(up, &format!("{what}: up"))?,
+        tag: (!tag.is_empty()).then_some(tag),
+    })
+}
+
+/// A plane as `[point, normal]` (two points) or six numbers, refused under `what`'s name.
+fn plane_arg(v: &Variant, what: &str) -> Option<([f64; 3], [f64; 3])> {
+    match numbers(v, true) {
+        Some(w) if w.len() == 6 => Some(([w[0], w[1], w[2]], [w[3], w[4], w[5]])),
+        _ => fail(format!("{what}: a plane is [point, normal] or six numbers, not {v}")),
+    }
+}
+
+/// A structure system (SOLIDWORKS' structure system, `CadaclysmStructureSystem.create`):
+/// straight members laid point to point (`add_points`), where two planes meet between two more
+/// (`add_planes`), along a solid's straight edge (`add_edge`) or a sketch line
+/// (`add_sketch_line`), and a corner table found from where their ends meet -- each corner's trim
+/// rule a record (`corners`, `set_corner`): `"open"`, `"miter"`, `"butt"` with a member on top,
+/// `"square"` or `"end_cap"`. A free end starts open, two ends mitred, three or more butted on
+/// the earliest member and a T butted on the member passing through. Every change rebuilds every
+/// member. The bodies (members, then end caps) give the cut list (`cut_list`). `close()` frees
+/// it, as the last reference going does; every call after refuses (`structure: closed`).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmStructureSystem {
+    system: Option<bs::StructureSystem>,
+}
+
+impl CadaclysmStructureSystem {
+    fn held(&self) -> Option<&bs::StructureSystem> {
+        match &self.system {
+            Some(s) => Some(s),
+            None => fail("structure: closed"),
+        }
+    }
+
+    fn held_mut(&mut self) -> Option<&mut bs::StructureSystem> {
+        match &mut self.system {
+            Some(s) => Some(s),
+            None => fail("structure: closed"),
+        }
+    }
+
+    fn corner_out(c: bs::StructureCorner) -> VarDictionary {
+        let mut members = VarArray::new();
+        for (m, place) in &c.members {
+            let mut pair = VarArray::new();
+            pair.push(&i64::from(*m).to_variant());
+            pair.push(&gs(place.name()).to_variant());
+            members.push(&pair.to_variant());
+        }
+        let cap = match c.cap {
+            None => Variant::nil(),
+            Some((thickness, offset, inward)) => {
+                let mut v = VarArray::new();
+                v.push(&thickness.to_variant());
+                v.push(&offset.to_variant());
+                v.push(&inward.to_variant());
+                v.to_variant()
+            }
+        };
+        dict(&[
+            ("point", doubles(&c.point).to_variant()),
+            ("members", members.to_variant()),
+            ("rule", gs(c.rule.name()).to_variant()),
+            ("top", c.top.map_or_else(Variant::nil, |t| i64::from(t).to_variant())),
+            ("cap", cap),
+        ])
+    }
+
+    fn tag_and_source(&self, i: i64) -> Option<(String, bs::StructureSource)> {
+        let i = index(i, "structure_member_tag: i")?;
+        let s = self.held()?;
+        Some((ok(s.tag(i))?, ok(s.source(i))?))
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmStructureSystem {
+    fn to_string(&self) -> GString {
+        match &self.system {
+            Some(s) => gs(format!("StructureSystem({} members)", s.member_count())),
+            None => gs("StructureSystem(closed)"),
+        }
+    }
+}
+
+#[godot_api]
+impl CadaclysmStructureSystem {
+    /// An empty structure system. `tolerance` is how near member ends must be to meet (`NAN`,
+    /// the default: 1e-6 of the members' extent).
+    #[func]
+    fn create(#[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmStructureSystem>> {
+        ok(bs::StructureSystem::new(given(tolerance))).map(|s| Gd::from_object(CadaclysmStructureSystem { system: Some(s) }))
+    }
+
+    /// A member from `start` to `end` (each a `Vector3` or three numbers): `profile` laid as
+    /// `CadaclysmWeldment.add` lays it -- its `anchor` point (`"centre"`, `"origin"`,
+    /// `"bottom_left"`, ... `"centroid"`) moved by `offset` (two numbers; empty for none), turned
+    /// `rotation` radians, mirrored if `mirror`, its y towards `up` (three numbers; empty for +Z)
+    /// -- tagged `tag` for the cut list. Returns its index; -1 on a failure, with the reason
+    /// (`structure_add_points: ...`) in `Cadaclysm.last_error()`, the system unchanged.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn add_points(
+        &mut self,
+        profile: Gd<CadaclysmProfile>,
+        start: Variant,
+        end: Variant,
+        #[opt(default = "centre")] anchor: GString,
+        #[opt(default = &PackedFloat64Array::new())] offset: PackedFloat64Array,
+        #[opt(default = 0.0)] rotation: f64,
+        #[opt(default = false)] mirror: bool,
+        #[opt(default = &PackedFloat64Array::new())] up: PackedFloat64Array,
+        #[opt(default = "")] tag: GString,
+    ) -> i64 {
+        let what = "structure_add_points";
+        let added = (|| {
+            let (a, b) = (v3(&start, &format!("{what}: start"))?, v3(&end, &format!("{what}: end"))?);
+            let o = structure_options(what, &anchor, &offset, rotation, mirror, &up, &tag)?;
+            let profile = profile.bind();
+            ok(self.held_mut()?.add_points(&profile.profile, a, b, &o))
+        })();
+        added.map_or(-1, i64::from)
+    }
+
+    /// A member along the line where planes `a` and `b` meet, from where it crosses plane
+    /// `start` to where it crosses plane `end`, each plane `[point, normal]` or six numbers; laid
+    /// and tagged as `add_points`. -1 on a failure (`structure_add_planes: ...`), also for two
+    /// parallel planes, an end plane the line runs along and a zero normal.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn add_planes(
+        &mut self,
+        profile: Gd<CadaclysmProfile>,
+        a: Variant,
+        b: Variant,
+        start: Variant,
+        end: Variant,
+        #[opt(default = "centre")] anchor: GString,
+        #[opt(default = &PackedFloat64Array::new())] offset: PackedFloat64Array,
+        #[opt(default = 0.0)] rotation: f64,
+        #[opt(default = false)] mirror: bool,
+        #[opt(default = &PackedFloat64Array::new())] up: PackedFloat64Array,
+        #[opt(default = "")] tag: GString,
+    ) -> i64 {
+        let what = "structure_add_planes";
+        let added = (|| {
+            let (pa, pb) = (plane_arg(&a, &format!("{what}: a"))?, plane_arg(&b, &format!("{what}: b"))?);
+            let (ps, pe) = (plane_arg(&start, &format!("{what}: start"))?, plane_arg(&end, &format!("{what}: end"))?);
+            let o = structure_options(what, &anchor, &offset, rotation, mirror, &up, &tag)?;
+            let profile = profile.bind();
+            ok(self.held_mut()?.add_planes(&profile.profile, pa, pb, ps, pe, &o))
+        })();
+        added.map_or(-1, i64::from)
+    }
+
+    /// A member along `solid`'s straight edge `edge` (an index into its edge table), start to
+    /// end; laid and tagged as `add_points`. -1 on a failure (`structure_add_edge: ...`), also for
+    /// an edge past the count or not straight.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn add_edge(
+        &mut self,
+        profile: Gd<CadaclysmProfile>,
+        solid: Gd<CadaclysmSolid>,
+        edge: i64,
+        #[opt(default = "centre")] anchor: GString,
+        #[opt(default = &PackedFloat64Array::new())] offset: PackedFloat64Array,
+        #[opt(default = 0.0)] rotation: f64,
+        #[opt(default = false)] mirror: bool,
+        #[opt(default = &PackedFloat64Array::new())] up: PackedFloat64Array,
+        #[opt(default = "")] tag: GString,
+    ) -> i64 {
+        let what = "structure_add_edge";
+        let added = (|| {
+            let edge = index(edge, &format!("{what}: edge"))?;
+            let o = structure_options(what, &anchor, &offset, rotation, mirror, &up, &tag)?;
+            let profile = profile.bind();
+            let solid = solid.bind();
+            let s = solid.held()?;
+            ok(self.held_mut()?.add_edge(&profile.profile, s, edge, &o))
+        })();
+        added.map_or(-1, i64::from)
+    }
+
+    /// A member along `sketch`'s line entity `line`, the sketch's plane laid in space by `frame`
+    /// (a `CadaclysmFrame`, a `Transform3D` or 12 numbers; the sketch point `(u, v)` at
+    /// `origin + u x + v y`); laid and tagged as `add_points`. -1 on a failure
+    /// (`structure_add_sketch_line: ...`), also for an entity that is not a line.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn add_sketch_line(
+        &mut self,
+        profile: Gd<CadaclysmProfile>,
+        sketch: Gd<CadaclysmSketch>,
+        line: i64,
+        frame_at: Variant,
+        #[opt(default = "centre")] anchor: GString,
+        #[opt(default = &PackedFloat64Array::new())] offset: PackedFloat64Array,
+        #[opt(default = 0.0)] rotation: f64,
+        #[opt(default = false)] mirror: bool,
+        #[opt(default = &PackedFloat64Array::new())] up: PackedFloat64Array,
+        #[opt(default = "")] tag: GString,
+    ) -> i64 {
+        let what = "structure_add_sketch_line";
+        let added = (|| {
+            let line = index(line, &format!("{what}: line"))?;
+            let f = frame(&frame_at, &format!("{what}: frame"))?;
+            let o = structure_options(what, &anchor, &offset, rotation, mirror, &up, &tag)?;
+            let profile = profile.bind();
+            let sketch = sketch.bind();
+            let Some(sk) = &sketch.sketch else { return fail("sketch: closed") };
+            ok(self.held_mut()?.add_sketch_line(&profile.profile, sk, line, &f, &o))
+        })();
+        added.map_or(-1, i64::from)
+    }
+
+    /// How many members it has; -1 once closed.
+    #[func]
+    fn member_count(&self) -> i64 {
+        self.held().map_or(-1, |s| i64::from(s.member_count()))
+    }
+
+    /// Member `i`'s solid, a new `CadaclysmSolid`; `null` for no such member
+    /// (`structure_member: ...`).
+    #[func]
+    fn member(&self, i: i64) -> Option<Gd<CadaclysmSolid>> {
+        let i = index(i, "structure_member: i")?;
+        ok(self.held()?.member(i)).map(CadaclysmSolid::wrap)
+    }
+
+    /// Member `i`'s line, frame, length, end angles, group (its own index) and rests, a
+    /// `CadaclysmMember` as `CadaclysmWeldment.info` gives; `null` for no such member
+    /// (`structure_member_info: ...`).
+    #[func]
+    fn info(&self, i: i64) -> Option<Gd<CadaclysmMember>> {
+        let i = index(i, "structure_member_info: i")?;
+        ok(self.held()?.info(i)).map(CadaclysmMember::wrap)
+    }
+
+    /// Every member's `info`, in order.
+    #[func]
+    fn members(&self) -> Array<Gd<CadaclysmMember>> {
+        self.held().and_then(|s| ok(s.members())).unwrap_or_default().into_iter().map(CadaclysmMember::wrap).collect()
+    }
+
+    /// Member `i`'s cut-list tag (`""` for none); `""` too on a failure
+    /// (`structure_member_tag: ...`).
+    #[func]
+    fn tag(&self, i: i64) -> GString {
+        self.tag_and_source(i).map_or_else(GString::new, |(t, _)| gs(t))
+    }
+
+    /// How member `i`'s path was given: `"points"`, `"planes"`, `"edge"` or `"sketch_line"`;
+    /// `""` on a failure (`structure_member_tag: ...`).
+    #[func]
+    fn source(&self, i: i64) -> GString {
+        self.tag_and_source(i).map_or_else(GString::new, |(_, s)| gs(s.name()))
+    }
+
+    /// How many corners the table has; -1 once closed.
+    #[func]
+    fn corner_count(&self) -> i64 {
+        self.held().map_or(-1, |s| i64::from(s.corner_count()))
+    }
+
+    /// Corner `i`'s record, a Dictionary: `point` (three doubles), `members` (`[member, place]`
+    /// pairs in member order, `place` `"start"`, `"end"` or `"through"`), `rule` (`"open"`,
+    /// `"miter"`, `"butt"`, `"square"` or `"end_cap"`), `top` (the member on top of a butt, else
+    /// `null`) and `cap` (an end cap's `[thickness, offset, inward]`, else `null`). Corners are
+    /// numbered in the order first met, member by member, start then end. `null` for no such
+    /// corner (`structure_corner: ...`).
+    #[func]
+    fn corner(&self, i: i64) -> Variant {
+        let found = (|| {
+            let i = index(i, "structure_corner: i")?;
+            ok(self.held()?.corner(i))
+        })();
+        found.map_or_else(Variant::nil, |c| Self::corner_out(c).to_variant())
+    }
+
+    /// The corner table: every corner's `corner` record, in order.
+    #[func]
+    fn corners(&self) -> Array<VarDictionary> {
+        self.held().and_then(|s| ok(s.corners())).unwrap_or_default().into_iter().map(Self::corner_out).collect()
+    }
+
+    /// Corner `i`'s `rule` (`"open"`, `"miter"`, `"butt"`, `"square"` or `"end_cap"`): `top` the
+    /// member on top of a butt (-1, the default, for none); `thickness`, `offset` and `inward` an
+    /// end cap's plate (as `CadaclysmWeldment.end_cap`). Rebuilds. `false` for a rule that does
+    /// not fit the corner, with the reason (`structure_set_corner: ...`) in
+    /// `Cadaclysm.last_error()`, the system unchanged.
+    #[func]
+    #[allow(clippy::too_many_arguments)]
+    fn set_corner(
+        &mut self,
+        i: i64,
+        rule: GString,
+        #[opt(default = -1)] top: i64,
+        #[opt(default = 0.0)] thickness: f64,
+        #[opt(default = 0.0)] offset: f64,
+        #[opt(default = false)] inward: bool,
+    ) -> bool {
+        let set = (|| {
+            let i = index(i, "structure_set_corner: i")?;
+            let rule = ok(rule.to_string().parse::<bs::StructureRule>())?;
+            let top = if top < 0 { None } else { Some(index(top, "structure_set_corner: top")?) };
+            ok(self.held_mut()?.set_corner(i, rule, top, thickness, offset, inward))
+        })();
+        set.is_some()
+    }
+
+    /// Every body: the members in order, then the end caps in corner order.
+    #[func]
+    fn bodies(&self) -> Array<Gd<CadaclysmSolid>> {
+        self.held().and_then(|s| ok(s.bodies())).unwrap_or_default().into_iter().map(CadaclysmSolid::wrap).collect()
+    }
+
+    /// The bodies' cut list (as `CadaclysmBlacksmith.cut_list` groups them), each member tagged
+    /// with its tag and each end cap `"end cap"`, a `CadaclysmCutList`. `tolerance` `NAN` (the
+    /// default) is the bodies' effective one. `null` on a failure (`structure_cut_list: ...`).
+    #[func]
+    fn cut_list(&self, #[opt(default = f64::NAN)] tolerance: f64) -> Option<Gd<CadaclysmCutList>> {
+        ok(self.held()?.cut_list(given(tolerance))).map(CadaclysmCutList::wrap)
+    }
+
+    /// Whether `close` has freed it.
+    #[func]
+    fn is_closed(&self) -> bool {
+        self.system.is_none()
+    }
+
+    /// Free it now; the solids, members and records already read stay.
+    #[func]
+    fn close(&mut self) {
+        self.system = None;
+    }
+}
+
+// ---- queries ------------------------------------------------------------------------
+
+/// Which faces, edges or vertices of a solid, as a rule and not a list of indices. Immutable:
+/// every chain method returns a new query, or `null` for an argument it refuses (the reason in
+/// `Cadaclysm.last_error()`).
+///
+/// ```gdscript
+/// var top := solid.faces().planar().facing(Vector3(0, 0, 1)).max(Vector3(0, 0, 1)).one()
+/// var rim := solid.edges().of(solid.faces().planar().facing(Vector3(0, 0, 1))).convex().all()
+/// ```
+///
+/// `solid.faces()`, `solid.edges()` and `solid.vertices()` give a query bound to the solid, so
+/// `all()`, `one()` and `first()` need no argument; `CadaclysmQuery.faces()` (and `edges()`,
+/// `vertices()`) is unbound: end it with `all_on(solid)`, `one_on(solid)` or `first_on(solid)`.
+/// A query given to another solid's verb is resolved on that solid.
+///
+/// `all()` is every index, ascending, and may be empty; `one()` is the single index and fails
+/// for none or several (`query: matched 3 faces: 4, 7, 9`); `first()` is the lowest and fails for
+/// none. A failure is reported with `push_error` and gives -1 (`all()`: an empty array).
+///
+/// Directions are `Vector3`s or three numbers. For `or_`, `and_` and `not_` the branches are
+/// filters: `CadaclysmQuery.filter().planar()` is bare steps with no root. `to_json()` is the
+/// canonical text the library reads, and `CadaclysmQuery.from_json` reads it back.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmQuery {
+    query: bs::Query,
+    /// A `CadaclysmQuery.filter()` chain: bare steps for `not_`, `and_` and `or_`, never run.
+    filter: bool,
+    solid: Option<Gd<CadaclysmSolid>>,
+}
+
+const FILTER_RUN: &str = "query: a filter has no faces, edges or vertices: start from CadaclysmQuery.faces(), .edges() or .vertices()";
+
+impl CadaclysmQuery {
+    fn make(query: bs::Query, filter: bool, solid: Option<Gd<CadaclysmSolid>>) -> Gd<CadaclysmQuery> {
+        Gd::from_object(CadaclysmQuery { query, filter, solid })
+    }
+
+    fn bound(query: bs::Query, solid: Gd<CadaclysmSolid>) -> Gd<CadaclysmQuery> {
+        Self::make(query, false, Some(solid))
+    }
+
+    /// The next query: this one with a step.
+    fn next(&self, step: impl FnOnce(bs::Query) -> bs::Query) -> Option<Gd<CadaclysmQuery>> {
+        Some(Self::make(step(self.query.clone()), self.filter, self.solid.clone()))
+    }
+
+    /// The query another query argument holds.
+    fn sub(q: &Gd<CadaclysmQuery>, what: &str) -> Option<bs::Query> {
+        let q = q.bind();
+        if q.filter {
+            return fail(format!("query: {what}: needs a query of faces, edges or vertices, not a filter"));
+        }
+        Some(q.query.clone())
+    }
+
+    fn branches(list: &VarArray, what: &str) -> Option<Vec<bs::Filter>> {
+        let mut out = Vec::with_capacity(list.len());
+        for item in list.iter_shared() {
+            let Ok(q) = item.try_to::<Gd<CadaclysmQuery>>() else {
+                return fail(format!("query: {what}: a branch is a CadaclysmQuery.filter() chain, not {item}"));
+            };
+            out.push(bs::Filter::from(q.bind().query.clone()));
+        }
+        Some(out)
+    }
+
+    fn compare(what: &str, eq: f64, tol: f64) -> Option<bs::Cmp> {
+        if eq.is_nan() {
+            return fail(format!("query: {what}: needs a number"));
+        }
+        let cmp = bs::Cmp::eq(eq);
+        Some(if tol.is_nan() { cmp } else { cmp.tol(tol) })
+    }
+
+    fn between_bounds(what: &str, lo: f64, hi: f64) -> Option<bs::Cmp> {
+        match (lo.is_nan(), hi.is_nan()) {
+            (true, true) => fail(format!("query: {what}: give a bound: lo, hi or both")),
+            (false, true) => Some(bs::Cmp::at_least(lo)),
+            (true, false) => Some(bs::Cmp::at_most(hi)),
+            (false, false) => Some(bs::Cmp::between(lo, hi)),
+        }
+    }
+
+    fn run(&self, solid: &Gd<CadaclysmSolid>) -> Option<Vec<u32>> {
+        if self.filter {
+            return fail(FILTER_RUN);
+        }
+        let solid = solid.bind();
+        ok(self.query.all(solid.held()?))
+    }
+
+    fn pick(&self, solid: &Gd<CadaclysmSolid>, one: bool) -> i64 {
+        if self.filter {
+            fail::<()>(FILTER_RUN);
+            return -1;
+        }
+        let solid = solid.bind();
+        let Some(held) = solid.held() else { return -1 };
+        let id = if one { ok(self.query.one(held)) } else { ok(self.query.first(held)) };
+        id.map_or(-1, i64::from)
+    }
+
+    fn bound_solid(&self, what: &str) -> Option<Gd<CadaclysmSolid>> {
+        match &self.solid {
+            Some(solid) => Some(solid.clone()),
+            None => fail(format!("query: no solid: this query is not bound; use {what}_on(solid)")),
+        }
+    }
+}
+
+#[godot_api]
+impl CadaclysmQuery {
+    /// Every face of whatever solid the query is run on, before any step: the root of an unbound query.
+    #[func]
+    fn faces() -> Gd<CadaclysmQuery> {
+        Self::make(bs::Query::faces(), false, None)
+    }
+
+    /// The root of an unbound query of edges (the rows of `CadaclysmSolid.edge_rows`).
+    #[func]
+    fn edges() -> Gd<CadaclysmQuery> {
+        Self::make(bs::Query::edges(), false, None)
+    }
+
+    /// The root of an unbound query of vertices.
+    #[func]
+    fn vertices() -> Gd<CadaclysmQuery> {
+        Self::make(bs::Query::vertices(), false, None)
+    }
+
+    /// Bare steps with no root, to chain from for the branches `or_`, `and_` and `not_` take:
+    /// `solid.faces().not_(CadaclysmQuery.filter().planar())`.
+    #[func]
+    fn filter() -> Gd<CadaclysmQuery> {
+        Self::make(bs::Query::faces(), true, None)
+    }
+
+    /// A query from its JSON text. `null` for text that is not JSON or a shape that is not a
+    /// query (the reason names the step's path); the library checks the rest when the query runs.
+    #[func]
+    fn from_json(text: GString) -> Option<Gd<CadaclysmQuery>> {
+        let query = ok(bs::Query::from_json(&text.to_string()))?;
+        Some(Self::make(query, false, None))
+    }
+
+    /// The canonical JSON text: the steps in order, the keys in the spec's order, whole numbers
+    /// without `.0`. Empty for a filter or an argument that is not finite (reported).
+    #[func]
+    fn to_json(&self) -> GString {
+        if self.filter {
+            fail::<()>("query: a filter has no JSON of its own: give it to or_, and_ or not_");
+            return GString::new();
+        }
+        gs(ok(self.query.to_json()).unwrap_or_default())
+    }
+
+    /// `"faces"`, `"edges"` or `"vertices"`.
+    #[func]
+    fn entity(&self) -> GString {
+        gs(self.query.entity().word())
+    }
+
+    /// Keep the faces whose surface kind, or the edges whose curve kind, is `words`: one kind
+    /// (`"plane"`, `"cylinder"`, `"line"`, `"circle"`...) or an array of them.
+    #[func]
+    fn kind(&self, words: Variant) -> Option<Gd<CadaclysmQuery>> {
+        let list: Vec<String> = match words.get_type() {
+            VariantType::STRING | VariantType::STRING_NAME => vec![words.to_string()],
+            VariantType::PACKED_STRING_ARRAY => words.to::<PackedStringArray>().as_slice().iter().map(|w| w.to_string()).collect(),
+            VariantType::ARRAY => {
+                let array = words.try_to::<AnyArray>().ok()?;
+                let mut out = Vec::new();
+                for w in array.iter_shared() {
+                    if !matches!(w.get_type(), VariantType::STRING | VariantType::STRING_NAME) {
+                        return fail(format!("query: kind: a word is a string, not {w}"));
+                    }
+                    out.push(w.to_string());
+                }
+                out
+            }
+            _ => return fail(format!("query: kind: expected a kind or an array of kinds, not {words}")),
+        };
+        let refs: Vec<&str> = list.iter().map(String::as_str).collect();
+        self.next(|q| q.kind(&refs))
+    }
+
+    /// Keep the plane faces.
+    #[func]
+    fn planar(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.planar())
+    }
+
+    /// Keep the cylinder faces.
+    #[func]
+    fn cylindrical(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.cylindrical())
+    }
+
+    /// Keep the cone faces.
+    #[func]
+    fn conical(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.conical())
+    }
+
+    /// Keep the sphere faces.
+    #[func]
+    fn spherical(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.spherical())
+    }
+
+    /// Keep the torus faces.
+    #[func]
+    fn toroidal(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.toroidal())
+    }
+
+    /// Keep the line edges.
+    #[func]
+    fn linear(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.linear())
+    }
+
+    /// Keep the circle edges (and arcs of them).
+    #[func]
+    fn circular(&self) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| q.circular())
+    }
+
+    /// Keep by radius: cylinders, spheres and circles within `tol` of `eq` (`NAN`, the default,
+    /// is the default tolerance).
+    #[func]
+    fn radius(&self, eq: f64, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let cmp = Self::compare("radius", eq, tol)?;
+        self.next(|q| q.radius(cmp))
+    }
+
+    /// Keep by radius between `lo` and `hi`, inclusive; `NAN` leaves that side open.
+    #[func]
+    fn radius_between(&self, lo: f64, hi: f64) -> Option<Gd<CadaclysmQuery>> {
+        let cmp = Self::between_bounds("radius", lo, hi)?;
+        self.next(|q| q.radius(cmp))
+    }
+
+    /// Keep faces by exact area, within `tol` of `eq`.
+    #[func]
+    fn area(&self, eq: f64, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let cmp = Self::compare("area", eq, tol)?;
+        self.next(|q| q.area(cmp))
+    }
+
+    /// Keep faces by exact area between `lo` and `hi`; `NAN` leaves that side open.
+    #[func]
+    fn area_between(&self, lo: f64, hi: f64) -> Option<Gd<CadaclysmQuery>> {
+        let cmp = Self::between_bounds("area", lo, hi)?;
+        self.next(|q| q.area(cmp))
+    }
+
+    /// Keep edges by exact length, within `tol` of `eq`.
+    #[func]
+    fn length(&self, eq: f64, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let cmp = Self::compare("length", eq, tol)?;
+        self.next(|q| q.length(cmp))
+    }
+
+    /// Keep edges by exact length between `lo` and `hi`; `NAN` leaves that side open.
+    #[func]
+    fn length_between(&self, lo: f64, hi: f64) -> Option<Gd<CadaclysmQuery>> {
+        let cmp = Self::between_bounds("length", lo, hi)?;
+        self.next(|q| q.length(cmp))
+    }
+
+    /// Keep the planar faces whose outward normal points along `dir`, within `angle` radians
+    /// (`NAN`, the default, is the solid's own).
+    #[func]
+    fn facing(&self, dir: Variant, #[opt(default = f64::NAN)] angle: f64) -> Option<Gd<CadaclysmQuery>> {
+        let dir = query_v3(&dir, "query facing: dir")?;
+        self.next(|q| if angle.is_nan() { q.facing(dir) } else { q.facing_within(dir, angle) })
+    }
+
+    /// Keep the entities parallel to `dir`: the vertical walls of a part are `parallel(Z)`.
+    #[func]
+    fn parallel(&self, dir: Variant, #[opt(default = f64::NAN)] angle: f64) -> Option<Gd<CadaclysmQuery>> {
+        let dir = query_v3(&dir, "query parallel: dir")?;
+        self.next(|q| if angle.is_nan() { q.parallel(dir) } else { q.parallel_within(dir, angle) })
+    }
+
+    /// Keep the entities perpendicular to `dir`: the horizontal planes are `perpendicular(Z)`.
+    #[func]
+    fn perpendicular(&self, dir: Variant, #[opt(default = f64::NAN)] angle: f64) -> Option<Gd<CadaclysmQuery>> {
+        let dir = query_v3(&dir, "query perpendicular: dir")?;
+        self.next(|q| if angle.is_nan() { q.perpendicular(dir) } else { q.perpendicular_within(dir, angle) })
+    }
+
+    /// Keep the edges whose faces meet convex, within `angle` radians (`NAN`: the solid's own).
+    #[func]
+    fn convex(&self, #[opt(default = f64::NAN)] angle: f64) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| if angle.is_nan() { q.convex() } else { q.convex_within(angle) })
+    }
+
+    /// Keep the edges whose faces meet concave.
+    #[func]
+    fn concave(&self, #[opt(default = f64::NAN)] angle: f64) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| if angle.is_nan() { q.concave() } else { q.concave_within(angle) })
+    }
+
+    /// Keep the edges whose faces meet smoothly.
+    #[func]
+    fn smooth(&self, #[opt(default = f64::NAN)] angle: f64) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| if angle.is_nan() { q.smooth() } else { q.smooth_within(angle) })
+    }
+
+    /// Keep the entities incident to some entity of `q` (a query of another kind).
+    #[func]
+    fn of(&self, q: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let sub = Self::sub(&q, "of")?;
+        self.next(|query| query.of(sub))
+    }
+
+    /// Keep the entities that share a boundary with some entity of `q` (the same kind) and are
+    /// not in it.
+    #[func]
+    fn adjacent(&self, q: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let sub = Self::sub(&q, "adjacent")?;
+        self.next(|query| query.adjacent(sub))
+    }
+
+    /// Keep the entities on a shell of a kind -- `"outer"`, `"void"` or `"open"` -- or on one shell
+    /// by its number (an int, an index into `shells()`): faces, edges and vertices.
+    #[func]
+    fn shell(&self, pick: Variant) -> Option<Gd<CadaclysmQuery>> {
+        let pick = match pick.get_type() {
+            VariantType::STRING | VariantType::STRING_NAME => match pick.to_string().as_str() {
+                "outer" => bs::ShellPick::Outer,
+                "void" => bs::ShellPick::Void,
+                "open" => bs::ShellPick::Open,
+                other => return fail(format!("query: shell: `{other}` is not a shell kind (outer, void, open)")),
+            },
+            VariantType::INT => bs::ShellPick::Index(index(pick.to::<i64>(), "query shell: shell number")?),
+            _ => return fail("query: shell: must be a shell kind (outer, void, open) or a shell number"),
+        };
+        self.next(|query| query.shell(pick))
+    }
+
+    /// Keep the edges (vertices) on the outer loops of the faces of `q`, a query of faces.
+    #[func]
+    fn outer_loop(&self, q: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let sub = Self::sub(&q, "outer_loop")?;
+        self.next(|query| query.outer_loop(sub))
+    }
+
+    /// Keep the edges (vertices) on the hole loops of the faces of `q`, a query of faces.
+    #[func]
+    fn inner_loops(&self, q: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let sub = Self::sub(&q, "inner_loops")?;
+        self.next(|query| query.inner_loops(sub))
+    }
+
+    /// Keep the faces that cap a sweep -- the building extrude's or partial revolve's `"start"`
+    /// or `"end"` cap, or `"any"` of them.
+    #[func]
+    fn cap(&self, which: GString) -> Option<Gd<CadaclysmQuery>> {
+        let which = match which.to_string().as_str() {
+            "start" => bs::CapPick::Start,
+            "end" => bs::CapPick::End,
+            "any" => bs::CapPick::Any,
+            other => return fail(format!("query: cap: `{other}` is not a cap (start, end, any)")),
+        };
+        self.next(|query| query.cap(which))
+    }
+
+    /// Keep the entities within `radius` (not negative) of the point `to` (a `Vector3` or three
+    /// numbers).
+    #[func]
+    fn within(&self, to: Variant, radius: f64) -> Option<Gd<CadaclysmQuery>> {
+        let to = query_v3(&to, "query within: to")?;
+        self.next(|q| q.within(to, radius))
+    }
+
+    /// Keep the entities through the point `p`: `within(p, 0)`.
+    #[func]
+    fn contains_point(&self, p: Variant) -> Option<Gd<CadaclysmQuery>> {
+        let p = query_v3(&p, "query contains_point: point")?;
+        self.next(|q| q.contains_point(p))
+    }
+
+    /// Keep the entities the infinite line through `origin` along `dir` crosses or touches,
+    /// within `tol` (`NAN`, the default: the library's).
+    #[func]
+    fn intersects_line(&self, origin: Variant, dir: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let (o, d) = (query_v3(&origin, "query intersects_line: origin")?, query_v3(&dir, "query intersects_line: dir")?);
+        self.next(|q| if tol.is_nan() { q.intersects_line(o, d) } else { q.intersects_line_within(o, d, tol) })
+    }
+
+    /// Keep the entities coaxial with the line through `origin` along `dir`: cylinders, cones,
+    /// tori, spheres and revolutions about it, circles round it, vertices on it.
+    #[func]
+    fn on_axis(&self, origin: Variant, dir: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let (o, d) = (query_v3(&origin, "query on_axis: origin")?, query_v3(&dir, "query on_axis: dir")?);
+        self.next(|q| if tol.is_nan() { q.on_axis(o, d) } else { q.on_axis_within(o, d, tol) })
+    }
+
+    /// Keep the entities the plane through `origin` square to `normal` crosses or touches.
+    #[func]
+    fn intersects_plane(&self, origin: Variant, normal: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let (o, n) = (query_v3(&origin, "query intersects_plane: origin")?, query_v3(&normal, "query intersects_plane: normal")?);
+        self.next(|q| if tol.is_nan() { q.intersects_plane(o, n) } else { q.intersects_plane_within(o, n, tol) })
+    }
+
+    /// Keep the entities lying in the plane through `origin` square to `normal`.
+    #[func]
+    fn on_plane(&self, origin: Variant, normal: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let (o, n) = (query_v3(&origin, "query on_plane: origin")?, query_v3(&normal, "query on_plane: normal")?);
+        self.next(|q| if tol.is_nan() { q.on_plane(o, n) } else { q.on_plane_within(o, n, tol) })
+    }
+
+    /// Keep the entities wholly on the side of the plane its `normal` points to (touching it
+    /// allowed).
+    #[func]
+    fn in_front_of(&self, origin: Variant, normal: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let (o, n) = (query_v3(&origin, "query in_front_of: origin")?, query_v3(&normal, "query in_front_of: normal")?);
+        self.next(|q| if tol.is_nan() { q.in_front_of(o, n) } else { q.in_front_of_within(o, n, tol) })
+    }
+
+    /// Keep the entities on the same surface (curve, point) as an entity of `q`, a query of the
+    /// same kind.
+    #[func]
+    fn matching(&self, q: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let sub = Self::sub(&q, "matching")?;
+        self.next(|query| query.matching(sub))
+    }
+
+    /// Keep the entities holding an attribute under `key`, whatever its value.
+    #[func]
+    fn has_attribute(&self, key: GString) -> Option<Gd<CadaclysmQuery>> {
+        let key = key.to_string();
+        self.next(|q| q.has_attribute(&key))
+    }
+
+    /// Keep the entities whose attribute `key` equals `value` -- text, a number, `{"point": p}`
+    /// or `{"vector": v}`, as `CadaclysmSolid.with_attribute` takes it (a point and a vector
+    /// compare alike by their coordinates).
+    #[func]
+    fn has_attribute_value(&self, key: GString, value: Variant) -> Option<Gd<CadaclysmQuery>> {
+        let value = attribute_value_arg(&value, "query has_attribute")?;
+        let key = key.to_string();
+        self.next(|q| q.has_attribute_value(&key, value))
+    }
+
+    /// Keep the entities whose attribute `key`'s text form matches the glob `pattern` (`*` any
+    /// run, `?` any one character).
+    #[func]
+    fn has_attribute_matching(&self, key: GString, pattern: GString) -> Option<Gd<CadaclysmQuery>> {
+        let (key, pattern) = (key.to_string(), pattern.to_string());
+        self.next(|q| q.has_attribute_matching(&key, &pattern))
+    }
+
+    /// Keep the edges with one face in `a` and another in `b` (queries of faces).
+    #[func]
+    fn between(&self, a: Gd<CadaclysmQuery>, b: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let (a, b) = (Self::sub(&a, "between")?, Self::sub(&b, "between")?);
+        self.next(|query| query.between(a, b))
+    }
+
+    /// Keep the entity a recorded reference finds: what `face_ref` (8 numbers), `edge_ref` (15) or
+    /// `vertex_ref` (3) returns, for a query of the same kind.
+    #[func(rename = ref)]
+    fn ref_(&self, reference: Variant) -> Option<Gd<CadaclysmQuery>> {
+        let numbers = numbers(&reference, false)?;
+        self.next(|q| q.ref_(&numbers))
+    }
+
+    /// Keep what is left when the filter `f` (a `CadaclysmQuery.filter()` chain) is taken away.
+    #[func]
+    fn not_(&self, f: Gd<CadaclysmQuery>) -> Option<Gd<CadaclysmQuery>> {
+        let f = bs::Filter::from(f.bind().query.clone());
+        self.next(|q| q.not(f))
+    }
+
+    /// Keep what every filter of `filters` (an array of `CadaclysmQuery.filter()` chains) keeps.
+    #[func]
+    fn and_(&self, filters: VarArray) -> Option<Gd<CadaclysmQuery>> {
+        let fs = Self::branches(&filters, "and_")?;
+        self.next(|q| q.and(fs))
+    }
+
+    /// Keep what any filter of `filters` keeps: `faces().or_([filter().planar(), filter().cylindrical()])`.
+    #[func]
+    fn or_(&self, filters: VarArray) -> Option<Gd<CadaclysmQuery>> {
+        let fs = Self::branches(&filters, "or_")?;
+        self.next(|q| q.or(fs))
+    }
+
+    /// Keep the entities whose centroid is furthest along `dir`, with every entity within `tol`
+    /// of the best (`NAN`, the default: a tolerance of the solid's size).
+    #[func]
+    fn max(&self, dir: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let dir = query_v3(&dir, "query max: dir")?;
+        self.next(|q| if tol.is_nan() { q.max(dir) } else { q.max_within(dir, tol) })
+    }
+
+    /// Keep the entities whose centroid is furthest against `dir`.
+    #[func]
+    fn min(&self, dir: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let dir = query_v3(&dir, "query min: dir")?;
+        self.next(|q| if tol.is_nan() { q.min(dir) } else { q.min_within(dir, tol) })
+    }
+
+    /// Keep the largest faces or edges, ties within `tol` included.
+    #[func]
+    fn largest(&self, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| if tol.is_nan() { q.largest() } else { q.largest_within(tol) })
+    }
+
+    /// Keep the smallest faces or edges, ties within `tol` included.
+    #[func]
+    fn smallest(&self, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        self.next(|q| if tol.is_nan() { q.smallest() } else { q.smallest_within(tol) })
+    }
+
+    /// Keep the entities nearest to `point`, ties within `tol` included.
+    #[func]
+    fn nearest(&self, point: Variant, #[opt(default = f64::NAN)] tol: f64) -> Option<Gd<CadaclysmQuery>> {
+        let point = query_v3(&point, "query nearest: point")?;
+        self.next(|q| if tol.is_nan() { q.nearest(point) } else { q.nearest_within(point, tol) })
+    }
+
+    /// Every index the query picks on the solid it is bound to, ascending (maybe none). Empty,
+    /// with the reason reported, for a query that is not bound or a refusal.
+    #[func]
+    fn all(&self) -> PackedInt64Array {
+        let Some(solid) = self.bound_solid("all") else { return PackedInt64Array::new() };
+        self.all_on(solid)
+    }
+
+    /// `all`, on `solid`.
+    #[func]
+    fn all_on(&self, solid: Gd<CadaclysmSolid>) -> PackedInt64Array {
+        let ids: Vec<i64> = self.run(&solid).unwrap_or_default().into_iter().map(i64::from).collect();
+        PackedInt64Array::from(ids.as_slice())
+    }
+
+    /// The single index the query picks on the solid it is bound to; -1 (reported) for none,
+    /// several, or a query that is not bound.
+    #[func]
+    fn one(&self) -> i64 {
+        self.bound_solid("one").map_or(-1, |solid| self.pick(&solid, true))
+    }
+
+    /// `one`, on `solid`.
+    #[func]
+    fn one_on(&self, solid: Gd<CadaclysmSolid>) -> i64 {
+        self.pick(&solid, true)
+    }
+
+    /// The lowest index the query picks on the solid it is bound to; -1 (reported) for none or a
+    /// query that is not bound.
+    #[func]
+    fn first(&self) -> i64 {
+        self.bound_solid("first").map_or(-1, |solid| self.pick(&solid, false))
+    }
+
+    /// `first`, on `solid`.
+    #[func]
+    fn first_on(&self, solid: Gd<CadaclysmSolid>) -> i64 {
+        self.pick(&solid, false)
+    }
+}
+
+#[godot_api]
+impl IRefCounted for CadaclysmQuery {
+    fn to_string(&self) -> GString {
+        gs(format!("Query({})", self.query.to_json().unwrap_or_else(|e| e.to_string())))
     }
 }

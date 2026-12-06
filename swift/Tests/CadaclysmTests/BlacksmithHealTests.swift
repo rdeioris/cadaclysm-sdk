@@ -101,7 +101,7 @@ final class BlacksmithHealTests: XCTestCase {
         XCTAssertEqual([report.nonmanifoldBefore, report.nonmanifoldAfter], [0, 0])
         XCTAssertTrue(close(report.tolerance, try box.health().tolerance, rel: 1e-12))
         XCTAssertEqual(report.moved, 0)
-        XCTAssertEqual(try healed.faces, 6)
+        XCTAssertEqual(try healed.faceCount, 6)
         let mass: Mass = try healed.mass()
         XCTAssertEqual(mass.volume, 1000, accuracy: 1e-6)
         XCTAssertEqual(try box.heal(tolerance: 0.5).1.tolerance, 0.5)

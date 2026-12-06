@@ -119,6 +119,18 @@ final class BlacksmithPolygonSetTests: XCTestCase {
         let volume = mass.volume
         XCTAssertTrue(approx(volume, try walls.area * 2.5), "\(volume)")
         XCTAssertTrue(try PolygonSet().toProfiles().isEmpty)
+        // A stadium (a polyline buffered with round ends) has its arcs found again: one cylinder
+        // face per end instead of a wall a side. 0 is straight sides, a negative tolerance is refused.
+        let stadium = try PolygonSet.bufferPolyline([SIMD2(0, 0), SIMD2(10, 0)], 0.5, quadSegs: 8)
+        func stadiumFaces(_ tol: Double) throws -> Int {
+            try Solid.extrude(try stadium.toProfiles(arcTolerance: tol)[0], try Frame.xy(), 1).faceCount
+        }
+        let straightFaces = try stadiumFaces(0)
+        XCTAssertEqual(try stadiumFaces(1e-6), 6)
+        XCTAssertLessThan(try stadiumFaces(1e-6), straightFaces)
+        XCTAssertEqual(try stadium.toProfiles().count, 1)
+        let arcsRefusal = refusal { _ = try stadium.toProfiles(arcTolerance: -1) }
+        XCTAssertTrue(arcsRefusal?.hasPrefix("polygon_set_profiles_arcs: ") ?? false, arcsRefusal ?? "no refusal")
         let message = refusal { _ = try PolygonSet.fromProfile(washer, -1) }
         XCTAssertTrue(message?.contains("profile_polygon_set: tolerance") ?? false, message ?? "no refusal")
     }

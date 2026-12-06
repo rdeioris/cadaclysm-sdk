@@ -1,4 +1,3 @@
-'use strict';
 // The smallest complete use of both modules, and the verdict on a shipped
 // library: the release pipeline runs this against every library it ships, and
 // the SDK carries it in `samples/`. The exit code is the result -- anything
@@ -10,26 +9,31 @@
 // directory, as the Java and Go smokes do. `license` -- CADACLYSM_LICENSE /
 // cadaclysm.lic as the libraries look for it otherwise -- is loaded into
 // both modules.
-const path = require('node:path');
-const fs = require('node:fs');
-const os = require('node:os');
+import path from 'node:path';
+import fs from 'node:fs';
+import os from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 /** The wrapper `name` beside this file (`node/`), beside a sibling `node/` (the SDK's `samples/`), or installed. */
-function load(name) {
+async function wrapper(name) {
   const tried = [];
-  for (const candidate of [path.join(__dirname, name), path.join(__dirname, '..', 'node', name), name === 'cadaclysm' ? 'cadaclysm' : 'cadaclysm/blacksmith']) {
-    try { return require(candidate); } catch (e) {
+  const files = [path.join(__dirname, `${name}.js`), path.join(__dirname, '..', 'node', `${name}.js`)];
+  for (const candidate of [...files, name === 'cadaclysm' ? 'cadaclysm' : 'cadaclysm/blacksmith']) {
+    const specifier = files.includes(candidate) ? pathToFileURL(candidate).href : candidate;
+    try { return await import(specifier); } catch (e) {
       // Only *this* module missing moves on; a wrapper found but failing to
-      // load (koffi not installed, say) is the real news.
-      if (e.code !== 'MODULE_NOT_FOUND' || !e.message.split('\n')[0].includes(candidate)) throw e;
+      // load is the real news.
+      if (e.code !== 'ERR_MODULE_NOT_FOUND' || !(e.message.includes(candidate) || e.message.includes(specifier))) throw e;
       tried.push(candidate);
     }
   }
   throw new Error(`${name} not found; tried ${tried.join(', ')}`);
 }
 
-const cad = load('cadaclysm');
-const bs = load('cadaclysm_blacksmith');
+const cad = await wrapper('cadaclysm');
+const bs = await wrapper('cadaclysm_blacksmith');
 
 const fmt = (v) => Array.from(v, (x) => Number(x.toFixed(4))).join(', ');
 
@@ -57,9 +61,11 @@ function femCheck(mesh, what) {
   return nodes.length / 3;
 }
 
-function main() {
+async function main() {
   const sample = process.argv[2] || 'samples/cube.scad';
   const licensePath = process.argv[3];
+  await cad.load();
+  // Each library's own license(), which throws on a refused license: a bad one fails the smoke.
   if (licensePath) { cad.license(licensePath); bs.license(licensePath); }
   console.log(`cadaclysm ${cad.version()} built ${cad.buildDate()}`);
   console.log(`license: ${cad.licenseInfo() ?? 'none'}`);
@@ -99,8 +105,8 @@ function main() {
   // The builder: an exact B-rep solid, its faces and its box.
   const box = bs.Solid.cuboid(10, 20, 30);
   const [lo, hi] = box.bounds;
-  console.log(`cuboid: ${box.faces} faces, bounds min=(${fmt(lo)}) max=(${fmt(hi)})`);
-  if (box.faces !== 6) throw new Error(`a cuboid has 6 faces, not ${box.faces}`);
+  console.log(`cuboid: ${box.faceCount} faces, bounds min=(${fmt(lo)}) max=(${fmt(hi)})`);
+  if (box.faceCount !== 6) throw new Error(`a cuboid has 6 faces, not ${box.faceCount}`);
 
   // The kernel's own solver mesh, and the placement asymmetry: **twelve** numbers
   // here where the reader's `femMesh` takes sixteen column-major. A quarter turn
@@ -133,7 +139,7 @@ function main() {
     if (!fs.readFileSync(rhinoPath).equals(rhino)) throw new Error('3dm: the file is not the bytes');
     const brick = (s, what) => {
       const volume = s.mass().volume;
-      if (s.faces !== 6 || Math.abs(volume - 6000) > 6e-6) throw new Error(`3dm: ${what} reads back as ${s.faces} faces, volume ${volume}`);
+      if (s.faceCount !== 6 || Math.abs(volume - 6000) > 6e-6) throw new Error(`3dm: ${what} reads back as ${s.faceCount} faces, volume ${volume}`);
     };
     const back = bs.Solid.openAll(rhinoPath);
     if (back.length !== 1) throw new Error(`3dm: the file reads back as ${back.length} solids`);
@@ -169,7 +175,7 @@ function main() {
   // absolute 0.01 and one degree; a boolean given a null tolerance works at the inputs'
   // effective one, declares nothing for built primitives, and is the explicit-effective boolean.
   const hole2 = path.join(path.dirname(path.dirname(path.resolve(sample))), 'hole2.3dm');
-  if (require('node:fs').existsSync(hole2)) {
+  if (fs.existsSync(hole2)) {
     const declared = cad.open(hole2);
     try {
       const t = declared.tolerances;
@@ -199,4 +205,4 @@ function main() {
   console.log(`tolerances: effective ${at}, an unset cut is the explicit one`);
 }
 
-try { main(); } catch (e) { console.error(e.message); process.exit(1); }
+try { await main(); } catch (e) { console.error(e.message); process.exit(1); }

@@ -10,7 +10,7 @@
 // table rigged (windows forced offscreen, run faked) the void calls' refusals, show()/view()'s
 // titles, up axes and camera, and run()'s camera Y up; an item removed; a scene posed and back at rest, an empty pose refused, a nested node with its
 // siblings hidden, Scene::close releasing what shows it (and refused while another thread's
-// view shows it); and a closed view's refusals; 1.22's snapping (rigged: the kinds' bits, the answer whole, the work plane; on the GPU: the square's corner); 1.27's animations (rigged: each binding's target, item and node, the ghosts' NULL and empty arrays; on the GPU: a turntable played, seeked and removed, the binding refusals, an item hidden and shown, ghosts set and cleared, one timeline event under the testing hook); 1.30's picking and snapping (rigged: the kinds' and hit kinds' numbers, pick_rect's count rule, none as NULL, the refusals, the event tail, the guide cap; on the GPU: the P3 scene's sweeps, events, rectangle, labelled point and angle lock); 1.31's clip planes (on the GPU: the slots round trip, the library's refusals, clearing); 1.32's clip sets (on the GPU: the outline round trip, an outline width refused, the mode pair, viewport 0's own plane, inherit dropping it). The terminal half skips without
+// view shows it); and a closed view's refusals; 1.22's snapping (rigged: the kinds' bits, the answer whole, the work plane; on the GPU: the square's corner); 1.27's animations (rigged: each binding's target, item and node, the ghosts' NULL and empty arrays; on the GPU: a turntable played, seeked and removed, the binding refusals, an item hidden and shown, ghosts set and cleared, one timeline event under the testing hook); 1.30's picking and snapping (rigged: the kinds' and hit kinds' numbers, pick_rect's count rule, none as NULL, the refusals, the event tail, the guide cap; on the GPU: the P3 scene's sweeps, events, rectangle, labelled point and angle lock); 1.31's clip planes (on the GPU: the slots round trip, the library's refusals, clearing); 1.32's clip sets (on the GPU: the outline round trip, an outline width refused, the mode pair, viewport 0's own plane, inherit dropping it); 1.35's PMI (rigged: the count, NULL colours, pmi_at's segment and answer, clearing as PMI_NONE, the refusals; on the GPU: pmi-block.stp's 3 items drawn, lit, refused past the last, hidden). The terminal half skips without
 // cadaclysm_terminal unless CADACLYSM_REQUIRE_TERMINAL=1; the GPU half without cadaclysm_view
 // or an adapter unless CADACLYSM_REQUIRE_WGPU is set.
 //
@@ -237,6 +237,246 @@ std::uint32_t show_points(CadaclysmView*, const float* p, std::uint32_t n, const
     return 17;
 }
 }  // namespace points
+
+// ---- view ABI 1.36's show_nurbs and show_profiles, on the stand-in's table: what the library is handed ----
+
+namespace nurbsspy {
+int view_stand_in;  // the stand-in view's address
+CadaclysmView* create(const CadaclysmViewWindow*, const CadaclysmViewOptions*) {
+    return reinterpret_cast<CadaclysmView*>(&view_stand_in);
+}
+bool parse_colour(const char* text, float* rgb) {
+    if (std::string(text) != "red") return false;
+    rgb[0] = 1;
+    rgb[1] = 0;
+    rgb[2] = 0;
+    return true;
+}
+int nurbs_calls = 0, profile_calls = 0;
+std::vector<std::uint32_t> degrees, counts, segments, profile_counts;
+std::vector<double> controls, knots, beziers;
+bool rgb_null = true;
+std::array<float, 3> rgb{};
+std::uint32_t show_nurbs(CadaclysmView*, const std::uint32_t* d, const std::uint32_t* c, std::uint32_t n, const double* cp,
+                         const double* k, const float* col) {
+    ++nurbs_calls;
+    degrees.assign(d, d + n);
+    counts.assign(c, c + n);
+    std::size_t points = 0, knot_count = 0;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        points += c[i];
+        knot_count += c[i] + d[i] + 1;
+    }
+    controls.assign(cp, cp + 4 * points);
+    knots.assign(k, k + knot_count);
+    rgb_null = col == nullptr;
+    rgb = col ? std::array<float, 3>{col[0], col[1], col[2]} : std::array<float, 3>{};
+    return 21;
+}
+std::uint32_t show_profiles(CadaclysmView*, const double* b, std::uint32_t n, const std::uint32_t* s, const std::uint32_t* pc,
+                            std::uint32_t profiles, const float* col) {
+    ++profile_calls;
+    beziers.assign(b, b + 16 * static_cast<std::size_t>(n));
+    segments.assign(s, s + n);
+    profile_counts.assign(pc, pc + profiles);
+    rgb_null = col == nullptr;
+    rgb = col ? std::array<float, 3>{col[0], col[1], col[2]} : std::array<float, 3>{};
+    return 22;
+}
+}  // namespace nurbsspy
+
+// show_nurbs: one curve and a list of two each reach the library as the curves say (degree,
+// counts, x y z w control points, knots), the colour passes through, an empty list is refused
+// before the library; show_profiles hands over the Beziers, their segments and each profile's
+// Bezier count; show(curve) is show_nurbs.
+static void nurbs_case(const cadaclysm::ViewLibrary& stand_in) {
+    CvlTable& t = const_cast<CvlTable&>(cadaclysm::detail::ViewAccess::table(stand_in));
+    const CvlTable saved = t;
+    t.create = &nurbsspy::create;
+    t.parse_colour = &nurbsspy::parse_colour;
+    t.show_nurbs = &nurbsspy::show_nurbs;
+    t.show_profiles = &nurbsspy::show_profiles;
+    {
+        auto made = View::offscreen(8, 8);
+        CHECK(made, "a view on the stand-in: %s", refused(made).c_str());
+        auto a = bs::NurbsCurve::make({{0, 0, 0}, {1, 2, 0}, {2, 0, 0}, {3, 1, 1}}, 3, std::vector<double>{1, 2, 1, 1});
+        auto b = bs::NurbsCurve::make({{0, 0, 0}, {1, 1, 0}, {2, 0, 0}}, 2);
+        CHECK(a && b, "the curves");
+        if (made && a && b) {
+            auto one = made->show_nurbs(*a, std::string("red"));
+            CHECK(one && one->id() == 21, "show_nurbs: %s", refused(one).c_str());
+            CHECK(nurbsspy::nurbs_calls == 1 && nurbsspy::degrees == std::vector<std::uint32_t>{3} &&
+                      nurbsspy::counts == std::vector<std::uint32_t>{4},
+                  "one curve's degree and count");
+            CHECK(nurbsspy::controls.size() == 16 && nurbsspy::controls[0] == 0 && nurbsspy::controls[3] == 1 &&
+                      nurbsspy::controls[4] == 1 && nurbsspy::controls[5] == 2 && nurbsspy::controls[7] == 2 &&
+                      nurbsspy::controls[8 + 0] == 2 && nurbsspy::controls[12 + 2] == 1,
+                  "x y z w, the weight from weights()");
+            CHECK(nurbsspy::knots.size() == 8 && nurbsspy::knots[0] == 0 && nurbsspy::knots[7] == 1, "the knots: %zu",
+                  nurbsspy::knots.size());
+            CHECK(!nurbsspy::rgb_null && nurbsspy::rgb == (std::array<float, 3>{1, 0, 0}), "the colour passes through");
+            std::vector<std::reference_wrapper<const bs::NurbsCurve>> two{std::cref(*a), std::cref(*b)};
+            auto both = made->show_nurbs(two);
+            CHECK(both && both->id() == 21, "show_nurbs two: %s", refused(both).c_str());
+            CHECK((nurbsspy::degrees == std::vector<std::uint32_t>{3, 2}) && (nurbsspy::counts == std::vector<std::uint32_t>{4, 3}) &&
+                      nurbsspy::controls.size() == 28 && nurbsspy::knots.size() == 8 + 6 && nurbsspy::rgb_null,
+                  "two curves end to end, no colour is NULL");
+            auto shown = made->show(*b);
+            CHECK(shown && nurbsspy::nurbs_calls == 3 && nurbsspy::degrees == std::vector<std::uint32_t>{2}, "show(curve) is show_nurbs");
+            auto shown_list = made->show(two);
+            CHECK(shown_list && nurbsspy::nurbs_calls == 4 && (nurbsspy::degrees == std::vector<std::uint32_t>{3, 2}), "show(list of curves) is show_nurbs");
+            // A curve whose counts disagree is refused with its index, before the library is called.
+            std::optional<cadaclysm::Error> bad_knots = cadaclysm::detail::nurbs_curve_refusal(1, 3, 4, 4, 7);
+            CHECK(bad_knots && bad_knots->message == "show_nurbs: curve 1: 7 knots, not 8 (control points + degree + 1)", "knots: %s",
+                  bad_knots ? bad_knots->message.c_str() : "accepted");
+            std::optional<cadaclysm::Error> bad_weights = cadaclysm::detail::nurbs_curve_refusal(0, 1, 2, 1, 4);
+            CHECK(bad_weights && bad_weights->message == "show_nurbs: curve 0: 1 weights for 2 control points", "weights");
+            std::optional<cadaclysm::Error> no_points = cadaclysm::detail::nurbs_curve_refusal(2, 1, 0, 0, 2);
+            CHECK(no_points && no_points->message == "show_nurbs: curve 2: no control points", "no points");
+            CHECK(!cadaclysm::detail::nurbs_curve_refusal(0, 3, 4, 4, 8), "a well-formed curve is accepted");
+            CHECK(nurbsspy::nurbs_calls == 4, "a refused curve reached the library");
+            auto none = made->show_nurbs(std::vector<std::reference_wrapper<const bs::NurbsCurve>>{});
+            CHECK(!none && refused(none) == "show_nurbs: no curves", "no curves: %s", none ? "accepted" : refused(none).c_str());
+            CHECK(nurbsspy::nurbs_calls == 4, "a refused show_nurbs reached the library");
+            // Profiles: a rectangle (4 segments) and a circle; the segments and counts as the kernel says.
+            auto rect = bs::Profile::rect(4, 2);
+            auto circle = bs::Profile::circle(3);
+            CHECK(rect && circle, "the profiles");
+            if (rect && circle) {
+                auto rb = rect->beziers();
+                auto rs = rect->bezier_segments();
+                auto cb = circle->beziers();
+                auto cs = circle->bezier_segments();
+                CHECK(rb && rs && cb && cs, "the kernel's Beziers and segments");
+                if (rb && rs && cb && cs) {
+                    std::vector<std::reference_wrapper<const bs::Profile>> profiles{std::cref(*rect), std::cref(*circle)};
+                    auto item = made->show_profiles(profiles, std::string("red"));
+                    CHECK(item && item->id() == 22, "show_profiles: %s", refused(item).c_str());
+                    std::vector<std::uint32_t> want_segments = *rs;
+                    want_segments.insert(want_segments.end(), cs->begin(), cs->end());
+                    std::vector<double> want_beziers = *rb;
+                    want_beziers.insert(want_beziers.end(), cb->begin(), cb->end());
+                    CHECK(nurbsspy::segments == want_segments && nurbsspy::beziers == want_beziers &&
+                              nurbsspy::profile_counts ==
+                                  (std::vector<std::uint32_t>{static_cast<std::uint32_t>(rs->size()), static_cast<std::uint32_t>(cs->size())}),
+                          "show_profiles hands over the Beziers, their segments and the per-profile counts");
+                    CHECK(!nurbsspy::rgb_null && nurbsspy::rgb == (std::array<float, 3>{1, 0, 0}), "the profiles' colour");
+                }
+            }
+        }
+        if (made) CHECK(made->close(), "close the stand-in's view");
+    }
+    t = saved;
+}
+
+// ---- view ABI 1.37's item list and grid style, on the stand-in's table ----
+
+namespace itemsspy {
+int view_stand_in;
+CadaclysmView* create(const CadaclysmViewWindow*, const CadaclysmViewOptions*) {
+    return reinterpret_cast<CadaclysmView*>(&view_stand_in);
+}
+std::vector<std::uint32_t> live;
+int grow_once = 0;  // item_count answers one fewer than the list, once: the list grew in between
+const char* said = nullptr;
+const char* last_error() { return said; }
+std::uint32_t item_count(const CadaclysmView*) {
+    std::uint32_t n = static_cast<std::uint32_t>(live.size());
+    if (grow_once > 0) {
+        --grow_once;
+        return n - 1;
+    }
+    return n;
+}
+std::uint32_t items(const CadaclysmView*, std::uint32_t* out, std::uint32_t capacity) {
+    for (std::uint32_t k = 0; k < capacity && k < live.size(); ++k) out[k] = live[k];
+    return static_cast<std::uint32_t>(live.size());
+}
+std::uint32_t next_id = 10;
+std::uint32_t show_lines(CadaclysmView*, const float*, std::uint32_t, const float*) {
+    live.push_back(next_id);
+    return next_id++;
+}
+bool remove(CadaclysmView*, std::uint32_t id) {
+    live.erase(std::remove(live.begin(), live.end(), id), live.end());
+    return true;
+}
+int grid_calls = 0;
+std::uint32_t g_axes = 9, g_fit = 9;
+double g_step = -9, g_extent = -9;
+bool set_grid_style(CadaclysmView*, std::uint32_t axes, double step, double extent, std::uint32_t fit) {
+    ++grid_calls;
+    g_axes = axes;
+    g_step = step;
+    g_extent = extent;
+    g_fit = fit;
+    if (step < 0) {
+        said = "cadaclysm_view_set_grid_style: step is negative";
+        return false;
+    }
+    said = nullptr;
+    return true;
+}
+}  // namespace itemsspy
+
+// item_count and items: three shown, one removed -> two, the live ones in order, each an Item of its id; a
+// list that grew between the count and the list is read again; set_grid hands the library its four values
+// (nullopt is 0, the fit by name), an unknown fit is refused before the library, a negative step is the
+// library's refusal.
+static void items_case(const cadaclysm::ViewLibrary& stand_in) {
+    CvlTable& t = const_cast<CvlTable&>(cadaclysm::detail::ViewAccess::table(stand_in));
+    const CvlTable saved = t;
+    t.create = &itemsspy::create;
+    t.last_error = &itemsspy::last_error;
+    t.item_count = &itemsspy::item_count;
+    t.items = &itemsspy::items;
+    t.show_lines = &itemsspy::show_lines;
+    t.remove = &itemsspy::remove;
+    t.set_grid_style = &itemsspy::set_grid_style;
+    {
+        auto made = View::offscreen(8, 8);
+        CHECK(made, "a view on the stand-in: %s", refused(made).c_str());
+        if (made) {
+            const std::vector<float> seg{0, 0, 0, 1, 0, 0};
+            std::vector<cadaclysm::Item> shown;
+            for (int k = 0; k < 3; ++k) {
+                auto item = made->show_lines(seg);
+                CHECK(item, "show_lines: %s", refused(item).c_str());
+                if (item) shown.push_back(*item);
+            }
+            auto three = made->item_count();
+            CHECK(three && *three == 3, "three items: %u", three ? *three : 0u);
+            if (shown.size() == 3) CHECK(shown[1].remove(), "remove the middle one");
+            auto two = made->item_count();
+            CHECK(two && *two == 2, "two items");
+            auto list = made->items();
+            CHECK(list && list->size() == 2, "items: %s", refused(list).c_str());
+            if (list && list->size() == 2 && shown.size() == 3)
+                CHECK((*list)[0].id() == shown[0].id() && (*list)[1].id() == shown[2].id(), "the two live ones, in order");
+            itemsspy::grow_once = 1;
+            auto regrown = made->items();
+            CHECK(regrown && regrown->size() == 2 && itemsspy::grow_once == 0, "a list that grew is read again");
+            auto none = made->set_grid(false, 1.0, 10.0, "hold");
+            CHECK(none && itemsspy::g_axes == 0 && itemsspy::g_step == 1.0 && itemsspy::g_extent == 10.0 &&
+                      itemsspy::g_fit == CADACLYSM_VIEW_GRID_FIT_HOLD,
+                  "set_grid: %s", refused(none).c_str());
+            CHECK(made->set_grid(true) && itemsspy::g_axes == 1 && itemsspy::g_step == 0.0 && itemsspy::g_extent == 0.0 &&
+                      itemsspy::g_fit == CADACLYSM_VIEW_GRID_FIT_STEADY,
+                  "the defaults: axes on, automatic step and extent, steady");
+            CHECK(made->set_grid(false, std::nullopt, std::nullopt, "follow") && itemsspy::g_fit == CADACLYSM_VIEW_GRID_FIT_FOLLOW,
+                  "follow");
+            const int calls = itemsspy::grid_calls;
+            auto bogus = made->set_grid(false, std::nullopt, std::nullopt, "bogus");
+            CHECK(!bogus && refused(bogus) == "set_grid: fit 'bogus': 'steady', 'follow' or 'hold'" && itemsspy::grid_calls == calls,
+                  "a bogus fit: %s", refused(bogus).c_str());
+            auto negative = made->set_grid(false, -1.0);
+            CHECK(!negative && refused(negative) == "cadaclysm_view_set_grid_style: step is negative", "a negative step: %s",
+                  refused(negative).c_str());
+            CHECK(made->close(), "close the stand-in's view");
+        }
+    }
+    t = saved;
+}
 
 // ---- view ABI 1.22's snapping, on the wgpu table rigged: what set_snap and the work plane get --
 
@@ -476,7 +716,7 @@ static void machining_case(const cadaclysm::ViewLibrary& stand_in) {
             box.min = {-1, -2, 0};
             box.max = {1, 2, 3};
             std::vector<cadaclysm::MachiningProgram> two = {{tool_of(1, "flat", 6, 20), "G0 X0\n"},
-                                                           {tool_of(3, "vbit", 6, 0, 60), "G0 X1\n"}};
+                                                           {tool_of(3, "vbit", 6, 0, 1.0471975511965976 /* 60 degrees */), "G0 X1\n"}};
 
             // F1: the struct reaches the library.
             cadaclysm::MachiningPart part;
@@ -495,7 +735,7 @@ static void machining_case(const cadaclysm::ViewLibrary& stand_in) {
                 CHECK(a.size == 56 && a.number == 1 && a.shape == 0 && a.diameter == 6 && a.flute == 20 && a.angle == 0 &&
                           a.corner == 0 && a.gcode == "G0 X0\n",
                       "F1 program 0");
-                CHECK(b.size == 56 && b.number == 3 && b.shape == 3 && b.diameter == 6 && b.flute == 0 && b.angle == 60 &&
+                CHECK(b.size == 56 && b.number == 3 && b.shape == 3 && b.diameter == 6 && b.flute == 0 && b.angle == 1.0471975511965976 /* 60 degrees */ &&
                           b.corner == 0 && b.gcode == "G0 X1\n",
                       "F1 program 1");
             }
@@ -744,6 +984,16 @@ static void rigged_half(View& view, const cadaclysm::ViewLibrary& wgpu, const st
                   *hit->point == (std::array<float, 3>{1.5f, -2.0f, 0.25f}),
               "a double click's hit: %s", refused(hit).c_str());
         CHECK(hit && hit->viewport_label == -1, "a pick with no label hit carries -1, not %d", hit ? hit->viewport_label : 99);
+        // 1.36: has_t 1 reads t, has_t 0 reads none (the t bytes mean nothing).
+        CHECK(hit && !hit->t, "a pick with has_t 0 has no t");
+        spy::picked.has_t = 1;
+        spy::picked.t = 0.25;
+        auto curve_pick = view.pick(1, 1);
+        CHECK(curve_pick && curve_pick->t == std::optional<double>(0.25), "has_t 1: t 0.25");
+        spy::picked.has_t = 0;
+        auto no_t = view.pick(1, 1);
+        CHECK(no_t && !no_t->t, "has_t 0 with t 0.25 in the bytes: no t");
+        spy::picked.t = 0.0;
         spy::picked.clicks = 1;
         spy::picked.has_point = 0;
         auto flat = view.pick(1, 1);
@@ -949,7 +1199,7 @@ static void rigged_half(View& view, const cadaclysm::ViewLibrary& wgpu, const st
         CHECK(own, "offscreen: %s", refused(own).c_str());
         if (!own) continue;
         auto camera = own->run();
-        CHECK(camera && std::abs(camera->elevation - (y_up ? 90.0 : 0.0)) < 1e-6, "run, y_up %d: elevation %f",
+        CHECK(camera && std::abs(camera->elevation - (y_up ? 1.5707963267948966 : 0.0)) < 1e-6, "run, y_up %d: elevation %f",
               y_up ? 1 : 0, camera ? camera->elevation : -1.0);
         CHECK(own->closed() && refused(own->draw()) == "cadaclysm_view_draw: the window is closed",
               "after run: %s", refused(own->draw()).c_str());
@@ -1713,7 +1963,7 @@ static_assert(std::is_base_of<cadaclysm::Item, cadaclysm::Overlay>::value, "an O
 
 // CadaclysmViewInputEvent as the header lays it out: 272 bytes, no implicit padding; 424 since 1.30
 // (its tail; see the 1.30 block).
-static_assert(sizeof(CadaclysmViewInputEvent) == 424, "sizeof(CadaclysmViewInputEvent) is 424 (1.30)");
+static_assert(sizeof(CadaclysmViewInputEvent) == 440, "sizeof(CadaclysmViewInputEvent) is 440 (1.36)");
 static_assert(offsetof(CadaclysmViewInputEvent, kind) == 4 && offsetof(CadaclysmViewInputEvent, time_ms) == 8 &&
                   offsetof(CadaclysmViewInputEvent, x) == 16 && offsetof(CadaclysmViewInputEvent, y) == 20 &&
                   offsetof(CadaclysmViewInputEvent, wheel_y) == 24 && offsetof(CadaclysmViewInputEvent, button) == 28 &&
@@ -1850,7 +2100,7 @@ static void input_event_fields_case() {
     close.camera.eye[1] = -5;
     close.camera.up[2] = 1;
     cadaclysm::InputEvent c = event_of(close);
-    CHECK(c.kind == InputKind::close && c.camera && c.camera->eye[1] == -5 && std::lround(c.camera->azimuth) == -90 &&
+    CHECK(c.kind == InputKind::close && c.camera && c.camera->eye[1] == -5 && std::abs(c.camera->azimuth + 1.5707963267948966) < 1e-6 &&
               !c.camera->pick,
           "CLOSE: the camera it closed on");
     // 1.27's timeline: its kind and stamp alone, whatever else the struct holds.
@@ -2520,7 +2770,7 @@ static void live_case() {
 
 // The 1.30 layouts: the pick and the snap grew at their tails; the input event froze its snap
 // at 88 bytes (camera still at 224) and grew a tail of its own.
-static_assert(sizeof(CadaclysmViewPick) == 52 && sizeof(CadaclysmViewSnap) == 232 && sizeof(CadaclysmViewInputEvent) == 424 &&
+static_assert(sizeof(CadaclysmViewPick) == 64 && sizeof(CadaclysmViewSnap) == 232 && sizeof(CadaclysmViewInputEvent) == 440 &&
                   offsetof(CadaclysmViewInputEvent, camera) == 224,
               "1.30 layouts");
 static_assert(offsetof(CadaclysmViewPick, segment) == 44 && offsetof(CadaclysmViewPick, distance_px) == 48 &&
@@ -2534,6 +2784,11 @@ static_assert(offsetof(CadaclysmViewPick, segment) == 44 && offsetof(CadaclysmVi
                   offsetof(CadaclysmViewInputEvent, snap_guide_count) == 320 && offsetof(CadaclysmViewInputEvent, pad1) == 324 &&
                   offsetof(CadaclysmViewInputEvent, snap_guides) == 328 && sizeof(CadaclysmViewRectHit) == 12,
               "1.30 offsets");
+// 1.36: the pick grew has_t and t at 52 and 56 (64 bytes); the input event pick_has_t, pad2 and pick_t at 424, 428, 432 (440).
+static_assert(offsetof(CadaclysmViewPick, has_t) == 52 && offsetof(CadaclysmViewPick, t) == 56 &&
+                  offsetof(CadaclysmViewInputEvent, pick_has_t) == 424 && offsetof(CadaclysmViewInputEvent, pad2) == 428 &&
+                  offsetof(CadaclysmViewInputEvent, pick_t) == 432,
+              "1.36 offsets");
 // HitKind is the header's CADACLYSM_VIEW_HIT_*, compared as raw values.
 static_assert(static_cast<std::uint32_t>(cadaclysm::HitKind::Face) == CADACLYSM_VIEW_HIT_FACE &&
                   static_cast<std::uint32_t>(cadaclysm::HitKind::Node) == CADACLYSM_VIEW_HIT_NODE &&
@@ -2565,11 +2820,12 @@ bool set_pick_aperture(CadaclysmView*, float a) {
 }
 bool set_snap_base(CadaclysmView*, const float* xyz, float step) {
     if (!xyz) {
-        calls += "base NULL " + std::to_string(static_cast<int>(step)) + ";";
+        calls += "base NULL " + std::to_string(std::lround(step * 180.0 / 3.14159265358979323846)) + ";";
         return true;
     }
     char text[96];
-    std::snprintf(text, sizeof text, "base %g %g %g %g;", xyz[0], xyz[1], xyz[2], step);
+    // The step logged in whole degrees, read back from the radians it reached the library in.
+    std::snprintf(text, sizeof text, "base %g %g %g %ld;", xyz[0], xyz[1], xyz[2], std::lround(step * 180.0 / 3.14159265358979323846));
     calls += text;
     return true;
 }
@@ -2678,8 +2934,8 @@ static void picking_rigged_case(const cadaclysm::ViewLibrary& wgpu) {
     pickspy::calls.clear();
     CHECK(v.set_pick_aperture(6.0f), "set_pick_aperture");
     CHECK(v.set_snap_base({1, 2, 3}), "set_snap_base");
-    CHECK(v.set_snap_base({0, 0, 0}, 45.0f), "set_snap_base 45");
-    CHECK(v.set_snap_base(nullptr, 15.0f), "set_snap_base(nullptr)");
+    CHECK(v.set_snap_base({0, 0, 0}, 0.785398163f /* 45 degrees */), "set_snap_base 45");
+    CHECK(v.set_snap_base(nullptr, 0.261799388f /* 15 degrees */), "set_snap_base(nullptr)");
     CHECK(item->set_snap_points(std::vector<double>{0.5, 0.5, 0.01}, "hole"), "set_snap_points labelled");
     CHECK(item->set_snap_points(std::vector<double>{1, 2, 3, 4, 5, 6}), "set_snap_points");
     CHECK(item->set_snap_points(std::vector<double>{}), "set_snap_points cleared");
@@ -2733,17 +2989,25 @@ static void picking_rigged_case(const cadaclysm::ViewLibrary& wgpu) {
     cadaclysm::InputEvent we = event_of(wire);
     CHECK(we.pick && we.pick->segment == std::optional<std::uint32_t>(2) && we.pick->distance_px == 1.5f,
           "a wire pick's event: its segment and distance");
+    // 1.36: a pick event's t, read where pick_has_t says so.
+    CHECK(!fe.pick->t, "a face pick's event has no t");
+    CadaclysmViewInputEvent curve_hit = wire;
+    curve_hit.pick_has_t = 1;
+    curve_hit.pick_t = 0.75;
+    cadaclysm::InputEvent ce = event_of(curve_hit);
+    CHECK(ce.pick && ce.pick->t == std::optional<double>(0.75), "a curve pick's event reads t 0.75");
+    CHECK(we.pick && !we.pick->t, "pick_has_t 0: no t");
     CadaclysmViewInputEvent snapped = raw_event(CADACLYSM_VIEW_INPUT_EVENT_SNAP);
     snapped.snap.kind = CADACLYSM_VIEW_SNAP_POINT;
     snapped.snap.item = 3;
     std::snprintf(snapped.snap_label, sizeof snapped.snap_label, "%s", "hole");
     snapped.snap_locked = 1;
-    snapped.snap_locked_angle = 90.0f;
+    snapped.snap_locked_angle = 1.57079633f; // 90 degrees
     snapped.snap_guide_count = 1;
     const double guides[12] = {0, 0, 0, 1, 1, 0, 2, 2, 0, 3, 3, 0};
     std::memcpy(snapped.snap_guides, guides, sizeof guides);
     cadaclysm::InputEvent se = event_of(snapped);
-    CHECK(se.snap && se.snap->kind == "point" && se.snap->label == "hole" && se.snap->locked_angle == std::optional<float>(90.0f) &&
+    CHECK(se.snap && se.snap->kind == "point" && se.snap->label == "hole" && se.snap->locked_angle == std::optional<float>(1.57079633f) &&
               se.snap->guides.size() == 1 && se.snap->guides[0][3] == 1.0 && se.snap->guides[0][4] == 1.0,
           "a snap event's tail: %s", se.snap ? se.snap->label.c_str() : "none");
     snapped.snap_locked = 0;
@@ -2793,13 +3057,36 @@ static void picking_case() {
         CHECK(p, "pick 48 %u: %s", y, refused(p).c_str());
         if (!p) continue;
         if (p->item == line->id() && p->segment == std::optional<std::uint32_t>(0) && p->distance_px <= 4.0f) {
+            CHECK(!p->t, "a show_lines hit has no t");
             if (!wire) y_line = y;
             wire = true;
         }
-        if (p->item == square->id() && !p->segment && p->distance_px == 0.0f) face = true;
+        if (p->item == square->id() && !p->segment && p->distance_px == 0.0f) {
+            CHECK(!p->t, "a face hit has no t");
+            face = true;
+        }
     }
     CHECK(wire, "some pick names the line with segment 0");
     CHECK(face, "some pick names the square with no segment");
+    // 1.36: a show_nurbs curve (a straight degree 1 one above the line) names its node, its Bezier piece and
+    // the curve parameter at the hit; taken down again so the later counts stay the line's.
+    {
+        auto straight = bs::NurbsCurve::make({{-0.8, 0.5, 0.02}, {0.8, 0.5, 0.02}}, 1);
+        CHECK(straight, "the straight curve");
+        cadaclysm::Result<cadaclysm::Item> arc_item = straight ? v.show_nurbs(*straight, std::string("blue")) : cadaclysm::Result<cadaclysm::Item>(straight.error());
+        CHECK(arc_item, "show_nurbs for a pick: %s", refused(arc_item).c_str());
+        bool hit_t = false;
+        if (arc_item) {
+            for (std::uint32_t y = 0; y < 48 && !hit_t; ++y) {
+                cadaclysm::Result<cadaclysm::ViewPick> p = v.pick(48, y);
+                if (p && p->item == arc_item->id() && p->node == 0 && p->segment == std::optional<std::uint32_t>(0) && p->t &&
+                    *p->t >= 0.0 && *p->t <= 1.0)
+                    hit_t = true;
+            }
+            CHECK(hit_t, "some pick names the NURBS curve with its t");
+            CHECK(arc_item->remove(), "remove the pick curve");
+        }
+    }
     if (!wire) return;
     // The event path: a click on the line queues a pick event with its segment; last_pick the same.
     for (int guard = 0; guard < 64; ++guard) {
@@ -2907,7 +3194,7 @@ static void picking_case() {
     CHECK(!long_label && long_label.error().origin == cadaclysm::Origin::view && has(long_label.error().message, "at most 31"),
           "a 32-byte label: %s", refused(long_label).c_str());
     // The lock: face snaps turn onto 45-degree steps about the origin, the lock's ray their guide.
-    CHECK(v.set_snap_base({0, 0, 0}, 45.0f), "set_snap_base");
+    CHECK(v.set_snap_base({0, 0, 0}, 0.785398163f /* 45 degrees */), "set_snap_base");
     CHECK(v.set_snap(std::vector<std::string>{"face", "plane"}), "set_snap face, plane");
     std::size_t locked = 0, wrong = 0;
     for (std::uint32_t y = 8; y < 40; y += 8)
@@ -2915,13 +3202,13 @@ static void picking_case() {
             cadaclysm::Result<cadaclysm::ViewSnap> s = v.snap(x, y);
             if (!s || s->kind.empty()) continue;
             ++locked;
-            if (s->kind != "plane" || !s->locked_angle || std::fmod(*s->locked_angle, 45.0f) != 0.0f || s->guides.size() != 1)
+            if (s->kind != "plane" || !s->locked_angle || std::fabs(*s->locked_angle / 0.785398163f - std::round(*s->locked_angle / 0.785398163f)) > 1e-4f || s->guides.size() != 1)
                 ++wrong;
         }
     CHECK(locked > 0 && wrong == 0, "the lock turns face snaps onto 45-degree steps: %zu of %zu not", wrong, locked);
     // Clearing passes a NULL point: the same sweep is no longer locked (a zeroed point would lock
     // about the origin).
-    CHECK(v.set_snap_base(nullptr, 15.0f), "set_snap_base(nullptr)");
+    CHECK(v.set_snap_base(nullptr, 0.261799388f /* 15 degrees */), "set_snap_base(nullptr)");
     std::size_t unlocked = 0, still = 0;
     for (std::uint32_t y = 8; y < 40; y += 8)
         for (std::uint32_t x = 56; x < 88; x += 8) {
@@ -2962,12 +3249,12 @@ static int timeline_events(View& v) {
     return n;
 }
 
-// A rotate track of `degrees` about z, over a second, on target `target`.
-static bs::Animation turntable(const char* target = "spin", double degrees = 30.0) {
+// A rotate track of `angle` radians about z, over a second, on target `target`.
+static bs::Animation turntable(const char* target = "spin", double angle = 0.5235987755982988 /* 30 degrees */) {
     cadaclysm::Result<bs::Animation> anim = bs::Animation::make();
     CHECK(anim, "Animation::make: %s", refused(anim).c_str());
     if (!anim) std::abort();
-    cadaclysm::Result<std::size_t> k = anim->rotate(target, {{0.0, 0.0}, {1.0, degrees}});
+    cadaclysm::Result<std::size_t> k = anim->rotate(target, {{0.0, 0.0}, {1.0, angle}});
     CHECK(k, "rotate: %s", refused(k).c_str());
     return std::move(*anim);
 }
@@ -3103,6 +3390,223 @@ static void stats_case() {
     cadaclysm::Result<cadaclysm::ViewStats> again = sv.stats();
     CHECK(again && again->frames_drawn == 2, "each image counts");
     std::printf("view: stats checked\n");
+}
+
+// A 2 x 2 opaque red PNG, for the decal.
+static const std::vector<std::uint8_t> red_png = {
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00,
+    0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d, 0x24, 0x00, 0x00, 0x00, 0x11, 0x49,
+    0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0, 0x1f, 0x84, 0x19, 0x60, 0x0c, 0x00, 0x47, 0xca, 0x07,
+    0xf9, 0x67, 0x59, 0x6e, 0xb7, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+
+// 1.40 on wgpu offscreen: a box drawn at three placements (and then two), set_look on a mesh,
+// a mesh shown in metal at half opacity, a mesh whose look the library refuses (removed), a
+// planar overlay decal on the box's top, and the refusals of a material, a projection and a mode.
+static void instances_look_decal_case() {
+    cadaclysm::Result<View> made = View::offscreen(64, 48);
+    CHECK(made, "a view for instances: %s", refused(made).c_str());
+    if (!made) return;
+    View& v = *made;
+    cadaclysm::Result<bs::Solid> cube = bs::Solid::cuboid(20, 20, 20);
+    CHECK(cube, "cuboid");
+    if (!cube) return;
+    cadaclysm::Result<cadaclysm::Item> box = v.show(*cube);
+    CHECK(box, "show the box: %s", refused(box).c_str());
+    if (!box) return;
+    auto shifted = [](double x) {
+        return std::array<double, 16>{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, 0, 0, 1};
+    };
+    cadaclysm::Result<cadaclysm::Item> copies =
+        v.show_instances(*box, {shifted(0), shifted(30), shifted(60)},
+                         {std::nullopt, cadaclysm::Colour("red"), std::array<float, 3>{0, 0, 1}});
+    CHECK(copies, "show_instances: %s", refused(copies).c_str());
+    if (copies) {
+        cadaclysm::Result<std::optional<std::uint32_t>> three = copies->instance_count();
+        CHECK(three && *three && **three == 3, "three instances: %s", refused(three).c_str());
+        CHECK(copies->set_instances({shifted(0), shifted(-30)}), "set_instances");
+        cadaclysm::Result<std::optional<std::uint32_t>> two = copies->instance_count();
+        CHECK(two && *two && **two == 2, "two instances after set_instances");
+        CHECK(copies->set_look("glass", 0.5f), "set_look on the instances");
+    }
+    cadaclysm::Result<std::optional<std::uint32_t>> plain = box->instance_count();
+    CHECK(plain && !*plain, "a shown solid is not an instanced item");
+    CHECK(refused(v.show_instances(*box, {shifted(0)}, {std::nullopt, std::nullopt})) ==
+              "2 colours for 1 placements: one an instance, or none",
+          "%s", refused(v.show_instances(*box, {shifted(0)}, {std::nullopt, std::nullopt})).c_str());
+
+    const std::vector<float> square = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const std::vector<std::uint32_t> triangles = {0, 1, 2, 0, 2, 3};
+    cadaclysm::Result<cadaclysm::Item> mesh = v.show_mesh(square, triangles, {}, {}, "gray");
+    CHECK(mesh, "show_mesh: %s", refused(mesh).c_str());
+    if (mesh) {
+        CHECK(mesh->set_look("plastic", 0.75f), "set_look on a mesh: %s", refused(mesh->set_look("plastic", 0.75f)).c_str());
+        CHECK(mesh->set_look(), "set_look back to the default");
+        const std::string chrome = refused(mesh->set_look("chrome"));
+        CHECK(chrome == "material: 'chrome' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'",
+              "%s", chrome.c_str());
+        CHECK(!refused(mesh->set_look("metal", 2.0f)).empty(), "an opacity past 1 was taken");
+    }
+    cadaclysm::MeshOptions metal;
+    metal.material = "metal";
+    metal.opacity = 0.5f;
+    cadaclysm::Result<cadaclysm::Item> shiny = v.show_mesh(square, triangles, {}, {}, std::nullopt, metal);
+    CHECK(shiny, "show_mesh in metal at half opacity: %s", refused(shiny).c_str());
+    cadaclysm::Result<std::uint32_t> before = v.item_count();
+    cadaclysm::MeshOptions cloudy;
+    cloudy.opacity = 3.0f;
+    cadaclysm::Result<cadaclysm::Item> refusedlook = v.show_mesh(square, triangles, {}, {}, std::nullopt, cloudy);
+    CHECK(!refusedlook && has(refused(refusedlook), "cadaclysm_view_set_look"), "%s", refused(refusedlook).c_str());
+    cadaclysm::Result<std::uint32_t> after = v.item_count();
+    CHECK(before && after && *before == *after, "the refused mesh stayed shown: %u then %u", before ? *before : 0u,
+          after ? *after : 0u);
+    cadaclysm::MeshOptions chrome;
+    chrome.material = "chrome";
+    CHECK(starts(refused(v.show_mesh(square, triangles, {}, {}, std::nullopt, chrome)), "material: 'chrome' is not"),
+          "show_mesh in chrome");
+
+    cadaclysm::DecalOptions top;
+    top.centre = {0, 0, 10};
+    top.right = {1, 0, 0};
+    top.up = {0, 1, 0};
+    top.width = 10;
+    top.height = 10;
+    cadaclysm::Result<cadaclysm::Item> decal = v.show_decal(*box, red_png, top);
+    CHECK(decal, "show_decal: %s", refused(decal).c_str());
+    CHECK(!decal || decal->id() != box->id(), "the decal is an item of its own");
+    cadaclysm::DecalOptions sideways = top;
+    sideways.projection = "spherical";
+    CHECK(refused(v.show_decal(*box, red_png, sideways)) == "projection: 'spherical' is not 'planar' or 'cylindrical'",
+          "%s", refused(v.show_decal(*box, red_png, sideways)).c_str());
+    cadaclysm::DecalOptions stamped = top;
+    stamped.mode = "stamp";
+    CHECK(refused(v.show_decal(*box, red_png, stamped)) == "mode: 'stamp' is not 'overlay' or 'replace'", "%s",
+          refused(v.show_decal(*box, red_png, stamped)).c_str());
+    CHECK(has(refused(v.show_decal(*box, {}, top)), "cadaclysm_view_show_decal"), "an empty image: %s",
+          refused(v.show_decal(*box, {}, top)).c_str());
+    CHECK(v.frame(), "frame");
+    ViewImage drawn = frame_of(v);
+    CHECK(drawn.width == 64 && drawn.height == 48, "drawn: %u x %u", drawn.width, drawn.height);
+    std::printf("view: instances, looks and decals checked\n");
+}
+
+// 1.40 on wgpu offscreen: set_camera then camera() reads the eye and target back, an eye on its
+// target is refused, and a '#3366ff' cap at alpha 0.5 reads back with cap_alpha 0.5 (from the
+// option and from a four-number colour).
+static void camera_caps_case() {
+    cadaclysm::Result<View> made = View::offscreen(64, 48);
+    CHECK(made, "a view for the camera: %s", refused(made).c_str());
+    if (!made) return;
+    View& v = *made;
+    cadaclysm::Result<bs::Solid> cube = bs::Solid::cuboid(20, 20, 20);
+    CHECK(cube, "cuboid");
+    if (!cube) return;
+    CHECK(v.show(*cube), "show the box");
+    const std::array<double, 3> eye{100.0, -80.0, 60.0};
+    const std::array<double, 3> target{10.0, 10.0, 10.0};
+    CHECK(v.set_camera(eye, target), "set_camera: %s", refused(v.set_camera(eye, target)).c_str());
+    cadaclysm::Result<cadaclysm::CameraLook> look = v.camera();
+    CHECK(look, "camera: %s", refused(look).c_str());
+    if (look) {
+        bool close_by = true;
+        for (int i = 0; i < 3; ++i)
+            close_by = close_by && std::fabs(look->eye[i] - eye[i]) < 1e-3 && std::fabs(look->target[i] - target[i]) < 1e-3;
+        CHECK(close_by, "camera read back: eye %g %g %g target %g %g %g", look->eye[0], look->eye[1], look->eye[2],
+              look->target[0], look->target[1], look->target[2]);
+        const float up_len = std::sqrt(look->up[0] * look->up[0] + look->up[1] * look->up[1] + look->up[2] * look->up[2]);
+        CHECK(std::fabs(up_len - 1.0f) < 1e-3f, "the camera's up is not unit: %g", up_len);
+    }
+    cadaclysm::Result<void> on = v.set_camera(target, target);
+    CHECK(!on && has(refused(on), "cadaclysm_view_look_at"), "an eye on its target: %s", refused(on).c_str());
+    cadaclysm::Result<cadaclysm::CameraLook> kept = v.camera();
+    CHECK(kept && std::fabs(kept->eye[0] - eye[0]) < 1e-3, "a refused set_camera moved the camera");
+    CHECK(!v.camera(7), "viewport 7's camera answered");
+
+    const std::array<double, 3> point{0.0, 0.0, 5.0};
+    const std::array<double, 3> normal{0.0, 0.0, 1.0};
+    CHECK(v.set_clip_plane(0, point, normal, cadaclysm::Colour("#3366ff"), std::nullopt, 0.785398163f, 0.0f, 1.0f,
+                           std::nullopt, 1.0f, 0.5f),
+          "a translucent '#3366ff' cap");
+    cadaclysm::Result<std::optional<cadaclysm::ClipPlane>> back = v.clip_plane(0);
+    CHECK(back && back->has_value() && (*back)->cap && (*back)->cap_alpha == 0.5f &&
+              std::fabs((*(*back)->cap)[2] - 1.0f) < 1e-6f,
+          "the cap read back: %s", back ? "other values" : refused(back).c_str());
+    CHECK(v.set_clip_plane(1, point, normal, cadaclysm::Colour(0.2f, 0.4f, 1.0f, 0.5f)), "an [r, g, b, a] cap");
+    back = v.clip_plane(1);
+    CHECK(back && back->has_value() && (*back)->cap_alpha == 0.5f, "the four-number cap's alpha");
+    CHECK(v.set_clip_plane(2, point, normal, cadaclysm::Colour("gray")), "an opaque cap");
+    back = v.clip_plane(2);
+    CHECK(back && back->has_value() && (*back)->cap_alpha == 1.0f, "an opaque cap reads alpha 1");
+    CHECK(!v.set_clip_plane(3, point, normal, cadaclysm::Colour("gray"), std::nullopt, 0.785398163f, 0.0f, 1.0f,
+                            std::nullopt, 1.0f, 1.5f),
+          "a cap alpha past 1 was taken");
+    CHECK(v.frame(), "frame");
+    ViewImage drawn = frame_of(v);
+    CHECK(drawn.width == 64 && drawn.height == 48, "drawn: %u x %u", drawn.width, drawn.height);
+    std::printf("view: camera and translucent caps checked\n");
+}
+
+// crates/cadaclysm-view/tests/fixtures/materials (real shadewire output), walking up from `from`
+// (a file or directory); empty where there is none (an SDK checkout).
+static std::string materials_directory(const std::string& from) {
+    if (from.empty()) return "";
+    std::error_code ignored;
+    std::filesystem::path dir = std::filesystem::absolute(from, ignored);
+    if (ignored) return "";
+    for (;;) {
+        std::filesystem::path candidate = dir / "crates" / "cadaclysm-view" / "tests" / "fixtures" / "materials";
+        if (std::filesystem::exists(candidate / "powder_coated_steel.wgsl", ignored)) return candidate.string();
+        if (!dir.has_parent_path() || dir.parent_path() == dir) return "";
+        dir = dir.parent_path();
+    }
+}
+
+// 1.41 on wgpu offscreen: a compiled material (powder-coated steel) on a mesh, one uniform set
+// and a name it has not refused, the material cleared (a value then refused), and the samples.
+static void materials_case(const std::string& cwd_start) {
+    std::string dir = materials_directory(__FILE__);
+    if (dir.empty()) dir = materials_directory(cwd_start);
+    if (dir.empty()) {
+        if (required()) {
+            CHECK(false, "CADACLYSM_REQUIRE_WGPU needs crates/cadaclysm-view/tests/fixtures/materials above %s", __FILE__);
+        } else {
+            std::printf("view: materials skipped, no crates/cadaclysm-view/tests/fixtures/materials\n");
+        }
+        return;
+    }
+    const std::string wgsl = read_file(dir + "/powder_coated_steel.wgsl");
+    const std::string reflection = read_file(dir + "/powder_coated_steel.json");
+    CHECK(!wgsl.empty() && !reflection.empty(), "the powder-coated steel fixture is empty");
+    cadaclysm::Result<View> made = View::offscreen(64, 48);
+    CHECK(made, "a view for materials: %s", refused(made).c_str());
+    if (!made) return;
+    View& v = *made;
+    const std::vector<float> square = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const std::vector<std::uint32_t> triangles = {0, 1, 2, 0, 2, 3};
+    cadaclysm::Result<cadaclysm::Item> mesh = v.show_mesh(square, triangles, {}, {}, "gray");
+    CHECK(mesh, "show_mesh: %s", refused(mesh).c_str());
+    if (!mesh) return;
+    cadaclysm::Result<void> set = mesh->set_material(wgsl, reflection, {{"base_color", {0.2, 0.3, 0.4}}});
+    CHECK(set, "set_material: %s", refused(set).c_str());
+    cadaclysm::Result<void> value = mesh->set_material_value("base_color", {0.8f, 0.1f, 0.05f});
+    CHECK(value, "set_material_value: %s", refused(value).c_str());
+    const std::string bad = refused(mesh->set_material_value("no_such_uniform", {1.0f}));
+    CHECK(has(bad, "cadaclysm_view_set_material_value"), "a name the material has not: '%s'", bad.c_str());
+    CHECK(starts(refused(mesh->set_material(wgsl, reflection, {{"base_color", {NAN, 0, 0}}})),
+                 "material value 'base_color': not a finite number"),
+          "a NaN value was passed");
+    CHECK(v.frame(), "frame with a material");
+    cadaclysm::Result<void> cleared = mesh->set_material(std::nullopt);
+    CHECK(cleared, "set_material(nullopt): %s", refused(cleared).c_str());
+    CHECK(!refused(mesh->set_material_value("base_color", {0.8f, 0.1f, 0.05f})).empty(),
+          "a value taken with no material");
+    CHECK(v.set_samples(8), "set_samples(8)");
+    cadaclysm::Result<std::uint32_t> samples = v.samples();
+    CHECK(samples && *samples == 8, "samples: %u", samples ? *samples : 0u);
+    CHECK(has(refused(v.set_samples(257)), "257 is more than 256"), "%s", refused(v.set_samples(257)).c_str());
+    CHECK(v.set_samples(0), "set_samples(0)");
+    ViewImage drawn = frame_of(v);
+    CHECK(drawn.width == 64 && drawn.height == 48, "drawn: %u x %u", drawn.width, drawn.height);
+    std::printf("view: materials and samples checked\n");
 }
 
 // 1.24's overlays on wgpu offscreen: a holed panel at the centre (its hole picks the part
@@ -3327,6 +3831,187 @@ static void overlay_outline_case() {
     std::printf("view: overlay outlines checked\n");
 }
 
+// ---- view ABI 1.35's PMI ------------------------------------------------------------------
+
+namespace pmispy {
+std::string calls;
+const char* said = nullptr;  // last_error's answer
+std::uint32_t count = 3;     // show_pmi's answer
+bool hidden = true;          // hide_pmi's answer
+bool lit = true;             // set_pmi_highlight's answer
+std::uint32_t at = CADACLYSM_VIEW_PMI_NONE, at_scene = 0;  // pmi_at's answer
+const char* last_error() { return said; }
+std::string rgb_of(const float* rgb) {
+    if (!rgb) return "NULL";
+    char text[64];
+    std::snprintf(text, sizeof text, "%g %g %g", rgb[0], rgb[1], rgb[2]);
+    return text;
+}
+std::uint32_t show_pmi(CadaclysmView*, std::uint32_t item, const float* rgb) {
+    calls += "show " + std::to_string(item) + " " + rgb_of(rgb) + ";";
+    return count;
+}
+bool hide_pmi(CadaclysmView*, std::uint32_t item) {
+    calls += "hide " + std::to_string(item) + ";";
+    return hidden;
+}
+std::uint32_t pmi_at(const CadaclysmView*, std::uint32_t picked, std::uint32_t segment, std::uint32_t* scene) {
+    calls += "at " + std::to_string(picked) + " " + std::to_string(segment) + ";";
+    *scene = at_scene;
+    return at;
+}
+bool set_pmi_highlight(CadaclysmView*, std::uint32_t item, std::uint32_t pmi, const float* rgb) {
+    calls += "light " + std::to_string(item) + " " + std::to_string(pmi) + " " + rgb_of(rgb) + ";";
+    return lit;
+}
+}  // namespace pmispy
+
+// The 1.35 calls' wire, on the wgpu table rigged: show_pmi's count, no colour as NULL and a
+// colour's text parsed, PMI_NONE as the library's error; hide_pmi's bool; pmi_at sending the
+// pick's item and segment (none as UINT32_MAX) and answering the scene's Item and the index, or
+// nothing for PMI_NONE; set_pmi_highlight's index, std::nullopt as PMI_NONE, its refusal.
+static void pmi_rigged_case(const cadaclysm::ViewLibrary& wgpu) {
+    static_assert(CADACLYSM_VIEW_PMI_NONE == 0xFFFFFFFFu, "CADACLYSM_VIEW_PMI_NONE is UINT32_MAX");
+    cadaclysm::Result<View> made = View::offscreen(32, 24);
+    CHECK(made, "offscreen: %s", refused(made).c_str());
+    if (!made) return;
+    View v = std::move(*made);
+    cadaclysm::Result<cadaclysm::Item> item = v.show_lines({0, 0, 0, 1, 0, 0});
+    CHECK(item, "show_lines: %s", refused(item).c_str());
+    if (!item) return;
+    const std::string id = std::to_string(item->id());
+    CvlTable& t = const_cast<CvlTable&>(cadaclysm::detail::ViewAccess::table(wgpu));
+    const CvlTable saved = t;
+    t.last_error = &pmispy::last_error;
+    t.show_pmi = &pmispy::show_pmi;
+    t.hide_pmi = &pmispy::hide_pmi;
+    t.pmi_at = &pmispy::pmi_at;
+    t.set_pmi_highlight = &pmispy::set_pmi_highlight;
+    pmispy::said = nullptr;
+    pmispy::calls.clear();
+    cadaclysm::Result<std::uint32_t> three = item->show_pmi();
+    CHECK(three && *three == 3, "show_pmi(): %s", refused(three).c_str());
+    cadaclysm::Result<std::uint32_t> red = item->show_pmi(std::array<float, 3>{1.0f, 0.5f, 0.0f});
+    CHECK(red && *red == 3, "show_pmi(rgb): %s", refused(red).c_str());
+    pmispy::count = 0;
+    cadaclysm::Result<std::uint32_t> none = item->show_pmi();
+    CHECK(none && *none == 0, "show_pmi() of a scene with none: %s", refused(none).c_str());
+    CHECK(pmispy::calls == "show " + id + " NULL;show " + id + " 1 0.5 0;show " + id + " NULL;", "the library saw %s",
+          pmispy::calls.c_str());
+    pmispy::count = CADACLYSM_VIEW_PMI_NONE;
+    pmispy::said = "cadaclysm_view_show_pmi: item 9 is not a scene shown by cadaclysm_view_show";
+    cadaclysm::Result<std::uint32_t> bad = item->show_pmi();
+    CHECK(!bad && bad.error().origin == cadaclysm::Origin::view &&
+              bad.error().message == "cadaclysm_view_show_pmi: item 9 is not a scene shown by cadaclysm_view_show",
+          "a refused show_pmi: %s", refused(bad).c_str());
+    pmispy::said = nullptr;
+    pmispy::count = 3;
+    // hide_pmi: the library's bool.
+    pmispy::calls.clear();
+    cadaclysm::Result<bool> hid = item->hide_pmi();
+    pmispy::hidden = false;
+    cadaclysm::Result<bool> again = item->hide_pmi();
+    pmispy::hidden = true;
+    CHECK(hid && *hid && again && !*again && pmispy::calls == "hide " + id + ";hide " + id + ";", "hide_pmi: %s",
+          pmispy::calls.c_str());
+    // pmi_at: the pick's item and segment; the scene as an Item and the index.
+    pmispy::calls.clear();
+    cadaclysm::ViewPick wire;
+    wire.item = 12;
+    wire.segment = 4;
+    pmispy::at = 2;
+    pmispy::at_scene = item->id();
+    cadaclysm::Result<std::optional<cadaclysm::PmiHit>> hit = v.pmi_at(wire);
+    CHECK(hit && *hit && (*hit)->item.id() == item->id() && (*hit)->index == 2, "pmi_at: %s", refused(hit).c_str());
+    if (hit && *hit) {
+        // The answered Item is a live handle on the scene item: its calls reach the library.
+        cadaclysm::Result<void> lit = (*hit)->item.set_pmi_highlight((*hit)->index);
+        CHECK(lit, "set_pmi_highlight through pmi_at's item: %s", refused(lit).c_str());
+    }
+    cadaclysm::ViewPick face;
+    face.item = 5;
+    pmispy::at = CADACLYSM_VIEW_PMI_NONE;
+    pmispy::at_scene = 0;
+    cadaclysm::Result<std::optional<cadaclysm::PmiHit>> miss = v.pmi_at(face);
+    CHECK(miss && !*miss, "pmi_at on a face: %s", refused(miss).c_str());
+    CHECK(pmispy::calls == "at 12 4;light " + id + " 2 NULL;at 5 4294967295;", "the library saw %s", pmispy::calls.c_str());
+    // set_pmi_highlight: the index and colour; std::nullopt clears (PMI_NONE); the refusal.
+    pmispy::calls.clear();
+    CHECK(item->set_pmi_highlight(0, std::array<float, 3>{0.0f, 1.0f, 0.0f}), "set_pmi_highlight(0, green)");
+    CHECK(item->set_pmi_highlight(std::nullopt), "set_pmi_highlight(nullopt)");
+    CHECK(pmispy::calls == "light " + id + " 0 0 1 0;light " + id + " 4294967295 NULL;", "the library saw %s",
+          pmispy::calls.c_str());
+    pmispy::lit = false;
+    pmispy::said = "cadaclysm_view_set_pmi_highlight: PMI item 7 is past the last (3)";
+    cadaclysm::Result<void> past = item->set_pmi_highlight(7);
+    CHECK(!past && past.error().origin == cadaclysm::Origin::view &&
+              past.error().message == "cadaclysm_view_set_pmi_highlight: PMI item 7 is past the last (3)",
+          "a refused set_pmi_highlight: %s", refused(past).c_str());
+    pmispy::lit = true;
+    pmispy::said = nullptr;
+    // A colour the library cannot read is refused before the call.
+    pmispy::calls.clear();
+    cadaclysm::Result<std::uint32_t> nope = item->show_pmi(cadaclysm::Colour("nope"));
+    CHECK(!nope && pmispy::calls.empty(), "show_pmi(\"nope\"): %s, the library saw %s", refused(nope).c_str(),
+          pmispy::calls.c_str());
+    t = saved;
+    std::printf("view: PMI calls checked (rigged)\n");
+}
+
+// 1.35 on the real library: samples/pmi-block.stp (a datum, a flatness tolerance and a
+// dimension) shown, its PMI drawn (3 items), item 0 lit and cleared, an index past the last
+// refused, a pick on nothing no PMI item, hidden once (true) then again (false).
+static void pmi_case(const std::string& mechanism) {
+    if (mechanism.empty()) {
+        std::printf("view: PMI skipped, no samples directory\n");
+        return;
+    }
+    const std::string block = (std::filesystem::path(mechanism).parent_path() / "pmi-block.stp").string();
+    if (!std::filesystem::exists(block)) {
+        std::printf("view: PMI skipped, no %s\n", block.c_str());
+        return;
+    }
+    cadaclysm::Result<View> made = View::offscreen(96, 96);
+    CHECK(made, "a view for PMI: %s", refused(made).c_str());
+    if (!made) return;
+    View v = std::move(*made);
+    cadaclysm::Result<cadaclysm::Scene> scene = cadaclysm::open(block);
+    CHECK(scene, "open %s: %s", block.c_str(), refused(scene).c_str());
+    if (!scene) return;
+    cadaclysm::Result<cadaclysm::Item> shown = v.show(*scene);
+    CHECK(shown, "show the PMI block: %s", refused(shown).c_str());
+    if (!shown) return;
+    cadaclysm::Result<std::uint32_t> count = shown->show_pmi();
+    CHECK(count && *count == 3, "show_pmi: %s, %u items", refused(count).c_str(), count ? *count : 0u);
+    cadaclysm::Result<std::uint32_t> blue = shown->show_pmi("#3366ff");
+    CHECK(blue && *blue == 3, "show_pmi again, restyled: %s", refused(blue).c_str());
+    CHECK(v.frame(), "frame");
+    cadaclysm::Result<void> lit = shown->set_pmi_highlight(0);
+    CHECK(lit, "set_pmi_highlight(0): %s", refused(lit).c_str());
+    cadaclysm::Result<void> past = shown->set_pmi_highlight(3, "red");
+    CHECK(!past && past.error().origin == cadaclysm::Origin::view, "set_pmi_highlight(3) of 3 items: %s",
+          refused(past).c_str());
+    cadaclysm::Result<void> cleared = shown->set_pmi_highlight(std::nullopt);
+    CHECK(cleared, "set_pmi_highlight(nullopt): %s", refused(cleared).c_str());
+    cadaclysm::ViewPick nothing;
+    cadaclysm::Result<std::optional<cadaclysm::PmiHit>> miss = v.pmi_at(nothing);
+    CHECK(miss && !*miss, "pmi_at on nothing: %s", refused(miss).c_str());
+    cadaclysm::Result<bool> hid = shown->hide_pmi();
+    CHECK(hid && *hid, "hide_pmi: %s", refused(hid).c_str());
+    cadaclysm::Result<bool> again = shown->hide_pmi();
+    CHECK(again && !*again, "hide_pmi again: %s", refused(again).c_str());
+    cadaclysm::Result<void> unlit = shown->set_pmi_highlight(0);
+    CHECK(!unlit, "set_pmi_highlight after hide_pmi was accepted");
+    // A lines item is no scene: the library refuses its PMI.
+    cadaclysm::Result<cadaclysm::Item> lines = v.show_lines({0, 0, 0, 1, 0, 0});
+    if (lines) {
+        cadaclysm::Result<std::uint32_t> no_scene = lines->show_pmi();
+        CHECK(!no_scene && no_scene.error().origin == cadaclysm::Origin::view, "show_pmi of a lines item: %s",
+              refused(no_scene).c_str());
+    }
+    std::printf("view: PMI checked (pmi-block.stp)\n");
+}
+
 int main(int argc, char** argv) {
     const std::string scratch = argc > 1 ? argv[1] : ".";
     const std::string mechanism = argc > 2 ? argv[2] : "";  // samples/mechanism-solid.stp
@@ -3361,6 +4046,8 @@ int main(int argc, char** argv) {
             auto cube = bs::Solid::cuboid(1, 1, 1);
             if (cube) CHECK(refused(cube->show()) == "the view library failed", "%s", refused(cube->show()).c_str());
             points_case(**mine);
+            nurbs_case(**mine);
+            items_case(**mine);
             machining_case(**mine);
         }
     }
@@ -3421,6 +4108,9 @@ int main(int argc, char** argv) {
     overlay_case();
     overlay_outline_case();
     stats_case();
+    instances_look_decal_case();
+    camera_caps_case();
+    materials_case(".");
     input_event_fields_case();
     events_case();
     animation_rigged_case(**wgpu);
@@ -3429,6 +4119,8 @@ int main(int argc, char** argv) {
     live_case();
     picking_rigged_case(**wgpu);
     picking_case();
+    pmi_rigged_case(**wgpu);
+    pmi_case(mechanism);
     animation_case();
     plate_case(mechanism, ".");
 
@@ -3554,7 +4246,7 @@ int main(int argc, char** argv) {
         std::array<double, 3> point{1.0, 2.0, 3.0};
         std::array<double, 3> normal{0.0, 0.0, 2.0};
         CHECK(view.set_clip_plane(1, point, normal, cadaclysm::Colour(0.5f, 0.25f, 0.75f), cadaclysm::Colour("white"),
-                                  30.0f, 2.5f, 3.0f),
+                                  0.523598776f /* 30 degrees */, 2.5f, 3.0f),
               "a capped, hatched clip plane");
         cadaclysm::Result<std::optional<cadaclysm::ClipPlane>> back = view.clip_plane(1);
         CHECK(back && back->has_value(), "clip plane 1: %s", back ? "empty" : refused(back).c_str());
@@ -3565,14 +4257,14 @@ int main(int argc, char** argv) {
             CHECK(p.cap.has_value() && (*p.cap)[0] == 0.5f && (*p.cap)[1] == 0.25f && (*p.cap)[2] == 0.75f,
                   "clip plane 1's cap");
             CHECK(p.hatch.has_value() && (*p.hatch)[0] == 1.0f && (*p.hatch)[1] == 1.0f && (*p.hatch)[2] == 1.0f &&
-                      p.hatch_angle == 30.0f && p.hatch_spacing == 2.5f && p.hatch_width == 3.0f,
+                      p.hatch_angle == 0.523598776f && p.hatch_spacing == 2.5f && p.hatch_width == 3.0f,
                   "clip plane 1's hatch: angle %g spacing %g width %g", p.hatch_angle, p.hatch_spacing, p.hatch_width);
         }
         CHECK(view.set_clip_plane(0, std::array<double, 3>{0.0, 0.0, 0.0}, std::array<double, 3>{1.0, 0.0, 0.0}),
               "a bare clip plane");
         back = view.clip_plane(0);
         CHECK(back && back->has_value() && !(*back)->cap.has_value() && !(*back)->hatch.has_value() &&
-                  (*back)->hatch_angle == 45.0f && (*back)->hatch_spacing == 0.0f && (*back)->hatch_width == 1.0f,
+                  (*back)->hatch_angle == 0.785398163f && (*back)->hatch_spacing == 0.0f && (*back)->hatch_width == 1.0f,
               "clip plane 0, bare: %s", back ? "other values" : refused(back).c_str());
         cadaclysm::Result<void> no_cap = view.set_clip_plane(2, point, normal, std::nullopt, cadaclysm::Colour("black"));
         CHECK(refused(no_cap) == "cadaclysm_view_set_clip_plane: hatch needs a cap", "%s", refused(no_cap).c_str());
@@ -3689,7 +4381,7 @@ int main(int argc, char** argv) {
     }
     // 1.28's drafting styles.
     {
-        static_assert(sizeof(CadaclysmViewPick) == 52, "the 1.30 pick");
+        static_assert(sizeof(CadaclysmViewPick) == 64, "the 1.36 pick");
         static_assert(sizeof(CadaclysmViewEventPick) == 40, "the event's pick, frozen at 1.26");
         std::vector<float> seg{-1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
         cadaclysm::Result<cadaclysm::Item> line = view.show_lines(seg);
@@ -3788,6 +4480,43 @@ int main(int argc, char** argv) {
     auto no_curves = view.show_curves({});
     CHECK(no_curves, "an empty show_curves: %s", refused(no_curves).c_str());
     if (no_curves) CHECK(no_curves->remove(), "remove the empty curves");
+    // NURBS curves drawn exact, the refusals and the items (1.36).
+    CHECK(refused(view.show_nurbs(std::vector<std::reference_wrapper<const bs::NurbsCurve>>{})) == "show_nurbs: no curves",
+          "show_nurbs empty: %s", refused(view.show_nurbs(std::vector<std::reference_wrapper<const bs::NurbsCurve>>{})).c_str());
+    auto nc_a = bs::NurbsCurve::through({{0, 0, 0}, {1, 1, 0}, {2, 0, 0}, {3, 1, 0}});
+    auto nc_b = bs::NurbsCurve::make({{0, 0, 1}, {1, 1, 1}, {2, 0, 1}}, 2);
+    CHECK(nc_a && nc_b, "show_nurbs curves");
+    if (nc_a && nc_b) {
+        auto nc_one = view.show_nurbs(*nc_a);
+        CHECK(nc_one, "show_nurbs one: %s", refused(nc_one).c_str());
+        if (nc_one) CHECK(nc_one->remove(), "remove the one curve");
+        std::vector<std::reference_wrapper<const bs::NurbsCurve>> nc_two{std::cref(*nc_a), std::cref(*nc_b)};
+        auto nc_item = view.show_nurbs(nc_two, std::string("red"));
+        CHECK(nc_item, "show_nurbs two: %s", refused(nc_item).c_str());
+        if (nc_item) CHECK(nc_item->remove(), "remove the curves");
+        auto nc_show = view.show(*nc_b);
+        CHECK(nc_show, "show a curve: %s", refused(nc_show).c_str());
+        if (nc_show) CHECK(nc_show->remove(), "remove the shown curve");
+    }
+    // Profiles drawn exact as their curves (view.show_profiles through show_curves).
+    CHECK(starts(refused(view.show_profiles(std::vector<std::reference_wrapper<const bs::Profile>>{})),
+                 "show_profiles: no profiles"),
+          "profiles empty");
+    auto sp_a = bs::Profile::rect(4, 2);
+    auto sp_c = bs::Profile::circle(3);
+    CHECK(sp_a && sp_c, "show_profiles profiles");
+    if (sp_a && sp_c) {
+        std::vector<std::reference_wrapper<const bs::Profile>> sp_two{std::cref(*sp_a), std::cref(*sp_c)};
+        auto sp_item = view.show_profiles(sp_two, std::string("red"));
+        CHECK(sp_item, "show_profiles: %s", refused(sp_item).c_str());
+        if (sp_item) CHECK(sp_item->remove(), "remove the profiles");
+        auto sp_one = view.show_profiles(*sp_a);
+        CHECK(sp_one, "show_profiles one: %s", refused(sp_one).c_str());
+        if (sp_one) CHECK(sp_one->remove(), "remove the one profile");
+        auto sp_show = view.show(*sp_a);
+        CHECK(sp_show, "show profile: %s", refused(sp_show).c_str());
+        if (sp_show) CHECK(sp_show->remove(), "remove the shown profile");
+    }
     // Two points on the real library: an item.
     auto two_points = view.show_points({0, 0, 0, 1, 1, 1}, std::string("red"));
     CHECK(two_points && two_points->id() != 0, "two points: %s", refused(two_points).c_str());

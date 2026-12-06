@@ -1,5 +1,6 @@
 --[[
-Drawing through cadaclysm_view.h: the terminal by default, the GPU window with
+Drawing through cadaclysm_view.h: by default the GPU window on Windows (where its library is
+found, else the terminal) and the terminal elsewhere (else the GPU window); the GPU window with
 `use_wgpu()`, a host's window with `View.in_window`, or offscreen with `View.offscreen`.
 
     local view = require("cadaclysm_view")
@@ -64,7 +65,20 @@ local M = {}
 -- :set_viewport_clip_mode, :viewport_clip_mode).
 -- 1.33: cadaclysm_view_set_textures and _textures (View:textures, :set_textures): a material's base-colour
 -- texture drawn.
-local ABI_MAJOR, ABI_MINOR = 1, 33
+-- 1.34: cadaclysm_view_image_of (not bound here).
+-- 1.35: a read scene's PMI -- cadaclysm_view_show_pmi, _hide_pmi, _pmi_at, _set_pmi_highlight (Item:show_pmi,
+-- :hide_pmi, :set_pmi_highlight, View:pmi_at) and CADACLYSM_VIEW_PMI_NONE (M.PMI_NONE).
+-- 1.36: show_nurbs and show_profiles (View:show_nurbs, :show_profiles), the pick's `t`.
+-- 1.37: cadaclysm_view_item_count, _items and _set_grid_style (View:item_count, :items, :set_grid).
+-- 1.40: instances -- cadaclysm_view_show_instances, _set_instances, _instance_count (View:show_instances,
+-- Item:set_instances, :instance_count); cadaclysm_view_set_look (Item:set_look, show_mesh's `material` and
+-- `opacity`); cadaclysm_view_show_decal and CadaclysmViewDecal (View:show_decal); cadaclysm_view_look_at and
+-- _looking_at (View:set_camera(eye, target, up, viewport), :look_of, camera()'s `up`); CadaclysmViewClipPlane's
+-- cap_alpha (128 bytes: set_clip_plane's `cap` with a fourth number, or `cap_alpha`).
+-- 1.41: compiled (shadewire) materials -- cadaclysm_view_set_material, _set_material_value, _set_material_texture
+-- (View:set_material, :set_material_value, :set_material_texture) -- and averaged stills, cadaclysm_view_set_samples
+-- and _samples (View:set_samples, :samples).
+local ABI_MAJOR, ABI_MINOR = 1, 41
 local NAVIGATION_FLY = 1   -- CADACLYSM_VIEW_NAVIGATION_FLY (ORBIT is 0)
 local OPEN, CLOSED = 1, 2
 local INPUT_CLOSE, NONE_COMING = 1, 0xFFFFFFFF
@@ -82,6 +96,7 @@ local GRIDS = names({ "none", "top", "front", "right" })
 local LOD_MOTION = names({ "detailed", "smooth" })
 local SURFACES = names({ "exact", "triangles" })
 local LIGHTING = names({ "headlight", "studio" })
+local GRID_FIT = names({ "steady", "follow", "hold" })   -- CADACLYSM_VIEW_GRID_FIT_STEADY 0, _FOLLOW 1, _HOLD 2
 local ALIGN = names({ "top-left", "top", "top-right", "left", "centre", "right", "bottom-left", "bottom", "bottom-right" })
 ALIGN.center = ALIGN.centre   -- the American spelling is taken too (and named in the message)
 ALIGN._list = { "top-left", "top", "top-right", "left", "centre", "center", "right", "bottom-left", "bottom", "bottom-right" }
@@ -89,14 +104,18 @@ local TEXT_MODES = names({ "label", "world" })
 local OCCLUDED = names({ "off", "solid", "dashed" })
 local FINISH = names({ "gloss", "satin", "matte" })
 local MATERIAL = names({ "default", "plastic", "metal", "matte", "paint", "brushed", "glass" })
+-- CADACLYSM_VIEW_DECAL_PLANAR 0, _CYLINDRICAL 1 and _OVERLAY 0, _REPLACE 1 (1.40), by show_decal's names.
+local DECAL_PROJECTIONS = names({ "planar", "cylindrical" })
+local DECAL_MODES = names({ "overlay", "replace" })
 local POINTERS = names({ "mouse", "touch", "pen" })
 local CAMERA_KINDS = names({ "orbit", "fly", "ortho", "fixed" })
 local EVENTS = { pointer_down = 1, pointer_move = 2, pointer_up = 3, pointer_cancel = 4, wheel = 5, key = 6,
   _list = { "pointer_down", "pointer_move", "pointer_up", "pointer_cancel", "wheel", "key" } }
 local WINDOWS = { win32 = 1, xlib = 2, xcb = 3, wayland = 4, appkit = 5,
   _list = { "win32", "xlib", "xcb", "wayland", "appkit" } }
-local VIEWS = { front = { -90, 0 }, back = { 90, 0 }, left = { 180, 0 }, right = { 0, 0 },
-  top = { -90, 90 }, bottom = { -90, -90 }, iso = { -50, 28 } }
+-- (azimuth, elevation) in radians; iso is -50 and 28 degrees.
+local VIEWS = { front = { -math.pi / 2, 0 }, back = { math.pi / 2, 0 }, left = { math.pi, 0 }, right = { 0, 0 },
+  top = { -math.pi / 2, math.pi / 2 }, bottom = { -math.pi / 2, -math.pi / 2 }, iso = { math.rad(-50), math.rad(28) } }
 local VIEW_LIST = { "front", "back", "left", "right", "top", "bottom", "iso" }
 local ORBIT_PER_PIXEL, ZOOM_PER_STEP = 0.01, 0.9   -- cadaclysm_view::view
 M.OPEN, M.CLOSED, M.VIEWS = OPEN, CLOSED, VIEWS
@@ -302,14 +321,39 @@ local function find(base, variable, override, here)
   end
   for _, c in ipairs(searched) do if exists(c) then return c end end
   local where = table.concat(searched, ", ")
-  if terminal then
-    fail("no view library: the terminal library was not found (searched: " .. where .. ") "
-      .. "-- reinstall cadaclysm, set CADACLYSM_TERMINAL_LIBRARY to the library, or set CADACLYSM_VIEW", 3)
-  end
-  fail("no view library: " .. name .. " was not found (searched: " .. where .. ") "
-    .. "-- reinstall cadaclysm, set " .. variable .. " to it, or use_terminal()", 3)
+  local message = terminal
+    and ("no view library: the terminal library was not found (searched: " .. where .. ") "
+      .. "-- reinstall cadaclysm, set CADACLYSM_TERMINAL_LIBRARY to the library, or set CADACLYSM_VIEW")
+    or ("no view library: " .. name .. " was not found (searched: " .. where .. ") "
+      .. "-- reinstall cadaclysm, set " .. variable .. " to it, or use_terminal()")
+  -- `searched`: not found by the search, so the default may fall back (find_default).
+  error(setmetatable({ message = message, searched = where }, ViewError), 2)
 end
 M._find = find
+
+-- The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: on Windows the
+-- GPU window library where it is found, else the terminal; elsewhere the terminal, else the GPU
+-- window library. Only a library the search did not find falls back: CADACLYSM_VIEW_LIBRARY or
+-- CADACLYSM_TERMINAL_LIBRARY naming nothing is its own error. `windows` and `find_one` ("terminal"
+-- or "wgpu" to its path) stand in for the platform and find (tests).
+local function find_default(windows, find_one)
+  if windows == nil then windows = ffi.os == "Windows" end
+  find_one = find_one or function(which)
+    if which == "wgpu" then return find("cadaclysm_view", "CADACLYSM_VIEW_LIBRARY") end
+    return find("cadaclysm_terminal", "CADACLYSM_TERMINAL_LIBRARY")
+  end
+  local searched = {}
+  for _, which in ipairs(windows and { "wgpu", "terminal" } or { "terminal", "wgpu" }) do
+    local ok, got = pcall(find_one, which)
+    if ok then return got end
+    if getmetatable(got) ~= ViewError or got.searched == nil then error(got, 0) end
+    searched[#searched + 1] = got.searched
+  end
+  fail("no view library: neither " .. file_name("cadaclysm_view") .. " nor the terminal library was found (searched: "
+    .. table.concat(searched, "; ") .. ") -- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY or "
+    .. "CADACLYSM_TERMINAL_LIBRARY to a library, or set CADACLYSM_VIEW", 2)
+end
+M._find_default = find_default
 
 -- Every function this module calls, checked at load: LuaJIT resolves a symbol on first use,
 -- so a library missing one would otherwise fail in the middle of a draw.
@@ -323,7 +367,7 @@ local ENTRY_POINTS = {
   "cadaclysm_view_set_node_highlight", "cadaclysm_view_set_viewports", "cadaclysm_view_request_pick",
   "cadaclysm_view_request_pick_in", "cadaclysm_view_pick_result", "cadaclysm_view_frame_node", "cadaclysm_view_look",
   "cadaclysm_view_dolly", "cadaclysm_view_input", "cadaclysm_view_show_mesh", "cadaclysm_view_show_lines",
-  "cadaclysm_view_show_points", "cadaclysm_view_show_curves", "cadaclysm_view_show_image", "cadaclysm_view_set_colour", "cadaclysm_view_set_xray", "cadaclysm_view_set_occluded", "cadaclysm_view_set_finish",
+  "cadaclysm_view_show_points", "cadaclysm_view_show_curves", "cadaclysm_view_show_nurbs", "cadaclysm_view_show_profiles", "cadaclysm_view_show_image", "cadaclysm_view_set_colour", "cadaclysm_view_set_xray", "cadaclysm_view_set_occluded", "cadaclysm_view_set_finish",
   "cadaclysm_view_set_face_colours", "cadaclysm_view_set_placement", "cadaclysm_view_show_solid",
   "cadaclysm_view_show_solid_faces", "cadaclysm_view_image",
   "cadaclysm_view_size", "cadaclysm_view_set_lod", "cadaclysm_view_wake_ms", "cadaclysm_view_set_node_transforms",
@@ -357,6 +401,12 @@ local ENTRY_POINTS = {
   "cadaclysm_view_set_clip_mode", "cadaclysm_view_clip_mode", "cadaclysm_view_set_viewport_clip_plane",
   "cadaclysm_view_viewport_clip_plane", "cadaclysm_view_set_viewport_clip_mode", "cadaclysm_view_viewport_clip_mode",
   "cadaclysm_view_set_textures", "cadaclysm_view_textures",
+  "cadaclysm_view_show_pmi", "cadaclysm_view_hide_pmi", "cadaclysm_view_pmi_at", "cadaclysm_view_set_pmi_highlight",
+  "cadaclysm_view_item_count", "cadaclysm_view_items", "cadaclysm_view_set_grid_style",
+  "cadaclysm_view_show_instances", "cadaclysm_view_set_instances", "cadaclysm_view_instance_count",
+  "cadaclysm_view_set_look", "cadaclysm_view_show_decal", "cadaclysm_view_look_at", "cadaclysm_view_looking_at",
+  "cadaclysm_view_set_material", "cadaclysm_view_set_material_value", "cadaclysm_view_set_material_texture",
+  "cadaclysm_view_set_samples", "cadaclysm_view_samples",
 }
 
 local open_views = {}   -- windows of a view's own on the wgpu library, in the order made
@@ -400,7 +450,7 @@ end
 
 local current
 
---- Draw with the terminal library (the default) from now on.
+--- Draw with the terminal library (the default off Windows) from now on.
 function M.use_terminal() current = load(find("cadaclysm_terminal", "CADACLYSM_TERMINAL_LIBRARY")); return current end
 --- Draw with the GPU window library, cadaclysm_view, from now on.
 function M.use_wgpu() current = load(find("cadaclysm_view", "CADACLYSM_VIEW_LIBRARY")); return current end
@@ -416,12 +466,14 @@ function M.use(path)
   current = load(path)
   return current
 end
---- The library in use: the last use*(), else CADACLYSM_VIEW (terminal, wgpu or a path), else the terminal.
+--- The library in use: the last use*(), else CADACLYSM_VIEW (terminal, wgpu or a path), else on Windows
+--- the GPU window library where it is found, else the terminal; elsewhere the terminal, else the GPU window.
 function M.current()
   if current then return current end
   local chosen = os.getenv("CADACLYSM_VIEW")
   if chosen == "wgpu" then return M.use_wgpu() end
-  if not chosen or chosen == "" or chosen == "terminal" then return M.use_terminal() end
+  if chosen == "terminal" then return M.use_terminal() end
+  if not chosen or chosen == "" then current = load(find_default()); return current end
   return M.use(chosen)
 end
 
@@ -593,13 +645,31 @@ local function kind_of(obj)
   return nil
 end
 
---- A blacksmith Solid, a Scene or a Node, by handle.
+-- A blacksmith Profile: a table with a kernel handle and curves to give.
+local function is_profile(p)
+  return type(p) == "table" and rawget(p, "_handle") ~= nil and type(p.beziers) == "function"
+end
+
+-- A blacksmith NurbsCurve: a handle and a knot vector to read (a Profile has no `knots`).
+local function is_nurbs(c)
+  if type(c) ~= "table" or (rawget(c, "_ptr") == nil and rawget(c, "_handle") == nil) or is_profile(c) then return false end
+  local ok, knots = pcall(function() return c.knots end)
+  return ok and knots ~= nil
+end
+
+--- A blacksmith Solid, a Scene or a Node, by handle; a Profile, or a list of them, as curves.
 function View:show(obj, rgb, tolerance)
   local kind = kind_of(obj)
   if kind == "solid" then return self:show_solid(obj, tolerance, rgb) end
   if kind == "scene" then return self:show_scene(obj) end
   if kind == "node" then return self:show_node(obj) end
-  fail("show: a Solid, Scene or Node, not " .. describe(obj), 2)
+  if is_profile(obj) or (type(obj) == "table" and getmetatable(obj) == nil and is_profile(obj[1])) then
+    return self:show_profiles(obj, rgb)
+  end
+  if is_nurbs(obj) or (type(obj) == "table" and getmetatable(obj) == nil and is_nurbs(obj[1])) then
+    return self:show_nurbs(obj, rgb)
+  end
+  fail("show: a Solid, Scene, Node, Profile or NurbsCurve, not " .. describe(obj), 2)
 end
 
 -- `opts` (view ABI 1.21, each optional): `material` "default", "plastic", "metal", "matte",
@@ -646,11 +716,16 @@ function View:show_node(node)
   return item
 end
 
---- { positions = {...}, indices = {...}, normals = ?, edges = ?, rgb = ? }: three floats a vertex,
---- three indices a triangle, six floats an edge.
+--- { positions = {...}, indices = {...}, normals = ?, edges = ?, rgb = ?, material = ?, opacity = ? }:
+--- three floats a vertex, three indices a triangle, six floats an edge. `material` (1.40:
+--- `Item:set_look`'s names) and `opacity` (0..1): where either is given the mesh is shaded so as it
+--- is shown -- refused, the mesh is taken away again and the refusal raised.
 function View:show_mesh(mesh)
   if type(mesh) ~= "table" or mesh.positions == nil or mesh.indices == nil then
     fail("show_mesh: positions and indices are required", 2)
+  end
+  if mesh.material ~= nil and type(MATERIAL[mesh.material]) ~= "number" then
+    fail(("show_mesh: material '%s' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'"):format(tostring(mesh.material)), 2)
   end
   local positions, np = carray("float", mesh.positions, "show_mesh positions")
   if np % 3 ~= 0 then fail(("show_mesh: positions are 3 numbers a vertex, not %d"):format(np), 2) end
@@ -673,7 +748,239 @@ function View:show_mesh(mesh)
   })
   local item = self._lib.C.cadaclysm_view_show_mesh(self:_live("cadaclysm_view_show_mesh"), m)
   local _ = { positions, indices, normals, edges, rgb }   -- held to here: the library read them in place
+  item = self:_item(item, nil)
+  if mesh.material ~= nil or mesh.opacity ~= nil then
+    local done, e = pcall(item.set_look, item, mesh.material or "default", mesh.opacity == nil and 1 or mesh.opacity)
+    if not done then
+      item:remove()
+      error(e, 2)
+    end
+  end
+  return item
+end
+
+-- show_instances' and set_instances' placements (sixteen numbers each, column-major) as one C
+-- array of doubles and their count, and `colours` (nil, or one colour -- or false for none of its
+-- own -- a placement) as three floats each, a negative red for none.
+local function instances_of(placements, colours, what, lib)
+  table_of(placements, what .. " placements")
+  local n = #placements
+  local flat = ffi.new("double[?]", math.max(16 * n, 1))
+  for k, m in ipairs(placements) do
+    if type(m) ~= "table" or #m ~= 16 then
+      fail(("%s: placement %d: 16 numbers, not %s"):format(what, k, type(m) == "table" and tostring(#m) or describe(m)), 3)
+    end
+    for j = 1, 16 do
+      if type(m[j]) ~= "number" then fail(("%s: placement %d: item %d is %s, not a number"):format(what, k, j, describe(m[j])), 3) end
+      flat[16 * (k - 1) + j - 1] = m[j]
+    end
+  end
+  local rgb = nil
+  if colours ~= nil then
+    table_of(colours, what .. " colours")
+    -- A Lua list cannot hold a nil, so `false` is an instance with no colour of its own; the count
+    -- is the placements', checked against the highest index given.
+    local most = 0
+    for k in pairs(colours) do if type(k) == "number" and k > most then most = k end end
+    if most ~= n then fail(("%s: %d placements but %d colours"):format(what, n, most), 3) end
+    rgb = ffi.new("float[?]", math.max(3 * n, 1))
+    for k = 1, n do
+      local c = colours[k]
+      if c == nil or c == false then
+        rgb[3 * (k - 1)], rgb[3 * (k - 1) + 1], rgb[3 * (k - 1) + 2] = -1, 0, 0
+      else
+        local f = floats3(c, ("%s colour %d"):format(what, k), lib)
+        rgb[3 * (k - 1)], rgb[3 * (k - 1) + 1], rgb[3 * (k - 1) + 2] = f[0], f[1], f[2]
+      end
+    end
+  end
+  return n > 0 and flat or nil, n, rgb, flat
+end
+
+--- 1.40: item `source`'s (an Item or its id) triangles drawn at each placement as one new item,
+--- uploaded once: sixteen numbers a placement, column-major, world from the source's own
+--- coordinates (the source's placement is not applied). `colours` nil, or one colour a placement
+--- -- `false` for one with no colour of its own. The source's material and opacity
+--- (`Item:set_look`) are the instances'; the source stays shown. Picked, the item answers the
+--- instance hit as `node`. The library refuses where it draws no instances (the terminal), the
+--- source has no triangles or a placement is not invertible. Python's `View.show_instances`.
+function View:show_instances(source, placements, colours)
+  local id = uint(type(source) == "table" and source.id or source, "show_instances source")
+  local flat, n, rgb, held = instances_of(placements, colours, "show_instances", self._lib)
+  local item = self._lib.C.cadaclysm_view_show_instances(self:_live("cadaclysm_view_show_instances"), id, flat, n, rgb)
+  local _ = { held, rgb }   -- held to here: the library read them in place
+  return self:_item(item, type(source) == "table" and source or nil)
+end
+
+-- Exactly three numbers as a Lua list (show_decal's centre and axes).
+local function vec3(t, what)
+  if type(t) ~= "table" or #t ~= 3 then
+    fail(("show_decal: %s is 3 numbers, not %s"):format(what, type(t) == "table" and tostring(#t) or describe(t)), 3)
+  end
+  for j = 1, 3 do if type(t[j]) ~= "number" then fail(("show_decal: %s: item %d is %s, not a number"):format(what, j, describe(t[j])), 3) end end
+  return t
+end
+
+--- 1.40: an encoded image (PNG, JPEG, WebP or KTX2 bytes, a Lua string) laid on item `target`'s
+--- (an Item or its id) faces as a new item, in the target's own coordinates: it follows the
+--- target's placement, visibility and layer, and goes when the target goes. `opts`: `projection`
+--- "planar" (the default: the image centred at `centre`, its x along `right`, its y along `up`,
+--- `width` by `height` model units; only surface within `depth / 2` of its plane takes it, 0 any)
+--- or "cylindrical" (`centre` a point on the axis level with the image, `axis` the image's y and
+--- `towards` from the axis to the image's centre -- `right` and `up` are taken in their place too
+--- -- `width` the arc length at the surface); `mode` "overlay" (the default: printed over the
+--- faces) or "replace" (in place of the triangles it covers, a texel under half alpha a hole);
+--- `repeat` { across, up } (default { 1, 1 }); `faces` the face numbers that take it (nil: every
+--- face). Python's `View.show_decal`.
+function View:show_decal(target, image, opts)
+  local id = uint(type(target) == "table" and target.id or target, "show_decal target")
+  if type(image) ~= "string" then fail("show_decal: the image is a string of bytes, not " .. describe(image), 2) end
+  if type(opts) ~= "table" then fail("show_decal opts: a table, not " .. describe(opts), 2) end
+  local projection = opts.projection or "planar"
+  local p = DECAL_PROJECTIONS[projection]
+  if type(p) ~= "number" then fail(("show_decal: projection '%s' is not 'planar' or 'cylindrical'"):format(tostring(projection)), 2) end
+  local mode = opts.mode or "overlay"
+  local m = DECAL_MODES[mode]
+  if type(m) ~= "number" then fail(("show_decal: mode '%s' is not 'overlay' or 'replace'"):format(tostring(mode)), 2) end
+  local x, y = "right", "up"
+  if projection == "cylindrical" then x, y = "axis", "towards" end
+  local right, up = opts.right or opts.axis, opts.up or opts.towards
+  if right == nil or up == nil then fail(("show_decal: a %s decal needs %s and %s"):format(projection, x, y), 2) end
+  local centre = vec3(opts.centre, "centre")
+  right, up = vec3(right, x), vec3(up, y)
+  local repeat_ = opts["repeat"] or { 1, 1 }
+  if type(repeat_) ~= "table" or #repeat_ ~= 2 then fail("show_decal: repeat is 2 numbers", 2) end
+  local bytes = ffi.new("uint8_t[?]", math.max(#image, 1))
+  ffi.copy(bytes, image, #image)
+  local faces, nf = nil, 0
+  if opts.faces ~= nil then faces, nf = carray("uint32_t", opts.faces, "show_decal faces") end
+  local d = ffi.new("CadaclysmViewDecal", {
+    size = ffi.sizeof("CadaclysmViewDecal"), image = bytes, image_len = #image, projection = p,
+    centre = centre, right = right, up = up,
+    width = number(opts.width, "show_decal width"), height = number(opts.height, "show_decal height"),
+    depth = opts.depth == nil and 0 or number(opts.depth, "show_decal depth"), mode = m,
+    ["repeat"] = { number(repeat_[1], "show_decal repeat"), number(repeat_[2], "show_decal repeat") },
+    faces = faces, face_count = nf,
+  })
+  local item = self._lib.C.cadaclysm_view_show_decal(self:_live("cadaclysm_view_show_decal"), id, d)
+  local _ = { bytes, faces }   -- held to here: the library read them in place
   return self:_item(item, nil)
+end
+
+-- The 1.41 compiled materials and averaged stills. A block of its own: it adds no local to the main chunk.
+do
+  -- A material uniform's value as a Lua list of numbers: a number, or a list of numbers.
+  local function material_floats(value, what)
+    if type(value) == "number" and value == value then return { value } end
+    if type(value) ~= "table" then fail(what .. ": a number or a list of numbers, not " .. describe(value), 4) end
+    for i = 1, #value do
+      if type(value[i]) ~= "number" or value[i] ~= value[i] then
+        fail(("%s: item %d is %s, not a number"):format(what, i, describe(value[i])), 4)
+      end
+    end
+    return value
+  end
+  local function json_string(s)
+    return '"' .. s:gsub('[%c"\\]', function(c) return ("\\u%04x"):format(c:byte()) end) .. '"'
+  end
+  local function json_number(x)
+    if x ~= x or x == math.huge or x == -math.huge then fail("set_material values: " .. tostring(x) .. " is not a finite number", 5) end
+    return ("%.9g"):format(x)
+  end
+  -- `values` ({ name = number | { numbers } }) as the JSON object set_material takes, names in order.
+  local function values_json(values)
+    if type(values) ~= "table" then fail("set_material values: a table of names to numbers, not " .. describe(values), 4) end
+    local names = {}
+    for k in pairs(values) do
+      if type(k) ~= "string" then fail("set_material values: a uniform's name is a string, not " .. describe(k), 4) end
+      names[#names + 1] = k
+    end
+    if #names == 0 then return nil end
+    table.sort(names)
+    local parts = {}
+    for i, k in ipairs(names) do
+      local v = values[k]
+      local text
+      if type(v) == "number" then
+        text = json_number(v)
+      else
+        local list = material_floats(v, "set_material values " .. k)
+        local each = {}
+        for j = 1, #list do each[j] = json_number(list[j]) end
+        text = "[" .. table.concat(each, ",") .. "]"
+      end
+      parts[i] = json_string(k) .. ":" .. text
+    end
+    return "{" .. table.concat(parts, ",") .. "}"
+  end
+  local function target_of(item, what) return uint(type(item) == "table" and item.id or item, what, 2) end
+
+  --- 1.41: item `item` (an Item or its id) drawn through a compiled material: `material` a table
+  --- { wgsl = text, reflection = JSON text, values = { name = number | { numbers } } or nil,
+  --- textures = { [file or index] = image bytes } or nil } -- wgsl and reflection as shadewire
+  --- writes them for WGSL; each texture is given after with set_material_texture -- or nil: the
+  --- item's own shading again. A refusal (the item not shown or with no triangles, a reflection or
+  --- value that does not fit, a library that draws no compiled materials) raises a ViewError in
+  --- the library's words. Python's `View.set_material`.
+  function View:set_material(item, material)
+    local id = target_of(item, "set_material item")
+    if material == nil then
+      ok(self, self._lib.C.cadaclysm_view_set_material(self:_live("cadaclysm_view_set_material"), id, nil, nil, nil))
+      return
+    end
+    if type(material) ~= "table" then fail("set_material: a table { wgsl, reflection, values, textures } or nil, not " .. describe(material), 2) end
+    if type(material.wgsl) ~= "string" then fail("set_material: wgsl is the material's WGSL text, not " .. describe(material.wgsl), 2) end
+    if type(material.reflection) ~= "string" then
+      fail("set_material: a material needs its reflection (shadewire's JSON text) with its wgsl, not " .. describe(material.reflection), 2)
+    end
+    local values = material.values ~= nil and values_json(material.values) or nil
+    ok(self, self._lib.C.cadaclysm_view_set_material(self:_live("cadaclysm_view_set_material"), id, material.wgsl, material.reflection, values))
+    if material.textures ~= nil then
+      if type(material.textures) ~= "table" then fail("set_material textures: a table of names to image bytes, not " .. describe(material.textures), 2) end
+      for name, bytes in pairs(material.textures) do self:set_material_texture(id, name, bytes) end
+    end
+  end
+
+  --- 1.41: one uniform of item `item`'s material set -- a number, or a list of numbers (3 for a
+  --- colour3): its pipeline kept, only its block written. A ViewError where the item has no
+  --- material, the material has no uniform `name` (the error names those it has) or it takes
+  --- another count.
+  function View:set_material_value(item, name, value)
+    local id = target_of(item, "set_material_value item")
+    if type(name) ~= "string" then fail("set_material_value: the uniform's name is a string, not " .. describe(name), 2) end
+    local list = material_floats(value, "set_material_value " .. name)
+    local floats = ffi.new("float[?]", math.max(#list, 1))
+    for i = 1, #list do floats[i - 1] = list[i] end
+    ok(self, self._lib.C.cadaclysm_view_set_material_value(self:_live("cadaclysm_view_set_material_value"), id, name, floats, #list))
+  end
+
+  --- 1.41: one texture of item `item`'s material given an encoded image (PNG, JPEG, WebP or KTX2
+  --- bytes, a Lua string) by its reflection `file`, or its index (a number). A ViewError where the
+  --- item has no material, the material has no such texture or the image does not decode.
+  function View:set_material_texture(item, name, image)
+    local id = target_of(item, "set_material_texture item")
+    if type(name) == "number" then name = ("%d"):format(name) end
+    if type(name) ~= "string" then fail("set_material_texture: the texture's name is a string or an index, not " .. describe(name), 2) end
+    if type(image) ~= "string" then fail("set_material_texture: the image is a string of bytes, not " .. describe(image), 2) end
+    local bytes = ffi.new("uint8_t[?]", math.max(#image, 1))
+    ffi.copy(bytes, image, #image)
+    ok(self, self._lib.C.cadaclysm_view_set_material_texture(self:_live("cadaclysm_view_set_material_texture"), id, name, bytes, #image))
+  end
+
+  --- 1.41: how many frames a resting view and an image average, at most 256: translucency (a
+  --- hashed alpha) converges to the exact blend and edges are anti-aliased. 0 (the default): 16
+  --- where something is translucent, one where nothing is. A ViewError above 256 or where the
+  --- library draws no averaged stills.
+  function View:set_samples(samples)
+    ok(self, self._lib.C.cadaclysm_view_set_samples(self:_live("cadaclysm_view_set_samples"), uint(samples, "set_samples")))
+  end
+
+  --- 1.41: the frames set_samples set (0: automatic).
+  function View:samples()
+    return tonumber(self._lib.C.cadaclysm_view_samples(self:_live("cadaclysm_view_samples")))
+  end
+
+  M._values_json = values_json
 end
 
 --- Six floats a segment: { x0, y0, z0, x1, y1, z1, ... }.
@@ -700,6 +1007,66 @@ function View:show_curves(beziers, rgb)
   local b, n = carray("float", beziers, "show_curves")
   if n % 16 ~= 0 then fail(("show_curves: 16 numbers a curve, not %d"):format(n), 2) end
   return self:_item(self._lib.C.cadaclysm_view_show_curves(self:_live("cadaclysm_view_show_curves"), b, n / 16, floats3(rgb, "show_curves rgb", self._lib)), nil)
+end
+
+--- Kernel profiles drawn exact as their curves, in their plane at z = 0: one item, in `rgb` (nil:
+--- the curve colour). `profiles`: a Profile, or a list of them. Profile i is the item's node i and a
+--- pick's `segment` is the profile's own segment (1.36).
+function View:show_profiles(profiles, rgb)
+  local list = is_profile(profiles) and { profiles } or profiles
+  if type(list) ~= "table" or (not is_profile(profiles) and getmetatable(profiles) ~= nil) then fail("show_profiles takes profiles", 2) end
+  if #list == 0 then fail("show_profiles: no profiles", 2) end
+  local floats, segs, counts = {}, {}, {}
+  for i, p in ipairs(list) do
+    if not is_profile(p) then fail("show_profiles takes profiles", 2) end
+    local b, s = p:beziers(), p:bezier_segments()
+    if #b ~= 16 * #s then fail(("show_profiles: profile %d: %d Bezier numbers for %d segments, not 16 each"):format(i - 1, #b, #s), 2) end
+    for _, x in ipairs(b) do floats[#floats + 1] = x end
+    for _, x in ipairs(s) do segs[#segs + 1] = x end
+    counts[i] = #b / 16
+  end
+  local C = self._lib.C
+  local bz = carray("double", floats, "show_profiles")
+  local sg = carray("uint32_t", segs, "show_profiles")
+  local cn = carray("uint32_t", counts, "show_profiles")
+  return self:_item(C.cadaclysm_view_show_profiles(self:_live("cadaclysm_view_show_profiles"), bz, #segs, sg, cn, #counts,
+    floats3(rgb, "show_profiles rgb", self._lib)), nil)
+end
+
+--- Kernel NurbsCurves drawn exact as their curves: one item in `rgb` (nil: the curve colour).
+--- `curves`: a NurbsCurve, or a list of them. Curve i is the item's node i; a pick's `segment` is
+--- the Bezier piece hit and `t` the curve parameter there (1.36).
+function View:show_nurbs(curves, rgb)
+  local list = is_nurbs(curves) and { curves } or curves
+  if type(list) ~= "table" or (not is_nurbs(curves) and getmetatable(curves) ~= nil) then fail("show_nurbs takes NURBS curves", 2) end
+  for _, c in ipairs(list) do
+    if not is_nurbs(c) then fail("show_nurbs takes NURBS curves", 2) end
+  end
+  if #list == 0 then fail("show_nurbs: no curves", 2) end
+  local degrees, counts, controls, knots = {}, {}, {}, {}
+  for i, c in ipairs(list) do
+    local pts, w, ks = c.control_points, c.weights, c.knots
+    local what = "show_nurbs: curve " .. (i - 1) .. ": "
+    if type(pts) ~= "table" or type(w) ~= "table" or type(ks) ~= "table" or type(c.degree) ~= "number" then fail(what .. "no degree, control points, weights or knots", 2) end
+    if c.degree < 0 or c.degree ~= math.floor(c.degree) or c.degree > 4294967295 then fail(what .. "degree " .. tostring(c.degree) .. " is not a whole number from 0", 2) end
+    if #pts == 0 then fail(what .. "no control points", 2) end
+    if #w ~= #pts then fail(what .. ("%d weights for %d control points"):format(#w, #pts), 2) end
+    if #ks ~= #pts + c.degree + 1 then fail(what .. ("%d knots, not %d (points + degree + 1)"):format(#ks, #pts + c.degree + 1), 2) end
+    for _, p in ipairs(pts) do
+      if type(p) ~= "table" or type(p[1]) ~= "number" or type(p[2]) ~= "number" or type(p[3]) ~= "number" then fail(what .. "a control point is not three numbers", 2) end
+    end
+    degrees[i], counts[i] = c.degree, #pts
+    for j, p in ipairs(pts) do
+      controls[#controls + 1], controls[#controls + 2], controls[#controls + 3], controls[#controls + 4] = p[1], p[2], p[3], w[j]
+    end
+    for _, k in ipairs(c.knots) do knots[#knots + 1] = k end
+  end
+  local d = carray("uint32_t", degrees, "show_nurbs")
+  local n = carray("uint32_t", counts, "show_nurbs")
+  local cp = carray("double", controls, "show_nurbs")
+  local kn = carray("double", knots, "show_nurbs")
+  return self:_item(self._lib.C.cadaclysm_view_show_nurbs(self:_live("cadaclysm_view_show_nurbs"), d, n, #list, cp, kn,
+    floats3(rgb, "show_nurbs rgb", self._lib)), nil)
 end
 
 --- corners: twelve numbers (bottom-left, bottom-right, top-right, top-left); rgba: a string,
@@ -847,6 +1214,8 @@ local CAMERA_NUMBERS = { "distance", "yaw", "pitch", "speed", "radius", "height"
 --- { kind = "orbit"|"fly"|"ortho"|"fixed", rect = {x, y, w, h}, view = 16, projection = 16,
 --- eye, target, distance, yaw, pitch, orthographic (a boolean), speed, radius, height,
 --- axis_view, axis_right, axis_up }, arrays 1-based, matrices column-major. set_camera takes it back.
+--- 1.40: and `up`, the screen up of unit length, as look_of reads it (absent where the library
+--- refuses look_of, as the render view library does).
 function View:camera(viewport)
   local vp = viewport == nil and 0 or uint(viewport, "camera viewport")
   local out = ffi.new("CadaclysmViewViewportCamera", { size = ffi.sizeof("CadaclysmViewViewportCamera") })
@@ -863,14 +1232,44 @@ function View:camera(viewport)
     c[name] = a
   end
   for _, name in ipairs(CAMERA_NUMBERS) do c[name] = out[name] end
+  local e, t, u = ffi.new("double[3]"), ffi.new("double[3]"), ffi.new("float[3]")
+  if self._lib.C.cadaclysm_view_looking_at(self:_live("cadaclysm_view_looking_at"), vp, e, t, u) then
+    c.up = { u[0], u[1], u[2] }
+  end
   return c
+end
+
+--- Viewport `viewport`'s camera (default 0) as the look-at set_camera takes it (1.40): three
+--- tables -- eye, target (world) and up (unit) -- an orbit camera's target, a fly camera's point
+--- ahead, an ortho camera's centre. Raises past the last viewport.
+function View:look_of(viewport)
+  local vp = viewport == nil and 0 or uint(viewport, "look_of viewport")
+  local e, t, u = ffi.new("double[3]"), ffi.new("double[3]"), ffi.new("float[3]")
+  ok(self, self._lib.C.cadaclysm_view_looking_at(self:_live("cadaclysm_view_looking_at"), vp, e, t, u))
+  return { e[0], e[1], e[2] }, { t[0], t[1], t[2] }, { u[0], u[1], u[2] }
 end
 
 --- Gives viewport `viewport` a camera from table `t` (as `camera` returns it): `kind` by name;
 --- an ortho camera's basis is `axis_view`, `axis_right`, `axis_up`; a fixed camera's `view`,
 --- `projection` and `eye`. Any other field may be left out (zero: the library's default).
 --- `rect` is not read (`viewport_rects` moves a viewport).
-function View:set_camera(viewport, t)
+---
+--- 1.40: `set_camera(eye, target, up, viewport)` -- a table of three numbers first -- puts
+--- viewport `viewport`'s (default 0) camera at `eye` looking at `target` (world), keeping its
+--- projection: an orbit camera orbits `target` at the eye's distance, its up the scene's; a fly
+--- camera stands at `eye`; `up` (three numbers; nil: the scene's up) is read by an ortho camera
+--- only. `eye` on `target`, a value not finite, a fixed camera or no such viewport is the
+--- library's refusal. look_of reads it back.
+function View:set_camera(viewport, t, up, vp)
+  if type(viewport) == "table" then
+    local eye = exactly("double", viewport, 3, "set_camera eye")
+    local target = exactly("double", t, 3, "set_camera target")
+    if target == nil then fail("set_camera: a target, three numbers", 2) end
+    local u = exactly("float", up, 3, "set_camera up")
+    ok(self, self._lib.C.cadaclysm_view_look_at(self:_live("cadaclysm_view_look_at"),
+      vp == nil and 0 or uint(vp, "set_camera viewport"), eye, target, u))
+    return
+  end
   uint(viewport, "set_camera viewport")
   if type(t) ~= "table" then fail("set_camera: a camera table, not " .. describe(t), 2) end
   local raw = ffi.new("CadaclysmViewViewportCamera", { size = ffi.sizeof("CadaclysmViewViewportCamera") })
@@ -1021,10 +1420,6 @@ do
     local item = self:_item(id, shown)
     item.anchor = anchor
     return setmetatable(item, Overlay)
-  end
-
-  local function is_profile(p)
-    return type(p) == "table" and rawget(p, "_handle") ~= nil and type(p.beziers) == "function"
   end
 
   --- A 2D shape over the window, in pixels (one profile unit a pixel, y up), its origin hung
@@ -1182,6 +1577,59 @@ end
 function View:set_lighting(name)
   ok(self, self._lib.C.cadaclysm_view_set_lighting(self:_live("cadaclysm_view_set_lighting"), name_of(LIGHTING, name, "lighting")))
 end
+--- How many items are shown (1.37): every one a `show` call returned and `Item:remove` has not
+--- taken, overlays included. What `Item:show_pmi` draws is its scene's, not counted. Python's
+--- `View.item_count`.
+function View:item_count()
+  local n = self._lib.C.cadaclysm_view_item_count(self:_live("cadaclysm_view_item_count"))
+  if n == 0 then void_ok(self) end
+  return n
+end
+--- The items shown (1.37), in drawing order -- the scene's items in show order, then the
+--- overlays -- as a list of the `Item`s `show` returned (an item shown by another route is made
+--- for its id). Read as a count then a list, and read again if the count grew in between.
+--- Python's `View.items`.
+function View:items()
+  local C = self._lib.C
+  local p = self:_live("cadaclysm_view_items")
+  while true do
+    local n = C.cadaclysm_view_item_count(p)
+    if n == 0 then void_ok(self) end
+    local ids = ffi.new("uint32_t[?]", n > 0 and n or 1)
+    local total = C.cadaclysm_view_items(p, ids, n)
+    if total == 0 then void_ok(self) end
+    if total <= n then
+      local list = {}
+      for i = 1, total do
+        local id = ids[i - 1]
+        list[i] = self._items[id] or self:_item(id)
+      end
+      return list
+    end
+  end
+end
+--- Lays the ground grid out (1.37), as the web View's `setGrid`: `options.axes` marks the two
+--- lines through the world origin (default false); `options.step` is a fixed step between
+--- lines in model units, `options.extent` a fixed half-width -- with one, the grid is the
+--- world's: centred on the origin, on the world's floor, never moved by editing or animating
+--- the model -- each nil (or false) for automatic, sized to the model; `options.fit` is how an
+--- automatic grid keeps up with the model: "steady" (the default; a part an animation turns
+--- leaves the grid as it was), "follow" (laid again every frame) or "hold" (laid once, kept).
+--- All four are set at once and the grid is laid anew. Another fit name is refused before C; the
+--- library refuses a step or extent that is negative, not finite or past a float. Python's
+--- `View.set_grid`.
+function View:set_grid(options)
+  if options == nil then options = {} end
+  if type(options) ~= "table" then fail("set_grid: a table of axes, step, extent and fit, not " .. describe(options), 2) end
+  local fit = options.fit
+  if fit == nil then fit = "steady" end
+  local how = name_of(GRID_FIT, fit, "set_grid fit")
+  local step, extent = options.step, options.extent
+  step = (step == nil or step == false) and 0 or number(step, "set_grid step")
+  extent = (extent == nil or extent == false) and 0 or number(extent, "set_grid extent")
+  ok(self, self._lib.C.cadaclysm_view_set_grid_style(self:_live("cadaclysm_view_set_grid_style"),
+    options.axes and 1 or 0, step, extent, how))
+end
 --- Whether parts whose material has a base-colour texture (a glTF's, Node:material()) draw it --
 --- true, the default -- or draw in their colour, as every CAD part does (1.33), as Python's
 --- View.textures. The terminal and render-view libraries draw colours either way.
@@ -1268,16 +1716,18 @@ end
 -- `label`: the viewport whose label was hit (a raw -1 is none). 1.30: `segment` -- a lines item's
 -- segment, a curves item's Bezier, a kernel solid's or read scene's kernel edge index; nil (a raw
 -- 0xFFFFFFFF) for a face, a point, a glyph, a label or an overlay -- and `distance_px`, how far the
--- cursor was from the wire (0 for a face). Omit `label`, `segment` and `distance` only for a 52-byte
+-- cursor was from the wire (0 for a face). 1.36: `t`, the curve parameter at the hit on a show_nurbs
+-- item, nil (has_t 0) elsewhere. Omit `label`, `segment`, `distance`, `has_t` and `t` only for a 64-byte
 -- CadaclysmViewPick (its own fields are read); the event's 40-byte pick has none, so the event path
 -- passes its tail's.
-local function pick_of(raw, label, segment, distance)
-  if label == nil then label, segment, distance = raw.viewport_label, raw.segment, raw.distance_px end
+local function pick_of(raw, label, segment, distance, has_t, t)
+  if label == nil then label, segment, distance, has_t, t = raw.viewport_label, raw.segment, raw.distance_px, raw.has_t, raw.t end
   if raw.item == 0 and label < 0 then return nil end
   return { item = raw.item, node = raw.node, face = raw.face, clicks = raw.clicks,
     point = raw.has_point ~= 0 and { raw.point[0], raw.point[1], raw.point[2] } or nil,
     overlay = raw.overlay ~= 0, viewport_label = label >= 0 and label or nil,
-    segment = segment ~= 0xFFFFFFFF and segment or nil, distance_px = distance }
+    segment = segment ~= 0xFFFFFFFF and segment or nil, distance_px = distance,
+    t = has_t ~= 0 and t or nil }
 end
 -- A pick buffer for the library to fill: its size set, "no label hit" and "no segment" until it writes them.
 function View._new_pick()
@@ -1393,7 +1843,7 @@ do
   --- The snap under pixel (x, y) of `viewport` (default 0): { kind, point, item, node, face, edge,
   --- tangent, axis, radius, distance_px, clicks, label, locked_angle, guides } (1.30: `label` the
   --- point's label for a "point" snap, else the kind's name; `locked_angle` the lock's angle in
-  --- degrees, else nil; `guides` the 0-2 guides drawn, each { from, to }), or nil where nothing in the kinds set_snap chose
+  --- radians (0..2π), else nil; `guides` the 0-2 guides drawn, each { from, to }), or nil where nothing in the kinds set_snap chose
   --- lies there -- always nil while snapping is off. Draws until the answer lands, as `pick` does
   --- (a never-drawn view first). A failure other than "no answer yet" raises the library's message.
   function View:snap(x, y, viewport)
@@ -1452,7 +1902,7 @@ end
 
 function View:draw() ok(self, self._lib.C.cadaclysm_view_draw(self:_live("cadaclysm_view_draw"))); self._drawn = true end
 
---- The camera `run` left, with `azimuth`/`elevation` as `show` takes them (Python's `_camera`).
+--- The camera `run` left, with `azimuth`/`elevation` in radians as `show` takes them (Python's `_camera`).
 local function camera_of(cam, pick, y_up)
   local eye = { cam.eye[0], cam.eye[1], cam.eye[2] }
   local target = { cam.target[0], cam.target[1], cam.target[2] }
@@ -1466,11 +1916,11 @@ local function camera_of(cam, pick, y_up)
   local azimuth
   if math.sqrt(d[1] ^ 2 + d[2] ^ 2) < 1e-4 then
     local sign = d[3] < 0 and -1 or 1
-    azimuth = math.deg(math.atan2(-sign * u[2], -sign * u[1]))
+    azimuth = math.atan2(-sign * u[2], -sign * u[1])
   else
-    azimuth = math.deg(math.atan2(d[2], d[1]))
+    azimuth = math.atan2(d[2], d[1])
   end
-  local elevation = math.deg(math.asin(math.max(-1, math.min(1, d[3]))))
+  local elevation = math.asin(math.max(-1, math.min(1, d[3])))
   return { eye = eye, target = target, up = up, orthographic = cam.orthographic ~= 0, azimuth = azimuth,
     elevation = elevation, pick = pick_of(pick) }
 end
@@ -1508,7 +1958,7 @@ do
     elseif kind == "resize" then
       e.width, e.height = tonumber(raw.width), tonumber(raw.height)
     elseif kind == "pick" then
-      e.pick = pick_of(raw.pick, raw.pick_viewport_label, raw.pick_segment, raw.pick_distance_px)
+      e.pick = pick_of(raw.pick, raw.pick_viewport_label, raw.pick_segment, raw.pick_distance_px, raw.pick_has_t, raw.pick_t)
     elseif kind == "snap" then
       e.snap = View._snap_of(raw.snap, raw)
     elseif kind == "close" then
@@ -2007,13 +2457,13 @@ do
   end
 
   --- The angle lock: snaps that land on no point kind turn about `point` (world, three numbers) onto
-  --- the nearest multiple of `step` degrees (default 15; 0 < step <= 180), in the work plane's
+  --- the nearest multiple of `step` radians (default 15 degrees, 0.2618; 0 < step <= π), in the work plane's
   --- directions or the plane facing the eye; the answer is kind "plane" with its `locked_angle` and the
   --- lock's ray as its guide. nil clears it (a NULL point goes to the library, the step ignored).
   --- Other than three numbers is refused before the call; a point that is not finite or a step out of
   --- range is the library's refusal. The terminal and render view libraries refuse it.
   function View:set_snap_base(point, step)
-    step = step == nil and 15 or number(step, "set_snap_base step")
+    step = step == nil and math.rad(15) or number(step, "set_snap_base step")
     local xyz = point ~= nil and exactly("float", point, 3, "set_snap_base point") or nil
     ok(self, self._lib.C.cadaclysm_view_set_snap_base(self:_live("cadaclysm_view_set_snap_base"), xyz, step))
   end
@@ -2066,17 +2516,22 @@ do
     local n = exactly("double", normal, 3, what .. " normal")
     if at == nil or n == nil then fail(what .. ": a point and a normal, three numbers each", 3) end
     for k = 0, 2 do p.point[k], p.normal[k] = at[k], n[k] end
+    local alpha = 1
     if opts.cap ~= nil then
-      local c = floats3(opts.cap, what .. " cap", self._lib)
+      local c = rgba4(opts.cap, what .. " cap", self._lib)
       p.cap = 1
       for k = 0, 2 do p.cap_colour[k] = c[k] end
+      alpha = c[3]
     end
+    if opts.cap_alpha ~= nil then alpha = number(opts.cap_alpha, what .. " cap_alpha") end
+    if not (alpha > 0 and alpha <= 1) then fail(("%s cap_alpha: a number in (0, 1], not %s"):format(what, tostring(alpha)), 3) end
+    p.cap_alpha = alpha
     if opts.hatch ~= nil then
       local c = floats3(opts.hatch, what .. " hatch", self._lib)
       p.hatch = 1
       for k = 0, 2 do p.hatch_colour[k] = c[k] end
     end
-    p.hatch_angle = opts.hatch_angle == nil and 45 or number(opts.hatch_angle, what .. " hatch_angle")
+    p.hatch_angle = opts.hatch_angle == nil and math.pi / 4 or number(opts.hatch_angle, what .. " hatch_angle")
     p.hatch_spacing = opts.hatch_spacing == nil and 0 or number(opts.hatch_spacing, what .. " hatch_spacing")
     p.hatch_width = opts.hatch_width == nil and 1 or number(opts.hatch_width, what .. " hatch_width")
     if opts.outline ~= nil then
@@ -2091,9 +2546,10 @@ do
   -- The plane record of a filled CadaclysmViewClipPlane.
   local function clip_record(out)
     local function three(a) return { a[0], a[1], a[2] } end
-    local r = { point = three(out.point), normal = three(out.normal), hatch_angle = 45, hatch_spacing = 0, hatch_width = 1,
+    local r = { point = three(out.point), normal = three(out.normal), hatch_angle = math.pi / 4, hatch_spacing = 0, hatch_width = 1,
                 outline_width = 1 }
     if out.cap ~= 0 then r.cap = three(out.cap_colour) end
+    r.cap_alpha = (out.cap ~= 0 and out.cap_alpha > 0) and out.cap_alpha or 1
     if out.hatch ~= 0 then
       r.hatch = three(out.hatch_colour)
       r.hatch_angle, r.hatch_spacing, r.hatch_width = out.hatch_angle, out.hatch_spacing, out.hatch_width
@@ -2106,8 +2562,9 @@ do
   --- hidden from every item, edge, curve, line, point, pick and snap (not the grid, text, images or
   --- overlays). A point is drawn only where every set plane keeps it: two make a slab, six a box.
   --- `point` and `normal` are three numbers each. `opts` (optional): `cap`, a colour (text or three
-  --- numbers in 0..1) filling the cut of every closed body; `hatch`, a colour (needs `cap`) for lines
-  --- over the cap at `hatch_angle` degrees (45) from the plane's first axis, `hatch_spacing` apart in
+  --- numbers in 0..1; 1.40: or four, the fourth its opacity) filling the cut of every closed body;
+  --- 1.40: `cap_alpha` over that opacity, in (0, 1] (1; below 1 a screen-door translucent cap); `hatch`, a colour (needs `cap`) for lines
+  --- over the cap at `hatch_angle` radians (π/4) from the plane's first axis, `hatch_spacing` apart in
   --- the scene's units (0, the default: a fiftieth of the scene's size) and `hatch_width` points wide
   --- (1). 1.32: `outline`, a colour drawing the cut as a line `outline_width` points wide (1; 0
   --- reads back 1), capped or not. Translucent items are clipped, never capped. A zero normal, a
@@ -2127,7 +2584,7 @@ do
 
   --- Clip-plane slot `slot` as set, with the normal of unit length and a zero width resolved to 1:
   --- { point = {x, y, z}, normal = {x, y, z}, cap = nil | {r, g, b}, hatch = nil | {r, g, b},
-  --- hatch_angle, hatch_spacing, hatch_width, outline = nil | {r, g, b}, outline_width } (with no
+  --- hatch_angle, hatch_spacing, hatch_width, outline = nil | {r, g, b}, outline_width, cap_alpha } (with no
   --- hatch, the defaults 45, 0, 1; with no outline, a width of 1); nil for an empty slot (and always
   --- on the terminal library). A slot past the last raises.
   function View:clip_plane(slot)
@@ -2199,6 +2656,53 @@ do
     local code = self._lib.C.cadaclysm_view_viewport_clip_mode(self:_live("cadaclysm_view_viewport_clip_mode"),
       uint(viewport, "viewport_clip_mode viewport"))
     return VIEWPORT_CLIP_MODES._list[code + 1] ~= "inherit" and VIEWPORT_CLIP_MODES._list[code + 1] or nil
+  end
+end
+
+-- The 1.35 PMI of a read scene. A block of its own: it adds no local to the main chunk (LuaJIT allows 200).
+do
+  local PMI_NONE = 0xFFFFFFFF   -- CADACLYSM_VIEW_PMI_NONE
+  M.PMI_NONE = PMI_NONE
+
+  --- Draws this shown scene's PMI: every PMI item's presentation polylines in `rgb` (text or three
+  --- numbers; nil: a drafting blue), on top of the parts, and its callout as a label. The number of
+  --- PMI items the scene has (0: none, nothing drawn). Showing it again replaces what was drawn;
+  --- removing the item takes it away. Not a scene, a colour not finite or a reader older than PMI is
+  --- the library's refusal.
+  function Item:show_pmi(rgb)
+    local view = self.view
+    local c = rgb ~= nil and floats3(rgb, "show_pmi", view._lib) or nil
+    local count = view._lib.C.cadaclysm_view_show_pmi(view:_live("cadaclysm_view_show_pmi"), self.id, c)
+    if count == PMI_NONE then failure(view._lib, 2) end
+    return count
+  end
+
+  --- Takes away the PMI show_pmi drew, and its highlight: false where none was drawn.
+  function Item:hide_pmi()
+    local view = self.view
+    return view._lib.C.cadaclysm_view_hide_pmi(view:_live("cadaclysm_view_hide_pmi"), self.id) == true
+  end
+
+  --- Lights PMI item `index` (as pmi_at and the reader number it, from 0) in `rgb` (nil: orange): the
+  --- faces and edges it targets, its polylines and label; one at a time, so this replaces the last.
+  --- `index` nil clears. No PMI drawn for this item, or an index past the last, is the library's refusal.
+  function Item:set_pmi_highlight(index, rgb)
+    local view = self.view
+    local pmi = index == nil and PMI_NONE or uint(index, "set_pmi_highlight index")
+    local c = rgb ~= nil and floats3(rgb, "set_pmi_highlight", view._lib) or nil
+    item_ok(self, view._lib.C.cadaclysm_view_set_pmi_highlight(view:_live("cadaclysm_view_set_pmi_highlight"), self.id, pmi, c))
+  end
+
+  --- The PMI item a pick (from pick, last_pick or an event) landed on: the scene's Item and the PMI
+  --- index (as the reader numbers it) where it hit a scene's PMI lines, label or highlight; nil for
+  --- anything else, or no pick.
+  function View:pmi_at(pick)
+    if not pick then return nil end
+    local scene = ffi.new("uint32_t[1]")
+    local index = self._lib.C.cadaclysm_view_pmi_at(self:_live("cadaclysm_view_pmi_at"), uint(pick.item, "pmi_at item"),
+      pick.segment == nil and PMI_NONE or uint(pick.segment, "pmi_at segment"), scene)
+    if index == PMI_NONE or scene[0] == 0 then return nil end
+    return self._items[scene[0]] or self:_item(scene[0]), index
   end
 end
 
@@ -2284,6 +2788,36 @@ function Item:set_finish(finish)
   local f = finish ~= nil and FINISH[finish] or nil
   if type(f) ~= "number" then error(("finish: '%s' is not 'gloss', 'satin' or 'matte'"):format(tostring(finish)), 2) end
   item_ok(self, self.view._lib.C.cadaclysm_view_set_finish(self.view:_live("cadaclysm_view_set_finish"), self.id, f))
+end
+--- 1.40: shaded in `material` -- "default", "plastic", "metal", "matte", "paint", "brushed" or
+--- "glass" (nil: "default") -- at `opacity` 0..1 (nil: 1, opaque): any shaded item, a mesh, a
+--- scene, a solid or an instanced item. The opacity scales the alphas the item was shown with.
+--- Uploads again, as a show does. Another material is refused before the library; the library
+--- refuses an item it does not shade and an opacity outside 0..1. Python's `Item.set_look`.
+function Item:set_look(material, opacity)
+  material = material or "default"
+  local m = MATERIAL[material]
+  if type(m) ~= "number" then
+    fail(("set_look: material '%s' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'"):format(tostring(material)), 2)
+  end
+  opacity = opacity == nil and 1 or number(opacity, "set_look opacity")
+  item_ok(self, self.view._lib.C.cadaclysm_view_set_look(self.view:_live("cadaclysm_view_set_look"), self.id, m, opacity))
+end
+--- 1.40: this instanced item's (`View:show_instances`) placements and colours replaced, its mesh
+--- kept: sixteen numbers a placement, column-major; `colours` nil, or one colour (`false`: the
+--- item's own) a placement. The library refuses an item that is not instanced and a placement
+--- that does not fit. Python's `Item.set_instances`.
+function Item:set_instances(placements, colours)
+  local flat, n, rgb, held = instances_of(placements, colours, "set_instances", self.view._lib)
+  item_ok(self, self.view._lib.C.cadaclysm_view_set_instances(self.view:_live("cadaclysm_view_set_instances"), self.id, flat, n, rgb))
+  local _ = { held, rgb }
+end
+--- 1.40: how many instances this item draws; nil where it is not an instanced item. Python's
+--- `Item.instance_count`.
+function Item:instance_count()
+  local n = tonumber(self.view._lib.C.cadaclysm_view_instance_count(self.view:_live("cadaclysm_view_instance_count"), self.id))
+  if n < 0 then return nil end
+  return n
 end
 -- The item's lines on `layer` (CADACLYSM_VIEW_LAYER_EDGES, _CURVES or _ISOCURVES) in `rgb`;
 -- nil takes the view's colour again.
@@ -2477,7 +3011,7 @@ end
 
 --- A CAM job on a stock, paused at its start, as Python's View.show_machining: `programs` a list of
 --- `{ tool, gcode }` in run order -- `tool` a table of number, shape ("flat", "ball", "drill", "vbit",
---- "bullnose"), diameter and, where given, flute_length, angle (a V-bit's), corner_radius (a bull-nose's);
+--- "bullnose"), diameter and, where given, flute_length, angle (a V-bit's included angle, radians), corner_radius (a bull-nose's);
 --- `stock` `{ {x, y, z}, {x, y, z} }` (min, max); `part` nil or `{ positions = {...}, indices = {...} }`
 --- (flat lists, three numbers a vertex and three indices a triangle) for colouring by deviation;
 --- `options` nil or a table of cell, tolerance, skin and rapid_rate (absent: the library's defaults).
@@ -2594,12 +3128,12 @@ end
 -- not checked, as Python's are; `fit`'s own refusals (a node's) are.
 local function aim(v, o, fit)
   local C, p = v._lib.C, v:_live("cadaclysm_view_standard")
-  if o.elevation >= 90 and o.azimuth == -90 then
+  if o.elevation >= math.pi / 2 - 1e-9 and math.abs(o.azimuth + math.pi / 2) < 1e-9 then
     C.cadaclysm_view_standard(p, STANDARD.top)
   else
     C.cadaclysm_view_standard(p, STANDARD.front)
-    local dx = -math.rad(o.azimuth + 90) / ORBIT_PER_PIXEL
-    local dy = math.rad(o.elevation) / ORBIT_PER_PIXEL
+    local dx = -(o.azimuth + math.pi / 2) / ORBIT_PER_PIXEL
+    local dy = o.elevation / ORBIT_PER_PIXEL
     if dx ~= 0 or dy ~= 0 then C.cadaclysm_view_orbit(p, dx, dy) end
   end
   C.cadaclysm_view_frame(p, 0)
@@ -2622,7 +3156,7 @@ end
 --- camera and last pick); elsewhere (the terminal, a library of your own) show prints a still.
 --- `transforms`, for a scene (Pose:show): one posed world transform per node, set on its item first.
 --- options: view ("front", "back", "left", "right", "top", "bottom", "iso", or { azimuth, elevation }),
---- azimuth/az, elevation/el, zoom, up ("y"|"z"), edges, width, height, title, rgb (colour text or three
+--- azimuth/az, elevation/el (radians), zoom, up ("y"|"z"), edges, width, height, title, rgb (colour text or three
 --- numbers), tolerance (a Solid's).
 function M._present(obj, opts, orbit, transforms)
   if opts ~= nil and type(opts) ~= "table" then fail("options are a table, not " .. describe(opts), 2) end

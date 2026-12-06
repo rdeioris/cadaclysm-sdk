@@ -88,7 +88,7 @@ static void a_nurbs_cylinder_comes_back_as_a_cylinder_and_two_planes() {
     const bs::Solid& back = out.first;
     const bs::RecognizeReport& report = out.second;
     check(back.handle() != nurbs.handle(), "the recognised solid is a new one");
-    check(back.faces() == 3, std::to_string(back.faces()) + " faces, not 3");
+    check(back.face_count() == 3, std::to_string(back.face_count()) + " faces, not 3");
     std::vector<std::string> kinds;
     std::vector<std::uint32_t> faces;
     for (const bs::RecognizedFace& f : report.faces) {

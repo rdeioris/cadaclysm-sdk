@@ -217,6 +217,8 @@ static Result<void> tweens() {
     check(sampled.size() == 4 && cubics, "four sampled cubics");
     ends_blended(a, b, sampled, 1e-9, "sampling");
     check(must(a.tween(b, 1, "matching", std::nullopt, true, 0.0), "tolerance 0").size() == 1, "tolerance 0 asks for the default");
+    check(must(a.tween(b, 3, "corresponded", 20u), "corresponded").size() == 3, "three corresponded tweens");
+    check(must(a.tween(b, 3, "rigid", 20u), "rigid").size() == 3, "three rigid tweens");
     NurbsCurve q = must(NurbsCurve::make({{0, 1, 5}, {5, 4, 5}, {10, 1, 5}}, 2), "quadratic");
     refused(a.tween(q, 2, "plain"), "nurbs_curve_tween: ", "compatible", "plain on a quadratic");
     std::vector<NurbsCurve> mixed = must(a.tween(q, 2), "mixed");
@@ -225,8 +227,8 @@ static Result<void> tweens() {
     refused(a.tween(b, 0), "nurbs_curve_tween: ", "", "count 0");
     // The wrapper's own refusals, before the call.
     refused(a.tween(b, 2, "sampling"), "nurbs_curve_tween: sampling needs samples", "", "sampling without samples");
-    refused(a.tween(b, 2, "matching", 10u), "nurbs_curve_tween: samples is read only by sampling, not matching", "", "matching with samples");
-    refused(a.tween(b, 2, "loft"), "nurbs_curve_tween: method must be one of plain, matching, sampling, not 'loft'", "", "an unknown method");
+    refused(a.tween(b, 2, "matching", 10u), "nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not matching", "", "matching with samples");
+    refused(a.tween(b, 2, "loft"), "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'", "", "an unknown method");
     refused(a.tween(b, 2, "sampling", 1u), "nurbs_curve_tween: sampling needs at least", "", "one sample");
     // Two circles: the tweens are closed circles.
     NurbsCurve small = whole_circle(2), big = whole_circle(4, 6);
@@ -252,7 +254,7 @@ static Result<void> tweens() {
 static Result<void> edge_faces_planes_blend_comb() {
     bs::Solid cyl = must(bs::Solid::cylinder(2.5, 4), "cylinder");
     std::vector<NurbsCurve> rims;
-    for (const bs::Edge& e : must(cyl.edges(), "edges")) {
+    for (const bs::Edge& e : must(cyl.edge_rows(), "edges")) {
         if (e.kind == "circle") rims.push_back(must(NurbsCurve::from_edge(cyl, e), "from_edge"));
     }
     check(rims.size() >= 2, "a cylinder has two circle rims");
@@ -356,7 +358,7 @@ static Result<void> lifetime() {
     std::optional<NurbsCurve> rim;
     {
         bs::Solid cyl = must(bs::Solid::cylinder(2.5, 4), "cylinder");
-        for (const bs::Edge& e : must(cyl.edges(), "edges")) {
+        for (const bs::Edge& e : must(cyl.edge_rows(), "edges")) {
             if (e.kind == "circle") {
                 rim = must(NurbsCurve::from_edge(cyl, e), "from_edge");
                 break;
@@ -449,7 +451,7 @@ static Result<void> edge_continuity() {
     check(within(r.angle, PI / 2, 1e-9) && r.gap < 1e-9 && r.curvature < 1e-9 && r.samples == 17,
           "a box's edge is a square crease, no gap, no curvature, 17 samples");
     bs::Solid rounded = must(block.fillet({0}, 4.0), "fillet");
-    std::size_t edges = must(rounded.edges(), "edges").size();
+    std::size_t edges = must(rounded.edge_rows(), "edges").size();
     std::vector<bs::Continuity> seams;
     for (std::uint32_t e = 0; e < edges; ++e) {
         Result<bs::Continuity> k = rounded.edge_continuity(e);
@@ -460,6 +462,25 @@ static Result<void> edge_continuity() {
     check(seams.size() == 2, "the fillet has two tangent seams");
     for (const bs::Continuity& k : seams) check(within(k.curvature, 0.25, 1e-4), "a seam's curvature jump is 1 / radius");
     refused(block.edge_continuity(999), "edge_continuity: ", "", "edge_continuity of edge 999");
+    return {};
+}
+
+// Recognition and degree reduction: the figures test_nurbs_curve_recognize_and_reduce_degree pins.
+static Result<void> recognize_and_reduce_degree() {
+    CADACLYSM_TRY(r, quarter_circle().recognize(1e-9));
+    check(r.kind == "arc" && within(r.radius, 2, 1e-9) && within(r.normal[2], 1, 1e-9), "the quarter circle is an arc of radius 2: " + r.kind);
+    check(within(r.angles.second - r.angles.first, PI / 2, 1e-9), "the arc sweeps a quarter turn");
+    check(r.plane && within(std::fabs(r.plane->second[2]), 1, 1e-9), "the arc lies in the xy plane");
+    CADACLYSM_TRY(line, NurbsCurve::make({{0, 0, 0}, {1, 0, 0}, {2, 0, 0}, {3, 0, 0}}, 3));
+    CADACLYSM_TRY(rl, line.recognize(1e-9));
+    check(rl.kind == "line" && within(rl.radius, 3, 1e-9), "the straight cubic is a line of length 3: " + rl.kind);
+    CADACLYSM_TRY(free_curve, NurbsCurve::make({{0, 0, 0}, {1, 2, 0}, {2, -1, 1}, {3, 0, 0}}, 3));
+    CADACLYSM_TRY(rf, free_curve.recognize(1e-6));
+    check(rf.kind == "none" && !rf.deviation && !rf.plane, "the free cubic is nothing: " + rf.kind);
+    CADACLYSM_TRY(cubic, NurbsCurve::make({{0, 0, 0}, {2.0 / 3, 4.0 / 3, 0}, {5.0 / 3, 4.0 / 3, 1.0 / 3}, {3, 0, 1}}, 3));
+    CADACLYSM_TRY(q, cubic.reduce_degree(2, 1e-9));
+    check(q.degree() == 2 && q.fit_error() && *q.fit_error() < 1e-9, "the cubic lowers to degree 2 within 1e-9");
+    refused(cubic.reduce_degree(3, 1e-9), "nurbs_curve_reduce_degree: ", "", "reduce_degree to the same degree");
     return {};
 }
 
@@ -486,6 +507,7 @@ int main(int argc, char** argv) {
         {"lifetime", lifetime},
         {"traced_roof_faired", traced_roof_faired},
         {"edge_continuity", edge_continuity},
+        {"recognize_and_reduce_degree", recognize_and_reduce_degree},
     };
     for (const Test& t : tests) {
         int before = failures;

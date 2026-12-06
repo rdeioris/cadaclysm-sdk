@@ -1,0 +1,57 @@
+# The smallest app built on a release's iOS package (cadaclysm-<v>-ios[-formats].zip): the
+# package's Swift package, added as a local package, and nothing else of the repository.
+# run.sh generates the project with CADACLYSM_PACKAGE set to the unzipped package.
+name: CadaclysmSample
+options:
+  bundleIdPrefix: studio.blitter.cadaclysm
+  deploymentTarget:
+    iOS: "16.0"
+packages:
+  Cadaclysm:
+    path: ${CADACLYSM_PACKAGE}
+targets:
+  CadaclysmSample:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sample
+      # Our own revolute arm (samples/mechanism-solid.py).
+      - path: ../../samples/mechanism-solid.stp
+        buildPhase: resources
+    dependencies:
+      - package: Cadaclysm
+        product: Cadaclysm
+      - package: Cadaclysm
+        product: CadaclysmView
+    info:
+      path: Sample/Info.plist
+      properties:
+        UILaunchScreen: {}
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+  CadaclysmSampleTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [Tests]
+    dependencies:
+      - target: CadaclysmSample
+      - package: Cadaclysm
+        product: Cadaclysm
+      - package: Cadaclysm
+        product: CadaclysmView
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"
+        TEST_HOST: $(BUILT_PRODUCTS_DIR)/CadaclysmSample.app/CadaclysmSample
+        BUNDLE_LOADER: $(TEST_HOST)
+schemes:
+  CadaclysmSample:
+    build:
+      targets:
+        CadaclysmSample: all
+        CadaclysmSampleTests: [test]
+    test:
+      targets: [CadaclysmSampleTests]

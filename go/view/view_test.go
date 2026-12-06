@@ -117,6 +117,81 @@ func TestAMissingLibraryIsRefusedWithTheContractsMessage(t *testing.T) {
 	}
 }
 
+func TestTheDefaultIsTheGpuWindowOnWindowsAndTheTerminalElsewhereEachFallingBack(t *testing.T) {
+	const tv, wv = "CADACLYSM_VIEW_ABSENT_T_LIBRARY", "CADACLYSM_VIEW_ABSENT_W_LIBRARY"
+	file := func(stem string) string {
+		switch runtime.GOOS {
+		case "windows":
+			return stem + ".dll"
+		case "darwin":
+			return "lib" + stem + ".dylib"
+		}
+		return "lib" + stem + ".so"
+	}
+	tfile, wfile := file("cadaclysm_view_absent_t"), file("cadaclysm_view_absent_w")
+	root := t.TempDir()
+	dir := func(name string, files ...string) string {
+		d := filepath.Join(root, name)
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if err := os.WriteFile(filepath.Join(d, f), []byte("x"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return d
+	}
+	both, wonly, tonly, none := dir("both", tfile, wfile), dir("w", wfile), dir("t", tfile), dir("none")
+	t.Setenv(tv, "")
+	t.Setenv(wv, "")
+	find := func(windows bool, d string) (string, error) {
+		return view.FindEitherForTest(windows, "cadaclysm_view_absent_t", tv, "cadaclysm_view_absent_w", wv, []string{d})
+	}
+	for _, c := range []struct {
+		windows bool
+		dir     string
+		want    string
+	}{
+		{true, both, wfile}, {true, wonly, wfile}, {true, tonly, tfile},
+		{false, both, tfile}, {false, tonly, tfile}, {false, wonly, wfile},
+	} {
+		got, err := find(c.windows, c.dir)
+		if err != nil || filepath.Clean(got) != filepath.Join(c.dir, c.want) {
+			t.Errorf("windows %v, %s: %q %v; want %s", c.windows, filepath.Base(c.dir), got, err, c.want)
+		}
+	}
+	// Neither: one message naming both searches in the order tried, and how to fix it.
+	for _, windows := range []bool{true, false} {
+		_, err := find(windows, none)
+		m := message(err)
+		if !strings.HasPrefix(m, "no view library: neither "+wfile+" nor the terminal library was found (searched: ") ||
+			!strings.HasSuffix(m, ") -- reinstall cadaclysm, set "+wv+" or "+tv+" to a library, or set CADACLYSM_VIEW") {
+			t.Fatalf("message: %s", m)
+		}
+		first, second := tfile, wfile
+		if windows {
+			first, second = wfile, tfile
+		}
+		searched := m[strings.Index(m, "(searched: "):]
+		semi := strings.Index(searched, "; ")
+		if i, j := strings.Index(searched, first), strings.Index(searched, second); semi < 0 || i < 0 || i > semi || j < semi {
+			t.Fatalf("windows %v: the searches are not in the order tried: %s", windows, m)
+		}
+	}
+	// A variable naming nothing is its own error, not a reason to fall back.
+	missing := filepath.Join(root, "missing")
+	t.Setenv(wv, missing)
+	if _, err := find(true, tonly); message(err) != wv+"="+missing+" names nothing that exists" {
+		t.Errorf("windows, a wrong wgpu variable: %s", message(err))
+	}
+	t.Setenv(wv, "")
+	t.Setenv(tv, missing)
+	if _, err := find(false, wonly); message(err) != tv+"="+missing+" names nothing that exists" {
+		t.Errorf("elsewhere, a wrong terminal variable: %s", message(err))
+	}
+}
+
 func TestTheLodStructIsTwelveBytes(t *testing.T) {
 	size, minTriangles, motion := view.LodLayoutForTest()
 	if size != 12 || minTriangles != 4 || motion != 8 {
@@ -235,7 +310,7 @@ func TestClipPlanesRoundTrip(t *testing.T) {
 	red, black := [3]float32{1, 0, 0}, [3]float32{0, 0, 0}
 	want := view.NewClipPlane([3]float64{1, 2, 3}, [3]float64{0, 0, 2})
 	want.Cap, want.Hatch = &red, &black
-	want.HatchAngle, want.HatchSpacing, want.HatchWidth = 30, 0.5, 2
+	want.HatchAngle, want.HatchSpacing, want.HatchWidth = 0.5, 0.5, 2
 	if err := v.SetClipPlane(0, want); err != nil {
 		t.Fatal(err)
 	}
@@ -245,7 +320,7 @@ func TestClipPlanesRoundTrip(t *testing.T) {
 	}
 	want.Normal = [3]float64{0, 0, 1}
 	if got.Point != want.Point || got.Normal != want.Normal || got.Cap == nil || *got.Cap != red ||
-		got.Hatch == nil || *got.Hatch != black || got.HatchAngle != 30 || got.HatchSpacing != 0.5 || got.HatchWidth != 2 {
+		got.Hatch == nil || *got.Hatch != black || got.HatchAngle != 0.5 || got.HatchSpacing != 0.5 || got.HatchWidth != 2 {
 		t.Fatalf("slot 0: %+v", got)
 	}
 	plain := view.NewClipPlane([3]float64{0, 0, 0}, [3]float64{1, 0, 0})
@@ -880,7 +955,7 @@ func rig(t *testing.T, calls ...string) {
 // pointer with count 0, NULL only where the call means "none".
 func TestBuffersAreCheckedAndEmptyOnesAreNotNull(t *testing.T) {
 	rig(t, "last_error", "create", "destroy", "orbit", "frame", "remove", "show_lines", "show_curves", "show_mesh",
-		"show_image", "set_face_colours", "set_node_transforms", "set_viewports")
+		"show_image", "set_face_colours", "set_node_transforms", "set_viewports", "show_nurbs", "show_profiles")
 	v, err := view.Offscreen(8, 8, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -898,6 +973,14 @@ func TestBuffersAreCheckedAndEmptyOnesAreNotNull(t *testing.T) {
 	}{
 		{second(v.ShowLines(make([]float32, 7), nil)), "segments is two points a segment (6 numbers), not 7"},
 		{second(v.ShowCurves(make([]float32, 15), nil)), "show_curves takes four x, y, z, w control points (16 numbers) a curve, not 15"},
+		{second(v.ShowProfiles(nil, nil)), "show_profiles: no profiles"},
+		{second(v.ShowProfiles([]view.Profile{}, nil)), "show_profiles: no profiles"},
+		{second(v.ShowProfiles([]view.Profile{nil}, nil)), "show_profiles: a profile, not nil"},
+		{second(v.ShowProfiles([]view.Profile{(*fakeProfile)(nil)}, nil)), "show_profiles: a profile, not nil"},
+		{second(v.ShowNurbs(nil, nil)), "ShowNurbs: no curves"},
+		{second(v.ShowNurbs([]view.NurbsCurve{}, nil)), "ShowNurbs: no curves"},
+		{second(v.ShowNurbs([]view.NurbsCurve{nil}, nil)), "ShowNurbs takes NURBS curves"},
+		{second(v.ShowNurbs([]view.NurbsCurve{(*fakeCurve)(nil)}, nil)), "ShowNurbs takes NURBS curves"},
 		{second(v.ShowMesh(view.Mesh{Positions: make([]float32, 4)})), "positions is three numbers a point, not 4"},
 		{second(v.ShowMesh(view.Mesh{Positions: make([]float32, 9), Normals: make([]float32, 6)})), "a mesh has 3 positions but 2 normals"},
 		{second(v.ShowMesh(view.Mesh{Positions: make([]float32, 9), Edges: make([]float32, 5)})), "edges is two points a segment (6 numbers), not 5"},
@@ -948,6 +1031,134 @@ func TestBuffersAreCheckedAndEmptyOnesAreNotNull(t *testing.T) {
 	}
 	if err := v.Frame(); message(err) != "the view library failed" {
 		t.Errorf("a silent refusal: %s", message(err))
+	}
+}
+
+// fakeProfile is a Profile of a fixed number of curves (16 numbers each), for the rig.
+type fakeProfile struct{ curves int }
+
+func (f *fakeProfile) ProfileBeziers() ([]float64, error) { return make([]float64, 16*f.curves), nil }
+func (f *fakeProfile) ProfileBezierSegments() ([]uint32, error) {
+	out := make([]uint32, f.curves)
+	for i := range out {
+		out[i] = uint32(i)
+	}
+	return out, nil
+}
+func (f *fakeProfile) Colour() ([3]float64, bool, error) { return [3]float64{}, false, nil }
+
+// ShowProfiles hands every profile's Beziers, their segment indices and the per-profile
+// counts to show_profiles as one item.
+func TestShowProfilesDrawsEveryCurveOfEveryProfileAsOneItem(t *testing.T) {
+	rig(t, "last_error", "create", "destroy", "show_profiles")
+	v, err := view.Offscreen(8, 8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	viewrig.Reset()
+	item, err := v.ShowProfiles([]view.Profile{&fakeProfile{1}, &fakeProfile{2}}, "red")
+	if err != nil || item == nil {
+		t.Fatalf("show_profiles: %v", err)
+	}
+	got := viewrig.ProfilesSeen()
+	if got.Calls != 1 || got.Beziers != 3 || got.Profiles != 2 || got.RGBNull || got.RGB != [3]float32{1, 0, 0} ||
+		got.Counts[0] != 1 || got.Counts[1] != 2 || got.Segments[0] != 0 || got.Segments[1] != 0 || got.Segments[2] != 1 {
+		t.Fatalf("show_profiles was handed %+v; want 1 call, 3 Beziers, 2 profiles (1 and 2), segments 0 0 1, red", got)
+	}
+	viewrig.Reset()
+	if _, err := v.ShowProfiles([]view.Profile{&fakeProfile{1}}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := viewrig.ProfilesSeen(); !got.RGBNull {
+		t.Fatalf("no colour was not sent as NULL: %+v", got)
+	}
+}
+
+// fakeCurve is a NurbsCurve of fixed numbers, for the rig.
+type fakeCurve struct {
+	degree  int
+	points  [][3]float64
+	weights []float64
+	knots   []float64
+}
+
+func (f *fakeCurve) Degree() (int, error)                 { return f.degree, nil }
+func (f *fakeCurve) ControlPoints() ([][3]float64, error) { return f.points, nil }
+func (f *fakeCurve) Weights() ([]float64, error)          { return f.weights, nil }
+func (f *fakeCurve) Knots() ([]float64, error)            { return f.knots, nil }
+
+// A *blacksmith.NurbsCurve is what ShowNurbs takes.
+var _ view.NurbsCurve = (*blacksmith.NurbsCurve)(nil)
+
+// ShowNurbs packs degrees, counts, x y z w controls and knots, end to end, in one item.
+func TestShowNurbsPacksEveryCurveAsOneItem(t *testing.T) {
+	rig(t, "last_error", "create", "destroy", "show_nurbs")
+	v, err := view.Offscreen(8, 8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	one := &fakeCurve{1, [][3]float64{{1, 2, 3}, {4, 5, 6}}, []float64{2, 1}, []float64{0, 0, 1, 1}}
+	two := &fakeCurve{2, [][3]float64{{0, 0, 0}, {1, 1, 0}, {2, 0, 0}}, []float64{1, 1, 1}, []float64{0, 0, 0, 1, 1, 1}}
+	viewrig.Reset()
+	item, err := v.ShowNurbs([]view.NurbsCurve{one}, nil)
+	if err != nil || item == nil {
+		t.Fatalf("show_nurbs: %v", err)
+	}
+	got := viewrig.NurbsSeen()
+	if got.Calls != 1 || got.Curves != 1 || got.Degrees[0] != 1 || got.Counts[0] != 2 || !got.RGBNull || got.KnotTotal != 4 ||
+		got.First != [4]float64{1, 2, 3, 2} || got.Knots[2] != 1 {
+		t.Fatalf("one curve: show_nurbs was handed %+v", got)
+	}
+	viewrig.Reset()
+	if item, err = v.ShowNurbs([]view.NurbsCurve{one, two}, "blue"); err != nil || item == nil {
+		t.Fatalf("show_nurbs of two: %v", err)
+	}
+	got = viewrig.NurbsSeen()
+	if got.Calls != 1 || got.Curves != 2 || got.Degrees[0] != 1 || got.Degrees[1] != 2 || got.Counts[0] != 2 || got.Counts[1] != 3 ||
+		got.KnotTotal != 10 || got.Knots[4] != 0 || got.Knots[7] != 1 || got.RGBNull || got.RGB != [3]float32{0, 0, 1} {
+		t.Fatalf("two curves: show_nurbs was handed %+v", got)
+	}
+	// A weight count that does not match the control points is refused before the library.
+	viewrig.Reset()
+	bad := &fakeCurve{1, one.points, []float64{1}, one.knots}
+	if _, err := v.ShowNurbs([]view.NurbsCurve{bad}, nil); err == nil || viewrig.NurbsSeen().Calls != 0 {
+		t.Fatalf("a curve with one weight for two points: %v", err)
+	}
+	// A knot vector of the wrong length is refused before the library too.
+	short := &fakeCurve{1, one.points, one.weights, []float64{0, 1, 1}}
+	if _, err := v.ShowNurbs([]view.NurbsCurve{short}, nil); err == nil || !strings.Contains(err.Error(), "needs 4 knots, not 3") || viewrig.NurbsSeen().Calls != 0 {
+		t.Fatalf("a curve with 3 knots for 2 points of degree 1: %v", err)
+	}
+}
+
+// A pick's t (1.36) reads from has_t and t, in a pick and in an event; none is HasT false.
+func TestPickCarriesTheCurveParameter(t *testing.T) {
+	rig(t, "last_error", "create", "destroy", "pick_result", "next_event")
+	v, err := view.Offscreen(8, 8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	viewrig.SetPick(3, 1, 0, 1, false, [3]float32{})
+	if p, landed, err := v.LastPick(); err != nil || !landed || p.HasT || p.T != 0 {
+		t.Fatalf("a pick with no t: %+v %v", p, err)
+	}
+	viewrig.SetPickT(true, 0.25)
+	if p, _, err := v.LastPick(); err != nil || !p.HasT || p.T != 0.25 {
+		t.Fatalf("a pick with t 0.25: %+v %v", p, err)
+	}
+	half := 0.5
+	viewrig.QueueEvents(viewrig.Event{Kind: 8, PickItem: 3, PickClicks: 1}, viewrig.Event{Kind: 8, PickItem: 3, PickClicks: 1, PickT: &half})
+	for i, want := range []struct {
+		has bool
+		t   float64
+	}{{false, 0}, {true, 0.5}} {
+		e, ok, err := v.NextEvent()
+		if err != nil || !ok || e.Pick == nil || e.Pick.HasT != want.has || e.Pick.T != want.t {
+			t.Fatalf("event %d: %+v %v %v", i, e.Pick, ok, err)
+		}
 	}
 }
 
@@ -1106,7 +1317,7 @@ func TestRunReadsTheCameraInTheViewsUpAxis(t *testing.T) {
 	for _, c := range []struct {
 		up        string
 		elevation float64
-	}{{"y", 90}, {"z", 0}} {
+	}{{"y", math.Pi / 2}, {"z", 0}} {
 		v, err := view.New(&view.Options{Up: c.up})
 		if err != nil {
 			t.Fatal(err)
@@ -1178,19 +1389,21 @@ func TestPumpWithNoWindowWaits(t *testing.T) {
 	}
 }
 
-// The loader binds 136 calls of cadaclysm_view.h 1.33 (all but 1.14's analysis calls,
-// 1.19's KMS pair and 1.12's texture targets): a 1.32 library (no textures switch) is
-// refused before any call is bound, in Python's words; 1.33 and later 1.x are taken.
-func TestTheLoaderNeedsViewABI133(t *testing.T) {
-	for _, ok := range []uint32{0x10021, 0x10022} {
+// The loader binds 155 calls of cadaclysm_view.h 1.41 (all but 1.14's analysis calls,
+// 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.40's look_at pair): a 1.40
+// library (no compiled materials or samples) is refused before any call is bound, in Python's
+// words; 1.41 and later 1.x are taken.
+func TestTheLoaderNeedsViewABI141(t *testing.T) {
+	for _, ok := range []uint32{0x10029, 0x1002A} {
 		if err := view.CheckABIForTest(ok, "lib"); err != nil {
 			t.Fatalf("%#x refused: %v", ok, err)
 		}
 	}
 	for version, want := range map[uint32]string{
-		0x10020: "lib: view ABI 1.32, this SDK needs 1.33 or a later 1.x",
-		0x1001C: "lib: view ABI 1.28, this SDK needs 1.33 or a later 1.x",
-		0x20021: "lib: view ABI 2.33, this SDK needs 1.33 or a later 1.x",
+		0x10028: "lib: view ABI 1.40, this SDK needs 1.41 or a later 1.x",
+		0x10027: "lib: view ABI 1.39, this SDK needs 1.41 or a later 1.x",
+		0x1001C: "lib: view ABI 1.28, this SDK needs 1.41 or a later 1.x",
+		0x20029: "lib: view ABI 2.41, this SDK needs 1.41 or a later 1.x",
 	} {
 		if got := message(view.CheckABIForTest(version, "lib")); got != want {
 			t.Fatalf("%#x: %s, want %s", version, got, want)
@@ -1329,9 +1542,9 @@ func TestTheAnchorsAreTheHeadersAlignCodes(t *testing.T) {
 }
 
 // CadaclysmViewInputEvent as the header lays it out: 272 bytes, no implicit padding; 424 since
-// 1.30 (its tail: TestPickingAndSnappingWire).
+// 1.30 (its tail: TestPickingAndSnappingWire), 440 since 1.36 (the pick's t).
 func TestTheInputEventIsTheHeaders126Layout(t *testing.T) {
-	want := [21]uintptr{0, 4, 8, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 96, 136, 224, 268, 424}
+	want := [21]uintptr{0, 4, 8, 16, 20, 24, 28, 32, 36, 40, 44, 48, 52, 56, 60, 64, 96, 136, 224, 268, 440}
 	if got := viewrig.InputEventLayout(); got != want {
 		t.Fatalf("CadaclysmViewInputEvent offsets and size: %v, want %v", got, want)
 	}
@@ -1419,7 +1632,7 @@ func TestNextEventReadsEachKindByTheHeadersNumbers(t *testing.T) {
 	if got[10].Snap != nil {
 		t.Fatalf("SNAP of none: %+v", got[10].Snap)
 	}
-	if c := got[11].Camera; c == nil || c.Eye != [3]float32{0, -5, 0} || math.Round(c.Azimuth) != -90 || c.Pick != nil {
+	if c := got[11].Camera; c == nil || c.Eye != [3]float32{0, -5, 0} || math.Abs(c.Azimuth+math.Pi/2) > 1e-6 || c.Pick != nil {
 		t.Fatalf("CLOSE: %+v", got[11].Camera)
 	}
 	if got[12].Key != strings.Repeat("A", 32) {
@@ -1434,7 +1647,7 @@ func TestNextEventReadsEachKindByTheHeadersNumbers(t *testing.T) {
 	if _, ok, err := v.NextEvent(); ok || err != nil {
 		t.Fatalf("an empty queue: %v %v", ok, err)
 	}
-	if calls, size := viewrig.EventCalls(); calls != 16 || size != 424 { // 1.30's event
+	if calls, size := viewrig.EventCalls(); calls != 16 || size != 440 { // 1.36's event
 		t.Fatalf("%d next_event calls, the struct's size %d", calls, size)
 	}
 	viewrig.RefuseEvents("cadaclysm_view_next_event: CadaclysmViewInputEvent.size is 8; this library needs at least 272")
@@ -1733,6 +1946,9 @@ func TestOverlaysDrawPickAndMove(t *testing.T) {
 	}
 	if p := must(ov.Pick(26, 21, 0)); !p.Overlay || p.Item != cross.ID() {
 		t.Fatalf("a pick on the crosshair: %+v", p)
+	}
+	if curves := must(ov.ShowProfiles([]view.Profile{across, down}, "red")); curves == nil {
+		t.Fatal("show_profiles: no item")
 	}
 	// Text at the top right, its box's corner 4 px in; SetText changes it.
 	fps := must(ov.ShowOverlayText("FPS 60", view.AnchorTopRight, 4, 4, &view.TextOptions{Colour: "white", Size: 14, Box: "blue"}, 0))
@@ -2845,7 +3061,7 @@ func TestShowMachiningReachesTheContractAndReturnsAMachining(t *testing.T) {
 	defer v.Close()
 	programs := []view.MachiningProgram{
 		{Tool: view.MachiningTool{Number: 1, Shape: "flat", Diameter: 6, FluteLength: 20}, Gcode: "G0 X1\nG1 Z-1 F100"},
-		{Tool: view.MachiningTool{Number: 2, Shape: "vbit", Diameter: 8, Angle: 90}, Gcode: "M30"},
+		{Tool: view.MachiningTool{Number: 2, Shape: "vbit", Diameter: 8, Angle: math.Pi / 2}, Gcode: "M30"},
 		{Tool: view.MachiningTool{Number: 3, Shape: "bullnose", Diameter: 10, CornerRadius: 1.5}, Gcode: ""},
 	}
 	part := &view.MachiningPart{Positions: []float32{0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 1, 0}, Indices: []uint32{0, 1, 2, 2, 1, 3}}
@@ -2862,7 +3078,7 @@ func TestShowMachiningReachesTheContractAndReturnsAMachining(t *testing.T) {
 	}
 	want := []viewrig.ProgramSeen{
 		{Size: s.ProgramSize, Number: 1, Shape: 0, Diameter: 6, FluteLength: 20, Gcode: "G0 X1\nG1 Z-1 F100"},
-		{Size: s.ProgramSize, Number: 2, Shape: 3, Diameter: 8, Angle: 90, Gcode: "M30"},
+		{Size: s.ProgramSize, Number: 2, Shape: 3, Diameter: 8, Angle: math.Pi / 2, Gcode: "M30"},
 		{Size: s.ProgramSize, Number: 3, Shape: 4, Diameter: 10, CornerRadius: 1.5, Gcode: ""},
 	}
 	for i := range want {
@@ -3356,7 +3572,7 @@ func TestMachiningAndTimelineCallsOnTheRealLibrary(t *testing.T) {
 
 // turntable is a 4 x 2 x 1 kernel box shown and framed from the top, and an animation that
 // turns "spin" by `degrees` over one second.
-func turntable(t *testing.T, v *view.View, degrees float64) (*view.Item, *blacksmith.Animation) {
+func turntable(t *testing.T, v *view.View, angle float64) (*view.Item, *blacksmith.Animation) {
 	t.Helper()
 	box, err := blacksmith.Cuboid(4, 2, 1)
 	if err != nil {
@@ -3366,7 +3582,7 @@ func turntable(t *testing.T, v *view.View, degrees float64) (*view.Item, *blacks
 	must0(t, v.Standard("top"))
 	must0(t, item.Frame())
 	anim := must(blacksmith.NewAnimation())
-	must(anim.Rotate("spin", []blacksmith.AnimationKey{blacksmith.Key(0, 0), blacksmith.Key(1, degrees)}, nil, nil,
+	must(anim.Rotate("spin", []blacksmith.AnimationKey{blacksmith.Key(0, 0), blacksmith.Key(1, angle)}, nil, nil,
 		blacksmith.InterpolateLinear))
 	return item, anim
 }
@@ -3393,7 +3609,7 @@ func realOffscreen(t *testing.T, o *view.Options) *view.View {
 
 func TestATurntablePlaysOnTheRealLibraryAndRemovingItRestoresTheRest(t *testing.T) {
 	v := realOffscreen(t, nil)
-	item, anim := turntable(t, v, 30)
+	item, anim := turntable(t, v, math.Pi/6)
 	rest := frame(t, v)
 	track, err := v.PlayAnimation(anim, []view.AnimationBinding{{Target: "spin", Item: item}})
 	if err != nil || track != 1 {
@@ -3415,7 +3631,7 @@ func TestATurntablePlaysOnTheRealLibraryAndRemovingItRestoresTheRest(t *testing.
 
 func TestABindingTheLibraryRefusesRaisesItsText(t *testing.T) {
 	v := realOffscreen(t, nil)
-	item, anim := turntable(t, v, 30)
+	item, anim := turntable(t, v, math.Pi/6)
 	defer anim.Close()
 	gone := must(v.ShowMesh(view.Mesh{Positions: []float32{0, 0, 0, 1, 0, 0, 0, 1, 0}, Indices: []uint32{0, 1, 2}}))
 	must0(t, gone.Remove())
@@ -3439,7 +3655,7 @@ func TestABindingTheLibraryRefusesRaisesItsText(t *testing.T) {
 
 func TestSetVisibleHidesTheItemAndShowsItAgainOnTheRealLibrary(t *testing.T) {
 	v := realOffscreen(t, nil)
-	item, anim := turntable(t, v, 30)
+	item, anim := turntable(t, v, math.Pi/6)
 	anim.Close()
 	rest := frame(t, v)
 	must0(t, item.SetVisible(false))
@@ -3459,7 +3675,7 @@ func TestSetVisibleHidesTheItemAndShowsItAgainOnTheRealLibrary(t *testing.T) {
 func TestSetNodeGhostsSetsThenClearsOnTheRealLibrary(t *testing.T) {
 	// Triangles: the exact surfaces draw an x-ray item as they draw it opaque, alone in the picture.
 	v := realOffscreen(t, &view.Options{Surfaces: "triangles"})
-	item, anim := turntable(t, v, 30)
+	item, anim := turntable(t, v, math.Pi/6)
 	anim.Close()
 	rest := frame(t, v)
 	must0(t, item.SetXray(true))
@@ -3499,7 +3715,7 @@ func TestASeekAndADrawQueueOneTimelineEventUnderTheTestingHook(t *testing.T) {
 		skipOrFail(t, err)
 	}
 	defer v.Close()
-	item, anim := turntable(t, v, 30)
+	item, anim := turntable(t, v, math.Pi/6)
 	must(v.PlayAnimation(anim, []view.AnimationBinding{{Target: "spin", Item: item}}))
 	anim.Close()
 	timelines := func() []view.InputEvent {
@@ -3961,6 +4177,63 @@ func TestLiveGeometryAndGlyphs(t *testing.T) {
 	}
 }
 
+// 1.36 on the real library: blacksmith curves and profiles draw as one item each, and a pick
+// on the NURBS item answers its curve parameter, on the profile item none.
+func TestShowNurbsAndProfilesOnTheRealLibrary(t *testing.T) {
+	if _, err := view.UseWgpu(); err != nil {
+		skipOrFail(t, err)
+	}
+	v, err := view.Offscreen(96, 96, nil)
+	if err != nil {
+		skipOrFail(t, err)
+	}
+	defer v.Close()
+	curve := must(blacksmith.NewNurbsCurve([][3]float64{{-1, 0, 0}, {0, 0.5, 0}, {1, 0, 0}}, 2, nil, nil))
+	defer curve.Close()
+	item := must(v.ShowNurbs([]view.NurbsCurve{curve}, "red"))
+	v.Frame()
+	hit := false
+	for y := uint32(0); y < 96 && !hit; y++ {
+		for x := uint32(0); x < 96 && !hit; x++ {
+			p, err := v.Pick(x, y, 0)
+			if err == nil && p.Item == item.ID() {
+				hit = true
+				if !p.HasT || p.Node != 0 || p.T < 0 || p.T > 1 {
+					t.Fatalf("a pick on the curve: %+v", p)
+				}
+			}
+		}
+	}
+	if !hit {
+		t.Fatal("the NURBS curve did not pick")
+	}
+	profile := must(blacksmith.Polyline([][2]float64{{-1, -1}, {1, -1}, {1, 1}}, true))
+	defer profile.Close()
+	shown := must(v.ShowProfiles([]view.Profile{profile}, nil))
+	if shown.ID() == item.ID() {
+		t.Fatal("the profiles item has the curve's id")
+	}
+	must0(t, v.Frame())
+	profileHit := false
+	for y := uint32(0); y < 96 && !profileHit; y++ {
+		for x := uint32(0); x < 96 && !profileHit; x++ {
+			p, err := v.Pick(x, y, 0)
+			if err == nil && p.Item == shown.ID() {
+				profileHit = true
+				if p.HasT {
+					t.Fatalf("a pick on a profile has a t: %+v", p)
+				}
+			}
+		}
+	}
+	if !profileHit {
+		t.Fatal("the profile did not pick")
+	}
+	if _, err := v.ShowNurbs(nil, nil); err == nil || !strings.Contains(err.Error(), "ShowNurbs: no curves") {
+		t.Fatalf("no curves: %v", err)
+	}
+}
+
 // ---- view ABI 1.30: picking and snapping ----
 
 // The 1.30 wire, rigged: the layouts (through the rig's C), the snap kinds' and hit kinds'
@@ -3968,7 +4241,7 @@ func TestLiveGeometryAndGlyphs(t *testing.T) {
 // NULL (a cleared base, an empty label, no points), the refusals made before the library, the
 // pick buffer starting at segment UINT32_MAX, the event tail and the guide cap.
 func TestPickingAndSnappingWire(t *testing.T) {
-	if got, want := viewrig.Layout130(), [12]uintptr{52, 44, 48, 232, 88, 136, 88, 424, 224, 272, 328, 12}; got != want {
+	if got, want := viewrig.Layout130(), [12]uintptr{64, 44, 48, 232, 88, 136, 88, 440, 224, 272, 328, 12}; got != want {
 		t.Fatalf("1.30 layouts (pick size, segment, distance_px; snap size, label, guides; event snap; event size, camera, pick_segment, snap_guides; rect hit) %v, want %v", got, want)
 	}
 	for name, k := range map[string]view.SnapKind{"END": view.SnapEnd, "INTERSECTION": view.SnapIntersection, "POINT": view.SnapPoint,
@@ -4039,12 +4312,12 @@ func TestPickingAndSnappingWire(t *testing.T) {
 	// None as NULL: the cleared base, the empty label, no points.
 	viewrig.Reset()
 	must0(t, v.SetPickAperture(6))
-	must0(t, v.SetSnapBase([]float64{1, 2, 3}, 15))
-	must0(t, v.SetSnapBase(nil, 15))
+	must0(t, v.SetSnapBase([]float64{1, 2, 3}, 0.25))
+	must0(t, v.SetSnapBase(nil, 0.25))
 	must0(t, item.SetSnapPoints([]float64{0.5, 0.5, 0.01}, "hole"))
 	must0(t, item.SetSnapPoints([]float64{1, 2, 3, 4, 5, 6}, ""))
 	must0(t, item.SetSnapPoints(nil, ""))
-	want := fmt.Sprintf("aperture 6; base 1 2 3 15; base NULL 15; points %d given 1 'hole'; points %d given 2 NULL; points %d NULL 0 NULL", id, id, id)
+	want := fmt.Sprintf("aperture 6; base 1 2 3 0.25; base NULL 0.25; points %d given 1 'hole'; points %d given 2 NULL; points %d NULL 0 NULL", id, id, id)
 	if got := viewrig.StyleLog(); got != want {
 		t.Fatalf("the library saw %q, want %q", got, want)
 	}
@@ -4054,7 +4327,7 @@ func TestPickingAndSnappingWire(t *testing.T) {
 		err  error
 		want string
 	}{
-		{v.SetSnapBase([]float64{1, 2}, 15), "3 numbers, not 2"},
+		{v.SetSnapBase([]float64{1, 2}, 0.25), "3 numbers, not 2"},
 		{item.SetSnapPoints([]float64{0, 0, 0}, "a\x00b"), "a NUL character cannot be shown"},
 		{item.SetSnapPoints([]float64{0, 0}, ""), "three numbers a point, not 2"},
 	} {
@@ -4085,18 +4358,21 @@ func TestPickingAndSnappingWire(t *testing.T) {
 	if want := (view.Pick{Item: 3, Clicks: 1, ViewportLabel: -1, Segment: 2, HasSegment: true, DistancePx: 1.5}); first != second || first != want {
 		t.Fatalf("two wire picks of segment 2 compared by value: %+v, %+v, want %+v", first, second, want)
 	}
+	if got, want := viewrig.Layout136(), [4]uintptr{52, 56, 424, 432}; got != want {
+		t.Fatalf("1.36 layouts (pick has_t, t; event pick_has_t, pick_t) %v, want %v", got, want)
+	}
 	// A snap answer's tail, and a guide_count past 2 read as 2 guides.
 	guides := [12]float64{0, 0, 0, 1, 1, 0, 2, 2, 0, 3, 3, 0}
 	viewrig.SetSnapAnswer(viewrig.Answer{Kind: uint32(view.SnapPoint), Item: 3, Edge: 0xFFFFFFFF})
-	viewrig.SetSnapTail("hole", true, 90, 3, guides)
-	if s, landed, err := v.LastSnap(); err != nil || !landed || s.Label != "hole" || !s.Locked || s.LockedAngle != 90 ||
+	viewrig.SetSnapTail("hole", true, math.Pi/2, 3, guides)
+	if s, landed, err := v.LastSnap(); err != nil || !landed || s.Label != "hole" || !s.Locked || s.LockedAngle != math.Pi/2 ||
 		s.GuideCount != 2 || s.Guides[1] != [2][3]float64{{2, 2, 0}, {3, 3, 0}} {
 		t.Fatalf("a snap's tail, guide_count 3: %+v %v", s, err)
 	}
 	// A Snap is a value: two answers compare equal with ==, and equal the literal.
 	a, _, _ := v.LastSnap()
 	b, _, _ := v.LastSnap()
-	wantSnap := view.Snap{Kind: view.SnapPoint, Item: 3, Label: "hole", Locked: true, LockedAngle: 90,
+	wantSnap := view.Snap{Kind: view.SnapPoint, Item: 3, Label: "hole", Locked: true, LockedAngle: math.Pi / 2,
 		Guides: [2][2][3]float64{{{0, 0, 0}, {1, 1, 0}}, {{2, 2, 0}, {3, 3, 0}}}, GuideCount: 2}
 	if a != b || a != wantSnap {
 		t.Fatalf("two snaps compared by value: %+v, %+v, want %+v", a, b, wantSnap)
@@ -4107,7 +4383,7 @@ func TestPickingAndSnappingWire(t *testing.T) {
 	viewrig.QueueEvents(
 		viewrig.Event{Kind: 8, PickItem: 3, PickClicks: 1},
 		viewrig.Event{Kind: 8, PickItem: 3, PickClicks: 1, PickSegment: &two, PickDistance: 1.5},
-		viewrig.Event{Kind: 9, SnapKind: uint32(view.SnapPoint), SnapEdge: 0xFFFFFFFF, SnapLabel: "hole", SnapLocked: true, SnapAngle: 90,
+		viewrig.Event{Kind: 9, SnapKind: uint32(view.SnapPoint), SnapEdge: 0xFFFFFFFF, SnapLabel: "hole", SnapLocked: true, SnapAngle: math.Pi / 2,
 			SnapGuideCount: 1, SnapGuides: guides},
 		viewrig.Event{Kind: 9, SnapKind: uint32(view.SnapPoint), SnapEdge: 0xFFFFFFFF, SnapLabel: "hole", SnapGuideCount: 3, SnapGuides: guides},
 	)
@@ -4125,7 +4401,7 @@ func TestPickingAndSnappingWire(t *testing.T) {
 	if p := got[1].Pick; p == nil || !p.HasSegment || p.Segment != 2 || p.DistancePx != 1.5 {
 		t.Fatalf("a wire pick's event: %+v", p)
 	}
-	if s := got[2].Snap; s == nil || s.Kind != view.SnapPoint || s.Label != "hole" || !s.Locked || s.LockedAngle != 90 ||
+	if s := got[2].Snap; s == nil || s.Kind != view.SnapPoint || s.Label != "hole" || !s.Locked || s.LockedAngle != math.Pi/2 ||
 		s.GuideCount != 1 || s.Guides[0] != [2][3]float64{{0, 0, 0}, {1, 1, 0}} || s.Guides[1] != [2][3]float64{} {
 		t.Fatalf("a snap event's tail: %+v", s)
 	}
@@ -4280,7 +4556,7 @@ func TestPickingAndSnapping(t *testing.T) {
 		t.Fatalf("a 32-byte label: %v", err)
 	}
 	// The lock: face snaps turn onto 45-degree steps about the origin, the lock's ray their guide.
-	must0(t, v.SetSnapBase([]float64{0, 0, 0}, 45))
+	must0(t, v.SetSnapBase([]float64{0, 0, 0}, math.Pi/4))
 	must0(t, v.SetSnap(view.SnapFace|view.SnapPlane, 0, true))
 	sweep := func() []view.Snap {
 		var out []view.Snap
@@ -4295,7 +4571,7 @@ func TestPickingAndSnapping(t *testing.T) {
 	}
 	locked := sweep()
 	for _, s := range locked {
-		if s.Kind != view.SnapPlane || !s.Locked || math.Mod(float64(s.LockedAngle), 45) != 0 || s.GuideCount != 1 {
+		if s.Kind != view.SnapPlane || !s.Locked || !quarterTurnMultiple(s.LockedAngle) || s.GuideCount != 1 {
 			t.Fatalf("the lock turns face snaps onto 45-degree steps: %+v", s)
 		}
 	}
@@ -4304,7 +4580,7 @@ func TestPickingAndSnapping(t *testing.T) {
 	}
 	// Clearing passes a NULL point: the same sweep is no longer locked (a zeroed point would
 	// lock about the origin).
-	must0(t, v.SetSnapBase(nil, 15))
+	must0(t, v.SetSnapBase(nil, 15*math.Pi/180))
 	unlocked := sweep()
 	if len(unlocked) == 0 {
 		t.Fatal("the cleared sweep snapped nothing")
@@ -4321,4 +4597,472 @@ func TestPickingAndSnapping(t *testing.T) {
 func drain(v *view.View) {
 	for _, ok, _ := v.NextEvent(); ok; _, ok, _ = v.NextEvent() {
 	}
+}
+
+// 1.35's PMI calls' wire, rigged: PmiNone is the header's; ShowPmi's count with no colour as
+// NULL and a colour's numbers, PMI_NONE as the library's error; HidePmi's bool; PmiAt sending the
+// pick's item and segment (none as UINT32_MAX) and answering the scene's Item and the index, or
+// ok false; SetPmiHighlight's index and colour, PmiNone clearing, its refusal.
+func TestPmiWire(t *testing.T) {
+	if view.PmiNone != viewrig.PmiNone() || view.PmiNone != math.MaxUint32 {
+		t.Fatalf("PmiNone is %d, the header's is %d", view.PmiNone, viewrig.PmiNone())
+	}
+	rig(t, "last_error", "create", "destroy", "show_lines", "show_pmi", "hide_pmi", "pmi_at", "set_pmi_highlight")
+	v, err := view.New(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	item := must(v.ShowLines([]float32{0, 0, 0, 1, 0, 0}, nil))
+	id := item.ID()
+	viewrig.Reset()
+	if n, err := item.ShowPmi(nil); err != nil || n != 3 {
+		t.Fatalf("ShowPmi(nil): %d, %v", n, err)
+	}
+	if n, err := item.ShowPmi([3]float32{1, 0.5, 0}); err != nil || n != 3 {
+		t.Fatalf("ShowPmi(rgb): %d, %v", n, err)
+	}
+	viewrig.SetPmi(0, true, math.MaxUint32, 0, true)
+	if n, err := item.ShowPmi(nil); err != nil || n != 0 {
+		t.Fatalf("ShowPmi of a scene with none: %d, %v", n, err)
+	}
+	viewrig.SetPmi(math.MaxUint32, true, math.MaxUint32, 0, true)
+	viewrig.Say("cadaclysm_view_show_pmi: item 9 is not a scene shown by cadaclysm_view_show")
+	if _, err := item.ShowPmi(nil); message(err) != "cadaclysm_view_show_pmi: item 9 is not a scene shown by cadaclysm_view_show" || !isViewError(err) {
+		t.Fatalf("a refused ShowPmi: %v", err)
+	}
+	viewrig.Say("")
+	want := fmt.Sprintf("show_pmi %d nil; show_pmi %d 1,0.5,0; show_pmi %d nil; show_pmi %d nil", id, id, id, id)
+	if got := viewrig.StyleLog(); got != want {
+		t.Fatalf("the library saw %q, want %q", got, want)
+	}
+	// HidePmi: the library's bool.
+	viewrig.Reset()
+	if hid, err := item.HidePmi(); err != nil || !hid {
+		t.Fatalf("HidePmi: %v, %v", hid, err)
+	}
+	viewrig.SetPmi(3, false, math.MaxUint32, 0, true)
+	if hid, err := item.HidePmi(); err != nil || hid {
+		t.Fatalf("HidePmi with none drawn: %v, %v", hid, err)
+	}
+	// PmiAt: the pick's item and segment; the scene as an Item and the index.
+	viewrig.Reset()
+	viewrig.SetPmi(3, true, 2, id, true)
+	scene, index, ok, err := v.PmiAt(view.Pick{Item: 12, Segment: 4, HasSegment: true, ViewportLabel: -1})
+	if err != nil || !ok || scene == nil || scene.ID() != id || index != 2 {
+		t.Fatalf("PmiAt: %v %d %v %v", scene, index, ok, err)
+	}
+	// The answered Item is a live handle on the scene item: its calls reach the library.
+	must0(t, scene.SetPmiHighlight(index, nil))
+	viewrig.SetPmi(3, true, math.MaxUint32, 0, true)
+	if scene, _, ok, err := v.PmiAt(view.Pick{Item: 5, ViewportLabel: -1}); err != nil || ok || scene != nil {
+		t.Fatalf("PmiAt on a face: %v %v %v", scene, ok, err)
+	}
+	want = fmt.Sprintf("pmi_at 12 4; pmi_highlight %d 2 nil; pmi_at 5 4294967295", id)
+	if got := viewrig.StyleLog(); got != want {
+		t.Fatalf("the library saw %q, want %q", got, want)
+	}
+	// SetPmiHighlight: the index and colour; PmiNone clears; the refusal.
+	viewrig.Reset()
+	must0(t, item.SetPmiHighlight(0, [3]float32{0, 1, 0}))
+	must0(t, item.SetPmiHighlight(view.PmiNone, nil))
+	want = fmt.Sprintf("pmi_highlight %d 0 0,1,0; pmi_highlight %d 4294967295 nil", id, id)
+	if got := viewrig.StyleLog(); got != want {
+		t.Fatalf("the library saw %q, want %q", got, want)
+	}
+	viewrig.SetPmi(3, true, math.MaxUint32, 0, false)
+	viewrig.Say("cadaclysm_view_set_pmi_highlight: PMI item 7 is past the last (3)")
+	if err := item.SetPmiHighlight(7, nil); message(err) != "cadaclysm_view_set_pmi_highlight: PMI item 7 is past the last (3)" || !isViewError(err) {
+		t.Fatalf("a refused SetPmiHighlight: %v", err)
+	}
+	viewrig.Say("")
+	// A colour that is no colour is refused before the call.
+	viewrig.Reset()
+	if _, err := item.ShowPmi(42); err == nil || viewrig.StyleLog() != "" {
+		t.Fatalf("ShowPmi(42): %v, the library saw %q", err, viewrig.StyleLog())
+	}
+}
+
+// 1.35 on the real library: samples/pmi-block.stp (a datum, a flatness tolerance and a
+// dimension) shown, its PMI drawn (3 items) and restyled, item 0 lit and cleared, an index
+// past the last refused, a pick on nothing no PMI item, hidden once (true) then again
+// (false), and a lines item's PMI refused.
+func TestPmiOnTheRealLibrary(t *testing.T) {
+	repo := filepath.Join("..", "..", "..", "..", "..", "samples", "pmi-block.stp")
+	sdk := filepath.Join("..", "..", "samples", "pmi-block.stp")
+	path := ""
+	for _, p := range []string{repo, sdk} {
+		if _, err := os.Stat(p); err == nil {
+			path = p
+			break
+		}
+	}
+	if path == "" {
+		if os.Getenv("CADACLYSM_SAMPLES_OPTIONAL") != "" {
+			t.Skip("samples/pmi-block.stp is missing")
+		}
+		t.Fatalf("samples/pmi-block.stp is missing (a worktree: scripts/link-samples.py)")
+	}
+	v := realOffscreen(t, nil)
+	scene, err := cadaclysm.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer scene.Close()
+	shown, err := v.ShowScene(scene)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := shown.ShowPmi(nil); err != nil || n != 3 {
+		t.Fatalf("ShowPmi: %d, %v", n, err)
+	}
+	if n, err := shown.ShowPmi("#3366ff"); err != nil || n != 3 {
+		t.Fatalf("ShowPmi again, restyled: %d, %v", n, err)
+	}
+	must0(t, v.Frame())
+	must0(t, shown.SetPmiHighlight(0, nil))
+	if err := shown.SetPmiHighlight(3, "red"); err == nil || !isViewError(err) {
+		t.Fatalf("SetPmiHighlight(3) of 3 items: %v", err)
+	}
+	must0(t, shown.SetPmiHighlight(view.PmiNone, nil))
+	if item, _, ok, err := v.PmiAt(view.Pick{ViewportLabel: -1}); err != nil || ok || item != nil {
+		t.Fatalf("PmiAt on nothing: %v %v %v", item, ok, err)
+	}
+	if hid, err := shown.HidePmi(); err != nil || !hid {
+		t.Fatalf("HidePmi: %v, %v", hid, err)
+	}
+	if hid, err := shown.HidePmi(); err != nil || hid {
+		t.Fatalf("HidePmi again: %v, %v", hid, err)
+	}
+	if err := shown.SetPmiHighlight(0, nil); err == nil {
+		t.Fatal("SetPmiHighlight after HidePmi was accepted")
+	}
+	lines := must(v.ShowLines([]float32{0, 0, 0, 1, 0, 0}, nil))
+	if _, err := lines.ShowPmi(nil); err == nil || !isViewError(err) {
+		t.Fatalf("ShowPmi of a lines item: %v", err)
+	}
+}
+
+// quarterTurnMultiple: whether a locked angle (radians, f32) is a whole multiple of π/4.
+func quarterTurnMultiple(a float32) bool {
+	k := float64(a) / (math.Pi / 4)
+	return math.Abs(k-math.Round(k)) < 1e-5
+}
+
+// 1.37: item_count and items answer the live ids in order (asked again when one came between
+// the calls); set_grid_style takes the fit by name and refuses an unknown one before C.
+func TestItemCountItemsAndSetGridOnTheRig(t *testing.T) {
+	rig(t, "last_error", "create", "destroy", "item_count", "items", "set_grid_style")
+	v, err := view.Offscreen(8, 8, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer v.Close()
+	viewrig.SetItems(false, 7, 9, 11)
+	if n, err := v.ItemCount(); err != nil || n != 3 {
+		t.Fatalf("ItemCount %d, %v", n, err)
+	}
+	items, err := v.Items()
+	if err != nil || len(items) != 3 || items[0].ID() != 7 || items[1].ID() != 9 || items[2].ID() != 11 {
+		t.Fatalf("Items %v, %v", items, err)
+	}
+	viewrig.SetItems(true, 7, 9)
+	items, err = v.Items()
+	if err != nil || len(items) != 3 || items[2].ID() != 99 || viewrig.ItemsCalls() != 4 {
+		t.Fatalf("an item came between the calls: %v, %v, %d items calls", items, err, viewrig.ItemsCalls())
+	}
+	viewrig.SetItems(false)
+	if items, err := v.Items(); err != nil || len(items) != 0 {
+		t.Fatalf("no items: %v, %v", items, err)
+	}
+	if err := v.SetGrid(view.GridStyle{Step: 1, Extent: 10, Fit: "hold"}); err != nil || viewrig.StyleLog() != "grid 0 1 10 2" {
+		t.Fatalf("SetGrid hold: %v %q", err, viewrig.StyleLog())
+	}
+	if err := v.SetGrid(view.GridStyle{Axes: true}); err != nil || !strings.HasSuffix(viewrig.StyleLog(), "grid 1 0 0 0") {
+		t.Fatalf("SetGrid defaults: %v %q", err, viewrig.StyleLog())
+	}
+	before := viewrig.StyleLog()
+	if err := v.SetGrid(view.GridStyle{Fit: "bogus"}); message(err) != "SetGrid fit 'bogus': 'steady', 'follow' or 'hold'" || viewrig.StyleLog() != before {
+		t.Fatalf("an unknown fit: %v", err)
+	}
+	if err := v.SetGrid(view.GridStyle{Step: -1}); message(err) != "cadaclysm_view_set_grid_style: refused by the rig" {
+		t.Fatalf("a negative step: %v", err)
+	}
+}
+
+// 1.37 on the real library: show three items, remove one, and the two live ones are listed in order.
+func TestItemCountItemsAndSetGridOnTheRealLibrary(t *testing.T) {
+	if _, err := view.UseWgpu(); err != nil {
+		skipOrFail(t, err)
+	}
+	v, err := view.Offscreen(32, 32, nil)
+	if err != nil {
+		skipOrFail(t, err)
+	}
+	defer v.Close()
+	line := []float32{0, 0, 0, 1, 1, 1}
+	a, b, c := must(v.ShowLines(line, nil)), must(v.ShowLines(line, nil)), must(v.ShowLines(line, nil))
+	if n, err := v.ItemCount(); err != nil || n != 3 {
+		t.Fatalf("three items: %d, %v", n, err)
+	}
+	if err := b.Remove(); err != nil {
+		t.Fatal(err)
+	}
+	items, err := v.Items()
+	if n, _ := v.ItemCount(); err != nil || n != 2 || len(items) != 2 || items[0].ID() != a.ID() || items[1].ID() != c.ID() {
+		t.Fatalf("the two live ones: %v, %v", items, err)
+	}
+	if err := v.SetGrid(view.GridStyle{Step: 1, Extent: 10, Fit: "hold"}); err != nil {
+		t.Fatalf("SetGrid: %v", err)
+	}
+	if err := v.SetGrid(view.GridStyle{Fit: "bogus"}); err == nil || !strings.Contains(err.Error(), "SetGrid") {
+		t.Fatalf("a bogus fit: %v", err)
+	}
+	if err := v.SetGrid(view.GridStyle{Step: -1}); err == nil || !strings.Contains(err.Error(), "set_grid_style") {
+		t.Fatalf("a negative step: %v", err)
+	}
+}
+
+// ---- instances, looks and decals (view ABI 1.40) ----
+
+// tinyPNG is a 2 x 2 opaque red RGBA PNG.
+var tinyPNG = []byte{
+	0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+	0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d,
+	0x24, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+	0x1f, 0x84, 0x19, 0x60, 0x0c, 0x00, 0x47, 0xca, 0x07, 0xf9, 0x1a, 0xb6, 0xf1, 0xa9, 0x00, 0x00,
+	0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+}
+
+// translation is a column-major 4x4 moving by (x, y, z).
+func translation(x, y, z float64) [16]float64 {
+	return [16]float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1}
+}
+
+func offscreenWgpu(t *testing.T) *view.View {
+	t.Helper()
+	if _, err := view.UseWgpu(); err != nil {
+		skipOrFail(t, err)
+	}
+	v, err := view.Offscreen(96, 96, nil)
+	if err != nil {
+		skipOrFail(t, err)
+	}
+	return v
+}
+
+// Three placements make one item drawing three instances; SetInstances rewrites them; a mesh
+// is not instanced; colours one short are refused before C.
+func TestShowInstancesCountsItsPlacements(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	tri := must(v.ShowMesh(view.Mesh{Positions: []float32{0, 0, 0, 1, 0, 0, 0, 1, 0}, Indices: []uint32{0, 1, 2}}))
+	set := must(v.ShowInstances(tri, [][16]float64{translation(-2, 0, 0), translation(0, 0, 0), translation(2, 0, 0)},
+		[]view.Colour{"red", nil, [3]float32{0, 0, 1}}))
+	if n, ok, err := set.InstanceCount(); err != nil || !ok || n != 3 {
+		t.Fatalf("instance count %d %v %v, want 3", n, ok, err)
+	}
+	must0(t, set.SetInstances([][16]float64{translation(0, 2, 0)}, nil))
+	if n, ok, err := set.InstanceCount(); err != nil || !ok || n != 1 {
+		t.Fatalf("after SetInstances: %d %v %v, want 1", n, ok, err)
+	}
+	if n, ok, err := tri.InstanceCount(); err != nil || ok || n != 0 {
+		t.Fatalf("a mesh: %d %v %v, want not instanced", n, ok, err)
+	}
+	if _, err := v.ShowInstances(tri, [][16]float64{translation(0, 0, 0)}, []view.Colour{}); err == nil ||
+		!strings.Contains(err.Error(), "0 colours for 1 placements") {
+		t.Fatalf("colours one short: %v", err)
+	}
+	frame(t, v)
+}
+
+// SetLook shades a mesh; a mesh shown with a material and an opacity is set in the show; an
+// unknown material is refused, before C and by name.
+func TestSetLookAndAMeshsLook(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	tri := view.Mesh{Positions: []float32{0, 0, 0, 1, 0, 0, 0, 1, 0}, Indices: []uint32{0, 1, 2}}
+	plain := must(v.ShowMesh(tri))
+	must0(t, plain.SetLook("glass", 0.4))
+	must0(t, plain.SetLook("", 1))
+	half := float32(0.5)
+	metal := tri
+	metal.Material, metal.Opacity = "metal", &half
+	before := must(v.ItemCount())
+	shown := must(v.ShowMesh(metal))
+	if shown == nil || must(v.ItemCount()) != before+1 {
+		t.Fatal("a metal mesh at half opacity was not shown")
+	}
+	if err := plain.SetLook("chrome", 1); err == nil || !strings.Contains(err.Error(), `"chrome"`) {
+		t.Fatalf("an unknown material: %v", err)
+	}
+	bad := tri
+	bad.Material = "chrome"
+	if _, err := v.ShowMesh(bad); err == nil || !strings.Contains(err.Error(), `"chrome"`) {
+		t.Fatalf("a mesh with an unknown material: %v", err)
+	}
+	// The library's refusal (an opacity past 1) removes the mesh it showed.
+	over := float32(2)
+	bad = tri
+	bad.Opacity = &over
+	if _, err := v.ShowMesh(bad); err == nil {
+		t.Fatal("opacity 2 accepted")
+	}
+	if got := must(v.ItemCount()); got != before+1 {
+		t.Fatalf("a refused look left its mesh: %d items, want %d", got, before+1)
+	}
+	frame(t, v)
+}
+
+// A planar overlay decal of a tiny PNG lies on a box's top face; an unknown mode is refused
+// before C.
+func TestShowDecalOnABox(t *testing.T) {
+	box, err := blacksmith.Cuboid(10, 10, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close() // after the view's Close: a shown solid must outlive its item
+	v := offscreenWgpu(t)
+	defer v.Close()
+	target := must(v.ShowSolid(box, blacksmith.DefaultTolerance, nil))
+	decal, err := v.ShowDecal(target, tinyPNG, view.DecalOptions{Projection: view.DecalPlanar, Centre: [3]float64{0, 0, 5},
+		Right: [3]float64{1, 0, 0}, Up: [3]float64{0, 1, 0}, Width: 4, Height: 4, Mode: view.DecalOverlay, Repeat: [2]float32{1, 1}})
+	if err != nil || decal == nil || decal.ID() == 0 || decal.ID() == target.ID() {
+		t.Fatalf("decal %v, %v", decal, err)
+	}
+	if _, err := v.ShowDecal(target, tinyPNG, view.DecalOptions{Width: 4, Height: 4, Mode: "sticker"}); err == nil ||
+		!strings.Contains(err.Error(), "'overlay' or 'replace'") {
+		t.Fatalf("an unknown mode: %v", err)
+	}
+	must0(t, v.Frame())
+	frame(t, v)
+}
+
+// 1.40: SetCamera then Camera reads the eye and target back; an eye on its target is refused
+// and leaves the camera; a '#3366ff' cap at alpha 0.5 reads back with CapAlpha 0.5, as does a
+// four-number cap; an opaque cap reads 1; an alpha past 1 is refused.
+func TestSetCameraAndATranslucentCap(t *testing.T) {
+	box, err := blacksmith.Cuboid(20, 20, 20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer box.Close()
+	v := offscreenWgpu(t)
+	defer v.Close()
+	must(v.ShowSolid(box, blacksmith.DefaultTolerance, nil))
+	eye, target := [3]float64{100, -80, 60}, [3]float64{10, 10, 10}
+	if err := v.SetCamera(eye, target, nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	look, err := v.Camera(0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if math.Abs(look.Eye[i]-eye[i]) > 1e-3 || math.Abs(look.Target[i]-target[i]) > 1e-3 {
+			t.Fatalf("the camera read back: %+v", look)
+		}
+	}
+	if n := math.Sqrt(float64(look.Up[0]*look.Up[0] + look.Up[1]*look.Up[1] + look.Up[2]*look.Up[2])); math.Abs(n-1) > 1e-3 {
+		t.Fatalf("the camera's up is not unit: %v", look.Up)
+	}
+	if err := v.SetCamera(target, target, nil, 0); err == nil || !strings.Contains(err.Error(), "cadaclysm_view_look_at") {
+		t.Fatalf("an eye on its target: %v", err)
+	}
+	if again, err := v.Camera(0); err != nil || math.Abs(again.Eye[0]-eye[0]) > 1e-3 {
+		t.Fatalf("a refused SetCamera moved the camera: %+v, %v", again, err)
+	}
+	if _, err := v.Camera(7); err == nil || !strings.Contains(err.Error(), "cadaclysm_view_looking_at") {
+		t.Fatalf("viewport 7's camera: %v", err)
+	}
+
+	base := view.NewClipPlane([3]float64{0, 0, 5}, [3]float64{0, 0, 1})
+	blue := must(v.WithCap(base, "#3366ff"))
+	blue.CapAlpha = 0.5
+	must0(t, v.SetClipPlane(0, blue))
+	got, err := v.ClipPlane(0)
+	if err != nil || got == nil || got.Cap == nil || got.CapAlpha != 0.5 || math.Abs(float64(got.Cap[2])-1) > 1e-6 {
+		t.Fatalf("the translucent cap read back: %+v, %v", got, err)
+	}
+	four := must(v.WithCap(base, [4]float32{0.2, 0.4, 1, 0.5}))
+	must0(t, v.SetClipPlane(1, four))
+	if got, err := v.ClipPlane(1); err != nil || got == nil || got.CapAlpha != 0.5 {
+		t.Fatalf("a four-number cap: %+v, %v", got, err)
+	}
+	gray := must(v.WithCap(base, "gray"))
+	must0(t, v.SetClipPlane(2, gray))
+	if got, err := v.ClipPlane(2); err != nil || got == nil || got.CapAlpha != 1 {
+		t.Fatalf("an opaque cap: %+v, %v", got, err)
+	}
+	gray.CapAlpha = 1.5
+	if err := v.SetClipPlane(3, gray); err == nil || !strings.Contains(err.Error(), "cadaclysm_view_set_clip_plane") {
+		t.Fatalf("a cap alpha past 1: %v", err)
+	}
+	if _, err := v.WithCap(base, "notacolour"); err == nil {
+		t.Fatal("a colour the library refuses was taken")
+	}
+	must0(t, v.Frame())
+}
+
+// ---- compiled materials and averaged stills (view ABI 1.41) ----
+
+// materialFixture is crates/cadaclysm-view/tests/fixtures/materials/<name>.{wgsl,json} (real
+// shadewire output), found by walking up from the test's directory.
+func materialFixture(t *testing.T, name string) (string, string) {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for at := dir; ; at = filepath.Dir(at) {
+		fixture := filepath.Join(at, "crates", "cadaclysm-view", "tests", "fixtures", "materials")
+		if wgsl, err := os.ReadFile(filepath.Join(fixture, name+".wgsl")); err == nil {
+			reflection, err := os.ReadFile(filepath.Join(fixture, name+".json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			return string(wgsl), string(reflection)
+		}
+		if filepath.Dir(at) == at {
+			break
+		}
+	}
+	if os.Getenv("CADACLYSM_SAMPLES_OPTIONAL") != "" {
+		t.Skip("crates/cadaclysm-view/tests/fixtures/materials is missing")
+	}
+	t.Fatalf("crates/cadaclysm-view/tests/fixtures/materials is missing above %s", dir)
+	return "", ""
+}
+
+// A compiled material (powder-coated steel) on a mesh: a uniform set, a name it has not
+// refused by the library, the material cleared (a value then refused); and the samples.
+func TestSetMaterialAndSamples(t *testing.T) {
+	wgsl, reflection := materialFixture(t, "powder_coated_steel")
+	v := offscreenWgpu(t)
+	defer v.Close()
+	mesh := must(v.ShowMesh(view.Mesh{Positions: []float32{-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0}, Indices: []uint32{0, 1, 2, 0, 2, 3}}))
+	must0(t, mesh.SetMaterial(wgsl, reflection, map[string][]float32{"base_color": {0.2, 0.3, 0.4}}, nil))
+	must0(t, mesh.SetMaterialValue("base_color", []float32{0.8, 0.1, 0.05}))
+	if err := mesh.SetMaterialValue("no_such_uniform", []float32{1}); err == nil ||
+		!strings.Contains(err.Error(), "cadaclysm_view_set_material_value") {
+		t.Fatalf("a name the material has not: %v", err)
+	}
+	if err := mesh.SetMaterial(wgsl, reflection, map[string][]float32{"base_color": {float32(math.NaN()), 0, 0}}, nil); err == nil ||
+		!strings.Contains(err.Error(), "not a finite number") {
+		t.Fatalf("a NaN value: %v", err)
+	}
+	frame(t, v)
+	must0(t, mesh.SetMaterial("", "", nil, nil))
+	if err := mesh.SetMaterialValue("base_color", []float32{0.8, 0.1, 0.05}); err == nil {
+		t.Fatal("a value taken with no material")
+	}
+	must0(t, v.SetSamples(8))
+	if n := must(v.Samples()); n != 8 {
+		t.Fatalf("samples %d, want 8", n)
+	}
+	if err := v.SetSamples(257); err == nil || !strings.Contains(err.Error(), "257 is more than 256") {
+		t.Fatalf("257 samples: %v", err)
+	}
+	must0(t, v.SetSamples(0))
+	frame(t, v)
 }

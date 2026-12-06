@@ -162,7 +162,9 @@ public final class Cad {
             ValueLayout.JAVA_INT.withName("lightmap_resolution"),
             MemoryLayout.paddingLayout(4),
             // OpenOptions.recognizeTolerance.
-            ValueLayout.JAVA_DOUBLE.withName("recognize_tolerance"));
+            ValueLayout.JAVA_DOUBLE.withName("recognize_tolerance"),
+            // OpenOptions.heal: the JSON steps, or null for off.
+            ValueLayout.ADDRESS.withName("heal"));
 
     /**
      * {@code CadaclysmSvgOptions}. {@code cadaclysm_svg_options_init} fills the whole struct,
@@ -525,7 +527,12 @@ public final class Cad {
             POSE_UNSOLVED_COUNT, POSE_UNSOLVED, POSE_DIAGNOSTIC_COUNT, POSE_DIAGNOSTIC, POSE_OUT_OF_RANGE_COUNT, POSE_OUT_OF_RANGE, KINEMATICS_BASE,
             FEM_OPTIONS_INIT, NODE_FEM_MESH, FEM_VIEW, FEM_EDGE_AT, FEM_VERTEX_AT,
             FEM_OPEN_EDGE, FEM_FOLDED_EDGE, FEM_CROSSING_COUNT, FEM_CROSSING, FEM_MSH_TEXT, FEM_SAVE_MSH, FEM_FREE,
-            NODE_EDGE_COLORS, NODE_SURFACE_EDGE_COLORS, PARSE_COLOUR;
+            NODE_EDGE_COLORS, NODE_SURFACE_EDGE_COLORS, PARSE_COLOUR,
+            PMI_COUNT, PMI_KIND, PMI_KIND_NAME, PMI_TYPE, PMI_NAME, PMI_LABEL, PMI_TEXT, PMI_CALLOUT, PMI_VALUE,
+            PMI_LOWER, PMI_UPPER, PMI_FIT, PMI_MODIFIER_COUNT, PMI_MODIFIER, PMI_DATUM_COUNT, PMI_DATUM_LABEL,
+            PMI_DATUM_MODIFIERS, PMI_TARGET_COUNT, PMI_TARGET, PMI_POLYLINE_COUNT, PMI_POLYLINE,
+            PMI_UNIT_SIZE, PMI_UNIT_SECOND_SIZE, PMI_UNIT_AREA, PMI_VIEW_COUNT, PMI_VIEW_NAME, PMI_VIEW_CAMERA,
+            PMI_VIEW_PERSPECTIVE, PMI_VIEW_ITEM_COUNT, PMI_VIEW_ITEM, PMI_VIEW_CLIP_PLANE_COUNT, PMI_VIEW_CLIP_PLANE;
 
     /** {@code {flavour, features}} of the loaded library, or null for the separate {@code
      *  cadaclysm_capi} of earlier releases; see {@link #flavour()}. Assigned before any
@@ -540,7 +547,7 @@ public final class Cad {
         FLAVOURED = Loader.flavourOf(linker, lib);
         if (FLAVOURED != null && !Loader.hasFeature(FLAVOURED, "nodes")) {
             throw new CadaclysmException("the '" + FLAVOURED[0] + "' flavour has no node API; "
-                    + "load cadaclysm, cadaclysm_kernel_reader or cadaclysm_reader");
+                    + "load cadaclysm or cadaclysm_formats");
         }
         ValueLayout.OfInt I = ValueLayout.JAVA_INT;
         ValueLayout.OfLong L = ValueLayout.JAVA_LONG;
@@ -764,6 +771,43 @@ public final class Cad {
         SCHEDULE_AT = bind(linker, lib, "cadaclysm_schedule_at", FunctionDescriptor.of(L, A, I, D, I, A, I));
         // IFC work calendars: their words, work times and recurrence lists, what a task takes from
         // one, and the three queries (each returns a status; CALENDAR_ERROR_MESSAGE is its text).
+        // PMI: each item's fields one call each (NaN for a number the file gives none), its lists by
+        // count and index, a target's four parts through out-parameters, a polyline sized first.
+        PMI_COUNT = bind(linker, lib, "cadaclysm_pmi_count", FunctionDescriptor.of(I, A));
+        PMI_KIND = bind(linker, lib, "cadaclysm_pmi_kind", FunctionDescriptor.of(I, A, I));
+        PMI_KIND_NAME = bind(linker, lib, "cadaclysm_pmi_kind_name", FunctionDescriptor.of(A, A, I));
+        PMI_TYPE = bind(linker, lib, "cadaclysm_pmi_type", FunctionDescriptor.of(A, A, I));
+        PMI_NAME = bind(linker, lib, "cadaclysm_pmi_name", FunctionDescriptor.of(A, A, I));
+        PMI_LABEL = bind(linker, lib, "cadaclysm_pmi_label", FunctionDescriptor.of(A, A, I));
+        PMI_TEXT = bind(linker, lib, "cadaclysm_pmi_text", FunctionDescriptor.of(A, A, I));
+        PMI_CALLOUT = bind(linker, lib, "cadaclysm_pmi_callout", FunctionDescriptor.of(A, A, I));
+        PMI_VALUE = bind(linker, lib, "cadaclysm_pmi_value", FunctionDescriptor.of(D, A, I));
+        PMI_LOWER = bind(linker, lib, "cadaclysm_pmi_lower", FunctionDescriptor.of(D, A, I));
+        PMI_UPPER = bind(linker, lib, "cadaclysm_pmi_upper", FunctionDescriptor.of(D, A, I));
+        PMI_FIT = bind(linker, lib, "cadaclysm_pmi_fit", FunctionDescriptor.of(A, A, I));
+        PMI_MODIFIER_COUNT = bind(linker, lib, "cadaclysm_pmi_modifier_count", FunctionDescriptor.of(I, A, I));
+        PMI_MODIFIER = bind(linker, lib, "cadaclysm_pmi_modifier", FunctionDescriptor.of(A, A, I, I));
+        PMI_DATUM_COUNT = bind(linker, lib, "cadaclysm_pmi_datum_count", FunctionDescriptor.of(I, A, I));
+        PMI_DATUM_LABEL = bind(linker, lib, "cadaclysm_pmi_datum_label", FunctionDescriptor.of(A, A, I, I));
+        PMI_DATUM_MODIFIERS = bind(linker, lib, "cadaclysm_pmi_datum_modifiers", FunctionDescriptor.of(A, A, I, I));
+        PMI_TARGET_COUNT = bind(linker, lib, "cadaclysm_pmi_target_count", FunctionDescriptor.of(I, A, I));
+        PMI_TARGET = bind(linker, lib, "cadaclysm_pmi_target", FunctionDescriptor.of(B, A, I, I, A, A, A, A));
+        PMI_POLYLINE_COUNT = bind(linker, lib, "cadaclysm_pmi_polyline_count", FunctionDescriptor.of(I, A, I));
+        PMI_POLYLINE = bind(linker, lib, "cadaclysm_pmi_polyline", FunctionDescriptor.of(I, A, I, I, A, I));
+        // A per-unit tolerance's unit (NaN, NaN and "" for none), and the saved views: a name, a
+        // 14-double camera, the projection (1 perspective, 0 parallel, -1 past the end) and the
+        // items each shows by count and index.
+        PMI_UNIT_SIZE = bind(linker, lib, "cadaclysm_pmi_unit_size", FunctionDescriptor.of(D, A, I));
+        PMI_UNIT_SECOND_SIZE = bind(linker, lib, "cadaclysm_pmi_unit_second_size", FunctionDescriptor.of(D, A, I));
+        PMI_UNIT_AREA = bind(linker, lib, "cadaclysm_pmi_unit_area", FunctionDescriptor.of(A, A, I));
+        PMI_VIEW_COUNT = bind(linker, lib, "cadaclysm_pmi_view_count", FunctionDescriptor.of(I, A));
+        PMI_VIEW_NAME = bind(linker, lib, "cadaclysm_pmi_view_name", FunctionDescriptor.of(A, A, I));
+        PMI_VIEW_CAMERA = bind(linker, lib, "cadaclysm_pmi_view_camera", FunctionDescriptor.of(B, A, I, A));
+        PMI_VIEW_PERSPECTIVE = bind(linker, lib, "cadaclysm_pmi_view_perspective", FunctionDescriptor.of(I, A, I));
+        PMI_VIEW_ITEM_COUNT = bind(linker, lib, "cadaclysm_pmi_view_item_count", FunctionDescriptor.of(I, A, I));
+        PMI_VIEW_ITEM = bind(linker, lib, "cadaclysm_pmi_view_item", FunctionDescriptor.of(I, A, I, I));
+        PMI_VIEW_CLIP_PLANE_COUNT = bind(linker, lib, "cadaclysm_pmi_view_clip_plane_count", FunctionDescriptor.of(I, A, I));
+        PMI_VIEW_CLIP_PLANE = bind(linker, lib, "cadaclysm_pmi_view_clip_plane", FunctionDescriptor.of(B, A, I, I, A));
         CALENDAR_COUNT = bind(linker, lib, "cadaclysm_calendar_count", FunctionDescriptor.of(I, A));
         CALENDAR_NAME = bind(linker, lib, "cadaclysm_calendar_name", FunctionDescriptor.of(A, A, I));
         CALENDAR_IDENTIFICATION = bind(linker, lib, "cadaclysm_calendar_identification", FunctionDescriptor.of(A, A, I));
@@ -850,7 +894,7 @@ public final class Cad {
         return e.isEmpty() ? fallback : e;
     }
 
-    /** Which library this is: {@code "full"}, {@code "kernel-reader"} or {@code "reader"} for a
+    /** Which library this is: {@code "full"}, {@code "kernel"} or {@code "formats"} for a
      *  flavour of the single library, {@code "reader"} for the separate {@code cadaclysm_capi} of
      *  earlier releases. */
     public static String flavour() {
@@ -1132,6 +1176,9 @@ public final class Cad {
                 options.sourceMetresPerUnit());
         out.set(ValueLayout.JAVA_INT, offset(OPEN_OPTIONS, "lightmap_resolution"), options.lightmapResolution());
         out.set(ValueLayout.JAVA_DOUBLE, offset(OPEN_OPTIONS, "recognize_tolerance"), options.recognizeTolerance());
+        // Allocated in the caller's arena, so the text lives as long as the open call.
+        if (options.heal() != null && !options.heal().isEmpty())
+            out.set(ValueLayout.ADDRESS, offset(OPEN_OPTIONS, "heal"), arena.allocateFrom(options.heal()));
         return out;
     }
 
@@ -1380,10 +1427,19 @@ public final class Cad {
      * <p>{@link #recognizeTolerance()}: recognize every B-rep body ({@link Node#brep()}) at this
      * tolerance, as {@link Brep#recognize()} would; 0 (the default) is off, 1e-6 the usual ask.
      * Meshes are unchanged.
+     *
+     * <p>{@link #heal()}: heal every B-rep body through this pipeline (OCCT's
+     * {@code DE_ShapeFixParameters}), JSON text in the records {@code Blacksmith.Solid.process}
+     * takes -- a list of steps or {@code {"name": ..., "steps": [...]}}, each with an {@code op}
+     * among {@code sew}, {@code heal}, {@code recognize}, {@code convert_to_nurbs},
+     * {@code convert_to_revolution} and {@code restrict_bsplines}. Run after
+     * {@link #recognizeTolerance()}'s recognition where both are set. Null or empty (the
+     * default) is off; text that does not parse, or an unknown operator or parameter, makes
+     * the open fail. A body a step refuses is handed out as read.
      */
     public record OpenOptions(Convention convention, boolean fileUnits, boolean uvWorld,
                                String schema, boolean colours, double sourceMetresPerUnit,
-                               int lightmapResolution, double recognizeTolerance) {
+                               int lightmapResolution, double recognizeTolerance, String heal) {
         public OpenOptions {
             if (lightmapResolution < 0)
                 throw new IllegalArgumentException("lightmapResolution must be 0 (off) or a texel count, not " + lightmapResolution);
@@ -1392,21 +1448,28 @@ public final class Cad {
                 throw new IllegalArgumentException("recognizeTolerance must be 0 (off) or a positive finite tolerance, not " + recognizeTolerance);
         }
 
+        /** The options without healing: what every caller before heal-on-open wrote. */
+        public OpenOptions(Convention convention, boolean fileUnits, boolean uvWorld,
+                           String schema, boolean colours, double sourceMetresPerUnit, int lightmapResolution,
+                           double recognizeTolerance) {
+            this(convention, fileUnits, uvWorld, schema, colours, sourceMetresPerUnit, lightmapResolution, recognizeTolerance, null);
+        }
+
         /** The options without recognition: what every caller before recognize-on-open wrote. */
         public OpenOptions(Convention convention, boolean fileUnits, boolean uvWorld,
                            String schema, boolean colours, double sourceMetresPerUnit, int lightmapResolution) {
-            this(convention, fileUnits, uvWorld, schema, colours, sourceMetresPerUnit, lightmapResolution, 0.0);
+            this(convention, fileUnits, uvWorld, schema, colours, sourceMetresPerUnit, lightmapResolution, 0.0, null);
         }
 
         /** The options without a lightmap: what every caller before lightmaps wrote. */
         public OpenOptions(Convention convention, boolean fileUnits, boolean uvWorld,
                            String schema, boolean colours, double sourceMetresPerUnit) {
-            this(convention, fileUnits, uvWorld, schema, colours, sourceMetresPerUnit, 0, 0.0);
+            this(convention, fileUnits, uvWorld, schema, colours, sourceMetresPerUnit, 0, 0.0, null);
         }
 
-        /** The file's own axes and units, no extra schema, no colours, no lightmap, no recognition. */
+        /** The file's own axes and units, no extra schema, no colours, no lightmap, no recognition, no healing. */
         public static OpenOptions defaults() {
-            return new OpenOptions(Convention.NATIVE, false, false, null, false, 0.0, 0, 0.0);
+            return new OpenOptions(Convention.NATIVE, false, false, null, false, 0.0, 0, 0.0, null);
         }
     }
 
@@ -1415,28 +1478,28 @@ public final class Cad {
     /**
      * One of the seven camera angles {@link SvgOptions#view()} understands -- the same table
      * {@code cadaclysm_view.VIEWS} gives Python's {@code show()} and {@code svg()} both. Each
-     * constant carries its own (azimuth, elevation) in degrees, which is the "View helper"
+     * constant carries its own (azimuth, elevation) in radians, which is the "View helper"
      * every language's SVG binding offers.
      */
     public enum SvgView {
-        /** Azimuth -90, elevation 0 -- looks from -Y. */
-        FRONT(-90.0, 0.0),
-        /** Azimuth 90, elevation 0 -- looks from +Y. */
-        BACK(90.0, 0.0),
-        /** Azimuth 180, elevation 0 -- looks from -X. */
-        LEFT(180.0, 0.0),
+        /** Azimuth -π/2, elevation 0 -- looks from -Y. */
+        FRONT(-Math.PI / 2, 0.0),
+        /** Azimuth π/2, elevation 0 -- looks from +Y. */
+        BACK(Math.PI / 2, 0.0),
+        /** Azimuth π, elevation 0 -- looks from -X. */
+        LEFT(Math.PI, 0.0),
         /** Azimuth 0, elevation 0 -- looks from +X. */
         RIGHT(0.0, 0.0),
-        /** Azimuth -90, elevation 90 -- looks from +Z, straight down. */
-        TOP(-90.0, 90.0),
-        /** Azimuth -90, elevation -90 -- looks from -Z, straight up. */
-        BOTTOM(-90.0, -90.0),
-        /** Azimuth -50, elevation 28 -- the viewer's own default. */
-        ISO(-50.0, 28.0);
+        /** Azimuth -π/2, elevation π/2 -- looks from +Z, straight down. */
+        TOP(-Math.PI / 2, Math.PI / 2),
+        /** Azimuth -π/2, elevation -π/2 -- looks from -Z, straight up. */
+        BOTTOM(-Math.PI / 2, -Math.PI / 2),
+        /** Azimuth -50 degrees, elevation 28 degrees (in radians) -- the viewer's own default. */
+        ISO(Math.toRadians(-50.0), Math.toRadians(28.0));
 
-        /** Degrees about the up axis from +X: -90 looks from -Y, the front. */
+        /** Radians about the up axis from +X: -π/2 looks from -Y, the front. */
         public final double azimuth;
-        /** Degrees above the horizon. */
+        /** Radians above the horizon. */
         public final double elevation;
 
         SvgView(double azimuth, double elevation) {
@@ -1449,7 +1512,9 @@ public final class Cad {
      * How an SVG drawing is made -- the camera in the viewer's words, the page, the pen and
      * which line sets. Mirrors {@code CadaclysmSvgOptions}, {@link #defaults()} the way {@code
      * cadaclysm_svg_options_init} defaults the struct, with {@link #view()} supplying {@link
-     * #azimuth()}/{@link #elevation()} unless they are given directly (non-null).
+     * #azimuth()}/{@link #elevation()} unless they are given directly (non-null). {@link
+     * #azimuth()}, {@link #elevation()} and {@link #fov()} (the vertical field of view, 0 for
+     * orthographic, else 1 to 179 degrees) are in radians.
      *
      * <p>Passed to {@link Scene#svgText(SvgOptions)}, {@link Scene#svg(String, SvgOptions)},
      * {@link Node#svgText(SvgOptions)} and {@link Node#svg(String, SvgOptions)}. A refused
@@ -3669,7 +3734,7 @@ public final class Cad {
             return fromMesh;
         }
 
-        /** The smallest interior angle of any triangle, in degrees. There is always one: a body
+        /** The smallest interior angle of any triangle, in radians. There is always one: a body
          *  that meshed to no triangles is a refusal, not a mesh. */
         public double minAngle() {
             handle();
@@ -4218,6 +4283,147 @@ public final class Cad {
      *  {@code "start_finish"}, {@code "notdefined"} or {@code "other"}; {@code lag} is in seconds,
      *  null where the file gives none. From {@link WorkSchedule#links()}. */
     public record TaskLink(Task from, Task to, String kind, String kindName, Double lag) {}
+
+    /** One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note
+     *  or surface finish, or drawn presentation that presents none of them. From {@link
+     *  Scene#pmi()}; copied out of the scene when that is read, so it outlives the scene.
+     *  {@code kind} is {@code "datum"}, {@code "datum_target"}, {@code "dimension"}, {@code
+     *  "tolerance"}, {@code "note"}, {@code "surface_finish"} or {@code "graphical"}; {@code
+     *  value}, {@code lower} and {@code upper} are in document length units (radians for an
+     *  angular dimension), null where the file gives none; each polyline is its points' x, y, z
+     *  in turn, in the document's coordinates. A per-unit tolerance's zone holds over {@code
+     *  unitSize} (document length units): a length, or, per unit area ({@code unitArea} {@code
+     *  "square"}, {@code "rectangular"} or {@code "circular"}), a square's side, a rectangle's
+     *  first side ({@code unitSecondSize} its second), a circle's diameter. {@code unitSize} and
+     *  {@code unitSecondSize} are null and {@code unitArea} {@code ""} for a zone over the whole
+     *  feature; the callout writes the unit after the zone ({@code "0.05/25x25"}). */
+    public record Pmi(int index, String kind, String type, String name, String label, String text, String callout, Double value, Double lower, Double upper, String fit, List<String> modifiers, List<PmiDatum> datums, List<PmiTarget> targets, List<double[]> polylines, Double unitSize, Double unitSecondSize, String unitArea) {
+        /** An item with no per-unit zone. */
+        public Pmi(int index, String kind, String type, String name, String label, String text, String callout, Double value, Double lower, Double upper, String fit, List<String> modifiers, List<PmiDatum> datums, List<PmiTarget> targets, List<double[]> polylines) {
+            this(index, kind, type, name, label, text, callout, value, lower, upper, fit, modifiers, datums, targets, polylines, null, null, "");
+        }
+    }
+
+    /** One saved view of the file: a named camera and the PMI items it shows. From {@link
+     *  Scene#pmiViews()}; copied out of the scene when that is read, so it outlives the scene.
+     *  {@code eye} is where the camera stands, in document coordinates; {@code direction} the
+     *  unit vector it looks along and {@code up} the unit vector up on the screen. {@code
+     *  perspective} is true for a central projection, false for a parallel one. {@code
+     *  viewPlaneDistance} runs from the eye to the view plane, where the view window is {@code
+     *  windowWidth} by {@code windowHeight}; {@code frontClip} and {@code backClip} are the
+     *  clipping planes' distances from the eye, null where the view does not clip -- all in
+     *  document length units. {@code clipPlanes} are the view's section planes: the model is
+     *  shown only behind every one, on the side each normal points away from; empty for a view
+     *  that does not cut. {@code items} are the indices into {@link Scene#pmi()} of the items
+     *  the view shows, ascending. */
+    public record PmiView(int index, String name, double[] eye, double[] direction, double[] up, boolean perspective, double viewPlaneDistance, double windowWidth, double windowHeight, Double frontClip, Double backClip, List<PmiClipPlane> clipPlanes, List<Integer> items) {}
+
+    /** A saved view's section plane ({@link PmiView#clipPlanes()}): a point on it and its unit
+     *  normal, in document coordinates. The view keeps the model on the side the normal points
+     *  away from. */
+    public record PmiClipPlane(double[] point, double[] normal) {}
+
+    /** One compartment of a tolerance's datum reference frame: a letter ({@code "A"}) or a
+     *  common datum ({@code "A-B"}), with its modifiers. */
+    public record PmiDatum(String label, List<String> modifiers) {}
+
+    /** One element a {@link Pmi} annotates: the node's index, {@code element} {@code "face"},
+     *  {@code "edge"} or {@code "body"}, {@code index} the face's position among the node's
+     *  B-rep faces or the B-rep's id for the edge (0 for the body), and {@code side} 0, or 1
+     *  for the second side of a location dimension, which runs from side 0 to side 1. */
+    public record PmiTarget(int node, String element, int index, int side) {}
+
+    private static final String[] PMI_ELEMENTS = {"face", "edge", "body"};
+
+    private static Double pmiNumber(MethodHandle function, MemorySegment h, int index) {
+        double v = invokeDoubleAt(function, h, index);
+        return Double.isNaN(v) ? null : v;
+    }
+
+    private static Pmi readPmi(Scene scene, int index) {
+        MemorySegment h = scene.handle();
+        List<String> modifiers = new ArrayList<>();
+        for (int m = 0, n = invokeIntAt(PMI_MODIFIER_COUNT, h, index); m < n; m++)
+            modifiers.add(string(invokeStringAt(PMI_MODIFIER, h, index, m)));
+        List<PmiDatum> datums = new ArrayList<>();
+        for (int d = 0, n = invokeIntAt(PMI_DATUM_COUNT, h, index); d < n; d++) {
+            String joined = string(invokeStringAt(PMI_DATUM_MODIFIERS, h, index, d));
+            datums.add(new PmiDatum(string(invokeStringAt(PMI_DATUM_LABEL, h, index, d)),
+                    joined.isEmpty() ? List.of() : List.of(joined.split(","))));
+        }
+        List<PmiTarget> targets = new ArrayList<>();
+        List<double[]> polylines = new ArrayList<>();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment node = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment element = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment at = arena.allocate(ValueLayout.JAVA_INT);
+            MemorySegment side = arena.allocate(ValueLayout.JAVA_INT);
+            for (int k = 0, n = invokeIntAt(PMI_TARGET_COUNT, h, index); k < n; k++) {
+                boolean ok = (boolean) PMI_TARGET.invokeExact(h, index, k, node, element, at, side);
+                if (!ok) continue;
+                targets.add(new PmiTarget(node.get(ValueLayout.JAVA_INT, 0), PMI_ELEMENTS[element.get(ValueLayout.JAVA_INT, 0)],
+                        at.get(ValueLayout.JAVA_INT, 0), side.get(ValueLayout.JAVA_INT, 0)));
+            }
+            for (int p = 0, n = invokeIntAt(PMI_POLYLINE_COUNT, h, index); p < n; p++) {
+                int points = (int) PMI_POLYLINE.invokeExact(h, index, p, MemorySegment.NULL, 0);
+                if (points == 0) {
+                    polylines.add(new double[0]);
+                    continue;
+                }
+                MemorySegment out = arena.allocate(ValueLayout.JAVA_DOUBLE, 3L * points);
+                int written = (int) PMI_POLYLINE.invokeExact(h, index, p, out, points);
+                polylines.add(out.asSlice(0, 24L * written).toArray(ValueLayout.JAVA_DOUBLE));
+            }
+        } catch (Throwable t) {
+            throw unchecked(t);
+        }
+        return new Pmi(index,
+                string(invokeStringAt(PMI_KIND_NAME, h, index)),
+                string(invokeStringAt(PMI_TYPE, h, index)),
+                string(invokeStringAt(PMI_NAME, h, index)),
+                string(invokeStringAt(PMI_LABEL, h, index)),
+                string(invokeStringAt(PMI_TEXT, h, index)),
+                string(invokeStringAt(PMI_CALLOUT, h, index)),
+                pmiNumber(PMI_VALUE, h, index), pmiNumber(PMI_LOWER, h, index), pmiNumber(PMI_UPPER, h, index),
+                string(invokeStringAt(PMI_FIT, h, index)),
+                List.copyOf(modifiers), List.copyOf(datums), List.copyOf(targets), List.copyOf(polylines),
+                pmiNumber(PMI_UNIT_SIZE, h, index), pmiNumber(PMI_UNIT_SECOND_SIZE, h, index),
+                string(invokeStringAt(PMI_UNIT_AREA, h, index)));
+    }
+
+    /** Saved view {@code index} of {@code scene}, or null past the end. */
+    private static PmiView readPmiView(Scene scene, int index) {
+        MemorySegment h = scene.handle();
+        double[] camera;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_DOUBLE, 14);
+            boolean ok = (boolean) PMI_VIEW_CAMERA.invokeExact(h, index, out);
+            if (!ok) return null;
+            camera = out.toArray(ValueLayout.JAVA_DOUBLE);
+        } catch (Throwable t) {
+            throw unchecked(t);
+        }
+        List<PmiClipPlane> planes = new ArrayList<>();
+        for (int k = 0, n = invokeIntAt(PMI_VIEW_CLIP_PLANE_COUNT, h, index); k < n; k++) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(ValueLayout.JAVA_DOUBLE, 6);
+                boolean ok = (boolean) PMI_VIEW_CLIP_PLANE.invokeExact(h, index, k, out);
+                if (!ok) break;
+                double[] p = out.toArray(ValueLayout.JAVA_DOUBLE);
+                planes.add(new PmiClipPlane(new double[] {p[0], p[1], p[2]}, new double[] {p[3], p[4], p[5]}));
+            } catch (Throwable t) {
+                throw unchecked(t);
+            }
+        }
+        List<Integer> items = new ArrayList<>();
+        for (int k = 0, n = invokeIntAt(PMI_VIEW_ITEM_COUNT, h, index); k < n; k++)
+            items.add(invokeIntAt(PMI_VIEW_ITEM, h, index, k));
+        return new PmiView(index, string(invokeStringAt(PMI_VIEW_NAME, h, index)),
+                new double[] {camera[0], camera[1], camera[2]}, new double[] {camera[3], camera[4], camera[5]},
+                new double[] {camera[6], camera[7], camera[8]}, invokeIntAt(PMI_VIEW_PERSPECTIVE, h, index) == 1,
+                camera[9], camera[10], camera[11], Double.isNaN(camera[12]) ? null : camera[12],
+                Double.isNaN(camera[13]) ? null : camera[13], List.copyOf(planes), List.copyOf(items));
+    }
 
     /** What one node is doing on a date, from {@link WorkSchedule#at(double)}: its {@code phase}
      *  ({@code "unbuilt"}, {@code "building"}, {@code "built"}, {@code "demolishing"} or
@@ -5927,6 +6133,28 @@ public final class Cad {
             return found;
         }
 
+        /** The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+         *  presentation -- in the reader's order; empty for a file that carries none. */
+        public List<Pmi> pmi() {
+            int count = invokeIntOf(PMI_COUNT, handle());
+            List<Pmi> found = new ArrayList<>(count);
+            for (int i = 0; i < count; i++) found.add(readPmi(this, i));
+            return found;
+        }
+
+        /** The file's saved views -- named cameras, each showing some of {@link #pmi()} -- in the
+         *  file's order; empty for a file that carries none. */
+        public List<PmiView> pmiViews() {
+            int count = invokeIntOf(PMI_VIEW_COUNT, handle());
+            List<PmiView> found = new ArrayList<>(count);
+            for (int v = 0; v < count; v++) {
+                PmiView view = readPmiView(this, v);
+                if (view == null) break;
+                found.add(view);
+            }
+            return found;
+        }
+
         /** The IFC work calendars the file records, in file order. Empty for a file that records
          *  none. */
         public List<WorkCalendar> calendars() {
@@ -6387,15 +6615,16 @@ public final class Cad {
         static final String BLACKSMITH_LIBRARY = "cadaclysm" + "_blacksmith";
 
         /** The libraries that carry the node API, in the order they are looked for: the single
-         *  library's flavours that hold it, then the separate library of earlier releases. As
-         *  {@code cadaclysm-capi-rt}'s {@code READER_STEMS}. */
-        static final String[] READER_STEMS = {"cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_reader", CAPI_LIBRARY};
+         *  library's flavours that hold it, then the names earlier releases shipped it under
+         *  ({@code cadaclysm_kernel_reader}, {@code cadaclysm_reader} in 0.14.2--0.16; before: the
+         *  separate {@code cadaclysm_capi}). As {@code cadaclysm-capi-rt}'s {@code READER_STEMS}. */
+        static final String[] READER_STEMS = {"cadaclysm", "cadaclysm_formats", "cadaclysm_kernel_reader", "cadaclysm_reader", CAPI_LIBRARY};
         /** The libraries that carry the kernel, likewise ({@code KERNEL_STEMS}). */
-        static final String[] KERNEL_STEMS = {"cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_kernel", BLACKSMITH_LIBRARY};
-        /** The four flavours: a variable naming one is meant for either half, refused at first
+        static final String[] KERNEL_STEMS = {"cadaclysm", "cadaclysm_kernel", "cadaclysm_kernel_reader", BLACKSMITH_LIBRARY};
+        /** The three flavours: a variable naming one is meant for either half, refused at first
          *  use by the half it lacks. */
-        private static final String[] FLAVOUR_STEMS = {"cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_kernel", "cadaclysm_reader"};
-        private static final String[] LIBRARIES = {"cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_kernel", "cadaclysm_reader", CAPI_LIBRARY, BLACKSMITH_LIBRARY};
+        private static final String[] FLAVOUR_STEMS = {"cadaclysm", "cadaclysm_kernel", "cadaclysm_formats"};
+        private static final String[] LIBRARIES = {"cadaclysm", "cadaclysm_kernel", "cadaclysm_formats", "cadaclysm_kernel_reader", "cadaclysm_reader", CAPI_LIBRARY, BLACKSMITH_LIBRARY};
 
         /** {@code stems} as this platform names the files, in order. */
         static String[] filesOf(String... stems) {

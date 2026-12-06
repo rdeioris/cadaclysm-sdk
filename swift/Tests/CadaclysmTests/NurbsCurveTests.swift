@@ -166,6 +166,8 @@ final class NurbsCurveTests: XCTestCase {
         XCTAssertTrue(sampled.allSatisfy { $0.degree == 3 })
         try assertEndsBlended(a, b, sampled, 1e-9)
         XCTAssertEqual(try a.tween(b, 1, tolerance: 0).count, 1)
+        XCTAssertEqual(try a.tween(b, 3, method: "corresponded", samples: 20).count, 3)
+        XCTAssertEqual(try a.tween(b, 3, method: "rigid", samples: 20).count, 3)
 
         // A quadratic against the cubic: plain refuses in the library's words; matching makes one.
         let q = try NurbsCurve([P(0, 1, 5), P(5, 4, 5), P(10, 1, 5)], degree: 2)
@@ -184,9 +186,9 @@ final class NurbsCurveTests: XCTestCase {
         let needs = try XCTUnwrap(refusal { _ = try a.tween(b, 2, method: "sampling") })
         XCTAssertEqual(needs, "nurbs_curve_tween: sampling needs samples")
         let only = try XCTUnwrap(refusal { _ = try a.tween(b, 2, method: "matching", samples: 10) })
-        XCTAssertEqual(only, "nurbs_curve_tween: samples is read only by sampling, not matching")
+        XCTAssertEqual(only, "nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not matching")
         let method = try XCTUnwrap(refusal { _ = try a.tween(b, 2, method: "loft") })
-        XCTAssertEqual(method, "nurbs_curve_tween: method must be one of plain, matching, sampling, not 'loft'")
+        XCTAssertEqual(method, "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'")
         let few = try XCTUnwrap(refusal { _ = try a.tween(b, 2, method: "sampling", samples: 1) })
         XCTAssertTrue(few.hasPrefix("nurbs_curve_tween: sampling needs at least"), few)
     }
@@ -210,7 +212,7 @@ final class NurbsCurveTests: XCTestCase {
     func testACurveFromAnEdgeAPlaneAndASphere() throws {
         let cyl = try Solid.cylinder(2.5, 4)
         var rims = 0
-        for edge in try cyl.edges where edge.kind == "circle" {
+        for edge in try cyl.edgeRows where edge.kind == "circle" {
             let rim = try NurbsCurve.fromEdge(cyl, edge)
             let (lo, hi) = try rim.domain
             for t in [lo, 0.5 * (lo + hi), hi] {
@@ -316,7 +318,7 @@ final class NurbsCurveTests: XCTestCase {
         var rim: NurbsCurve?
         do {
             let cyl = try Solid.cylinder(2.5, 4)
-            let edge = try XCTUnwrap(try cyl.edges.first { $0.kind == "circle" })
+            let edge = try XCTUnwrap(try cyl.edgeRows.first { $0.kind == "circle" })
             rim = try NurbsCurve.fromEdge(cyl, edge)
             cyl.close()
         }
@@ -383,7 +385,7 @@ final class NurbsCurveTests: XCTestCase {
         XCTAssertEqual(r.samples, 17)
         let rounded = try block.fillet([0], 4.0)
         var seams: [Continuity] = []
-        for e in try rounded.edges {
+        for e in try rounded.edgeRows {
             guard let k = try? rounded.edgeContinuity(e) else { continue }   // an edge of one face
             if k.angle < 1e-6 { seams.append(k) }
         }

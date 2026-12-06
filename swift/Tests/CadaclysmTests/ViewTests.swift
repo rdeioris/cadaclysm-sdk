@@ -9,7 +9,7 @@
 // void-call refusals; ABI 1.8's pick (clicks, point), set_double_click_frames, focus and
 // navigation, rigged and on the GPU (a double click through input); 1.22's snapping (rigged, and the square's corner on the GPU); 1.26's input events (rigged:
 // nextEvent, closeWindow, run(onEvent); and on the GPU under the testing hook); 1.28's drafting
-// styles (on the GPU, and the pick's viewport label rigged). The
+// styles (on the GPU, and the pick's viewport label rigged); 1.35's PMI (rigged, and pmi-block.stp on the GPU). The
 // GPU half skips without cadaclysm_view or an adapter unless CADACLYSM_REQUIRE_WGPU is set.
 @testable import CadaclysmView
 @testable import Blacksmith
@@ -104,6 +104,15 @@ private var spyPoints: [Float] = []
 private var spyPointsRgb: [Float]? = nil
 private var spyPointsSize: Float = 0
 private var spyPointsCalls = 0
+
+private var spyLive: [UInt32] = [], spyRemoved = 0, spyGrowOnce = 0
+private var spyGrid: [Double] = []
+
+private var spyNurbsDegrees: [UInt32] = [], spyNurbsCounts: [UInt32] = []
+private var spyNurbsControls: [Double] = [], spyNurbsKnots: [Double] = []
+private var spyNurbsRgb: [Float]? = nil
+private var spyProfBeziers: [Double] = [], spyProfSegments: [UInt32] = [], spyProfCounts: [UInt32] = []
+private var spyProfRgb: [Float]? = nil
 
 private func rigPoints(_ t: UnsafeMutablePointer<CvlTable>) {
     t.pointee.show_points = { _, p, n, rgb, size in
@@ -218,7 +227,9 @@ private var spyRectHits: [CadaclysmViewRectHit] = []
 
 private func rigP3(_ t: UnsafeMutablePointer<CvlTable>) {
     t.pointee.set_snap_base = { _, p, step in
-        spyP3.append(p == nil ? "base nil \(step)" : "base \(p![0]) \(p![1]) \(p![2]) \(step)")
+        // The step logged in whole degrees, from the radians it reached the library in.
+        let degrees = (step * 180 / .pi).rounded()
+        spyP3.append(p == nil ? "base nil \(degrees)" : "base \(p![0]) \(p![1]) \(p![2]) \(degrees)")
         return true
     }
     t.pointee.set_snap_points = { _, _, xyz, count, label in
@@ -242,6 +253,34 @@ private func rigP3(_ t: UnsafeMutablePointer<CvlTable>) {
 private func refused(_ body: () throws -> Void) -> String {
     do { try body() } catch let e as ViewError { return "\(e)" } catch { return "not a ViewError: \(error)" }
     return "<accepted>"
+}
+
+// ---- view ABI 1.35, rigged: what the PMI calls are handed ------------------------------------
+
+private var spyPmi: [String] = []
+// show_pmi's count, hide_pmi's Bool, pmi_at's index (UINT32_MAX: none) and scene,
+// set_pmi_highlight's Bool.
+private var spyPmiAnswers: (count: UInt32, hidden: Bool, index: UInt32, scene: UInt32, lit: Bool) = (3, true, UInt32.max, 0, true)
+
+private func rigPmi(_ t: UnsafeMutablePointer<CvlTable>) {
+    t.pointee.last_error = { spySaid }
+    t.pointee.show_pmi = { _, item, rgb in
+        spyPmi.append("show \(item) \(rgb.map { p in "\((0..<3).map { p[$0] })" } ?? "nil")")
+        return spyPmiAnswers.count
+    }
+    t.pointee.hide_pmi = { _, item in
+        spyPmi.append("hide \(item)")
+        return spyPmiAnswers.hidden
+    }
+    t.pointee.pmi_at = { _, picked, segment, scene in
+        spyPmi.append("at \(picked) \(segment)")
+        scene!.pointee = spyPmiAnswers.index == UInt32.max ? 0 : spyPmiAnswers.scene
+        return spyPmiAnswers.index
+    }
+    t.pointee.set_pmi_highlight = { _, item, pmi, rgb in
+        spyPmi.append("light \(item) \(pmi) \(rgb.map { p in "\((0..<3).map { p[$0] })" } ?? "nil")")
+        return spyPmiAnswers.lit
+    }
 }
 
 // ---- view ABI 1.26, rigged: the event queue, close and the pump run(onEvent) drives ----------
@@ -451,6 +490,18 @@ private func plateFixture() -> URL? {
     return nil
 }
 
+/// crates/cadaclysm-view/tests/fixtures/materials (real shadewire output): found by walking up
+/// from this file.
+private func materialFixtures() -> URL? {
+    var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
+    for _ in 0..<10 {
+        let candidate = dir.appendingPathComponent("crates/cadaclysm-view/tests/fixtures/materials")
+        if FileManager.default.fileExists(atPath: candidate.appendingPathComponent("powder_coated_steel.wgsl").path) { return candidate }
+        dir = dir.deletingLastPathComponent()
+    }
+    return nil
+}
+
 /// web/test/machining-selftest.js's rule, as Python's `_compare_at_walls` and Java's: a cell off
 /// the oracle's by more than 2e-3 fails, unless it is a wall (the oracle's 3x3 neighbourhood
 /// spans more than 0.5 mm) and one of the neighbours is within 2e-3 of it -- excused.
@@ -621,6 +672,58 @@ final class ViewTests: XCTestCase {
         }
     }
 
+    /// The default: the GPU window first on Windows, the terminal first elsewhere, each falling
+    /// back to the other where the search did not find it; a variable naming nothing is an error.
+    func testTheDefaultOrder() throws {
+        let tv = "CADACLYSM_VIEW_ABSENT_T_LIBRARY", wv = "CADACLYSM_VIEW_ABSENT_W_LIBRARY"
+        let tstem = "cadaclysm_view_absent_t", wstem = "cadaclysm_view_absent_w"
+        func file(_ stem: String) -> String {
+            var name = [CChar](repeating: 0, count: 256)
+            let count = name.count
+            cvl_file_name(stem, &name, count)
+            return text(name)
+        }
+        let tfile = file(tstem), wfile = file(wstem)
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        func dir(_ name: String, _ files: String...) throws -> String {
+            let d = root.appendingPathComponent(name)
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            for f in files { try Data("x".utf8).write(to: d.appendingPathComponent(f)) }
+            return d.path
+        }
+        let both = try dir("both", tfile, wfile), wonly = try dir("w", wfile), tonly = try dir("t", tfile)
+        let none = try dir("none")
+        cvl_setenv(tv, nil)
+        cvl_setenv(wv, nil)
+        defer { cvl_setenv(tv, nil); cvl_setenv(wv, nil) }
+        func find(_ windows: Bool, _ d: String) throws -> String {
+            try findEitherForTest(windows: windows, terminalStem: tstem, terminalVariable: tv, wgpuStem: wstem,
+                                  wgpuVariable: wv, dirs: [d])
+        }
+        for (windows, d, want) in [(true, both, wfile), (true, wonly, wfile), (true, tonly, tfile),
+                                   (false, both, tfile), (false, tonly, tfile), (false, wonly, wfile)] {
+            XCTAssertEqual(try find(windows, d), d + "/" + want, "windows \(windows)")
+        }
+        // Neither: one message naming both searches in the order tried, and how to fix it.
+        for windows in [true, false] {
+            let m = message { _ = try find(windows, none) }
+            XCTAssertTrue(m.hasPrefix("no view library: neither \(wfile) nor the terminal library was found (searched: "), m)
+            XCTAssertTrue(m.hasSuffix(") -- reinstall cadaclysm, set \(wv) or \(tv) to a library, or set CADACLYSM_VIEW"), m)
+            let searched = String(m[m.range(of: "(searched: ")!.lowerBound...])
+            let (first, second) = windows ? (wfile, tfile) : (tfile, wfile)
+            let semi = searched.range(of: "; ")!.lowerBound
+            XCTAssertTrue(searched.range(of: first)!.lowerBound < semi && semi < searched.range(of: second)!.lowerBound, m)
+        }
+        // A variable naming nothing is its own error, not a reason to fall back.
+        let missing = root.appendingPathComponent("missing").path
+        cvl_setenv(wv, missing)
+        XCTAssertEqual(message { _ = try find(true, tonly) }, "\(wv)=\(missing) names nothing that exists")
+        cvl_setenv(wv, nil)
+        cvl_setenv(tv, missing)
+        XCTAssertEqual(message { _ = try find(false, wonly) }, "\(tv)=\(missing) names nothing that exists")
+    }
+
     func testTheTerminalDrawsStills() throws {
         do { try ViewLibrary.useTerminal() } catch {
             if ProcessInfo.processInfo.environment["CADACLYSM_REQUIRE_TERMINAL"] == "1" {
@@ -759,6 +862,18 @@ final class ViewTests: XCTestCase {
         // Empty lines and curves are accepted (a non-NULL empty array); a mesh and an image draw.
         try view.showLines([]).remove()
         try view.showCurves([]).remove()
+        // Profiles drawn exact as curves: an empty list is refused; two profiles are one item, a single one too.
+        XCTAssertEqual(message { _ = try view.showProfiles([Profile]()) }, "show_profiles: no profiles")
+        try view.showProfiles([Profile.rect(4, 2), Profile.circle(3)], rgb: "red").remove()
+        try view.showProfiles(Profile.circle(3)).remove()
+        // NURBS curves exact (1.36): one curve and two are each one item; none is refused.
+        XCTAssertEqual(message { _ = try view.showNurbs([NurbsCurve]()) }, "show_nurbs: no curves")
+        let arc = try NurbsCurve([SIMD3(0, 0, 0), SIMD3(1, 1, 0), SIMD3(2, 0, 0)], degree: 2)
+        let line = try NurbsCurve([SIMD3(0, 2, 0), SIMD3(3, 2, 0)], degree: 1)
+        let one = try view.showNurbs(arc, rgb: "red")
+        XCTAssertNotEqual(one.id, 0)
+        try one.remove()
+        try view.showNurbs([arc, line]).remove()
         try view.showMesh(positions: [0, 0, 0, 1, 0, 0, 0, 1, 0], indices: [0, 1, 2], rgb: SIMD3<Float>(0, 1, 0)).remove()
         try view.showImage(corners: [0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0], rgba: [255, 0, 0, 255], width: 1, height: 1).remove()
         // Two points on the real library: an item.
@@ -1040,7 +1155,7 @@ final class ViewTests: XCTestCase {
         for up in [View.UpAxis.z, .y] {
             let own = try View.offscreen(width: 32, height: 32, up: up)
             let c = try own.run()
-            XCTAssertEqual(c.elevation, up == .y ? 90 : 0, accuracy: 1e-6, "run, \(up)")
+            XCTAssertEqual(c.elevation, up == .y ? .pi / 2 : 0, accuracy: 1e-6, "run, \(up)")
             XCTAssertTrue(own.isClosed)
             XCTAssertEqual(message { try own.draw() }, "cadaclysm_view_draw: the window is closed")
             try own.close()
@@ -1130,8 +1245,8 @@ final class ViewTests: XCTestCase {
         XCTAssertTrue(own.owners.isEmpty, "the destroyed view still keeps the scene")
     }
 
-    /// current() with nothing chosen opens the default (CADACLYSM_VIEW, else the terminal)
-    /// and remembers it: a later CADACLYSM_VIEW does not change the library in use.
+    /// current() with nothing chosen opens the default (CADACLYSM_VIEW, else the terminal or
+    /// the GPU window, as cvl_find_default orders them) and remembers it: a later CADACLYSM_VIEW does not change the library in use.
     func testCurrentRemembersTheFirstDefault() throws {
         var old = [CChar](repeating: 0, count: Int(CVL_PATH))
         let oldCount = old.count
@@ -1150,7 +1265,7 @@ final class ViewTests: XCTestCase {
             }
             throw XCTSkip("no terminal library here: \(error)")
         }
-        XCTAssertTrue(first.isTerminal, first.name)
+        XCTAssertTrue(first.isTerminal || first.isWgpu, first.name)  // which one: testTheDefaultOrder
         XCTAssertTrue(ViewLibrary.chosen === first, "the first default was not remembered")
         cvl_setenv("CADACLYSM_VIEW", "wgpu")
         XCTAssertTrue(try ViewLibrary.current() === first, "a later CADACLYSM_VIEW changed the remembered library")
@@ -1177,10 +1292,10 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(View.clipPlanes, 6)
         XCTAssertNil(try view.clipPlane(0), "a new view's slot 0")
         try view.setClipPlane(0, point: SIMD3(1, 2, 3), normal: SIMD3(0, 0, 2), cap: SIMD3(1, 0, 0),
-                              hatch: SIMD3(0, 0, 0), hatchAngle: 30, hatchSpacing: 0.5, hatchWidth: 2)
+                              hatch: SIMD3(0, 0, 0), hatchAngle: .pi / 6, hatchSpacing: 0.5, hatchWidth: 2)
         XCTAssertEqual(try view.clipPlane(0),
                        ClipPlane(point: SIMD3(1, 2, 3), normal: SIMD3(0, 0, 1), cap: SIMD3(1, 0, 0),
-                                 hatch: SIMD3(0, 0, 0), hatchAngle: 30, hatchSpacing: 0.5, hatchWidth: 2))
+                                 hatch: SIMD3(0, 0, 0), hatchAngle: .pi / 6, hatchSpacing: 0.5, hatchWidth: 2))
         let plain = ClipPlane(point: SIMD3(0, 0, 0), normal: SIMD3(1, 0, 0))
         try view.setClipPlane(5, plain)
         XCTAssertEqual(try view.clipPlane(5), plain, "the defaults")
@@ -1194,6 +1309,41 @@ final class ViewTests: XCTestCase {
         try view.clearClipPlane(0)
     }
 
+    /// 1.40: a "#3366ff" cap at alpha 0.5 reads back 0.5; text alone is opaque.
+    func testTranslucentCapReadsBackItsAlpha() throws {
+        let view = try offscreen(32, 32)
+        defer { try? view.close() }
+        try view.setClipPlane(0, point: SIMD3(0, 0, 0), normal: SIMD3(1, 0, 0), cap: "#3366ff", capAlpha: 0.5)
+        let p = try XCTUnwrap(try view.clipPlane(0))
+        XCTAssertEqual(p.capAlpha, 0.5)
+        let cap = try XCTUnwrap(p.cap)
+        XCTAssertEqual(cap.x, 0x33 / 255, accuracy: 1e-3)
+        XCTAssertEqual(cap.y, 0x66 / 255, accuracy: 1e-3)
+        XCTAssertEqual(cap.z, 1, accuracy: 1e-6)
+        try view.setClipPlane(0, point: SIMD3(0, 0, 0), normal: SIMD3(1, 0, 0), cap: "navy")
+        XCTAssertEqual(try view.clipPlane(0)?.capAlpha, 1, "text alone: opaque")
+        try view.setClipPlane(1, ClipPlane(point: SIMD3(0, 0, 0), normal: SIMD3(0, 0, 1)))
+        XCTAssertEqual(try view.clipPlane(1)?.capAlpha, 1, "no cap: 1")
+        XCTAssertNotEqual(message { try view.setClipPlane(0, point: SIMD3(0, 0, 0), normal: SIMD3(1, 0, 0), cap: "not a colour") }, "<accepted>")
+    }
+
+    /// 1.40: setCamera then camera() gives back the eye and the target and a unit up; the eye on
+    /// the target is refused and changes nothing; past the last viewport is refused.
+    func testSetCameraRoundTrips() throws {
+        let view = try offscreen(32, 32)
+        defer { try? view.close() }
+        try view.setCamera(eye: SIMD3(3, -4, 2), target: SIMD3(0.5, 0.25, 0))
+        let c = try view.camera()
+        for k in 0..<3 {
+            XCTAssertEqual(c.eye[k], [3, -4, 2][k], accuracy: 1e-3)
+            XCTAssertEqual(c.target[k], [0.5, 0.25, 0][k], accuracy: 1e-3)
+        }
+        XCTAssertEqual((c.up * c.up).sum().squareRoot(), 1, accuracy: 1e-3)
+        XCTAssertNotEqual(message { try view.setCamera(eye: SIMD3(1, 1, 1), target: SIMD3(1, 1, 1)) }, "<accepted>")
+        XCTAssertEqual(try view.camera(viewport: 0).eye.x, 3, accuracy: 1e-3, "a refusal changed nothing")
+        XCTAssertNotEqual(message { _ = try view.camera(viewport: 5) }, "<accepted>")
+    }
+
     /// 1.32's clip sets: an outlined plane read back (width 0 as 1), an outline width above 100
     /// refused, the mode pair (mode 2 refused view-wide), viewport 0's own plane round trip, and
     /// inherit dropping it.
@@ -1202,7 +1352,7 @@ final class ViewTests: XCTestCase {
         defer { try? view.close() }
         XCTAssertEqual(View.clipViewports, 8)
         XCTAssertEqual(ClipMode.allCases.map(\.rawValue), [0, 1, 2])
-        XCTAssertEqual(MemoryLayout<CadaclysmViewClipPlane>.size, 120)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewClipPlane>.size, 128)
         try view.setClipPlane(0, point: SIMD3(0, 0, 1), normal: SIMD3(0, 0, 1), cap: SIMD3(0.5, 0.5, 0.5),
                               outline: SIMD3(1, 0, 0), outlineWidth: 0)
         XCTAssertEqual(try view.clipPlane(0),
@@ -1271,18 +1421,114 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(try greens(), 0, "nil: the view's colour again")
     }
 
-    /// The loader binds 136 calls of cadaclysm_view.h 1.33 (all but 1.14's analysis calls,
-    /// 1.19's KMS pair and 1.12's texture targets): a 1.32 library (no textures switch) is
-    /// refused before any call is bound, in Python's words; 1.33 and later 1.x are taken.
-    func testTheLoaderNeedsViewABI133() throws {
-        try checkABIForTest(version: 0x10021, path: "lib")
-        try checkABIForTest(version: 0x10022, path: "lib")
-        XCTAssertEqual(message { try checkABIForTest(version: 0x10020, path: "lib") },
-                       "lib: view ABI 1.32, this SDK needs 1.33 or a later 1.x")
+    /// The loader binds 155 calls of cadaclysm_view.h 1.41 (all but 1.14's analysis calls,
+    /// 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.40's look_at pair): a 1.40
+    /// library (no compiled materials or samples) is refused before any call is bound, in
+    /// Python's words; 1.41 and later 1.x are taken.
+    func testTheLoaderNeedsViewABI141() throws {
+        try checkABIForTest(version: 0x10029, path: "lib")
+        try checkABIForTest(version: 0x1002A, path: "lib")
+        XCTAssertEqual(message { try checkABIForTest(version: 0x10028, path: "lib") },
+                       "lib: view ABI 1.40, this SDK needs 1.41 or a later 1.x")
         XCTAssertEqual(message { try checkABIForTest(version: 0x10019, path: "lib") },
-                       "lib: view ABI 1.25, this SDK needs 1.33 or a later 1.x")
-        XCTAssertEqual(message { try checkABIForTest(version: 0x20021, path: "lib") },
-                       "lib: view ABI 2.33, this SDK needs 1.33 or a later 1.x")
+                       "lib: view ABI 1.25, this SDK needs 1.41 or a later 1.x")
+        XCTAssertEqual(message { try checkABIForTest(version: 0x20029, path: "lib") },
+                       "lib: view ABI 2.41, this SDK needs 1.41 or a later 1.x")
+    }
+
+    /// A column-major translation.
+    private func moved(_ x: Double, _ y: Double, _ z: Double) -> [Double] {
+        [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1]
+    }
+    private let triangle: [Float] = [0, 0, 0, 1, 0, 0, 0, 1, 0]
+
+    /// 1.40: three placements make one item drawing three instances, rewritten by
+    /// setInstances; a mesh is no instanced item; colours one short are refused before C.
+    func testShowInstancesCountsItsPlacements() throws {
+        let view = try offscreen(96, 96)
+        defer { try? view.close() }
+        let source = try view.showMesh(positions: triangle, indices: [0, 1, 2])
+        let set = try view.showInstances(source, placements: [moved(-2, 0, 0), moved(0, 0, 0), moved(2, 0, 0)],
+                                         colours: ["red", nil, SIMD3<Float>(0, 0, 1)])
+        XCTAssertEqual(try set.instanceCount(), 3)
+        try set.setInstances([moved(0, 2, 0)])
+        XCTAssertEqual(try set.instanceCount(), 1)
+        XCTAssertNil(try source.instanceCount(), "a mesh is not instanced")
+        XCTAssertEqual(message { try view.showInstances(source, placements: [moved(0, 0, 0)], colours: []) },
+                       "instances: 0 colours for 1 placements")
+        XCTAssertTrue(message { try view.showInstances(source, placements: [[1, 0, 0]]) }.contains("not 16"))
+        try view.frame()
+        _ = try view.image()
+    }
+
+    /// 1.40: setLook shades a mesh; a mesh shown in metal at half opacity is set in the show; a
+    /// look the library refuses (opacity 2) removes the mesh it showed and throws.
+    func testSetLookAndAMeshsLook() throws {
+        let view = try offscreen(96, 96)
+        defer { try? view.close() }
+        let plain = try view.showMesh(positions: triangle, indices: [0, 1, 2])
+        try plain.setLook(.glass, opacity: 0.4)
+        try plain.setLook(.default)
+        _ = try view.showMesh(positions: triangle, indices: [0, 1, 2], material: .metal, opacity: 0.5)
+        XCTAssertEqual(try view.itemCount(), 2)
+        XCTAssertNotEqual(refused { try view.showMesh(positions: triangle, indices: [0, 1, 2], opacity: 2) }, "<accepted>")
+        XCTAssertEqual(try view.itemCount(), 2, "a refused look left its mesh")
+        XCTAssertNil(View.Material(rawValue: 7), "no eighth material")
+        _ = try view.image()
+    }
+
+    /// 1.40: a planar overlay decal of a tiny PNG on a box's top face is an item of its own; an
+    /// empty image is the library's refusal.
+    func testAPlanarDecalLiesOnABox() throws {
+        let view = try offscreen(96, 96)
+        defer { try? view.close() }
+        let png: [UInt8] = [
+            0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+            0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x02, 0x08, 0x06, 0x00, 0x00, 0x00, 0x72, 0xb6, 0x0d,
+            0x24, 0x00, 0x00, 0x00, 0x11, 0x49, 0x44, 0x41, 0x54, 0x78, 0xda, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+            0x1f, 0x84, 0x19, 0x60, 0x0c, 0x00, 0x47, 0xca, 0x07, 0xf9, 0x1a, 0xb6, 0xf1, 0xa9, 0x00, 0x00,
+            0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        ]
+        let box = try Solid.cuboid(10, 10, 10)
+        let target = try view.showSolid(box)
+        let top = View.DecalProjection.planar(centre: SIMD3(0, 0, 5), right: SIMD3(1, 0, 0), up: SIMD3(0, 1, 0),
+                                              width: 4, height: 4)
+        let decal = try view.showDecal(target, image: png, projection: top, mode: .overlay)
+        XCTAssertNotEqual(decal.id, target.id)
+        XCTAssertNotEqual(refused { try view.showDecal(target, image: [], projection: top) }, "<accepted>")
+        try view.frame()
+        _ = try view.image()
+    }
+
+    /// 1.41: a compiled material (powder-coated steel) on a mesh, a uniform set, a name it has
+    /// not refused by the library, the material cleared (a value then refused); and the samples.
+    func testACompiledMaterialAndTheSamples() throws {
+        guard let fixtures = materialFixtures() else {
+            if ProcessInfo.processInfo.environment["CADACLYSM_SAMPLES_OPTIONAL"] != nil {
+                throw XCTSkip("crates/cadaclysm-view/tests/fixtures/materials is missing")
+            }
+            XCTFail("crates/cadaclysm-view/tests/fixtures/materials is missing above \(#filePath)")
+            return
+        }
+        let wgsl = try String(contentsOf: fixtures.appendingPathComponent("powder_coated_steel.wgsl"), encoding: .utf8)
+        let reflection = try String(contentsOf: fixtures.appendingPathComponent("powder_coated_steel.json"), encoding: .utf8)
+        let view = try offscreen(96, 96)
+        defer { try? view.close() }
+        let mesh = try view.showMesh(positions: [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], indices: [0, 1, 2, 0, 2, 3])
+        try mesh.setMaterial(wgsl, reflection: reflection, values: ["base_color": [0.2, 0.3, 0.4]])
+        try mesh.setMaterialValue("base_color", [0.8, 0.1, 0.05])
+        XCTAssertTrue(refused { try mesh.setMaterialValue("no_such_uniform", [1]) }.contains("cadaclysm_view_set_material_value"))
+        XCTAssertEqual(refused { try mesh.setMaterial(wgsl, reflection: reflection, values: ["base_color": [.nan, 0, 0]]) },
+                       "material value 'base_color': not a finite number")
+        try view.frame()
+        _ = try view.image()
+        try mesh.setMaterial(nil)
+        XCTAssertNotEqual(refused { try mesh.setMaterialValue("base_color", [0.8, 0.1, 0.05]) }, "<accepted>")
+        try view.setSamples(8)
+        XCTAssertEqual(try view.samples(), 8)
+        XCTAssertTrue(refused { try view.setSamples(257) }.contains("257 is more than 256"))
+        try view.setSamples(0)
+        _ = try view.image()
     }
 
     /// 1.33's textures switch on wgpu offscreen: on by default, off once set off, on again.
@@ -1333,7 +1579,9 @@ final class ViewTests: XCTestCase {
                                 UInt32(CADACLYSM_VIEW_ALIGN_BOTTOM_RIGHT)]
         let ours: [Anchor] = [.topLeft, .top, .topRight, .left, .centre, .right, .bottomLeft, .bottom, .bottomRight]
         XCTAssertEqual(ours.map { $0.rawValue }, header)
-        XCTAssertEqual(MemoryLayout<CadaclysmViewPick>.size, 52)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewPick>.size, 64)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewPick>.offset(of: \.has_t), 52)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewPick>.offset(of: \.t), 56)
         XCTAssertEqual(MemoryLayout<CadaclysmViewOverlay>.size, 80)
         XCTAssertEqual(MemoryLayout<CadaclysmViewOverlayImage>.size, 48)
     }
@@ -1496,6 +1744,150 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(message { _ = try view.showPoints([1, 2, 3, 4]) }, "show_points: three numbers a point, not 4")
         XCTAssertEqual(message { _ = try view.showPoints([1, 2, 3], rgb: [Float]([1, 0])) }, "colour: 3 or 4 numbers, not 2")
         XCTAssertEqual(spyPointsCalls, 2, "a refused show_points reached the library")
+    }
+
+    /// item_count, items and set_grid (view ABI 1.37), through the table rigged: three shown, one
+    /// removed -> two, the live ones in order; a list that grew between the count and the list is
+    /// read again; setGrid hands the library its four values (nil is 0, the fit by name), an
+    /// unknown fit is refused before the library, and a negative step is the library's refusal.
+    func testItemsAndSetGridReachTheLibrary() throws {
+        let view = try offscreen(32, 32)
+        defer { try? view.close() }
+        let t = view.library.table
+        let saved = t.pointee
+        defer { t.pointee = saved }
+        spyLive = []
+        spyRemoved = 0
+        spyGrowOnce = 0
+        spyGrid = []
+        t.pointee.show_lines = { _, _, _, _ in
+            let id = UInt32(30 + spyLive.count + spyRemoved)
+            spyLive.append(id)
+            return id
+        }
+        t.pointee.remove = { _, id in
+            spyLive.removeAll { $0 == id }
+            spyRemoved += 1
+            return true
+        }
+        t.pointee.item_count = { _ in
+            if spyGrowOnce > 0 { spyGrowOnce -= 1; return UInt32(spyLive.count - 1) }
+            return UInt32(spyLive.count)
+        }
+        t.pointee.items = { _, out, capacity in
+            for (i, id) in spyLive.prefix(Int(capacity)).enumerated() { out![i] = id }
+            return UInt32(spyLive.count)
+        }
+        t.pointee.set_grid_style = { _, axes, step, extent, fit in
+            spyGrid = [Double(axes), step, extent, Double(fit)]
+            return step >= 0
+        }
+        let a = try view.showLines([0, 0, 0, 1, 0, 0])
+        let b = try view.showLines([0, 1, 0, 1, 1, 0])
+        let c = try view.showLines([0, 2, 0, 1, 2, 0])
+        XCTAssertEqual(try view.itemCount(), 3)
+        try b.remove()
+        XCTAssertEqual(try view.itemCount(), 2)
+        XCTAssertEqual(try view.items().map(\.id), [a.id, c.id], "the two live ones, in order")
+        spyGrowOnce = 1
+        XCTAssertEqual(try view.items().count, 2, "a list that grew is read again")
+        XCTAssertEqual(spyGrowOnce, 0)
+        try view.setGrid(axes: false, step: 1, extent: 10, fit: "hold")
+        XCTAssertEqual(spyGrid, [0, 1, 10, Double(CADACLYSM_VIEW_GRID_FIT_HOLD)])
+        try view.setGrid(axes: true)
+        XCTAssertEqual(spyGrid, [1, 0, 0, Double(CADACLYSM_VIEW_GRID_FIT_STEADY)], "the defaults: automatic, steady")
+        try view.setGrid(fit: "follow")
+        XCTAssertEqual(spyGrid[3], Double(CADACLYSM_VIEW_GRID_FIT_FOLLOW))
+        spyGrid = []
+        XCTAssertEqual(message { try view.setGrid(fit: "bogus") }, "set_grid: fit 'bogus': 'steady', 'follow' or 'hold'")
+        XCTAssertEqual(spyGrid, [], "a refused fit reached the library")
+        XCTAssertNotEqual(message { try view.setGrid(step: -1) }, "<accepted>", "a negative step is refused")
+    }
+
+    /// show_nurbs and show_profiles (view ABI 1.36), through the table rigged: the packed arrays
+    /// are what the curves and profiles say -- degrees, counts, x y z w a control point (the
+    /// weight from `weights`), the knots; the Beziers, their segments and the per-profile
+    /// counts -- and the colour passes through.
+    func testShowNurbsAndShowProfilesPackTheirArrays() throws {
+        let view = try offscreen(32, 32)
+        defer { try? view.close() }
+        let t = view.library.table
+        let saved = t.pointee
+        defer { t.pointee = saved }
+        t.pointee.show_nurbs = { _, d, k, n, c, u, rgb in
+            spyNurbsDegrees = (0..<Int(n)).map { d![$0] }
+            spyNurbsCounts = (0..<Int(n)).map { k![$0] }
+            let points = spyNurbsCounts.reduce(0) { $0 + Int($1) }
+            let knotCount = points + spyNurbsDegrees.reduce(0) { $0 + Int($1) + 1 }
+            spyNurbsControls = (0..<points * 4).map { c![$0] }
+            spyNurbsKnots = (0..<knotCount).map { u![$0] }
+            spyNurbsRgb = rgb.map { [$0[0], $0[1], $0[2]] }
+            return 21
+        }
+        t.pointee.show_profiles = { _, b, n, s, k, p, rgb in
+            spyProfBeziers = (0..<Int(n) * 16).map { b![$0] }
+            spyProfSegments = (0..<Int(n)).map { s![$0] }
+            spyProfCounts = (0..<Int(p)).map { k![$0] }
+            spyProfRgb = rgb.map { [$0[0], $0[1], $0[2]] }
+            return 22
+        }
+        let a = try NurbsCurve([SIMD3(0, 0, 0), SIMD3(1, 2, 0), SIMD3(3, 0, 0)], degree: 2, weights: [1, 2, 1])
+        let b = try NurbsCurve([SIMD3(0, 0, 0), SIMD3(5, 0, 1)], degree: 1)
+        let item = try view.showNurbs(a, rgb: "red")
+        XCTAssertEqual(item.id, 21)
+        XCTAssertEqual(spyNurbsDegrees, [2])
+        XCTAssertEqual(spyNurbsCounts, [3])
+        XCTAssertEqual(Array(spyNurbsControls.prefix(4)), [0, 0, 0, 1])
+        XCTAssertEqual(Array(spyNurbsControls[4..<8]), [1, 2, 0, 2], "the weight rides in w")
+        XCTAssertEqual(spyNurbsKnots, try a.knots)
+        XCTAssertEqual(spyNurbsRgb, [1, 0, 0])
+        _ = try view.showNurbs([a, b])
+        XCTAssertEqual(spyNurbsDegrees, [2, 1])
+        XCTAssertEqual(spyNurbsCounts, [3, 2])
+        XCTAssertEqual(spyNurbsControls.count, 20)
+        XCTAssertEqual(Array(spyNurbsControls[12..<16]), [0, 0, 0, 1], "curve b starts after a's three points")
+        XCTAssertEqual(spyNurbsKnots, try a.knots + b.knots)
+        XCTAssertNil(spyNurbsRgb)
+
+        // A direct caller's mismatched lengths are refused before C reads past a buffer.
+        spyNurbsDegrees = [99]
+        XCTAssertEqual(message { _ = try view.showNurbs(degrees: [2], counts: [3], controls: [Double](repeating: 0, count: 11),
+                                                        knots: [Double](repeating: 0, count: 6)) },
+                       "show_nurbs: 3 control points need 12 numbers (x, y, z, w each), not 11")
+        XCTAssertEqual(message { _ = try view.showNurbs(degrees: [2], counts: [3], controls: [Double](repeating: 0, count: 12),
+                                                        knots: [Double](repeating: 0, count: 5)) },
+                       "show_nurbs: the curves need 6 knots (count + degree + 1 each), not 5")
+        XCTAssertEqual(spyNurbsDegrees, [99], "a refused show_nurbs reached the library")
+        spyProfSegments = [99]
+        XCTAssertEqual(message { _ = try view.showProfiles(beziers: [Double](repeating: 0, count: 32), segments: [0],
+                                                           profileBezierCounts: [2]) },
+                       "show_profiles: 2 Beziers but 1 segments")
+        XCTAssertEqual(message { _ = try view.showProfiles(beziers: [Double](repeating: 0, count: 32), segments: [0, 1],
+                                                           profileBezierCounts: [1]) },
+                       "show_profiles: the profiles count 1 Beziers, not 2")
+        XCTAssertEqual(spyProfSegments, [99], "a refused show_profiles reached the library")
+
+        let rect = try Profile.rect(4, 2), disc = try Profile.circle(3)
+        _ = try view.showProfiles([rect, disc], rgb: "lime")
+        let rb = try rect.beziers(), db = try disc.beziers()
+        XCTAssertEqual(spyProfBeziers, rb + db)
+        XCTAssertEqual(spyProfSegments, try rect.bezierSegments() + disc.bezierSegments())
+        XCTAssertEqual(spyProfCounts, [UInt32(rb.count / 16), UInt32(db.count / 16)])
+        XCTAssertEqual(spyProfRgb, [0, 1, 0])
+    }
+
+    /// A raw pick with `has_t` reads its `t`; without it `t` is nil -- for a pick and for an
+    /// input event's pick.
+    func testPickTReadsFromTheRawPick() throws {
+        var p = CadaclysmViewPick()
+        p.item = 3; p.segment = 1; p.viewport_label = -1; p.has_t = 1; p.t = 0.25
+        XCTAssertEqual(pickOf(p).t, 0.25)
+        p.has_t = 0
+        XCTAssertNil(pickOf(p).t, "has_t 0: no t")
+        var e = rawEvent(8) { $0.pick.item = 7; $0.pick_has_t = 1; $0.pick_t = 1.5 }
+        XCTAssertEqual(pickOf(e.pick, label: -1, t: e.pick_has_t != 0 ? e.pick_t : nil).t, 1.5)
+        e.pick_has_t = 0
+        XCTAssertNil(pickOf(e.pick, label: -1).t)
     }
 
     /// One picture of everything that takes a colour, each given as text or as the numbers the
@@ -1847,10 +2239,13 @@ final class ViewTests: XCTestCase {
             rawEvent(8) { $0.pick_viewport_label = 1; $0.pick.clicks = 1 },
             rawEvent(8),
             rawEvent(8) { $0.pick.item = 3 },
+            rawEvent(8) { $0.pick.item = 4; $0.pick_has_t = 1; $0.pick_t = 0.75 },
         ]
         let got = try view.events()
-        XCTAssertEqual(got.count, 3)
-        guard got.count == 3 else { return }
+        XCTAssertEqual(got.count, 4)
+        guard got.count == 4 else { return }
+        guard case .pick(let curved) = got[3].kind else { return XCTFail("pick: \(got[3].kind)") }
+        XCTAssertEqual(curved?.t, 0.75, "the event's pick_has_t / pick_t")
         guard case .pick(let labelled) = got[0].kind else { return XCTFail("pick: \(got[0].kind)") }
         XCTAssertEqual(labelled?.item, 0)
         XCTAssertEqual(labelled?.viewportLabel, 1, "the event's own pick_viewport_label")
@@ -1858,6 +2253,7 @@ final class ViewTests: XCTestCase {
         XCTAssertNil(nothing, "-1: no pick")
         guard case .pick(let item) = got[2].kind else { return XCTFail("pick: \(got[2].kind)") }
         XCTAssertEqual(item?.item, 3)
+        XCTAssertNil(item?.t, "no pick_has_t: no t")
         XCTAssertNil(item?.viewportLabel, "an item hit: no label")
 
         t.pointee.set_viewport_label = { _, _, _, _ in spyCalls.append("label"); return true }
@@ -2222,7 +2618,7 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(spySkinSet, 0)
 
         let programs = [
-            MachiningProgram(tool: MachiningTool(number: 3, shape: "vbit", diameter: 8, fluteLength: 12, angle: 90), gcode: "G0 X1\nG1 Z-1"),
+            MachiningProgram(tool: MachiningTool(number: 3, shape: "vbit", diameter: 8, fluteLength: 12, angle: .pi / 2), gcode: "G0 X1\nG1 Z-1"),
             MachiningProgram(tool: MachiningTool(number: 4, shape: "bullnose", diameter: 10, cornerRadius: 2), gcode: "G1 X2 \u{e9}"),
             MachiningProgram(tool: MachiningTool(number: 5, shape: "ball", diameter: 4), gcode: ""),
             MachiningProgram(tool: MachiningTool(number: 6, shape: "drill", diameter: 3), gcode: "G81"),
@@ -2235,7 +2631,7 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(spyShows, 2)
         let size = UInt32(MemoryLayout<CadaclysmViewProgram>.size)
         XCTAssertEqual(spyPrograms, [
-            SpyProgram(size: size, number: 3, shape: UInt32(CADACLYSM_VIEW_TOOL_VBIT), diameter: 8, flute: 12, angle: 90, corner: 0, gcode: "G0 X1\nG1 Z-1"),
+            SpyProgram(size: size, number: 3, shape: UInt32(CADACLYSM_VIEW_TOOL_VBIT), diameter: 8, flute: 12, angle: .pi / 2, corner: 0, gcode: "G0 X1\nG1 Z-1"),
             SpyProgram(size: size, number: 4, shape: UInt32(CADACLYSM_VIEW_TOOL_BULLNOSE), diameter: 10, flute: 0, angle: 0, corner: 2, gcode: "G1 X2 \u{e9}"),
             SpyProgram(size: size, number: 5, shape: UInt32(CADACLYSM_VIEW_TOOL_BALL), diameter: 4, flute: 0, angle: 0, corner: 0, gcode: ""),
             SpyProgram(size: size, number: 6, shape: UInt32(CADACLYSM_VIEW_TOOL_DRILL), diameter: 3, flute: 0, angle: 0, corner: 0, gcode: "G81"),
@@ -2498,12 +2894,14 @@ final class ViewTests: XCTestCase {
 
     // ---- view ABI 1.26: input events
 
-    /// CadaclysmViewInputEvent is the header's 424 bytes (1.30) with no implicit padding, its
+    /// CadaclysmViewInputEvent is the header's 440 bytes (1.36) with no implicit padding, its
     /// snap the frozen 88-byte one so `camera` stays at 224; the kinds, modifier bits and pointer
     /// kinds are the header's numbers, written out here.
     func testTheInputEventIsTheHeaders126Layout() {
         typealias E = CadaclysmViewInputEvent
-        XCTAssertEqual(MemoryLayout<E>.size, 424)
+        XCTAssertEqual(MemoryLayout<E>.size, 440)
+        XCTAssertEqual([MemoryLayout<E>.offset(of: \E.pick_has_t), MemoryLayout<E>.offset(of: \E.pad2),
+                        MemoryLayout<E>.offset(of: \E.pick_t)], [424, 428, 432])
         let tail: [Int?] = [
             MemoryLayout<E>.offset(of: \E.pick_segment), MemoryLayout<E>.offset(of: \E.pick_distance_px),
             MemoryLayout<E>.offset(of: \E.snap_label), MemoryLayout<E>.offset(of: \E.snap_locked),
@@ -2587,12 +2985,12 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(pen.pointer, .pen)
         guard case .close(let cam) = got[10].kind else { return XCTFail("close: \(got[10].kind)") }
         XCTAssertEqual(cam.eye, SIMD3<Float>(0, -5, 0))
-        XCTAssertEqual(cam.azimuth, -90, accuracy: 1e-9)
+        XCTAssertEqual(cam.azimuth, -.pi / 2, accuracy: 1e-9)
         XCTAssertNil(cam.pick)
         guard case .other(let unknown) = got[11].kind else { return XCTFail("other: \(got[11].kind)") }
         XCTAssertEqual(unknown, 99, "a later kind is kept, not dropped")
         XCTAssertNil(try view.nextEvent())
-        XCTAssertTrue(spyEventSizes.allSatisfy { $0 == 424 }, "the 1.30 struct's size: \(spyEventSizes)")
+        XCTAssertTrue(spyEventSizes.allSatisfy { $0 == 440 }, "the 1.36 struct's size: \(spyEventSizes)")
 
         t.pointee.next_event = { _, _ in
             spySaid = cstr("cadaclysm_view_next_event: CadaclysmViewInputEvent.size is 8; this library needs at least 272")
@@ -2697,7 +3095,7 @@ final class ViewTests: XCTestCase {
         }
         XCTAssertEqual(seen, ["resize", "close"])
         XCTAssertEqual(cam.eye, SIMD3<Float>(0, -5, 0))
-        XCTAssertEqual(cam.azimuth, -90, accuracy: 1e-9)
+        XCTAssertEqual(cam.azimuth, -.pi / 2, accuracy: 1e-9)
         XCTAssertEqual(cam.pick?.item, 7, "pick_result's answer, taken as run() takes it")
         XCTAssertTrue(view.isClosed)
         XCTAssertEqual(spyClosedWindows, 0, "closed by itself: never closed by the wrapper")
@@ -2781,9 +3179,9 @@ final class ViewTests: XCTestCase {
         return try view.image()
     }
 
-    private func turntable(_ target: String = "spin", degrees: Double = 30) throws -> Animation {
+    private func turntable(_ target: String = "spin", angle: Double = .pi / 6) throws -> Animation {
         let anim = try Animation()
-        try anim.rotate(target, [(time: 0, value: 0), (time: 1, value: degrees)])
+        try anim.rotate(target, [(time: 0, value: 0), (time: 1, value: angle)])
         return anim
     }
 
@@ -3022,7 +3420,7 @@ final class ViewTests: XCTestCase {
         let line = try view.showLines([0, 0, 0, 1, 0, 0])
         spyP3 = []
         try view.setSnapBase(nil)
-        try view.setSnapBase([1, 2, 3], stepDeg: 45)
+        try view.setSnapBase([1, 2, 3], step: .pi / 4)
         try line.setSnapPoints([2, 0, 0])
         try line.setSnapPoints([0.5, 0.5, 0.01], label: "hole")
         try line.setSnapPoints([])
@@ -3054,12 +3452,12 @@ final class ViewTests: XCTestCase {
         raw.kind = UInt32(CADACLYSM_VIEW_SNAP_PLANE)
         withUnsafeMutableBytes(of: &raw.label) { b in for (i, c) in "plane".utf8.enumerated() { b[i] = c } }
         raw.locked = 1
-        raw.locked_angle = 45
+        raw.locked_angle = .pi / 4
         raw.guide_count = 3
         raw.guides = (0, 0, 0, 1, 1, 0, 5, 0, 0, 1, 1, 0)
         let capped = try XCTUnwrap(snapOf(raw))
         XCTAssertEqual(capped.label, "plane")
-        XCTAssertEqual(capped.lockedAngle, 45)
+        XCTAssertEqual(capped.lockedAngle, .pi / 4)
         XCTAssertEqual(capped.guides.count, 2, "a guide count of 3 reads 2 guides")
         XCTAssertEqual(capped.guides.map(\.from), [[0, 0, 0], [5, 0, 0]])
         XCTAssertEqual(capped.guides.map(\.to), [[1, 1, 0], [1, 1, 0]])
@@ -3106,7 +3504,7 @@ final class ViewTests: XCTestCase {
                 $0.snap.kind = UInt32(CADACLYSM_VIEW_SNAP_POINT)
                 withUnsafeMutableBytes(of: &$0.snap_label) { b in for (i, c) in "hole".utf8.enumerated() { b[i] = c } }
                 $0.snap_locked = 1
-                $0.snap_locked_angle = 90
+                $0.snap_locked_angle = .pi / 2
                 $0.snap_guide_count = 3
             },
         ]
@@ -3120,11 +3518,11 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(a?.distancePx, 2.5)
         XCTAssertNil(b?.segment, "an untouched tail: no segment")
         XCTAssertEqual(s?.label, "hole")
-        XCTAssertEqual(s?.lockedAngle, 90)
+        XCTAssertEqual(s?.lockedAngle, .pi / 2)
         XCTAssertEqual(s?.guides.count, 2)
         spyEvents = []
         _ = try view.nextEvent()
-        XCTAssertEqual(spyEventSizes.last, 424)
+        XCTAssertEqual(spyEventSizes.last, 440)
         XCTAssertEqual(spyEventSegmentsIn.last, UInt32.max, "nextEvent's buffer starts with no segment")
     }
 
@@ -3132,10 +3530,10 @@ final class ViewTests: XCTestCase {
     /// the square as a mesh, a line along y = 0 a little above it with a snap point on it, the
     /// top view framed, then sweeps -- never a fixed pixel.
     func testPickingAndSnapping() throws {
-        XCTAssertEqual(MemoryLayout<CadaclysmViewPick>.size, 52)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewPick>.size, 64)
         XCTAssertEqual(MemoryLayout<CadaclysmViewSnap>.size, 232)
         XCTAssertEqual(MemoryLayout<CadaclysmViewEventSnap>.size, 88)
-        XCTAssertEqual(MemoryLayout<CadaclysmViewInputEvent>.size, 424)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewInputEvent>.size, 440)
         XCTAssertEqual(MemoryLayout<CadaclysmViewInputEvent>.offset(of: \CadaclysmViewInputEvent.camera), 224)
         XCTAssertEqual(MemoryLayout<CadaclysmViewRectHit>.size, 12)
         XCTAssertEqual(SnapKind.end.rawValue, UInt32(CADACLYSM_VIEW_SNAP_END))
@@ -3235,7 +3633,7 @@ final class ViewTests: XCTestCase {
         XCTAssertTrue(refused { try line.setSnapPoints([0, 0, 0], label: String(repeating: "x", count: 32)) }.contains("at most 31"))
 
         // The lock: face snaps turn onto 45-degree steps about the origin, the lock's ray their guide.
-        try view.setSnapBase([0, 0, 0], stepDeg: 45)
+        try view.setSnapBase([0, 0, 0], step: .pi / 4)
         try view.setSnap([.face, .plane])
         func sweep() throws -> [ViewSnap] {
             var out: [ViewSnap] = []
@@ -3246,7 +3644,7 @@ final class ViewTests: XCTestCase {
         }
         let locked = try sweep()
         XCTAssertFalse(locked.isEmpty)
-        XCTAssertTrue(locked.allSatisfy { $0.kind == .plane && $0.lockedAngle.map { $0.truncatingRemainder(dividingBy: 45) == 0 } == true && $0.guides.count == 1 },
+        XCTAssertTrue(locked.allSatisfy { $0.kind == .plane && $0.lockedAngle.map { abs($0 / (.pi / 4) - ($0 / (.pi / 4)).rounded()) < 1e-4 } == true && $0.guides.count == 1 },
                       "the lock turns face snaps onto 45-degree steps: \(locked.map { ($0.kind, $0.lockedAngle) })")
         // Clearing passes a NULL point: the same sweep is no longer locked (a zeroed point would lock about the origin).
         try view.setSnapBase(nil)
@@ -3254,5 +3652,83 @@ final class ViewTests: XCTestCase {
         XCTAssertFalse(unlocked.isEmpty, "the cleared sweep snaps")
         XCTAssertEqual(unlocked.filter { $0.lockedAngle != nil || !$0.guides.isEmpty }.count, 0, "the cleared lock turns nothing")
         try view.setSnap(nil)
+    }
+    // ---- view ABI 1.35: PMI
+
+    /// Through the table rigged: showPmi's count, no colour as NULL and a colour's numbers,
+    /// PMI_NONE as the library's refusal; hidePmi's Bool; pmiAt sending the pick's item and
+    /// segment (none as UINT32_MAX) and answering the scene's Item and the index, or nil;
+    /// setPmiHighlight's index and colour, nil clearing (PMI_NONE), its refusal.
+    func testPmiRigged() throws {
+        XCTAssertEqual(View.pmiNone, UInt32(CADACLYSM_VIEW_PMI_NONE))
+        let view = try offscreen(32, 32)
+        defer { try? view.close() }
+        let item = try view.showLines([0, 0, 0, 1, 0, 0])
+        let t = view.library.table
+        let saved = t.pointee
+        defer { t.pointee = saved; spySaid = nil; spyPmi = []; spyPmiAnswers = (3, true, UInt32.max, 0, true) }
+        rigPmi(t)
+        spyPmi = []
+        spyPmiAnswers = (3, true, UInt32.max, 0, true)
+
+        XCTAssertEqual(try item.showPmi(), 3)
+        XCTAssertEqual(try item.showPmi(rgb: [Float(1), 0.5, 0]), 3)
+        spyPmiAnswers.count = 0
+        XCTAssertEqual(try item.showPmi(), 0, "a scene with none")
+        spyPmiAnswers.count = UInt32.max
+        spySaid = cstr("cadaclysm_view_show_pmi: item 9 is not a scene shown by cadaclysm_view_show")
+        XCTAssertEqual(refused { try item.showPmi() }, "cadaclysm_view_show_pmi: item 9 is not a scene shown by cadaclysm_view_show")
+        spySaid = nil
+        XCTAssertEqual(spyPmi, ["show \(item.id) nil", "show \(item.id) [1.0, 0.5, 0.0]", "show \(item.id) nil", "show \(item.id) nil"])
+
+        spyPmi = []
+        XCTAssertTrue(try item.hidePmi())
+        spyPmiAnswers.hidden = false
+        XCTAssertFalse(try item.hidePmi(), "none drawn")
+        XCTAssertEqual(spyPmi, ["hide \(item.id)", "hide \(item.id)"])
+
+        spyPmi = []
+        spyPmiAnswers.index = 2
+        spyPmiAnswers.scene = item.id
+        let hit = try XCTUnwrap(try view.pmiAt(ViewPick(item: 12, node: 0, face: 0, clicks: 1, point: nil, overlay: false, segment: 4)))
+        XCTAssertEqual(hit.item.id, item.id)
+        XCTAssertEqual(hit.index, 2)
+        try hit.item.setPmiHighlight(hit.index)  // a live handle on the scene item
+        spyPmiAnswers.index = UInt32.max
+        XCTAssertNil(try view.pmiAt(ViewPick(item: 5, node: 0, face: 0, clicks: 1, point: nil, overlay: false)), "a face")
+        XCTAssertEqual(spyPmi, ["at 12 4", "light \(item.id) 2 nil", "at 5 4294967295"])
+
+        spyPmi = []
+        try item.setPmiHighlight(0, rgb: [Float(0), 1, 0])
+        try item.setPmiHighlight(nil)
+        XCTAssertEqual(spyPmi, ["light \(item.id) 0 [0.0, 1.0, 0.0]", "light \(item.id) 4294967295 nil"])
+        spyPmiAnswers.lit = false
+        spySaid = cstr("cadaclysm_view_set_pmi_highlight: PMI item 7 is past the last (3)")
+        XCTAssertEqual(refused { try item.setPmiHighlight(7) }, "cadaclysm_view_set_pmi_highlight: PMI item 7 is past the last (3)")
+        spySaid = nil
+    }
+
+    /// 1.35 on wgpu offscreen: samples/pmi-block.stp (a datum, a flatness tolerance and a
+    /// dimension) shown, its PMI drawn (3 items) and restyled, item 0 lit and cleared, an index
+    /// past the last refused, a pick on nothing no PMI item, hidden once (true) then again
+    /// (false), and a lines item's PMI refused.
+    func testPmiOnTheRealLibrary() throws {
+        let view = try offscreen(96, 96)
+        defer { try? view.close() }
+        let scene = try Cadaclysm.open(try sample("pmi-block.stp"))
+        defer { scene.close() }
+        let shown = try view.showScene(scene)
+        XCTAssertEqual(try shown.showPmi(), 3)
+        XCTAssertEqual(try shown.showPmi(rgb: "#3366ff"), 3, "restyled")
+        try view.frame()
+        try shown.setPmiHighlight(0)
+        XCTAssertNotEqual(refused { try shown.setPmiHighlight(3, rgb: "red") }, "<accepted>", "past the last of 3")
+        try shown.setPmiHighlight(nil)
+        XCTAssertNil(try view.pmiAt(ViewPick(item: 0, node: 0, face: 0, clicks: 1, point: nil, overlay: false)), "nothing")
+        XCTAssertTrue(try shown.hidePmi())
+        XCTAssertFalse(try shown.hidePmi(), "hidden already")
+        XCTAssertNotEqual(refused { try shown.setPmiHighlight(0) }, "<accepted>", "no PMI drawn")
+        let lines = try view.showLines([0, 0, 0, 1, 0, 0])
+        XCTAssertNotEqual(refused { try lines.showPmi() }, "<accepted>", "a lines item is no scene")
     }
 }

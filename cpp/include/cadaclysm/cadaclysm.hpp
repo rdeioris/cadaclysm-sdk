@@ -248,7 +248,7 @@ inline std::string version() { return detail::text(::cadaclysm_version()); }
 // When the loaded library was built, YYYY-MM-DD.
 inline std::string build_date() { return detail::text(::cadaclysm_build_date()); }
 
-// Which flavour of the library is linked: "full" or "reader" (CADACLYSM_FLAVOUR), and
+// Which flavour of the library is linked: "full", "kernel" or "formats" (CADACLYSM_FLAVOUR), and
 // "reader" for the separate cadaclysm_capi of earlier releases.
 inline std::string flavour() {
 #ifdef CADACLYSM_SEPARATE
@@ -258,7 +258,7 @@ inline std::string flavour() {
 #endif
 }
 
-// The linked library's features, comma-separated ("nodes" for the reader flavour);
+// The linked library's features, comma-separated ("nodes" for the formats flavour);
 // empty for the separate cadaclysm_capi.
 inline std::string features() {
 #ifdef CADACLYSM_SEPARATE
@@ -531,6 +531,15 @@ struct OpenOptions {
     // and ellipse edge curves, come back exact. 0 (the default) is off; 1e-6 is the usual ask.
     // Meshes are unchanged. A negative, NaN or infinite tolerance makes open() fail.
     double recognize_tolerance = 0.0;
+    // Heal every B-rep body the scene hands out (`Node::brep`) through this pipeline (OCCT's
+    // DE_ShapeFixParameters): JSON, a list of steps or {"name": ..., "steps": [...]}, each
+    // {"op": ..., parameters} with `op` one of sew, heal, recognize, convert_to_nurbs,
+    // convert_to_revolution and restrict_bsplines -- the same records as the kernel's
+    // Solid::process. Done for every body on first ask and kept, after recognize_tolerance's
+    // recognition where both are set; meshes are unchanged. A body a step refuses is handed out
+    // as read. nullopt (the default) or empty is off; text that does not parse, an unknown
+    // operator or parameter makes open() fail.
+    std::optional<std::string> heal;
 };
 
 inline Result<Scene> open(const std::string& path, const OpenOptions& options = OpenOptions());
@@ -1981,7 +1990,7 @@ public:
     // and the two censuses are reporting under: read open_edges().
     bool from_mesh() const { return view("FemMesh::from_mesh").from_mesh; }
 
-    // The smallest interior angle of any triangle, in degrees. There is always one: a body
+    // The smallest interior angle of any triangle, in radians. There is always one: a body
     // that meshed to no triangles is a refusal, not a mesh.
     double min_angle() const { return view("FemMesh::min_angle").min_angle; }
     // The triangle with that angle, as an index into triangles() by triple.
@@ -2079,18 +2088,19 @@ Matrix4 rows_of(const Number* column_major) {
 enum class SvgView { front, back, left, right, top, bottom, iso };
 
 namespace detail {
-// This view's (azimuth, elevation) in degrees.
+// This view's (azimuth, elevation) in radians; iso is -50 and 28 degrees.
 inline std::pair<double, double> svg_view_angles(SvgView view) {
+    constexpr double pi = 3.14159265358979323846, degree = pi / 180.0;
     switch (view) {
-        case SvgView::front: return {-90.0, 0.0};
-        case SvgView::back: return {90.0, 0.0};
-        case SvgView::left: return {180.0, 0.0};
+        case SvgView::front: return {-pi / 2, 0.0};
+        case SvgView::back: return {pi / 2, 0.0};
+        case SvgView::left: return {pi, 0.0};
         case SvgView::right: return {0.0, 0.0};
-        case SvgView::top: return {-90.0, 90.0};
-        case SvgView::bottom: return {-90.0, -90.0};
-        case SvgView::iso: return {-50.0, 28.0};
+        case SvgView::top: return {-pi / 2, pi / 2};
+        case SvgView::bottom: return {-pi / 2, -pi / 2};
+        case SvgView::iso: return {-50.0 * degree, 28.0 * degree};
     }
-    return {-50.0, 28.0};  // unreachable; every enumerator above returns
+    return {-50.0 * degree, 28.0 * degree};  // unreachable; every enumerator above returns
 }
 }  // namespace detail
 
@@ -2106,15 +2116,15 @@ struct SvgOptions {
     // front back left right top bottom iso -- fills azimuth/elevation unless they are
     // set directly. Default iso.
     SvgView view = SvgView::iso;
-    // Degrees about the up axis from +X, overriding view's: -90 looks from -Y, the
+    // Radians about the up axis from +X, overriding view's: -pi/2 looks from -Y, the
     // front. nullopt keeps view's own.
     std::optional<double> azimuth;
-    // Degrees above the horizon, overriding view's. nullopt keeps view's own.
+    // Radians above the horizon, overriding view's. nullopt keeps view's own.
     std::optional<double> elevation;
     // "y" or "z"; nullopt keeps the scene's own convention -- Convention::unity and
     // Convention::y_up give "y", every other convention "z".
     std::optional<std::string> up;
-    // Vertical field of view in degrees; 0 (the default) is orthographic.
+    // Vertical field of view in radians (1 to 179 degrees); 0 (the default) is orthographic.
     double fov = 0.0;
     // The page's viewBox width and height, page units. Default 1000 each.
     double width = 1000.0;
@@ -2733,6 +2743,8 @@ namespace detail {
 struct Access {
     // The packed convention the node's scene was opened with.
     static std::uint32_t convention(const Node& node) { return node.scene_.get("Node").convention; }
+    // The handle of the scene the node reads from.
+    static const CadaclysmScene* scene_handle(const Node& node) { return node.scene_.get("Node").handle; }
 };
 }  // namespace detail
 
@@ -3505,6 +3517,211 @@ private:
     std::uint32_t schedule_ = 0;
 };
 
+// One compartment of a tolerance's datum reference frame: a letter ("A") or a common datum
+// ("A-B"), with its modifiers.
+struct PmiDatum {
+    std::string label;
+    std::vector<std::string> modifiers;
+};
+
+// One element a Pmi annotates: the node's index, element "face", "edge" or "body", index the
+// face's position among the node's B-rep faces or the B-rep's id for the edge (0 for the
+// body), and side 0, or 1 for the second side of a location dimension, which runs from side 0
+// to side 1.
+struct PmiTarget {
+    std::uint32_t node = 0;
+    std::string element;
+    std::uint32_t index = 0;
+    std::uint32_t side = 0;
+
+    bool operator==(const PmiTarget& o) const {
+        return node == o.node && element == o.element && index == o.index && side == o.side;
+    }
+    bool operator!=(const PmiTarget& o) const { return !(*this == o); }
+};
+
+// One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note or
+// surface finish, or drawn presentation that presents none of them. From Scene::pmi; copied
+// out of the scene when that is read, so it outlives the scene.
+struct Pmi {
+    // Its position in Scene::pmi().
+    std::uint32_t index = 0;
+    // "datum", "datum_target", "dimension", "tolerance", "note", "surface_finish" or
+    // "graphical".
+    std::string kind;
+    // A tolerance's class ("flatness", "position", ...) or a dimension's ("diameter",
+    // "linear_distance", ...); "" where the kind has no subtype.
+    std::string type;
+    // The file's own name for it, "" where it gives none.
+    std::string name;
+    // A datum's letter ("A") or a datum target's id ("A1"); "" otherwise.
+    std::string label;
+    // A note's text, or anything else the file says about the item in words.
+    std::string text;
+    // The item as a drawing writes it, with the standard symbols (UTF-8).
+    std::string callout;
+    // A dimension's nominal or a tolerance's zone, in document length units (radians for an
+    // angular dimension), or nothing where the file gives none.
+    std::optional<double> value;
+    // A dimension's signed deviation below the nominal, or nothing.
+    std::optional<double> lower;
+    // A dimension's signed deviation above the nominal, or nothing.
+    std::optional<double> upper;
+    // A limits-and-fits class ("H7", "g6"), "" where there is none.
+    std::string fit;
+    // Its modifiers: "M", "L", "P", ... and words for the rest ("all_around", ...).
+    std::vector<std::string> modifiers;
+    // A tolerance's datum reference frame, in compartment order.
+    std::vector<PmiDatum> datums;
+    // What it annotates, sorted and without repeats.
+    std::vector<PmiTarget> targets;
+    // Its drawn presentation, polylines of x, y, z points in the document's coordinates.
+    std::vector<std::vector<std::array<double, 3>>> polylines;
+    // A per-unit tolerance's unit, in document length units: the length its zone holds over,
+    // or, per unit area, a square's side, a rectangle's first side, a circle's diameter;
+    // nothing for a zone over the whole feature. The callout writes it after the zone
+    // ("⏥ 0.05/25×25").
+    std::optional<double> unit_size;
+    // A rectangular unit area's second side, or nothing.
+    std::optional<double> unit_second_size;
+    // The unit area: "square", "rectangular" or "circular"; "" for a unit length or no unit.
+    std::string unit_area;
+};
+
+// A saved view's section plane: a point on it and its unit normal, in document
+// coordinates. The view keeps the model on the side the normal points away from.
+struct PmiClipPlane {
+    std::array<double, 3> point{};
+    std::array<double, 3> normal{};
+};
+
+// One saved view of the file: a named camera and the PMI items it shows. From
+// Scene::pmi_views; copied out of the scene when that is read, so it outlives the scene.
+struct PmiView {
+    // Its position in Scene::pmi_views().
+    std::uint32_t index = 0;
+    // The file's name for it ("MBD_A"), "" where it gives none.
+    std::string name;
+    // Where the camera stands, in document coordinates.
+    std::array<double, 3> eye{};
+    // The unit vector it looks along.
+    std::array<double, 3> direction{};
+    // The unit vector up on the screen.
+    std::array<double, 3> up{};
+    // True for a central projection, false for a parallel one.
+    bool perspective = false;
+    // From the eye to the view plane, where the view window is window_width by window_height
+    // -- all in document length units.
+    double view_plane_distance = 0;
+    double window_width = 0;
+    double window_height = 0;
+    // The clipping planes' distances from the eye, nothing where the view does not clip.
+    std::optional<double> front_clip;
+    std::optional<double> back_clip;
+    // The section planes the view cuts the model with: it is shown only behind every one.
+    // Empty for a view that does not cut.
+    std::vector<PmiClipPlane> clip_planes;
+    // The indices into Scene::pmi() of the items the view shows, ascending.
+    std::vector<std::uint32_t> items;
+};
+
+namespace detail {
+// The PMI of the scene behind `handle`: Scene::pmi(), and the kernel's Solid::from_node on a
+// node's scene.
+inline std::vector<Pmi> read_pmi(const CadaclysmScene* handle) {
+    std::uint32_t count = ::cadaclysm_pmi_count(handle);
+    std::vector<Pmi> out;
+    out.reserve(count);
+    // The kind code is -1 past the end: an item the count promised and the scene does not
+    // answer ends the list rather than reading as empty strings.
+    for (std::uint32_t i = 0; i < count && ::cadaclysm_pmi_kind(handle, i) >= 0; ++i) {
+        Pmi item;
+        item.index = i;
+        item.kind = detail::text(::cadaclysm_pmi_kind_name(handle, i));
+        item.type = detail::text(::cadaclysm_pmi_type(handle, i));
+        item.name = detail::text(::cadaclysm_pmi_name(handle, i));
+        item.label = detail::text(::cadaclysm_pmi_label(handle, i));
+        item.text = detail::text(::cadaclysm_pmi_text(handle, i));
+        item.callout = detail::text(::cadaclysm_pmi_callout(handle, i));
+        double value = ::cadaclysm_pmi_value(handle, i);
+        if (!std::isnan(value)) item.value = value;
+        double lower = ::cadaclysm_pmi_lower(handle, i);
+        if (!std::isnan(lower)) item.lower = lower;
+        double upper = ::cadaclysm_pmi_upper(handle, i);
+        if (!std::isnan(upper)) item.upper = upper;
+        item.fit = detail::text(::cadaclysm_pmi_fit(handle, i));
+        for (std::uint32_t m = 0, n = ::cadaclysm_pmi_modifier_count(handle, i); m < n; ++m)
+            item.modifiers.push_back(detail::text(::cadaclysm_pmi_modifier(handle, i, m)));
+        for (std::uint32_t d = 0, n = ::cadaclysm_pmi_datum_count(handle, i); d < n; ++d) {
+            PmiDatum datum;
+            datum.label = detail::text(::cadaclysm_pmi_datum_label(handle, i, d));
+            std::string joined = detail::text(::cadaclysm_pmi_datum_modifiers(handle, i, d));
+            std::size_t at = 0;
+            while (!joined.empty()) {
+                std::size_t comma = joined.find(',', at);
+                datum.modifiers.push_back(joined.substr(at, comma == std::string::npos ? std::string::npos : comma - at));
+                if (comma == std::string::npos) break;
+                at = comma + 1;
+            }
+            item.datums.push_back(std::move(datum));
+        }
+        static const char* const elements[] = {"face", "edge", "body"};
+        for (std::uint32_t k = 0, n = ::cadaclysm_pmi_target_count(handle, i); k < n; ++k) {
+            std::uint32_t node = 0, element = 0, index = 0, side = 0;
+            if (!::cadaclysm_pmi_target(handle, i, k, &node, &element, &index, &side) || element > 2) continue;
+            item.targets.push_back(PmiTarget{node, elements[element], index, side});
+        }
+        for (std::uint32_t p = 0, n = ::cadaclysm_pmi_polyline_count(handle, i); p < n; ++p) {
+            std::uint32_t points = ::cadaclysm_pmi_polyline(handle, i, p, nullptr, 0);
+            std::vector<std::array<double, 3>> line(points);
+            if (points) ::cadaclysm_pmi_polyline(handle, i, p, line.data()->data(), points);
+            item.polylines.push_back(std::move(line));
+        }
+        double unit_size = ::cadaclysm_pmi_unit_size(handle, i);
+        if (!std::isnan(unit_size)) item.unit_size = unit_size;
+        double unit_second_size = ::cadaclysm_pmi_unit_second_size(handle, i);
+        if (!std::isnan(unit_second_size)) item.unit_second_size = unit_second_size;
+        item.unit_area = detail::text(::cadaclysm_pmi_unit_area(handle, i));
+        out.push_back(std::move(item));
+    }
+    return out;
+}
+
+// The saved views of the scene behind `handle`: Scene::pmi_views().
+inline std::vector<PmiView> read_pmi_views(const CadaclysmScene* handle) {
+    std::uint32_t count = ::cadaclysm_pmi_view_count(handle);
+    std::vector<PmiView> out;
+    out.reserve(count);
+    for (std::uint32_t v = 0; v < count; ++v) {
+        double camera[14];
+        // false past the end: a view the count promised and the scene does not answer ends
+        // the list.
+        if (!::cadaclysm_pmi_view_camera(handle, v, camera)) break;
+        PmiView view;
+        view.index = v;
+        view.name = detail::text(::cadaclysm_pmi_view_name(handle, v));
+        view.eye = {camera[0], camera[1], camera[2]};
+        view.direction = {camera[3], camera[4], camera[5]};
+        view.up = {camera[6], camera[7], camera[8]};
+        view.view_plane_distance = camera[9];
+        view.window_width = camera[10];
+        view.window_height = camera[11];
+        if (!std::isnan(camera[12])) view.front_clip = camera[12];
+        if (!std::isnan(camera[13])) view.back_clip = camera[13];
+        view.perspective = ::cadaclysm_pmi_view_perspective(handle, v) == 1;
+        for (std::uint32_t k = 0, n = ::cadaclysm_pmi_view_clip_plane_count(handle, v); k < n; ++k) {
+            double plane[6];
+            if (!::cadaclysm_pmi_view_clip_plane(handle, v, k, plane)) break;
+            view.clip_planes.push_back(PmiClipPlane{{plane[0], plane[1], plane[2]}, {plane[3], plane[4], plane[5]}});
+        }
+        for (std::uint32_t k = 0, n = ::cadaclysm_pmi_view_item_count(handle, v); k < n; ++k)
+            view.items.push_back(::cadaclysm_pmi_view_item(handle, v, k));
+        out.push_back(std::move(view));
+    }
+    return out;
+}
+}  // namespace detail
+
 // A sequence between two tasks of one schedule. From WorkSchedule::links.
 struct TaskLink {
     // The predecessor.
@@ -3901,6 +4118,14 @@ public:
         return out;
     }
 
+    // The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+    // presentation -- in the reader's order; empty for a file that carries none.
+    std::vector<Pmi> pmi() const { return detail::read_pmi(h()); }
+
+    // The file's saved views -- named cameras, each showing some of pmi() -- in the file's
+    // order; empty for a file that carries none.
+    std::vector<PmiView> pmi_views() const { return detail::read_pmi_views(h()); }
+
     // The file's work calendars -- IfcWorkCalendar, each when work happens. Empty for a file
     // that records none.
     std::vector<WorkCalendar> calendars() const {
@@ -4205,6 +4430,7 @@ inline void fill_options(CadaclysmOpenOptions& raw, const OpenOptions& options) 
     raw.source_meters_per_unit = options.source_metres_per_unit;
     raw.lightmap_resolution = options.lightmap_resolution;
     raw.recognize_tolerance = options.recognize_tolerance;
+    raw.heal = options.heal ? options.heal->c_str() : nullptr;  // `options` outlives the open call
 }
 
 inline Result<void> check_schema(const OpenOptions& options) {

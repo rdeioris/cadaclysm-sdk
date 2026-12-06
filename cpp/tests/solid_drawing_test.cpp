@@ -62,7 +62,7 @@ static std::size_t count_of(const std::string& haystack, const std::string& need
 static void a_face_tells_its_round_radius_and_chamfer_distance() {
     bs::Solid cube = must(bs::Solid::cuboid(10, 10, 10), "cuboid");
     std::vector<std::uint32_t> vertical;
-    for (const bs::Edge& e : must(cube.edges(), "edges")) {
+    for (const bs::Edge& e : must(cube.edge_rows(), "edges")) {
         std::optional<bs::Vec3> d = e.direction();
         if (e.is_line() && d && std::fabs((*d)[2]) > 0.99) vertical.push_back(e.index);
     }
@@ -70,7 +70,7 @@ static void a_face_tells_its_round_radius_and_chamfer_distance() {
     bs::Solid rounded = must(cube.fillet(vertical, 1.5), "fillet");
     std::set<double> distinct;
     int round_faces = 0;
-    for (std::uint32_t f = 0; f < rounded.faces(); ++f) {
+    for (std::uint32_t f = 0; f < rounded.face_count(); ++f) {
         double r = must(rounded.face_round_radius(f), "face_round_radius");
         distinct.insert(std::round(r * 1e9) / 1e9);
         if (r != 0) ++round_faces;
@@ -80,7 +80,7 @@ static void a_face_tells_its_round_radius_and_chamfer_distance() {
     check(round_faces == 4, "one round a vertical edge, got " + std::to_string(round_faces));
     bs::Solid bevelled = must(cube.chamfer(vertical, 2.0), "chamfer");
     int bevels = 0;
-    for (std::uint32_t f = 0; f < bevelled.faces(); ++f) {
+    for (std::uint32_t f = 0; f < bevelled.face_count(); ++f) {
         if (std::fabs(must(bevelled.face_chamfer_distance(f), "face_chamfer_distance") - 2.0) < 1e-9) ++bevels;
         check(must(bevelled.face_round_radius(f), "face_round_radius") == 0, "a bevel is no round");
     }

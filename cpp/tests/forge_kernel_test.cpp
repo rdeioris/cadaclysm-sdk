@@ -214,7 +214,7 @@ static std::uint32_t faces_of(Document& doc, const std::string& id) {
         check(false, "result_solid(" + id + "): " + s.error().message);
         return 0;
     }
-    return s->faces();
+    return s->face_count();
 }
 
 // ---- the tests -----------------------------------------------------------------------------

@@ -17,7 +17,7 @@ return function(t)
 
   t.test("the library says which flavour it is", function()
     local stem = cadaclysm.library_path():match("([^/\\]+)$"):gsub("^lib", ""):gsub("%.%w+$", "")
-    local want = ({ cadaclysm = "full", cadaclysm_kernel_reader = "kernel-reader", cadaclysm_reader = "reader" })[stem]
+    local want = ({ cadaclysm = "full", cadaclysm_formats = "formats" })[stem]
     t.eq(cadaclysm.flavour(), want or "reader")
     if not want then t.eq(cadaclysm.features(), "")
     else t.ok(("," .. cadaclysm.features() .. ","):find(",nodes,", 1, true), "features " .. cadaclysm.features()) end
@@ -141,7 +141,7 @@ return function(t)
     cube:close()
   end)
 
-  -- cube.scad is a mesh with no brep in the Reader flavour and an exact box where the reader
+  -- cube.scad is a mesh with no brep in the formats flavour and an exact box where the reader
   -- library carries the kernel's builder (`cadaclysm-capi`'s `openscad-brep`, every shipped
   -- desktop library): the cube's figures that differ are pinned both ways, by this.
   local function cube_is_exact(scene)
@@ -702,6 +702,25 @@ return function(t)
       t.raises(function() cadaclysm.open(path, nil, nil, nil, nil, -1) end, "recognize_tolerance")
     end)
 
+    t.test("heal runs a pipeline on every body the scene hands out", function()
+      -- unasked the box's planes are NURBS still; healed through a recognize, none is left to take
+      local path = t.fixture("crates/cadaclysm-acis/tests/fixtures/rhino/box-union-sphere.3dm")
+      if not path then return end
+      for _, case in ipairs({ { nil, 6 }, { '[{"op": "recognize", "tolerance": 1e-6}]', 0 } }) do
+        local scene = cadaclysm.open(path, nil, nil, nil, nil, nil, case[1])
+        local back, report = breps_of(scene)[1]:recognize(1e-6)
+        local planes = 0
+        for _, f in ipairs(report.faces) do
+          if f.kind == "plane" then planes = planes + 1 end
+        end
+        t.eq(planes, case[2], case[1] and "healed: planes left to take" or "unasked: planes to take")
+        back:release()
+        scene:close()
+      end
+      t.raises(function() cadaclysm.open(path, nil, nil, nil, nil, nil, '[{"op": "shine"}]') end,
+        "heal: step 0: no operator `shine`")
+    end)
+
     t.test("the recognize decoder reads every column of distinct rows", function()
       -- counts 10 (faces per kind, faces left, edges per kind, edges left), sizes 3
       -- (tolerance, worst face, worst edge), each row two items and one size. Every figure
@@ -790,7 +809,7 @@ return function(t)
     scene:close()
   end)
 
-  t.test("svg: scene and node text, a file, options reaching the camera and page, fov=200 refused", function()
+  t.test("svg: scene and node text, a file, options reaching the camera and page, fov=3.5 refused", function()
     local scene = cadaclysm.open(t.fixture("samples/cube.scad"))
     local text = scene:svg_text()
     t.ok(text:sub(1, 4) == "<svg", text:sub(1, 40))
@@ -817,8 +836,8 @@ return function(t)
     local named = scene:svg_text({ stroke = "Red" })
     t.ok(named:find('stroke="#ff0000"', 1, true), named:sub(1, 300))
 
-    t.raises(function() scene:svg_text({ fov = 200 }) end, "fov")
-    t.raises(function() scene.roots[1]:svg_text({ fov = 200 }) end, "fov")
+    t.raises(function() scene:svg_text({ fov = 3.5 }) end, "fov")
+    t.raises(function() scene.roots[1]:svg_text({ fov = 3.5 }) end, "fov")
     t.raises(function() scene:svg_text({ margin = -1 }) end)
     scene:close()
   end)
@@ -1068,7 +1087,7 @@ return function(t)
     t.eq(#mesh.open_edges, 0)
     t.eq(#mesh.folded_edges, 0)
     t.eq(#mesh.crossings, 0)
-    t.near(mesh.min_angle, 45, 1e-9)
+    t.near(mesh.min_angle, math.pi / 4, 1e-9)
     t.near(mesh.longest_edge, 28.284271247461902, 1e-9)
     t.eq(mesh.worst_triangle, 0)
     -- The five arrays are the library's own memory, lent as pointers with their counts
@@ -1341,8 +1360,148 @@ return function(t)
   end)
 
   t.test("ffi types are the header's", function()
-    t.eq(ffi.sizeof("CadaclysmOpenOptions"), ffi.abi("64bit") and 112 or ffi.sizeof("CadaclysmOpenOptions"))
+    t.eq(ffi.sizeof("CadaclysmOpenOptions"), ffi.abi("64bit") and 120 or ffi.sizeof("CadaclysmOpenOptions"))
+    t.eq(ffi.offsetof("CadaclysmOpenOptions", "heal"), ffi.abi("64bit") and 112 or ffi.offsetof("CadaclysmOpenOptions", "heal"),
+      "heal is last, one pointer past the old end")
     t.eq(ffi.sizeof("CadaclysmMesh"), ffi.abi("64bit") and 48 or ffi.sizeof("CadaclysmMesh"))
+  end)
+
+  -- samples/pmi-block.stp: a 20 mm block whose bottom is B-rep face 0 and top face 1 --
+  -- datum A on the bottom, flatness 0.05 on the top drawn as one five-point frame at z = 12,
+  -- and the linear distance 20 +/-0.1 from the bottom (side 0) to the top (side 1).
+  t.test("pmi: the block sample item by item, and none on the cube", function()
+    local scene = cadaclysm.open(t.fixture("samples/pmi-block.stp"))
+    local pmi = scene.pmi
+    t.eq(#pmi, 3)
+    local datum, flatness, distance = pmi[1], pmi[2], pmi[3]
+    t.eq(#datum.targets, 1)
+    local node = datum.targets[1].node
+    t.ok(node < scene.node_count, "the targets' node is a node of the scene")
+    local function target(tg) return ("%d %s %d %d"):format(tg.node, tg.element, tg.index, tg.side) end
+    local function face(index, side) return ("%d face %d %d"):format(node, index, side) end
+    t.eq(datum.index, 0)
+    t.eq(datum.kind, "datum")
+    t.eq(datum.label, "A")
+    t.eq(datum.callout, "A")
+    t.eq(datum.type, "")
+    t.eq(datum.value, nil)
+    t.eq(#datum.polylines, 0)
+    t.eq(target(datum.targets[1]), face(0, 0))
+    t.eq(flatness.kind, "tolerance")
+    t.eq(flatness.type, "flatness")
+    t.eq(flatness.name, "Flatness.1")
+    t.near(flatness.value, 0.05, 1e-12)
+    t.eq(flatness.callout, "\226\143\165 0.05")
+    t.eq(#flatness.modifiers, 0)
+    t.eq(#flatness.datums, 0)
+    t.eq(flatness.lower, nil)
+    t.eq(flatness.upper, nil)
+    t.eq(flatness.fit, "")
+    t.eq(#flatness.targets, 1)
+    t.eq(target(flatness.targets[1]), face(1, 0))
+    t.eq(#flatness.polylines, 1)
+    local frame = { { -10, -10, 12 }, { 0, -10, 12 }, { 0, -5, 12 }, { -10, -5, 12 }, { -10, -10, 12 } }
+    t.eq(#flatness.polylines[1], #frame)
+    for k, p in ipairs(frame) do
+      t.eq(table.concat(flatness.polylines[1][k], ","), table.concat(p, ","))
+    end
+    t.eq(distance.kind, "dimension")
+    t.eq(distance.type, "linear_distance")
+    t.eq(distance.value, 20)
+    t.near(distance.lower, -0.1, 1e-12)
+    t.near(distance.upper, 0.1, 1e-12)
+    t.eq(distance.callout, "20 \194\1770.1")
+    t.eq(#distance.targets, 2)
+    t.eq(target(distance.targets[1]), face(0, 0))
+    t.eq(target(distance.targets[2]), face(1, 1))
+    -- the raw kind codes, against the header's CADACLYSM_PMI_DATUM / _TOLERANCE / _DIMENSION
+    local L = ffi.load(cadaclysm.library_path())
+    t.eq(L.cadaclysm_pmi_kind(scene:handle(), 0), 0)
+    t.eq(L.cadaclysm_pmi_kind(scene:handle(), 1), 3)
+    t.eq(L.cadaclysm_pmi_kind(scene:handle(), 2), 2)
+    t.eq(L.cadaclysm_pmi_kind(scene:handle(), 3), -1)
+    scene:close()
+    local cube = cadaclysm.open(t.fixture("samples/cube.scad"))
+    t.eq(#cube.pmi, 0)
+    t.eq(#cube.pmi_views, 0)
+    cube:close()
+  end)
+
+  -- NIST CTC-02's saved views MBD_A..MBD_C, and CTC-03's one per-unit flatness.
+  t.test("pmi: saved views and a per-unit tolerance", function()
+    -- This checkout's NIST fixtures, else the main checkout's a worktree's `.git` file leads to.
+    local function nist(name)
+      local block = t.fixture("samples/pmi-block.stp")
+      if block == nil then return nil end
+      local root = block:match("^(.*)/samples/pmi%-block%.stp$")
+      local function exists(p) local f = io.open(p, "rb") if f then f:close() return true end return false end
+      local direct = root .. "/steptools-fixtures/nist-pmi/" .. name
+      if exists(direct) then return direct end
+      local f = io.open(root .. "/.git", "rb")
+      if not f then return nil end
+      local gitdir = (f:read("*a"):match("gitdir:%s*([^\r\n]+)") or ""):gsub("\\", "/")
+      f:close()
+      local c = io.open(gitdir .. "/commondir", "rb")
+      if not c then return nil end
+      local common = gitdir .. "/" .. c:read("*l"):gsub("%s+$", "")
+      c:close()
+      local main = common .. "/../steptools-fixtures/nist-pmi/" .. name
+      if exists(main) then return main end
+      return nil
+    end
+    local ctc02 = nist("nist_ctc_02_asme1_ap242-e2.stp")
+    if ctc02 == nil then print("  (NIST fixtures not in this checkout)") return end
+    local scene = cadaclysm.open(ctc02)
+    local views, pmi = scene.pmi_views, scene.pmi
+    local names = {}
+    for k, v in ipairs(views) do names[k] = v.name end
+    t.eq(table.concat(names, ","), "MBD_A,MBD_B,MBD_C")
+    local a = views[1]
+    t.eq(a.index, 0)
+    t.near(a.direction[1], -0.654409268984157, 1e-9)
+    t.near(a.direction[2], 0.618304471791372, 1e-9)
+    t.near(a.direction[3], 0.435256348409089, 1e-9)
+    t.near(a.view_plane_distance, 1661.47497558594, 1e-6)
+    t.eq(a.perspective, false)
+    t.ok(a.window_width > 0 and a.window_height > 0, "a view window")
+    local up = a.up
+    t.near(up[1] * up[1] + up[2] * up[2] + up[3] * up[3], 1, 1e-9)
+    t.near(a.direction[1] * up[1] + a.direction[2] * up[2] + a.direction[3] * up[3], 0, 1e-9)
+    local callouts = {}
+    for k, i in ipairs(views[3].items) do
+      if k > 1 then t.ok(i > views[3].items[k - 1], "items ascend") end
+      callouts[pmi[i + 1].callout] = true
+    end
+    t.ok(callouts["\226\143\165 0.05"], "MBD_C shows the flatness 0.05")
+    for _, p in ipairs(pmi) do t.eq(p.unit_area, "") end
+    t.ok(tostring(a):find("MBD_A", 1, true) ~= nil)
+    scene:close()
+    local ctc03 = nist("nist_ctc_03_asme1_ap242-e2.stp")
+    if ctc03 == nil then return end
+    scene = cadaclysm.open(ctc03)
+    local per = {}
+    for _, p in ipairs(scene.pmi) do if p.unit_size ~= nil then per[#per + 1] = p end end
+    t.eq(#per, 1)
+    t.eq(per[1].callout, "\226\143\165 0.127/6.35\195\1516.35")
+    t.eq(per[1].unit_area, "rectangular")
+    t.near(per[1].unit_size, 6.35, 1e-9)
+    t.near(per[1].unit_second_size, 6.35, 1e-9)
+    scene:close()
+    -- FTC-11's section view MBD_B: one plane through the origin, normal +x.
+    local ftc11 = nist("nist_ftc_11_asme1_ap242-e2.stp")
+    if ftc11 == nil then return end
+    scene = cadaclysm.open(ftc11)
+    local cutting = {}
+    for _, v in ipairs(scene.pmi_views) do
+      if #v.clip_planes > 0 then cutting[#cutting + 1] = v end
+    end
+    t.eq(#cutting, 1)
+    t.eq(cutting[1].name, "MBD_B")
+    t.eq(#cutting[1].clip_planes, 1)
+    local plane = cutting[1].clip_planes[1]
+    for k, want in ipairs({ 0, 0, 0 }) do t.near(plane.point[k], want, 1e-9) end
+    for k, want in ipairs({ 1, 0, 0 }) do t.near(plane.normal[k], want, 1e-9) end
+    scene:close()
   end)
 
   t.test("links and joints: the mechanism facts", function()

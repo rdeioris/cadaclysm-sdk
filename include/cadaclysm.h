@@ -456,6 +456,64 @@ typedef enum CadaclysmCalendarStatus {
 } CadaclysmCalendarStatus;
 
 /**
+ * A [`cadaclysm::PmiKind`] value, for [`cadaclysm_pmi_kind`]. Returned as an `int32_t`
+ * rather than the enum itself, as [`CadaclysmPairKind`](crate::CadaclysmPairKind) is, so this exists to be
+ * documented and named from C, not to appear in any signature.
+ */
+typedef enum CadaclysmPmiKind {
+  /**
+   * A datum feature: [`cadaclysm_pmi_label`] is its letter.
+   */
+  CADACLYSM_PMI_DATUM = 0,
+  /**
+   * A datum target: [`cadaclysm_pmi_label`] is its id (`"A1"`).
+   */
+  CADACLYSM_PMI_DATUM_TARGET = 1,
+  /**
+   * A dimension: a size or a location, with its nominal and its bounds.
+   */
+  CADACLYSM_PMI_DIMENSION = 2,
+  /**
+   * A geometric tolerance: its zone, modifiers and datum reference frame.
+   */
+  CADACLYSM_PMI_TOLERANCE = 3,
+  /**
+   * A note: [`cadaclysm_pmi_text`] is what it says.
+   */
+  CADACLYSM_PMI_NOTE = 4,
+  /**
+   * A surface texture symbol.
+   */
+  CADACLYSM_PMI_SURFACE_FINISH = 5,
+  /**
+   * Drawn presentation that presents no semantic item the reader read.
+   */
+  CADACLYSM_PMI_GRAPHICAL = 6,
+} CadaclysmPmiKind;
+
+/**
+ * What a PMI target names in its node's B-rep, for [`cadaclysm_pmi_target`]'s
+ * `element_kind`. Written as a `uint32_t`, as [`CadaclysmPmiKind`] is returned as an
+ * `int32_t`.
+ */
+typedef enum CadaclysmPmiElement {
+  /**
+   * A face: the index is its position among the B-rep's faces
+   * ([`cadaclysm_node_brep`](crate::cadaclysm_node_brep)'s face order).
+   */
+  CADACLYSM_PMI_ELEMENT_FACE = 0,
+  /**
+   * An edge: the index is the B-rep's id for it, the id
+   * [`cadaclysm_brep_edge_tolerance`](crate::cadaclysm_brep_edge_tolerance) takes.
+   */
+  CADACLYSM_PMI_ELEMENT_EDGE = 1,
+  /**
+   * The node's body as a whole: the index is 0.
+   */
+  CADACLYSM_PMI_ELEMENT_BODY = 2,
+} CadaclysmPmiElement;
+
+/**
  * An imported body's exact B-rep -- the trimmed surfaces its mesh is cut from --
  * opaque, and shared with the scene rather than copied. Made by
  * [`cadaclysm_node_brep`], given back with [`cadaclysm_brep_release`]. It is
@@ -685,6 +743,21 @@ typedef struct CadaclysmOpenOptions {
    * stops short of it and is read as off.
    */
   double recognize_tolerance;
+  /**
+   * Heal every B-rep body this scene hands out (`cadaclysm_node_brep`) through this pipeline
+   * (OCCT's `DE_ShapeFixParameters`): JSON, a list of steps or an object with a `name` and a
+   * `steps` list, each step an object whose `op` is one of `sew`, `heal`, `recognize`,
+   * `convert_to_nurbs`, `convert_to_revolution` and `restrict_bsplines`, beside that operator's
+   * parameters -- the same records as
+   * the kernel's `cadaclysm_blacksmith_solid_process`. Done for every body on first ask and
+   * kept, after `recognize_tolerance`'s recognition where both are set; meshes are the
+   * reader's and unchanged. A body a step refuses is handed out as read, and the refusal is
+   * among [`cadaclysm_geometry_diagnostic`]'s lines. NULL or empty (what
+   * [`cadaclysm_open_options_init`] sets) is off; text that does not parse, an unknown
+   * operator or parameter is refused when the file is opened. Last, so a caller built before
+   * it passes a struct whose `size` stops short of it and is read as off.
+   */
+  const char *heal;
 } CadaclysmOpenOptions;
 
 /**
@@ -1360,15 +1433,15 @@ typedef struct CadaclysmSvgOptions {
    */
   uint32_t up;
   /**
-   * Degrees about the up axis from +X: -90 looks from -Y, the front. Default -50.
+   * Radians about the up axis from +X: -π/2 looks from -Y, the front. Default -50° (-0.8727).
    */
   double azimuth;
   /**
-   * Degrees above the horizon. Default 28 -- with -50, the viewer's `iso`.
+   * Radians above the horizon. Default 28° (0.4887) -- with -50°, the viewer's `iso`.
    */
   double elevation;
   /**
-   * Vertical field of view in degrees; 0 (the default) is orthographic.
+   * Vertical field of view in radians; 0 (the default) is orthographic.
    */
   double fov;
   /**
@@ -1551,7 +1624,7 @@ typedef struct CadaclysmFemMeshView {
    */
   bool from_mesh;
   /**
-   * The smallest interior angle of any triangle, in degrees.
+   * The smallest interior angle of any triangle, in radians.
    */
   double min_angle;
   /**
@@ -3976,6 +4049,25 @@ struct CadaclysmPolylines64 cadaclysm_node_edges64(const struct CadaclysmScene *
                                                    uint32_t node);
 
 /**
+ * The B-rep edge each polyline of [`cadaclysm_node_edges`] (and of
+ * [`cadaclysm_node_edges64`]) draws: one id per polyline, in their order, the id the
+ * part's B-rep gives the edge -- the one [`cadaclysm_pmi_target`](crate::cadaclysm_pmi_target)
+ * names an edge target by and [`cadaclysm_brep_edge_tolerance`](crate::cadaclysm_brep_edge_tolerance)
+ * takes. [`CADACLYSM_NONE`] for a polyline that lies on no one edge. The polyline count is
+ * written to `count`.
+ *
+ * NULL, with `*count` 0, where the reader does not tie its polylines to edges: a mesh, a
+ * curve, a format without a B-rep, edges the document flattened itself. Instances answer for
+ * the shape they instance. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` null or a live scene; `count` null or writable.
+ */
+const uint32_t *cadaclysm_node_edge_ids(const struct CadaclysmScene *scene,
+                                        uint32_t node,
+                                        uint32_t *count);
+
+/**
  * [`cadaclysm_node_curves`] in `double`. Borrowed from the scene.
  *
  * # Safety
@@ -5357,6 +5449,26 @@ const uint32_t *cadaclysm_node_mesh_faces(const struct CadaclysmScene *scene,
                                           uint32_t *count);
 
 /**
+ * One B-rep face index per triangle of [`cadaclysm_node_mesh`](crate::cadaclysm_node_mesh),
+ * in the B-rep's own face order -- the index a PMI target names
+ * ([`cadaclysm_pmi_target`](crate::cadaclysm_pmi_target)) -- and the triangle count written to
+ * `count`. [`cadaclysm_node_mesh_faces`] numbers the same faces as the packed surface list
+ * does, which differs where a zero-area face is skipped there: from that face on, its numbers
+ * are one lower, and the skipped face's own triangles hold `CADACLYSM_NONE`. Here every
+ * triangle names its face.
+ *
+ * NULL, with `*count` 0, where `cadaclysm_node_mesh_faces` is NULL. Meshes the part if it has
+ * not been; borrowed from the scene the same way and for as long. Instances answer for the
+ * shape they instance.
+ *
+ * # Safety
+ * `scene` null or a live scene; `count` null or writable.
+ */
+const uint32_t *cadaclysm_node_mesh_brep_faces(const struct CadaclysmScene *scene,
+                                               uint32_t node,
+                                               uint32_t *count);
+
+/**
  * The worst distance, in the part's own frame and units, from this part's display mesh to
  * the exact surfaces it was meshed from: measured once, against the face
  * [`cadaclysm_node_mesh_faces`] names for each triangle, and kept. Negative
@@ -5374,6 +5486,349 @@ const uint32_t *cadaclysm_node_mesh_faces(const struct CadaclysmScene *scene,
  * `scene` null or a live scene.
  */
 double cadaclysm_node_mesh_deviation(const struct CadaclysmScene *scene, uint32_t node);
+
+/**
+ * How many PMI items the file carries: its datums, datum targets, dimensions, geometric
+ * tolerances, notes and surface finishes, and the drawn presentation that presents none of
+ * them. Indexed 0 to count - 1 in the reader's order. 0 for a file with none, which is
+ * most files: a STEP AP242 file is the one that usually has some.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_count(const struct CadaclysmScene *scene);
+
+/**
+ * What the item is, a [`CadaclysmPmiKind`] value, or -1 past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+int32_t cadaclysm_pmi_kind(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * What the item is, as the lower-case word every wrapper uses: `"datum"`,
+ * `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`, `"surface_finish"` or
+ * `"graphical"`. Null past the end. Static: it outlives the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_kind_name(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A tolerance's class (`"flatness"`, `"position"`, `"surface_profile"`, ...) or a
+ * dimension's (`"diameter"`, `"radius"`, `"linear_distance"`, `"angular_location"`, ...);
+ * `""` where the kind has no subtype. Null past the end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_type(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * The file's own name for the item, `""` where it gives none. Null past the end.
+ * Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_name(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A datum's letter (`"A"`) or a datum target's id (`"A1"`); `""` for every other kind.
+ * Null past the end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_label(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A note's text, or anything else the file says about the item in words; `""` where it
+ * says nothing. Null past the end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_text(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * The item as a drawing writes it, in UTF-8 with the standard symbols: a tolerance's
+ * feature control frame (`"⌖ ⌀0.2 Ⓜ | A | B | C"`), a dimension's text (`"⌀12.7 ±0.1"`,
+ * `"60° ±0.5°"`), a datum's letter, a note's text, presentation's name. Built from the
+ * item's fields, so it reads the same whichever format the item came from. Null past the
+ * end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_callout(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A dimension's nominal or a tolerance's zone, in document length units (angles in
+ * radians: a dimension whose type is `"angular_location"` or `"angular_size"`). NaN where
+ * the file gives none, and past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+double cadaclysm_pmi_value(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A dimension's lower deviation from its nominal, signed (`-0.1`), in the units of
+ * [`cadaclysm_pmi_value`]. NaN where the file gives none, and past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+double cadaclysm_pmi_lower(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A dimension's upper deviation from its nominal, signed (`+0.2`), as
+ * [`cadaclysm_pmi_lower`] gives the lower one.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+double cadaclysm_pmi_upper(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A dimension's limits-and-fits class (`"H7"`, `"g6"`), `""` where it has none. Null past
+ * the end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_fit(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * How many modifiers the item has. 0 past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_modifier_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * One modifier: the ISO 1101 / ASME Y14.5 letters for the material and zone modifiers
+ * (`"M"`, `"L"`, `"F"`, `"P"`, `"T"`, `"U"`, `"ST"`, `"CZ"`, ...) and words for the rest
+ * (`"all_around"`, `"basic"`, `"diameter_zone"` for a zone written with ⌀, ...). Null past
+ * either end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_modifier(const struct CadaclysmScene *scene,
+                                   uint32_t item_index,
+                                   uint32_t modifier);
+
+/**
+ * How many datums a tolerance's datum reference frame has, in compartment order. 0 for
+ * every other kind, and past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_datum_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * One datum of the frame: its letter (`"A"`), or a common datum's (`"A-B"`). Null past
+ * either end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_datum_label(const struct CadaclysmScene *scene,
+                                      uint32_t item_index,
+                                      uint32_t datum);
+
+/**
+ * That datum's modifiers, comma-joined (`"M"`, `"M,P"`), `""` where it has none. Null
+ * past either end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_datum_modifiers(const struct CadaclysmScene *scene,
+                                          uint32_t item_index,
+                                          uint32_t datum);
+
+/**
+ * How many elements the item annotates. 0 for an item the file ties to no geometry, and
+ * past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_target_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * One element the item annotates, sorted and without repeats: writes the node
+ * (an index for [`cadaclysm_node_name`](crate::cadaclysm_node_name) and the other node calls), the element's
+ * kind (a [`CadaclysmPmiElement`] value), its index -- for a face its position among
+ * the node's B-rep faces, for an edge the B-rep's id for it (the one
+ * [`cadaclysm_brep_edge_tolerance`](crate::cadaclysm_brep_edge_tolerance) takes), 0 for the body -- and its side: 0, or 1
+ * for the second side of a location dimension, which runs from side 0 to side 1. Returns
+ * true; false past either end, with every out-parameter set to [`CADACLYSM_NONE`]. Any
+ * out-parameter may be null.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open); each
+ * out-parameter null or a writable `uint32_t`.
+ */
+bool cadaclysm_pmi_target(const struct CadaclysmScene *scene,
+                          uint32_t item_index,
+                          uint32_t target,
+                          uint32_t *node,
+                          uint32_t *element_kind,
+                          uint32_t *index,
+                          uint32_t *side);
+
+/**
+ * A per-unit tolerance's unit, in document length units: the length its zone holds over
+ * (per unit length), or, per unit area, a square's side, a rectangle's first side, a
+ * circle's diameter (see [`cadaclysm_pmi_unit_area`]). NaN for a zone over the whole
+ * feature, and past the end. The callout writes it after the zone: `"⏥ 0.05/25×25"`.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+double cadaclysm_pmi_unit_size(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A rectangular unit area's second side, in document length units; NaN otherwise, and
+ * past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+double cadaclysm_pmi_unit_second_size(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * A per-unit tolerance's unit area: `"square"`, `"rectangular"` or `"circular"`; `""`
+ * for a unit length or no unit. Null past the end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_unit_area(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * How many saved views the file carries: named cameras, each showing some of the PMI
+ * items (a STEP AP242 file's `DRAUGHTING_MODEL`s holding a `CAMERA_MODEL_D3`, or a
+ * `.3dm` file's named views, which show no items). Indexed 0 to count - 1 in the file's
+ * order. 0 for a file with none.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_view_count(const struct CadaclysmScene *scene);
+
+/**
+ * A saved view's name (`"MBD_A"`, `"Front"`), `""` where the file gives none. Null past
+ * the end. Borrows from the scene.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+const char *cadaclysm_pmi_view_name(const struct CadaclysmScene *scene, uint32_t view_index);
+
+/**
+ * A saved view's camera, as 14 doubles written to `out`: the eye (x, y, z) in document
+ * coordinates; the unit direction it looks in (x, y, z); the unit up direction (x, y, z);
+ * the distance from the eye to the view plane; the view window's width and height on
+ * that plane; the front and back clipping planes' distances from the eye (NaN where the
+ * view does not clip). Lengths in document units. Returns true; false past the end,
+ * writing nothing.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open);
+ * `out` null or room for 14 doubles.
+ */
+bool cadaclysm_pmi_view_camera(const struct CadaclysmScene *scene,
+                               uint32_t view_index,
+                               double *out);
+
+/**
+ * 1 for a saved view with a perspective (central) projection, 0 for a parallel one, -1
+ * past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+int32_t cadaclysm_pmi_view_perspective(const struct CadaclysmScene *scene, uint32_t view_index);
+
+/**
+ * How many PMI items a saved view shows. 0 past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_view_item_count(const struct CadaclysmScene *scene, uint32_t view_index);
+
+/**
+ * One item a saved view shows, as the index [`cadaclysm_pmi_kind`] and the other item
+ * calls take; ascending. [`CADACLYSM_NONE`] past either end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_view_item(const struct CadaclysmScene *scene,
+                                 uint32_t view_index,
+                                 uint32_t item);
+
+/**
+ * How many section planes a saved view cuts the model with (a STEP AP242
+ * `CAMERA_MODEL_D3_MULTI_CLIPPING`'s planes): the model is shown only where it lies
+ * behind every one of them. 0 for a view that does not cut, and past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_view_clip_plane_count(const struct CadaclysmScene *scene,
+                                             uint32_t view_index);
+
+/**
+ * One of a saved view's section planes, as 6 doubles written to `out`: a point on the
+ * plane (x, y, z) in document coordinates, then its unit normal (x, y, z). The view keeps
+ * the model on the side the normal points away from and cuts off the side it points to.
+ * Returns true; false past either end, writing nothing.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open);
+ * `out` null or room for 6 doubles.
+ */
+bool cadaclysm_pmi_view_clip_plane(const struct CadaclysmScene *scene,
+                                   uint32_t view_index,
+                                   uint32_t plane,
+                                   double *out);
+
+/**
+ * How many polylines draw the item: its presentation as the file drew it (the frame's
+ * box and text strokes, the leader, the dimension and extension lines). 0 for an item
+ * the file does not draw, and past the end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open).
+ */
+uint32_t cadaclysm_pmi_polyline_count(const struct CadaclysmScene *scene, uint32_t item_index);
+
+/**
+ * One of those polylines. Returns its point count, and when `capacity` (in points) is at
+ * least that, writes the points to `points_out` as x, y, z doubles, in the document's
+ * coordinates (the space node transforms place parts in). So a capacity of 0, with
+ * `points_out` null, asks the count. 0 past either end.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`](crate::cadaclysm_open);
+ * `points_out` null or room for `3 * capacity` doubles.
+ */
+uint32_t cadaclysm_pmi_polyline(const struct CadaclysmScene *scene,
+                                uint32_t item_index,
+                                uint32_t polyline,
+                                double *points_out,
+                                uint32_t capacity);
 
 #ifdef __cplusplus
 }  // extern "C"

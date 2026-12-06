@@ -110,13 +110,13 @@ final class DocumentTests: XCTestCase {
         XCTAssertEqual(states(try doc.evaluate()), ["ok", "ok"])
         XCTAssertTrue(array(try doc.errors()).isEmpty)
         let solid = try doc.resultSolid("x1")
-        XCTAssertEqual(try solid.faces, 6)
+        XCTAssertEqual(try solid.faceCount, 6)
         XCTAssertEqual(try doc.resultKind("r1"), "profile")
         _ = try doc.resultProfile("r1")
         XCTAssertEqual(try doc.resultKind("nope"), "none")
         assertPrefix("document_value: ") { _ = try doc.value("nope") }
         try doc.apply(setOp("x1", #"{"distance": 20}"#))
-        XCTAssertEqual(try solid.faces, 6)
+        XCTAssertEqual(try solid.faceCount, 6)
         XCTAssertTrue(near(try volume(solid), 1000), "the old result changed with the edit")
         XCTAssertTrue(near(try volume(try doc.resultSolid("x1")), 2000))
     }
@@ -128,7 +128,7 @@ final class DocumentTests: XCTestCase {
         let loaded = try Document.load(first)
         XCTAssertEqual(try loaded.save(), first)
         XCTAssertEqual(states(try loaded.evaluate()), ["ok", "ok"])
-        XCTAssertEqual(try loaded.resultSolid("x1").faces, 6)
+        XCTAssertEqual(try loaded.resultSolid("x1").faceCount, 6)
         let file = temporaryFile("plate.json")
         defer { try? FileManager.default.removeItem(at: file) }
         try first.write(to: file, atomically: true, encoding: .utf8)
@@ -236,6 +236,19 @@ final class DocumentTests: XCTestCase {
         assertPrefix("document_apply: ") { try doc.apply(#"{"op": "param", "name": "w", "value": null}"#) }
         XCTAssertEqual(try doc.save(), before)
         XCTAssertEqual(object(try doc.params())["w"] as? Double, 300)
+    }
+
+    // 6b. eval: a text against the document, with overrides; a param_rename passes through apply
+    func testEval() throws {
+        let doc = try Document()
+        try doc.apply(#"{"op": "param", "name": "w", "value": 10}"#)
+        XCTAssertEqual(try doc.eval("=w / 2"), "5")
+        XCTAssertEqual(try doc.eval("=w / 2", params: #"{"w": 20}"#), "10")
+        XCTAssertEqual(object(try doc.params())["w"] as? Double, 10)
+        assertPrefix("document_eval: unknown name") { _ = try doc.eval("=nope") }
+        let changed = object(try doc.apply(#"{"op": "param_rename", "from": "w", "to": "width"}"#))
+        XCTAssertEqual(Set(changed["params"] as? [String] ?? []), ["w", "width"])
+        XCTAssertEqual(try doc.eval("=width"), "10")
     }
 
     // 7. branches and the log (Python's test_document_branches_and_the_log)
@@ -493,12 +506,12 @@ final class DocumentTests: XCTestCase {
         let text = try doc.save()
         let back = try Document.load(text)
         XCTAssertEqual(try back.save(), text)
-        XCTAssertEqual(try back.resultSolid(held).faces, try part.faces)
+        XCTAssertEqual(try back.resultSolid(held).faceCount, try part.faceCount)
         let face = try Solid.face(try Profile.rect(10, 10), try Frame.xy())
         let sheet = try doc.addSolid(face, sheet: true)
         XCTAssertTrue(try doc.save().contains("sheet.body"))
         XCTAssertEqual(try doc.resultKind(sheet), "sheet")
-        XCTAssertEqual(try doc.resultSolid(sheet).faces, 1)
+        XCTAssertEqual(try doc.resultSolid(sheet).faceCount, 1)
         let said = refusal { try doc.apply(addOp(#"{"kind": "solid.body", "body": "not a body"}"#)) }
         XCTAssertTrue(said?.contains("must be a body") ?? false, said ?? "nothing")
     }
@@ -605,7 +618,7 @@ final class DocumentTests: XCTestCase {
         doc.close()
         XCTAssertTrue(doc.isClosed)
         XCTAssertEqual(doc.description, "Document(closed)")
-        XCTAssertEqual(try solid.faces, 6)
+        XCTAssertEqual(try solid.faceCount, 6)
         XCTAssertTrue(near(try volume(solid), 1000))
         XCTAssertTrue(try profile.documentPath().contains("segments"))
         XCTAssertEqual(curve.degree, 3)
@@ -613,5 +626,100 @@ final class DocumentTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try doc.save() }, "document: closed")
         XCTAssertEqual(refusal { try doc.apply("{}") }, "document: closed")
         doc.close() // twice is fine
+    }
+
+    // 13. linked components: check, update from files, and from sources handed in
+    func testLinksCheckAndUpdate() throws {
+        func pin(_ d: Int) -> String {
+            #"{"units": "mm", "params": {"d": "# + String(d) + #"}, "nodes": [{"id": "c", "kind": "solid.cylinder", "r": "=d / 2", "h": 10}, {"id": "b", "kind": "part.body", "body": "pin", "solids": ["c"]}]}"#
+        }
+        func status(_ text: String, file: StaticString = #filePath, line: UInt = #line) -> String {
+            let entries = array(text).compactMap { $0 as? JSONObject }
+            XCTAssertEqual(entries.count, 1, text, file: file, line: line)
+            XCTAssertEqual(entries.first?["name"] as? String, "pin", file: file, line: line)
+            XCTAssertEqual(entries.first?["path"] as? String, "pin.blacksmith", file: file, line: line)
+            return entries.first?["status"] as? String ?? "?"
+        }
+        let folder = temporaryFile("links")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let pinFile = folder.appendingPathComponent("pin.blacksmith")
+        try pin(3).write(to: pinFile, atomically: true, encoding: .utf8)
+        let doc = try Document("mm")
+        let changed = object(try doc.apply(
+            #"{"op": "component", "name": "pin", "document": "# + pin(3) + #", "link": {"path": "pin.blacksmith"}}"#))
+        XCTAssertEqual(changed["links"] as? [String], ["pin"])
+        XCTAssertEqual(status(try doc.checkLinks(folder.path)), "up_to_date")
+        try pin(4).write(to: pinFile, atomically: true, encoding: .utf8)
+        XCTAssertEqual(status(try doc.checkLinks(folder.path)), "changed")
+        let nowhere = folder.appendingPathComponent("nowhere").path
+        XCTAssertEqual(status(try doc.checkLinks(nowhere)), "missing")
+        let said = refusal { try doc.updateLinks(nowhere, name: "pin") }
+        XCTAssertTrue(said?.contains("pin.blacksmith is missing") ?? false, "said \(said ?? "nothing")")
+        var update = object(try doc.updateLinks(folder.path, name: "pin"))
+        var links = (update["links"] as? [Any] ?? []).compactMap { $0 as? JSONObject }
+        XCTAssertEqual(links.count, 1)
+        XCTAssertEqual(links.first?["updated"] as? Bool, true)
+        XCTAssertEqual((update["changed"] as? JSONObject)?["components"] as? [String], ["pin"])
+        XCTAssertEqual(status(try doc.checkLinks(folder.path)), "up_to_date")
+        let text = String(data: try JSONSerialization.data(withJSONObject: [pin(5)], options: [.fragmentsAllowed]), encoding: .utf8)!
+        let sources = #"{"pin.blacksmith": "# + String(text.dropFirst().dropLast()) + "}"
+        XCTAssertEqual(status(try doc.checkLinksFrom(sources)), "changed")
+        update = object(try doc.updateLinksFrom(sources, message: "pull"))
+        links = (update["links"] as? [Any] ?? []).compactMap { $0 as? JSONObject }
+        XCTAssertEqual(links.first?["updated"] as? Bool, true)
+        XCTAssertEqual(commits(try doc.log()).first?["message"] as? String, "pull")
+        XCTAssertEqual(status(try doc.checkLinksFrom("{}")), "missing")
+    }
+
+    // 14. a jig: registered with apply, instanced, evaluated, its instance's volume read back
+    func testJigInstanceVolume() throws {
+        let hole = #"""
+        {"units": "mm", "params": {}, "nodes": [
+          {"id": "sample", "kind": "solid.cuboid", "x": 40, "y": 40, "z": 10, "anchor": "base"},
+          {"id": "target", "kind": "jig.input", "type": "solid", "default": "sample"},
+          {"id": "place", "kind": "jig.input", "type": "frame", "default": {"origin": [0, 0, 10], "x": [1, 0, 0], "y": [0, 1, 0]}},
+          {"id": "d", "kind": "jig.input", "type": "length", "default": 6},
+          {"id": "depth", "kind": "jig.input", "type": "length", "default": "=d * 2"},
+          {"id": "low", "kind": "frame.offset", "base": "place", "offset": "=-depth"},
+          {"id": "drill", "kind": "solid.cylinder", "r": "=d / 2", "h": "=depth + 1", "frame": "low"},
+          {"id": "cut", "kind": "solid.cut", "target": "target", "tool": "drill"},
+          {"id": "tool", "kind": "jig.output", "node": "drill"},
+          {"id": "result", "kind": "jig.output", "node": "cut", "main": true}]}
+        """#
+        let doc = try Document("mm")
+        let changed = object(try doc.apply(#"{"op": "jig", "name": "hole", "document": "# + hole + "}"))
+        XCTAssertEqual(changed["jigs"] as? [String], ["hole"])
+        _ = try doc.apply(#"{"op": "add", "node": {"id": "plate", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10, "anchor": "base"}}"#)
+        _ = try doc.apply(#"{"op": "add", "node": {"id": "h1", "kind": "jig.hole", "target": "plate", "depth": 5, "place": {"origin": [20, 10, 10], "x": [1, 0, 0], "y": [0, 1, 0]}}}"#)
+        _ = try doc.apply(#"{"op": "add", "node": {"id": "m", "kind": "measure.mass", "solid": "h1"}}"#)
+        let status = try doc.evaluate()
+        XCTAssertFalse(status.contains(#""state": "error""#) || status.contains(#""state": "blocked""#), status)
+        let volume = try XCTUnwrap(Double(try doc.eval("=m.volume")))
+        let want = 100.0 * 60.0 * 10.0 - Double.pi * 9.0 * 5.0   // holed(6, 5) = 59858.6
+        XCTAssertEqual(volume, want, accuracy: 1e-6 * want)
+    }
+
+    // 15. feature introspection: feature, owners, definition, setDefinition
+    func testFeatureOwnersDefinitionAndSetDefinition() throws {
+        let doc = try Document("mm")
+        _ = try doc.apply(addOp(#"{"id": "b", "kind": "solid.cuboid", "x": 10, "y": 10, "z": 10}"#))
+        _ = try doc.apply(addOp(#"{"id": "cyl", "kind": "solid.cylinder", "r": 2, "h": 30}"#))
+        _ = try doc.apply(addOp(#"{"id": "c", "kind": "solid.cut", "target": "b", "tool": "cyl"}"#))
+        _ = try doc.evaluate()
+        let feature = try doc.feature("c")
+        XCTAssertTrue(feature.contains(#""health": "ok""#), feature)
+        XCTAssertTrue(feature.contains(#""parents": ["b", "cyl"]"#), feature)
+        XCTAssertTrue(feature.contains(#""traced": true"#), feature)
+        let owners = try doc.owners("c")
+        XCTAssertTrue(owners.contains(#"{"created": "b", "modified": "b"}"#), owners)
+        XCTAssertTrue(owners.contains(#"{"created": "cyl", "modified": "c"}"#), owners)
+        let definition = try doc.definition("b")
+        XCTAssertTrue(definition.contains(#""kind": "solid.cuboid""#), definition)
+        XCTAssertTrue(definition.contains(#""name": "x""#), definition)
+        let changed = try doc.setDefinition("b", #"{"x": 12}"#, message: nil)
+        XCTAssertTrue(changed.contains(#""changed": ["b"]"#), changed)
+        XCTAssertTrue(refusal { _ = try doc.setDefinition("b", #"{"q": 1}"#) }?.contains("has no argument") ?? false)
+        XCTAssertTrue(refusal { _ = try doc.feature("zz") }?.contains("no node") ?? false)
     }
 }

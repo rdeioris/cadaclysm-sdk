@@ -262,6 +262,11 @@ fn leg() -> Result<(&'static str, &'static str), String> {
         ("macos", "x86_64" | "aarch64", _) => Ok(("macos-universal", "tar.gz")),
         ("linux", "x86_64", "gnu") => Ok(("linux-x64", "tar.gz")),
         ("linux", "aarch64", "gnu") => Ok(("linux-arm64", "tar.gz")),
+        // musl (Alpine): the library alone, no view libraries. The binary must link musl
+        // dynamically (`-C target-feature=-crt-static`, Alpine's own toolchain's default): a
+        // static musl executable cannot load a shared library.
+        ("linux", "x86_64", "musl") => Ok(("linux-x64-musl", "tar.gz")),
+        ("linux", "aarch64", "musl") => Ok(("linux-arm64-musl", "tar.gz")),
         _ => Err(format!("no prebuilt libraries for {arch}-{os}-{target_env}")),
     }
 }

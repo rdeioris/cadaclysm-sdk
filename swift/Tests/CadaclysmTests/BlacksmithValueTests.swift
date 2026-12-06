@@ -402,21 +402,21 @@ final class BlacksmithCurveValueTests: XCTestCase {
     }
 
     func testAnEdgesCurveIsItsValue() throws {
-        for rim in try Solid.cylinder(5, 3).edges where rim.kind == "circle" {
+        for rim in try Solid.cylinder(5, 3).edgeRows where rim.kind == "circle" {
             guard case .circle(let v)? = try rim.curve?.value else { return XCTFail("\(rim): not a circle") }
             assertRel(v.radius, 5)
             XCTAssertTrue(abs(v.frame.origin.z) < 1e-9 || abs(v.frame.origin.z - 3) < 1e-9, "\(v)")
         }
         func rounded(_ p: P3) -> [Double] { xyz(p).map { ($0 * 1e9).rounded() / 1e9 + 0.0 } }
-        for e in try Solid.cuboid(2, 4, 6).edges {
+        for e in try Solid.cuboid(2, 4, 6).edgeRows {
             guard case .line(let v)? = try e.curve?.value else { return XCTFail("\(e): not a line") }
             let ends = Set(e.segments.flatMap { [rounded($0.start), rounded($0.end)] })
             XCTAssertTrue(ends.contains(rounded(v.start)) && ends.contains(rounded(v.end)), "\(v)")
         }
         let cube = try Solid.cuboid(10, 10, 10)
-        let upright = try cube.edges.filter { e in e.direction.map { abs(abs($0.z) - 1) < 1e-9 } ?? false }
+        let upright = try cube.edgeRows.filter { e in e.direction.map { abs(abs($0.z) - 1) < 1e-9 } ?? false }
         let rounder = try cube.fillet(Array(upright.prefix(1)), 2.0)
-        let arcs = try rounder.edges.filter { $0.kind == "circle" }
+        let arcs = try rounder.edgeRows.filter { $0.kind == "circle" }
         XCTAssertEqual(arcs.count, 2)
         for e in arcs {
             guard case .arc(let v)? = try e.curve?.value else { return XCTFail("\(e): not an arc") }
@@ -429,7 +429,7 @@ final class BlacksmithCurveValueTests: XCTestCase {
         }
         let profile = try Profile.spline([SIMD2(0, 0), SIMD2(10, 0), SIMD2(10, 10), SIMD2(0, 10)], degree: 3, closed: true)
         let spline = try Solid.extrude(profile, try Frame.xy(), 2)
-        let nurbs = try spline.edges.filter { $0.kind == "nurbs" }
+        let nurbs = try spline.edgeRows.filter { $0.kind == "nurbs" }
         XCTAssertFalse(nurbs.isEmpty)
         for e in nurbs {
             XCTAssertNil(try e.curve?.value, "\(e)")
@@ -483,7 +483,7 @@ final class BlacksmithSurfaceValueTests: XCTestCase {
         }
         XCTAssertEqual(try sphere.transform(try Transform.translation(P3(1, 0, 0))), try Sphere(try Frame.xy(P3(1, 0, 0)), 2))
         let sheet = try cyl.toNurbsSheet()
-        XCTAssertEqual(try sheet.faces, 1)
+        XCTAssertEqual(try sheet.faceCount, 1)
     }
 
     func testEachShapeBecomesASolidOfItsVolume() throws {

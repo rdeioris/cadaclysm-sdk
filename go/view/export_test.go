@@ -8,6 +8,11 @@ func FindForTest(stem, variable, what string, dirs []string) (string, error) {
 	return find(stem, variable, what, dirs)
 }
 
+// FindEitherForTest is cvl_find_either, the default's search over two libraries' stems and variables.
+func FindEitherForTest(windows bool, terminalStem, terminalVariable, wgpuStem, wgpuVariable string, dirs []string) (string, error) {
+	return findEither(windows, terminalStem, terminalVariable, wgpuStem, wgpuVariable, dirs)
+}
+
 // CheckABIForTest is cvl_check_abi: what Use/UseWgpu/UseTerminal answer a library whose
 // cadaclysm_view_abi_version() is `version`.
 func CheckABIForTest(version uint32, path string) error { return checkABI(version, path) }

@@ -96,7 +96,7 @@ static void sketch_curves_are_profiles_that_draw_as_beziers() {
           "exact Beziers round-trip");
     bs::Solid again = take(bs::Solid::extrude(take(bs::Profile::from_beziers(flat), "from_beziers"), xy, 1), "extrude");
     bool kinds = true;
-    for (std::uint32_t i = 0; i < again.faces(); ++i) {
+    for (std::uint32_t i = 0; i < again.face_count(); ++i) {
         std::string k = take(again.face_kind(i), "face_kind");
         kinds = kinds && (k == "cylinder" || k == "plane");
     }

@@ -216,7 +216,7 @@ static Result<void> a_face_surface_and_a_sheet() {
     check(must(wide.domain(), "domain") == Domain{Range{5, 9}, Range{-1, 1}}, "the knots reach the domain");
     bs::Solid sheet = must(wide.to_sheet(), "to_sheet");
     bs::NurbsSurface own = must(sheet.face_surface(0), "the sheet's face");
-    check(sheet.faces() == 1 && must(own.domain(), "domain") == Domain{Range{0, 1}, Range{0, 1}}, "the sheet is one face over [0, 1]^2");
+    check(sheet.face_count() == 1 && must(own.domain(), "domain") == Domain{Range{0, 1}, Range{0, 1}}, "the sheet is one face over [0, 1]^2");
     return {};
 }
 

@@ -127,13 +127,13 @@ check(svgSize > 0, "scene.svg wrote an empty file")
 let nodeSvgText = must("node svg_text") { try first.svgText() }
 check(nodeSvgText.hasPrefix("<svg") && nodeSvgText.contains("<path"), "node SVG text did not look like an SVG wireframe")
 do {
-    _ = try scene.svgText(SvgOptions(fov: 200))
-    fail("scene svg: fov=200 was accepted")
+    _ = try scene.svgText(SvgOptions(fov: 3.5))
+    fail("scene svg: fov=3.5 rad was accepted")
 } catch is CadaclysmError {
 } catch {
-    fail("scene svg: fov=200's refusal is not a CadaclysmError: \(error)")
+    fail("scene svg: fov=3.5's refusal is not a CadaclysmError: \(error)")
 }
-print("svg: scene and node text, file written, fov=200 refused")
+print("svg: scene and node text, file written, fov=3.5 rad refused")
 
 femReader(scene, URL(fileURLWithPath: path).lastPathComponent == "cube.scad", path)
 
@@ -147,19 +147,19 @@ print("blacksmith license: \(Blacksmith.licenseInfo())")
 // The plate with a hole and a pin, as every wrapper's smoke builds it.
 let xy = must("frame") { try Frame.xy() }
 let outline = must("outline") { try Profile.rect(80, 40).withHole(Profile.circle(4)) }
-let plate = must("plate") { try Workplane.xy().extrude(outline, 6).solid() }
-let pin = must("pin") { try Workplane.fromSolid(plate).faces(.max(.z)).workplane().cylinder(5, 10).solid() }
+let plate = must("plate") { try Solid.extrude(outline, xy, 6) }
+let pin = must("pin") { try Solid.cylinder(5, 10).place(Frame.of(plate.faceFrame(plate.faces().max(.z).one()))) }
 let part = must("join") { try plate.join(pin) }
 
 // The plate's own corners: vertical lines between planes.
 let corners = must("edges") {
-    try part.edges.filter { edge in
+    try part.edgeRows.filter { edge in
         guard let d = edge.direction, abs(d.z) > 0.99 else { return false }
         return try edge.faces.allSatisfy { try part.faceKind($0) == "plane" }
     }
 }
 let rounded = must("fillet") { try part.fillet(corners, 1.0) }
-let faces = must("faces") { try rounded.faces }
+let faces = must("faces") { try rounded.faceCount }
 let watertight = must("is_watertight") { try rounded.isWatertight() }
 print("faces=\(faces) watertight=\(watertight)")
 check(watertight, "the filleted part is not watertight")
@@ -178,13 +178,13 @@ must("solid svg") { try rounded.svg(solidSvgPath) }
 let solidSvgSize = (try? FileManager.default.attributesOfItem(atPath: solidSvgPath)[.size] as? Int) ?? 0
 check(solidSvgSize > 0, "Solid.svg wrote an empty file")
 do {
-    _ = try rounded.svgText(SvgOptions(fov: 200))
-    fail("blacksmith svg: fov=200 was accepted")
+    _ = try rounded.svgText(SvgOptions(fov: 3.5))
+    fail("blacksmith svg: fov=3.5 rad was accepted")
 } catch is BuildError {
 } catch {
-    fail("blacksmith svg: fov=200's refusal is not a BuildError: \(error)")
+    fail("blacksmith svg: fov=3.5 rad's refusal is not a BuildError: \(error)")
 }
-print("blacksmith svg: solid text, file written, fov=200 refused")
+print("blacksmith svg: solid text, file written, fov=3.5 rad refused")
 
 // A profile draws its own plane, top by default -- unlike a solid, a sketch has no camera-
 // facing convention of its own, so its plane (z = 0) is already the page. The default is
@@ -233,7 +233,7 @@ print("hits: \(crossing[0]), \(crossing[1])")
 
 // Edge curves: a cylinder's rims are circles of its radius about a cap centre, a whole turn
 // each; a cuboid's edges are lines whose origin + x is the far end.
-let rims = must("edges") { try Solid.cylinder(5, 3).edges }.filter { $0.kind == "circle" }.compactMap { $0.curve }
+let rims = must("edges") { try Solid.cylinder(5, 3).edgeRows }.filter { $0.kind == "circle" }.compactMap { $0.curve }
 check(rims.count >= 2, "edge_curve: the cylinder's rims have no curve")
 for c in rims {
     let unit = abs((c.x * c.x).sum().squareRoot() - 1) < 1e-9 && abs((c.y * c.y).sum().squareRoot() - 1) < 1e-9 && abs((c.x * c.y).sum()) < 1e-9
@@ -241,7 +241,7 @@ for c in rims {
     check(c.kind == "circle" && abs(c.radius - 5) < 1e-9 && unit && centred && abs(abs(c.t1 - c.t0) - 2 * Double.pi) < 1e-9
         && c.degree == 0 && c.knots.isEmpty && c.weights == nil, "edge_curve: a rim reads \(c)")
 }
-for e in must("edges") { try Solid.cuboid(2, 4, 6).edges } {
+for e in must("edges") { try Solid.cuboid(2, 4, 6).edgeRows } {
     guard let c = e.curve, c.kind == "line", c.t0 == 0, c.t1 == 1 else { fail("edge_curve: a cuboid edge reads \(String(describing: e.curve))") }
     let far = c.origin + c.x
     let ends = e.segments.flatMap { [$0.start, $0.end] }
@@ -305,7 +305,7 @@ check(hit.a == 0 && hit.b == 1, "collider: the hit does not name parts 0 and 1: 
 check(hit.overlap && hit.kind == "overlap" && hit.text.isEmpty, "collider: the hit is not a clean overlap: \(hit)")
 check(abs(hit.depth - 2.0) < 1e-9, "collider: the hit's depth is not exactly 2: \(hit)")
 let overlapSolid = must("collisions_solid") { try hit.solid() }
-check((try? overlapSolid.faces) ?? 0 > 0, "collider: the hit's rebuilt solid has no faces")
+check((try? overlapSolid.faceCount) ?? 0 > 0, "collider: the hit's rebuilt solid has no faces")
 let colliderStats = must("collider_stats") { try collider.stats }
 check(colliderStats.considered == 3, "collider: the stats do not consider all three pairs: \(colliderStats)")
 do {
@@ -331,7 +331,7 @@ print("solid hits: \(pierced); \(pierced.pieces[1])")
 let gold = must("coloured") { try plate.coloured(SIMD3(0.8, 0.6, 0.4)) }
 let blue = must("coloured") { try pin.coloured(SIMD3(0.2, 0.4, 1.0)) }
 let coloured = must("join") { try gold.join(blue) }
-let top = must("select_face") { try coloured.selectFace(.max(.z)) }
+let top = must("top face") { try coloured.faces().max(.z).one() }
 let partColour = must("colour") { try coloured.colour }
 let topColour = must("face_colour") { try coloured.faceColour(top) }
 print("colour=\(String(describing: partColour)) pin top=\(String(describing: topColour))")
@@ -340,7 +340,7 @@ check(partColour == SIMD3(0.8, 0.6, 0.4) && topColour == SIMD3(0.2, 0.4, 1.0), "
 // A face: the outline as a sheet, which pushed out is the plate again.
 let sheet = must("face") { try Solid.face(outline, xy) }
 let pushed = must("extrude_faces") { try sheet.extrudeFaces(6) }
-let (sheetFaces, pushedFaces, plateFaces) = must("faces") { (try sheet.faces, try pushed.faces, try plate.faces) }
+let (sheetFaces, pushedFaces, plateFaces) = must("faces") { (try sheet.faceCount, try pushed.faceCount, try plate.faceCount) }
 print("face: \(sheetFaces) face, pushed out \(pushedFaces) faces")
 check(sheetFaces == 1 && pushedFaces == plateFaces && must("is_watertight") { try pushed.isWatertight() },
       "the outline's face did not push out to the plate")
@@ -400,7 +400,7 @@ do {
     let magic = Array("3D Geometry File Format ".utf8)
     func brickCheck(_ s: Solid, _ what: String) {
         let volume = must("3dm mass") { () throws -> Mass in try s.mass() }.volume
-        let faces = must("3dm faces") { try s.faces }
+        let faces = must("3dm faces") { try s.faceCount }
         check(faces == 6 && abs(volume - 6000) <= 6e-6, "3dm: \(what) reads back as \(faces) faces, volume \(volume)")
     }
     let brick = must("3dm cuboid") { try Solid.cuboid(10, 20, 30) }
@@ -422,7 +422,7 @@ do {
 
     let moved = must("3dm cylinder") { try Solid.cylinder(4, 10).translate(40, 0, 0) }
     must("3dm two") { try Blacksmith.write3dm(rhinoPath, [brick, moved], unit: "m") }
-    let twoFaces = must("3dm two back") { try Solid.openAll(rhinoPath) }.map { s in must("3dm faces") { try s.faces } }
+    let twoFaces = must("3dm two back") { try Solid.openAll(rhinoPath) }.map { s in must("3dm faces") { try s.faceCount } }
     check(twoFaces == [6, 3], "3dm: two solids read back with faces \(twoFaces)")
     check(Array(must("3dm inches") { try Blacksmith.rhino3dmBytes([brick, moved], unit: "in") }.prefix(magic.count)) == magic,
           "3dm: the module bytes are not an openNURBS file")
@@ -447,7 +447,7 @@ do {
     check(Array(must("3dm assembly bytes") { try rig.rhino3dmBytes() }.prefix(magic.count)) == magic, "3dm: the assembly bytes are not an openNURBS file")
     must("3dm assembly write") { try rig.write3dm(rhinoPath) }
     let placed = must("3dm assembly back") { try Solid.openAll(rhinoPath) }
-    check(placed.count == 3 && placed.allSatisfy { s in must("3dm faces") { try s.faces } == 6 }, "3dm: the assembly reads back as \(placed.count) solids")
+    check(placed.count == 3 && placed.allSatisfy { s in must("3dm faces") { try s.faceCount } == 6 }, "3dm: the assembly reads back as \(placed.count) solids")
     print("3dm: \(rhino.count) bytes, read back to 6 faces and 6000 mm3; an assembly of 3 placements")
 }
 
@@ -467,10 +467,10 @@ guard let body else { fail("no placement of the read-back STEP has a brep") }
 let imported = must("from_node") { try Solid.fromNode(back!, body) }
 back!.close()
 back = nil
-let importedFaces = must("faces") { try imported.faces }
+let importedFaces = must("faces") { try imported.faceCount }
 check(importedFaces == faces, "from_node gave \(importedFaces) faces, not \(faces)")
 let opened = must("open") { try Solid.open(step) }
-check(must("faces") { try opened.faces } == faces, "Solid.open gave a different face count")
+check(must("faces") { try opened.faceCount } == faces, "Solid.open gave a different face count")
 print("from_node: \(importedFaces) faces after the scene closed; Solid.open: the same")
 
 // toScene is the same round trip in memory: the scene's bounds must match the solid's own,
@@ -568,7 +568,7 @@ func frames() {
     check(must("Frame.at") { try Frame.at(SIMD3(1, 2, 3), SIMD3(0, 0, 5)) } == must("Frame.xy") { try Frame.xy(SIMD3(1, 2, 3)) },
           "Frame.at(+Z) is not xy at the same origin")
     check(must("offset") { try Frame.xy().offset(5) } == must("Frame.xy") { try Frame.xy(SIMD3(0, 0, 5)) }
-          && must("Frame.yz") { try Frame.yz() }.values == Workplane.yz().frame,
+          && must("Frame.yz") { try Frame.yz() }.values == [0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0],
           "Frame.xy / offset / Frame.yz disagree")
     do {
         _ = try Frame(.zero, SIMD3(1, 0, 0), SIMD3(0, 1, 0), SIMD3(0, 0, -1))
@@ -578,10 +578,10 @@ func frames() {
     }
     let rect = must("rect") { try Profile.rect(10, 4) }
     let lid = must("extrude") { try Solid.extrude(rect, Frame.xy(SIMD3(0, 0, 5)), 2) }
-    let wall = must("on") { try Workplane.on(Frame.xz(SIMD3(0, 3, 0))).extrude(rect, 1).solid() }
+    let wall = must("on") { try Solid.extrude(rect, Frame.xz(SIMD3(0, 3, 0)), 1) }
     let lb = must("bounds") { try lid.bounds }
     let wb = must("bounds") { try wall.bounds }
-    let top = must("face_frame") { try Frame.of(lid.faceFrame(lid.selectFace(.max(.z)))) }
+    let top = must("face_frame") { try Frame.of(lid.faceFrame(lid.faces().max(.z).one())) }
     check(abs(lb.min.z - 5) <= 1e-6 && abs(lb.max.z - 7) <= 1e-6 && abs(wb.max.y - 3) <= 1e-6
           && abs(top.origin.z - 7) <= 1e-6 && abs(top.z.z - 1) <= 1e-9, "frames: lid \(lb), wall \(wb), top \(top)")
     print("frames: \(must("Frame.at") { try Frame.at(.zero, SIMD3(1, 1, 1)) }): ok")
@@ -595,14 +595,14 @@ func sheetVerbs(_ plate: Solid) {
     let peg = must("extrude") { try Solid.extrude(circle, Frame.xy(SIMD3(0, 0, -6)), 12) }
     let holed = must("trim") { try sheet.trim(peg, keep: "outside") }
     let disc = must("trim") { try sheet.trim(peg, keep: "inside") }
-    let lid = must("face_sheet") { try plate.faceSheet(plate.selectFace(.max(.z))) }
+    let lid = must("face_sheet") { try plate.faceSheet(plate.faces().max(.z).one()) }
     let walls = must("drop_faces") { try plate.dropFaces([0, 1]) }
     let slab = must("round") { try Solid.extrude(square.round(2), xy, 1) }
     let wave = must("path") { try Path(SIMD2(0, 0)).bezierTo(SIMD2(20, 0), SIMD2(20, 20), SIMD2(40, 10)).endOpen() }
     let along = must("along") { try SweepPath.along(wave, xy, tolerance: 0.01) }
     let tube = must("sweep") { try Solid.sweep(Profile.circle(1), Frame(.zero, SIMD3(0, 1, 0), SIMD3(0, 0, 1), SIMD3(1, 0, 0)), along) }
-    let onPlane = must("workplane face") { try Workplane.xy().face(square).solid() }
-    func count(_ s: Solid) -> Int { must("faces") { try s.faces } }
+    let onPlane = must("face") { try Solid.face(square, xy) }
+    func count(_ s: Solid) -> Int { must("faces") { try s.faceCount } }
     check(count(sheet) == 1 && count(holed) >= 1 && count(disc) >= 1 && count(lid) == 1 && count(walls) == count(plate) - 2
           && count(slab) == 10 && must("is_watertight") { try tube.isWatertight() } && count(onPlane) == 1,
           "sheet verbs: sheet=\(count(sheet)) holed=\(count(holed)) disc=\(count(disc)) lid=\(count(lid)) walls=\(count(walls)) slab=\(count(slab))")
@@ -623,7 +623,7 @@ func sheetVerbs(_ plate: Solid) {
     check(count(must("extrude_open") { try Solid.extrudeOpen(closedL, xy, 2) }) == 3, "close_loop: a closed L is not three walls")
     // Push-pull: a cube's top raised is one taller box, six faces, not a box and a prism.
     let cube = must("cuboid") { try Solid.cuboid(10, 10, 10) }
-    check(count(must("push_pull") { try cube.pushPull(cube.selectFace(.max(.z)), 5) }) == 6, "push_pull: the raised cube is not six faces")
+    check(count(must("push_pull") { try cube.pushPull(cube.faces().max(.z).one(), 5) }) == 6, "push_pull: the raised cube is not six faces")
     // Quick solids: a coiled wire and a pipe close; a cube split by a plane is two bodies.
     let spring = must("coil") { try Solid.coil(Profile.circle(1).translate(10, 0), (origin: .zero, direction: SIMD3(0, 0, 1)), 4, 2) }
     check(must("is_watertight") { try spring.isWatertight() }, "coil: the spring leaks")
@@ -652,7 +652,7 @@ func sheetVerbs(_ plate: Solid) {
     check(count(starPrism) == 12, "star: \(count(starPrism)) faces, not 12")
     let word = must("text") { try Profile.text("io", size: 10) }
     let textRing = must("text") { try Solid.extrude(word[2], xy, 2) }
-    let textSpline = must("text") { try textRing.edges.contains { $0.kind == "nurbs" } }
+    let textSpline = must("text") { try textRing.edgeRows.contains { $0.kind == "nurbs" } }
     check(word.count == 3 && textSpline, "text: \(word.count) shapes, no spline edge")
     let loopSolid = must("spline") {
         try Solid.extrude(Profile.spline([SIMD2(0, 0), SIMD2(10, 0), SIMD2(10, 10), SIMD2(0, 10)], closed: true), xy, 2)
@@ -777,8 +777,8 @@ func femReader(_ scene: Scene, _ isCube: Bool, _ path: String) {
     }
     check(mesh.watertight && must("fem census") { try mesh.openEdges }.isEmpty && must("fem census") { try mesh.foldedEdges }.isEmpty,
           "fem: the cube's own mesh is not watertight with both censuses empty")
-    check(mesh.minAngle > 0 && mesh.minAngle <= 60 && Int(mesh.worstTriangle) < mesh.triangles.count / 3 && mesh.longestEdge > 0,
-          "fem: the quality figures read \(mesh.minAngle) deg, triangle \(mesh.worstTriangle), longest \(mesh.longestEdge)")
+    check(mesh.minAngle > 0 && mesh.minAngle <= .pi / 3 + 1e-12 && Int(mesh.worstTriangle) < mesh.triangles.count / 3 && mesh.longestEdge > 0,
+          "fem: the quality figures read \(mesh.minAngle) rad, triangle \(mesh.worstTriangle), longest \(mesh.longestEdge)")
     if isCube {
         check(mesh.nodes.count == 8 * 3 && mesh.triangles.count == 12 * 3,
               "fem: the cube meshed to \(mesh.nodes.count / 3) nodes, \(mesh.triangles.count / 3) triangles")
@@ -936,7 +936,7 @@ func femKernel(_ rounded: Solid) {
               nodeKind: mesh.nodeKind, nodeEntity: mesh.nodeEntity, faceCount: mesh.faceCount,
               edges: edges.count, vertices: vertices.count, "kernel fem")
     check(!mesh.fromMesh, "kernel fem: a solid reported fromMesh -- the kernel has no mesh path")
-    check(Int(mesh.faceCount) == must("faces") { try rounded.faces },
+    check(Int(mesh.faceCount) == must("faces") { try rounded.faceCount },
           "kernel fem: the mesh reports \(mesh.faceCount) faces, not the solid's")
     check(mesh.watertight && must("kernel fem census") { try mesh.openEdges }.isEmpty
           && must("kernel fem census") { try mesh.foldedEdges }.isEmpty,

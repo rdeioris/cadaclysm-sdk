@@ -310,10 +310,10 @@ static void test_draw_object(const char* empty) {
     CHECK(fake::log == "create;show_solid;layer 1 off;standard 0;frame 0;run;destroy;", "top: %s", fake::log.c_str());
     CHECK(fake::options.title == nullptr, "an untitled view passes NULL (the library's \"Cadaclysm\")");
 
-    // An explicit az/el replaces the view's own: az -90, el 0 is the front, no orbit.
+    // An explicit az/el replaces the view's own: az -pi/2, el 0 is the front, no orbit.
     fake::reset();
     o = plain_show();
-    o.azimuth = -90.0;
+    o.azimuth = -1.5707963267948966; // -90 degrees
     o.elevation = 0.0;
     CHECK(draw(wgpu, 1, o, err), "%s", err.data());
     CHECK(fake::log == "create;show_solid;layer 1 on;standard 1;frame 0;run;destroy;", "front: %s", fake::log.c_str());
@@ -475,9 +475,9 @@ static void test_pick() {
     CHECK(drawn == 1, "drawn not set");
     CHECK(out.size == sizeof out && out.item == 7 && out.node == 3 && out.face == 11, "the pick %u %u %u", out.item,
           out.node, out.face);
-    // 1.8's, 1.24's and 1.28's fields come through whole: a 52-byte answer (1.30), the clicks,
+    // 1.8's, 1.24's and 1.28's fields come through whole: a 64-byte answer (1.36), the clicks,
     // the point and the overlay flag.
-    CHECK(sizeof out == 52 && out.clicks == 2 && out.has_point == 1 && out.point[0] == 1.5f && out.point[1] == -2.0f &&
+    CHECK(sizeof out == 64 && offsetof(CadaclysmViewPick, has_t) == 52 && offsetof(CadaclysmViewPick, t) == 56 && out.clicks == 2 && out.has_point == 1 && out.point[0] == 1.5f && out.point[1] == -2.0f &&
               out.point[2] == 0.25f && out.overlay == 1,
           "the pick's fields: size %u, clicks %u, has_point %u, overlay %u", static_cast<unsigned>(sizeof out), out.clicks,
           out.has_point, out.overlay);
@@ -607,6 +607,68 @@ static void test_search(const char* empty) {
     CHECK(std::string(err.data()) == std::string(variable) + "=" + bare + " names nothing that exists", "%s",
           err.data());
     cvl_setenv(variable, nullptr);
+}
+
+// ---- the default: the GPU view first on Windows, the terminal first elsewhere, each falling back ----
+
+static void test_default_order(const char* empty) {
+    const char* tv = "CADACLYSM_VIEW_ABSENT_T_LIBRARY";
+    const char* wv = "CADACLYSM_VIEW_ABSENT_W_LIBRARY";
+    char tfile[256], wfile[256];
+    char out[CVL_PATH];
+    std::vector<char> err(CVL_ERROR, 0);
+    cvl_file_name("cadaclysm_view_absent_t", tfile, sizeof tfile);
+    cvl_file_name("cadaclysm_view_absent_w", wfile, sizeof wfile);
+    std::string both = std::string(empty) + "/view_loader_default_both";
+    std::string wonly = std::string(empty) + "/view_loader_default_w";
+    std::string tonly = std::string(empty) + "/view_loader_default_t";
+    std::string none = std::string(empty) + "/view_loader_default_none";
+    std::error_code ec;
+    for (const std::string& d : {both, wonly, tonly, none}) std::filesystem::create_directories(d, ec);
+    write_file(both + "/" + tfile, "t");
+    write_file(both + "/" + wfile, "w");
+    write_file(wonly + "/" + wfile, "w");
+    write_file(tonly + "/" + tfile, "t");
+    cvl_setenv(tv, nullptr);
+    cvl_setenv(wv, nullptr);
+    auto find = [&](int windows, const std::string& dir) {
+        const char* dirs[] = {dir.c_str()};
+        out[0] = 0;
+        return cvl_find_either(windows, "cadaclysm_view_absent_t", tv, "cadaclysm_view_absent_w", wv, dirs, 1, out,
+                               sizeof out, err.data(), err.size());
+    };
+    CHECK(find(1, both) && std::string(out) == both + "/" + wfile, "windows, both: %s %s", out, err.data());
+    CHECK(find(1, wonly) && std::string(out) == wonly + "/" + wfile, "windows, wgpu: %s %s", out, err.data());
+    CHECK(find(1, tonly) && std::string(out) == tonly + "/" + tfile, "windows, terminal: %s %s", out, err.data());
+    CHECK(find(0, both) && std::string(out) == both + "/" + tfile, "elsewhere, both: %s %s", out, err.data());
+    CHECK(find(0, tonly) && std::string(out) == tonly + "/" + tfile, "elsewhere, terminal: %s %s", out, err.data());
+    CHECK(find(0, wonly) && std::string(out) == wonly + "/" + wfile, "elsewhere, wgpu: %s %s", out, err.data());
+
+    // Neither: one message naming both searches in the order tried, and how to fix it.
+    for (int windows = 0; windows < 2; ++windows) {
+        CHECK(!find(windows, none), "an empty directory found %s", out);
+        std::string message(err.data());
+        CHECK(starts(message, (std::string("no view library: neither ") + wfile +
+                               " nor the terminal library was found (searched: ").c_str()),
+              "%s", message.c_str());
+        CHECK(ends(message, ") -- reinstall cadaclysm, set CADACLYSM_VIEW_ABSENT_W_LIBRARY or "
+                            "CADACLYSM_VIEW_ABSENT_T_LIBRARY to a library, or set CADACLYSM_VIEW"),
+              "%s", message.c_str());
+        size_t t = message.find(none + "/" + tfile), w = message.find(none + "/" + wfile), semi = message.find("; ");
+        CHECK(t != std::string::npos && w != std::string::npos && semi != std::string::npos, "%s", message.c_str());
+        CHECK(windows ? (w < semi && semi < t) : (t < semi && semi < w), "order: %s", message.c_str());
+    }
+
+    // A variable naming nothing is its own error, not a reason to fall back.
+    std::string missing = std::string(empty) + "/view_loader_default_missing";
+    cvl_setenv(wv, missing.c_str());
+    CHECK(!find(1, tonly) && std::string(err.data()) == std::string(wv) + "=" + missing + " names nothing that exists",
+          "windows, a wrong wgpu variable: %s %s", out, err.data());
+    cvl_setenv(wv, nullptr);
+    cvl_setenv(tv, missing.c_str());
+    CHECK(!find(0, wonly) && std::string(err.data()) == std::string(tv) + "=" + missing + " names nothing that exists",
+          "elsewhere, a wrong terminal variable: %s %s", out, err.data());
+    cvl_setenv(tv, nullptr);
 }
 
 // ---- the PNG, decoded: chunks and CRCs, the zlib header, stored blocks, Adler-32 ----------
@@ -776,20 +838,20 @@ static void test_snap() {
     CHECK(fake::snap_waits == 800, "%d waits answered, not 200", 1000 - fake::snap_waits);
 }
 
-// ---- the ABI the table needs: 1.33 (parse_colour 1.5; load_font, show_text, set_text 1.6; set_double_click_frames,
+// ---- the ABI the table needs: 1.41 (parse_colour 1.5; load_font, show_text, set_text 1.6; set_double_click_frames,
 // focus, navigation 1.8; set_lighting, lighting 1.9; the viewport cameras 1.10; show_points 1.11; set_occluded 1.13;
 // set_finish 1.18; set_occluded_style, occluded_style 1.20; show_solid_faces 1.21; the six snap calls 1.22;
 // set_line_colour, line_colour, set_item_line_colour 1.23; show_overlay, show_overlay_image, move_overlay 1.24; stats 1.25;
-// next_event, close 1.26; set_item_visible, set_node_ghosts, play_animation, timeline_remove 1.27; the seven drafting calls 1.28; set_lines, set_curves, set_points, set_mesh_positions, show_glyphs 1.29; set_snap_points, set_snap_base, set_pick_aperture, pick_rect 1.30; set_clip_plane, clip_plane 1.31; set_clip_mode, clip_mode, set_viewport_clip_plane, viewport_clip_plane, set_viewport_clip_mode, viewport_clip_mode 1.32; set_textures, textures 1.33) ---
+// next_event, close 1.26; set_item_visible, set_node_ghosts, play_animation, timeline_remove 1.27; the seven drafting calls 1.28; set_lines, set_curves, set_points, set_mesh_positions, show_glyphs 1.29; set_snap_points, set_snap_base, set_pick_aperture, pick_rect 1.30; set_clip_plane, clip_plane 1.31; set_clip_mode, clip_mode, set_viewport_clip_plane, viewport_clip_plane, set_viewport_clip_mode, viewport_clip_mode 1.32; set_textures, textures 1.33; show_pmi, hide_pmi, pmi_at, set_pmi_highlight 1.35; show_nurbs, show_profiles 1.36; item_count, items, set_grid_style 1.37; show_instances, set_instances, instance_count, set_look, show_decal, look_at, looking_at 1.40; set_material, set_material_value, set_material_texture, set_samples, samples 1.41) ---
 
 static void test_abi() {
     std::vector<char> err(CVL_ERROR, 0);
-    CHECK(cvl_check_abi(0x10021u, "lib", err.data(), err.size()), "1.33 refused: %s", err.data());
-    CHECK(cvl_check_abi(0x10022u, "lib", err.data(), err.size()), "1.34 refused: %s", err.data());
-    CHECK(!cvl_check_abi(0x10020u, "lib", err.data(), err.size()), "1.32 accepted");
-    CHECK(std::string(err.data()) == "lib: view ABI 1.32, this SDK needs 1.33 or a later 1.x", "%s", err.data());
-    CHECK(!cvl_check_abi(0x20021u, "lib", err.data(), err.size()), "2.33 accepted");
-    CHECK(std::string(err.data()) == "lib: view ABI 2.33, this SDK needs 1.33 or a later 1.x", "%s", err.data());
+    CHECK(cvl_check_abi(0x10029u, "lib", err.data(), err.size()), "1.41 refused: %s", err.data());
+    CHECK(cvl_check_abi(0x1002Au, "lib", err.data(), err.size()), "1.42 refused: %s", err.data());
+    CHECK(!cvl_check_abi(0x10028u, "lib", err.data(), err.size()), "1.40 accepted");
+    CHECK(std::string(err.data()) == "lib: view ABI 1.40, this SDK needs 1.41 or a later 1.x", "%s", err.data());
+    CHECK(!cvl_check_abi(0x20025u, "lib", err.data(), err.size()), "2.37 accepted");
+    CHECK(std::string(err.data()) == "lib: view ABI 2.37, this SDK needs 1.41 or a later 1.x", "%s", err.data());
 }
 
 // ---- a real (stand-in) library through cvl_open --------------------------------------------
@@ -801,7 +863,7 @@ static void test_fake_library(const char* path) {
     CHECK(cvl_open(&t, path, err.data(), err.size()), "%s", err.data());
     CHECK(t.label[0] == 0 && !cvl_is_terminal(&t) && !cvl_is_wgpu(&t), "label '%s'", t.label);
     CHECK(t.show_solid != nullptr && t.parse_colour != nullptr && t.set_text != nullptr && t.standard_in != nullptr &&
-          t.abi_version() == 0x10021u,
+          t.abi_version() == 0x10029u,
           "the table is not bound");
     CHECK(t.set_double_click_frames != nullptr && t.focus != nullptr && t.navigation != nullptr,
           "1.8's calls are not bound");
@@ -845,14 +907,26 @@ static void test_fake_library(const char* path) {
               t.viewport_clip_plane != nullptr && t.set_viewport_clip_mode != nullptr && t.viewport_clip_mode != nullptr,
           "1.32's clip-set calls are not bound");
     CHECK(t.set_textures != nullptr && t.textures != nullptr, "1.33's texture calls are not bound");
-    // A library older than the table (1.32: no textures) is refused before any call is
-    // bound, in Python's words.
+    CHECK(t.show_pmi != nullptr && t.hide_pmi != nullptr && t.pmi_at != nullptr && t.set_pmi_highlight != nullptr,
+          "1.35's PMI calls are not bound");
+    CHECK(t.show_nurbs != nullptr && t.show_profiles != nullptr, "1.36's show_nurbs and show_profiles are not bound");
+    CHECK(t.item_count != nullptr && t.items != nullptr && t.set_grid_style != nullptr,
+          "1.37's item_count, items and set_grid_style are not bound");
+    CHECK(t.show_instances != nullptr && t.set_instances != nullptr && t.instance_count != nullptr && t.set_look != nullptr &&
+              t.show_decal != nullptr,
+          "1.40's instances, set_look and show_decal are not bound");
+    CHECK(t.look_at != nullptr && t.looking_at != nullptr, "1.40's look_at and looking_at are not bound");
+    CHECK(t.set_material != nullptr && t.set_material_value != nullptr && t.set_material_texture != nullptr &&
+              t.set_samples != nullptr && t.samples != nullptr,
+          "1.41's materials and samples are not bound");
+    // A library older than the table (1.40: no set_material) is refused before any call is bound, in
+    // Python's words.
     static CvlTable old;
-    cvl_setenv("CVL_FAKE_ABI_MINOR", "32");
+    cvl_setenv("CVL_FAKE_ABI_MINOR", "40");
     int opened = cvl_open(&old, path, err.data(), err.size());
     cvl_setenv("CVL_FAKE_ABI_MINOR", nullptr);
-    CHECK(!opened, "a view library of ABI 1.32 was opened");
-    CHECK(std::string(err.data()) == std::string(path) + ": view ABI 1.32, this SDK needs 1.33 or a later 1.x", "%s",
+    CHECK(!opened, "a view library of ABI 1.40 was opened");
+    CHECK(std::string(err.data()) == std::string(path) + ": view ABI 1.40, this SDK needs 1.41 or a later 1.x", "%s",
           err.data());
     CHECK(old.library == nullptr && old.show_solid == nullptr, "a refused library filled the table");
     CHECK(std::strcmp(cvl_error(&t), "the view library failed") == 0, "NULL last_error: %s", cvl_error(&t));
@@ -945,14 +1019,15 @@ int main(int argc, char** argv) {
                   "CadaclysmViewAnimationBinding's fields moved");
     static_assert(CADACLYSM_VIEW_ALL_NODES == 0xFFFFFFFFu && CADACLYSM_VIEW_INPUT_EVENT_TIMELINE == 11,
                   "ALL_NODES or the timeline event kind moved");
-    // The clip plane as 1.32 reads and writes it: 120 bytes (1.31's 96, then the outline), no
+    // The clip plane as 1.40 reads and writes it: 128 bytes (1.31's 96, the outline, the cap alpha), no
     // padding; six slots; the modes; eight viewports with sets of their own.
-    static_assert(sizeof(CadaclysmViewClipPlane) == 120 && offsetof(CadaclysmViewClipPlane, point) == 8 &&
+    static_assert(sizeof(CadaclysmViewClipPlane) == 128 && offsetof(CadaclysmViewClipPlane, point) == 8 &&
                       offsetof(CadaclysmViewClipPlane, normal) == 32 && offsetof(CadaclysmViewClipPlane, cap_colour) == 56 &&
                       offsetof(CadaclysmViewClipPlane, hatch) == 68 && offsetof(CadaclysmViewClipPlane, hatch_colour) == 72 &&
                       offsetof(CadaclysmViewClipPlane, hatch_angle) == 84 && offsetof(CadaclysmViewClipPlane, hatch_width) == 92 &&
                       offsetof(CadaclysmViewClipPlane, outline) == 96 && offsetof(CadaclysmViewClipPlane, outline_colour) == 100 &&
-                      offsetof(CadaclysmViewClipPlane, outline_width) == 112 && offsetof(CadaclysmViewClipPlane, reserved) == 116,
+                      offsetof(CadaclysmViewClipPlane, outline_width) == 112 && offsetof(CadaclysmViewClipPlane, reserved) == 116 &&
+                      offsetof(CadaclysmViewClipPlane, cap_alpha) == 120 && offsetof(CadaclysmViewClipPlane, reserved_1_40) == 124,
                   "CadaclysmViewClipPlane's fields moved");
     static_assert(CADACLYSM_VIEW_CLIP_PLANES == 6, "the clip-plane slots are not six");
     static_assert(CADACLYSM_VIEW_CLIP_INTERSECTION == 0 && CADACLYSM_VIEW_CLIP_CUTAWAY == 1 &&
@@ -961,11 +1036,13 @@ int main(int argc, char** argv) {
 
     // The standard views, Python's VIEWS table.
     double az = 0, el = 0;
-    CHECK(cvl_standard_angles("iso", &az, &el) && az == -50.0 && el == 28.0, "iso %f %f", az, el);
-    CHECK(cvl_standard_angles("top", &az, &el) && az == -90.0 && el == 90.0, "top %f %f", az, el);
+    // Radians: iso is -50 and 28 degrees.
+    const double pi = 3.14159265358979323846, half = pi / 2;
+    CHECK(cvl_standard_angles("iso", &az, &el) && az == -50.0 * pi / 180.0 && el == 28.0 * pi / 180.0, "iso %f %f", az, el);
+    CHECK(cvl_standard_angles("top", &az, &el) && az == -half && el == half, "top %f %f", az, el);
     CHECK(!cvl_standard_angles("sideways", &az, &el), "sideways accepted");
 
-    // The camera's angles: an eye on -Y looks from the front (az -90, el 0); an eye straight
+    // The camera's angles, radians: an eye on -Y looks from the front (az -pi/2, el 0); an eye straight
     // above reads its azimuth off the up vector (Python's pole rule).
     CadaclysmViewCamera cam;
     std::memset(&cam, 0, sizeof cam);
@@ -973,24 +1050,24 @@ int main(int argc, char** argv) {
     cam.eye[1] = -10.0f;
     cam.up[2] = 1.0f;
     cvl_angles(&cam, 0, &az, &el);
-    CHECK(std::fabs(az + 90.0) < 1e-9 && std::fabs(el) < 1e-9, "front %f %f", az, el);
+    CHECK(std::fabs(az + half) < 1e-9 && std::fabs(el) < 1e-9, "front %f %f", az, el);
     std::memset(&cam, 0, sizeof cam);
     cam.eye[2] = 10.0f;
     cam.up[1] = 1.0f;
     cvl_angles(&cam, 0, &az, &el);
-    CHECK(std::fabs(az + 90.0) < 1e-9 && std::fabs(el - 90.0) < 1e-9, "top %f %f", az, el);
+    CHECK(std::fabs(az + half) < 1e-9 && std::fabs(el - half) < 1e-9, "top %f %f", az, el);
     // Y up (cadaclysm_view::camera::to_orbit): the eye on +Y is straight above, the eye on +Z
     // is the front (az -90).
     std::memset(&cam, 0, sizeof cam);
     cam.eye[1] = 10.0f;
     cam.up[2] = -1.0f;
     cvl_angles(&cam, 1, &az, &el);
-    CHECK(std::fabs(az + 90.0) < 1e-9 && std::fabs(el - 90.0) < 1e-9, "y-up top %f %f", az, el);
+    CHECK(std::fabs(az + half) < 1e-9 && std::fabs(el - half) < 1e-9, "y-up top %f %f", az, el);
     std::memset(&cam, 0, sizeof cam);
     cam.eye[2] = 10.0f;
     cam.up[1] = 1.0f;
     cvl_angles(&cam, 1, &az, &el);
-    CHECK(std::fabs(az + 90.0) < 1e-9 && std::fabs(el) < 1e-9, "y-up front %f %f", az, el);
+    CHECK(std::fabs(az + half) < 1e-9 && std::fabs(el) < 1e-9, "y-up front %f %f", az, el);
 
     // The PNG writer: signature, IHDR's size and type, and the IEND trailer.
     std::vector<std::uint8_t> rgba(3 * 2 * 4, 200);
@@ -1015,6 +1092,7 @@ int main(int argc, char** argv) {
     test_pick();
     test_snap();
     test_search(empty);
+    test_default_order(empty);
     test_png(empty);
     test_abi();
     // argv[2]: the stand-in library (CMake passes cadaclysm_view_loader_fake).

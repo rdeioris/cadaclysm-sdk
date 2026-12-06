@@ -378,6 +378,34 @@ func test_recognize_on_open():
 	fails(func(): CadaclysmScene.open_with(path, {"recognize_tolerance": -1}), "recognize_tolerance")
 	fails(func(): CadaclysmScene.open_with(path, {"recognize_tolerance": "x"}), "recognize_tolerance")
 
+func test_heal_on_open():
+	# unasked the box is still six NURBS planes; healed through a recognize step, it is analytic
+	var path := fixture(BOX_UNION_SPHERE)
+	if path == "":
+		return
+	var steps := '[{"op": "recognize", "tolerance": 1e-6}]'
+	for c in [[{"convention": "native"}, 6], [{"convention": "native", "heal": steps}, 0], [{"convention": "native", "heal": [{"op": "recognize", "tolerance": 1e-6}]}, 0]]:
+		var scene := CadaclysmScene.open_with(path, c[0])
+		ok(scene != null, Cadaclysm.last_error())
+		if scene == null:
+			return
+		var body: CadaclysmBrep = null
+		for n in scene.nodes:
+			if n.brep != null:
+				body = n.brep
+				break
+		ok(body != null, "a brep body")
+		var pair := body.recognize(1e-6)
+		var planes := 0
+		for f in pair["report"]["faces"]:
+			if f["kind"] == "plane":
+				planes += 1
+		eq(planes, c[1], "planes recognized with %s" % str(c[0]))
+		pair["body"].release()
+		scene.close()
+	fails(func(): CadaclysmScene.open_with(path, {"heal": '[{"op": "shine"}]'}), "heal: step 0: no operator `shine`")
+	fails(func(): CadaclysmScene.open_with(path, {"heal": 5}), "heal: ")
+
 func test_query():
 	var scene := native()
 	if scene == null:
@@ -1194,7 +1222,7 @@ func cube_scene() -> CadaclysmScene:
 # so 0.01 needs 16 and 0.05 keeps 8: 500 nodes against 340.
 func rounded_scene() -> CadaclysmScene:
 	var box := CadaclysmSolid.cuboid(20, 20, 10)
-	var vertical := box.edges.filter(func(e): return e.is_line and absf(e.direction.z) > 0.99)
+	var vertical := box.edge_rows.filter(func(e): return e.is_line and absf(e.direction.z) > 0.99)
 	var rounded := box.fillet(vertical, 4)
 	if rounded == null:
 		return null
@@ -1305,7 +1333,7 @@ func test_fem_a_node_with_no_brep_meshes_from_its_own_triangles():
 	eq(counts[0], 8)
 	eq(counts[1], 12)
 	fem_span_is(mesh.nodes, [0, 0, 0], [20, 20, 20], "fem")
-	ok(mesh.min_angle > 0 and mesh.min_angle <= 60, "fem: min_angle reads %s" % mesh.min_angle)
+	ok(mesh.min_angle > 0 and mesh.min_angle <= PI / 3 + 1e-12, "fem: min_angle reads %s" % mesh.min_angle)
 	ok(mesh.worst_triangle < counts[1], "fem: worst_triangle is not a triangle")
 	ok(mesh.longest_edge > 0, "fem: longest_edge is not positive")
 	fem_msh(mesh, "reader.msh", "fem")
@@ -1521,3 +1549,142 @@ func test_lightmap_uvs_arrive_when_asked_and_not_otherwise() -> void:
 	ok(count > 0, "a faced STEP comes back lit")
 	fails(func(): CadaclysmScene.open_with(path, {"lightmap_resolution": -1}), "lightmap_resolution")
 	fails(func(): CadaclysmScene.open_with(path, {"lightmap_resolution": 4294967296}), "lightmap_resolution")
+
+# A NIST PMI fixture: this checkout's steptools-fixtures/nist-pmi, else the main checkout's a
+# worktree's .git file leads to; "" (a skip) where neither has it.
+func nist(name: String) -> String:
+	var r := root()
+	if r == "":
+		return ""
+	var direct := r.path_join("steptools-fixtures/nist-pmi").path_join(name)
+	if FileAccess.file_exists(direct):
+		return direct
+	var git := FileAccess.get_file_as_string(r.path_join(".git"))
+	if not git.begins_with("gitdir:"):
+		return ""
+	var gitdir := git.trim_prefix("gitdir:").strip_edges()
+	if gitdir.is_relative_path():
+		gitdir = r.path_join(gitdir)
+	var common := FileAccess.get_file_as_string(gitdir.path_join("commondir")).strip_edges()
+	if common == "":
+		return ""
+	var main := gitdir.path_join(common).simplify_path().get_base_dir()
+	var path := main.path_join("steptools-fixtures/nist-pmi").path_join(name)
+	return path if FileAccess.file_exists(path) else ""
+
+# NIST CTC-02's saved views MBD_A..MBD_C, and CTC-03's one per-unit flatness: Python's
+# test_ctc_01_has_its_saved_view and test_a_per_unit_flatness_reads_its_unit.
+func test_pmi_saved_views_and_a_per_unit_tolerance():
+	var path := nist("nist_ctc_02_asme1_ap242-e2.stp")
+	if path == "":
+		return
+	var scene := CadaclysmScene.open_with(path, {"convention": "native"})
+	ok(scene != null, Cadaclysm.last_error())
+	if scene == null:
+		return
+	var views: Array = scene.pmi_views
+	eq(views.map(func(v): return v.name), ["MBD_A", "MBD_B", "MBD_C"])
+	if views.size() != 3:
+		return
+	var a: CadaclysmPmiView = views[0]
+	eq(a.index, 0)
+	near(a.direction.x, -0.654409268984157, 1e-6)
+	near(a.direction.y, 0.618304471791372, 1e-6)
+	near(a.direction.z, 0.435256348409089, 1e-6)
+	near(a.view_plane_distance, 1661.47497558594, 1e-6)
+	eq(a.perspective, false)
+	ok(a.window_width > 0 and a.window_height > 0, "a view window")
+	near(a.up.length(), 1.0, 1e-6)
+	near(a.direction.dot(a.up), 0.0, 1e-6)
+	var pmi: Array = scene.pmi
+	var shown: PackedInt64Array = views[2].items
+	var sorted := shown.duplicate()
+	sorted.sort()
+	eq(shown, sorted)
+	ok(Array(shown).map(func(i): return pmi[i].callout).has(char(0x23e5) + " 0.05"), "MBD_C shows the flatness 0.05")
+	ok(pmi.all(func(p): return is_nan(p.unit_size) and is_nan(p.unit_second_size) and p.unit_area == ""), "no per-unit item")
+	scene.close()
+	path = nist("nist_ctc_03_asme1_ap242-e2.stp")
+	if path == "":
+		return
+	scene = CadaclysmScene.open_with(path, {"convention": "native"})
+	var per: Array = scene.pmi.filter(func(p): return not is_nan(p.unit_size))
+	eq(per.map(func(p): return p.callout), [char(0x23e5) + " 0.127/6.35" + char(0xd7) + "6.35"])
+	if per.size() == 1:
+		eq(per[0].unit_area, "rectangular")
+		near(per[0].unit_size, 6.35, 1e-9)
+		near(per[0].unit_second_size, 6.35, 1e-9)
+	scene.close()
+
+# NIST FTC-11's section view MBD_B: one plane through the origin, normal +x. Python's
+# test_a_section_view_reads_its_plane.
+func test_pmi_a_section_view_reads_its_plane():
+	var path := nist("nist_ftc_11_asme1_ap242-e2.stp")
+	if path == "":
+		return
+	var scene := CadaclysmScene.open_with(path, {"convention": "native"})
+	ok(scene != null, Cadaclysm.last_error())
+	if scene == null:
+		return
+	var cutting: Array = scene.pmi_views.filter(func(v): return v.clip_planes.size() > 0)
+	eq(cutting.map(func(v): return v.name), ["MBD_B"])
+	if cutting.size() == 1:
+		eq(cutting[0].clip_planes.size(), 1)
+		var plane: Dictionary = cutting[0].clip_planes[0]
+		near(plane["point"].length(), 0.0, 1e-6)
+		near((plane["normal"] - Vector3(1, 0, 0)).length(), 0.0, 1e-6)
+	scene.close()
+
+# samples/pmi-block.stp, in its own axes and units: a 20 mm block whose bottom is B-rep face 0
+# and top face 1 -- datum A on the bottom, flatness 0.05 on the top drawn as one five-point
+# frame at z = 12, and the linear distance 20 +/-0.1 from the bottom (side 0) to the top
+# (side 1). The cube carries none.
+func test_pmi_reads_the_block_item_by_item():
+	var path := fixture("samples/pmi-block.stp")
+	if path == "":
+		return
+	var scene := CadaclysmScene.open_with(path, {"convention": "native"})
+	ok(scene != null, Cadaclysm.last_error())
+	if scene == null:
+		return
+	var pmi: Array = scene.pmi
+	eq(pmi.size(), 3)
+	if pmi.size() != 3:
+		return
+	var datum: CadaclysmPmi = pmi[0]
+	var flatness: CadaclysmPmi = pmi[1]
+	var distance: CadaclysmPmi = pmi[2]
+	eq(datum.targets.size(), 1)
+	var node: int = datum.targets[0][0]
+	ok(node < scene.node_count, "the targets' node is a node of the scene")
+	eq(datum.index, 0)
+	eq(datum.kind, "datum")
+	eq(datum.label, "A")
+	eq(datum.callout, "A")
+	eq(datum.type_name, "")
+	ok(is_nan(datum.value), "datum A has no value")
+	eq(datum.polylines.size(), 0)
+	eq(datum.targets, [[node, "face", 0, 0]])
+	eq(flatness.kind, "tolerance")
+	eq(flatness.type_name, "flatness")
+	eq(flatness.name, "Flatness.1")
+	near(flatness.value, 0.05, 1e-12)
+	eq(flatness.callout, "⏥ 0.05")
+	eq(flatness.modifiers.size(), 0)
+	eq(flatness.datums.size(), 0)
+	ok(is_nan(flatness.lower) and is_nan(flatness.upper), "a tolerance has no deviations")
+	eq(flatness.fit, "")
+	eq(flatness.targets, [[node, "face", 1, 0]])
+	eq(flatness.polylines.size(), 1)
+	eq(flatness.polylines[0], PackedVector3Array([Vector3(-10, -10, 12), Vector3(0, -10, 12), Vector3(0, -5, 12), Vector3(-10, -5, 12), Vector3(-10, -10, 12)]))
+	eq(distance.kind, "dimension")
+	eq(distance.type_name, "linear_distance")
+	near(distance.value, 20.0, 1e-12)
+	near(distance.lower, -0.1, 1e-12)
+	near(distance.upper, 0.1, 1e-12)
+	eq(distance.callout, "20 ±0.1")
+	eq(distance.targets, [[node, "face", 0, 0], [node, "face", 1, 1]])
+	var cube := CadaclysmScene.open(fixture("samples/cube.scad"))
+	if cube != null:
+		eq(cube.pmi.size(), 0)
+		eq(cube.pmi_views.size(), 0)

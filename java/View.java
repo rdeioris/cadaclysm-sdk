@@ -1,4 +1,5 @@
-// Drawing through cadaclysm_view.h: the terminal by default, the GPU window with
+// Drawing through cadaclysm_view.h: by default the GPU window on Windows (where its library is
+// found, else the terminal) and the terminal elsewhere (else the GPU window); the GPU window with
 // View.useWgpu(), a host's window with View.inWindow, or offscreen with View.offscreen.
 //
 //     View.useWgpu();
@@ -37,6 +38,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.OptionalLong;
 import java.util.WeakHashMap;
 import java.util.function.Predicate;
 import java.util.zip.CRC32;
@@ -47,6 +49,8 @@ public final class View implements AutoCloseable {
     /** What a view library refused, in its own words. */
     public static final class ViewException extends RuntimeException {
         private static final long serialVersionUID = 1L;
+        /** Where the search looked, when it found no library (the default's fallback); else null. */
+        transient String searched;
 
         public ViewException(String message) {
             super(message);
@@ -87,8 +91,23 @@ public final class View implements AutoCloseable {
      * ({@link #setViewportClipPlane}, {@link #clearViewportClipPlane}, {@link #viewportClipPlane},
      * {@link #setViewportClipMode}, {@link #viewportClipMode}).
      * 1.33: {@link #setTextures} and {@link #textures}.
+     * 1.34: {@code cadaclysm_view_image_of} (C only for now).
+     * 1.35: a read scene's PMI -- {@link Item#showPmi}, {@link Item#hidePmi}, {@link #pmiAt} and
+     * {@link Item#setPmiHighlight}.
+     * 1.36: {@link #showNurbs} and a pickable {@link #showProfiles} ({@link Pick#t()} the curve parameter at a hit).
+     * 1.37: {@link #itemCount}, {@link #items} and {@link #setGrid}.
+     * 1.38: no call (a camera animation). 1.39: the Android and UIKit window kinds.
+     * 1.40: instanced items, looks and decals -- {@link #showInstances}, {@link Item#setInstances},
+     * {@link Item#instanceCount}, {@link Item#setLook} (and showMesh's material and opacity) and {@link #showDecal}.
+     * 1.41: compiled materials and averaged stills -- {@link Item#setMaterial}, {@link Item#setMaterialValue},
+     * {@link Item#setMaterialTexture}, {@link #setSamples} and {@link #samples}.
      */
-    static final int ABI_MINOR = 33;
+    static final int ABI_MINOR = 41;
+    /**
+     * CADACLYSM_VIEW_PMI_NONE (UINT32_MAX, view ABI 1.35): no PMI item -- what clears a highlight, and what show_pmi
+     * and pmi_at answer for none.
+     */
+    public static final int PMI_NONE = -1;
     /** CADACLYSM_VIEW_NAVIGATION_FLY (ORBIT is 0). */
     static final int NAVIGATION_FLY = 1;
     static final int OPEN = 1;
@@ -111,6 +130,10 @@ public final class View implements AutoCloseable {
     /** A shown solid's material (CADACLYSM_VIEW_MATERIAL_*, 1.21). */
     static final Map<String, Integer> MATERIALS = Map.of("default", 0, "plastic", 1, "metal", 2, "matte", 3, "paint", 4,
             "brushed", 5, "glass", 6);
+    /** A decal's projection (CADACLYSM_VIEW_DECAL_PLANAR, _CYLINDRICAL, 1.40). */
+    static final Map<String, Integer> DECAL_PROJECTIONS = Map.of("planar", 0, "cylindrical", 1);
+    /** A decal's mode (CADACLYSM_VIEW_DECAL_OVERLAY, _REPLACE, 1.40). */
+    static final Map<String, Integer> DECAL_MODES = Map.of("overlay", 0, "replace", 1);
     /**
      * The CADACLYSM_VIEW_SNAP_* bits by the names setSnap takes and Snap.kind reports (1.22; 1.30 added "end",
      * "intersection", "point" and "alignment"); "all" is every one, "default" the library's default (all but END,
@@ -130,13 +153,14 @@ public final class View implements AutoCloseable {
     static final Map<String, Integer> GRIDS = Map.of("none", 0, "top", 1, "front", 2, "right", 3);
     static final Map<String, Integer> LOD_MOTION = Map.of("detailed", 0, "smooth", 1);
     static final Map<String, Integer> SURFACES = Map.of("exact", 0, "triangles", 1);
+    static final Map<String, Integer> GRID_FITS = Map.of("steady", 0, "follow", 1, "hold", 2);
     static final Map<String, Integer> LIGHTING = Map.of("headlight", 0, "studio", 1);
     static final int INPUT_CLOSE = 1;
     static final Map<String, Integer> POINTERS = Map.of("mouse", 0, "touch", 1, "pen", 2);
-    static final Map<String, double[]> VIEWS = Map.of(
-            "front", new double[]{-90, 0}, "back", new double[]{90, 0}, "left", new double[]{180, 0},
-            "right", new double[]{0, 0}, "top", new double[]{-90, 90}, "bottom", new double[]{-90, -90},
-            "iso", new double[]{-50, 28});
+    static final Map<String, double[]> VIEWS = Map.of(   // (azimuth, elevation), radians
+            "front", new double[]{-Math.PI / 2, 0}, "back", new double[]{Math.PI / 2, 0}, "left", new double[]{Math.PI, 0},
+            "right", new double[]{0, 0}, "top", new double[]{-Math.PI / 2, Math.PI / 2},
+            "bottom", new double[]{-Math.PI / 2, -Math.PI / 2}, "iso", new double[]{Math.toRadians(-50), Math.toRadians(28)});
     static final double ORBIT_PER_PIXEL = 0.01;
     static final double ZOOM_PER_STEP = 0.9;
 
@@ -177,7 +201,9 @@ public final class View implements AutoCloseable {
             ValueLayout.JAVA_INT.withName("overlay"),
             ValueLayout.JAVA_INT.withName("viewport_label"),
             ValueLayout.JAVA_INT.withName("segment"),
-            ValueLayout.JAVA_FLOAT.withName("distance_px"));
+            ValueLayout.JAVA_FLOAT.withName("distance_px"),
+            ValueLayout.JAVA_INT.withName("has_t"),
+            ValueLayout.JAVA_DOUBLE.withName("t"));
     /** CadaclysmViewEventPick: the pick inside an input event, CadaclysmViewPick as 1.26 laid the event out (40 bytes). */
     static final MemoryLayout EVENT_PICK = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("size"),
@@ -196,16 +222,24 @@ public final class View implements AutoCloseable {
             ValueLayout.JAVA_INT.withName("size"), ValueLayout.JAVA_FLOAT.withName("dash"), ValueLayout.JAVA_FLOAT.withName("gap"),
             ValueLayout.JAVA_FLOAT.withName("dim"), ValueLayout.JAVA_INT.withName("has_colour"),
             MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("colour"));
-    /** CadaclysmViewClipPlane (1.32): 120 bytes, no padding (1.31's 96 and the outline). */
+    /** CadaclysmViewClipPlane (1.40): 128 bytes, no padding (1.31's 96, 1.32's outline, 1.40's cap alpha). */
     static final StructLayout CLIP_PLANE = MemoryLayout.structLayout(
-            ValueLayout.JAVA_INT.withName("size"), ValueLayout.JAVA_INT.withName("cap"),
+            ValueLayout.JAVA_INT.withName("size"),
+            ValueLayout.JAVA_INT.withName("cap"),
             MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_DOUBLE).withName("point"),
             MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_DOUBLE).withName("normal"),
-            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("cap_colour"), ValueLayout.JAVA_INT.withName("hatch"),
-            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("hatch_colour"), ValueLayout.JAVA_FLOAT.withName("hatch_angle"),
-            ValueLayout.JAVA_FLOAT.withName("hatch_spacing"), ValueLayout.JAVA_FLOAT.withName("hatch_width"),
-            ValueLayout.JAVA_INT.withName("outline"), MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("outline_colour"),
-            ValueLayout.JAVA_FLOAT.withName("outline_width"), ValueLayout.JAVA_INT.withName("reserved"));
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("cap_colour"),
+            ValueLayout.JAVA_INT.withName("hatch"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("hatch_colour"),
+            ValueLayout.JAVA_FLOAT.withName("hatch_angle"),
+            ValueLayout.JAVA_FLOAT.withName("hatch_spacing"),
+            ValueLayout.JAVA_FLOAT.withName("hatch_width"),
+            ValueLayout.JAVA_INT.withName("outline"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("outline_colour"),
+            ValueLayout.JAVA_FLOAT.withName("outline_width"),
+            ValueLayout.JAVA_INT.withName("reserved"),
+            ValueLayout.JAVA_FLOAT.withName("cap_alpha"),
+            ValueLayout.JAVA_INT.withName("reserved_1_40"));
     /** The number of clip-plane slots (CADACLYSM_VIEW_CLIP_PLANES, 1.31). */
     public static final int CLIP_PLANES = 6;
     static final MemoryLayout SNAP_SETTINGS = MemoryLayout.structLayout(
@@ -267,28 +301,39 @@ public final class View implements AutoCloseable {
     /**
      * A clip plane (view ABI 1.31, {@link View#setClipPlane(int, ClipPlane)}): what lies on the side {@code normal}
      * points to is hidden. {@code cap} (3 numbers in 0..1, or null) fills the cut of every body; {@code hatch} (likewise,
-     * only with a cap) lines it at {@code hatchAngle} degrees from the plane's first axis, {@code hatchSpacing} apart in
+     * only with a cap) lines it at {@code hatchAngle} radians from the plane's first axis, {@code hatchSpacing} apart in
      * model units (0: automatic, a fiftieth of the scene's size), each {@code hatchWidth} points wide.
      * {@link View#clipPlane} answers the normal of unit length, and these defaults where there is no hatch. 1.32:
      * {@code outline} (3 numbers in 0..1, or null) draws the cut as a line {@code outlineWidth} points wide (0: 1; 1
-     * where there is no outline).
+     * where there is no outline). 1.40: {@code capAlpha} (0..1) the cap's opacity, below 1 a screen-door translucent
+     * cap, the cut body's inside showing through it; a cap of four numbers [r, g, b, a] gives it where capAlpha is 1.
+     * {@link View#clipPlane} answers three cap numbers and the opacity here (1 for an opaque cap or none).
      */
     public record ClipPlane(double[] point, double[] normal, float[] cap, float[] hatch, float hatchAngle, float hatchSpacing,
-            float hatchWidth, float[] outline, float outlineWidth) {
+            float hatchWidth, float[] outline, float outlineWidth, float capAlpha) {
+        /** A plane with an opaque cap (1.32's fields). */
+        public ClipPlane(double[] point, double[] normal, float[] cap, float[] hatch, float hatchAngle, float hatchSpacing,
+                float hatchWidth, float[] outline, float outlineWidth) {
+            this(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth, 1f);
+        }
         /** A plane with no outline (1.31's fields). */
         public ClipPlane(double[] point, double[] normal, float[] cap, float[] hatch, float hatchAngle, float hatchSpacing, float hatchWidth) {
             this(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, null, 1f);
         }
         /** This plane with the outline {@code outline} (or none, null), {@code outlineWidth} points wide. */
         public ClipPlane withOutline(float[] outline, float outlineWidth) {
-            return new ClipPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth);
+            return new ClipPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth, capAlpha);
+        }
+        /** This plane with the cap's opacity {@code capAlpha} (0..1, view ABI 1.40). */
+        public ClipPlane withCapAlpha(float capAlpha) {
+            return new ClipPlane(point, normal, cap, hatch, hatchAngle, hatchSpacing, hatchWidth, outline, outlineWidth, capAlpha);
         }
         /** A bare plane: no cap, no hatch. */
         public ClipPlane(double[] point, double[] normal) { this(point, normal, null, null); }
         /** A capped plane, no hatch. */
         public ClipPlane(double[] point, double[] normal, float[] cap) { this(point, normal, cap, null); }
-        /** A plane with a cap and a hatch at 45 degrees, spaced automatically, 1 point wide. */
-        public ClipPlane(double[] point, double[] normal, float[] cap, float[] hatch) { this(point, normal, cap, hatch, 45f, 0f, 1f); }
+        /** A plane with a cap and a hatch at π/4 (45 degrees), spaced automatically, 1 point wide. */
+        public ClipPlane(double[] point, double[] normal, float[] cap, float[] hatch) { this(point, normal, cap, hatch, (float) (Math.PI / 4), 0f, 1f); }
     }
 
     static final MemoryLayout VIEWPORT = MemoryLayout.structLayout(
@@ -315,6 +360,24 @@ public final class View implements AutoCloseable {
             MemoryLayout.paddingLayout(4),
             ValueLayout.JAVA_DOUBLE.withName("time_ms"),
             ValueLayout.JAVA_INT.withName("alt"),
+            MemoryLayout.paddingLayout(4));
+    static final MemoryLayout DECAL = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("size"),
+            MemoryLayout.paddingLayout(4),
+            ValueLayout.ADDRESS.withName("image"),
+            ValueLayout.JAVA_INT.withName("image_len"),
+            ValueLayout.JAVA_INT.withName("projection"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_DOUBLE).withName("centre"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_DOUBLE).withName("right"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_DOUBLE).withName("up"),
+            ValueLayout.JAVA_DOUBLE.withName("width"),
+            ValueLayout.JAVA_DOUBLE.withName("height"),
+            ValueLayout.JAVA_DOUBLE.withName("depth"),
+            ValueLayout.JAVA_INT.withName("mode"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("repeat"),
+            MemoryLayout.paddingLayout(4),
+            ValueLayout.ADDRESS.withName("faces"),
+            ValueLayout.JAVA_INT.withName("face_count"),
             MemoryLayout.paddingLayout(4));
     static final MemoryLayout MESH = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("size"),
@@ -414,7 +477,10 @@ public final class View implements AutoCloseable {
             ValueLayout.JAVA_FLOAT.withName("snap_locked_angle"),
             ValueLayout.JAVA_INT.withName("snap_guide_count"),
             ValueLayout.JAVA_INT.withName("pad1"),
-            MemoryLayout.sequenceLayout(12, ValueLayout.JAVA_DOUBLE).withName("snap_guides"));
+            MemoryLayout.sequenceLayout(12, ValueLayout.JAVA_DOUBLE).withName("snap_guides"),
+            ValueLayout.JAVA_INT.withName("pick_has_t"),
+            ValueLayout.JAVA_INT.withName("pad2"),
+            ValueLayout.JAVA_DOUBLE.withName("pick_t"));
     /** The CADACLYSM_VIEW_INPUT_EVENT_* kinds (1.26; TIMELINE 1.27). */
     static final int INPUT_EVENT_POINTER_DOWN = 1, INPUT_EVENT_POINTER_MOVE = 2, INPUT_EVENT_POINTER_UP = 3, INPUT_EVENT_WHEEL = 4,
             INPUT_EVENT_KEY_DOWN = 5, INPUT_EVENT_KEY_UP = 6, INPUT_EVENT_RESIZE = 7, INPUT_EVENT_PICK = 8, INPUT_EVENT_SNAP = 9,
@@ -539,10 +605,10 @@ public final class View implements AutoCloseable {
     public static final class Library {
         private final String name;
         private final String path;
-        MethodHandle lastError, create, destroy, pump, run, resize, needsDraw, draw, show, remove, setSurfaces,
+        MethodHandle lastError, create, destroy, pump, run, resize, needsDraw, draw, show, remove, itemCount, items, setGridStyle, setSurfaces,
                 surfaces, orbit, pan, zoom, frame, standard, setOrthographic, setLayer, setItemLayer, setUserLayer, setBackground, setNodeVisible,
                 setNodeColor, setNodeHighlight, setViewports, requestPick, requestPickIn, pickResult, frameNode, look,
-                dolly, input, showMesh, showLines, showPoints, showCurves, showImage, setColour, setXray, setOccluded, setFinish, setFaceColours,
+                dolly, input, showMesh, showLines, showPoints, showCurves, showNurbs, showProfiles, showImage, setColour, setXray, setOccluded, setFinish, setFaceColours,
                 setPlacement, showSolid, showSolidFaces, image, size, setLod, wakeMs, setNodeTransforms, parseColour, loadFont, showText,
                 setText, setDoubleClickFrames, focus, navigation, setLighting, lighting, setTextures, textures, setOccludedStyle, occludedStyle,
                 setLineColour, lineColour, setItemLineColour, showOverlay, showOverlayImage, moveOverlay, stats, nextEvent, closeWindow,
@@ -554,7 +620,9 @@ public final class View implements AutoCloseable {
                 setLineStyle, setPointStyle, setPointStates, setPointStateColours, setViewportLabel, setViewportBorder, setOnTop,
                 setLines, setCurves, setPoints, setMeshPositions, showGlyphs, setPickAperture, pickRect, setSnapPoints, setSnapBase,
                 setClipPlane, clipPlane, setClipMode, clipMode, setViewportClipPlane, viewportClipPlane, setViewportClipMode,
-                viewportClipMode;
+                viewportClipMode, showPmi, hidePmi, pmiAt, setPmiHighlight, showInstances, setInstances, instanceCount, setLook,
+                showDecal, lookAt, lookingAt,
+                setMaterial, setMaterialValue, setMaterialTexture, setSamples, samples;
 
         @SuppressWarnings("restricted") // libraryLookup: the view library chosen.
         Library(Path file) {
@@ -584,6 +652,9 @@ public final class View implements AutoCloseable {
             draw = bind(linker, lib, "cadaclysm_view_draw", FunctionDescriptor.of(B, A));
             show = bind(linker, lib, "cadaclysm_view_show", FunctionDescriptor.of(I, A, A));
             remove = bind(linker, lib, "cadaclysm_view_remove", FunctionDescriptor.of(B, A, I));
+            itemCount = bind(linker, lib, "cadaclysm_view_item_count", FunctionDescriptor.of(I, A));
+            items = bind(linker, lib, "cadaclysm_view_items", FunctionDescriptor.of(I, A, A, I));
+            setGridStyle = bind(linker, lib, "cadaclysm_view_set_grid_style", FunctionDescriptor.of(B, A, I, D, D, I));
             setSurfaces = bind(linker, lib, "cadaclysm_view_set_surfaces", FunctionDescriptor.of(B, A, I));
             surfaces = bind(linker, lib, "cadaclysm_view_surfaces", FunctionDescriptor.of(I, A));
             orbit = bind(linker, lib, "cadaclysm_view_orbit", FunctionDescriptor.ofVoid(A, F, F));
@@ -613,6 +684,8 @@ public final class View implements AutoCloseable {
             showLines = bind(linker, lib, "cadaclysm_view_show_lines", FunctionDescriptor.of(I, A, A, I, A));
             showPoints = bind(linker, lib, "cadaclysm_view_show_points", FunctionDescriptor.of(I, A, A, I, A, F));
             showCurves = bind(linker, lib, "cadaclysm_view_show_curves", FunctionDescriptor.of(I, A, A, I, A));
+            showNurbs = bind(linker, lib, "cadaclysm_view_show_nurbs", FunctionDescriptor.of(I, A, A, A, I, A, A, A));
+            showProfiles = bind(linker, lib, "cadaclysm_view_show_profiles", FunctionDescriptor.of(I, A, A, I, A, A, I, A));
             showImage = bind(linker, lib, "cadaclysm_view_show_image", FunctionDescriptor.of(I, A, A));
             setColour = bind(linker, lib, "cadaclysm_view_set_colour", FunctionDescriptor.of(B, A, I, A));
             setXray = bind(linker, lib, "cadaclysm_view_set_xray", FunctionDescriptor.of(B, A, I, B));
@@ -662,6 +735,23 @@ public final class View implements AutoCloseable {
             lighting = bind(linker, lib, "cadaclysm_view_lighting", FunctionDescriptor.of(I, A));
             setTextures = bind(linker, lib, "cadaclysm_view_set_textures", FunctionDescriptor.of(B, A, B));
             textures = bind(linker, lib, "cadaclysm_view_textures", FunctionDescriptor.of(B, A));
+            // 1.35: a read scene's PMI.
+            showPmi = bind(linker, lib, "cadaclysm_view_show_pmi", FunctionDescriptor.of(I, A, I, A));
+            hidePmi = bind(linker, lib, "cadaclysm_view_hide_pmi", FunctionDescriptor.of(B, A, I));
+            pmiAt = bind(linker, lib, "cadaclysm_view_pmi_at", FunctionDescriptor.of(I, A, I, I, A));
+            setPmiHighlight = bind(linker, lib, "cadaclysm_view_set_pmi_highlight", FunctionDescriptor.of(B, A, I, I, A));
+            // 1.40: instanced items, looks and decals.
+            showInstances = bind(linker, lib, "cadaclysm_view_show_instances", FunctionDescriptor.of(I, A, I, A, I, A));
+            setInstances = bind(linker, lib, "cadaclysm_view_set_instances", FunctionDescriptor.of(B, A, I, A, I, A));
+            instanceCount = bind(linker, lib, "cadaclysm_view_instance_count", FunctionDescriptor.of(L, A, I));
+            setLook = bind(linker, lib, "cadaclysm_view_set_look", FunctionDescriptor.of(B, A, I, I, F));
+            showDecal = bind(linker, lib, "cadaclysm_view_show_decal", FunctionDescriptor.of(I, A, I, A));
+            // 1.41: compiled materials and averaged stills.
+            setMaterial = bind(linker, lib, "cadaclysm_view_set_material", FunctionDescriptor.of(B, A, I, A, A, A));
+            setMaterialValue = bind(linker, lib, "cadaclysm_view_set_material_value", FunctionDescriptor.of(B, A, I, A, A, I));
+            setMaterialTexture = bind(linker, lib, "cadaclysm_view_set_material_texture", FunctionDescriptor.of(B, A, I, A, A, L));
+            setSamples = bind(linker, lib, "cadaclysm_view_set_samples", FunctionDescriptor.of(B, A, I));
+            samples = bind(linker, lib, "cadaclysm_view_samples", FunctionDescriptor.of(I, A));
             setOccludedStyle = bind(linker, lib, "cadaclysm_view_set_occluded_style", FunctionDescriptor.of(B, A, A));
             occludedStyle = bind(linker, lib, "cadaclysm_view_occluded_style", FunctionDescriptor.of(B, A, A));
             setLineColour = bind(linker, lib, "cadaclysm_view_set_line_colour", FunctionDescriptor.of(B, A, I, A, I));
@@ -692,6 +782,9 @@ public final class View implements AutoCloseable {
             setViewportCamera = bind(linker, lib, "cadaclysm_view_set_viewport_camera", FunctionDescriptor.of(B, A, I, A));
             setViewportRects = bind(linker, lib, "cadaclysm_view_set_viewport_rects", FunctionDescriptor.of(B, A, A, I));
             aim = bind(linker, lib, "cadaclysm_view_aim", FunctionDescriptor.of(B, A, I, A, A));
+            // 1.40: the camera at an eye looking at a target, and read back so.
+            lookAt = bind(linker, lib, "cadaclysm_view_look_at", FunctionDescriptor.of(B, A, I, A, A, A));
+            lookingAt = bind(linker, lib, "cadaclysm_view_looking_at", FunctionDescriptor.of(B, A, I, A, A, A));
             setPivot = bind(linker, lib, "cadaclysm_view_set_pivot", FunctionDescriptor.of(B, A, I, A));
             setTap = bind(linker, lib, "cadaclysm_view_set_tap", FunctionDescriptor.of(B, A, F, D));
             orbitIn = bind(linker, lib, "cadaclysm_view_orbit_in", FunctionDescriptor.ofVoid(A, I, F, F));
@@ -810,14 +903,44 @@ public final class View implements AutoCloseable {
         }
         for (Path candidate : searched) if (Files.exists(candidate)) return candidate;
         String where = String.join(", ", searched.stream().map(Path::toString).toList());
-        throw new ViewException(terminal
+        ViewException missing = new ViewException(terminal
             ? "no view library: the terminal library was not found (searched: " + where + ") "
                 + "-- reinstall cadaclysm, set CADACLYSM_TERMINAL_LIBRARY to the library, or set CADACLYSM_VIEW"
             : "no view library: " + name + " was not found (searched: " + where + ") "
                 + "-- reinstall cadaclysm, set " + variable + " to it, or View.useTerminal()");
+        missing.searched = where;   // not found by the search: the default may fall back
+        throw missing;
     }
 
-    /** Draw with the terminal library (the default) from now on. */
+    /**
+     * The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: on Windows the GPU
+     * window library where it is found, else the terminal; elsewhere the terminal, else the GPU window
+     * library. Only a library the search did not find falls back: CADACLYSM_VIEW_LIBRARY or
+     * CADACLYSM_TERMINAL_LIBRARY naming nothing is its own error. {@code windows} and {@code find}
+     * ("terminal" or "wgpu" to its path) stand in for the platform and {@link #find(String, String)} (tests).
+     */
+    static Path findDefault(boolean windows, java.util.function.Function<String, Path> find) {
+        List<String> searched = new ArrayList<>();
+        for (String which : windows ? List.of("wgpu", "terminal") : List.of("terminal", "wgpu")) {
+            try {
+                return find.apply(which);
+            } catch (ViewException e) {
+                if (e.searched == null) throw e;
+                searched.add(e.searched);
+            }
+        }
+        throw new ViewException("no view library: neither " + fileName("cadaclysm" + "_view")
+            + " nor the terminal library was found (searched: " + String.join("; ", searched) + ") "
+            + "-- reinstall cadaclysm, set CADACLYSM_VIEW_LIBRARY or CADACLYSM_TERMINAL_LIBRARY to a library, "
+            + "or set CADACLYSM_VIEW");
+    }
+
+    private static Path findDefault() {
+        return findDefault(System.getProperty("os.name", "").toLowerCase().contains("win"), which -> "wgpu".equals(which)
+            ? find("cadaclysm" + "_view", "CADACLYSM_VIEW_LIBRARY") : find("cadaclysm" + "_terminal", "CADACLYSM_TERMINAL_LIBRARY"));
+    }
+
+    /** Draw with the terminal library (the default off Windows) from now on. */
     public static synchronized Library useTerminal() {
         return current = new Library(find("cadaclysm" + "_terminal", "CADACLYSM_TERMINAL_LIBRARY"));
     }
@@ -856,12 +979,16 @@ public final class View implements AutoCloseable {
         return current = new Library(Path.of(path));
     }
 
-    /** The library in use: the last use*(), else CADACLYSM_VIEW (terminal, wgpu or a path), else the terminal. */
+    /**
+     * The library in use: the last use*(), else CADACLYSM_VIEW (terminal, wgpu or a path), else on Windows the GPU
+     * window library where it is found, else the terminal; elsewhere the terminal, else the GPU window library.
+     */
     public static synchronized Library current() {
         if (current != null) return current;
         String chosen = System.getenv("CADACLYSM_VIEW");
         if ("wgpu".equals(chosen)) return useWgpu();
-        if (chosen == null || chosen.isEmpty() || "terminal".equals(chosen)) return useTerminal();
+        if ("terminal".equals(chosen)) return useTerminal();
+        if (chosen == null || chosen.isEmpty()) return current = new Library(findDefault());
         return use(chosen);
     }
 
@@ -905,7 +1032,9 @@ public final class View implements AutoCloseable {
 
         /** front, back, left, right, top, bottom or iso; null is the default, iso (Python's view=None). */
         public ShowOptions view(String value) { view = value == null ? "iso" : value; return this; }
+        /** Radians about the up axis from +X (-π/2 looks from -Y, the front), overriding the view's. */
         public ShowOptions azimuth(double value) { azimuth = value; return this; }
+        /** Radians above the horizon, overriding the view's. */
         public ShowOptions elevation(double value) { elevation = value; return this; }
         public ShowOptions zoom(double value) { zoom = value; return this; }
         public ShowOptions up(String value) { up = value; return this; }
@@ -948,6 +1077,43 @@ public final class View implements AutoCloseable {
         public float[] up;
     }
 
+    /**
+     * An image laid on an item's faces by {@link View#showDecal(Item, byte[], DecalOptions)} (view ABI 1.40), in the
+     * item's own coordinates (before its placement). {@link #projection} "planar" -- straight along right x up onto the
+     * faces looking towards it; {@link #centre} the image's centre, {@link #right} its x, {@link #up} its y (made square
+     * to right) -- or "cylindrical": wrapped round the axis through centre, {@link #right} the axis (the image's y along
+     * it, {@link #axis}) and {@link #up} from the axis towards the image's centre ({@link #towards}). {@link #width} and
+     * {@link #height} in model units (cylindrical: the width is the arc length at the surface); a planar {@link #depth}
+     * keeps it to the surface within depth / 2 of its plane (0: any). {@link #mode} "overlay" (printed over the faces, by
+     * its alpha) or "replace" (in place of the triangles it covers, the image repeating, a texel under half alpha a
+     * hole). {@link #repeat}: how often the image repeats across and up. {@link #faces}: the face numbers (as a pick
+     * answers) that take it; null, every face.
+     */
+    public static final class DecalOptions {
+        public String projection = "planar";
+        public double[] centre = new double[3];
+        public double[] right;
+        public double[] up;
+        public double width;
+        public double height;
+        public double depth;
+        public String mode = "overlay";
+        public float[] repeat = {1f, 1f};
+        public int[] faces;
+
+        /** Cylindrical: the axis -- {@link #right} by another name. */
+        public DecalOptions axis(double... axis) {
+            right = axis;
+            return this;
+        }
+
+        /** Cylindrical: from the axis towards the image's centre -- {@link #up} by another name. */
+        public DecalOptions towards(double... towards) {
+            up = towards;
+            return this;
+        }
+    }
+
     /** A host's window: a {@code WINDOW_*} kind, the handle, an Xlib/XCB id, the display, its size in physical pixels. */
     public record Window(int kind, long window, long windowId, long display, int width, int height) {
     }
@@ -971,7 +1137,7 @@ public final class View implements AutoCloseable {
         }
     }
 
-    /** A CAM tool: {@code shape} is flat, ball, drill, vbit or bullnose; the flute length, a V-bit's angle and a bull-nose's corner radius are 0 where they mean nothing. */
+    /** A CAM tool: {@code shape} is flat, ball, drill, vbit or bullnose; the flute length, a V-bit's included angle (radians) and a bull-nose's corner radius are 0 where they mean nothing. */
     public record MachiningTool(int number, String shape, double diameter, double fluteLength, double angle, double cornerRadius) {
     }
 
@@ -1091,23 +1257,30 @@ public final class View implements AutoCloseable {
      * {@code viewportLabel} (1.28) the viewport whose label was under the pixel, else -1 (none);
      * {@code segment} (1.30) a lines item's segment, a curves item's Bezier, a kernel solid's or read scene's kernel
      * edge index -- null for a face, a point, a glyph, a label or an overlay; {@code distancePx}, how far the cursor
-     * was from the wire (0 for a face).
+     * was from the wire (0 for a face); {@code t} (1.36) the curve parameter at the hit on a {@link #showNurbs} item,
+     * else null.
      */
     public record Pick(int item, int node, int face, int clicks, float[] point, boolean overlay, int viewportLabel,
-                       Integer segment, float distancePx) {
+                       Integer segment, float distancePx, Double t) {
         /** A pick of the scene: no overlay, no viewport label, no segment. */
         public Pick(int item, int node, int face, int clicks, float[] point) {
-            this(item, node, face, clicks, point, false, -1, null, 0f);
+            this(item, node, face, clicks, point, false, -1, null, 0f, null);
         }
 
         /** A pick with no viewport label and no segment. */
         public Pick(int item, int node, int face, int clicks, float[] point, boolean overlay) {
-            this(item, node, face, clicks, point, overlay, -1, null, 0f);
+            this(item, node, face, clicks, point, overlay, -1, null, 0f, null);
         }
 
         /** A pick with no segment. */
         public Pick(int item, int node, int face, int clicks, float[] point, boolean overlay, int viewportLabel) {
-            this(item, node, face, clicks, point, overlay, viewportLabel, null, 0f);
+            this(item, node, face, clicks, point, overlay, viewportLabel, null, 0f, null);
+        }
+
+        /** A pick with no curve parameter. */
+        public Pick(int item, int node, int face, int clicks, float[] point, boolean overlay, int viewportLabel,
+                    Integer segment, float distancePx) {
+            this(item, node, face, clicks, point, overlay, viewportLabel, segment, distancePx, null);
         }
     }
 
@@ -1204,31 +1377,36 @@ public final class View implements AutoCloseable {
     /** A CadaclysmViewPick as the answer: null for no item; the point only where has_point is set (Python's _pick_dict). */
     static Pick pickOf(MemorySegment raw) {
         return pickOf(raw, raw.get(ValueLayout.JAVA_INT, off(PICK, "viewport_label")), raw.get(ValueLayout.JAVA_INT, off(PICK, "segment")),
-                raw.get(ValueLayout.JAVA_FLOAT, off(PICK, "distance_px")));
+                raw.get(ValueLayout.JAVA_FLOAT, off(PICK, "distance_px")), tOf(raw, off(PICK, "has_t"), off(PICK, "t")));
+    }
+
+    /** The curve parameter a pick carries: {@code t} where the {@code has_t} flag at {@code hasAt} is set, else null. */
+    static Double tOf(MemorySegment raw, long hasAt, long tAt) {
+        return raw.get(ValueLayout.JAVA_INT, hasAt) != 0 ? raw.get(ValueLayout.JAVA_DOUBLE, tAt) : null;
     }
 
     /**
      * As {@link #pickOf(MemorySegment)} for a pick whose label, segment and distance lie elsewhere (the event's 40-byte
      * pick: its tail carries them).
      */
-    static Pick pickOf(MemorySegment raw, int viewportLabel, int segment, float distancePx) {
+    static Pick pickOf(MemorySegment raw, int viewportLabel, int segment, float distancePx, Double t) {
         return raw.get(ValueLayout.JAVA_INT, off(PICK, "item")) == 0 && viewportLabel < 0 ? null
-                : answerOf(raw, viewportLabel, segment, distancePx);
+                : answerOf(raw, viewportLabel, segment, distancePx, t);
     }
 
     /** A CadaclysmViewPick as it was answered, item 0 (nothing hit) included. */
     static Pick answerOf(MemorySegment raw) {
         return answerOf(raw, raw.get(ValueLayout.JAVA_INT, off(PICK, "viewport_label")), raw.get(ValueLayout.JAVA_INT, off(PICK, "segment")),
-                raw.get(ValueLayout.JAVA_FLOAT, off(PICK, "distance_px")));
+                raw.get(ValueLayout.JAVA_FLOAT, off(PICK, "distance_px")), tOf(raw, off(PICK, "has_t"), off(PICK, "t")));
     }
 
-    static Pick answerOf(MemorySegment raw, int viewportLabel, int segment, float distancePx) {
+    static Pick answerOf(MemorySegment raw, int viewportLabel, int segment, float distancePx, Double t) {
         float[] point = raw.get(ValueLayout.JAVA_INT, off(PICK, "has_point")) != 0
                 ? raw.asSlice(off(PICK, "point"), 12).toArray(ValueLayout.JAVA_FLOAT) : null;
         return new Pick(raw.get(ValueLayout.JAVA_INT, off(PICK, "item")), raw.get(ValueLayout.JAVA_INT, off(PICK, "node")),
                 raw.get(ValueLayout.JAVA_INT, off(PICK, "face")), raw.get(ValueLayout.JAVA_INT, off(PICK, "clicks")), point,
                 raw.get(ValueLayout.JAVA_INT, off(PICK, "overlay")) != 0, viewportLabel, segment == SNAP_NO_EDGE ? null : segment,
-                distancePx);
+                distancePx, t);
     }
 
     /**
@@ -1241,7 +1419,7 @@ public final class View implements AutoCloseable {
      * hover, 1 for a click's snap, 2 for a double click's. 1.30: the kinds "end", "intersection", "point" and
      * "alignment" too; {@code edge} is a lines item's segment, a curves item's Bezier or a kernel solid's kernel edge
      * index; {@code label}, the point's label for a "point" snap, else the kind's name; {@code lockedAngle}, the angle
-     * in degrees where the lock ({@link #setSnapBase}) turned the point, else null; and {@code guides}, the 0-2 guides
+     * in radians (0..2π) where the lock ({@link #setSnapBase}) turned the point, else null; and {@code guides}, the 0-2 guides
      * drawn (an alignment's, or the lock's ray).
      */
     public record Snap(String kind, double[] point, int item, int node, int face, Integer edge, float[] tangent,
@@ -1543,7 +1721,7 @@ public final class View implements AutoCloseable {
 
     // -- showing
 
-    /** A Blacksmith.Solid, a Cad.Scene or a Cad.Node, by handle. */
+    /** A Blacksmith.Solid, a Blacksmith.Profile, a Cad.Scene or a Cad.Node, by handle. */
     public Item show(Object obj) {
         return show(obj, (float[]) null, 0.05);
     }
@@ -1555,9 +1733,15 @@ public final class View implements AutoCloseable {
 
     public Item show(Object obj, float[] rgb, double tolerance) {
         if (obj instanceof Blacksmith.Solid solid) return showSolid(solid, tolerance, rgb);
+        if (obj instanceof Blacksmith.Profile profile) return showProfiles(profile, rgb);
+        if (obj instanceof Blacksmith.NurbsCurve curve) return showNurbs(curve, rgb);
+        if (obj instanceof java.util.List<?> list && !list.isEmpty() && list.stream().allMatch(e -> e instanceof Blacksmith.NurbsCurve)) {
+            @SuppressWarnings("unchecked") java.util.List<Blacksmith.NurbsCurve> curves = (java.util.List<Blacksmith.NurbsCurve>) list;
+            return showNurbs(curves, rgb);
+        }
         if (obj instanceof Cad.Scene scene) return showScene(scene);
         if (obj instanceof Cad.Node node) return showNode(node);
-        throw new ViewException("show: a Blacksmith.Solid, Cad.Scene or Cad.Node, not " + obj);
+        throw new ViewException("show: a Blacksmith.Solid, Blacksmith.Profile, Blacksmith.NurbsCurve, Cad.Scene or Cad.Node, not " + obj);
     }
 
     public Item showSolid(Blacksmith.Solid solid) {
@@ -1586,10 +1770,7 @@ public final class View implements AutoCloseable {
      */
     public Item showSolid(Blacksmith.Solid solid, double tolerance, float[] rgb, String material, Float opacity, int[] faces) {
         exact(rgb, 3, "showSolid rgb");
-        Integer m = material == null ? Integer.valueOf(0) : MATERIALS.get(material);
-        if (m == null) {
-            throw new ViewException("material: '" + material + "' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'");
-        }
+        int m = material == null ? 0 : materialOf(material);
         boolean plain = material == null && opacity == null && faces == null;
         MemorySegment p = live(c(plain ? "show_solid" : "show_solid_faces"));
         try (Arena arena = Arena.ofConfined()) {
@@ -1638,6 +1819,43 @@ public final class View implements AutoCloseable {
         return showMesh(positions, indices, normals, edges, lib.colour(rgb));
     }
 
+    /** A material's CADACLYSM_VIEW_MATERIAL_* number, or a ViewException naming the seven. */
+    static int materialOf(String material) {
+        Integer m = material == null ? null : MATERIALS.get(material);
+        if (m == null) {
+            throw new ViewException("material: '" + material + "' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'");
+        }
+        return m;
+    }
+
+    /** {@link #showMesh(float[], int[], float[], float[], float[], String, Float)} with the colour as text. */
+    public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, String rgb, String material, Float opacity) {
+        return showMesh(positions, indices, normals, edges, lib.colour(rgb), material, opacity);
+    }
+
+    /**
+     * {@link #showMesh(float[], int[], float[], float[], float[])} shaded (view ABI 1.40): {@code material} "default",
+     * "plastic", "metal", "matte", "paint", "brushed" or "glass" and {@code opacity} 0..1 -- either non-null,
+     * {@link Item#setLook(String, float)} right after the show (null material: "default", null opacity: 1); a refusal
+     * there removes the item and is thrown. Another material name is refused before anything is shown.
+     */
+    public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, float[] rgb, String material, Float opacity) {
+        if (material != null) materialOf(material);
+        Item item = showMesh(positions, indices, normals, edges, rgb);
+        if (material == null && opacity == null) return item;
+        try {
+            item.setLook(material == null ? "default" : material, opacity == null ? 1f : opacity);
+        } catch (ViewException e) {
+            try {
+                item.remove();
+            } catch (ViewException ignored) {
+                // the look's refusal is the one to report
+            }
+            throw e;
+        }
+        return item;
+    }
+
     /** Three floats a vertex, three indices a triangle; normals (one a position) and edges (six floats a segment) may be null. */
     public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, float[] rgb) {
         if (positions == null || indices == null) throw new ViewException("showMesh: positions and indices are required");
@@ -1661,6 +1879,116 @@ public final class View implements AutoCloseable {
             m.set(ValueLayout.JAVA_INT, off(MESH, "edge_count"), edges == null ? 0 : edges.length / 6);
             m.set(ValueLayout.ADDRESS, off(MESH, "rgb"), floats(arena, rgb));
             return item(call(() -> (int) lib.showMesh.invoke(p, m)), null, "showMesh");
+        }
+    }
+
+    /** Placements (16 doubles each) flattened, checked: what the instance calls read. */
+    static double[] placementsOf(List<double[]> placements) {
+        if (placements == null) throw new ViewException("instances: the placements, not null");
+        double[] flat = new double[16 * placements.size()];
+        for (int k = 0; k < placements.size(); k++) {
+            double[] m = placements.get(k);
+            if (m == null) throw new ViewException("placement " + k + ": 16 numbers, not null");
+            exact(m, 16, "placement " + k);
+            System.arraycopy(m, 0, flat, 16 * k, 16);
+        }
+        return flat;
+    }
+
+    /** Colours, three floats an instance, a negative first one where an instance has none of its own; null for none. */
+    static float[] instanceColoursOf(List<float[]> colours, int count) {
+        if (colours == null) return null;
+        if (colours.size() != count) {
+            throw new ViewException(colours.size() + " colours for " + count + " placements: one an instance, or none");
+        }
+        float[] rgb = new float[3 * count];
+        for (int k = 0; k < count; k++) {
+            float[] c = exact(colours.get(k), 3, "instance " + k + " colour");
+            if (c == null) {
+                rgb[3 * k] = -1f;
+            } else {
+                System.arraycopy(c, 0, rgb, 3 * k, 3);
+            }
+        }
+        return rgb;
+    }
+
+    /** {@link #showInstances(Item, List, List)} with no colours of the instances' own. */
+    public Item showInstances(Item source, List<double[]> placements) {
+        return showInstances(source.id(), placements, null);
+    }
+
+    /**
+     * Item {@code source}'s triangles drawn at each placement as one new item, uploaded once (view ABI 1.40). A
+     * placement is sixteen doubles, a column-major 4x4, world from the source's own coordinates (the source's placement
+     * is not applied: the identity draws an instance where the source was shown). {@code colours}: null, or one an
+     * instance -- three numbers in 0..1, or null for none of its own (the item's colour, {@link Item#setColour(float[])},
+     * else the source's). The source's material and opacity are the instances' ({@link Item#setLook(String, float)}).
+     * The new item draws triangles only; the source stays shown -- hide or remove it if only the instances should draw.
+     * The library refuses a source with no triangles (an overlay, an image, a text, points, an instanced item), a
+     * placement not finite or not invertible, and (the terminal and the render view library) instances at all.
+     */
+    public Item showInstances(Item source, List<double[]> placements, List<float[]> colours) {
+        return showInstances(source.id(), placements, colours);
+    }
+
+    /** {@link #showInstances(Item, List, List)} by the source's id. */
+    public Item showInstances(int source, List<double[]> placements, List<float[]> colours) {
+        double[] flat = placementsOf(placements);
+        float[] rgb = instanceColoursOf(colours, placements.size());
+        int n = placements.size();
+        MemorySegment p = live(c("show_instances"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment m = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, flat.length == 0 ? new double[1] : flat);
+            MemorySegment c = floats(arena, rgb);
+            return item(call(() -> (int) lib.showInstances.invoke(p, source, m, n, c)), null, "showInstances");
+        }
+    }
+
+    /**
+     * {@code image} -- the bytes of a PNG, JPEG, WebP or KTX2 file -- laid on item {@code target}'s faces as a new item
+     * (view ABI 1.40; see {@link DecalOptions}), in the target's material: it takes the target's placement, visibility
+     * and layer, and goes when the target goes. A projection or mode name other than DecalOptions' is refused before the
+     * call; the library refuses a target with no surface, an empty or unreadable image, a size or axis that makes no
+     * rectangle, nothing of the target under it, and (the terminal and the render view library) decals at all.
+     */
+    public Item showDecal(Item target, byte[] image, DecalOptions options) {
+        return showDecal(target.id(), image, options);
+    }
+
+    /** {@link #showDecal(Item, byte[], DecalOptions)} by the target's id. */
+    public Item showDecal(int target, byte[] image, DecalOptions options) {
+        if (image == null) throw new ViewException("showDecal: the image's bytes, not null");
+        if (options == null) throw new ViewException("showDecal: the options, not null");
+        Integer projection = options.projection == null ? null : DECAL_PROJECTIONS.get(options.projection);
+        if (projection == null) throw new ViewException("projection: '" + options.projection + "' is not 'planar' or 'cylindrical'");
+        Integer mode = options.mode == null ? null : DECAL_MODES.get(options.mode);
+        if (mode == null) throw new ViewException("mode: '" + options.mode + "' is not 'overlay' or 'replace'");
+        double[] centre = exact(options.centre, 3, "decal centre");
+        double[] right = exact(options.right, 3, "decal right");
+        double[] up = exact(options.up, 3, "decal up");
+        if (centre == null || right == null || up == null) throw new ViewException("showDecal: centre, right and up are required");
+        float[] repeat = options.repeat == null ? new float[]{1f, 1f} : exact(options.repeat, 2, "decal repeat");
+        MemorySegment p = live(c("show_decal"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment d = arena.allocate(DECAL);
+            d.set(ValueLayout.JAVA_INT, off(DECAL, "size"), (int) DECAL.byteSize());
+            d.set(ValueLayout.ADDRESS, off(DECAL, "image"), arena.allocateFrom(ValueLayout.JAVA_BYTE, image.length == 0 ? new byte[1] : image));
+            d.set(ValueLayout.JAVA_INT, off(DECAL, "image_len"), image.length);
+            d.set(ValueLayout.JAVA_INT, off(DECAL, "projection"), projection);
+            MemorySegment.copy(centre, 0, d, ValueLayout.JAVA_DOUBLE, off(DECAL, "centre"), 3);
+            MemorySegment.copy(right, 0, d, ValueLayout.JAVA_DOUBLE, off(DECAL, "right"), 3);
+            MemorySegment.copy(up, 0, d, ValueLayout.JAVA_DOUBLE, off(DECAL, "up"), 3);
+            d.set(ValueLayout.JAVA_DOUBLE, off(DECAL, "width"), options.width);
+            d.set(ValueLayout.JAVA_DOUBLE, off(DECAL, "height"), options.height);
+            d.set(ValueLayout.JAVA_DOUBLE, off(DECAL, "depth"), options.depth);
+            d.set(ValueLayout.JAVA_INT, off(DECAL, "mode"), mode);
+            MemorySegment.copy(repeat, 0, d, ValueLayout.JAVA_FLOAT, off(DECAL, "repeat"), 2);
+            int[] faces = options.faces;
+            d.set(ValueLayout.ADDRESS, off(DECAL, "faces"), faces == null ? MemorySegment.NULL
+                    : arena.allocateFrom(ValueLayout.JAVA_INT, faces.length == 0 ? new int[1] : faces));
+            d.set(ValueLayout.JAVA_INT, off(DECAL, "face_count"), faces == null ? 0 : faces.length);
+            return item(call(() -> (int) lib.showDecal.invoke(p, target, d)), null, "showDecal");
         }
     }
 
@@ -1842,6 +2170,127 @@ public final class View implements AutoCloseable {
             MemorySegment b = floats(arena, beziers), col = floats(arena, rgb);
             return item(call(() -> (int) lib.showCurves.invoke(p, b, beziers.length / 16, col)), null, "showCurves");
         }
+    }
+
+    /**
+     * Profiles drawn exact as their curves in their plane at z = 0: one item in {@code rgb} (null: the curve colour).
+     * Pickable (view ABI 1.36): profile i is node i, a pick's {@code segment} the profile's own segment hit.
+     */
+    public Item showProfiles(java.util.List<Blacksmith.Profile> profiles, float[] rgb) {
+        if (profiles == null || profiles.isEmpty()) throw new ViewException("showProfiles: no profiles");
+        exact(rgb, 3, "showProfiles rgb");
+        java.util.ArrayList<double[]> parts = new java.util.ArrayList<>();
+        java.util.ArrayList<int[]> segs = new java.util.ArrayList<>();
+        int n = 0, s = 0;
+        for (Blacksmith.Profile p : profiles) {
+            if (p == null) throw new ViewException("showProfiles: a profile, not null");
+            double[] b = p.beziers();
+            int[] g = p.bezierSegments();
+            parts.add(b);
+            segs.add(g);
+            n += b.length;
+            s += g.length;
+        }
+        double[] beziers = new double[n];
+        int[] segments = new int[s], counts = new int[parts.size()];
+        int i = 0, j = 0, k = 0;
+        for (double[] b : parts) { System.arraycopy(b, 0, beziers, i, b.length); i += b.length; counts[k++] = b.length / 16; }
+        for (int[] g : segs) { System.arraycopy(g, 0, segments, j, g.length); j += g.length; }
+        MemorySegment p = live(c("show_profiles"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment b = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, n == 0 ? new double[1] : beziers),
+                    sg = arena.allocateFrom(ValueLayout.JAVA_INT, s == 0 ? new int[1] : segments),
+                    ct = arena.allocateFrom(ValueLayout.JAVA_INT, counts), col = floats(arena, rgb);
+            return item(call(() -> (int) lib.showProfiles.invoke(p, b, segments.length, sg, ct, counts.length, col)), null, "showProfiles");
+        }
+    }
+
+    /** One NURBS curve, drawn exact: {@link #showNurbs(java.util.List, float[])}. */
+    public Item showNurbs(Blacksmith.NurbsCurve curve) {
+        return showNurbs(curves(curve), (float[]) null);
+    }
+
+    /** One NURBS curve in {@code rgb} (null: the curve colour). */
+    public Item showNurbs(Blacksmith.NurbsCurve curve, float[] rgb) {
+        return showNurbs(curves(curve), rgb);
+    }
+
+    /** One NURBS curve with the colour as text. */
+    public Item showNurbs(Blacksmith.NurbsCurve curve, String rgb) {
+        return showNurbs(curves(curve), lib.colour(rgb));
+    }
+
+    /** {@link #showNurbs(java.util.List, float[])} in the default colour. */
+    public Item showNurbs(java.util.List<Blacksmith.NurbsCurve> curves) {
+        return showNurbs(curves, (float[]) null);
+    }
+
+    /** {@link #showNurbs(java.util.List, float[])} with the colour as text. */
+    public Item showNurbs(java.util.List<Blacksmith.NurbsCurve> curves, String rgb) {
+        return showNurbs(curves, lib.colour(rgb));
+    }
+
+    private static java.util.List<Blacksmith.NurbsCurve> curves(Blacksmith.NurbsCurve curve) {
+        if (curve == null) throw new ViewException("showNurbs takes NURBS curves");
+        return java.util.List.of(curve);
+    }
+
+    /**
+     * NURBS curves drawn exact (view ABI 1.36): one item in {@code rgb} (null: the curve colour). Curve i is node i;
+     * a pick's {@code segment} is the Bezier piece hit and {@code t} the curve parameter there.
+     */
+    public Item showNurbs(java.util.List<Blacksmith.NurbsCurve> curves, float[] rgb) {
+        if (curves == null || curves.isEmpty()) throw new ViewException("showNurbs: no curves");
+        for (Blacksmith.NurbsCurve c : curves) if (c == null) throw new ViewException("showNurbs takes NURBS curves");
+        exact(rgb, 3, "showNurbs rgb");
+        int m = curves.size();
+        int[] degrees = new int[m], counts = new int[m];
+        java.util.ArrayList<Double> controls = new java.util.ArrayList<>(), knots = new java.util.ArrayList<>();
+        for (int i = 0; i < m; i++) {
+            Blacksmith.NurbsCurve c = curves.get(i);
+            double[][] pts = c.controlPoints();
+            double[] w = c.weights();
+            degrees[i] = c.degree();
+            counts[i] = pts.length;
+            for (int q = 0; q < pts.length; q++) { controls.add(pts[q][0]); controls.add(pts[q][1]); controls.add(pts[q][2]); controls.add(w[q]); }
+            for (double k : c.knots()) knots.add(k);
+        }
+        double[] cs = controls.stream().mapToDouble(Double::doubleValue).toArray(), ks = knots.stream().mapToDouble(Double::doubleValue).toArray();
+        MemorySegment p = live(c("show_nurbs"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment d = arena.allocateFrom(ValueLayout.JAVA_INT, degrees), n = arena.allocateFrom(ValueLayout.JAVA_INT, counts),
+                    cp = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, cs.length == 0 ? new double[1] : cs),
+                    kn = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, ks.length == 0 ? new double[1] : ks), col = floats(arena, rgb);
+            return item(call(() -> (int) lib.showNurbs.invoke(p, d, n, m, cp, kn, col)), null, "showNurbs");
+        }
+    }
+
+    /** {@link #showProfiles(java.util.List, float[])} in the default colour. */
+    public Item showProfiles(java.util.List<Blacksmith.Profile> profiles) {
+        return showProfiles(profiles, (float[]) null);
+    }
+
+    /** {@link #showProfiles(java.util.List, float[])} with the colour as text. */
+    public Item showProfiles(java.util.List<Blacksmith.Profile> profiles, String rgb) {
+        return showProfiles(profiles, lib.colour(rgb));
+    }
+
+    private static java.util.List<Blacksmith.Profile> one(Blacksmith.Profile profile) {
+        if (profile == null) throw new ViewException("showProfiles: a profile, not null");
+        return java.util.List.of(profile);
+    }
+
+    /** One profile: {@link #showProfiles(java.util.List, float[])}. */
+    public Item showProfiles(Blacksmith.Profile profile) {
+        return showProfiles(one(profile));
+    }
+
+    public Item showProfiles(Blacksmith.Profile profile, String rgb) {
+        return showProfiles(one(profile), rgb);
+    }
+
+    public Item showProfiles(Blacksmith.Profile profile, float[] rgb) {
+        return showProfiles(one(profile), rgb);
     }
 
     /** The glyph kinds, in the header's order (CADACLYSM_VIEW_GLYPH_*). */
@@ -2091,6 +2540,40 @@ public final class View implements AutoCloseable {
         }
     }
 
+    /** A material string as the C call takes it (view ABI 1.41): a NUL inside is refused. */
+    static String materialText(String text, String what) {
+        if (text.indexOf('\0') >= 0) throw new ViewException(what + ": a NUL character cannot be passed (the C string ends there)");
+        return text;
+    }
+
+    /**
+     * A compiled material's values as cadaclysm_view_set_material reads them (view ABI 1.41): a JSON object of uniform
+     * names to arrays of numbers, in name order; null for none. A value not finite (JSON has no NaN) is refused before
+     * the call.
+     */
+    static String materialValuesJson(Map<String, float[]> values) {
+        if (values == null || values.isEmpty()) return null;
+        StringBuilder out = new StringBuilder("{");
+        for (Map.Entry<String, float[]> e : new java.util.TreeMap<>(values).entrySet()) {
+            if (out.length() > 1) out.append(',');
+            out.append('"');
+            for (char ch : e.getKey().toCharArray()) {
+                if (ch == '"' || ch == '\\') out.append('\\').append(ch);
+                else if (ch < 0x20) out.append(String.format("\\u%04x", (int) ch));
+                else out.append(ch);
+            }
+            out.append("\":[");
+            float[] numbers = e.getValue() == null ? new float[0] : e.getValue();
+            for (int i = 0; i < numbers.length; i++) {
+                if (!Float.isFinite(numbers[i])) throw new ViewException("material value '" + e.getKey() + "': not a finite number");
+                if (i > 0) out.append(',');
+                out.append(numbers[i]);
+            }
+            out.append(']');
+        }
+        return out.append('}').toString();
+    }
+
     /** The text, or a ViewException for null or for one holding a NUL (the C string would end there). */
     static String textOf(String text) {
         if (text == null) throw new ViewException("text: a string, not null");
@@ -2220,6 +2703,55 @@ public final class View implements AutoCloseable {
         return View.<Integer>call(() -> (int) lib.navigation.invoke(p)) == NAVIGATION_FLY ? "fly" : "orbit";
     }
 
+    /** A viewport's camera in {@link #setCamera}'s words (view ABI 1.40): its eye and what it looks at (world) and its screen up (unit). */
+    public record CameraLook(double[] eye, double[] target, float[] up) { }
+
+    /** {@link #setCamera(double[], double[], float[], int)} on viewport 0, the up the scene's. */
+    public void setCamera(double[] eye, double[] target) { setCamera(eye, target, null, 0); }
+
+    /** {@link #setCamera(double[], double[], float[], int)} on viewport 0. */
+    public void setCamera(double[] eye, double[] target, float[] up) { setCamera(eye, target, up, 0); }
+
+    /**
+     * Puts viewport {@code viewport}'s camera at {@code eye} looking at {@code target} (3 numbers each, world; view ABI
+     * 1.40), keeping its kind and projection: an orbit camera orbits {@code target} at the eye's distance, a fly camera
+     * stands at {@code eye}, an ortho camera turns square to the view, centred on {@code target}, {@code up} its screen
+     * up (null: +Y for a look along Z, else +Z; read only by an ortho camera). Other than three numbers is refused before
+     * the call; the library refuses a value not finite, {@code eye} on {@code target}, a fixed camera and no such
+     * viewport, in its own words; the render view library refuses it.
+     */
+    public void setCamera(double[] eye, double[] target, float[] up, int viewport) {
+        if (eye == null || target == null) throw new ViewException("setCamera: an eye and a target, not null");
+        exact(eye, 3, "setCamera eye");
+        exact(target, 3, "setCamera target");
+        exact(up, 3, "setCamera up");
+        MemorySegment p = live(c("look_at"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment e = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, eye);
+            MemorySegment t = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, target);
+            MemorySegment u = up == null ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_FLOAT, up);
+            ok(call(() -> (boolean) lib.lookAt.invoke(p, viewport, e, t, u)), "setCamera");
+        }
+    }
+
+    /** {@link #camera(int)} of viewport 0. */
+    public CameraLook camera() { return camera(0); }
+
+    /**
+     * Viewport {@code viewport}'s camera in {@link #setCamera}'s words (view ABI 1.40): its eye, what it looks at and its
+     * screen up. The library refuses a viewport past the last, in its own words.
+     */
+    public CameraLook camera(int viewport) {
+        MemorySegment p = live(c("looking_at"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment e = arena.allocate(ValueLayout.JAVA_DOUBLE, 3);
+            MemorySegment t = arena.allocate(ValueLayout.JAVA_DOUBLE, 3);
+            MemorySegment u = arena.allocate(ValueLayout.JAVA_FLOAT, 3);
+            ok(call(() -> (boolean) lib.lookingAt.invoke(p, viewport, e, t, u)), "camera");
+            return new CameraLook(e.toArray(ValueLayout.JAVA_DOUBLE), t.toArray(ValueLayout.JAVA_DOUBLE), u.toArray(ValueLayout.JAVA_FLOAT));
+        }
+    }
+
     public void setViewports(List<Viewport> list) {
         List<Integer> grids = new ArrayList<>();
         for (Viewport v : list) {
@@ -2319,6 +2851,22 @@ public final class View implements AutoCloseable {
     public void setTextures(boolean on) {
         MemorySegment p = live(c("set_textures"));
         ok(call(() -> (boolean) lib.setTextures.invoke(p, on)), "textures");
+    }
+
+    /** The frames {@link #setSamples(int)} set (view ABI 1.41; 0: automatic). */
+    public int samples() {
+        MemorySegment p = live(c("samples"));
+        return call(() -> (int) lib.samples.invoke(p));
+    }
+
+    /**
+     * How many frames a resting view and an image average, at most 256 (view ABI 1.41): translucency (a hashed alpha
+     * test) converges to the exact blend and the edges are anti-aliased. 0, the default: 16 where something is
+     * translucent, one where nothing is. The terminal and render view libraries refuse it.
+     */
+    public void setSamples(int samples) {
+        MemorySegment p = live(c("set_samples"));
+        ok(call(() -> (boolean) lib.setSamples.invoke(p, samples)), "samples");
     }
 
     /**
@@ -2634,6 +3182,31 @@ public final class View implements AutoCloseable {
     }
 
     /**
+     * The PMI item a pick landed on (view ABI 1.35, {@link #pmiAt}): the scene's {@link Item} and the item's
+     * {@code index}, as the reader's PMI calls number it and {@link Item#setPmiHighlight} takes it.
+     */
+    public record PmiHit(Item scene, int index) {
+    }
+
+    /**
+     * The PMI item {@code pick} landed on (view ABI 1.35): a segment of a scene's PMI lines, its label, or what lights it
+     * each name that PMI item; null for anything else (a null pick too).
+     */
+    public PmiHit pmiAt(Pick pick) {
+        MemorySegment p = live(c("pmi_at"));
+        if (pick == null) return null;
+        int segment = pick.segment() == null ? SNAP_NO_EDGE : pick.segment();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment scene = arena.allocate(ValueLayout.JAVA_INT);
+            int index = call(() -> (int) lib.pmiAt.invoke(p, pick.item(), segment, scene));
+            int id = scene.get(ValueLayout.JAVA_INT, 0);
+            if (index == PMI_NONE || id == 0) return null;
+            Item item = items.get(id);
+            return new PmiHit(item != null ? item : new Item(this, id, null), index);
+        }
+    }
+
+    /**
      * The newest pick answer that has landed, without asking or waiting (Python's
      * {@code last_pick}): a click or tap in the view's own window ({@code pump} lands them as it
      * draws), a double click's ({@code clicks} 2), or one an {@code input} asked for, landed by the
@@ -2673,7 +3246,8 @@ public final class View implements AutoCloseable {
      * Other than three numbers for the point, normal or a colour is refused before the call; the library refuses a slot
      * past the last, a zero or not finite normal, a colour outside 0..1, a hatch without a cap, a negative spacing and a
      * width above 100 points, in its own words. The terminal and render view libraries draw no clip planes and refuse
-     * every plane.
+     * every plane. 1.40: a cap below {@code capAlpha} 1 is screen-door translucent (0 reads as 1; the library refuses
+     * one outside 0..1).
      */
     public void setClipPlane(int slot, ClipPlane plane) {
         checkPlane(plane, "setClipPlane");
@@ -2689,7 +3263,8 @@ public final class View implements AutoCloseable {
         if (plane.point() == null || plane.normal() == null) throw new ViewException(call + ": a point and a normal, not null");
         exact(plane.point(), 3, call + " point");
         exact(plane.normal(), 3, call + " normal");
-        exact(plane.cap(), 3, call + " cap");
+        if (plane.cap() != null && plane.cap().length != 3 && plane.cap().length != 4)
+            throw new ViewException(call + " cap: 3 or 4 numbers, not " + plane.cap().length);
         exact(plane.hatch(), 3, call + " hatch");
         exact(plane.outline(), 3, call + " outline");
     }
@@ -2711,6 +3286,8 @@ public final class View implements AutoCloseable {
         raw.set(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "hatch_spacing"), plane.hatchSpacing());
         raw.set(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "hatch_width"), plane.hatchWidth());
         raw.set(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "outline_width"), plane.outlineWidth());
+        float alpha = plane.cap() != null && plane.cap().length == 4 && plane.capAlpha() == 1f ? plane.cap()[3] : plane.capAlpha();
+        raw.set(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "cap_alpha"), alpha);
         return raw;
     }
 
@@ -2724,17 +3301,27 @@ public final class View implements AutoCloseable {
         boolean hasOutline = raw.get(ValueLayout.JAVA_INT, off(CLIP_PLANE, "outline")) != 0;
         float[] outline = hasOutline ? floatsAt(raw, off(CLIP_PLANE, "outline_colour")) : null;
         float outlineWidth = hasOutline ? raw.get(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "outline_width")) : 1f;
+        float capAlpha = raw.get(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "cap_alpha"));
         if (raw.get(ValueLayout.JAVA_INT, off(CLIP_PLANE, "hatch")) == 0) {
-            return new ClipPlane(point, normal, cap, null, 45f, 0f, 1f, outline, outlineWidth);
+            return new ClipPlane(point, normal, cap, null, (float) (Math.PI / 4), 0f, 1f, outline, outlineWidth, capAlpha);
         }
         return new ClipPlane(point, normal, cap, floatsAt(raw, off(CLIP_PLANE, "hatch_colour")),
                 raw.get(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "hatch_angle")), raw.get(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "hatch_spacing")),
-                raw.get(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "hatch_width")), outline, outlineWidth);
+                raw.get(ValueLayout.JAVA_FLOAT, off(CLIP_PLANE, "hatch_width")), outline, outlineWidth, capAlpha);
     }
 
     /** {@link #setClipPlane(int, ClipPlane)} with a bare plane: no cap, no hatch. */
     public void setClipPlane(int slot, double[] point, double[] normal) {
         setClipPlane(slot, new ClipPlane(point, normal));
+    }
+
+    /**
+     * {@link #setClipPlane(int, ClipPlane)} with a cap of colour text ("#rgb", "#rrggbb" or a CSS name, read by the
+     * library) at opacity {@code capAlpha} (0..1, view ABI 1.40), no hatch.
+     */
+    public void setClipPlane(int slot, double[] point, double[] normal, String cap, float capAlpha) {
+        if (cap == null) throw new ViewException("setClipPlane cap: a colour, not null");
+        setClipPlane(slot, new ClipPlane(point, normal, lib.colour(cap)).withCapAlpha(capAlpha));
     }
 
     /** Empties clip-plane slot {@code slot} (view ABI 1.31); an empty slot stays so. Every view library takes it. */
@@ -2896,28 +3483,28 @@ public final class View implements AutoCloseable {
 
     /**
      * The angle lock (view ABI 1.30): snaps that land on no point kind turn about {@code point} (world, three numbers)
-     * onto the nearest multiple of {@code stepDeg} (0 &lt; step &lt;= 180), in the work plane's directions or the plane
+     * onto the nearest multiple of {@code step}, in radians (0 &lt; step &lt;= π; 15 degrees is 0.2618), in the work plane's directions or the plane
      * facing the eye; the answer is kind "plane" with its lockedAngle and the lock's ray as its guide. Null clears it
      * (a NULL point goes to the library, the step ignored). Other than three numbers is refused before the call; the
      * library refuses a point that is not finite and a step out of range in its own words. The terminal and render view
      * libraries refuse it.
      */
-    public void setSnapBase(double[] point, float stepDeg) {
+    public void setSnapBase(double[] point, float step) {
         MemorySegment p = live(c("set_snap_base"));
         if (point == null) {
-            ok(call(() -> (boolean) lib.setSnapBase.invoke(p, MemorySegment.NULL, stepDeg)), "setSnapBase");
+            ok(call(() -> (boolean) lib.setSnapBase.invoke(p, MemorySegment.NULL, step)), "setSnapBase");
             return;
         }
         exact(point, 3, "setSnapBase point");
         try (Arena arena = Arena.ofConfined()) {
             MemorySegment xyz = arena.allocateFrom(ValueLayout.JAVA_FLOAT, (float) point[0], (float) point[1], (float) point[2]);
-            ok(call(() -> (boolean) lib.setSnapBase.invoke(p, xyz, stepDeg)), "setSnapBase");
+            ok(call(() -> (boolean) lib.setSnapBase.invoke(p, xyz, step)), "setSnapBase");
         }
     }
 
-    /** {@link #setSnapBase(double[], float)} at 15 degree steps; null clears it. */
+    /** {@link #setSnapBase(double[], float)} at 15 degree steps (0.2618 rad); null clears it. */
     public void setSnapBase(double[] point) {
-        setSnapBase(point, 15f);
+        setSnapBase(point, (float) Math.toRadians(15));
     }
 
     /** {@link #setSnap(String[], float, boolean)} with the library's default aperture and the marker drawn. */
@@ -3002,6 +3589,63 @@ public final class View implements AutoCloseable {
     /** Hides the snap marker and drops any snap asked or answered and not yet read. */
     public void clearSnap() {
         voidCall("clear_snap", lib.clearSnap);
+    }
+
+    /**
+     * How many items are shown (view ABI 1.37): meshes, scenes, solids, lines, curves, points, text, images, stocks
+     * and overlays, whatever {@link Item#remove} takes. What a scene's PMI draws is not counted.
+     */
+    public int itemCount() {
+        MemorySegment p = live(c("item_count"));
+        return call(() -> (int) lib.itemCount.invoke(p));
+    }
+
+    /**
+     * The shown items in drawing order (view ABI 1.37): the scene's items as they were shown, then the overlays. An
+     * item this wrapper made is the object it returned; one it has no object for is an {@link Item} made from the id.
+     */
+    public List<Item> items() {
+        MemorySegment p = live(c("items"));
+        try (Arena arena = Arena.ofConfined()) {
+            for (;;) {
+                int total = call(() -> (int) lib.items.invoke(p, MemorySegment.NULL, 0));
+                MemorySegment buf = arena.allocate(ValueLayout.JAVA_INT, Math.max(total, 1));
+                int got = call(() -> (int) lib.items.invoke(p, buf, total));
+                if (got > total) continue;   // items came between the calls: ask again
+                List<Item> out = new ArrayList<>(got);
+                for (int i = 0; i < got; i++) {
+                    int id = buf.getAtIndex(ValueLayout.JAVA_INT, i);
+                    Item known = items.get(id);
+                    out.add(known != null ? known : new Item(this, id, null));
+                }
+                return out;
+            }
+        }
+    }
+
+    /** {@link #setGrid(boolean, Double, Double, String)} with the defaults: no axes, automatic step and extent, "steady". */
+    public void setGrid() {
+        setGrid(false, null, null, "steady");
+    }
+
+    /**
+     * The ground grid's look (view ABI 1.37): {@code axes} draws the coloured axis lines, {@code step} is the line
+     * spacing and {@code extent} its half-size in world units (null: automatic, from the scene), and {@code fit} is
+     * how automatic values follow the scene: "steady" (null too), "follow" (laid again as items come and go) or
+     * "hold" (kept as first laid). An unknown fit and a step or extent that is not finite are refused before the
+     * call; the library refuses a negative one. The render view library refuses the call.
+     */
+    public void setGrid(boolean axes, Double step, Double extent, String fit) {
+        int code = named(GRID_FITS, fit == null ? "steady" : fit, "setGrid fit");
+        double s = gridNumber(step, "setGrid step"), e = gridNumber(extent, "setGrid extent");
+        MemorySegment p = live(c("set_grid_style"));
+        ok(call(() -> (boolean) lib.setGridStyle.invoke(p, axes ? 1 : 0, s, e, code)), "setGrid");
+    }
+
+    private static double gridNumber(Double value, String what) {
+        if (value == null) return 0;
+        if (!Double.isFinite(value)) throw new ViewException(what + ": a finite number, not " + value);
+        return value;
     }
 
     /** {@link #setWorkPlane(double[], double[], double[], double)} along x, square to z, at the ground grid's spacing; null puts the ground grid back. */
@@ -3196,7 +3840,8 @@ public final class View implements AutoCloseable {
             case INPUT_EVENT_PICK -> new PickEvent(pickOf(raw.asSlice(off(INPUT_EVENT, "pick"), EVENT_PICK.byteSize()),
                     raw.get(ValueLayout.JAVA_INT, off(INPUT_EVENT, "pick_viewport_label")),
                     raw.get(ValueLayout.JAVA_INT, off(INPUT_EVENT, "pick_segment")),
-                    raw.get(ValueLayout.JAVA_FLOAT, off(INPUT_EVENT, "pick_distance_px"))), t, dropped);
+                    raw.get(ValueLayout.JAVA_FLOAT, off(INPUT_EVENT, "pick_distance_px")),
+                    tOf(raw, off(INPUT_EVENT, "pick_has_t"), off(INPUT_EVENT, "pick_t"))), t, dropped);
             case INPUT_EVENT_SNAP -> new SnapEvent(eventSnapOf(raw), t, dropped);
             case INPUT_EVENT_TIMELINE -> new TimelineEvent(t, dropped);
             case INPUT_EVENT_CLOSE -> {
@@ -3725,6 +4370,126 @@ public final class View implements AutoCloseable {
             view.ok(call(() -> (boolean) view.lib.setFinish.invoke(p, id, (int) f)), "finish");
         }
 
+        /** {@link #setLook(String, float)} opaque. */
+        public void setLook(String material) {
+            setLook(material, 1f);
+        }
+
+        /** {@link #setLook(String, float)} in the default material, opaque. */
+        public void setLook() {
+            setLook("default", 1f);
+        }
+
+        /**
+         * The item shaded in {@code material} (view ABI 1.40) -- "default", "plastic", "metal", "matte", "paint",
+         * "brushed" or "glass", as showSolid names them -- at {@code opacity} (0..1, 1 opaque): any shaded item, a mesh
+         * (whose show takes no material of its own), a scene, a solid, an instanced item. The opacity scales the alphas
+         * the item was shown with. Uploads again, as a show does. Another material name is refused before the call; the
+         * library refuses an overlay, an image, a text or points, an opacity outside 0..1, and (the render view library)
+         * all but the default material at full opacity, with its own reason.
+         */
+        public void setLook(String material, float opacity) {
+            int m = materialOf(material);
+            MemorySegment p = view.live(c("set_look"));
+            view.ok(call(() -> (boolean) view.lib.setLook.invoke(p, id, m, opacity)), "setLook");
+        }
+
+        /** {@link #setMaterial(String, String, Map, Map)} with no values and no textures; a null {@code wgsl} clears. */
+        public void setMaterial(String wgsl, String reflection) {
+            setMaterial(wgsl, reflection, null, null);
+        }
+
+        /** The item's own shading again (view ABI 1.41): {@link #setMaterial(String, String, Map, Map)} with no material. */
+        public void clearMaterial() {
+            setMaterial(null, null, null, null);
+        }
+
+        /**
+         * The item drawn through a compiled (shadewire) material (view ABI 1.41), in place of its own colour and finish:
+         * {@code wgsl} and {@code reflection} as shadewire writes them for the WGSL target, {@code values} its uniforms by
+         * name (a colour3 three numbers, a float one; null for none), then each of {@code textures} (the reflection's
+         * {@code file} for it, or its index as "0", to an encoded PNG, JPEG, WebP or KTX2; null for none) given in its own
+         * {@link #setMaterialTexture(String, byte[])}, in name order; until then they sample white. A null {@code wgsl}
+         * draws the item as before. The library refuses a reflection or a value that does not fit, a contract version it
+         * does not read, and (the terminal and render view libraries) every material, with its own reason.
+         */
+        public void setMaterial(String wgsl, String reflection, Map<String, float[]> values, Map<String, byte[]> textures) {
+            MemorySegment p = view.live(c("set_material"));
+            if (wgsl == null) {
+                view.ok(call(() -> (boolean) view.lib.setMaterial.invoke(p, id, MemorySegment.NULL, MemorySegment.NULL, MemorySegment.NULL)), "setMaterial");
+                return;
+            }
+            String code = materialText(wgsl, "material"), shape = materialText(reflection == null ? "" : reflection, "material");
+            String json = materialValuesJson(values);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment w = arena.allocateFrom(code), r = arena.allocateFrom(shape);
+                MemorySegment v = json == null ? MemorySegment.NULL : arena.allocateFrom(json);
+                view.ok(call(() -> (boolean) view.lib.setMaterial.invoke(p, id, w, r, v)), "setMaterial");
+            }
+            if (textures == null) return;
+            for (Map.Entry<String, byte[]> t : new java.util.TreeMap<>(textures).entrySet()) setMaterialTexture(t.getKey(), t.getValue());
+        }
+
+        /**
+         * One uniform of the item's material set (view ABI 1.41): a float one number, a colour3 three -- the pipeline
+         * kept, only its block written, what a slider drives. The library refuses an item with no material and a name the
+         * material has not (naming those it has).
+         */
+        public void setMaterialValue(String name, float... value) {
+            String n = materialText(Objects.requireNonNull(name, "name"), "material value '" + name + "'");
+            float[] v = value == null ? new float[0] : value;
+            MemorySegment p = view.live(c("set_material_value"));
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment s = arena.allocateFrom(n);
+                MemorySegment f = arena.allocateFrom(ValueLayout.JAVA_FLOAT, v.length == 0 ? new float[1] : v);
+                view.ok(call(() -> (boolean) view.lib.setMaterialValue.invoke(p, id, s, f, v.length)), "setMaterialValue");
+            }
+        }
+
+        /**
+         * One texture of the item's material given an encoded image (PNG, JPEG, WebP or KTX2) (view ABI 1.41), by the
+         * reflection's {@code file} for it or its index as "0", replacing one given before.
+         */
+        public void setMaterialTexture(String name, byte[] image) {
+            String n = materialText(Objects.requireNonNull(name, "name"), "material texture '" + name + "'");
+            byte[] b = image == null ? new byte[0] : image;
+            MemorySegment p = view.live(c("set_material_texture"));
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment s = arena.allocateFrom(n);
+                MemorySegment bytes = arena.allocateFrom(ValueLayout.JAVA_BYTE, b.length == 0 ? new byte[1] : b);
+                view.ok(call(() -> (boolean) view.lib.setMaterialTexture.invoke(p, id, s, bytes, (long) b.length)), "setMaterialTexture");
+            }
+        }
+
+        /** {@link #setInstances(List, List)} with no colours of the instances' own. */
+        public void setInstances(List<double[]> placements) {
+            setInstances(placements, null);
+        }
+
+        /**
+         * An instanced item's ({@link View#showInstances(Item, List, List)}) placements and colours replaced, as
+         * showInstances takes them (view ABI 1.40): the mesh kept, only the instances written. The library refuses an
+         * item that is not an instanced item and a placement that does not fit.
+         */
+        public void setInstances(List<double[]> placements, List<float[]> colours) {
+            double[] flat = placementsOf(placements);
+            float[] rgb = instanceColoursOf(colours, placements.size());
+            int n = placements.size();
+            MemorySegment p = view.live(c("set_instances"));
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment m = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, flat.length == 0 ? new double[1] : flat);
+                MemorySegment cs = floats(arena, rgb);
+                view.ok(call(() -> (boolean) view.lib.setInstances.invoke(p, id, m, n, cs)), "setInstances");
+            }
+        }
+
+        /** How many instances the item draws (view ABI 1.40); empty where it is not an instanced item. */
+        public OptionalLong instanceCount() {
+            MemorySegment p = view.live(c("instance_count"));
+            long n = call(() -> (long) view.lib.instanceCount.invoke(p, id));
+            return n < 0 ? OptionalLong.empty() : OptionalLong.of(n);
+        }
+
         /**
          * Draws the item's edges in {@code rgb} ({@code "#rgb"}, {@code "#rrggbb"} or a CSS colour name),
          * over the view's {@link View#setEdgeColour(String, boolean)}, the item's colour and a solid's own
@@ -3814,6 +4579,68 @@ public final class View implements AutoCloseable {
         public void frameNode(int node) {
             MemorySegment p = view.live(c("frame_node"));
             view.ok(call(() -> (boolean) view.lib.frameNode.invoke(p, id, node)), "frameNode");
+        }
+
+        /** {@link #showPmi(float[])} in the default drafting blue. */
+        public int showPmi() {
+            return showPmi((float[]) null);
+        }
+
+        /** {@link #showPmi(float[])} with the colour as text ({@code "#rgb"}, {@code "#rrggbb"}, a CSS name); null is the default blue. */
+        public int showPmi(String rgb) {
+            return showPmi(rgb == null ? null : view.lib.colour(rgb));
+        }
+
+        /**
+         * Draws the PMI of this item, a scene {@link View#show} showed (view ABI 1.35): every PMI item's presentation
+         * polylines as one line item in {@code rgb} (null: a drafting blue), on top of the parts, and every item's callout
+         * as a label, in the document's coordinates as the scene was shown. Showing it again replaces what was drawn (a
+         * new colour); removing the item takes it away too. The number of PMI items the scene has (0 for a file with none,
+         * where nothing is drawn). Other than three numbers is refused before the call; the library refuses an item that
+         * is not a shown scene, a colour that is not finite and a reader older than PMI in its own words.
+         */
+        public int showPmi(float[] rgb) {
+            exact(rgb, 3, "PMI colour");
+            MemorySegment p = view.live(c("show_pmi"));
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment colour = floats(arena, rgb);
+                int n = call(() -> (int) view.lib.showPmi.invoke(p, id, colour));
+                if (n == PMI_NONE) throw view.lib.failure("showPmi");
+                return n;
+            }
+        }
+
+        /** Takes away the PMI {@link #showPmi} drew for this item, and its highlight (view ABI 1.35): false where none is drawn. */
+        public boolean hidePmi() {
+            MemorySegment p = view.live(c("hide_pmi"));
+            return call(() -> (boolean) view.lib.hidePmi.invoke(p, id));
+        }
+
+        /** {@link #setPmiHighlight(Integer, float[])} in the default orange; a null {@code index} clears it. */
+        public void setPmiHighlight(Integer index) {
+            setPmiHighlight(index, (float[]) null);
+        }
+
+        /** {@link #setPmiHighlight(Integer, float[])} with the colour as text; null is the default orange. */
+        public void setPmiHighlight(Integer index, String rgb) {
+            setPmiHighlight(index, rgb == null ? null : view.lib.colour(rgb));
+        }
+
+        /**
+         * Lights PMI item {@code index} of this scene (view ABI 1.35; numbered as the reader's PMI calls number it) in
+         * {@code rgb} (null: orange): the faces and edges it targets drawn over the part, its own polylines and its label.
+         * One item of a scene is lit at a time: this replaces the last; a null {@code index} clears it. Targets a reader
+         * cannot place are left unlit. Other than three numbers is refused before the call; the library refuses an item
+         * whose PMI is not drawn, an index past the last and a colour that is not finite in its own words.
+         */
+        public void setPmiHighlight(Integer index, float[] rgb) {
+            exact(rgb, 3, "PMI highlight colour");
+            int pmi = index == null ? PMI_NONE : index;
+            MemorySegment p = view.live(c("set_pmi_highlight"));
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment colour = floats(arena, rgb);
+                view.ok(call(() -> (boolean) view.lib.setPmiHighlight.invoke(p, id, pmi, colour)), "pmiHighlight");
+            }
         }
     }
 
@@ -3913,7 +4740,7 @@ public final class View implements AutoCloseable {
 
     // ---- show() and view() on the objects ---------------------------------------------
 
-    /** cadaclysm_view.py's _camera: azimuth and elevation as show() takes them. */
+    /** cadaclysm_view.py's _camera: azimuth and elevation, in radians, as show() takes them. */
     static Camera camera(float[] eye, float[] target, float[] up, boolean ortho, Pick pick, boolean yUp) {
         double[] d = {eye[0] - target[0], eye[1] - target[1], eye[2] - target[2]};
         double[] u = {up[0], up[1], up[2]};
@@ -3927,11 +4754,11 @@ public final class View implements AutoCloseable {
         double azimuth;
         if (Math.hypot(d[0], d[1]) < 1e-4) {
             double sign = d[2] < 0 ? -1 : 1;
-            azimuth = Math.toDegrees(Math.atan2(-sign * u[1], -sign * u[0]));
+            azimuth = Math.atan2(-sign * u[1], -sign * u[0]);
         } else {
-            azimuth = Math.toDegrees(Math.atan2(d[1], d[0]));
+            azimuth = Math.atan2(d[1], d[0]);
         }
-        double elevation = Math.toDegrees(Math.asin(Math.max(-1, Math.min(1, d[2]))));
+        double elevation = Math.asin(Math.max(-1, Math.min(1, d[2])));
         return new Camera(eye, target, up, ortho, azimuth, elevation, pick);
     }
 
@@ -3947,12 +4774,12 @@ public final class View implements AutoCloseable {
         double el = o.elevation != null ? o.elevation : base[1];
         MemorySegment p = live(c("standard"));
         call(() -> {
-            if (el >= 90 && az == -90) {
+            if (el >= Math.PI / 2 - 1e-9 && Math.abs(az + Math.PI / 2) < 1e-9) {
                 lib.standard.invoke(p, STANDARD.get("top"));
             } else {
                 lib.standard.invoke(p, STANDARD.get("front"));
-                float dx = (float) (-Math.toRadians(az + 90) / ORBIT_PER_PIXEL);
-                float dy = (float) (Math.toRadians(el) / ORBIT_PER_PIXEL);
+                float dx = (float) (-(az + Math.PI / 2) / ORBIT_PER_PIXEL);
+                float dy = (float) (el / ORBIT_PER_PIXEL);
                 if (dx != 0 || dy != 0) lib.orbit.invoke(p, dx, dy);
             }
             lib.frame.invoke(p, 0);

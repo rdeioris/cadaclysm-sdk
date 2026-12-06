@@ -57,7 +57,7 @@ private func dist(_ a: P, _ b: P) -> Double {
 private func holedSheet() throws -> (Solid, [Edge]) {
     let sheet = try rectSheet(P(0, 0, 0), P(1, 0, 0), P(0, 1, 0), 20, 20)
     let holed = try sheet.trimByCurve(exactCircle(P(1, -2, 0), 5), keep: "outside", direction: P(0, 0, -1), tolerance: 0.01)
-    let rim = try holed.edges.filter { e in
+    let rim = try holed.edgeRows.filter { e in
         e.faces.count == 1 && e.segments.allSatisfy { abs(hypot($0.start.x - 1, $0.start.y + 2) - 5) < 1e-6 }
     }
     XCTAssertFalse(rim.isEmpty)
@@ -85,10 +85,10 @@ final class CurveSheetsTests: XCTestCase {
     func testSurfacesFromCurvesAreSheets() throws {
         let c: [P] = [P(-1, -1, 1), P(1, -1, -1), P(1, 1, 1), P(-1, 1, -1)]
         let coons = try Solid.edgeSurface([line(c[0], c[1]), line(c[1], c[2]), line(c[2], c[3]), line(c[3], c[0])], tolerance: 1e-9)
-        XCTAssertEqual(try coons.faces, 1)
+        XCTAssertEqual(try coons.faceCount, 1)
         XCTAssertEqual(coons.sheetError, 0.0)
         let loft = try Solid.loftCurves([line(P(0, 0, 0), P(2, 0, 0)), line(P(0, 1, 1), P(2, 1, -1))])
-        XCTAssertEqual(try loft.faces, 1)
+        XCTAssertEqual(try loft.faceCount, 1)
         XCTAssertNil(loft.sheetError)
         XCTAssertNil(loft.patchReport)
         let ring = (0..<8).map { i -> P in
@@ -97,18 +97,18 @@ final class CurveSheetsTests: XCTestCase {
         }
         let circle = try NurbsCurve.through(ring, closed: true)
         let tube = try Solid.sweepRail(line(P(0, 0, 0), P(0, 0, 4)), [circle], tolerance: 1e-5)
-        XCTAssertEqual(try tube.faces, 1)
+        XCTAssertEqual(try tube.faceCount, 1)
         XCTAssertTrue(try XCTUnwrap(tube.sheetError) >= 0 && tube.sheetError! <= 1e-5)
         let upright = try Solid.sweepRail(line(P(0, 0, 0), P(0, 0, 4)), [circle], frame: "fixed", up: P(0, 1, 0), tolerance: 1e-5)
-        XCTAssertEqual(try upright.faces, 1)
+        XCTAssertEqual(try upright.faceCount, 1)
         XCTAssertNotNil(upright.sheetError)
         let band = try Solid.sweepTwoRails(line(P(-1, 0, 0), P(-1, 5, 0)), line(P(1, 0, 0), P(1, 5, 0)),
                                            [line(P(-1, 0, 0), P(1, 0, 0))], tolerance: 1e-6)
-        XCTAssertEqual(try band.faces, 1)
+        XCTAssertEqual(try band.faceCount, 1)
         XCTAssertNotNil(band.sheetError)
         let net = try Solid.networkSurface([-1.0, 0.2, 1.0].map { try line(P(-1, $0, -$0), P(1, $0, $0)) },
                                            [-1.0, 0.3, 1.0].map { try line(P($0, -1, -$0), P($0, 1, $0)) }, tolerance: 1e-9)
-        XCTAssertEqual(try net.faces, 1)
+        XCTAssertEqual(try net.faceCount, 1)
         XCTAssertLessThanOrEqual(try XCTUnwrap(net.sheetError), 1e-9)
         XCTAssertNil(try Solid.cuboid(1, 1, 1).sheetError)
         XCTAssertNil(try Solid.cuboid(1, 1, 1).patchReport)
@@ -127,12 +127,12 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertLessThan(abs(try area(island) - 25 * Double.pi), 1e-6)
         XCTAssertLessThan(abs(try area(holed) - (400 - 25 * Double.pi)), 1e-6)
         let split = try sheet.splitByCurve(ring, tolerance: 0.01)
-        XCTAssertEqual(try split.faces, 2)
+        XCTAssertEqual(try split.faceCount, 2)
         let (back, report) = try Solid.joinSheets([holed, island])
         XCTAssertGreaterThanOrEqual(report.sewn, 1)
         XCTAssertEqual(report.nakedAfter, report.nakedBefore - 2 * report.sewn)
         XCTAssertFalse(report.closed)
-        XCTAssertEqual(try back.faces, 2)
+        XCTAssertEqual(try back.faceCount, 2)
         XCTAssertTrue(report.description.hasPrefix("JoinReport(sewn="))
     }
 
@@ -181,7 +181,7 @@ final class CurveSheetsTests: XCTestCase {
         let (shell, report) = try Solid.joinSheets([big, a, b], tolerance: 1e-3)
         XCTAssertEqual([report.sewn, report.nakedBefore, report.nakedAfter], [3, 13, 7])
         XCTAssertFalse(report.closed)
-        XCTAssertEqual(try shell.faces, 3)
+        XCTAssertEqual(try shell.faceCount, 3)
     }
 
     func testRecessSetsASquareWindowIntoAFlatSheet() throws {
@@ -189,7 +189,7 @@ final class CurveSheetsTests: XCTestCase {
         let square = try NurbsCurve.through([P(-5, -5, 0), P(5, -5, 0), P(5, 5, 0), P(-5, 5, 0), P(-5, -5, 0)], degree: 1)
         let (window, faces) = try sheet.recess(square, depth: 3, draft: 0, fillet: 0, pane: true, tolerance: 0.01)
         XCTAssertTrue(faces == (1, 0, 4, 1), "\(faces)")
-        XCTAssertEqual(try window.faces, 6)
+        XCTAssertEqual(try window.faceCount, 6)
     }
 
     func testMirrorJoinSquaresAHalfRoofToItsMirror() throws {
@@ -204,10 +204,10 @@ final class CurveSheetsTests: XCTestCase {
         let half = try Solid.loftCurves([0.0, 10, 20, 30].map(section))
         let plane = try Frame(P(0, 0, 0), P(1, 0, 0), P(0, 0, -1), P(0, 1, 0))
         let (creased, r) = try half.mirrorJoin(plane, tolerance: 0.01)
-        XCTAssertTrue(try creased.faces == 2 && r.seams == 1 && r.squared == 0 && r.moved == 0, "\(r)")
+        XCTAssertTrue(try creased.faceCount == 2 && r.seams == 1 && r.squared == 0 && r.moved == 0, "\(r)")
         XCTAssertTrue(r.gap < 1e-9 && r.angle > 5 * Double.pi / 180 && r.curvature > 1e-4, "\(r)")
         let (smooth, s) = try half.mirrorJoin(plane, snap: 0.5, tolerance: 0.01)
-        XCTAssertTrue(try smooth.faces == 2 && s.seams == 1 && s.squared == 1 && s.naked == 6, "\(s)")
+        XCTAssertTrue(try smooth.faceCount == 2 && s.seams == 1 && s.squared == 1 && s.naked == 6, "\(s)")
         XCTAssertTrue(s.moved > 0 && s.gap < 1e-9 && s.angle < 1e-9 && s.curvature < 1e-9, "\(s)")
         // Only the first two rows moved: the body is near twice the half.
         let body: Mass = try smooth.mass(), one: Mass = try half.mass()
@@ -223,10 +223,10 @@ final class CurveSheetsTests: XCTestCase {
         let p0 = try inner.point(inner.domain.lo)
         XCTAssertLessThanOrEqual(inner.fitError ?? 1, 1e-3)
         XCTAssertEqual((p0.x * p0.x + p0.y * p0.y).squareRoot(), 6, accuracy: 1e-3)
-        XCTAssertEqual(try sq.splitAlongCurve(ring, tolerance: 1e-3).faces, 2)
+        XCTAssertEqual(try sq.splitAlongCurve(ring, tolerance: 1e-3).faceCount, 2)
         let (island, rest) = try sq.panelGap(ring, gap: 4, flange: -10, tolerance: 1e-3)
-        XCTAssertEqual(try island.faces, 3)
-        XCTAssertEqual(try rest.faces, 3)
+        XCTAssertEqual(try island.faceCount, 3)
+        XCTAssertEqual(try rest.faceCount, 3)
     }
 
     func testCurvesOnASpherePushUpPullBackAndTakeTheShortPath() throws {
@@ -287,6 +287,43 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertTrue(said.contains("has to cross the face"), said)
     }
 
+    /// rail_revolve scales a tube round an elliptic rail; a box spins to a rectangle exactly.
+    func testRailRevolveAndSpunProfile() throws {
+        func circle(_ c: P, _ x: P, _ y: P, _ r: Double) throws -> NurbsCurve {
+            let h = 0.5.squareRoot()
+            let rows: [(Double, Double, Double)] = [(1, 0, 1), (1, 1, h), (0, 1, 1), (-1, 1, h), (-1, 0, 1), (-1, -1, h), (0, -1, 1), (1, -1, h), (1, 0, 1)]
+            let pts = rows.map { c + r * ($0.0 * x + $0.1 * y) }
+            return try NurbsCurve(pts, degree: 2, weights: rows.map { $0.2 }, knots: [0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1])
+        }
+        let zAxis = (origin: P(0, 0, 0), direction: P(0, 0, 1))
+        let tube = try circle(P(3, 0, 0), P(1, 0, 0), P(0, 0, 1), 1)
+        let rail = try circle(P(0, 0, 0), P(1, 0, 0), P(0, 1, 0), 6)
+        let surface = try NurbsSurface.railRevolve(tube, rail, zAxis)
+        XCTAssertNil(surface.fitError)
+        let sheet = try Solid.railRevolve(tube, rail, zAxis)
+        let body = try Solid.railRevolve(tube, rail, zAxis, solid: true)
+        // The torus 3 / 1 scaled 1.5 across the axis: 1.5^2 of 2 pi^2 R r^2.
+        let want = 2 * Double.pi * Double.pi * 3 * 2.25
+        XCTAssertEqual(try massOf(body).volume, want, accuracy: 1e-6 * want)
+        XCTAssertEqual(try sheet.faceCount, 1)
+        let open = try line(P(4, 0, -1), P(4, 0, 1))
+        var said = try XCTUnwrap(refusal { _ = try Solid.railRevolve(open, rail, zAxis, solid: true) })
+        XCTAssertTrue(said.hasPrefix("rail_revolve: a solid wants a closed profile"), said)
+        said = try XCTUnwrap(refusal { _ = try NurbsSurface.railRevolve(tube, rail, (origin: P(0, 0, 0), direction: P(0, 0, 0))) })
+        XCTAssertTrue(said.hasPrefix("nurbs_surface_rail_revolve: "), said)
+
+        let box = try Solid.cuboid(1, 1, 1).translate(1.5, 0, 0.5)
+        let spun = try spunProfile([box], zAxis, toward: P(1, 0, 0))
+        XCTAssertEqual(spun.profiles.count, 1)
+        XCTAssertEqual(spun.fitted, 0)
+        XCTAssertEqual(spun.deviation, 0)
+        XCTAssertEqual(try spun.profiles[0].areaProperties().area, 4.25.squareRoot() - 1, accuracy: 1e-10)
+        said = try XCTUnwrap(refusal { _ = try spunProfile([box], zAxis, toward: P(0, 0, 3)) })
+        XCTAssertTrue(said.hasPrefix("spun_profile: the direction runs along the axis"), said)
+        said = try XCTUnwrap(refusal { _ = try spunProfile([], zAxis, toward: P(1, 0, 0)) })
+        XCTAssertTrue(said.hasPrefix("spun_profile: no solids"), said)
+    }
+
     /// Offsets (spec section 8): a line and an arc exactly, a wavy bicubic within its tolerance,
     /// an arc on a quarter wall along and across it, a cube and its top face.
     func testOffsetsOfCurvesSurfacesAndSolids() throws {
@@ -342,7 +379,7 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertEqual(shrunk.volume, 512, accuracy: 1e-6)
         let top = try cube.offsetFace(1, distance: 1, tolerance: 1e-6)
         let topMass: Mass = try top.mass()
-        XCTAssertEqual(try top.faces, 1)
+        XCTAssertEqual(try top.faceCount, 1)
         XCTAssertEqual(topMass.area, 100, accuracy: 1e-6)
         let box = try top.bounds64
         XCTAssertEqual(box.min.z, 6, accuracy: 1e-9)
@@ -360,12 +397,12 @@ final class CurveSheetsTests: XCTestCase {
         let across = try line(P(-8, -2, 5), P(8, 3, 5))
         for faces: [Int?]? in [nil, [1], [nil]] {
             let out = try cube.splitFaces([across], faces: faces)
-            XCTAssertEqual(try out.faces, 7)
+            XCTAssertEqual(try out.faceCount, 7)
             let m: Mass = try out.mass()
             XCTAssertTrue(m.closed)
             XCTAssertEqual(m.volume, 1000, accuracy: 1e-6)
             XCTAssertEqual(m.area, 600, accuracy: 1e-6)
-            let tops = try (0..<out.faces).filter { abs(try out.faceInnerPoint($0).point.z - 5) < 1e-9 }
+            let tops = try (0..<out.faceCount).filter { abs(try out.faceInnerPoint($0).point.z - 5) < 1e-9 }
             XCTAssertEqual(tops.count, 2)
         }
         let none = try XCTUnwrap(refusal { _ = try cube.splitFaces([]) })
@@ -374,7 +411,7 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertTrue(two.hasPrefix("split_faces: "), two)
         let r = 5.0
         let halves = try Solid.sphere(r).splitAlongSilhouette(P(0, 0, 1))
-        XCTAssertEqual(try halves.faces, 2)
+        XCTAssertEqual(try halves.faceCount, 2)
         let hm: Mass = try halves.mass()
         XCTAssertTrue(hm.closed)
         XCTAssertEqual(hm.area, 4 * Double.pi * r * r, accuracy: 1e-6 * hm.area)
@@ -394,34 +431,34 @@ final class CurveSheetsTests: XCTestCase {
         for which in Untrim.allCases {
             let out = try cube.untrim(1, which)
             let m: Mass = try out.mass()
-            XCTAssertEqual(try out.faces, 6)
+            XCTAssertEqual(try out.faceCount, 6)
             XCTAssertTrue(m.closed)
             XCTAssertEqual(m.volume, 1000, accuracy: 1e-6)
             XCTAssertEqual(try out.faceColour(1), red)
             XCTAssertEqual(try out.faceId(1), try cube.faceId(1))
         }
         let bored = try cube.cut(try Solid.cylinder(2, 20).translate(0, 0, -10))
-        let top = try XCTUnwrap(try (0..<bored.faces).first { abs(try bored.faceInnerPoint($0).point.z - 5) < 1e-9 })
+        let top = try XCTUnwrap(try (0..<bored.faceCount).first { abs(try bored.faceInnerPoint($0).point.z - 5) < 1e-9 })
         let open = try bored.untrim(top, .holes)
-        XCTAssertEqual(try open.faces, try bored.faces)
+        XCTAssertEqual(try open.faceCount, try bored.faceCount)
         XCTAssertFalse((try open.mass() as Mass).closed)
         XCTAssertEqual((try open.faceSheet(top).mass() as Mass).area, 100, accuracy: 1e-6)
 
         let sheets = try cube.unstitch()
         XCTAssertEqual(sheets.count, 6)
         for s in sheets {
-            XCTAssertEqual(try s.faces, 1)
+            XCTAssertEqual(try s.faceCount, 1)
             XCTAssertEqual((try s.mass() as Mass).area, 100, accuracy: 1e-6)
         }
         let alone = try cube.unstitch([1])
-        XCTAssertEqual(try alone.map { try $0.faces }, [1, 5])
+        XCTAssertEqual(try alone.map { try $0.faceCount }, [1, 5])
         XCTAssertEqual(try alone[0].faceColour(0), red)
         let together = try cube.unstitch([1, 2], together: true)
-        XCTAssertEqual(try together.map { try $0.faces }, [2, 4])
+        XCTAssertEqual(try together.map { try $0.faceCount }, [2, 4])
 
-        let edge = try XCTUnwrap(try cube.edges.first { $0.faces.contains(1) })
+        let edge = try XCTUnwrap(try cube.edgeRows.first { $0.faces.contains(1) })
         let ruled = try cube.ruledFromEdges([edge], ruling: .normal, distance: 2)
-        XCTAssertEqual(try ruled.faces, 1)
+        XCTAssertEqual(try ruled.faceCount, 1)
         XCTAssertEqual((try ruled.mass() as Mass).area, 20, accuracy: 1e-6)
         let other = try cube.ruledFromEdges([edge.index], ruling: .normal, distance: 2, alternateFace: true)
         XCTAssertNotEqual(try ruled.faceColour(0) == red, try other.faceColour(0) == red)
@@ -430,13 +467,13 @@ final class CurveSheetsTests: XCTestCase {
 
         let r = 2.0, h = 5.0
         let can = try Solid.cylinder(r, h)
-        let wall = try XCTUnwrap(try (0..<can.faces).first {
+        let wall = try XCTUnwrap(try (0..<can.faceCount).first {
             let p = try can.faceInnerPoint($0).point
             return abs((p.x * p.x + p.y * p.y).squareRoot() - r) < 1e-9 && p.z > 0 && p.z < h
         })
         let painted = try can.coloured(red, face: wall).track()
         let reseamed = try painted.changeSeam(wall, 1.0)
-        XCTAssertEqual(try reseamed.faces, try can.faces)
+        XCTAssertEqual(try reseamed.faceCount, try can.faceCount)
         XCTAssertEqual((try reseamed.mass() as Mass).volume, Double.pi * r * r * h, accuracy: 1e-9 * Double.pi * r * r * h)
         XCTAssertEqual(try reseamed.faceColour(wall), red)
         XCTAssertEqual(try reseamed.faceId(wall), try painted.faceId(wall))
@@ -449,7 +486,7 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertEqual(corner.y, 1, accuracy: 1e-12)
         XCTAssertEqual(corner.z, 0, accuracy: 1e-12)
         let sheet = try left.toSheet().coloured(red).mergeSurfaces(try right.toSheet().coloured(P(0, 0, 1)))
-        XCTAssertEqual(try sheet.faces, 1)
+        XCTAssertEqual(try sheet.faceCount, 1)
         XCTAssertEqual((try sheet.mass() as Mass).area, 2, accuracy: 1e-9)
         XCTAssertEqual(try sheet.faceColour(0), red)
         let tweens = try left.tween(try patch(0, 1, 4), 3)
@@ -481,6 +518,112 @@ final class CurveSheetsTests: XCTestCase {
         }
     }
 
+    /// Shape healing: faces divided, small solids healed away, sub-shapes reshaped; paint
+    /// follows the face each piece comes from.
+    func testFacesDividedSmallSolidsHealedAndReshaped() throws {
+        let red = P(1, 0, 0)
+        let r = 2.0, h = 5.0
+        let can = try Solid.cylinder(r, h)
+        let wall = try XCTUnwrap(try (0..<can.faceCount).first {
+            let p = try can.faceInnerPoint($0).point
+            return abs((p.x * p.x + p.y * p.y).squareRoot() - r) < 1e-9 && p.z > 0 && p.z < h
+        })
+        let painted = try can.coloured(red, face: wall)
+        let canFaces = try can.faceCount
+        let want = Double.pi * r * r * h
+        let quarters = try painted.divideFaces(.closed, 4)
+        let qm: Mass = try quarters.mass()
+        XCTAssertEqual(try quarters.faceCount, canFaces + 3)
+        XCTAssertTrue(qm.closed)
+        XCTAssertEqual(qm.volume, want, accuracy: 1e-9 * want)
+        var reds = 0
+        for f in 0..<(try quarters.faceCount) {
+            let c: P? = try quarters.faceColour(f)
+            if c == red { reds += 1 }
+        }
+        XCTAssertEqual(reds, 4)
+        XCTAssertEqual(try painted.divideFaces(.closed).faceCount, canFaces + 1)
+        XCTAssertEqual(try can.divideFaces(.angle, Double.pi / 3).faceCount, canFaces + 5)
+        let cube = try Solid.cuboid(10, 10, 10)
+        let areas = try cube.divideFaces(.area, 50)
+        XCTAssertEqual(try areas.faceCount, 12)
+        XCTAssertEqual((try areas.mass() as Mass).volume, 1000, accuracy: 1e-6)
+        XCTAssertEqual(try cube.divideFaces(.continuity).faceCount, 6)
+
+        let crumb = try Solid.cuboid(1, 1, 1).translate(20, 0, 0)
+        let two = try cube.join(crumb)
+        XCTAssertEqual(try two.lumps().count, 2)
+        let gone = try two.healSmallSolids(volume: 2, mode: .remove)
+        XCTAssertEqual([gone.removed, gone.merged, gone.kept], [1, 0, 0])
+        XCTAssertEqual(try gone.solid.faceCount, 6)
+        XCTAssertEqual((try gone.solid.mass() as Mass).volume, 1000, accuracy: 1e-6)
+        let kept = try two.healSmallSolids(width: 0.5, mode: .merge)
+        XCTAssertEqual([kept.removed, kept.merged, kept.kept], [0, 0, 1])
+        XCTAssertEqual(try kept.solid.faceCount, 12)
+        let either = try two.healSmallSolids(volume: 2)
+        XCTAssertEqual(either.removed, 1)
+        XCTAssertEqual(try either.solid.faceCount, 6)
+
+        let open = try cube.reshape(removeFaces: [1])
+        XCTAssertEqual(try open.faceCount, 5)
+        XCTAssertFalse((try open.mass() as Mass).closed)
+        let lid = try Solid.cuboid(10, 10, 10).coloured(red).faceSheet(1)
+        let closed = try cube.reshape(replaceFaces: [(1, lid)])
+        let cm: Mass = try closed.mass()
+        XCTAssertEqual(try closed.faceCount, 6)
+        XCTAssertTrue(cm.closed)
+        XCTAssertEqual(cm.volume, 1000, accuracy: 1e-6)
+
+        let edgeLine = try line(P(-5, -5, 5), P(5, -5, 5))
+        let calls: [(() throws -> Void, String)] = [
+            ({ _ = try cube.divideFaces(.closed, 1) }, "divide_faces"),
+            ({ _ = try cube.divideFaces(.closed, 65) }, "divide_faces"),
+            ({ _ = try cube.divideFaces(.area, -1) }, "divide_faces"),
+            ({ _ = try cube.divideFaces(.angle) }, "divide_faces"),
+            ({ _ = try cube.healSmallSolids() }, "heal_small_solids"),
+            ({ _ = try two.healSmallSolids(volume: 1e6) }, "heal_small_solids"),
+            ({ _ = try cube.reshape() }, "reshape"),
+            ({ _ = try cube.reshape(removeFaces: [1, 1]) }, "reshape"),
+            ({ _ = try cube.reshape(removeFaces: [99]) }, "reshape"),
+            ({ _ = try cube.reshape(removeEdges: [999]) }, "reshape"),
+            ({ _ = try cube.reshape(replaceEdges: [(999, edgeLine)]) }, "reshape"),
+            ({ _ = try cube.reshape(removeVertices: [999]) }, "reshape"),
+            ({ _ = try cube.reshape(replaceVertices: [(999, P(0, 0, 0))]) }, "reshape"),
+        ]
+        for (call, name) in calls {
+            let said = try XCTUnwrap(refusal(call), name)
+            XCTAssertTrue(said.hasPrefix(name + ": "), said)
+        }
+    }
+
+    // Replace faces: the 10-cube's top replaced by a 2-cube's top raised to z = 8 is a 10 x 10 x
+    // 13 box, the new face last in the replaced face's paint; extend faces to connect and replace
+    // faces name their refusals.
+    func testReplaceFacesRaisesACubeTop() throws {
+        let red = P(1, 0, 0)
+        let cube = try Solid.cuboid(10, 10, 10).coloured(P(0, 0, 1)).coloured(red, face: 1)
+        let block = try Solid.cuboid(2, 2, 2).translate(0, 0, 7)
+        let out = try cube.replaceFaces([1], block, targetFace: 1)
+        let m: Mass = try out.mass()
+        XCTAssertEqual(try out.faceCount, 6)
+        XCTAssertTrue(m.closed)
+        XCTAssertEqual(m.volume, 1300, accuracy: 1e-6 * 1300)
+        XCTAssertEqual(try out.faceColour(5), red)
+
+        let plain = try Solid.cuboid(10, 10, 10)
+        let calls: [(() throws -> Void, String)] = [
+            ({ _ = try plain.replaceFaces([], block, targetFace: 1) }, "replace_faces"),
+            ({ _ = try plain.replaceFaces([99], block, targetFace: 1) }, "replace_faces"),
+            ({ _ = try plain.replaceFaces([1], block, targetFace: 99) }, "replace_faces"),
+            ({ _ = try plain.extendFacesToConnect(0, 0) }, "extend_faces_to_connect"),
+            ({ _ = try plain.extendFacesToConnect(0, 99) }, "extend_faces_to_connect"),
+        ]
+        for (call, name) in calls {
+            let said = try XCTUnwrap(refusal(call), name)
+            XCTAssertTrue(said.hasPrefix(name + ": "), said)
+        }
+    }
+
     func testTrimByCurveAndJoinRefuseByName() throws {
         let sheet = try rectSheet(P(0, 0, 0), P(1, 0, 0), P(0, 1, 0), 20, 20)
         let ring = try exactCircle(P(0, 0, 0), 5)
@@ -500,7 +643,7 @@ final class CurveSheetsTests: XCTestCase {
         let under = try line(P(0, 0, 0), P(0, -3, 0))
         // Turned under 3 along the face's normal (+z): the hole's own cylinder, 3 deep, below the sheet.
         let wall = try holed.flange(rim, section: under, tolerance: 1e-3, join: false)
-        XCTAssertEqual(try wall.faces, rim.count)
+        XCTAssertEqual(try wall.faceCount, rim.count)
         XCTAssertLessThanOrEqual(try XCTUnwrap(wall.sheetError), 1e-3)
         XCTAssertLessThan(abs(try area(wall) - 2 * Double.pi * 5 * 3), 0.05)
         let (lo, hi) = try wall.bounds
@@ -513,10 +656,10 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertLessThan(abs(try area(ring) - Double.pi * (25 - 9)), 0.05)
         // Joined, the sheet's faces come first and the flange is sewn on.
         let joined = try holed.flange(rim, section: under)
-        XCTAssertEqual(try joined.faces, try holed.faces + rim.count)
+        XCTAssertEqual(try joined.faceCount, try holed.faceCount + rim.count)
         XCTAssertLessThan(abs(try area(joined) - (try area(holed) + 2 * Double.pi * 5 * 3)), 0.05)
         // The rim is sewn all the way round: every edge on the hole's circle borders the sheet and the flange.
-        let onRim = try joined.edges.filter { e in
+        let onRim = try joined.edgeRows.filter { e in
             e.segments.allSatisfy { abs(hypot($0.start.x - 1, $0.start.y + 2) - 5) < 1e-3 && abs($0.start.z) < 1e-6 }
         }
         XCTAssertFalse(onRim.isEmpty)
@@ -530,7 +673,7 @@ final class CurveSheetsTests: XCTestCase {
         let floor = try Solid.edgeSurface([line(P(-20, -20, -9), P(20, -20, -5)), line(P(20, -20, -5), P(20, 20, -5)),
                                            line(P(20, 20, -5), P(-20, 20, -9)), line(P(-20, 20, -9), P(-20, -20, -9))])
         let wall = try holed.extrudeTo(rim, direction: P(0, 0, -1), target: floor, tolerance: 1e-3, join: false)
-        XCTAssertEqual(try wall.faces, rim.count)
+        XCTAssertEqual(try wall.faceCount, rim.count)
         XCTAssertLessThanOrEqual(try XCTUnwrap(wall.sheetError), 1e-3)
         XCTAssertLessThan(abs(try area(wall) - 2 * Double.pi * 5 * 6.9), 0.05)
         let (lo, hi) = try wall.bounds
@@ -538,7 +681,7 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertLessThan(abs(lo.z - deepest), 1e-2)
         XCTAssertLessThan(abs(hi.z), 1e-6)
         let joined = try holed.extrudeTo(rim, direction: P(0, 0, -1), target: floor)
-        XCTAssertEqual(try joined.faces, try holed.faces + rim.count)
+        XCTAssertEqual(try joined.faceCount, try holed.faceCount + rim.count)
         XCTAssertTrue(try joined.stepText().contains("SURFACE_OF_LINEAR_EXTRUSION"))
     }
 
@@ -628,7 +771,7 @@ final class CurveSheetsTests: XCTestCase {
         ]
         let fill = try Solid.nSidedPatch(boundaries, tolerance: 1e-6)
         let r = try XCTUnwrap(fill.patchReport)
-        XCTAssertEqual(try fill.faces, 5, "\(r)")
+        XCTAssertEqual(try fill.faceCount, 5, "\(r)")
         XCTAssertEqual(r.faces, 5, "\(r)")
         XCTAssertLessThanOrEqual(r.boundary.gap, 1e-9, "\(r)")
         XCTAssertLessThanOrEqual(r.boundary.angle, 1e-6, "\(r)")
@@ -648,7 +791,7 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try Solid.nSidedPatch(Array(boundaries[..<2])) }?.hasPrefix("n_sided_patch: "), true)
         // Every boundary a sheet's side: the curve's place taken by strip 3, the same five faces.
         let whole = try Solid.nSidedPatch(strips.map { .side($0, "v0") }, tolerance: 1e-6)
-        XCTAssertEqual(try whole.faces, 5)
+        XCTAssertEqual(try whole.faceCount, 5)
         XCTAssertLessThanOrEqual(try XCTUnwrap(whole.patchReport).boundary.angle, 1e-6)
         XCTAssertGreaterThan(try XCTUnwrap(whole.patchReport).boundary.samples, 0)
         // A level of 3 on one side of an otherwise good ring is the level's refusal, not the ring's.
@@ -658,6 +801,170 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertTrue(badLevel.hasPrefix("n_sided_patch: "), badLevel)
         XCTAssertEqual(refusal { _ = try Solid.nSidedPatch(Array(repeating: .side(strips[0], "x"), count: 3)) },
                        "a side is 'u0', 'u1', 'v0' or 'v1', not 'x'")
+    }
+
+    /// The pentagon of strips `testNSidedPatchFillsAPentagonOfStrips` fills.
+    private func pentagonStrips() throws -> [Solid] {
+        let corners = (0..<5).map { k -> P in
+            let a = 2 * Double.pi * Double(k) / 5 + 0.1 * sin(3 * Double(k))
+            return P(cos(a), sin(a), 0)
+        }
+        func out(_ p: P) -> P { P(1.6 * p.x, 1.6 * p.y, 0) }
+        return try (0..<5).map { i in
+            try Solid.loftCurves([line(corners[i], corners[(i + 1) % 5]), line(out(corners[i]), out(corners[(i + 1) % 5]))], degree: 1)
+        }
+    }
+
+    private func faceOfKind(_ solid: Solid, _ kind: String) throws -> Int {
+        try XCTUnwrap((0..<(try solid.faceCount)).first { (try? solid.faceKind($0)) == kind }, kind)
+    }
+
+    /// `r` about the z axis at height `z`, `sweep` radians from +x: 25 points through.
+    private func arc(_ r: Double, _ z: Double, _ sweep: Double) throws -> NurbsCurve {
+        try NurbsCurve.through((0...24).map { i -> P in
+            let a = sweep * Double(i) / 24
+            return P(r * cos(a), r * sin(a), z)
+        })
+    }
+
+    func testNSidedPatchGuidedPassesThroughAPointAndACurve() throws {
+        let boundaries: [PatchBoundary] = try pentagonStrips().map { .side($0, "v0", level: 1) }
+        let top = P(0, 0, 0.2)
+        let fill = try Solid.nSidedPatchGuided(boundaries, points: [top], tolerance: 1e-6)
+        let r = try XCTUnwrap(fill.patchReport)
+        XCTAssertEqual(try fill.faceCount, 5, "\(r)")
+        XCTAssertEqual(r.faces, 5, "\(r)")
+        XCTAssertLessThan(r.guides, 1e-3, "\(r)")
+        XCTAssertLessThan(r.boundary.angle, 0.1 * Double.pi / 180, "\(r)")
+        let nearest = try (0..<5).map { try fill.pointsDeviation($0, [top], tolerance: 1e-3).max }.min()!
+        XCTAssertLessThan(nearest, 1e-3)
+        let guide = try NurbsCurve.through([P(-0.5, -0.1, 0.05), P(0, 0, 0.2), P(0.5, 0.1, 0.05)], degree: 2)
+        let fill2 = try Solid.nSidedPatchGuided(boundaries, guides: [guide], tolerance: 1e-6)
+        XCTAssertLessThan(try XCTUnwrap(fill2.patchReport).guides, 1e-3)
+        // No guides: the plain patch, its report's `guides` 0.
+        XCTAssertEqual(try XCTUnwrap(Solid.nSidedPatchGuided(boundaries, tolerance: 1e-6).patchReport).guides, 0)
+        XCTAssertEqual(try XCTUnwrap(Solid.nSidedPatch(boundaries, tolerance: 1e-6).patchReport).guides, 0)
+        let bad = try XCTUnwrap(refusal { _ = try Solid.nSidedPatchGuided(boundaries, points: [P(.nan, 0, 0)], tolerance: 1e-6) })
+        XCTAssertTrue(bad.hasPrefix("n_sided_patch_guided: "), bad)
+    }
+
+    func testALoftMatchedToASphereMeetsItAtG2() throws {
+        let ball = try Solid.sphere(50)
+        let face = try faceOfKind(ball, "sphere")
+        let lat = Double.pi / 6, sweep = 2 * Double.pi / 3
+        let sections = try [arc(50 * cos(lat), 50 * sin(lat), sweep), arc(28, 62, sweep), arc(16, 85, sweep)]
+        for level in [1, 2] {
+            let sheet = try Solid.loftMatched(sections, start: FaceMatch(ball, face: face, level: level))
+            let report = try XCTUnwrap(sheet.matchReport)
+            XCTAssertEqual(report.count, 2)
+            let (start, end) = (report[0], report[1])
+            XCTAssertLessThan(start.gap, 0.01, "\(start)")
+            XCTAssertLessThan(start.angle, 0.1 * Double.pi / 180, "\(start)")
+            if level == 2 { XCTAssertLessThan(start.curvature, 0.1 / 50, "\(start)") }
+            XCTAssertEqual(end.samples, 0, "\(end)")
+            XCTAssertEqual(end.gap, 0, "\(end)")
+        }
+        let free = try Solid.loftMatched(sections)
+        XCTAssertTrue(try XCTUnwrap(free.matchReport).allSatisfy { $0.samples == 0 })
+        let bad = try XCTUnwrap(refusal { _ = try Solid.loftMatched(sections, start: FaceMatch(ball, face: 99)) })
+        XCTAssertTrue(bad.hasPrefix("loft_matched: "), bad)
+    }
+
+    func testANetworkMatchedToACylinderMeetsIt() throws {
+        let r = 40.0
+        let can = try Solid.cylinder(r, 100)
+        let face = try faceOfKind(can, "cylinder")
+        func x(_ y: Double) -> Double { (r * r - y * y).squareRoot() }
+        let heights = [10.0, 50, 90]
+        let vCurves = try heights.map { h in try NurbsCurve.through((0...8).map { i in P(x(25 * Double(i) / 8), 25 * Double(i) / 8, h) }) }
+        let uCurves = try [0.0, 12.5, 25].map { y in try NurbsCurve.through(heights.map { P(x(y), y, $0) }, degree: 2) }
+        let sheet = try Solid.networkSurfaceMatched(uCurves, vCurves, sides: [FaceMatch(can, face: face, level: 2)], tolerance: 1e-6)
+        let report = try XCTUnwrap(sheet.matchReport)
+        XCTAssertEqual(report.count, 4)
+        XCTAssertLessThan(report[0].gap, 0.01, "\(report[0])")
+        XCTAssertLessThan(report[0].angle, 0.1 * Double.pi / 180, "\(report[0])")
+        XCTAssertLessThan(report[0].curvature, 0.1 / r, "\(report[0])")
+        XCTAssertTrue(report[1...].allSatisfy { $0.samples == 0 })
+        XCTAssertLessThan(try XCTUnwrap(sheet.sheetError), 0.01)
+        XCTAssertEqual(refusal { _ = try Solid.networkSurfaceMatched(uCurves, vCurves, sides: Array(repeating: nil, count: 5)) }?
+            .hasPrefix("network_surface_matched: at most four"), true)
+    }
+
+    func testFaceCurvatureIsExactOnATorusAndACylinder() throws {
+        let (big, small) = (40.0, 10.0)
+        let ring = try Solid.torus(big, small)
+        let face = try faceOfKind(ring, "torus")
+        let outer = try ring.faceCurvatureAt(face, P(60, 0, 0))
+        XCTAssertLessThan(abs(outer.max - 1 / small), 1e-9, "\(outer)")
+        XCTAssertLessThan(abs(outer.min - 1 / (big + small)), 1e-9, "\(outer)")
+        XCTAssertLessThan(abs(outer.gaussian - 1 / (small * (big + small))), 1e-12, "\(outer)")
+        XCTAssertLessThan(abs(outer.normal.x - 1), 1e-9, "\(outer)")
+        let inner = try ring.faceCurvatureAt(face, P(0, 25, 0))
+        XCTAssertLessThan(abs(inner.min + 1 / (big - small)), 1e-9, "\(inner)")
+        XCTAssertLessThan(inner.gaussian, 0, "\(inner)")
+        let m = try ring.faceCurvatureMap(face, samples: 48)
+        XCTAssertGreaterThan(m.samples, 1000, "\(m)")
+        XCTAssertLessThan(abs(m.max.min - 1 / small), 1e-9, "\(m)")
+        XCTAssertLessThan(abs(m.max.max - 1 / small), 1e-9, "\(m)")
+        XCTAssertLessThan(abs(m.radius - small), 1e-9, "\(m)")
+        XCTAssertTrue(m.gaussian.min < 0 && 0 < m.gaussian.max, "\(m)")
+        // A cylinder r = 10: one principal curvature 1/10, the other 0, the nearest point on the wall.
+        let can = try Solid.cylinder(10, 30)
+        let wall = try faceOfKind(can, "cylinder")
+        let c = try can.faceCurvatureAt(wall, P(20, 0, 12))
+        XCTAssertLessThan(abs(c.max - 0.1), 1e-9, "\(c)")
+        XCTAssertLessThan(abs(c.min), 1e-9, "\(c)")
+        XCTAssertLessThan(abs(c.mean - 0.05), 1e-9, "\(c)")
+        XCTAssertLessThan(abs(c.point.x - 10), 1e-9, "\(c)")
+        let cm = try can.faceCurvatureMap(wall, samples: 0)
+        XCTAssertLessThan(abs(cm.max.min - 0.1), 1e-9, "\(cm)")
+        XCTAssertLessThan(abs(cm.max.max - 0.1), 1e-9, "\(cm)")
+        XCTAssertLessThan(abs(cm.radius - 10), 1e-9, "\(cm)")
+        let bad = try XCTUnwrap(refusal { _ = try ring.faceCurvatureAt(99, P(0, 0, 0)) })
+        XCTAssertTrue(bad.hasPrefix("face_curvature_at: "), bad)
+    }
+
+    func testFaceSlopeDeviationAndTangentPlaneOnACylinder() throws {
+        let r = 10.0
+        let can = try Solid.cylinder(r, 30)
+        let wall = try faceOfKind(can, "cylinder")
+        let s = try can.faceSlope(wall, P(0, 0, 1), samples: 8)
+        XCTAssertLessThan(abs(s.angle.min - Double.pi / 2), 1e-9, "\(s)")
+        XCTAssertLessThan(abs(s.angle.max - Double.pi / 2), 1e-9, "\(s)")
+        XCTAssertGreaterThan(s.samples, 0, "\(s)")
+        let d = try can.pointsDeviation(wall, [P(r + 0.5, 0, 5), P(0, r - 0.5, 10)], tolerance: 0.1)
+        XCTAssertEqual(d.count, 2, "\(d)")
+        XCTAssertEqual(d.within, 0, "\(d)")
+        XCTAssertLessThan(abs(d.high - 0.5), 1e-9, "\(d)")
+        XCTAssertLessThan(abs(d.low + 0.5), 1e-9, "\(d)")
+        let wider = try Solid.cylinder(r + 0.25, 30)
+        let g = try can.facesDeviation(wall, wider, try faceOfKind(wider, "cylinder"), samples: 8)
+        XCTAssertLessThan(abs(g.max - 0.25), 1e-9, "\(g)")
+        XCTAssertLessThan(abs(g.high + 0.25), 1e-9, "\(g)")
+        XCTAssertLessThan(g.angle, 1e-9, "\(g)")
+        let planes = try can.edgeRows.compactMap { try? can.faceTangentPlaneAtEdge(wall, $0, t: 0.5) }
+        let p = try XCTUnwrap(planes.first, "a rim of the wall")
+        XCTAssertLessThan(abs(p.normal.z), 1e-9, "\(p)")
+        XCTAssertLessThan(abs(p.tangent.z), 1e-9, "\(p)")
+        XCTAssertLessThan(abs(abs(p.inward.z) - 1), 1e-9, "\(p)")
+        XCTAssertEqual(refusal { _ = try can.faceSlope(wall, P(0, 0, 0)) }?.hasPrefix("face_slope: "), true)
+        XCTAssertEqual(refusal { _ = try can.pointsDeviation(wall, []) }?.hasPrefix("points_deviation: "), true)
+    }
+
+    func testCurvatureRateAndAG3Blend() throws {
+        // y = x^2 as a Bezier: dk/ds at t = 0.75 (x = 0.5) is -24x / (1 + 4x^2)^3 = -1.5.
+        let parabola = try NurbsCurve([P(-1, 1, 0), P(0, -1, 0), P(1, 1, 0)], degree: 2)
+        XCTAssertLessThan(abs(try parabola.curvatureDerivative(0.75) + 1.5), 1e-9)
+        let a = try NurbsCurve.through([P(0, 0, 0), P(2, 0.5, 0.2), P(4, 1.5, 1.0), P(5, 3, 2)])
+        let b = try NurbsCurve.through([P(9, 6, 1), P(9.5, 8, 0), P(11, 9, -1.5), P(13, 9.5, -1)])
+        let g = try NurbsCurve.blend(a, true, b, false, continuity: 3)
+        XCTAssertEqual(g.degree, 7)
+        let da = try a.curvatureDerivative(a.domain.hi), dg = try g.curvatureDerivative(g.domain.lo)
+        XCTAssertLessThan(abs(da - dg), 1e-9 * max(abs(da), 1e-6), "\(da) \(dg)")
+        let ta = try a.torsion(a.domain.hi)
+        XCTAssertLessThan(abs(ta - (try g.torsion(g.domain.lo))), 1e-9 * max(abs(ta), 1e-6))
+        let bad = try XCTUnwrap(refusal { _ = try a.curvatureDerivative(99) })
+        XCTAssertTrue(bad.hasPrefix("nurbs_curve_curvature_derivative: "), bad)
     }
 
     func testFilletSurfacesRollsABallBetweenTwoSheets() throws {
@@ -673,7 +980,7 @@ final class CurveSheetsTests: XCTestCase {
             }
         }
         let (sheet, ra, rb) = try XCTUnwrap(found)
-        XCTAssertEqual(try sheet.faces, 1)
+        XCTAssertEqual(try sheet.faceCount, 1)
         XCTAssertTrue(try XCTUnwrap(sheet.sheetError) >= 0 && sheet.sheetError! <= 1e-4)
         XCTAssertLessThanOrEqual(abs(try ra.point(ra.domain.lo).x - 1.0), 1e-4)
         XCTAssertLessThanOrEqual(abs(try rb.point(rb.domain.lo).z - 1.0), 1e-4)
@@ -691,13 +998,13 @@ final class CurveSheetsTests: XCTestCase {
 
     func testFilletRoundsASplineEdgeAtAConstantAndAVaryingRadius() throws {
         let shell = try fenderAndDoor()
-        let crease = try shell.edges.filter { $0.faces.count == 2 }
+        let crease = try shell.edgeRows.filter { $0.faces.count == 2 }
         XCTAssertEqual(crease.count, 1)
         XCTAssertEqual(crease[0].kind, "nurbs")
         let constant = try shell.fillet(crease, 12.0, tolerance: 1e-3)
         let varying = try shell.fillet(crease, 8.0, tolerance: 1e-3, radiusEnd: 20.0)
-        XCTAssertEqual(try constant.faces, 3)
-        XCTAssertEqual(try varying.faces, 3)
+        XCTAssertEqual(try constant.faceCount, 3)
+        XCTAssertEqual(try varying.faceCount, 3)
         // The fillet cuts the corner off: less area than the sharp shell, and more taken by the
         // larger ball on average (8 to 20 against 12 all along).
         let areaVarying = try area(varying, 1e-6), areaConstant = try area(constant, 1e-6), areaShell = try area(shell, 1e-6)
@@ -705,18 +1012,18 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertLessThan(areaConstant, areaShell)
         // radius_end equal to radius is the constant fillet.
         let same = try shell.fillet(crease, 12.0, tolerance: 1e-3, radiusEnd: 12.0)
-        XCTAssertEqual(try same.faces, 3)
+        XCTAssertEqual(try same.faceCount, 3)
         XCTAssertLessThan(abs(try area(same, 1e-6) - areaConstant), 1e-6 * areaConstant)
-        let message = try XCTUnwrap(refusal { _ = try Solid.cuboid(10, 10, 10).fillet([0], 1.0, radiusEnd: 2.0) })
-        XCTAssertTrue(message.contains("a varying radius rounds only spline edges"), message)
+        // A straight edge takes a varying radius too, on the general rolling ball.
+        XCTAssertLessThan(try massOf(Solid.cuboid(10, 10, 10).fillet([0], 1.0, radiusEnd: 2.0), 1e-6).volume, 1000)
     }
 
     func testFilletLawWithStationsAtTheEndsIsTheVaryingFillet() throws {
         let shell = try fenderAndDoor()
-        let crease = try shell.edges.filter { $0.faces.count == 2 }
+        let crease = try shell.edgeRows.filter { $0.faces.count == 2 }
         let varying = try shell.fillet(crease, 8.0, tolerance: 1e-3, radiusEnd: 20.0)
         let lawed = try shell.filletLaw(crease, [(0.0, 8.0), (1.0, 20.0)], tolerance: 1e-3)
-        XCTAssertEqual(try lawed.faces, 3)
+        XCTAssertEqual(try lawed.faceCount, 3)
         XCTAssertLessThan(abs(try area(lawed, 1e-6) - area(varying, 1e-6)), 1e-3)
         // A swell in the middle takes more than 8 all along and less than 20 all along.
         let swell = try area(shell.filletLaw(crease.map { $0.index }, [(0.0, 8.0), (0.5, 20.0), (1.0, 8.0)], tolerance: 1e-3), 1e-6)
@@ -724,13 +1031,13 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertGreaterThan(swell, try area(shell.fillet(crease, 20.0, tolerance: 1e-3), 1e-6))
         let none = try XCTUnwrap(refusal { _ = try shell.filletLaw(crease, [], tolerance: 1e-3) })
         XCTAssertTrue(none.contains("at least one station"), none)
-        let message = try XCTUnwrap(refusal { _ = try Solid.cuboid(10, 10, 10).filletLaw([0], [(0.0, 1.0), (1.0, 2.0)]) })
-        XCTAssertTrue(message.contains("a radius law rounds only spline edges"), message)
+        // A straight edge takes a law on the general rolling ball.
+        XCTAssertLessThan(try massOf(Solid.cuboid(10, 10, 10).filletLaw([0], [(0.0, 1.0), (1.0, 2.0)]), 1e-6).volume, 1000)
     }
 
     func testFilletChordAndFilletAsymmetricRoundABoxEdge() throws {
         let box = try Solid.cuboid(40, 30, 20)
-        let edge = try XCTUnwrap(try box.edges.first { $0.kind == "line" && $0.faces.count == 2 })
+        let edge = try XCTUnwrap(try box.edgeRows.first { $0.kind == "line" && $0.faces.count == 2 })
         let length = try box.edgeLength(edge.index, 1e-9).length
         let quarter = 1 - Double.pi / 4, r = 4 / 2.0.squareRoot()
         let chordMass: Mass = try box.filletChord([edge], 4.0).mass(1e-6)
@@ -745,22 +1052,29 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertTrue(zero.contains("the chord must be positive"), zero)
         let flat = try XCTUnwrap(refusal { _ = try box.filletAsymmetric([edge], edge.faces[0], 6.0, 0.0) })
         XCTAssertTrue(flat.contains("distances must be positive"), flat)
+        // A conic of the quarter circle's rho is the round itself.
+        let roundMass: Mass = try box.fillet([edge], 4.0).mass(1e-6)
+        let rho = 0.5.squareRoot() / (1 + 0.5.squareRoot())
+        let conicMass: Mass = try box.filletShaped([edge], 4.0, shape: .conic, rho: rho, tolerance: 1e-5).mass(1e-6)
+        XCTAssertLessThanOrEqual(abs(conicMass.volume - roundMass.volume), 1e-6 * roundMass.volume)
+        let past = try XCTUnwrap(refusal { _ = try box.filletShaped([edge], 4.0, shape: .conic, rho: 1.5) })
+        XCTAssertTrue(past.contains("rho"), past)
     }
 
     func testFilletFullRoundAndFilletRuleRoundByFaces() throws {
         let rib = try Solid.cuboid(40, 6, 12)
-        let top = try rib.selectFace(.normal([0, 0, 1]))
-        let front = try rib.selectFace(.normal([0, -1, 0]))
-        let back = try rib.selectFace(.normal([0, 1, 0]))
+        let top = try rib.faces().planar().facing(.z).one()
+        let front = try rib.faces().planar().facing(SIMD3(0, -1, 0)).one()
+        let back = try rib.faces().planar().facing(.y).one()
         let roundedMass: Mass = try rib.filletFullRound(front, top, back).mass(1e-6)
         let want = 40.0 * 6 * 12 - 40 * 9 * (2 - Double.pi / 2)
         XCTAssertLessThanOrEqual(abs(roundedMass.volume - want), 1e-3 * want)
-        let ribFaces = try rib.faces
+        let ribFaces = try rib.faceCount
         let past = try XCTUnwrap(refusal { _ = try rib.filletFullRound(front, ribFaces + 3, back) })
         XCTAssertTrue(past.contains("no such face"), past)
         let body = try Solid.cuboid(40, 30, 5).join(try Solid.cylinder(6, 8).translate(0, 0, 2.5))
         let beforeMass: Mass = try body.mass(1e-6)
-        let ridgedMass: Mass = try body.filletRule(Array(0..<(try body.faces)), 1.0, rule: .convex, tolerance: 0.05).mass(1e-6)
+        let ridgedMass: Mass = try body.filletRule(Array(0..<(try body.faceCount)), 1.0, rule: .convex, tolerance: 0.05).mass(1e-6)
         XCTAssertLessThan(ridgedMass.volume, beforeMass.volume)
         let valleys = try XCTUnwrap(refusal { _ = try rib.filletRule([0, 1, 2, 3, 4, 5], 1.0, rule: .concave) })
         XCTAssertTrue(valleys.contains("no edge between the faces matches the rule"), valleys)
@@ -808,7 +1122,7 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertEqual(k.samples, 17)
         let rounded = try block.fillet([0], 0.5)
         var worst = 0.0
-        for e in try rounded.edges {
+        for e in try rounded.edgeRows {
             guard let kink = try? rounded.highlightKink(e) else { continue }   // an edge of one face
             worst = max(worst, kink.angle)
         }
@@ -837,7 +1151,7 @@ final class CurveSheetsTests: XCTestCase {
         let (drilled, hr) = try blk.hole(P(10, 15, 20), 4)
         let drilledVolume: Double = 24000 - 80 * pi
         XCTAssertEqual(try massOf(drilled).volume, drilledVolume, accuracy: 1e-6 * drilledVolume)
-        XCTAssertEqual(try drilled.faces, 7)
+        XCTAssertEqual(try drilled.faceCount, 7)
         XCTAssertEqual(hr.holes, 1)
         XCTAssertEqual(hr.facesAdded, 1)
         XCTAssertEqual(hr.bottoms.count, 1)
@@ -927,12 +1241,17 @@ final class CurveSheetsTests: XCTestCase {
     func testThreadsTheTableARodATappedHoleAndACosmeticRecord() throws {
         // The literals Python's suite pins (P1's analytic grooves), measured to 1e-4.
         let sizes = try threadSizes()
-        XCTAssertEqual(sizes.count, 108)
+        XCTAssertEqual(sizes.count, 128)
         XCTAssertEqual(sizes.first?.designation, "M1")
-        XCTAssertEqual(sizes.last?.designation, "1-1/2-12 UNF")
-        XCTAssertEqual(sizes.last?.size, "1-1/2")
-        XCTAssertEqual(sizes.last?.family, .unf)
+        XCTAssertEqual(sizes[107].designation, "1-1/2-12 UNF")
+        XCTAssertEqual(sizes[107].size, "1-1/2")
+        XCTAssertEqual(sizes[107].family, .unf)
+        let inch: Double = 25.4
+        XCTAssertEqual(sizes[107].clearance["medium"] ?? 0, 1.5312 * inch, accuracy: 1e-9)
+        XCTAssertEqual(sizes.last?.designation, "R2")
+        XCTAssertEqual(sizes.last?.family, .bspt)
         XCTAssertEqual(sizes.last?.clearance, [:])
+        XCTAssertEqual(try threadSize("1/2 NPT").family, .npt)
         let m10 = try threadSize("M10")
         XCTAssertEqual(m10.family, .isoMetricCoarse)
         XCTAssertEqual(m10.designation, "M10")
@@ -982,7 +1301,7 @@ final class CurveSheetsTests: XCTestCase {
                        "hole_threaded: the diameter 9 is not in the thread's band [6.491, 7.188]")
 
         let marked = try rod.cosmeticThread(cyl, "m10", length: 8, offset: 1, reverse: true, leftHanded: true)
-        XCTAssertEqual(try marked.faces, try rod.faces)
+        XCTAssertEqual(try marked.faceCount, try rod.faceCount)
         XCTAssertEqual(try marked.threadRecord(cyl),
                        ThreadRecord(designation: "M10", major: 10, pitch: 1.5, length: 8, offset: 1, internal: false, leftHanded: true, reverse: true))
         XCTAssertEqual(try marked.threadRecords().map { $0.face }, [cyl])
@@ -991,5 +1310,53 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try rod.thread(cyl) }, "thread: neither a size nor a pitch is given")
         XCTAssertEqual(refusal { _ = try rod.threadTool(cyl, "M10", length: 6, offset: 8) },
                        "thread_tool: offset 8 and length 6 run past the face's length 12")
+    }
+
+    /// Python's "sweep along, pipe along and loft along": hand-computed volumes and faces.
+    func testSweepAlong() throws {
+        let rail = try line(P(0, 0, 0), P(0, 0, 10))
+        let square = try NurbsCurve([P(1, 1, 0), P(-1, 1, 0), P(-1, -1, 0), P(1, -1, 0), P(1, 1, 0)], degree: 1,
+                                    knots: [0, 0, 0.25, 0.5, 0.75, 1, 1])
+
+        let twisted = try Solid.sweepAlong(rail, [square], options: #"{"twist": 1.5707963267948966}"#)
+        XCTAssertEqual(try twisted.faceCount, 3)
+        XCTAssertEqual(try massOf(twisted).volume, 40, accuracy: 1e-6 * 40)
+        XCTAssertNotNil(twisted.sheetError)
+        let scaled = try Solid.sweepAlong(rail, [square], options: #"{"scale": 2}"#, tolerance: 1e-6)
+        XCTAssertEqual(try massOf(scaled).volume, 280.0 / 3, accuracy: 1e-6 * (280.0 / 3))
+        XCTAssertEqual(try Solid.sweepAlong(rail, [square], options: #"{"solid": false}"#).faceCount, 1)
+        let pipe = try Solid.pipeAlong(rail, 1, thickness: 0.25, options: #"{"section": "square"}"#)
+        XCTAssertEqual(try pipe.faceCount, 4)
+        XCTAssertEqual(try massOf(pipe).volume, 17.5, accuracy: 1e-6 * 17.5)
+        let cone = try Solid.loftAlong([square], options: #"{"degree": 1, "end": {"condition": "point", "point": [0, 0, 3]}}"#)
+        XCTAssertEqual(try cone.faceCount, 2)
+        XCTAssertEqual(cone.sheetError, 0.0)
+        XCTAssertEqual(try massOf(cone).volume, 4, accuracy: 1e-6 * 4)
+
+        XCTAssertEqual(refusal { _ = try Solid.sweepAlong(rail, [square], options: #"{"frame": "frenet"}"#) }?.hasPrefix("sweep_along: "), true)
+        XCTAssertEqual(refusal { _ = try Solid.pipeAlong(rail, 1, thickness: 1) }?.hasPrefix("pipe_along: "), true)
+        XCTAssertEqual(refusal { _ = try Solid.loftAlong([square], options: #"{"closed": true, "end": "normal"}"#) }?
+            .hasPrefix("loft_along: "), true)
+    }
+
+    /// A sketch re-solved along a path: hand-computed volumes and the station that fails.
+    func testVarsweep() throws {
+        func rect(_ width: String, _ h: Int) -> String {
+            #"{"entities": [{"id": "p0", "point": [0, 0]}, {"id": "p1", "point": [2, 0]}, {"id": "p2", "point": [2, 1]}, {"id": "p3", "point": [0, 1]}, "#
+                + #"{"id": "l4", "line": ["p0", "p1"]}, {"id": "l5", "line": ["p1", "p2"]}, {"id": "l6", "line": ["p2", "p3"]}, {"id": "l7", "line": ["p3", "p0"]}], "#
+                + #""constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "horizontal", "a": "p0", "b": "p1"}, {"kind": "horizontal", "a": "p3", "b": "p2"}, "#
+                + #"{"kind": "vertical", "a": "p1", "b": "p2"}, {"kind": "vertical", "a": "p0", "b": "p3"}, "# + width
+                + #"{"kind": "vertical_distance", "a": "p1", "b": "p2", "value": \#(h)}]}"#
+        }
+        let path = try line(P(0, 0, 0), P(0, 0, 10))
+        let grown = try Solid.varsweep(path, rect(#"{"kind": "horizontal_distance", "a": "p0", "b": "p1", "value": "=2 + 2 * s"}, "#, 2),
+                                       tolerance: 1e-6)
+        XCTAssertEqual(try grown.faceCount, 3)
+        XCTAssertEqual(try massOf(grown).volume, 60, accuracy: 1e-6 * 60)
+        let guide = try line(P(2, 0, 0), P(4, 0, 10))
+        let guided = try Solid.varsweep(path, rect("", 1), guides: [guide], options: #"{"guide_points": ["p1"]}"#, tolerance: 1e-6)
+        XCTAssertEqual(try massOf(guided).volume, 30, accuracy: 1e-6 * 30)
+        let circle = #"{"entities": [{"id": "p0", "point": [0, 0]}, {"id": "c1", "circle": ["p0", 1]}], "constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "radius", "circle": "c1", "value": "=1 - 2 * s"}]}"#
+        XCTAssertEqual(refusal { _ = try Solid.varsweep(path, circle) }?.hasPrefix("varsweep: at s = "), true)
     }
 }

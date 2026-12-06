@@ -48,6 +48,38 @@ pub const CADACLYSM_BLACKSMITH_HOLE_COUNTERSINK: u32 = 2;
 pub const CADACLYSM_BLACKSMITH_FEATURE_CUT: u32 = 0;
 /// Join the tool to the body.
 pub const CADACLYSM_BLACKSMITH_FEATURE_JOIN: u32 = 1;
+/// `cadaclysm_blacksmith_extrude_feature`'s spec: its length in doubles.
+pub const CADACLYSM_BLACKSMITH_FEATURE_SPEC_LEN: usize = 26;
+/// A feature's operations: a new body.
+pub const CADACLYSM_BLACKSMITH_FEATURE_NEW_BODY: u32 = 0;
+/// Joined to the target.
+pub const CADACLYSM_BLACKSMITH_FEATURE_JOIN_BODY: u32 = 1;
+/// Cut from the target.
+pub const CADACLYSM_BLACKSMITH_FEATURE_CUT_BODY: u32 = 2;
+/// Intersected with the target.
+pub const CADACLYSM_BLACKSMITH_FEATURE_INTERSECT_BODY: u32 = 3;
+/// A feature's starts: on the profile.
+pub const CADACLYSM_BLACKSMITH_FEATURE_START_PROFILE: u32 = 0;
+/// The start offset along the sweep.
+pub const CADACLYSM_BLACKSMITH_FEATURE_START_OFFSET: u32 = 1;
+/// On the bound body's start face.
+pub const CADACLYSM_BLACKSMITH_FEATURE_START_FACE: u32 = 2;
+/// A feature side's ends: none (no second side; a sweep's whole path).
+pub const CADACLYSM_BLACKSMITH_BOUND_NONE: u32 = 0;
+/// A distance along the sweep (an angle for a revolution).
+pub const CADACLYSM_BLACKSMITH_BOUND_DISTANCE: u32 = 1;
+/// Past the bound body's box (a revolution's full turn).
+pub const CADACLYSM_BLACKSMITH_BOUND_THROUGH_ALL: u32 = 2;
+/// Up to the next change between air and material.
+pub const CADACLYSM_BLACKSMITH_BOUND_TO_NEXT: u32 = 3;
+/// Up to the bound body's face.
+pub const CADACLYSM_BLACKSMITH_BOUND_TO_FACE: u32 = 4;
+/// Up to the bound body.
+pub const CADACLYSM_BLACKSMITH_BOUND_TO_BODY: u32 = 5;
+/// Up to the plane through a point square to the sweep.
+pub const CADACLYSM_BLACKSMITH_BOUND_TO_POINT: u32 = 6;
+/// Up to a plane through a point square to a normal.
+pub const CADACLYSM_BLACKSMITH_BOUND_TO_PLANE: u32 = 7;
 /// `cadaclysm_blacksmith_rib`'s sides: half the thickness each side of the plane.
 pub const CADACLYSM_BLACKSMITH_RIB_BOTH: u32 = 0;
 /// The thickness on the plane's +z side.
@@ -72,12 +104,30 @@ pub const CADACLYSM_BLACKSMITH_THREAD_ISO_METRIC_FINE: u32 = 1;
 pub const CADACLYSM_BLACKSMITH_THREAD_UNC: u32 = 2;
 /// UNF (ASME B1.1).
 pub const CADACLYSM_BLACKSMITH_THREAD_UNF: u32 = 3;
+/// NPT (ASME B1.20.1), a tapered pipe thread.
+pub const CADACLYSM_BLACKSMITH_THREAD_NPT: u32 = 4;
+/// BSPT (ISO 7-1), a tapered pipe thread.
+pub const CADACLYSM_BLACKSMITH_THREAD_BSPT: u32 = 5;
 /// Thread `flags`: a left-handed thread.
 pub const CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED: u32 = 1;
 /// `flags`: the span starts from the face's other end.
 pub const CADACLYSM_BLACKSMITH_THREAD_REVERSE: u32 = 2;
 /// `flags`, `cadaclysm_blacksmith_hole_threaded`'s only: the bore alone, a cosmetic record on it.
 pub const CADACLYSM_BLACKSMITH_THREAD_COSMETIC: u32 = 4;
+/// `flags` bits 8 to 15: the thread's starts (0 and 1: one).
+pub const CADACLYSM_BLACKSMITH_THREAD_STARTS_SHIFT: u32 = 8;
+/// A wrap's mapping: length-true, the face's development inverted.
+pub const CADACLYSM_BLACKSMITH_WRAP_LENGTH_TRUE: u32 = 0;
+/// A wrap's mapping: projected from a plane along a direction.
+pub const CADACLYSM_BLACKSMITH_WRAP_PROJECTED: u32 = 1;
+/// A hole stack element's kind: a straight bore.
+pub const CADACLYSM_BLACKSMITH_ELEMENT_BORE: u32 = 0;
+/// A cone down to the next element's diameter.
+pub const CADACLYSM_BLACKSMITH_ELEMENT_COUNTERSINK: u32 = 1;
+/// A cone narrowing by a half angle over a depth.
+pub const CADACLYSM_BLACKSMITH_ELEMENT_TAPER: u32 = 2;
+/// A tapped bore.
+pub const CADACLYSM_BLACKSMITH_ELEMENT_TAPPED: u32 = 3;
 
 /// The kinds a value array is tagged with (`cadaclysm_blacksmith_value_size` gives each
 /// one's length): a line, `from[3] to[3]`.
@@ -105,6 +155,31 @@ pub const CADACLYSM_BLACKSMITH_VALUE_TRIANGLE: u32 = 10;
 /// A ray, `position[3] direction[3]`.
 pub const CADACLYSM_BLACKSMITH_VALUE_RAY: u32 = 11;
 
+/// `cadaclysm_blacksmith_face_geometry`'s kinds, the codes `face_kind` already uses.
+pub const CADACLYSM_BLACKSMITH_SURFACE_PLANE: i32 = 0;
+pub const CADACLYSM_BLACKSMITH_SURFACE_CYLINDER: i32 = 1;
+pub const CADACLYSM_BLACKSMITH_SURFACE_CONE: i32 = 2;
+pub const CADACLYSM_BLACKSMITH_SURFACE_SPHERE: i32 = 3;
+pub const CADACLYSM_BLACKSMITH_SURFACE_TORUS: i32 = 4;
+pub const CADACLYSM_BLACKSMITH_SURFACE_NURBS: i32 = 5;
+pub const CADACLYSM_BLACKSMITH_SURFACE_REVOLUTION: i32 = 6;
+pub const CADACLYSM_BLACKSMITH_SURFACE_EXTRUSION: i32 = 7;
+pub const CADACLYSM_BLACKSMITH_SURFACE_OTHER: i32 = 8;
+
+/// The kind of a `cadaclysm_blacksmith_surface_intersect` row.
+pub const CADACLYSM_BLACKSMITH_SURFACE_HIT_LINE: u32 = 0;
+pub const CADACLYSM_BLACKSMITH_SURFACE_HIT_CIRCLE: u32 = 1;
+pub const CADACLYSM_BLACKSMITH_SURFACE_HIT_ELLIPSE: u32 = 2;
+pub const CADACLYSM_BLACKSMITH_SURFACE_HIT_POINT: u32 = 3;
+pub const CADACLYSM_BLACKSMITH_SURFACE_HIT_COINCIDENT: u32 = 4;
+pub const CADACLYSM_BLACKSMITH_SURFACE_HIT_CURVE: u32 = 5;
+
+/// What `cadaclysm_blacksmith_entity_distance` measures between.
+pub const CADACLYSM_BLACKSMITH_ENTITY_BODY: u32 = 0;
+pub const CADACLYSM_BLACKSMITH_ENTITY_FACE: u32 = 1;
+pub const CADACLYSM_BLACKSMITH_ENTITY_EDGE: u32 = 2;
+pub const CADACLYSM_BLACKSMITH_ENTITY_VERTEX: u32 = 3;
+
 /// How many `u32`s `cadaclysm_blacksmith_from_mesh` writes to its `report`: closed (1 or 0),
 /// faces, edges, vertices, holes, boundary edges, non-manifold edges, flipped, dropped, planes,
 /// cylinders, cones, spheres, tori.
@@ -118,6 +193,21 @@ pub const CADACLYSM_BLACKSMITH_FROM_MESH_MODE_PLANES: u32 = 1;
 /// Planes merged as level 2, and curved regions fitted with cylinders, cones, spheres and tori
 /// (level 3, the recommended mode).
 pub const CADACLYSM_BLACKSMITH_FROM_MESH_MODE_PRISMATIC: u32 = 2;
+
+/// How many doubles an equation surface's `report` is: the largest deviation found, the grid
+/// samples, closed along u, periodic along u, closed along v, periodic along v, and the poles
+/// (a bitmask: 1 the u0 side, 2 u1, 4 v0, 8 v1).
+pub const CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN: usize = 7;
+/// How many doubles an implicit mesh's `report` is: the mesh's volume, its deviation, the grid
+/// samples, the triangles, and closed (1 or 0).
+pub const CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN: usize = 5;
+// Lattice infill (`cadaclysm_blacksmith_triangle_mesh_lattice_infill`'s `lattice`).
+/// The gyroid.
+pub const CADACLYSM_BLACKSMITH_LATTICE_GYROID: u32 = 0;
+/// Schwarz's P surface.
+pub const CADACLYSM_BLACKSMITH_LATTICE_SCHWARZ_P: u32 = 1;
+/// Schwarz's D (diamond) surface.
+pub const CADACLYSM_BLACKSMITH_LATTICE_DIAMOND: u32 = 2;
 
 // Squish (`cadaclysm_blacksmith_squish`'s `deformation`).
 /// No preference for stretching or compressing.
@@ -147,6 +237,50 @@ pub const CADACLYSM_BLACKSMITH_RULING_TANGENT: u32 = 0;
 pub const CADACLYSM_BLACKSMITH_RULING_NORMAL: u32 = 1;
 /// Ruling along a given direction.
 pub const CADACLYSM_BLACKSMITH_RULING_DIRECTION: u32 = 2;
+
+// Face divide and small solids (`cadaclysm_blacksmith_solid_divide_faces`'s `how`,
+// `cadaclysm_blacksmith_solid_heal_small_solids`'s `mode`).
+/// Divide: closed faces cut at their seams into pieces.
+pub const CADACLYSM_BLACKSMITH_DIVIDE_CLOSED: u32 = 0;
+/// Divide: faces turning further than an angle round their axis cut into equal turns.
+pub const CADACLYSM_BLACKSMITH_DIVIDE_ANGLE: u32 = 1;
+/// Divide: faces larger than an area cut into pieces no larger.
+pub const CADACLYSM_BLACKSMITH_DIVIDE_AREA: u32 = 2;
+/// Divide: faces whose surface is only C0 inside them cut at those knots.
+pub const CADACLYSM_BLACKSMITH_DIVIDE_CONTINUITY: u32 = 3;
+/// Small solids: every one removed.
+pub const CADACLYSM_BLACKSMITH_SMALL_SOLIDS_REMOVE: u32 = 0;
+/// Small solids: every one merged into the solid it touches, kept where it touches none.
+pub const CADACLYSM_BLACKSMITH_SMALL_SOLIDS_MERGE: u32 = 1;
+/// Small solids: merged where one touches a solid, else removed.
+pub const CADACLYSM_BLACKSMITH_SMALL_SOLIDS_MERGE_ELSE_REMOVE: u32 = 2;
+
+// Dome, fill pattern and hole series (`cadaclysm_blacksmith_dome`'s `shape`,
+// `cadaclysm_blacksmith_fill_pattern`'s `layout`, `cadaclysm_blacksmith_hole_series`' roles).
+/// Dome: the sphere through the face's furthest point, `height` above its centre.
+pub const CADACLYSM_BLACKSMITH_DOME_SPHERICAL: u32 = 0;
+/// Dome: the half ellipsoid of revolution, the reach across and `height` up.
+pub const CADACLYSM_BLACKSMITH_DOME_ELLIPTICAL: u32 = 1;
+/// Fill pattern: rows and columns `spacing` apart.
+pub const CADACLYSM_BLACKSMITH_FILL_SQUARE: u32 = 0;
+/// Fill pattern: each copy `spacing` from its six neighbours.
+pub const CADACLYSM_BLACKSMITH_FILL_HEXAGONAL: u32 = 1;
+/// Fill pattern: rings `spacing` apart round the origin.
+pub const CADACLYSM_BLACKSMITH_FILL_CIRCULAR: u32 = 2;
+/// Hole series: a body the axis misses, as it was.
+pub const CADACLYSM_BLACKSMITH_SERIES_MISSED: u32 = 0;
+/// Hole series: the first body on the axis, with the head.
+pub const CADACLYSM_BLACKSMITH_SERIES_START: u32 = 1;
+/// Hole series: a body between the start and the end.
+pub const CADACLYSM_BLACKSMITH_SERIES_MIDDLE: u32 = 2;
+/// Hole series: the last body on the axis.
+pub const CADACLYSM_BLACKSMITH_SERIES_END: u32 = 3;
+
+// Evolved solids (`cadaclysm_blacksmith_evolved`'s `join`).
+/// Evolved: the spine's corners mitred at every offset.
+pub const CADACLYSM_BLACKSMITH_EVOLVED_SHARP: u32 = 0;
+/// Evolved: the corners the offset pulls apart rounded.
+pub const CADACLYSM_BLACKSMITH_EVOLVED_ROUND: u32 = 1;
 
 // Sheet metal (`CadaclysmBlacksmithSheetRule`, `cadaclysm_blacksmith_sheet_hem`,
 // `cadaclysm_blacksmith_flat_pattern_dxf`).
@@ -178,6 +312,22 @@ pub const CADACLYSM_BLACKSMITH_HEM_TEARDROP: u32 = 3;
 pub const CADACLYSM_BLACKSMITH_HEM_ROPE: u32 = 4;
 /// A double hem: folded twice and pressed flat, three layers.
 pub const CADACLYSM_BLACKSMITH_HEM_DOUBLE: u32 = 5;
+/// `cadaclysm_blacksmith_solid_delete_faces`'s `mode`: grow the faces round the gap until they close it.
+pub const CADACLYSM_BLACKSMITH_DELETE_HEAL: u32 = 0;
+/// Fill each ring of edges round the gap with a flat face.
+pub const CADACLYSM_BLACKSMITH_DELETE_PATCH: u32 = 1;
+/// Leave the gap open, a sheet.
+pub const CADACLYSM_BLACKSMITH_DELETE_OPEN: u32 = 2;
+/// `cadaclysm_blacksmith_solid_detect_features`'s `kinds` bits: round holes.
+pub const CADACLYSM_BLACKSMITH_FEATURE_HOLE: u32 = 1;
+/// Rounds (fillets).
+pub const CADACLYSM_BLACKSMITH_FEATURE_ROUND: u32 = 2;
+/// Chamfers.
+pub const CADACLYSM_BLACKSMITH_FEATURE_CHAMFER: u32 = 4;
+/// Bosses.
+pub const CADACLYSM_BLACKSMITH_FEATURE_BOSS: u32 = 8;
+/// Pockets.
+pub const CADACLYSM_BLACKSMITH_FEATURE_POCKET: u32 = 16;
 /// `page_add_flat_pattern`'s and `flat_pattern_dxf`'s `flags`: each bend zone's two edges.
 pub const CADACLYSM_BLACKSMITH_FLAT_EXTENTS: u32 = 1;
 /// A ruled table of the bends under the outline.
@@ -190,6 +340,48 @@ pub const CADACLYSM_BLACKSMITH_FLAT_NOTES: u32 = 8;
 pub const CADACLYSM_BLACKSMITH_FLAT_DIMENSIONS: u32 = 16;
 /// The folded part's front view right of the flat, at the flat's scale.
 pub const CADACLYSM_BLACKSMITH_FLAT_FOLDED: u32 = 32;
+/// `cadaclysm_blacksmith_sheet_jog`'s `dimension`: the offset top face to top face.
+pub const CADACLYSM_BLACKSMITH_JOG_FACES: u32 = 0;
+/// The jog's offset is the clear gap between the two walls.
+pub const CADACLYSM_BLACKSMITH_JOG_INSIDE: u32 = 1;
+/// The jog's offset is overall, outside face to outside face.
+pub const CADACLYSM_BLACKSMITH_JOG_OVERALL: u32 = 2;
+/// `cadaclysm_blacksmith_sheet_close_corners`'s `closure`: each wall runs on to the other's inner face.
+pub const CADACLYSM_BLACKSMITH_CLOSURE_BUTT: u32 = 0;
+/// The first wall runs on to the other's outer face, covering its end.
+pub const CADACLYSM_BLACKSMITH_CLOSURE_OVERLAP: u32 = 1;
+/// The second wall covers the first's end.
+pub const CADACLYSM_BLACKSMITH_CLOSURE_UNDERLAP: u32 = 2;
+/// `cadaclysm_blacksmith_flat_pattern_trim`'s `corner_break`: the outline's corners left sharp.
+pub const CADACLYSM_BLACKSMITH_BREAK_NONE: u32 = 0;
+/// The outline's corners rounded.
+pub const CADACLYSM_BLACKSMITH_BREAK_FILLET: u32 = 1;
+/// The outline's corners chamfered.
+pub const CADACLYSM_BLACKSMITH_BREAK_CHAMFER: u32 = 2;
+/// `cadaclysm_blacksmith_sheet_form`'s `kind`: a louvre, a hood lanced along one long side.
+pub const CADACLYSM_BLACKSMITH_FORM_LOUVRE: u32 = 0;
+/// A dimple, a spherical cap.
+pub const CADACLYSM_BLACKSMITH_FORM_DIMPLE: u32 = 1;
+/// An emboss, a rounded rectangle raised or sunk with square walls.
+pub const CADACLYSM_BLACKSMITH_FORM_EMBOSS: u32 = 2;
+/// A lance, a bridge lanced along both long sides.
+pub const CADACLYSM_BLACKSMITH_FORM_LANCE: u32 = 3;
+/// A rib, a round bead along a straight run, its ends rounded.
+pub const CADACLYSM_BLACKSMITH_FORM_RIB: u32 = 4;
+/// A flat pattern's outline of a gusset pressed across a bend (`cadaclysm_blacksmith_sheet_gusset`);
+/// no tool of `sheet_form`.
+pub const CADACLYSM_BLACKSMITH_FORM_GUSSET: u32 = 5;
+/// A form punched by a tool body (`cadaclysm_blacksmith_sheet_punch`); no tool of `sheet_form`.
+pub const CADACLYSM_BLACKSMITH_FORM_PUNCH: u32 = 6;
+
+// Bend tables and per-bend overrides (`cadaclysm_blacksmith_bend_table_kind`,
+// `CadaclysmBlacksmithBendOverride::kind`).
+/// The bend allowance, the neutral layer's length through the bend.
+pub const CADACLYSM_BLACKSMITH_BEND_ALLOWANCE: u32 = 0;
+/// The bend deduction: the two outer set-backs less the allowance.
+pub const CADACLYSM_BLACKSMITH_BEND_DEDUCTION: u32 = 1;
+/// The K-factor itself.
+pub const CADACLYSM_BLACKSMITH_BEND_K_FACTOR: u32 = 2;
 
 // The profile toolkit (`cadaclysm_blacksmith_profile_contains`, `_relationship`,
 // `_offset_corner`, `_offset_open`).
@@ -225,6 +417,10 @@ pub const CADACLYSM_BLACKSMITH_OFFSET_END_NONE: u32 = 0;
 pub const CADACLYSM_BLACKSMITH_OFFSET_END_FLAT: u32 = 1;
 /// The outline round both sides, a half circle about each end.
 pub const CADACLYSM_BLACKSMITH_OFFSET_END_ROUND: u32 = 2;
+/// How many doubles `cadaclysm_blacksmith_solid_restrict_bsplines` writes to `report_out`: the
+/// tolerance used, surfaces refitted, edge curves refitted, the furthest a refit moved, and how
+/// many were outside a cap and left.
+pub const CADACLYSM_BLACKSMITH_RESTRICT_REPORT: usize = 5;
 /// A cycloidal pinion's tip: a semicircle of half the leaf thickness.
 pub const CADACLYSM_BLACKSMITH_GEAR_TIP_ROUND: u32 = 0;
 /// A cycloidal pinion's tip: the epicycloid, truncated at 0.855 module.
@@ -326,6 +522,17 @@ pub struct CadaclysmBlacksmithLength {
     pub error: f64,
     pub accuracy_met: i32,
     pub from_polyline: i32,
+}
+
+/// One face's exact area beside a bound on its own error (`cadaclysm_blacksmith_face_area`);
+/// the two ints are 1 or 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithFaceArea {
+    pub area: f64,
+    pub area_error: f64,
+    pub accuracy_met: i32,
+    pub from_mesh: i32,
 }
 
 /// The closest points between two solids' boundaries. `kind_*` are static strings the library
@@ -449,6 +656,27 @@ pub struct CadaclysmBlacksmithSurfaceCurvature {
     pub normal: [f64; 3],
 }
 
+/// How a surface's bending changes at a point along a direction
+/// (`cadaclysm_blacksmith_nurbs_surface_curvature_derivative`): the principal curvatures, the
+/// unit tangent the rates are taken along, each curvature's rate along it and its gradient on
+/// the surface; `umbilic` 1 or 0.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithCurvatureDerivative {
+    pub k1: f64,
+    pub k2: f64,
+    pub direction: [f64; 3],
+    pub d_k1: f64,
+    pub d_k2: f64,
+    pub d_gaussian: f64,
+    pub d_mean: f64,
+    pub grad_k1: [f64; 3],
+    pub grad_k2: [f64; 3],
+    pub grad_gaussian: [f64; 3],
+    pub grad_mean: [f64; 3],
+    pub umbilic: i32,
+}
+
 /// The nearest item of a set to a curve. Only the member `answer_kind` names is filled (0
 /// `body`, 1 `pair`, 2 neither, 3 `mesh`, 4 `surface`); every byte of the others is zero, a
 /// `kind` null. C writes the whole struct, `mesh` and `surface` included.
@@ -478,6 +706,25 @@ pub struct CadaclysmBlacksmithAt {
     pub segment: u32,
     pub error: f64,
     pub from_polyline: i32,
+}
+
+/// A set of faces' mass properties as a thin shell of unit areal density
+/// (`cadaclysm_blacksmith_faces_mass`), each figure beside its error estimate: the layout of
+/// `CadaclysmBlacksmithLengthMass` with the area for the length and no `from_polyline`.
+/// `inertia` and `principal_axes` are row-major.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithAreaMass {
+    pub area: f64,
+    pub area_error: f64,
+    pub centroid: [f64; 3],
+    pub centroid_error: f64,
+    pub inertia: [f64; 9],
+    pub inertia_error: f64,
+    pub principal_moments: [f64; 3],
+    pub principal_axes: [f64; 9],
+    pub radii: [f64; 3],
+    pub accuracy_met: i32,
 }
 
 /// A curve's length mass properties (`cadaclysm_blacksmith_nurbs_curve_mass`), per unit length
@@ -648,6 +895,17 @@ pub struct CadaclysmBlacksmithBendInfo {
     pub line: [f64; 6],
 }
 
+/// One bend's own allowance, deduction or K-factor for `cadaclysm_blacksmith_flat_pattern_with`:
+/// `face` either cylinder face of the bend, `kind` a `CADACLYSM_BLACKSMITH_BEND_*` code, `value`
+/// the number. 16 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithBendOverride {
+    pub face: u32,
+    pub kind: u32,
+    pub value: f64,
+}
+
 /// One bend zone of a flat pattern (`cadaclysm_blacksmith_flat_pattern_bend`): its centre,
 /// start and end lines (x0, y0, x1, y1 each), signed angle, inner radius, K-factor, `up` (1 when
 /// it bends up), allowance and deduction.
@@ -663,6 +921,17 @@ pub struct CadaclysmBlacksmithFlatBend {
     pub up: u32,
     pub allowance: f64,
     pub deduction: f64,
+}
+
+/// One formed feature of a flat pattern (`cadaclysm_blacksmith_flat_pattern_form`): its `kind`
+/// (a `CADACLYSM_BLACKSMITH_FORM_*`), `lanced` (1 when the press cuts the sheet there) and its
+/// `centre` in the flat's plane.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithFlatForm {
+    pub kind: u32,
+    pub lanced: u32,
+    pub centre: [f64; 2],
 }
 
 /// A bend to fold (`cadaclysm_blacksmith_fold_flat`): its line across the flat (x0, y0, x1,
@@ -808,6 +1077,94 @@ pub struct CadaclysmBlacksmithPatchReport {
     pub corner_angle: f64,
 }
 
+/// A face a matched loft's end or a matched network's side meets
+/// (`cadaclysm_blacksmith_loft_matched`, `cadaclysm_blacksmith_network_surface_matched`): face
+/// `face` of `solid` at G`level` (0, 1 or 2), the surface leaving it `weight` times as fast as
+/// it would unmatched (0 or NaN: 1). A NULL `solid` leaves the end or side free.
+#[repr(C)]
+#[derive(Clone, Copy, Debug)]
+pub struct CadaclysmBlacksmithFaceMatch {
+    pub solid: *const CadaclysmBlacksmithSolid,
+    pub face: u32,
+    pub level: u32,
+    pub weight: f64,
+}
+
+/// A face's curvature at one point (`cadaclysm_blacksmith_face_curvature_at`), signed about its
+/// outward normal.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithFaceCurvature {
+    pub point: [f64; 3],
+    pub uv: [f64; 2],
+    pub normal: [f64; 3],
+    pub max: f64,
+    pub min: f64,
+    pub max_direction: [f64; 3],
+    pub min_direction: [f64; 3],
+    pub gaussian: f64,
+    pub mean: f64,
+}
+
+/// The least and greatest of one figure over a face, and where each is.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithRange {
+    pub min: f64,
+    pub max: f64,
+    pub min_at: [f64; 3],
+    pub max_at: [f64; 3],
+}
+
+/// A face's curvature over all of it (`cadaclysm_blacksmith_face_curvature_map`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithFaceCurvatureMap {
+    pub samples: u32,
+    pub gaussian: CadaclysmBlacksmithRange,
+    pub mean: CadaclysmBlacksmithRange,
+    pub max: CadaclysmBlacksmithRange,
+    pub min: CadaclysmBlacksmithRange,
+    pub radius: f64,
+    pub radius_at: [f64; 3],
+}
+
+/// A face's slope against a direction (`cadaclysm_blacksmith_face_slope`), in radians.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithFaceSlope {
+    pub samples: u32,
+    pub angle: CadaclysmBlacksmithRange,
+}
+
+/// How far points or another face stand off a face (`cadaclysm_blacksmith_points_deviation`,
+/// `cadaclysm_blacksmith_faces_deviation`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithDeviation {
+    pub count: u32,
+    pub within: u32,
+    pub max: f64,
+    pub max_at: [f64; 3],
+    pub mean: f64,
+    pub rms: f64,
+    pub low: f64,
+    pub high: f64,
+    pub angle: f64,
+    pub angle_at: [f64; 3],
+}
+
+/// A face's tangent plane at a point of one of its edges
+/// (`cadaclysm_blacksmith_face_tangent_plane_at_edge`).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithEdgeTangentPlane {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub tangent: [f64; 3],
+    pub inward: [f64; 3],
+}
+
 /// What `cadaclysm_blacksmith_join_sheets` did.
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default)]
@@ -833,6 +1190,13 @@ pub struct CadaclysmBlacksmithNurbsCurve {
 /// `cadaclysm_blacksmith_curve_list_free`.
 #[repr(C)]
 pub struct CadaclysmBlacksmithCurveList {
+    _private: [u8; 0],
+}
+
+/// A chain of curves walked as one curve. Opaque; freed with
+/// `cadaclysm_blacksmith_composite_curve_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithCompositeCurve {
     _private: [u8; 0],
 }
 
@@ -1002,7 +1366,7 @@ pub const CADACLYSM_BLACKSMITH_CONIC_PARABOLA: i32 = 4;
 
 /// The animation channels, `CADACLYSM_BLACKSMITH_CHANNEL_*`: an offset, 3 numbers a key.
 pub const CADACLYSM_BLACKSMITH_CHANNEL_TRANSLATE: u32 = 0;
-/// Degrees about the track's axis through its pivot (right-handed): 1 number a key.
+/// Radians about the track's axis through its pivot (right-handed): 1 number a key.
 pub const CADACLYSM_BLACKSMITH_CHANNEL_ROTATE: u32 = 1;
 /// Factors along x, y, z about the track's pivot: 3 numbers a key.
 pub const CADACLYSM_BLACKSMITH_CHANNEL_SCALE: u32 = 2;
@@ -1014,6 +1378,81 @@ pub const CADACLYSM_BLACKSMITH_CHANNEL_COLOUR: u32 = 4;
 pub const CADACLYSM_BLACKSMITH_CHANNEL_GHOST: u32 = 5;
 /// A number or vector the host reads as it likes: any dimension of at least 1.
 pub const CADACLYSM_BLACKSMITH_CHANNEL_VALUE: u32 = 6;
+/// Where a camera stands: 3 numbers a key. With a look track on the same target, a camera.
+pub const CADACLYSM_BLACKSMITH_CHANNEL_EYE: u32 = 7;
+/// The point a camera looks at: 3 numbers a key.
+pub const CADACLYSM_BLACKSMITH_CHANNEL_LOOK: u32 = 8;
+
+/// `cadaclysm_blacksmith_section_custom`'s kinds: a square hollow section.
+pub const CADACLYSM_BLACKSMITH_SECTION_SQUARE_TUBE: u32 = 0;
+/// A rectangular hollow section.
+pub const CADACLYSM_BLACKSMITH_SECTION_RECT_TUBE: u32 = 1;
+/// A circular hollow section.
+pub const CADACLYSM_BLACKSMITH_SECTION_ROUND_TUBE: u32 = 2;
+/// An angle.
+pub const CADACLYSM_BLACKSMITH_SECTION_ANGLE: u32 = 3;
+/// A parallel-flange channel.
+pub const CADACLYSM_BLACKSMITH_SECTION_CHANNEL: u32 = 4;
+/// An I-beam.
+pub const CADACLYSM_BLACKSMITH_SECTION_I_BEAM: u32 = 5;
+/// `cadaclysm_blacksmith_weldment_add`'s anchors: the profile's own origin.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_ORIGIN: u32 = 0;
+/// The centre of the profile's bounding box.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_CENTRE: u32 = 1;
+/// The bounding box's bottom left corner.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM_LEFT: u32 = 2;
+/// The middle of its bottom side.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM: u32 = 3;
+/// Its bottom right corner.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM_RIGHT: u32 = 4;
+/// The middle of its left side.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_LEFT: u32 = 5;
+/// The middle of its right side.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_RIGHT: u32 = 6;
+/// Its top left corner.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_TOP_LEFT: u32 = 7;
+/// The middle of its top side.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_TOP: u32 = 8;
+/// Its top right corner.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_TOP_RIGHT: u32 = 9;
+/// The centroid of the profile's area.
+pub const CADACLYSM_BLACKSMITH_ANCHOR_CENTROID: u32 = 10;
+/// `cadaclysm_blacksmith_weldment_add`'s corners: two members meeting end to end are mitred.
+pub const CADACLYSM_BLACKSMITH_FRAME_MITER: u32 = 0;
+/// The earlier member runs on to the later's far face, the later stops on its near face.
+pub const CADACLYSM_BLACKSMITH_FRAME_BUTT: u32 = 1;
+/// Both end square at the corner's point.
+pub const CADACLYSM_BLACKSMITH_FRAME_SQUARE: u32 = 2;
+/// `cadaclysm_blacksmith_weldment_trim`'s kinds: both members end on the bisecting plane.
+pub const CADACLYSM_BLACKSMITH_JOINT_MITER: u32 = 0;
+/// The first member runs on to the others' far faces, they stop on its near faces.
+pub const CADACLYSM_BLACKSMITH_JOINT_BUTT: u32 = 1;
+/// The others stop on the first member's near faces, the first ends square where it is.
+pub const CADACLYSM_BLACKSMITH_JOINT_TRIM_TO_MEMBER: u32 = 2;
+/// Every member ends square at the joint's point.
+pub const CADACLYSM_BLACKSMITH_JOINT_SQUARE: u32 = 3;
+/// `cadaclysm_blacksmith_assembly_explode_step`'s kinds: move the components along the direction.
+pub const CADACLYSM_BLACKSMITH_EXPLODE_TRANSLATE: u32 = 0;
+/// Turn the components about the direction through the pivot.
+pub const CADACLYSM_BLACKSMITH_EXPLODE_ROTATE: u32 = 1;
+/// Move each component straight away from the axis (the direction through the pivot).
+pub const CADACLYSM_BLACKSMITH_EXPLODE_RADIAL: u32 = 2;
+/// `cadaclysm_blacksmith_structure_set_corner`'s `rule`: a free end, left square.
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_OPEN: u32 = 0;
+/// Two member ends cut on the bisecting plane.
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_MITER: u32 = 1;
+/// The member `top` runs on to the others' far faces; the others stop on its near face.
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_BUTT: u32 = 2;
+/// Every member ends square at the corner's point.
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_SQUARE: u32 = 3;
+/// A free end closed by a plate (thickness, outline inset, outside or inward).
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_END_CAP: u32 = 4;
+/// `cadaclysm_blacksmith_structure_corner_members`' end code: the member's start is here.
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_START: u32 = 0;
+/// The member's end is here.
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_END: u32 = 1;
+/// The member passes through here (another member's end stands on it).
+pub const CADACLYSM_BLACKSMITH_STRUCTURE_THROUGH: u32 = 2;
 
 /// Keyframe tracks over named targets. Opaque; freed with `cadaclysm_blacksmith_animation_free`.
 #[repr(C)]
@@ -1028,10 +1467,23 @@ pub struct CadaclysmBlacksmithInterpolator {
     _private: [u8; 0],
 }
 
+/// A space morph. Opaque and immutable; freed with `cadaclysm_blacksmith_morph_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithMorph {
+    _private: [u8; 0],
+}
+
 /// Every face's draft over a body. Opaque and immutable; read with
 /// `cadaclysm_blacksmith_draft_analysis_face`, freed with `cadaclysm_blacksmith_draft_analysis_free`.
 #[repr(C)]
 pub struct CadaclysmBlacksmithDraftAnalysis {
+    _private: [u8; 0],
+}
+
+/// A region's medial axis. Opaque and immutable; read with `cadaclysm_blacksmith_medial_axis_*`,
+/// freed with `cadaclysm_blacksmith_medial_axis_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithMedialAxis {
     _private: [u8; 0],
 }
 
@@ -1448,9 +1900,18 @@ pub struct CadaclysmBlacksmithSubdReport {
     pub steps: u32,
     pub levels: u32,
     pub deviation: f64,
-    pub g1_angle_deg: f64,
+    pub g1_angle: f64,
     pub deviation_at: [f64; 3],
     pub g1_at: [f64; 3],
+}
+
+/// How `cadaclysm_blacksmith_subd_to_solid_with` packed the patches: the solid's `faces`,
+/// and how many of them (`packed_faces`) hold more than one patch merged into one surface.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithSubdPacking {
+    pub faces: u32,
+    pub packed_faces: u32,
 }
 
 /// An axis-aligned box: `lo` and `hi`, three doubles each.
@@ -1854,6 +2315,113 @@ pub struct CadaclysmBlacksmithDocument {
     _private: [u8; 0],
 }
 
+/// A frame of structure members. Opaque, mutable; freed with `cadaclysm_blacksmith_weldment_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithWeldment {
+    _private: [u8; 0],
+}
+
+/// Bodies grouped into a cut list. Opaque and immutable; read with
+/// `cadaclysm_blacksmith_cut_list_*`, freed with `cadaclysm_blacksmith_cut_list_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithCutList {
+    _private: [u8; 0],
+}
+
+/// One structure member (`cadaclysm_blacksmith_weldment_member_info`): its line, frame
+/// (origin, x, y, z), stock length, end cut angles, group and the member each end stops on
+/// (-1 none).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithMemberInfo {
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+    pub frame: [f64; 12],
+    pub length: f64,
+    pub angle_start: f64,
+    pub angle_end: f64,
+    pub group: u32,
+    pub rests_start: i32,
+    pub rests_end: i32,
+}
+
+/// One group of a cut list (`cadaclysm_blacksmith_cut_list_group`): one body's stock length,
+/// its end angles from square (NaN for an end that is no plane), its volume and how many.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithCutGroup {
+    pub length: f64,
+    pub angle_low: f64,
+    pub angle_high: f64,
+    pub volume: f64,
+    pub count: u32,
+}
+
+/// The candidates `cadaclysm_blacksmith_infer_joints` found, best first. Opaque; read with
+/// `cadaclysm_blacksmith_joint_candidate*`, freed with `cadaclysm_blacksmith_joint_candidates_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithJointCandidates {
+    _private: [u8; 0],
+}
+
+/// One proposed joint (`cadaclysm_blacksmith_joint_candidate`): the contact frame (origin, x,
+/// y, z), its score in (0, 1], and the faces and edge-table edges of each solid it rests on
+/// (-1 none). 120 bytes.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithJointCandidate {
+    pub frame: [f64; 12],
+    pub score: f64,
+    pub face_a: i32,
+    pub face_b: i32,
+    pub edge_a: i32,
+    pub edge_b: i32,
+}
+
+/// A nesting's answer (`cadaclysm_blacksmith_nest`). Opaque and immutable; freed with
+/// `cadaclysm_blacksmith_nest_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithNest {
+    _private: [u8; 0],
+}
+
+/// A structure system (`cadaclysm_blacksmith_structure_new`). Opaque, mutable; freed with
+/// `cadaclysm_blacksmith_structure_free`.
+#[repr(C)]
+pub struct CadaclysmBlacksmithStructure {
+    _private: [u8; 0],
+}
+
+/// One placed copy (`cadaclysm_blacksmith_nest_placement`): `transform` `[a, b, c, d, e, f]`
+/// takes the part's own `(x, y)` to `(a x + b y + c, d x + e y + f)` on its sheet, `angle` the
+/// rotation in radians, `part` the profile's index, `copy` which of its copies, `sheet` the
+/// sheet's index.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithNestPlacement {
+    pub transform: [f64; 6],
+    pub angle: f64,
+    pub part: u32,
+    pub copy: u32,
+    pub sheet: u32,
+}
+
+/// One record of a structure system's corner table (`cadaclysm_blacksmith_structure_corner`):
+/// its `point`, an end cap's `cap_thickness` and `cap_offset`, how many members meet there,
+/// its `rule`, the member on `top` of a butt (-1 otherwise) and `cap_inward` (1 set into the
+/// bore).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CadaclysmBlacksmithStructureCorner {
+    pub point: [f64; 3],
+    pub cap_thickness: f64,
+    pub cap_offset: f64,
+    pub member_count: u32,
+    pub rule: u32,
+    pub top: i32,
+    pub cap_inward: i32,
+}
+
 /// `CadaclysmBlacksmithProgress`: `(phase, done, total, user)`, or null for none.
 pub type CadaclysmBlacksmithProgress = Option<unsafe extern "C" fn(*const c_char, usize, usize, *mut c_void)>;
 
@@ -1870,6 +2438,7 @@ type DocumentProgress = CadaclysmBlacksmithDocumentProgress;
 type Hits = CadaclysmBlacksmithHits;
 type Samples = CadaclysmBlacksmithSamples;
 type CurveList = CadaclysmBlacksmithCurveList;
+type CompositeCurve = CadaclysmBlacksmithCompositeCurve;
 type NurbsCurve = CadaclysmBlacksmithNurbsCurve;
 type Intersection = CadaclysmBlacksmithIntersection;
 type Check = CadaclysmBlacksmithCheck;
@@ -1894,9 +2463,11 @@ type RTree = CadaclysmBlacksmithRTree;
 type RTreeHits = CadaclysmBlacksmithRTreeHits;
 type RTreePairs = CadaclysmBlacksmithRTreePairs;
 type Interpolator = CadaclysmBlacksmithInterpolator;
+type Morph = CadaclysmBlacksmithMorph;
 type Animation = CadaclysmBlacksmithAnimation;
 type Regions = CadaclysmBlacksmithRegions;
 type DraftAnalysis = CadaclysmBlacksmithDraftAnalysis;
+type MedialAxis = CadaclysmBlacksmithMedialAxis;
 type FlatPattern = CadaclysmBlacksmithFlatPattern;
 type Unrolled = CadaclysmBlacksmithUnrolled;
 type Squished = CadaclysmBlacksmithSquished;
@@ -1915,6 +2486,11 @@ type Sketch = CadaclysmBlacksmithSketch;
 type BoxShape = CadaclysmBlacksmithBox;
 type Tessellation = CadaclysmBlacksmithTessellation;
 type Document = CadaclysmBlacksmithDocument;
+type Weldment = CadaclysmBlacksmithWeldment;
+type CutList = CadaclysmBlacksmithCutList;
+type JointCandidates = CadaclysmBlacksmithJointCandidates;
+type Nest = CadaclysmBlacksmithNest;
+type Structure = CadaclysmBlacksmithStructure;
 
 entry_points! {
     web; Api, ENTRY_POINTS;
@@ -2013,6 +2589,7 @@ entry_points! {
     fn cadaclysm_blacksmith_profile_from_beziers(beziers: *const f64, count: usize, recognise: bool) -> *mut Profile;
     fn cadaclysm_blacksmith_profile_bezier_count(profile: *const Profile) -> u32;
     fn cadaclysm_blacksmith_profile_beziers(profile: *const Profile, frame: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_profile_bezier_segments(profile: *const Profile, out: *mut u32) -> bool;
     fn cadaclysm_blacksmith_profile_loops(pieces: *const *const Profile, count: usize, tolerance: f64, out: *mut u32) -> bool;
     fn cadaclysm_blacksmith_profile_chain_order(pieces: *const *const Profile, count: usize, tolerance: f64, out: *mut u32) -> bool;
     fn cadaclysm_blacksmith_profile_from_pieces(json: *const c_char, closed: bool, tolerance: f64) -> *mut Profile;
@@ -2109,6 +2686,7 @@ entry_points! {
     fn cadaclysm_blacksmith_polygon_set_lines_free(lines: *mut PolygonSetLines);
     fn cadaclysm_blacksmith_profile_polygon_set(profile: *const Profile, tolerance: f64) -> *mut PolygonSet;
     fn cadaclysm_blacksmith_polygon_set_profiles(set: *const PolygonSet) -> *mut ProfileList;
+    fn cadaclysm_blacksmith_polygon_set_profiles_arcs(set: *const PolygonSet, arc_tolerance: f64) -> *mut ProfileList;
     fn cadaclysm_blacksmith_profile_relationship(a: *const Profile, b: *const Profile, tolerance: f64) -> i32;
     fn cadaclysm_blacksmith_profile_deviation(a: *const Profile, b: *const Profile, tolerance: f64, out10: *mut f64) -> bool;
     fn cadaclysm_blacksmith_profile_offset_corner(p: *const Profile, distance: f64, tolerance: f64, corner: u32) -> *mut ProfileList;
@@ -2160,6 +2738,7 @@ entry_points! {
     fn cadaclysm_blacksmith_cylinder(r: f64, h: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_cone(r: f64, h: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_sphere(r: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_ellipsoid(rx: f64, ry: f64, rz: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_torus(major: f64, minor: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_wedge(x: f64, y: f64, z: f64, top_x: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_pyramid(sides: u32, r: f64, h: f64) -> *mut Solid;
@@ -2278,6 +2857,15 @@ entry_points! {
     fn cadaclysm_blacksmith_regions_side_at(regions: *const Regions, i: u32, k: u32, out: *mut CadaclysmBlacksmithFaceSide) -> bool;
     fn cadaclysm_blacksmith_regions_free(regions: *mut Regions);
     fn cadaclysm_blacksmith_region_solid(solid: *const Solid, region: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_fill_cells(bodies: *const *const Solid, count: usize, points: *const f64, point_count: usize, fuse: bool, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_glue(solids: *const *const Solid, count: usize, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_compsolid(solids: *const *const Solid, count: usize, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_compound(solids: *const *const Solid, count: usize) -> *mut Solid;
+    fn cadaclysm_blacksmith_cell_count(solid: *const Solid) -> u32;
+    fn cadaclysm_blacksmith_cell(solid: *const Solid, index: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_curves_boolean(solid: *const Solid, curves: *const *const NurbsCurve, count: usize, op: u32, tolerance: f64) -> *mut CurveList;
+    fn cadaclysm_blacksmith_make_periodic(solid: *const Solid, period: *const f64, first: *const f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_repeat(solid: *const Solid, period: *const f64, counts: *const u32, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_cut(a: *const Solid, b: *const Solid, tolerance: f64, progress: Progress, user: *mut c_void) -> *mut Solid;
     fn cadaclysm_blacksmith_common(a: *const Solid, b: *const Solid, tolerance: f64, progress: Progress, user: *mut c_void) -> *mut Solid;
     fn cadaclysm_blacksmith_split_sheet(
@@ -2305,6 +2893,13 @@ entry_points! {
         user: *mut c_void
     ) -> *mut Solid;
     fn cadaclysm_blacksmith_chamfer(solid: *const Solid, edges: *const u32, count: usize, distance: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_chamfer_two_distances(solid: *const Solid, edges: *const u32, count: usize, face: u32, distance: f64, distance_other: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_chamfer_angle(solid: *const Solid, edges: *const u32, count: usize, face: u32, distance: f64, angle: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_flip_faces(solid: *const Solid, faces: *const u32, count: usize) -> *mut Solid;
+    fn cadaclysm_blacksmith_reset_tolerances(solid: *const Solid) -> *mut Solid;
+    fn cadaclysm_blacksmith_edge_is_tolerant(solid: *const Solid, edge: u32, threshold: f64) -> i32;
+    fn cadaclysm_blacksmith_boolean_many(targets: *const *const Solid, target_count: usize, tools: *const *const Solid, tool_count: usize, op: u32, tolerance: f64, out: *mut *mut Solid) -> u32;
+    fn cadaclysm_blacksmith_minimal_box(solid: *const Solid, accuracy: f64, out: *mut CadaclysmBlacksmithOrientedBox) -> bool;
     fn cadaclysm_blacksmith_push_pull(
         solid: *const Solid,
         face: u32,
@@ -2347,6 +2942,18 @@ entry_points! {
         progress: Progress,
         user: *mut c_void
     ) -> *mut Solid;
+    fn cadaclysm_blacksmith_shell_varied(
+        solid: *const Solid,
+        thickness: f64,
+        open_faces: *const u32,
+        open_count: usize,
+        faces: *const u32,
+        thicknesses: *const f64,
+        count: usize,
+        tolerance: f64,
+        progress: Progress,
+        user: *mut c_void
+    ) -> *mut Solid;
     fn cadaclysm_blacksmith_thicken(solid: *const Solid, thickness: f64, tolerance: f64, progress: Progress, user: *mut c_void) -> *mut Solid;
     fn cadaclysm_blacksmith_merge_flush(solid: *const Solid) -> *mut Solid;
     fn cadaclysm_blacksmith_refillet(solid: *const Solid, face: u32, radius: f64, tolerance: f64) -> *mut Solid;
@@ -2357,7 +2964,9 @@ entry_points! {
     fn cadaclysm_blacksmith_lump(solid: *const Solid, index: u32) -> *mut Solid;
 
     fn cadaclysm_blacksmith_face_count(solid: *const Solid) -> u32;
-    fn cadaclysm_blacksmith_select_face(solid: *const Solid, kind: u32, v: *const f64, index: u32) -> u32;
+    fn cadaclysm_blacksmith_query_faces(solid: *const Solid, query: *const c_char, out: *mut u32) -> i32;
+    fn cadaclysm_blacksmith_query_edges(solid: *const Solid, query: *const c_char, out: *mut u32) -> i32;
+    fn cadaclysm_blacksmith_query_vertices(solid: *const Solid, query: *const c_char, out: *mut u32) -> i32;
     fn cadaclysm_blacksmith_face_frame(solid: *const Solid, face: u32, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_face_ref(solid: *const Solid, face: u32, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_find_face(solid: *const Solid, face_ref: *const f64, hint: i32, tolerance: f64) -> i32;
@@ -2378,6 +2987,10 @@ entry_points! {
     fn cadaclysm_blacksmith_edge_origin_at(solid: *const Solid, edge: u32, i: u32, operand: *mut u32, id: *mut u64) -> bool;
     fn cadaclysm_blacksmith_origins_through(out: *const Solid, via: *const Solid) -> *mut Solid;
     fn cadaclysm_blacksmith_with_attribute(solid: *const Solid, key: *const c_char, value: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_with_property(solid: *const Solid, key: *const c_char, value_json: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_without_property(solid: *const Solid, key: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_properties(solid: *const Solid) -> *mut c_char;
+    fn cadaclysm_blacksmith_solid_with_file_properties(solid: *const Solid, pairs_json: *const c_char) -> *mut Solid;
     fn cadaclysm_blacksmith_without_attribute(solid: *const Solid, key: *const c_char) -> *mut Solid;
     fn cadaclysm_blacksmith_attribute(solid: *const Solid, key: *const c_char) -> *const c_char;
     fn cadaclysm_blacksmith_attribute_count(solid: *const Solid) -> u32;
@@ -2389,6 +3002,45 @@ entry_points! {
     fn cadaclysm_blacksmith_face_attribute_count(solid: *const Solid, face: u32) -> u32;
     fn cadaclysm_blacksmith_face_attribute_key_at(solid: *const Solid, face: u32, i: u32) -> *const c_char;
     fn cadaclysm_blacksmith_face_attribute_value_at(solid: *const Solid, face: u32, i: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_with_datum(solid: *const Solid, face: u32, label: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_with_dimension(solid: *const Solid, type_name: *const c_char, faces: *const u32, face_count: usize, edges: *const u32, edge_count: usize, origin_count: usize, value: f64, lower: f64, upper: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_with_tolerance(solid: *const Solid, type_name: *const c_char, faces: *const u32, face_count: usize, edges: *const u32, edge_count: usize, value: f64, datums: *const c_char, modifiers: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_with_note(solid: *const Solid, faces: *const u32, face_count: usize, edges: *const u32, edge_count: usize, text: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_without_pmi(solid: *const Solid, index: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_with_pmi_item(solid: *const Solid, kind: *const c_char, type_name: *const c_char, name: *const c_char, label: *const c_char, text: *const c_char, value: f64, lower: f64, upper: f64, fit: *const c_char, modifiers: *const c_char, datums: *const c_char, targets: *const u32, target_count: usize) -> *mut Solid;
+    fn cadaclysm_blacksmith_pmi_count(solid: *const Solid) -> u32;
+    fn cadaclysm_blacksmith_pmi_kind(solid: *const Solid, item: u32) -> i32;
+    fn cadaclysm_blacksmith_pmi_kind_name(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_type(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_name(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_label(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_text(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_callout(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_value(solid: *const Solid, item: u32) -> f64;
+    fn cadaclysm_blacksmith_pmi_lower(solid: *const Solid, item: u32) -> f64;
+    fn cadaclysm_blacksmith_pmi_upper(solid: *const Solid, item: u32) -> f64;
+    fn cadaclysm_blacksmith_pmi_fit(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_modifier_count(solid: *const Solid, item: u32) -> u32;
+    fn cadaclysm_blacksmith_pmi_modifier(solid: *const Solid, item: u32, modifier: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_datum_count(solid: *const Solid, item: u32) -> u32;
+    fn cadaclysm_blacksmith_pmi_datum_label(solid: *const Solid, item: u32, datum: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_datum_modifiers(solid: *const Solid, item: u32, datum: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_target_count(solid: *const Solid, item: u32) -> u32;
+    fn cadaclysm_blacksmith_pmi_target(solid: *const Solid, item: u32, target: u32, element_kind: *mut u32, index: *mut u32, side: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_with_pmi_unit(solid: *const Solid, index: u32, area: *const c_char, size: f64, second: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_pmi_unit_size(solid: *const Solid, item: u32) -> f64;
+    fn cadaclysm_blacksmith_pmi_unit_second_size(solid: *const Solid, item: u32) -> f64;
+    fn cadaclysm_blacksmith_pmi_unit_area(solid: *const Solid, item: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_with_pmi_view(solid: *const Solid, name: *const c_char, camera: *const f64, perspective: bool, planes: *const f64, plane_count: usize, items: *const u32, item_count: usize) -> *mut Solid;
+    fn cadaclysm_blacksmith_without_pmi_view(solid: *const Solid, index: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_pmi_view_count(solid: *const Solid) -> u32;
+    fn cadaclysm_blacksmith_pmi_view_name(solid: *const Solid, view_index: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_pmi_view_camera(solid: *const Solid, view_index: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_pmi_view_perspective(solid: *const Solid, view_index: u32) -> i32;
+    fn cadaclysm_blacksmith_pmi_view_item_count(solid: *const Solid, view_index: u32) -> u32;
+    fn cadaclysm_blacksmith_pmi_view_item(solid: *const Solid, view_index: u32, item: u32) -> u32;
+    fn cadaclysm_blacksmith_pmi_view_clip_plane_count(solid: *const Solid, view_index: u32) -> u32;
+    fn cadaclysm_blacksmith_pmi_view_clip_plane(solid: *const Solid, view_index: u32, plane: u32, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_history(out: *const Solid, inputs: *const *const Solid, count: usize) -> *mut History;
     fn cadaclysm_blacksmith_edge_history(out: *const Solid, inputs: *const *const Solid, count: usize) -> *mut History;
     fn cadaclysm_blacksmith_history_free(history: *mut History);
@@ -2407,6 +3059,17 @@ entry_points! {
     fn cadaclysm_blacksmith_parse_colour(text: *const c_char, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_option_set(name: *const c_char, value: f64) -> bool;
     fn cadaclysm_blacksmith_option_get(name: *const c_char, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_units_convert(value: f64, from: *const c_char, to: *const c_char, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_units_evaluate(text: *const c_char, unit: *const c_char, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_units_format(value: f64, unit: *const c_char, precision: i32) -> *mut c_char;
+    fn cadaclysm_blacksmith_units_list() -> *mut c_char;
+    fn cadaclysm_blacksmith_units_simplify(unit: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_units_parse_value(text: *const c_char, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_units_parse_unit(text: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_materials() -> *mut c_char;
+    fn cadaclysm_blacksmith_material(name: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_define_material(material_json: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_forget_material(name: *const c_char) -> bool;
     fn cadaclysm_blacksmith_face_kind(solid: *const Solid, face: u32) -> *const c_char;
     fn cadaclysm_blacksmith_edge_count(solid: *const Solid) -> u32;
     fn cadaclysm_blacksmith_edge(solid: *const Solid, i: u32, out: *mut CadaclysmBlacksmithEdge) -> bool;
@@ -2461,6 +3124,9 @@ entry_points! {
                                            out: *mut CadaclysmBlacksmithMassProperties) -> bool;
     fn cadaclysm_blacksmith_oriented_box(solid: *const Solid, accuracy: f64, out: *mut CadaclysmBlacksmithOrientedBox) -> bool;
     fn cadaclysm_blacksmith_edge_length(solid: *const Solid, edge: u32, accuracy: f64, out: *mut CadaclysmBlacksmithLength) -> bool;
+    fn cadaclysm_blacksmith_face_area(solid: *const Solid, face: u32, accuracy: f64, out: *mut CadaclysmBlacksmithFaceArea) -> bool;
+    fn cadaclysm_blacksmith_faces_mass(solid: *const Solid, faces: *const u32, count: usize, accuracy: f64, out: *mut CadaclysmBlacksmithAreaMass) -> bool;
+    fn cadaclysm_blacksmith_edges_mass(solid: *const Solid, edges: *const u32, count: usize, accuracy: f64, out: *mut CadaclysmBlacksmithLengthMass) -> bool;
     fn cadaclysm_blacksmith_profile_length(profile: *const Profile, accuracy: f64, out: *mut CadaclysmBlacksmithLength) -> bool;
     fn cadaclysm_blacksmith_edge_point_at_length(solid: *const Solid, edge: u32, s: f64, accuracy: f64, out: *mut CadaclysmBlacksmithAt) -> bool;
     fn cadaclysm_blacksmith_edge_divide_by_count(solid: *const Solid, edge: u32, n: u32, accuracy: f64) -> *mut Samples;
@@ -2475,7 +3141,24 @@ entry_points! {
     // NurbsCurve: curves in space.
     fn cadaclysm_blacksmith_nurbs_curve_new(xyz: *const f64, count: usize, weights: *const f64, degree: u32, knots: *const f64, knot_count: usize) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_curve_through(xyz: *const f64, count: usize, degree: u32, closed: bool, start: *const f64, end: *const f64) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_nurbs_curve_hermite(points: *const f64, tangents: *const f64, count: usize) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_curve_fit(xyz: *const f64, count: usize, degree: u32, tolerance: f64, error_out: *mut f64) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_nurbs_curve_from_equation(
+        x: *const c_char,
+        y: *const c_char,
+        z: *const c_char,
+        var: *const c_char,
+        t0: f64,
+        t1: f64,
+        params_json: *const c_char,
+        tolerance: f64,
+        degree: u32,
+        closed: i32,
+        max_points: u32,
+        frame: *const f64,
+        error_out: *mut f64,
+        samples_out: *mut u32
+    ) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_curve_fair(
         xyz: *const f64,
         count: usize,
@@ -2505,15 +3188,143 @@ entry_points! {
     fn cadaclysm_blacksmith_nurbs_curve_offset_normal_to_sheet(curve: *const NurbsCurve, solid: *const Solid, distance: f64, tolerance: f64, error_out: *mut f64) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_curve_offset_tangent_to_sheet(curve: *const NurbsCurve, solid: *const Solid, distance: f64, tolerance: f64, error_out: *mut f64) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_surface_offset(surface: *const NurbsSurface, distance: f64, tolerance: f64, error_out: *mut f64) -> *mut NurbsSurface;
+    fn cadaclysm_blacksmith_nurbs_surface_from_equation(
+        x: *const c_char,
+        y: *const c_char,
+        z: *const c_char,
+        u_var: *const c_char,
+        v_var: *const c_char,
+        u0: f64,
+        u1: f64,
+        v0: f64,
+        v1: f64,
+        params_json: *const c_char,
+        tolerance: f64,
+        degree: u32,
+        closed_u: i32,
+        closed_v: i32,
+        max_points: u32,
+        frame: *const f64,
+        report: *mut f64
+    ) -> *mut NurbsSurface;
+    fn cadaclysm_blacksmith_nurbs_surface_from_height(
+        z: *const c_char,
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        y1: f64,
+        params_json: *const c_char,
+        tolerance: f64,
+        degree: u32,
+        max_points: u32,
+        report: *mut f64
+    ) -> *mut NurbsSurface;
+    fn cadaclysm_blacksmith_solid_from_equation(
+        x: *const c_char,
+        y: *const c_char,
+        z: *const c_char,
+        u_var: *const c_char,
+        v_var: *const c_char,
+        u0: f64,
+        u1: f64,
+        v0: f64,
+        v1: f64,
+        params_json: *const c_char,
+        tolerance: f64,
+        degree: u32,
+        closed_u: i32,
+        closed_v: i32,
+        max_points: u32,
+        frame: *const f64,
+        thickness: f64,
+        report: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_from_height(
+        z: *const c_char,
+        x0: f64,
+        x1: f64,
+        y0: f64,
+        y1: f64,
+        params_json: *const c_char,
+        tolerance: f64,
+        degree: u32,
+        max_points: u32,
+        base: f64,
+        report: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_triangle_mesh_from_implicit(f: *const c_char, params_json: *const c_char, bounds: *const f64, voxel: f64, max_voxels: u32, report: *mut f64) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_solid_from_implicit(
+        f: *const c_char,
+        params_json: *const c_char,
+        bounds: *const f64,
+        voxel: f64,
+        max_voxels: u32,
+        mode: u32,
+        report: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_triangle_mesh_lattice_infill(
+        solid: *const Solid,
+        wall: f64,
+        lattice: u32,
+        cell: f64,
+        thickness: f64,
+        voxel: f64,
+        max_voxels: u32,
+        report: *mut f64
+    ) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_solid_lattice_infill(
+        solid: *const Solid,
+        wall: f64,
+        lattice: u32,
+        cell: f64,
+        thickness: f64,
+        voxel: f64,
+        max_voxels: u32,
+        mode: u32,
+        report: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_nurbs_surface_rail_revolve(profile: *const NurbsCurve, rail: *const NurbsCurve, axis: *const f64, scale_height: bool) -> *mut NurbsSurface;
     fn cadaclysm_blacksmith_solid_offset(solid: *const Solid, distance: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_offset_face(solid: *const Solid, face: u32, distance: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_split_faces(solid: *const Solid, faces: *const u32, curves: *const *const NurbsCurve, count: usize, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_split_along_silhouette(solid: *const Solid, x: f64, y: f64, z: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_split_edge(solid: *const Solid, edge: u32, fractions: *const f64, count: usize, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_isoclines(solid: *const Solid, direction: *const f64, angle: f64, tolerance: f64) -> *mut CurveList;
+    fn cadaclysm_blacksmith_split_along_isocline(solid: *const Solid, direction: *const f64, angle: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_untrim(solid: *const Solid, face: u32, which: u32, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_unstitch(solid: *const Solid, faces: *const u32, count: usize, together: bool) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_ruled_from_edges(solid: *const Solid, edges: *const u32, count: usize, kind: u32, x: f64, y: f64, z: f64, distance: f64, angle: f64, alternate: bool, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_change_seam(solid: *const Solid, face: u32, along_u: bool, parameter: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_solid_merge_surfaces(a: *const Solid, b: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_dome(solid: *const Solid, face: u32, height: f64, shape: u32, inward: bool, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_fill_pattern(solid: *const Solid, face: u32, tool: *const Solid, op: u32, layout: u32, spacing: f64, margin: f64, angle: f64, origin: *const f64, tolerance: f64, counts_out: *mut u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_hole_series(solids: *const *const Solid, count: usize, point: *const f64, direction: *const f64, start_diameter: f64, head: u32, head_diameter: f64, head_depth: f64, head_angle: f64, middle_diameter: f64, end_diameter: f64, end_depth: f64, tip_angle: f64, tolerance: f64, out: *mut *mut Solid, roles_out: *mut u32, entries_out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_half_space(solid: *const Solid, face: u32, point: *const f64, reach: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_point_cloud(solid: *const Solid, count: u32, density: f64, seed: u64, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_solid_edge_deviations(solid: *const Solid, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_solid_mid_surface(solid: *const Solid, max_thickness: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_mid_surface_patches(solid: *const Solid, max_thickness: f64, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_solid_middle_path(solid: *const Solid, start: u32, end: u32, tolerance: f64, error_out: *mut f64) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_contiguous_edges(solids: *const *const Solid, count: usize, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_extrude_feature(profile: *const Profile, frame: *const f64, spec: *const f64, target: *const Solid, bound: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_revolve_feature(profile: *const Profile, frame: *const f64, axis: *const f64, spec: *const f64, target: *const Solid, bound: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_sweep_feature(profile: *const Profile, frame: *const f64, path: *const SweepPath, spec: *const f64, target: *const Solid, bound: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_divide_faces(solid: *const Solid, how: u32, figure: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_heal_small_solids(solid: *const Solid, volume: f64, width: f64, mode: u32, tolerance: f64, counts: *mut u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_restrict_bsplines(solid: *const Solid, max_degree: u32, max_segments: u32, continuity: u32, tolerance: f64, report_out: *mut f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_convert_to_revolution(solid: *const Solid, converted_out: *mut u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_process(solid: *const Solid, steps: *const c_char, report_out: *mut *mut c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_purge_placement(solid: *const Solid, matrix: *const f64, rigid_out: *mut f64, inexact_out: *mut u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_reshape(solid: *const Solid, remove_faces: *const u32, remove_face_count: usize, replace_faces: *const u32, sheets: *const *const Solid, replace_face_count: usize, remove_edges: *const u32, remove_edge_count: usize, replace_edges: *const u32, curves: *const *const NurbsCurve, replace_edge_count: usize, remove_vertices: *const u32, remove_vertex_count: usize, replace_vertices: *const u32, points: *const f64, replace_vertex_count: usize, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_replace_faces(solid: *const Solid, faces: *const u32, count: usize, target: *const Solid, target_face: u32, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_delete_faces(solid: *const Solid, faces: *const u32, count: usize, mode: u32, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_move_faces(solid: *const Solid, faces: *const u32, count: usize, matrix: *const f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_offset_faces(solid: *const Solid, faces: *const u32, count: usize, distance: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_resize_faces(solid: *const Solid, faces: *const u32, count: usize, radius: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_detect_features(solid: *const Solid, kinds: u32, max_size: f64, face_feature: *mut u32, feature_kinds: *mut u32, feature_sizes: *mut f64) -> i32;
+    fn cadaclysm_blacksmith_solid_remove_features(solid: *const Solid, kinds: u32, max_size: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_pattern_faces(solid: *const Solid, faces: *const u32, count: usize, transforms: *const f64, transform_count: usize, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_extend_faces_to_connect(solid: *const Solid, face_a: u32, face_b: u32, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_nurbs_surface_merge(a: *const NurbsSurface, b: *const NurbsSurface, tolerance: f64) -> *mut NurbsSurface;
     fn cadaclysm_blacksmith_nurbs_surface_tween(a: *const NurbsSurface, b: *const NurbsSurface, count: u32, out: *mut *mut NurbsSurface) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_pulled_to_face(curve: *const NurbsCurve, solid: *const Solid, face: u32, tolerance: f64, error_out: *mut f64) -> *mut NurbsCurve;
@@ -2544,6 +3355,11 @@ entry_points! {
     fn cadaclysm_blacksmith_nurbs_curve_point(curve: *const NurbsCurve, t: f64, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_derivatives(curve: *const NurbsCurve, t: f64, order: u32, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_curvature(curve: *const NurbsCurve, t: f64, out: *mut CadaclysmBlacksmithCurvature) -> bool;
+    fn cadaclysm_blacksmith_nurbs_curve_torsion(curve: *const NurbsCurve, t: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_nurbs_curve_curvature_derivative(curve: *const NurbsCurve, t: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_nurbs_curve_recognize(curve: *const NurbsCurve, tolerance: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_nurbs_curve_reduce_degree(curve: *const NurbsCurve, degree: u32, tolerance: f64, deviation_out: *mut f64) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_nurbs_curve_perpendicular_frames(curve: *const NurbsCurve, ts: *const f64, count: usize, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_length(curve: *const NurbsCurve, accuracy: f64, out: *mut CadaclysmBlacksmithLength) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_point_at_length(curve: *const NurbsCurve, s: f64, accuracy: f64, out: *mut CadaclysmBlacksmithAt) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_divide_by_count(curve: *const NurbsCurve, n: u32, accuracy: f64) -> *mut Samples;
@@ -2560,6 +3376,7 @@ entry_points! {
     fn cadaclysm_blacksmith_nurbs_curve_divide_as_contour(curve: *const NurbsCurve, from: *const f64, to: *const f64, interval: f64) -> *mut Samples;
     fn cadaclysm_blacksmith_nurbs_curve_mass(curve: *const NurbsCurve, accuracy: f64, out: *mut CadaclysmBlacksmithLengthMass) -> bool;
     fn cadaclysm_blacksmith_nurbs_curve_face_isocurves(solid: *const Solid, face: u32, along_u: bool, at: f64, tolerance: f64) -> *mut CurveList;
+    fn cadaclysm_blacksmith_nurbs_curve_from_two_views(a: *const NurbsCurve, direction_a: *const f64, b: *const NurbsCurve, direction_b: *const f64, tolerance: f64) -> *mut CurveList;
     fn cadaclysm_blacksmith_face_iso_intervals(solid: *const Solid, face: u32, along_u: bool, at: f64, out: *mut f64, capacity: u32) -> u32;
     fn cadaclysm_blacksmith_nurbs_curve_is_isoparametric(curve: *const NurbsCurve, solid: *const Solid, face: u32, tolerance: f64, at_out: *mut f64) -> i32;
     fn cadaclysm_blacksmith_solid_section_curves(solid: *const Solid, origin: *const f64, normal: *const f64, tolerance: f64) -> *mut CurveList;
@@ -2568,6 +3385,21 @@ entry_points! {
     fn cadaclysm_blacksmith_curve_list_curve(list: *const CurveList, i: u32) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_curve_list_info(list: *const CurveList, i: u32, out: *mut CadaclysmBlacksmithCurveInfo) -> bool;
     fn cadaclysm_blacksmith_curve_list_free(list: *mut CurveList);
+    fn cadaclysm_blacksmith_composite_curve_new(curves: *const *const NurbsCurve, count: usize, tolerance: f64) -> *mut CompositeCurve;
+    fn cadaclysm_blacksmith_composite_curve_from_edges(solid: *const Solid, edges: *const u32, count: usize, tolerance: f64) -> *mut CompositeCurve;
+    fn cadaclysm_blacksmith_composite_curve_free(curve: *mut CompositeCurve);
+    fn cadaclysm_blacksmith_composite_curve_piece_count(curve: *const CompositeCurve) -> u32;
+    fn cadaclysm_blacksmith_composite_curve_piece(curve: *const CompositeCurve, i: u32) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_composite_curve_piece_range(curve: *const CompositeCurve, i: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_composite_curve_domain(curve: *const CompositeCurve, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_composite_curve_is_closed(curve: *const CompositeCurve) -> bool;
+    fn cadaclysm_blacksmith_composite_curve_point(curve: *const CompositeCurve, t: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_composite_curve_derivatives(curve: *const CompositeCurve, t: f64, order: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_composite_curve_length(curve: *const CompositeCurve, accuracy: f64, out: *mut CadaclysmBlacksmithLength) -> bool;
+    fn cadaclysm_blacksmith_composite_curve_closest_point(curve: *const CompositeCurve, p: *const f64, out: *mut f64) -> i32;
+    fn cadaclysm_blacksmith_composite_curve_to_nurbs(curve: *const CompositeCurve) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_sweep_path_along_composite(curve: *const CompositeCurve, tolerance: f64) -> *mut SweepPath;
+    fn cadaclysm_blacksmith_composite_curve_projected(curve: *const CompositeCurve, solid: *const Solid, faces: *const u32, face_count: usize, mode: u32, vector: *const f64, max_distance: f64, tolerance: f64) -> *mut CurveList;
     fn cadaclysm_blacksmith_nurbs_curve_knot_inserted(curve: *const NurbsCurve, t: f64, times: u32) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_curve_knots_refined(curve: *const NurbsCurve, knots: *const f64, count: u32) -> *mut NurbsCurve;
     fn cadaclysm_blacksmith_nurbs_curve_knot_removed(curve: *const NurbsCurve, t: f64, times: u32, tolerance: f64, removed: *mut u32) -> *mut NurbsCurve;
@@ -2582,12 +3414,49 @@ entry_points! {
     fn cadaclysm_blacksmith_nurbs_curve_directions_match(a: *const NurbsCurve, b: *const NurbsCurve, tolerance: f64) -> i32;
     fn cadaclysm_blacksmith_nurbs_curve_conic_type(curve: *const NurbsCurve, tolerance: f64) -> i32;
     fn cadaclysm_blacksmith_loft_curves(sections: *const *const NurbsCurve, count: usize, degree: u32, loose: bool, closed: bool) -> *mut Solid;
+    fn cadaclysm_blacksmith_rail_revolve(profile: *const NurbsCurve, rail: *const NurbsCurve, axis: *const f64, scale_height: bool, solid: bool) -> *mut Solid;
     fn cadaclysm_blacksmith_sweep_rail(
         rail: *const NurbsCurve,
         sections: *const *const NurbsCurve,
         count: usize,
         frame: u32,
         up: *const f64,
+        tolerance: f64,
+        error_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_sweep_along(
+        rail: *const NurbsCurve,
+        sections: *const *const NurbsCurve,
+        count: usize,
+        guide: *const NurbsCurve,
+        options_json: *const c_char,
+        tolerance: f64,
+        error_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_varsweep(
+        path: *const NurbsCurve,
+        section_json: *const c_char,
+        guides: *const *const NurbsCurve,
+        guide_count: usize,
+        options_json: *const c_char,
+        tolerance: f64,
+        error_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_pipe_along(
+        rail: *const NurbsCurve,
+        radius: f64,
+        thickness: f64,
+        options_json: *const c_char,
+        tolerance: f64,
+        error_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_loft_along(
+        sections: *const *const NurbsCurve,
+        count: usize,
+        rails: *const *const NurbsCurve,
+        rail_count: usize,
+        centreline: *const NurbsCurve,
+        options_json: *const c_char,
         tolerance: f64,
         error_out: *mut f64
     ) -> *mut Solid;
@@ -2655,10 +3524,29 @@ entry_points! {
         user: *mut c_void
     ) -> *mut Solid;
     fn cadaclysm_blacksmith_draft_angle_at(solid: *const Solid, face: u32, point: *const f64, pull: *const f64, out: *mut CadaclysmBlacksmithDraftPoint) -> bool;
+    fn cadaclysm_blacksmith_body_draft(
+        solid: *const Solid,
+        edges: *const u32,
+        count: usize,
+        pull: *const f64,
+        above: f64,
+        below: f64,
+        tolerance: f64
+    ) -> *mut Solid;
     fn cadaclysm_blacksmith_draft_analysis(solid: *const Solid, pull: *const f64, threshold: f64, tolerance: f64) -> *mut DraftAnalysis;
     fn cadaclysm_blacksmith_draft_analysis_count(analysis: *const DraftAnalysis) -> u32;
     fn cadaclysm_blacksmith_draft_analysis_face(analysis: *const DraftAnalysis, i: u32, out: *mut CadaclysmBlacksmithFaceDraft) -> bool;
     fn cadaclysm_blacksmith_draft_analysis_free(analysis: *mut DraftAnalysis);
+    fn cadaclysm_blacksmith_profile_through(xy: *const f64, count: usize, degree: u32, closed: bool, start: *const f64, end: *const f64) -> *mut Profile;
+    fn cadaclysm_blacksmith_profile_fit(xy: *const f64, count: usize, degree: u32, tolerance: f64, out_error: *mut f64) -> *mut Profile;
+    fn cadaclysm_blacksmith_profile_equation(x: *const c_char, y: *const c_char, var: *const c_char, t0: f64, t1: f64, params_json: *const c_char, tolerance: f64, degree: u32, closed: i32, max_points: u32, error_out: *mut f64) -> *mut Profile;
+    fn cadaclysm_blacksmith_profile_medial_axis(profile: *const Profile, tolerance: f64) -> *mut MedialAxis;
+    fn cadaclysm_blacksmith_medial_axis_count(axis: *const MedialAxis) -> u32;
+    fn cadaclysm_blacksmith_medial_axis_branch_points(axis: *const MedialAxis, branch: u32, out: *mut f64, capacity: u32) -> i32;
+    fn cadaclysm_blacksmith_medial_axis_branch_curve(axis: *const MedialAxis, branch: u32, out_error: *mut f64) -> *mut Profile;
+    fn cadaclysm_blacksmith_medial_axis_free(axis: *mut MedialAxis);
+    fn cadaclysm_blacksmith_draft_sheet(profile: *const Profile, frame: *const f64, angle: f64, length: f64, stop: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_evolved(spine: *const Profile, frame: *const f64, profile: *const Profile, closed: bool, join: u32, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_sheet_rule_default(thickness: f64, out: *mut CadaclysmBlacksmithSheetRule) -> bool;
     fn cadaclysm_blacksmith_sheet_base(profile: *const Profile, frame: *const f64, rule: *const CadaclysmBlacksmithSheetRule, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_sheet_contour(
@@ -2735,18 +3623,100 @@ entry_points! {
         rule: *const CadaclysmBlacksmithSheetRule,
         tolerance: f64
     ) -> *mut Solid;
+    fn cadaclysm_blacksmith_sheet_jog(
+        solid: *const Solid,
+        face: u32,
+        line: *const f64,
+        offset: f64,
+        angle: f64,
+        dimension: u32,
+        fixed_length: bool,
+        rule: *const CadaclysmBlacksmithSheetRule,
+        tolerance: f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_sheet_close_corners(
+        solid: *const Solid,
+        faces: *const u32,
+        count: usize,
+        closure: u32,
+        gap: f64,
+        rule: *const CadaclysmBlacksmithSheetRule,
+        tolerance: f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_sheet_form(
+        solid: *const Solid,
+        face: u32,
+        point: *const f64,
+        direction: *const f64,
+        kind: u32,
+        length: f64,
+        width: f64,
+        depth: f64,
+        radius: f64,
+        rule: *const CadaclysmBlacksmithSheetRule,
+        tolerance: f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_sheet_gusset(
+        solid: *const Solid,
+        face: u32,
+        at: f64,
+        width: f64,
+        depth: f64,
+        draft: f64,
+        rounded: bool,
+        count: u32,
+        spacing: f64,
+        rule: *const CadaclysmBlacksmithSheetRule,
+        tolerance: f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_sheet_punch(
+        solid: *const Solid,
+        face: u32,
+        tool: *const Solid,
+        removal: *const u32,
+        count: usize,
+        rule: *const CadaclysmBlacksmithSheetRule,
+        tolerance: f64
+    ) -> *mut Solid;
     fn cadaclysm_blacksmith_is_sheet_metal(solid: *const Solid, tolerance: f64) -> bool;
     fn cadaclysm_blacksmith_sheet_bend_faces(solid: *const Solid, tolerance: f64, out: *mut u32) -> i32;
     fn cadaclysm_blacksmith_sheet_info(solid: *const Solid, fixed_face: u32, tolerance: f64, out: *mut CadaclysmBlacksmithSheetInfo) -> bool;
     fn cadaclysm_blacksmith_sheet_bends(solid: *const Solid, fixed_face: u32, tolerance: f64, out: *mut CadaclysmBlacksmithBendInfo) -> i32;
     fn cadaclysm_blacksmith_flat_pattern(solid: *const Solid, fixed_face: u32, rule: *const CadaclysmBlacksmithSheetRule, tolerance: f64) -> *mut FlatPattern;
+    fn cadaclysm_blacksmith_flat_pattern_with(
+        solid: *const Solid,
+        fixed_face: u32,
+        rule: *const CadaclysmBlacksmithSheetRule,
+        bend_table: *const c_char,
+        overrides: *const CadaclysmBlacksmithBendOverride,
+        count: usize,
+        tolerance: f64
+    ) -> *mut FlatPattern;
+    fn cadaclysm_blacksmith_bend_table_kind(table: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_bend_table_lookup(table: *const c_char, thickness: f64, radius: f64, angle: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_gauge_count(table: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_gauge_name(table: *const c_char, index: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_gauge_rule(table: *const c_char, gauge: *const c_char, out: *mut CadaclysmBlacksmithSheetRule) -> bool;
     fn cadaclysm_blacksmith_flat_pattern_body(fp: *const FlatPattern) -> *mut Solid;
+    fn cadaclysm_blacksmith_flat_pattern_formed_body(fp: *const FlatPattern, forms: *const u32, count: usize, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_flat_pattern_profile(fp: *const FlatPattern) -> *mut Profile;
     fn cadaclysm_blacksmith_flat_pattern_frame(fp: *const FlatPattern, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_flat_pattern_bend_count(fp: *const FlatPattern) -> u32;
     fn cadaclysm_blacksmith_flat_pattern_bend(fp: *const FlatPattern, i: u32, out: *mut CadaclysmBlacksmithFlatBend) -> bool;
     fn cadaclysm_blacksmith_flat_pattern_fold_bend_count(fp: *const FlatPattern) -> u32;
     fn cadaclysm_blacksmith_flat_pattern_fold_bend(fp: *const FlatPattern, i: u32, out: *mut CadaclysmBlacksmithBend) -> bool;
+    fn cadaclysm_blacksmith_flat_pattern_form_count(fp: *const FlatPattern) -> u32;
+    fn cadaclysm_blacksmith_flat_pattern_form(fp: *const FlatPattern, i: u32, out: *mut CadaclysmBlacksmithFlatForm) -> bool;
+    fn cadaclysm_blacksmith_flat_pattern_form_point_count(fp: *const FlatPattern, i: u32) -> u32;
+    fn cadaclysm_blacksmith_flat_pattern_form_outline(fp: *const FlatPattern, i: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_flat_pattern_trim(
+        fp: *const FlatPattern,
+        relief: u32,
+        relief_size: f64,
+        corner_break: u32,
+        break_size: f64,
+        tolerance: f64
+    ) -> *mut FlatPattern;
     fn cadaclysm_blacksmith_flat_pattern_dxf(fp: *const FlatPattern, units: u32, flags: u32) -> *mut c_char;
     fn cadaclysm_blacksmith_flat_pattern_free(fp: *mut FlatPattern);
     fn cadaclysm_blacksmith_fold_flat(
@@ -2758,6 +3728,21 @@ entry_points! {
         tolerance: f64
     ) -> *mut Solid;
     fn cadaclysm_blacksmith_page_add_flat_pattern(page: *mut Page, fp: *const FlatPattern, x: f64, y: f64, flags: u32) -> i32;
+    fn cadaclysm_blacksmith_page_add_model_view(page: *mut Page, solids: *const *const Solid, count: usize, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_derived_view(page: *mut Page, parent: i32, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_view_break(page: *mut Page, view: i32, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_dimension(page: *mut Page, view: i32, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_sketch_dimensions(page: *mut Page, view: i32, sketch: *const Sketch, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_hole_table(page: *mut Page, view: i32, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_info_json(page: *const Page) -> *mut c_char;
+    fn cadaclysm_blacksmith_page_set_paper(page: *mut Page, options_json: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_page_set_layer(page: *mut Page, options_json: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_page_add_annotation(page: *mut Page, view: i32, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_table(page: *mut Page, options_json: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_page_add_parts_list(page: *mut Page, assembly: *const Assembly, options_json: *const c_char) -> i32;
+    // The page as a PDF: OWNED bytes, `*len` of them, freed with `bytes_free`.
+    fn cadaclysm_blacksmith_page_pdf(page: *const Page, len: *mut usize) -> *mut u8;
+    fn cadaclysm_blacksmith_pages_pdf(pages: *const *const Page, count: usize, len: *mut usize) -> *mut u8;
     fn cadaclysm_blacksmith_unroll(
         solid: *const Solid,
         faces: *const u32,
@@ -2780,6 +3765,171 @@ entry_points! {
     fn cadaclysm_blacksmith_unrolled_cut_count(u: *const Unrolled) -> u32;
     fn cadaclysm_blacksmith_unrolled_cuts(u: *const Unrolled, out: *mut u32) -> bool;
     fn cadaclysm_blacksmith_unrolled_free(u: *mut Unrolled);
+    fn cadaclysm_blacksmith_section_names() -> *mut c_char;
+    fn cadaclysm_blacksmith_section_dimensions(designation: *const c_char, kind: *mut u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_section_profile(designation: *const c_char) -> *mut Profile;
+    fn cadaclysm_blacksmith_section_custom(kind: u32, h: f64, b: f64, t: f64, tf: f64, r1: f64, r2: f64) -> *mut Profile;
+    fn cadaclysm_blacksmith_weldment_new(tolerance: f64) -> *mut Weldment;
+    fn cadaclysm_blacksmith_weldment_free(w: *mut Weldment);
+    fn cadaclysm_blacksmith_weldment_add(w: *mut Weldment, profile: *const Profile, lines: *const f64, count: usize, anchor: u32, offset_x: f64, offset_y: f64, rotation: f64, mirror: bool, up: *const f64, corner: u32) -> i32;
+    fn cadaclysm_blacksmith_weldment_trim(w: *mut Weldment, a: u32, b: u32, kind: u32) -> bool;
+    fn cadaclysm_blacksmith_weldment_member_count(w: *const Weldment) -> u32;
+    fn cadaclysm_blacksmith_weldment_member(w: *const Weldment, i: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_weldment_member_info(w: *const Weldment, i: u32, out: *mut CadaclysmBlacksmithMemberInfo) -> bool;
+    fn cadaclysm_blacksmith_weldment_end_cap(w: *const Weldment, member: u32, end: u32, thickness: f64, offset: f64, inward: bool) -> *mut Solid;
+    fn cadaclysm_blacksmith_weldment_gusset(w: *const Weldment, a: u32, b: u32, leg_a: f64, leg_b: f64, thickness: f64, chamfer: f64, offset: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_weldment_weld(w: *const Weldment, a: u32, b: u32, size: f64, out_length: *mut f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_weld_bead(solid: *const Solid, edge: u32, size: f64, out_length: *mut f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_coincidence_transform(a: *const Solid, b: *const Solid, tolerance: f64, out: *mut f64) -> i32;
+    fn cadaclysm_blacksmith_cut_list(solids: *const *const Solid, count: usize, tags: *const *const c_char, tolerance: f64) -> *mut CutList;
+    fn cadaclysm_blacksmith_cut_list_group_count(l: *const CutList) -> u32;
+    fn cadaclysm_blacksmith_cut_list_group(l: *const CutList, g: u32, out: *mut CadaclysmBlacksmithCutGroup) -> bool;
+    fn cadaclysm_blacksmith_cut_list_group_bodies(l: *const CutList, g: u32, out: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_cut_list_group_tag(l: *const CutList, g: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_cut_list_csv(l: *const CutList) -> *mut c_char;
+    fn cadaclysm_blacksmith_cut_list_free(l: *mut CutList);
+    fn cadaclysm_blacksmith_mesh_silhouette(mesh: *const TriangleMesh, perspective: bool, v: *const f64, boundary: bool, plane: *const f64) -> *mut CurveList;
+    fn cadaclysm_blacksmith_nurbs_curve_curve_hits(a: *const NurbsCurve, b: *const NurbsCurve, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_nurbs_curve_deviation(a: *const NurbsCurve, b: *const NurbsCurve, tolerance: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_solid_curve_hits(solid: *const Solid, curve: *const NurbsCurve, face: i32, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_solid_ray_hits(solid: *const Solid, origin: *const f64, direction: *const f64, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_ray_shoot(solids: *const *const Solid, count: usize, origin: *const f64, direction: *const f64, max_reflections: u32, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_project_points_to_solids(solids: *const *const Solid, count: usize, points: *const f64, point_count: usize, direction: *const f64, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_project_points_to_meshes(meshes: *const *const TriangleMesh, count: usize, points: *const f64, point_count: usize, direction: *const f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_sample_points(mesh: *const TriangleMesh, count: u32, seed: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_profile_hatch_lines(profile: *const Profile, pattern: *const c_char, angle: f64, scale: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_nurbs_surface_intersect(a: *const NurbsSurface, b: *const NurbsSurface, tolerance: f64, progress: Progress, user: *mut c_void) -> *mut Intersection;
+    fn cadaclysm_blacksmith_triangle_mesh_line_hits(mesh: *const TriangleMesh, origin: *const f64, direction: *const f64, t0: f64, t1: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_polyline_hits(mesh: *const TriangleMesh, points: *const f64, count: usize, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_plane_section(mesh: *const TriangleMesh, plane: *const f64) -> *mut CurveList;
+    fn cadaclysm_blacksmith_triangle_mesh_contains(mesh: *const TriangleMesh, point: *const f64, tolerance: f64, out: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_solid_point_inside(solid: *const Solid, tolerance: f64, out: *mut f64) -> bool;
+    // Face geometry, surface pairs, entity distance and reference geometry (2026-11-29).
+    fn cadaclysm_blacksmith_face_geometry(solid: *const Solid, face: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_face_geometry_profile(solid: *const Solid, face: u32) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_surface_intersect(kind_a: i32, a: *const f64, kind_b: i32, b: *const f64, tolerance: f64, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_surface_intersect_curve(kind_a: i32, a: *const f64, kind_b: i32, b: *const f64, tolerance: f64, index: u32) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_entity_distance(a: *const Solid, kind_a: u32, index_a: u32, b: *const Solid, kind_b: u32, index_b: u32, tolerance: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_frame_at_angle(solid: *const Solid, edge: u32, angle: f64, face: i32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_frame_tangent(solid: *const Solid, face: u32, point: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_frame_through_edges(solid: *const Solid, edge_a: u32, edge_b: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_frame_normal_to_edge(solid: *const Solid, edge: u32, length: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_axis_of_face(solid: *const Solid, face: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_axis_of_edge(solid: *const Solid, edge: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_axis_of_planes(a: *const f64, b: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_axis_normal(solid: *const Solid, face: u32, point: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_point_edge_edge(solid: *const Solid, edge_a: u32, edge_b: u32, tolerance: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_point_edge_plane(solid: *const Solid, edge: u32, frame: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_point_three_planes(a: *const f64, b: *const f64, c: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_point_centre(solid: *const Solid, edge: u32, out: *mut f64) -> bool;
+    // Topology and the B-rep builder (2026-11-30).
+    fn cadaclysm_blacksmith_solid_shell_count(solid: *const Solid) -> u32;
+    fn cadaclysm_blacksmith_solid_shell(solid: *const Solid, shell: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_solid_shell_faces(solid: *const Solid, shell: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_face_shell(solid: *const Solid, face: u32) -> u32;
+    fn cadaclysm_blacksmith_face_loop_count(solid: *const Solid, face: u32) -> u32;
+    fn cadaclysm_blacksmith_face_loop(solid: *const Solid, face: u32, loop_index: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_loop_coedges(solid: *const Solid, face: u32, loop_index: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_loop_edges(solid: *const Solid, face: u32, loop_index: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_coedge_pcurve(solid: *const Solid, face: u32, loop_index: u32, coedge: u32) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_coedge_curve(solid: *const Solid, face: u32, loop_index: u32, coedge: u32) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_edge_vertices(solid: *const Solid, edge: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_vertex_edges(solid: *const Solid, vertex: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_face_flags(solid: *const Solid, face: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_edge_flags(solid: *const Solid, edge: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_face_from_surface(kind: i32, surface: *const f64, loops: *const *const NurbsCurve, loop_sizes: *const u32, loop_count: u32, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_face_from_nurbs(surface: *const NurbsSurface, loops: *const *const NurbsCurve, loop_sizes: *const u32, loop_count: u32, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_face_from_face(solid: *const Solid, face: u32, loops: *const *const NurbsCurve, loop_sizes: *const u32, loop_count: u32, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_edge_from(curve: *const NurbsCurve, t0: f64, t1: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_wire_from(curves: *const *const NurbsCurve, count: u32, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_solid_from_faces(sheets: *const *const Solid, count: u32, tolerance: f64) -> *mut Solid;
+    // Typed entity attributes, topology walks and collections, concavity at t, face
+    // coincidence and mesh topology (2026-12-01).
+    fn cadaclysm_blacksmith_with_entity_attribute(solid: *const Solid, kind: u32, index: u32, key: *const c_char, value_type: u32, text: *const c_char, numbers: *const f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_without_entity_attribute(solid: *const Solid, kind: u32, index: u32, key: *const c_char) -> *mut Solid;
+    fn cadaclysm_blacksmith_entity_attribute_count(solid: *const Solid, kind: u32, index: u32) -> u32;
+    fn cadaclysm_blacksmith_entity_attribute_key_at(solid: *const Solid, kind: u32, index: u32, i: u32) -> *const c_char;
+    fn cadaclysm_blacksmith_entity_attribute(solid: *const Solid, kind: u32, index: u32, key: *const c_char, value_type: *mut u32, numbers: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_entity_attribute_text(solid: *const Solid, kind: u32, index: u32, key: *const c_char) -> *const c_char;
+    fn cadaclysm_blacksmith_face_edges(solid: *const Solid, face: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_face_adjacent_faces(solid: *const Solid, face: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_vertex_faces(solid: *const Solid, vertex: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_coedge_partners(solid: *const Solid, face: u32, loop_index: u32, coedge: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_topology_collect(solid: *const Solid, what: u32, under: u32, index: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_faces_same_surface(a: *const Solid, face_a: u32, b: *const Solid, face_b: u32) -> i32;
+    fn cadaclysm_blacksmith_faces_coincident(a: *const Solid, face_a: u32, b: *const Solid, face_b: u32) -> i32;
+    fn cadaclysm_blacksmith_edge_convexity_at(solid: *const Solid, edge: u32, t: f64, angular_tolerance: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_edge_is_smooth_manifold(solid: *const Solid, edge: u32, angular_tolerance: f64) -> i32;
+    fn cadaclysm_blacksmith_triangle_mesh_topology_vertices(mesh: *const TriangleMesh, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_topology_vertex_of(mesh: *const TriangleMesh, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_topology_edges(mesh: *const TriangleMesh, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_edge_triangles(mesh: *const TriangleMesh, edge: u32, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_naked_edges(mesh: *const TriangleMesh, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_triangle_mesh_disjoint_count(mesh: *const TriangleMesh) -> u32;
+    fn cadaclysm_blacksmith_wrap(solids: *const *const Solid, count: u32, offset: f64, tolerance: f64, planes: *const f64, plane_count: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_triangle_mesh_clash(
+        a: *const *const TriangleMesh,
+        a_count: u32,
+        b: *const *const TriangleMesh,
+        b_count: u32,
+        clearance: f64,
+        tolerance: f64,
+        allowed: *const u32,
+        allowed_count: u32,
+        out: *mut f64
+    ) -> u32;
+    fn cadaclysm_blacksmith_nest(
+        profiles: *const *const Profile,
+        count: usize,
+        quantities: *const u32,
+        priorities: *const i32,
+        sheet_width: f64,
+        sheet_height: f64,
+        max_sheets: u32,
+        spacing: f64,
+        margin: f64,
+        rotations: u32,
+        resolution: f64,
+        tolerance: f64
+    ) -> *mut Nest;
+    fn cadaclysm_blacksmith_nest_placement_count(n: *const Nest) -> u32;
+    fn cadaclysm_blacksmith_nest_placement(n: *const Nest, i: u32, out: *mut CadaclysmBlacksmithNestPlacement) -> bool;
+    fn cadaclysm_blacksmith_nest_unplaced_count(n: *const Nest) -> u32;
+    fn cadaclysm_blacksmith_nest_unplaced(n: *const Nest, i: u32, out: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_nest_sheet_count(n: *const Nest) -> u32;
+    fn cadaclysm_blacksmith_nest_sheet_utilisation(n: *const Nest, sheet: u32) -> f64;
+    fn cadaclysm_blacksmith_nest_utilisation(n: *const Nest) -> f64;
+    fn cadaclysm_blacksmith_nest_free(n: *mut Nest);
+    fn cadaclysm_blacksmith_structure_new(tolerance: f64) -> *mut Structure;
+    fn cadaclysm_blacksmith_structure_free(s: *mut Structure);
+    fn cadaclysm_blacksmith_structure_add_points(s: *mut Structure, profile: *const Profile, line: *const f64, anchor: u32, offset_x: f64, offset_y: f64, rotation: f64, mirror: bool, up: *const f64, tag: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_structure_add_planes(s: *mut Structure, profile: *const Profile, planes: *const f64, anchor: u32, offset_x: f64, offset_y: f64, rotation: f64, mirror: bool, up: *const f64, tag: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_structure_add_edge(s: *mut Structure, profile: *const Profile, solid: *const Solid, edge: u32, anchor: u32, offset_x: f64, offset_y: f64, rotation: f64, mirror: bool, up: *const f64, tag: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_structure_add_sketch_line(
+        s: *mut Structure,
+        profile: *const Profile,
+        sketch: *const Sketch,
+        line: u32,
+        frame: *const f64,
+        anchor: u32,
+        offset_x: f64,
+        offset_y: f64,
+        rotation: f64,
+        mirror: bool,
+        up: *const f64,
+        tag: *const c_char
+    ) -> i32;
+    fn cadaclysm_blacksmith_structure_member_count(s: *const Structure) -> u32;
+    fn cadaclysm_blacksmith_structure_member(s: *const Structure, i: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_structure_member_info(s: *const Structure, i: u32, out: *mut CadaclysmBlacksmithMemberInfo) -> bool;
+    fn cadaclysm_blacksmith_structure_member_tag(s: *const Structure, i: u32, source: *mut u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_structure_corner_count(s: *const Structure) -> u32;
+    fn cadaclysm_blacksmith_structure_corner(s: *const Structure, i: u32, out: *mut CadaclysmBlacksmithStructureCorner) -> bool;
+    fn cadaclysm_blacksmith_structure_corner_members(s: *const Structure, i: u32, out: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_structure_set_corner(s: *mut Structure, i: u32, rule: u32, top: i32, thickness: f64, offset: f64, inward: bool) -> bool;
+    fn cadaclysm_blacksmith_structure_body_count(s: *const Structure) -> u32;
+    fn cadaclysm_blacksmith_structure_body(s: *const Structure, i: u32) -> *mut Solid;
+    fn cadaclysm_blacksmith_structure_cut_list(s: *const Structure, tolerance: f64) -> *mut CutList;
     fn cadaclysm_blacksmith_squish(
         solid: *const Solid,
         faces: *const u32,
@@ -2849,6 +3999,58 @@ entry_points! {
         tolerance: f64,
         report_out: *mut CadaclysmBlacksmithPatchReport
     ) -> *mut Solid;
+    fn cadaclysm_blacksmith_n_sided_patch_guided(
+        boundaries: *const CadaclysmBlacksmithPatchBoundary,
+        count: usize,
+        guides: *const *const NurbsCurve,
+        guide_count: usize,
+        points: *const f64,
+        point_count: usize,
+        bulge: f64,
+        tolerance: f64,
+        report_out: *mut CadaclysmBlacksmithPatchReport,
+        guide_deviation_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_loft_matched(
+        sections: *const *const NurbsCurve,
+        count: usize,
+        degree: u32,
+        start: *const CadaclysmBlacksmithFaceMatch,
+        end: *const CadaclysmBlacksmithFaceMatch,
+        start_out: *mut CadaclysmBlacksmithContinuity,
+        end_out: *mut CadaclysmBlacksmithContinuity
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_network_surface_matched(
+        u_curves: *const *const NurbsCurve,
+        u_count: usize,
+        v_curves: *const *const NurbsCurve,
+        v_count: usize,
+        sides: *const CadaclysmBlacksmithFaceMatch,
+        tolerance: f64,
+        error_out: *mut f64,
+        sides_out: *mut CadaclysmBlacksmithContinuity
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_face_curvature_at(solid: *const Solid, face: u32, point: *const f64, out: *mut CadaclysmBlacksmithFaceCurvature) -> bool;
+    fn cadaclysm_blacksmith_face_curvature_map(solid: *const Solid, face: u32, samples: u32, out: *mut CadaclysmBlacksmithFaceCurvatureMap) -> bool;
+    fn cadaclysm_blacksmith_face_slope(solid: *const Solid, face: u32, direction: *const f64, samples: u32, out: *mut CadaclysmBlacksmithFaceSlope) -> bool;
+    fn cadaclysm_blacksmith_points_deviation(
+        solid: *const Solid,
+        face: u32,
+        points: *const f64,
+        count: usize,
+        tolerance: f64,
+        out: *mut CadaclysmBlacksmithDeviation
+    ) -> bool;
+    fn cadaclysm_blacksmith_faces_deviation(
+        a: *const Solid,
+        face_a: u32,
+        b: *const Solid,
+        face_b: u32,
+        samples: u32,
+        tolerance: f64,
+        out: *mut CadaclysmBlacksmithDeviation
+    ) -> bool;
+    fn cadaclysm_blacksmith_face_tangent_plane_at_edge(solid: *const Solid, face: u32, edge: u32, t: f64, out: *mut CadaclysmBlacksmithEdgeTangentPlane) -> bool;
     fn cadaclysm_blacksmith_fillet_surfaces(
         a: *const Solid,
         face_a: u32,
@@ -2866,6 +4068,7 @@ entry_points! {
     fn cadaclysm_blacksmith_fillet_varying(solid: *const Solid, edges: *const u32, count: usize, radius_start: f64, radius_end: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_fillet_law(solid: *const Solid, edges: *const u32, count: usize, shares: *const f64, radii: *const f64, station_count: usize, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_fillet_chord(solid: *const Solid, edges: *const u32, count: usize, chord: f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_fillet_shaped(solid: *const Solid, edges: *const u32, count: usize, radius: f64, shape: u32, rho: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_fillet_asymmetric(solid: *const Solid, edges: *const u32, count: usize, face: u32, distance: f64, distance_other: f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_fillet_full_round(solid: *const Solid, side: u32, centre: u32, other_side: u32, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_fillet_rule(
@@ -2883,6 +4086,21 @@ entry_points! {
     fn cadaclysm_blacksmith_join_sheets(sheets: *const *const Solid, count: usize, tolerance: f64, report: *mut CadaclysmBlacksmithJoinReport) -> *mut Solid;
     fn cadaclysm_blacksmith_split_along_curve(sheet: *const Solid, curve: *const NurbsCurve, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_panel_gap(sheet: *const Solid, curve: *const NurbsCurve, gap: f64, flange: f64, tolerance: f64, out: *mut *mut Solid) -> bool;
+    fn cadaclysm_blacksmith_split_by_sheet(solid: *const Solid, sheet: *const Solid, extend: bool, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_trim_by_sheet(sheet: *const Solid, tool: *const Solid, side: i32, point: *const f64, extend: bool, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_mutual_trim(
+        a: *const Solid,
+        b: *const Solid,
+        side_a: i32,
+        point_a: *const f64,
+        side_b: i32,
+        point_b: *const f64,
+        tolerance: f64,
+        out: *mut *mut Solid
+    ) -> bool;
+    fn cadaclysm_blacksmith_split_faces_by_sheet(solid: *const Solid, tool: *const Solid, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_split_faces_by_plane(solid: *const Solid, plane: *const f64, tolerance: f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_imprint_bodies(a: *const Solid, b: *const Solid, tolerance: f64, out: *mut *mut Solid) -> bool;
     fn cadaclysm_blacksmith_flange(
         sheet: *const Solid,
         edges: *const u32,
@@ -3037,6 +4255,111 @@ entry_points! {
         tolerance: f64
     ) -> *mut Solid;
     fn cadaclysm_blacksmith_thread_record(solid: *const Solid, face: u32, out: *mut f64, designation_out: *mut *const c_char) -> bool;
+    fn cadaclysm_blacksmith_thread_record_form(solid: *const Solid, face: u32, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_wrap_curve(
+        solid: *const Solid,
+        face: u32,
+        curve: *const NurbsCurve,
+        mode: u32,
+        anchor: *const f64,
+        plane: *const f64,
+        direction: *const f64,
+        tolerance: f64,
+        report_out: *mut f64
+    ) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_wrap_profiles(
+        solid: *const Solid,
+        face: u32,
+        profiles: *const *const Profile,
+        count: u32,
+        mode: u32,
+        anchor: *const f64,
+        plane: *const f64,
+        direction: *const f64,
+        tolerance: f64,
+        report_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_scribe(
+        solid: *const Solid,
+        face: u32,
+        curves: *const *const NurbsCurve,
+        count: u32,
+        mode: u32,
+        anchor: *const f64,
+        plane: *const f64,
+        direction: *const f64,
+        tolerance: f64,
+        report_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_emboss(
+        solid: *const Solid,
+        face: u32,
+        profiles: *const *const Profile,
+        count: u32,
+        height: f64,
+        draft: f64,
+        mode: u32,
+        anchor: *const f64,
+        plane: *const f64,
+        direction: *const f64,
+        tolerance: f64,
+        report_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_emboss_tool(
+        solid: *const Solid,
+        face: u32,
+        profiles: *const *const Profile,
+        count: u32,
+        height: f64,
+        draft: f64,
+        mode: u32,
+        anchor: *const f64,
+        plane: *const f64,
+        direction: *const f64,
+        tolerance: f64,
+        report_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_indent(
+        target: *const Solid,
+        tool: *const Solid,
+        clearance: f64,
+        thickness: f64,
+        direction: *const f64,
+        tolerance: f64,
+        report_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_hole_stack(
+        solid: *const Solid,
+        points: *const f64,
+        count: u32,
+        direction: *const f64,
+        extent: u32,
+        depth: f64,
+        face: u32,
+        tip_angle: f64,
+        near: *const f64,
+        near_count: u32,
+        far: *const f64,
+        far_count: u32,
+        tolerance: f64,
+        report_out: *mut f64,
+        exits_out: *mut f64
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_hole_stack_tool(
+        solid: *const Solid,
+        points: *const f64,
+        count: u32,
+        direction: *const f64,
+        extent: u32,
+        depth: f64,
+        face: u32,
+        tip_angle: f64,
+        near: *const f64,
+        near_count: u32,
+        far: *const f64,
+        far_count: u32,
+        tolerance: f64
+    ) -> *mut Solid;
     fn cadaclysm_blacksmith_rib(solid: *const Solid, curve: *const NurbsCurve, plane: *const f64, thickness: f64, side: u32, toward: *const f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_rib_tool(solid: *const Solid, curve: *const NurbsCurve, plane: *const f64, thickness: f64, side: u32, toward: *const f64, tolerance: f64) -> *mut Solid;
     fn cadaclysm_blacksmith_rib_revolved(solid: *const Solid, curve: *const NurbsCurve, axis: *const f64, angle: f64, toward: *const f64, tolerance: f64) -> *mut Solid;
@@ -3096,6 +4419,23 @@ entry_points! {
     fn cadaclysm_blacksmith_interpolator_at(interpolator: *const Interpolator, t: f64, mode: u32, out: *mut f64, out_len: u32) -> bool;
     fn cadaclysm_blacksmith_interpolator_sample(interpolator: *const Interpolator, ts: *const f64, n: u32, mode: u32, out: *mut f64, out_len: u32) -> bool;
     fn cadaclysm_blacksmith_interpolator_free(interpolator: *mut Interpolator);
+    fn cadaclysm_blacksmith_morph_twist(start: *const f64, end: *const f64, angle: f64, infinite: bool) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_bend(start: *const f64, end: *const f64, point: *const f64, angle: f64, straight: bool, symmetric: bool) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_taper(start: *const f64, end: *const f64, start_radius: f64, end_radius: f64, flat: *const f64, infinite: bool) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_stretch(start: *const f64, end: *const f64, new_length: f64) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_flow(from: *const NurbsCurve, to: *const NurbsCurve, prevent_stretching: bool) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_splop(plane: *const f64, surface: *const NurbsSurface, u: f64, v: f64, scale: f64, angle: f64) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_sporph(from: *const NurbsSurface, to: *const NurbsSurface) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_maelstrom(plane: *const f64, radius0: f64, radius1: f64, angle: f64) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_with_options(morph: *const Morph, tolerance: f64, quick_preview: bool, preserve_structure: bool) -> *mut Morph;
+    fn cadaclysm_blacksmith_morph_kind(morph: *const Morph) -> *const c_char;
+    fn cadaclysm_blacksmith_morph_points(morph: *const Morph, xyz: *const f64, count: usize, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_morph_mesh(morph: *const Morph, positions: *const f64, position_count: usize, indices: *const u32, index_count: usize, out: *mut f64) -> u32;
+    fn cadaclysm_blacksmith_morph_mesh_indices(morph: *const Morph, positions: *const f64, position_count: usize, indices: *const u32, index_count: usize, out: *mut u32) -> u32;
+    fn cadaclysm_blacksmith_morph_curve(morph: *const Morph, curve: *const NurbsCurve, deviation_out: *mut f64) -> *mut NurbsCurve;
+    fn cadaclysm_blacksmith_morph_surface(morph: *const Morph, surface: *const NurbsSurface, deviation_out: *mut f64) -> *mut NurbsSurface;
+    fn cadaclysm_blacksmith_morph_solid(morph: *const Morph, solid: *const Solid, deviation_out: *mut f64) -> *mut Solid;
+    fn cadaclysm_blacksmith_morph_free(morph: *mut Morph);
     fn cadaclysm_blacksmith_animation_new() -> *mut Animation;
     fn cadaclysm_blacksmith_animation_clone(animation: *const Animation) -> *mut Animation;
     fn cadaclysm_blacksmith_animation_add_track(
@@ -3131,6 +4471,17 @@ entry_points! {
     fn cadaclysm_blacksmith_animation_values_size(animation: *const Animation) -> u32;
     fn cadaclysm_blacksmith_animation_values_at(animation: *const Animation, t: f64, out: *mut f64, out_len: u32) -> bool;
     fn cadaclysm_blacksmith_animation_placement_at(animation: *const Animation, target: u32, t: f64, out16: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_animation_camera_at(animation: *const Animation, t: f64, out6: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_animation_add_camera_path(
+        animation: *mut Animation,
+        target: *const c_char,
+        curve: *const NurbsCurve,
+        start: f64,
+        end: f64,
+        keys: u32,
+        look_ahead: f64,
+        mode: u32
+    ) -> i32;
     fn cadaclysm_blacksmith_animation_free(animation: *mut Animation);
     fn cadaclysm_blacksmith_contains(solid: *const Solid, point: *const f64, tolerance: f64, out: *mut u32) -> bool;
     fn cadaclysm_blacksmith_closest(a: *const Solid, b: *const Solid, tolerance: f64, progress: Progress, user: *mut c_void, out: *mut CadaclysmBlacksmithClosest) -> bool;
@@ -3163,8 +4514,39 @@ entry_points! {
     fn cadaclysm_blacksmith_triangle_mesh_vertex_count(mesh: *const TriangleMesh) -> u32;
     fn cadaclysm_blacksmith_triangle_mesh_triangle_count(mesh: *const TriangleMesh) -> u32;
     fn cadaclysm_blacksmith_triangle_mesh_bounds(mesh: *const TriangleMesh, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_measure(mesh: *const TriangleMesh, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_triangle_mesh_closest_point(mesh: *const TriangleMesh, p: *const f64, max_distance: f64, out: *mut CadaclysmBlacksmithMeshPoint) -> i32;
     fn cadaclysm_blacksmith_triangle_mesh_curve_closest_points(mesh: *const TriangleMesh, curve: *const NurbsCurve, max_distance: f64, out: *mut CadaclysmBlacksmithCurveMeshFoot) -> i32;
+    fn cadaclysm_blacksmith_triangle_mesh_positions(mesh: *const TriangleMesh, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_indices(mesh: *const TriangleMesh, out: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_check(mesh: *const TriangleMesh, counts: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_repair(mesh: *const TriangleMesh, weld_tolerance: f64, report: *mut u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_fill_holes(mesh: *const TriangleMesh, max_edges: u32, filled: *mut u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_smooth(mesh: *const TriangleMesh, iterations: u32, factor: f64, method: u32, keep_boundary: bool) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_shell(mesh: *const TriangleMesh, thickness: f64, direction: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_self_intersections(mesh: *const TriangleMesh, pairs: *mut u32, points: *mut f64, capacity: u32) -> i64;
+    fn cadaclysm_blacksmith_triangle_mesh_box(min: *const f64, max: *const f64, nx: u32, ny: u32, nz: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_plane(origin: *const f64, x_axis: *const f64, y_axis: *const f64, nx: u32, ny: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_sphere(centre: *const f64, radius: f64, segments: u32, rings: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_ico_sphere(centre: *const f64, radius: f64, subdivisions: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_quad_sphere(centre: *const f64, radius: f64, subdivisions: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_cylinder(base: *const f64, top: *const f64, radius: f64, segments: u32, caps: bool) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_cone(base: *const f64, apex: *const f64, radius: f64, segments: u32, cap: bool) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_torus(centre: *const f64, axis: *const f64, major: f64, minor: f64, segments: u32, tube_segments: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_from_polylines(points: *const f64, loop_counts: *const u32, loop_count: usize) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_pipe(curve: *const NurbsCurve, radius: f64, segments: u32, tolerance: f64, caps: bool) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_extrusion(curve: *const NurbsCurve, direction: *const f64, tolerance: f64) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_boolean(mesh: *const TriangleMesh, other: *const TriangleMesh, op: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_split(mesh: *const TriangleMesh, other: *const TriangleMesh, outside: *mut *mut TriangleMesh, inside: *mut *mut TriangleMesh) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_subdivide(mesh: *const TriangleMesh, levels: u32, smooth: bool) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_reduce(mesh: *const TriangleMesh, target_triangles: u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_collapse_short_edges(mesh: *const TriangleMesh, min_length: f64, collapsed: *mut u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_offset(mesh: *const TriangleMesh, distance: f64) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_heal_naked_edges(mesh: *const TriangleMesh, distance: f64, healed: *mut u32) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_unweld(mesh: *const TriangleMesh, angle: f64) -> *mut TriangleMesh;
+    fn cadaclysm_blacksmith_triangle_mesh_point_at(mesh: *const TriangleMesh, triangle: u32, barycentric: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_normal_at(mesh: *const TriangleMesh, triangle: u32, barycentric: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_triangle_mesh_unwrap(mesh: *const TriangleMesh, max_angle: f64, uvs: *mut f64, charts: *mut u32, chart_count: *mut u32) -> bool;
     fn cadaclysm_blacksmith_nurbs_surface_new(points: *const f64, n_u: u32, n_v: u32, degree_u: u32, degree_v: u32, weights: *const f64, knots_u: *const f64, n_knots_u: u32, knots_v: *const f64, n_knots_v: u32) -> *mut NurbsSurface;
     fn cadaclysm_blacksmith_solid_face_surface(solid: *const Solid, face: u32) -> *mut NurbsSurface;
     fn cadaclysm_blacksmith_nurbs_surface_free(surface: *mut NurbsSurface);
@@ -3186,6 +4568,14 @@ entry_points! {
     fn cadaclysm_blacksmith_nurbs_surface_extended(surface: *const NurbsSurface, side: u32, length: f64) -> *mut NurbsSurface;
     fn cadaclysm_blacksmith_nurbs_surface_second_derivatives(surface: *const NurbsSurface, u: f64, v: f64, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_nurbs_surface_curvature(surface: *const NurbsSurface, u: f64, v: f64, out: *mut CadaclysmBlacksmithSurfaceCurvature) -> bool;
+    fn cadaclysm_blacksmith_nurbs_surface_third_derivatives(surface: *const NurbsSurface, u: f64, v: f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_nurbs_surface_curvature_derivative(
+        surface: *const NurbsSurface,
+        u: f64,
+        v: f64,
+        direction: *const f64,
+        out: *mut CadaclysmBlacksmithCurvatureDerivative
+    ) -> bool;
     fn cadaclysm_blacksmith_nurbs_surface_hermite(u: *const f64, n_u: u32, v: *const f64, n_v: u32, points: *const f64, du: *const f64, dv: *const f64, twists: *const f64) -> *mut NurbsSurface;
     // Mechanical drawings: hidden-line removal, the projected outline, the page and DXF profiles.
     fn cadaclysm_blacksmith_hlr_options_init(options: *mut CadaclysmBlacksmithHlrOptions);
@@ -3198,6 +4588,15 @@ entry_points! {
     fn cadaclysm_blacksmith_hlr_report(hlr: *const Hlr, out: *mut CadaclysmBlacksmithHlrReport) -> bool;
     fn cadaclysm_blacksmith_hlr_free(hlr: *mut Hlr);
     fn cadaclysm_blacksmith_projected_outline(solids: *const *const Solid, count: usize, options: *const CadaclysmBlacksmithHlrOptions) -> *mut ProfileList;
+    fn cadaclysm_blacksmith_spun_profile(
+        solids: *const *const Solid,
+        count: usize,
+        axis: *const f64,
+        toward: *const f64,
+        tolerance: f64,
+        deviation_out: *mut f64,
+        fitted_out: *mut u32
+    ) -> *mut ProfileList;
     fn cadaclysm_blacksmith_page_new(units: u32) -> *mut Page;
     fn cadaclysm_blacksmith_page_add_view(page: *mut Page, hlr: *const Hlr, x: f64, y: f64, scale: f64) -> bool;
     fn cadaclysm_blacksmith_page_add_profile(page: *mut Page, profile: *const Profile, layer: *const c_char, x: f64, y: f64) -> bool;
@@ -3208,6 +4607,7 @@ entry_points! {
     fn cadaclysm_blacksmith_page_dxf_text(page: *const Page) -> *mut c_char;
     fn cadaclysm_blacksmith_page_free(page: *mut Page);
     fn cadaclysm_blacksmith_dxf_profiles(text: *const c_char, tolerance: f64) -> *mut ProfileList;
+    fn cadaclysm_blacksmith_svg_profiles(text: *const c_char, tolerance: f64) -> *mut ProfileList;
     fn cadaclysm_blacksmith_mesh(solid: *const Solid, tolerance: f64) -> CadaclysmBlacksmithMesh;
     fn cadaclysm_blacksmith_mesh64(solid: *const Solid, tolerance: f64) -> CadaclysmBlacksmithMesh64;
     fn cadaclysm_blacksmith_mesh_face_triangles(solid: *const Solid, tolerance: f64) -> CadaclysmBlacksmithFaceTriangles;
@@ -3242,6 +4642,9 @@ entry_points! {
         tolerance: f64,
         len: *mut usize
     ) -> *mut u8;
+    // A triangle mesh as one file in any format `mesh_file` writes: OWNED bytes, freed with
+    // `bytes_free`. `name` NULL or empty for `Mesh`.
+    fn cadaclysm_blacksmith_triangle_mesh_file(mesh: *const TriangleMesh, format: *const c_char, name: *const c_char, len: *mut usize) -> *mut u8;
     fn cadaclysm_blacksmith_3dm(solids: *const *const Solid, count: usize, path: *const c_char, unit: u32) -> bool;
     fn cadaclysm_blacksmith_assembly_3dm_bytes(assembly: *const Assembly, unit: u32, len: *mut usize) -> *mut u8;
     fn cadaclysm_blacksmith_assembly_3dm(assembly: *const Assembly, path: *const c_char, unit: u32) -> bool;
@@ -3369,6 +4772,10 @@ entry_points! {
     ) -> *mut Assembly;
     fn cadaclysm_blacksmith_assembly_part_count(assembly: *const Assembly) -> u32;
     fn cadaclysm_blacksmith_assembly_part_path(assembly: *const Assembly, i: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_assembly_mass_properties(assembly: *const Assembly, density: f64, densities_json: *const c_char, accuracy: f64) -> *mut c_char;
+    fn cadaclysm_blacksmith_assembly_set_property(assembly: *const Assembly, key: *const c_char, value_json: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_assembly_properties(assembly: *const Assembly) -> *mut c_char;
+    fn cadaclysm_blacksmith_assembly_bom(assembly: *const Assembly, mode: *const c_char, group_by: *const c_char, columns_json: *const c_char, csv: bool) -> *mut c_char;
     fn cadaclysm_blacksmith_assembly_swept_clash(
         assembly: *const Assembly,
         joints: *const *const c_char,
@@ -3395,7 +4802,39 @@ entry_points! {
         seconds: bool
     ) -> bool;
     fn cadaclysm_blacksmith_assembly_base(assembly: *mut Assembly, link: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_assembly_expand(assembly: *mut Assembly, placement: *const c_char) -> i32;
+    fn cadaclysm_blacksmith_assembly_rescale(assembly: *mut Assembly, factor: f64) -> bool;
     fn cadaclysm_blacksmith_pair_freedom_count(kind: *const c_char) -> u32;
+    fn cadaclysm_blacksmith_assembly_explode_step(
+        assembly: *mut Assembly,
+        explode: *const c_char,
+        components: *const *const c_char,
+        count: usize,
+        kind: u32,
+        direction3: *const f64,
+        pivot3: *const f64,
+        amount: f64
+    ) -> i32;
+    fn cadaclysm_blacksmith_assembly_explode_step_count(assembly: *const Assembly, explode: *const c_char) -> u32;
+    fn cadaclysm_blacksmith_assembly_exploded_placements(assembly: *const Assembly, explode: *const c_char, t: f64, out: *mut f64, out_len: usize) -> bool;
+    fn cadaclysm_blacksmith_assembly_explode_trail(assembly: *const Assembly, explode: *const c_char, part: u32, out: *mut f64, out_len: usize) -> usize;
+    fn cadaclysm_blacksmith_assembly_explode_animation(assembly: *const Assembly, explode: *const c_char, seconds_per_step: f64) -> *mut Animation;
+    fn cadaclysm_blacksmith_infer_joints(
+        a: *const Solid,
+        frame_a12: *const f64,
+        pick_a: i32,
+        pick_a_edge: bool,
+        b: *const Solid,
+        frame_b12: *const f64,
+        pick_b: i32,
+        pick_b_edge: bool,
+        tolerance: f64
+    ) -> *mut JointCandidates;
+    fn cadaclysm_blacksmith_joint_candidates_count(l: *const JointCandidates) -> u32;
+    fn cadaclysm_blacksmith_joint_candidate(l: *const JointCandidates, i: u32, out: *mut CadaclysmBlacksmithJointCandidate) -> bool;
+    fn cadaclysm_blacksmith_joint_candidate_kind(l: *const JointCandidates, i: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_joint_candidate_reason(l: *const JointCandidates, i: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_joint_candidates_free(l: *mut JointCandidates);
 
     fn cadaclysm_blacksmith_solid_bounds_box(solid: *const Solid, tolerance: f64, out: *mut BoxShape) -> bool;
     fn cadaclysm_blacksmith_box_moved(box_: *const BoxShape, frame: *const f64, out: *mut BoxShape) -> bool;
@@ -3552,9 +4991,18 @@ entry_points! {
     fn cadaclysm_blacksmith_subd_to_solid(
         subd: *const Subd,
         tolerance: f64,
-        g1_angle_deg: f64,
+        g1_angle: f64,
         max_levels: u32,
         report: *mut CadaclysmBlacksmithSubdReport
+    ) -> *mut Solid;
+    fn cadaclysm_blacksmith_subd_to_solid_with(
+        subd: *const Subd,
+        tolerance: f64,
+        g1_angle: f64,
+        max_levels: u32,
+        pack: bool,
+        report: *mut CadaclysmBlacksmithSubdReport,
+        packing: *mut CadaclysmBlacksmithSubdPacking
     ) -> *mut Solid;
 
     fn cadaclysm_blacksmith_sketch_new() -> *mut Sketch;
@@ -3567,13 +5015,41 @@ entry_points! {
     fn cadaclysm_blacksmith_sketch_add_bezier(s: *mut Sketch, start: u32, c1x: f64, c1y: f64, c2x: f64, c2y: f64, x: f64, y: f64) -> u32;
     fn cadaclysm_blacksmith_sketch_add_conic(s: *mut Sketch, start: u32, cx: f64, cy: f64, x: f64, y: f64, weight: f64) -> u32;
     fn cadaclysm_blacksmith_sketch_add_nurbs(s: *mut Sketch, start: u32, degree: u32, xy: *const f64, count: usize, weights: *const f64, knots: *const f64, knot_count: usize) -> u32;
-    fn cadaclysm_blacksmith_sketch_add_rect(s: *mut Sketch, x0: f64, y0: f64, x1: f64, y1: f64, count: *mut usize) -> *const u32;
-    fn cadaclysm_blacksmith_sketch_add_polygon(s: *mut Sketch, cx: f64, cy: f64, vx: f64, vy: f64, sides: u32, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_rect_at(s: *mut Sketch, x0: f64, y0: f64, x1: f64, y1: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_circle_at(s: *mut Sketch, cx: f64, cy: f64, r: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_arc_at(s: *mut Sketch, cx: f64, cy: f64, sx: f64, sy: f64, ex: f64, ey: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_polygon_at(s: *mut Sketch, cx: f64, cy: f64, vx: f64, vy: f64, sides: u32, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_chamfer(s: *mut Sketch, a: u32, b: u32, da: f64, db: f64, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_chamfer_angle(s: *mut Sketch, a: u32, b: u32, da: f64, angle: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_fillet(s: *mut Sketch, a: u32, b: u32, radius: f64, radius_expr: *const c_char, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_pattern_rectangular(s: *mut Sketch, ids: *const u32, n: usize, d1x: f64, d1y: f64, n1: u32, d2x: f64, d2y: f64, n2: u32, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_pattern_circular(s: *mut Sketch, ids: *const u32, n: usize, centre: u32, count: u32, step: f64, out_count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_mirror(s: *mut Sketch, ids: *const u32, n: usize, line: u32, out_count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_ellipse(s: *mut Sketch, centre: u32, major: u32, minor: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_elliptical_arc(s: *mut Sketch, centre: u32, major: u32, minor: u32, start: u32, end: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_fitted_spline(s: *mut Sketch, points: *const u32, n: usize, start_handle: u32, end_handle: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_text(s: *mut Sketch, anchor: u32, top: u32, text: *const c_char, font: *const c_char) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_ellipse_at(s: *mut Sketch, cx: f64, cy: f64, mx: f64, my: f64, minor: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_elliptical_arc_at(s: *mut Sketch, cx: f64, cy: f64, mx: f64, my: f64, minor: f64, sx: f64, sy: f64, ex: f64, ey: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_fitted_spline_at(s: *mut Sketch, xy: *const f64, n: usize, shx: f64, shy: f64, ehx: f64, ehy: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_text_at(s: *mut Sketch, x: f64, y: f64, size: f64, angle: f64, text: *const c_char, font: *const c_char, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_equation_curve_at(s: *mut Sketch, x: *const c_char, y: *const c_char, var: *const c_char, t0: f64, t1: f64, params_json: *const c_char, tolerance: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_spline_handles(s: *mut Sketch, id: u32, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_text(s: *const Sketch, id: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_text_font(s: *const Sketch, id: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_set_text(s: *mut Sketch, id: u32, text: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_sketch_add_slot_at(s: *mut Sketch, ax: f64, ay: f64, bx: f64, by: f64, width: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_slot_centre_at(s: *mut Sketch, cx: f64, cy: f64, ex: f64, ey: f64, width: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_slot_overall_at(s: *mut Sketch, ax: f64, ay: f64, bx: f64, by: f64, width: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_arc_slot_at(s: *mut Sketch, cx: f64, cy: f64, sx: f64, sy: f64, ex: f64, ey: f64, width: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_arc_slot_through_at(s: *mut Sketch, sx: f64, sy: f64, mx: f64, my: f64, ex: f64, ey: f64, width: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_circle_two_tangents(s: *mut Sketch, a: u32, b: u32, r: f64, hx: f64, hy: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_circle_three_tangents(s: *mut Sketch, a: u32, b: u32, c: u32, hx: f64, hy: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_split(s: *mut Sketch, curve: u32, x: f64, y: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_break(s: *mut Sketch, curve: u32, x: f64, y: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_trim(s: *mut Sketch, curve: u32, x: f64, y: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_extend(s: *mut Sketch, curve: u32, end: u32, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_offset(s: *mut Sketch, curves: *const u32, n: usize, distance: f64, two_sided: bool, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_auto_constrain(s: *mut Sketch, tolerance: f64, dimensions: bool, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_kind(s: *const Sketch, id: u32) -> u32;
     fn cadaclysm_blacksmith_sketch_entities(s: *mut Sketch, count: *mut usize) -> *const u32;
@@ -3589,6 +5065,26 @@ entry_points! {
     fn cadaclysm_blacksmith_sketch_remove_entity(s: *mut Sketch, id: u32, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_reference(s: *mut Sketch, other: *const Sketch, entity: u32) -> u32;
     fn cadaclysm_blacksmith_sketch_update_reference(s: *mut Sketch, id: u32, other: *const Sketch, report: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_sketch_project_edges(s: *mut Sketch, solid: *const Solid, edges: *const u32, n: usize, frame: *const f64, construction: bool, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_project_faces(s: *mut Sketch, solid: *const Solid, faces: *const u32, n: usize, frame: *const f64, construction: bool, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_intersect_plane(s: *mut Sketch, solid: *const Solid, frame: *const f64, construction: bool, tolerance: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_reference_face(s: *mut Sketch, solid: *const Solid, face: u32, frame: *const f64) -> u32;
+    fn cadaclysm_blacksmith_sketch_project_silhouette(s: *mut Sketch, solid: *const Solid, faces: *const u32, n: usize, frame: *const f64, construction: bool, tolerance: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_pierce_edges(s: *mut Sketch, solid: *const Solid, edges: *const u32, n: usize, frame: *const f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_add_parabola(s: *mut Sketch, vertex: u32, focus: u32, start: u32, end: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_text_box(s: *mut Sketch, corner: u32, opposite: u32, text: *const c_char, font: *const c_char, height: f64, halign: u32, valign: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_text_path(s: *mut Sketch, curve: u32, text: *const c_char, font: *const c_char, height: f64, fit: bool) -> u32;
+    fn cadaclysm_blacksmith_sketch_add_image(s: *mut Sketch, origin: u32, along: u32, rgba: *const u8, width: u32, height: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_image_size(s: *const Sketch, id: u32, out: *mut u32) -> bool;
+    fn cadaclysm_blacksmith_sketch_image_rgba(s: *const Sketch, id: u32, len: *mut usize) -> *mut u8;
+    fn cadaclysm_blacksmith_sketch_image_corners(s: *const Sketch, id: u32, frame: *const f64, out: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_sketch_define_block(s: *mut Sketch, name: *const c_char, entities: *const u32, n: usize, base: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_insert_block(s: *mut Sketch, block: u32, x: f64, y: f64, angle: f64, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_blocks(s: *mut Sketch, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_block_name(s: *const Sketch, block: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_block_definition(s: *mut Sketch, block: u32, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_block_instance_count(s: *const Sketch, block: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_block_instance(s: *mut Sketch, block: u32, index: u32, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_constrain(s: *mut Sketch, kind: u32, refs: *const u32, ref_count: usize, value: f64, driving: bool, sense: u32, end: u32) -> u32;
     fn cadaclysm_blacksmith_sketch_constraints(s: *mut Sketch, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_constraint_kind(s: *const Sketch, id: u32) -> u32;
@@ -3611,11 +5107,30 @@ entry_points! {
     fn cadaclysm_blacksmith_sketch_dof_part_list(s: *mut Sketch, part: u32, which: u32, count: *mut usize) -> *const u32;
     fn cadaclysm_blacksmith_sketch_profiles(s: *const Sketch, tolerance: f64) -> *mut ProfileList;
     fn cadaclysm_blacksmith_sketch_open_chains(s: *const Sketch, tolerance: f64) -> *mut ProfileList;
+    fn cadaclysm_blacksmith_sketch_set_dimension_name(s: *mut Sketch, id: u32, name: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_sketch_dimension_name(s: *const Sketch, id: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_set_expression(s: *mut Sketch, id: u32, text: *const c_char, report: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_sketch_expression(s: *const Sketch, id: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_param_set(s: *mut Sketch, name: *const c_char, value: f64, expression: *const c_char, report: *mut f64) -> bool;
+    fn cadaclysm_blacksmith_sketch_param_remove(s: *mut Sketch, name: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_sketch_params(s: *const Sketch) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_rename(s: *mut Sketch, from: *const c_char, to: *const c_char) -> bool;
+    fn cadaclysm_blacksmith_sketch_to_json(s: *const Sketch) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_from_json(text: *const c_char) -> *mut Sketch;
+    fn cadaclysm_blacksmith_sketch_add_polygon_at_expr(s: *mut Sketch, cx: f64, cy: f64, vx: f64, vy: f64, sides: u32, sides_expr: *const c_char, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_pattern_rectangular_expr(s: *mut Sketch, ids: *const u32, n: usize, d1x: f64, d1y: f64, n1: u32, n1_expr: *const c_char, d2x: f64, d2y: f64, n2: u32, n2_expr: *const c_char, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_pattern_circular_expr(s: *mut Sketch, ids: *const u32, n: usize, centre: u32, count: u32, count_expr: *const c_char, step: f64, step_expr: *const c_char, out_count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_features(s: *mut Sketch, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_feature_kind(s: *const Sketch, feature: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_feature_ids(s: *mut Sketch, feature: u32, count: *mut usize) -> *const u32;
+    fn cadaclysm_blacksmith_sketch_count(s: *const Sketch, feature: u32, which: u32) -> u32;
+    fn cadaclysm_blacksmith_sketch_count_expression(s: *const Sketch, feature: u32, which: u32) -> *mut c_char;
+    fn cadaclysm_blacksmith_sketch_set_count(s: *mut Sketch, feature: u32, which: u32, value: u32, expression: *const c_char, report: *mut f64) -> bool;
 
     fn cadaclysm_blacksmith_tool_flat(number: u32, diameter: f64, flute_length: f64, feed: f64, plunge: f64, rpm: f64) -> *mut Tool;
     fn cadaclysm_blacksmith_tool_ball(number: u32, diameter: f64, flute_length: f64, feed: f64, plunge: f64, rpm: f64) -> *mut Tool;
     fn cadaclysm_blacksmith_tool_drill(number: u32, diameter: f64, flute_length: f64, feed: f64, rpm: f64) -> *mut Tool;
-    fn cadaclysm_blacksmith_tool_with_ramp_angle(t: *const Tool, degrees: f64) -> *mut Tool;
+    fn cadaclysm_blacksmith_tool_with_ramp_angle(t: *const Tool, angle: f64) -> *mut Tool;
     fn cadaclysm_blacksmith_tool_free(t: *mut Tool);
 
     fn cadaclysm_blacksmith_stock_box(min_x: f64, min_y: f64, min_z: f64, max_x: f64, max_y: f64, max_z: f64) -> *mut Stock;
@@ -3724,7 +5239,10 @@ entry_points! {
     fn cadaclysm_blacksmith_document_result_profile_count(doc: *const Document, id: *const c_char) -> u32;
     fn cadaclysm_blacksmith_document_result_profile_at(doc: *const Document, id: *const c_char, i: u32) -> *mut Profile;
     fn cadaclysm_blacksmith_document_value(doc: *const Document, id: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_eval(doc: *const Document, text: *const c_char, params: *const c_char) -> *mut c_char;
     fn cadaclysm_blacksmith_document_revision(doc: *const Document) -> u64;
+    fn cadaclysm_blacksmith_document_rollback(doc: *const Document) -> i64;
+    fn cadaclysm_blacksmith_document_materials(doc: *const Document) -> *mut c_char;
     fn cadaclysm_blacksmith_document_nodes(doc: *const Document, ids: *const c_char) -> *mut c_char;
     fn cadaclysm_blacksmith_document_inputs(doc: *const Document, id: *const c_char, transitive: bool) -> *mut c_char;
     fn cadaclysm_blacksmith_document_readers(doc: *const Document, id: *const c_char, transitive: bool) -> *mut c_char;
@@ -3733,6 +5251,16 @@ entry_points! {
     fn cadaclysm_blacksmith_document_result_bezier_count(doc: *const Document, id: *const c_char) -> u32;
     fn cadaclysm_blacksmith_document_result_beziers(doc: *const Document, id: *const c_char, frame: *const f64, out: *mut f64) -> bool;
     fn cadaclysm_blacksmith_document_meta(doc: *const Document, app: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_configurations(doc: *const Document) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_configuration(doc: *const Document) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_feature(doc: *mut Document, id: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_owners(doc: *mut Document, id: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_definition(doc: *const Document, id: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_set_definition(doc: *mut Document, id: *const c_char, args: *const c_char, message: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_check_links(doc: *const Document, base_dir: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_update_links(doc: *mut Document, base_dir: *const c_char, name: *const c_char, auto_only: bool, message: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_check_links_from(doc: *const Document, sources: *const c_char) -> *mut c_char;
+    fn cadaclysm_blacksmith_document_update_links_from(doc: *mut Document, sources: *const c_char, name: *const c_char, auto_only: bool, message: *const c_char) -> *mut c_char;
     fn cadaclysm_blacksmith_document_errors(doc: *const Document) -> *mut c_char;
     fn cadaclysm_blacksmith_document_kinds() -> *mut c_char;
     fn cadaclysm_blacksmith_document_solid_body(solid: *const Solid) -> *mut c_char;
@@ -3763,13 +5291,13 @@ entry_points! {
 /// The libraries that carry the kernel, in the order they are looked for: the single
 /// library's flavours that hold it, then the separate library of earlier releases. As
 /// `cadaclysm-capi-rt`'s `KERNEL_STEMS`.
-pub const LIBRARY_STEMS: &[&str] = &["cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_kernel", "cadaclysm_blacksmith"];
+pub const LIBRARY_STEMS: &[&str] = &["cadaclysm", "cadaclysm_kernel", "cadaclysm_kernel_reader", "cadaclysm_blacksmith"];
 
 #[cfg(not(target_arch = "wasm32"))]
 static LIBRARY: Loader<Api> = Loader::new(
     LIBRARY_STEMS,
     &["CADACLYSM_BLACKSMITH_LIBRARY", "CADACLYSM_LIBRARY"],
-    Half { feature: "kernel", what: "kernel", instead: "cadaclysm, cadaclysm_kernel_reader or cadaclysm_kernel" },
+    Half { feature: "kernel", what: "kernel", instead: "cadaclysm or cadaclysm_kernel" },
     Api::bind,
     ENTRY_POINTS,
 );

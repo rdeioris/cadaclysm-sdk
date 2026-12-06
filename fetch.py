@@ -4,7 +4,7 @@ the WebAssembly package into web/, or refresh the license file from the store.
 
     python fetch.py                        # latest release
     python fetch.py v0.1.0                 # a given tag
-    python fetch.py --flavour reader       # a smaller flavour: kernel-reader, kernel or reader
+    python fetch.py --flavour formats      # a smaller flavour: kernel or formats
     python fetch.py --license KEY          # write cadaclysm.lic from the store
     python fetch.py v0.1.0 --license KEY   # both, release first
     python fetch.py --license KEY --store https://your-worker.workers.dev
@@ -20,6 +20,7 @@ include/ (or the package, into web/) beside this file, and prints the
 versions so a mismatch is visible.
 """
 import argparse
+import glob
 import hashlib
 import importlib
 import io
@@ -47,7 +48,10 @@ def target() -> str:
         return "windows-x64"
     if system == "Darwin":
         return "macos-universal"
-    return "linux-arm64" if machine in ("aarch64", "arm64") else "linux-x64"
+    leg = "linux-arm64" if machine in ("aarch64", "arm64") else "linux-x64"
+    # musl (Alpine and other musl-based Linux) has archives of its own, told apart by musl's
+    # dynamic loader: the glibc build does not load there.
+    return leg + "-musl" if glob.glob("/lib/ld-musl-*.so.1") else leg
 
 
 def get(url: str) -> bytes:
@@ -136,13 +140,17 @@ def verified(release, name: str):
     return data
 
 
-#: The flavours of the library, an archive each from v0.14.2; `full` is the default, and the
-#: only one before.
-FLAVOURS = ("full", "kernel-reader", "kernel", "reader")
-#: Every library a fetch may have left in lib/: the four flavours, the two separate libraries
-#: of the releases before them, and the two view libraries.
-LIBRARY_STEMS = ("cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_kernel", "cadaclysm_reader",
-                 "cadaclysm_capi", "cadaclysm_blacksmith", "cadaclysm_terminal", "cadaclysm_view")
+#: The flavours of the library, an archive each; `full` is the default.
+FLAVOURS = ("full", "kernel", "formats")
+#: The names 0.16 and before gave two of them: refused, with the way to the new ones.
+OLD_FLAVOURS = ("reader", "kernel-reader")
+OLD_FLAVOUR_MESSAGE = "the reader flavour is now 'formats'; kernel-reader is gone: use 'full'"
+#: Every library a fetch may have left in lib/: the three flavours, the names earlier releases
+#: gave them, the two separate libraries of the releases before the flavours, and the two view
+#: libraries.
+LIBRARY_STEMS = ("cadaclysm", "cadaclysm_kernel", "cadaclysm_formats", "cadaclysm_kernel_reader",
+                 "cadaclysm_reader", "cadaclysm_capi", "cadaclysm_blacksmith", "cadaclysm_terminal",
+                 "cadaclysm_view")
 
 
 def native_asset(names, leg: str, flavour: str = "full"):
@@ -174,7 +182,7 @@ def clear_libraries(lib: Path) -> list:
 #: The libraries the reader module (`cadaclysm`) loads, and those only the kernel module
 #: (`cadaclysm_blacksmith`) does: the kernel flavour, and the separate kernel library of the
 #: releases before the flavours, have no node API.
-READER_STEMS = ("cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi")
+READER_STEMS = ("cadaclysm", "cadaclysm_formats", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi")
 KERNEL_ONLY_STEMS = ("cadaclysm_kernel", "cadaclysm_blacksmith")
 
 
@@ -295,18 +303,20 @@ def fetch_web(tag: str) -> int:
     return 0
 
 
-def main() -> int:
+def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description="Fetch the release archive for this machine, or refresh the license file from the store."
     )
     parser.add_argument("tag", nargs="?", default=None, help="a release tag (default: latest)")
     parser.add_argument("--license", metavar="KEY", help="write cadaclysm.lic from the store's copy of this key")
     parser.add_argument("--store", default=STORE_URL, help="the store's base URL (default: %(default)s)")
-    parser.add_argument("--flavour", choices=FLAVOURS, default=None,
-                        help="which flavour of the library to fetch (default: full)")
+    parser.add_argument("--flavour", choices=FLAVOURS + OLD_FLAVOURS, metavar="{" + ",".join(FLAVOURS) + "}",
+                        default=None, help="which flavour of the library to fetch (default: full)")
     parser.add_argument("--web", action="store_true",
                         help="fetch the WebAssembly package (every build) into web/ instead of the libraries")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.flavour in OLD_FLAVOURS:
+        raise SystemExit(f"fetch.py: {OLD_FLAVOUR_MESSAGE}")
     # --flavour picks a library archive; where none is fetched it would be dropped unseen.
     if args.flavour is not None and args.web:
         parser.error("--flavour picks the library's archive; --web fetches the WebAssembly package, "

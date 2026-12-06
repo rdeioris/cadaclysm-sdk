@@ -66,6 +66,7 @@
 #  include <unistd.h>
 #  if defined(__APPLE__)
 #    include <mach-o/dyld.h>
+#    include <TargetConditionals.h>
 #  endif
 #endif
 
@@ -77,13 +78,13 @@ extern "C" {
 #define CVL_PATH 4096
 #define CVL_ERROR 8192
 #define CVL_NO_NODE 0xFFFFFFFFu
-#define CVL_ABI_MINOR 33u
+#define CVL_ABI_MINOR 41u
 #define CVL_PI 3.14159265358979323846
 #define CVL_RADIANS_PER_PIXEL 0.01 /* cadaclysm_view::view::ORBIT_PER_PIXEL */
 #define CVL_ZOOM_PER_STEP 0.9      /* cadaclysm_view::view::ZOOM_PER_STEP */
 
-/* name, return type, parameters: 134 calls of cadaclysm_view.h 1.32 -- every one but 1.14's analysis calls,
- * 1.19's KMS pair and 1.12's texture targets, which no linked wrapper uses yet -- in the header's
+/* name, return type, parameters: 155 calls of cadaclysm_view.h 1.41 -- every one but 1.14's analysis calls,
+ * 1.19's KMS pair, 1.12's texture targets and 1.34's image_of, which no linked wrapper uses yet -- in the header's
  * order (a binding test counts them against the header). */
 #define CVL_CALLS(X) \
     X(abi_version, uint32_t, (void))                                                               \
@@ -101,6 +102,9 @@ extern "C" {
     X(image, bool, (CadaclysmView *, uint8_t *, size_t))                                           \
     X(show, uint32_t, (CadaclysmView *, const CadaclysmScene *))                                   \
     X(remove, bool, (CadaclysmView *, uint32_t))                                                   \
+    X(item_count, uint32_t, (const CadaclysmView *))                                               \
+    X(items, uint32_t, (const CadaclysmView *, uint32_t *, uint32_t))                              \
+    X(set_grid_style, bool, (CadaclysmView *, uint32_t, double, double, uint32_t))                 \
     X(set_surfaces, bool, (CadaclysmView *, uint32_t))                                             \
     X(surfaces, uint32_t, (const CadaclysmView *))                                                 \
     X(orbit, void, (CadaclysmView *, float, float))                                                \
@@ -142,6 +146,8 @@ extern "C" {
     X(show_lines, uint32_t, (CadaclysmView *, const float *, uint32_t, const float *))             \
     X(show_points, uint32_t, (CadaclysmView *, const float *, uint32_t, const float *, float))     \
     X(show_curves, uint32_t, (CadaclysmView *, const float *, uint32_t, const float *))            \
+    X(show_nurbs, uint32_t, (CadaclysmView *, const uint32_t *, const uint32_t *, uint32_t, const double *, const double *, const float *)) \
+    X(show_profiles, uint32_t, (CadaclysmView *, const double *, uint32_t, const uint32_t *, const uint32_t *, uint32_t, const float *)) \
     X(show_image, uint32_t, (CadaclysmView *, const CadaclysmViewImage *))                         \
     X(set_colour, bool, (CadaclysmView *, uint32_t, const float *))                                \
     X(set_xray, bool, (CadaclysmView *, uint32_t, bool))                                           \
@@ -191,6 +197,8 @@ extern "C" {
     X(set_viewport_label, bool, (CadaclysmView *, uint32_t, const char *, const float *))          \
     X(set_viewport_border, bool, (CadaclysmView *, uint32_t, const float *))                       \
     X(aim, bool, (CadaclysmView *, uint32_t, const float *, const float *))                       \
+    X(look_at, bool, (CadaclysmView *, uint32_t, const double *, const double *, const float *))  \
+    X(looking_at, bool, (const CadaclysmView *, uint32_t, double *, double *, float *))           \
     X(set_pivot, bool, (CadaclysmView *, uint32_t, const float *))                                \
     X(set_tap, bool, (CadaclysmView *, float, double))                                            \
     X(orbit_in, void, (CadaclysmView *, uint32_t, float, float))                                  \
@@ -223,7 +231,21 @@ extern "C" {
     X(set_viewport_clip_plane, bool, (CadaclysmView *, uint32_t, uint32_t, const CadaclysmViewClipPlane *)) \
     X(viewport_clip_plane, bool, (const CadaclysmView *, uint32_t, uint32_t, CadaclysmViewClipPlane *)) \
     X(set_viewport_clip_mode, bool, (CadaclysmView *, uint32_t, uint32_t))                         \
-    X(viewport_clip_mode, uint32_t, (const CadaclysmView *, uint32_t))
+    X(viewport_clip_mode, uint32_t, (const CadaclysmView *, uint32_t))                             \
+    X(show_pmi, uint32_t, (CadaclysmView *, uint32_t, const float *))                              \
+    X(hide_pmi, bool, (CadaclysmView *, uint32_t))                                                 \
+    X(pmi_at, uint32_t, (const CadaclysmView *, uint32_t, uint32_t, uint32_t *))                   \
+    X(set_pmi_highlight, bool, (CadaclysmView *, uint32_t, uint32_t, const float *))               \
+    X(show_instances, uint32_t, (CadaclysmView *, uint32_t, const double *, uint32_t, const float *)) \
+    X(set_instances, bool, (CadaclysmView *, uint32_t, const double *, uint32_t, const float *))   \
+    X(instance_count, int64_t, (const CadaclysmView *, uint32_t))                                  \
+    X(set_look, bool, (CadaclysmView *, uint32_t, uint32_t, float))                                \
+    X(show_decal, uint32_t, (CadaclysmView *, uint32_t, const CadaclysmViewDecal *))               \
+    X(set_material, bool, (CadaclysmView *, uint32_t, const char *, const char *, const char *))   \
+    X(set_material_value, bool, (CadaclysmView *, uint32_t, const char *, const float *, uint32_t)) \
+    X(set_material_texture, bool, (CadaclysmView *, uint32_t, const char *, const uint8_t *, size_t)) \
+    X(set_samples, bool, (CadaclysmView *, uint32_t))                                              \
+    X(samples, uint32_t, (const CadaclysmView *))
 
 typedef struct CvlTable {
     void *library;
@@ -278,6 +300,13 @@ CVL_API void cvl_file_name(const char *stem, char *out, size_t n) {
 #if defined(_WIN32)
     cvl_copy(out, n, stem);
     cvl_append(out, n, ".dll");
+#elif defined(__APPLE__) && TARGET_OS_IPHONE
+    /* iOS: the release ships each library as a framework an app embeds (1.39),
+     * lib<stem>.framework/lib<stem> -- named apart from the Swift modules. */
+    cvl_copy(out, n, "@rpath/lib");
+    cvl_append(out, n, stem);
+    cvl_append(out, n, ".framework/lib");
+    cvl_append(out, n, stem);
 #elif defined(__APPLE__)
     cvl_copy(out, n, "lib");
     cvl_append(out, n, stem);
@@ -489,9 +518,11 @@ CVL_API int cvl_symbol(void *library, const char *name, void *slot) {
  * of `dirs`; else the bare file name, if the platform loader finds it. 1 and `out`, or 0
  * and the message in `err`: "no view library: ..." where nothing was found (Python's
  * wording: `what` "terminal" names "the terminal library", anything else the file), the
- * variable's own "names nothing that exists" where it names something wrong. */
-CVL_API int cvl_find(const char *stem, const char *variable, const char *what, const char *const *dirs,
-                     size_t dir_count, char *out, size_t out_size, char *err, size_t err_size) {
+ * variable's own "names nothing that exists" where it names something wrong. `searched_out`
+ * (NULL: unwanted) gets where the search looked when nothing was found, else "". */
+CVL_API int cvl_find_searched(const char *stem, const char *variable, const char *what, const char *const *dirs,
+                              size_t dir_count, char *out, size_t out_size, char *err, size_t err_size,
+                              char *searched_out, size_t searched_size) {
     char file[256];
     char value[CVL_PATH];
     char dir[CVL_PATH];
@@ -500,6 +531,7 @@ CVL_API int cvl_find(const char *stem, const char *variable, const char *what, c
     char why[1024];
     size_t step;
     void *bare;
+    if (searched_out && searched_size) searched_out[0] = 0;
     cvl_file_name(stem, file, sizeof file);
     if (cvl_getenv(variable, value, sizeof value)) {
         int kind = cvl_kind(value);
@@ -526,9 +558,11 @@ CVL_API int cvl_find(const char *stem, const char *variable, const char *what, c
         int have;
         if (step == 0) {
             /* Beside the cadaclysm library the process loaded, whichever flavour, in the order
-             * of cadaclysm-capi-rt's loaded.rs (READER_STEMS, then KERNEL_STEMS' others). */
-            static const char *const loaded[] = {"cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_reader",
-                                                 "cadaclysm_capi", "cadaclysm_kernel", "cadaclysm_blacksmith"};
+             * of cadaclysm-capi-rt's loaded.rs (READER_STEMS, KERNEL_STEMS): the
+             * current flavours first, then the names of 0.14.2-0.16.x. */
+            static const char *const loaded[] = {"cadaclysm", "cadaclysm_formats", "cadaclysm_kernel",
+                                                 "cadaclysm_kernel_reader", "cadaclysm_reader",
+                                                 "cadaclysm_capi", "cadaclysm_blacksmith"};
             size_t i;
             have = 0;
             for (i = 0; !have && i < sizeof loaded / sizeof loaded[0]; ++i)
@@ -557,6 +591,7 @@ CVL_API int cvl_find(const char *stem, const char *variable, const char *what, c
     if (searched[0]) cvl_append(searched, sizeof searched, ", ");
     cvl_append(searched, sizeof searched, file);
     cvl_append(searched, sizeof searched, " on the loader's path");
+    if (searched_out) cvl_copy(searched_out, searched_size, searched);
     /* Python's cadaclysm_view.py words, word for word but for the call to name: */
     if (strcmp(what, "terminal") == 0)
         return cvl_fail(err, err_size,
@@ -569,7 +604,47 @@ CVL_API int cvl_find(const char *stem, const char *variable, const char *what, c
                     file, searched, variable);
 }
 
-/* A library's cadaclysm_view_abi_version() answer against the table's: 1.x, x >= 33
+CVL_API int cvl_find(const char *stem, const char *variable, const char *what, const char *const *dirs,
+                     size_t dir_count, char *out, size_t out_size, char *err, size_t err_size) {
+    return cvl_find_searched(stem, variable, what, dirs, dir_count, out, out_size, err, err_size, NULL, 0);
+}
+
+/* The default library's path when CADACLYSM_VIEW is unset: with `windows` the wgpu library
+ * (cadaclysm_view) where it is found, else the terminal; without, the terminal, else the wgpu
+ * library. Only a library the search did not find falls back: CADACLYSM_VIEW_LIBRARY or
+ * CADACLYSM_TERMINAL_LIBRARY naming nothing is its own error. Neither found: one message
+ * naming both searches, in the order tried. cvl_find_either takes the two libraries' stems
+ * and variables (the wrappers' tests: names no real library has). */
+CVL_API int cvl_find_either(int windows, const char *terminal_stem, const char *terminal_variable,
+                            const char *wgpu_stem, const char *wgpu_variable, const char *const *dirs, size_t count,
+                            char *out, size_t out_size, char *err, size_t n) {
+    const char *const stems[2] = {terminal_stem, wgpu_stem};
+    const char *const variables[2] = {terminal_variable, wgpu_variable};
+    static const char *const whats[2] = {"terminal", "wgpu"};
+    char searched[2][CVL_ERROR];
+    char file[256];
+    int k;
+    for (k = 0; k < 2; ++k) {
+        int i = windows ? 1 - k : k;
+        if (cvl_find_searched(stems[i], variables[i], whats[i], dirs, count, out, out_size, err, n, searched[k],
+                              sizeof searched[k]))
+            return 1;
+        if (!searched[k][0]) return 0; /* the variable named nothing: its own error stands */
+    }
+    cvl_file_name(wgpu_stem, file, sizeof file);
+    return cvl_fail(err, n,
+                    "no view library: neither %s nor the terminal library was found (searched: %s; %s) -- "
+                    "reinstall cadaclysm, set %s or %s to a library, or set CADACLYSM_VIEW",
+                    file, searched[0], searched[1], wgpu_variable, terminal_variable);
+}
+
+CVL_API int cvl_find_default(int windows, const char *const *dirs, size_t count, char *out, size_t out_size,
+                             char *err, size_t n) {
+    return cvl_find_either(windows, "cadaclysm_terminal", "CADACLYSM_TERMINAL_LIBRARY", "cadaclysm_view",
+                           "CADACLYSM_VIEW_LIBRARY", dirs, count, out, out_size, err, n);
+}
+
+/* A library's cadaclysm_view_abi_version() answer against the table's: 1.x, x >= 41
  * (CVL_ABI_MINOR). 1, or 0 and the refusal (Python's words) in `err`. */
 CVL_API int cvl_check_abi(uint32_t version, const char *path, char *err, size_t n) {
     uint32_t major = version >> 16, minor = version & 0xFFFFu;
@@ -622,10 +697,24 @@ CVL_API int cvl_use(CvlTable *t, const char *which, const char *const *dirs, siz
 }
 
 /* The library a wrapper uses when none was chosen, as Python's current(): CADACLYSM_VIEW
- * ("terminal", "wgpu" or a path, opened as given), else the terminal. */
+ * ("terminal", "wgpu" or a path, opened as given), else cvl_find_default's: on Windows the GPU
+ * view where it is found, else the terminal; elsewhere the terminal, else the GPU view -- on
+ * iOS, where an app has no terminal, the GPU view alone (cadaclysm_view, bundled as its framework). */
 CVL_API int cvl_default(CvlTable *t, const char *const *dirs, size_t count, char *err, size_t n) {
     char value[CVL_PATH];
-    if (!cvl_getenv("CADACLYSM_VIEW", value, sizeof value)) return cvl_use(t, "terminal", dirs, count, err, n);
+#if defined(__APPLE__) && TARGET_OS_IPHONE
+    if (!cvl_getenv("CADACLYSM_VIEW", value, sizeof value)) return cvl_use(t, "wgpu", dirs, count, err, n);
+#else
+    if (!cvl_getenv("CADACLYSM_VIEW", value, sizeof value)) {
+#if defined(_WIN32)
+        const int windows = 1;
+#else
+        const int windows = 0;
+#endif
+        if (!cvl_find_default(windows, dirs, count, value, sizeof value, err, n)) return 0;
+        return cvl_open(t, value, err, n);
+    }
+#endif
     return cvl_use(t, value, dirs, count, err, n);
 }
 
@@ -758,8 +847,10 @@ CVL_API int cvl_standard_angles(const char *name, double *az, double *el) {
     static const struct {
         const char *name;
         double az, el;
-    } views[] = {{"front", -90.0, 0.0}, {"back", 90.0, 0.0},    {"left", 180.0, 0.0},  {"right", 0.0, 0.0},
-                 {"top", -90.0, 90.0},  {"bottom", -90.0, -90.0}, {"iso", -50.0, 28.0}};
+    } views[] = {/* radians: -50 and 28 degrees for iso */
+                 {"front", -CVL_PI / 2, 0.0},     {"back", CVL_PI / 2, 0.0},          {"left", CVL_PI, 0.0},
+                 {"right", 0.0, 0.0},             {"top", -CVL_PI / 2, CVL_PI / 2},   {"bottom", -CVL_PI / 2, -CVL_PI / 2},
+                 {"iso", -50.0 * CVL_PI / 180.0, 28.0 * CVL_PI / 180.0}};
     size_t i;
     for (i = 0; i < sizeof views / sizeof views[0]; ++i) {
         if (strcmp(name, views[i].name) == 0) {
@@ -771,15 +862,15 @@ CVL_API int cvl_standard_angles(const char *name, double *az, double *el) {
     return 0;
 }
 
-/* Python's _aim: the top view straight down the up axis, any other angle an orbit from
- * the front, then the fit. The zoom is cvl_zoom, after whichever framing runs last. The
+/* Python's _aim, `az` and `el` in radians: the top view straight down the up axis, any
+ * other angle an orbit from the front, then the fit. The zoom is cvl_zoom, after whichever framing runs last. The
  * calls are unchecked, as Python's are. */
 CVL_API void cvl_aim(const CvlTable *t, CadaclysmView *v, double az, double el) {
-    if (el >= 90.0 && az == -90.0) {
+    if (el >= CVL_PI / 2 - 1e-9 && fabs(az + CVL_PI / 2) < 1e-9) {
         t->standard(v, CADACLYSM_VIEW_STANDARD_TOP);
     } else {
-        double dx = -((az + 90.0) * CVL_PI / 180.0) / CVL_RADIANS_PER_PIXEL;
-        double dy = (el * CVL_PI / 180.0) / CVL_RADIANS_PER_PIXEL;
+        double dx = -(az + CVL_PI / 2) / CVL_RADIANS_PER_PIXEL;
+        double dy = el / CVL_RADIANS_PER_PIXEL;
         t->standard(v, CADACLYSM_VIEW_STANDARD_FRONT);
         if (dx != 0.0 || dy != 0.0) t->orbit(v, (float)dx, (float)dy);
     }
@@ -791,7 +882,8 @@ CVL_API void cvl_zoom(const CvlTable *t, CadaclysmView *v, double zoom) {
     if (zoom > 0.0 && isfinite(zoom)) t->zoom(v, (float)(log(zoom) / -log(CVL_ZOOM_PER_STEP)));
 }
 
-/* Python's _camera: the eye's direction from the target in the Z-up orbit frame (a Y-up
+/* Python's _camera: the eye's direction from the target, as azimuth and elevation in
+ * radians, in the Z-up orbit frame (a Y-up
  * view's camera, `y_up` 1, turned into it first); at a pole the azimuth comes from the up
  * vector. */
 CVL_API void cvl_angles(const CadaclysmViewCamera *c, int y_up, double *azimuth, double *elevation) {
@@ -813,12 +905,12 @@ CVL_API void cvl_angles(const CadaclysmViewCamera *c, int y_up, double *azimuth,
     for (i = 0; i < 3; ++i) d[i] /= length;
     if (hypot(d[0], d[1]) < 1e-4) {
         double sign = d[2] < 0.0 ? -1.0 : 1.0;
-        *azimuth = atan2(-sign * u[1], -sign * u[0]) * 180.0 / CVL_PI;
+        *azimuth = atan2(-sign * u[1], -sign * u[0]);
     } else {
-        *azimuth = atan2(d[1], d[0]) * 180.0 / CVL_PI;
+        *azimuth = atan2(d[1], d[0]);
     }
     z = d[2] < -1.0 ? -1.0 : (d[2] > 1.0 ? 1.0 : d[2]);
-    *elevation = asin(z) * 180.0 / CVL_PI;
+    *elevation = asin(z);
 }
 
 /* ---- show()/view() on an object ------------------------------------------------------ */
@@ -829,7 +921,7 @@ typedef struct CvlShow {
     const char *hint;   /* NULL, or CADACLYSM_TERMINAL_GRAPHICS for this one draw */
     uint32_t width, height;
     uint32_t y_up;
-    double azimuth, elevation; /* NAN: the view's own */
+    double azimuth, elevation; /* radians; NAN: the view's own */
     double zoom;               /* a multiple of the fit; 0: the fit */
     uint32_t edges;            /* 1: the B-rep edges over the shapes */
     const char *no_display;    /* appended to a create failure that says "no display" (see

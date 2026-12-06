@@ -113,6 +113,19 @@ final class BlacksmithCurveObjectsTests: XCTestCase {
         }
     }
 
+    func testACurveFromTwoViewsMeetsBothAndRefusesParallelDirections() throws {
+        let top = try NurbsCurve.through([SIMD3(0, 0, 0), SIMD3(10, 10, 0)], degree: 1)
+        let front = try NurbsCurve.through([SIMD3(0, 0, 0), SIMD3(10, 0, 20)], degree: 1)
+        let got = try NurbsCurve.fromTwoViews(top, SIMD3(0, 0, 1), front, SIMD3(0, 1, 0), tolerance: 1e-6)
+        XCTAssertEqual(got.count, 1)
+        let c = try XCTUnwrap(got.first)
+        XCTAssertFalse(c.exact)
+        XCTAssertLessThan(c.error, 1e-6)
+        XCTAssertTrue(near(try c.curve.point(try c.curve.domain.hi), SIMD3(10, 10, 20), 1e-6))
+        let message = try XCTUnwrap(refusal { _ = try NurbsCurve.fromTwoViews(top, SIMD3(0, 0, 1), front, SIMD3(0, 0, 2), tolerance: 1e-6) })
+        XCTAssertTrue(message.contains("nurbs_curve_from_two_views"), message)
+    }
+
     func testTheRefusalsNameTheirCall() throws {
         let c = try line()
         let cube = try Solid.cuboid(1, 1, 1)

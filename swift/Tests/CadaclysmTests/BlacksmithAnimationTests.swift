@@ -45,7 +45,7 @@ final class BlacksmithAnimationTests: XCTestCase {
         XCTAssertEqual(try a.duration, 0)
         XCTAssertEqual(try a.targets, [])
         XCTAssertEqual(try a.valuesAt(1), [])
-        let k = try a.rotate("nut", [(time: 0, value: 0), (time: 4, value: 360)], pivot: SIMD3(1, 2, 0))
+        let k = try a.rotate("nut", [(time: 0, value: 0), (time: 4, value: 2 * .pi)], pivot: SIMD3(1, 2, 0))
         XCTAssertEqual(k, 0)
         XCTAssertEqual(try a.count, 1)
         XCTAssertEqual(try a.targets, ["nut"])
@@ -55,7 +55,7 @@ final class BlacksmithAnimationTests: XCTestCase {
         XCTAssertTrue(near(moved(m, [2, 2, 0]), [1, 3, 0]), "\(m)")
         XCTAssertEqual(try a.placementAt(0, 1), m, "by name or by index")
         XCTAssertTrue(near(try a.placementAt("nut", 4), identity), "a full turn")
-        XCTAssertEqual(try a.valueAt(0, 1)[0], 90, accuracy: 1e-12)
+        XCTAssertEqual(try a.valueAt(0, 1)[0], .pi / 2, accuracy: 1e-12)
         let tr = try a.track(0)
         XCTAssertEqual(tr.channel, .rotate)
         XCTAssertEqual(tr.mode, .linear)
@@ -69,7 +69,7 @@ final class BlacksmithAnimationTests: XCTestCase {
         try a.translate("box", [(time: 0, value: SIMD3(0, 0, 0)), (time: 2, value: SIMD3(10, 0, 0))])
         try a.scale("box", [(time: 0, value: SIMD3(2, 2, 2))], pivot: SIMD3(1, 0, 0))
         XCTAssertTrue(near(moved(try a.placementAt("box", 1), [2, 0, 0]), [8, 0, 0]))
-        XCTAssertEqual(AnimationChannel.allCases.map(\.rawValue), [0, 1, 2, 3, 4, 5, 6])
+        XCTAssertEqual(AnimationChannel.allCases.map(\.rawValue), [0, 1, 2, 3, 4, 5, 6, 7, 8])
     }
 
     func testTrackReadsBackEveryField() throws {
@@ -160,6 +160,42 @@ final class BlacksmithAnimationTests: XCTestCase {
         XCTAssertEqual(try a.targets, ["x", "y"])
     }
 
+    func testCameraEyeAndLookTracks() throws {
+        let a = try Animation()
+        try a.eye("camera", [(time: 0, value: SIMD3(0, -10, 2)), (time: 2, value: SIMD3(4, -10, 2))])
+        XCTAssertNil(try a.cameraAt(0.5), "an eye alone is no camera")
+        let k = try a.look("camera", [(time: 0, value: SIMD3(0, 0, 1))], mode: .nearest)
+        XCTAssertEqual(k, 1)
+        XCTAssertEqual(try a.track(k).channel, .look)
+        XCTAssertEqual(try a.track(0).channel, .eye)
+        let half = try XCTUnwrap(try a.cameraAt(0.5))
+        XCTAssertEqual(half.eye, SIMD3(1, -10, 2))
+        XCTAssertEqual(half.look, SIMD3(0, 0, 1))
+        XCTAssertEqual(try XCTUnwrap(try a.cameraAt(1.5)).eye.x, 3)
+        XCTAssertEqual(refusal { _ = try a.cameraAt(.nan) }, "animation_camera_at: t NaN is not finite")
+        XCTAssertEqual(AnimationChannel.eye.rawValue, 7)
+        XCTAssertEqual(AnimationChannel.look.rawValue, 8)
+    }
+
+    func testCameraPathAlongACurve() throws {
+        let line = try NurbsCurve([SIMD3(0, 0, 1), SIMD3(10, 0, 1)], degree: 1, knots: [0, 0, 1, 1])
+        let a = try Animation()
+        XCTAssertEqual(try a.cameraPath("camera", line, start: 1, end: 5, count: 5, lookAhead: 0.2), 0)
+        XCTAssertEqual(try a.count, 2)
+        XCTAssertEqual([try a.track(0).channel, try a.track(1).channel], [.eye, .look])
+        let at2 = try XCTUnwrap(try a.cameraAt(2))
+        for (got, want) in zip([at2.eye, at2.look], [SIMD3<Double>(2.5, 0, 1), SIMD3<Double>(4.5, 0, 1)]) {
+            for i in 0..<3 { XCTAssertEqual(got[i], want[i], accuracy: 1e-9) }
+        }
+        let at5 = try XCTUnwrap(try a.cameraAt(5))
+        for (got, want) in zip([at5.eye, at5.look], [SIMD3<Double>(10, 0, 1), SIMD3<Double>(12, 0, 1)]) {
+            for i in 0..<3 { XCTAssertEqual(got[i], want[i], accuracy: 1e-9) }
+        }
+        XCTAssertEqual(refusal { _ = try a.cameraPath("camera", line, start: 2, end: 1, count: 5) },
+                       "animation_add_camera_path: the end 1 is not after the start 2")
+        XCTAssertEqual(try a.count, 2, "a refused path adds no track")
+    }
+
     func testCloneIsIndependentAndCloseTwiceIsANoOp() throws {
         let a = try Animation()
         try a.translate("box", [(time: 0, value: SIMD3(0, 0, 0)), (time: 1, value: SIMD3(1, 0, 0))])
@@ -177,6 +213,7 @@ final class BlacksmithAnimationTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try a.valuesAt(0) }, "animation: closed")
         XCTAssertEqual(refusal { _ = try a.clone() }, "animation: closed")
         XCTAssertEqual(refusal { try a.value("z", [(time: 0, value: 1.0)]) }, "animation: closed")
+        XCTAssertEqual(refusal { _ = try a.cameraAt(0) }, "animation: closed")
         b.close()
     }
 }

@@ -1,4 +1,3 @@
-'use strict';
 /**
  * The thread the `*Async` twins run on. One worker per library, started at the
  * first async call and kept; `unref`'d between calls so an idle one never
@@ -11,95 +10,100 @@
  * `Sync` and a solid is only ever touched by one thread at a time under the
  * owner's `_busy` lock.
  */
-const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const koffi = require('koffi');
+import { workerThreads, koffi } from './host.js';
+import { load, backend } from './load.js';
 
-if (isMainThread) {
-  const workers = new Map(); // module name -> { worker, pending: Map<id, {resolve, reject, onProgress, onOrphan, failed}>, next }
+const { Worker, isMainThread, parentPort, workerData } = workerThreads;
 
-  /** Drop `id` from `entry.pending`, and let the worker go idle once nothing is left. */
-  function settle(entry, id) {
-    entry.pending.delete(id);
-    if (!entry.pending.size) entry.worker.unref();
-  }
+const workers = new Map(); // module name -> { worker, pending: Map<id, {resolve, reject, onProgress, onOrphan, failed}>, next }
 
-  function get(module) {
-    let entry = workers.get(module);
-    if (entry) return entry;
-    const worker = new Worker(__filename, { workerData: { module } });
-    entry = { worker, pending: new Map(), next: 1 };
-    worker.on('message', (m) => {
-      const p = entry.pending.get(m.id);
-      if (!p) return;
-      if (m.progress) {
-        // A caller's callback is arbitrary code; if it throws, the call it was
-        // watching is done for -- but the worker is still inside the C call,
-        // reading the handles the caller's lock protects. So the entry stays
-        // pending (the promise settles only when the worker's own reply lands,
-        // and the owner's `finally` releases the lock then, not now); later
-        // progress for this id is ignored, and the reply is rejected with the
-        // callback's error, its result handed to `onOrphan` so the owning
-        // module can free what nobody will ever hold.
-        if (p.failed) return;
-        try { p.onProgress?.(...m.progress); }
-        catch (e) { p.failed = e; }
-        return;
-      }
-      settle(entry, m.id);
-      if (p.failed) {
-        if ('result' in m) { try { p.onOrphan?.(m.result); } catch (_) { /* the reason below matters more */ } }
-        p.reject(p.failed);
-      } else if ('error' in m) p.reject(Object.assign(new Error(m.error), { workerErrorName: m.name }));
-      else p.resolve(m.result);
-    });
-    // Both handlers only drop *this* entry: after an 'error' has already
-    // replaced it, the stale 'exit' that follows must not delete the successor.
-    worker.on('error', (e) => {
-      for (const p of entry.pending.values()) p.reject(e);
-      entry.pending.clear();
-      if (workers.get(module) === entry) workers.delete(module);
-    });
-    // The worker dying outright (crash, forced termination) fires 'exit'
-    // without ever firing 'error' for calls already in flight -- without this,
-    // those promises would hang forever.
-    worker.on('exit', (code) => {
-      for (const p of entry.pending.values()) p.reject(new Error(`worker exited with code ${code}`));
-      entry.pending.clear();
-      if (workers.get(module) === entry) workers.delete(module);
-    });
-    worker.unref();
-    workers.set(module, entry);
-    return entry;
-  }
+/** Drop `id` from `entry.pending`, and let the worker go idle once nothing is left. */
+function settle(entry, id) {
+  entry.pending.delete(id);
+  if (!entry.pending.size) entry.worker.unref();
+}
 
-  /**
-   * Run `message` (`{ op, ... }`) on the `module` worker; typed-array buffers in
-   * `transfer` move rather than copy. `onProgress` receives the worker's
-   * progress messages; `onOrphan` receives a result that arrives after
-   * `onProgress` threw (the call is rejected with that throw), so its owner can
-   * free what the worker built.
-   */
-  function run(module, message, transfer = [], onProgress = null, onOrphan = null) {
-    const entry = get(module);
-    const id = entry.next++;
-    return new Promise((resolve, reject) => {
-      entry.pending.set(id, { resolve, reject, onProgress, onOrphan, failed: null });
-      entry.worker.ref();
-      try {
-        entry.worker.postMessage({ id, ...message }, transfer);
-      } catch (e) {
-        // A non-cloneable value in `message` (an options object holding a
-        // function, say) throws synchronously from `postMessage` itself --
-        // the worker never sees this call, so undo the bookkeeping above.
-        settle(entry, id);
-        reject(e);
-      }
-    });
-  }
+function get(module) {
+  let entry = workers.get(module);
+  if (entry) return entry;
+  // The worker binds the backend this thread did, before it imports a wrapper.
+  const { kind, library } = backend();
+  // Not `new Worker(new URL(...))` in one expression: Vite takes that for a browser worker and bundles it.
+  const workerUrl = new URL('./worker.js', import.meta.url);
+  const worker = new Worker(workerUrl, { workerData: { module, backend: kind, library } });
+  entry = { worker, pending: new Map(), next: 1 };
+  worker.on('message', (m) => {
+    const p = entry.pending.get(m.id);
+    if (!p) return;
+    if (m.progress) {
+      // A caller's callback is arbitrary code; if it throws, the call it was
+      // watching is done for -- but the worker is still inside the C call,
+      // reading the handles the caller's lock protects. So the entry stays
+      // pending (the promise settles only when the worker's own reply lands,
+      // and the owner's `finally` releases the lock then, not now); later
+      // progress for this id is ignored, and the reply is rejected with the
+      // callback's error, its result handed to `onOrphan` so the owning
+      // module can free what nobody will ever hold.
+      if (p.failed) return;
+      try { p.onProgress?.(...m.progress); }
+      catch (e) { p.failed = e; }
+      return;
+    }
+    settle(entry, m.id);
+    if (p.failed) {
+      if ('result' in m) { try { p.onOrphan?.(m.result); } catch (_) { /* the reason below matters more */ } }
+      p.reject(p.failed);
+    } else if ('error' in m) p.reject(Object.assign(new Error(m.error), { workerErrorName: m.name }));
+    else p.resolve(m.result);
+  });
+  // Both handlers only drop *this* entry: after an 'error' has already
+  // replaced it, the stale 'exit' that follows must not delete the successor.
+  worker.on('error', (e) => {
+    for (const p of entry.pending.values()) p.reject(e);
+    entry.pending.clear();
+    if (workers.get(module) === entry) workers.delete(module);
+  });
+  // The worker dying outright (crash, forced termination) fires 'exit'
+  // without ever firing 'error' for calls already in flight -- without this,
+  // those promises would hang forever.
+  worker.on('exit', (code) => {
+    for (const p of entry.pending.values()) p.reject(new Error(`worker exited with code ${code}`));
+    entry.pending.clear();
+    if (workers.get(module) === entry) workers.delete(module);
+  });
+  worker.unref();
+  workers.set(module, entry);
+  return entry;
+}
 
-  module.exports = { run };
-} else {
-  const mod = workerData.module === 'reader' ? require('./cadaclysm') : require('./cadaclysm_blacksmith');
+/**
+ * Run `message` (`{ op, ... }`) on the `module` worker; typed-array buffers in
+ * `transfer` move rather than copy. `onProgress` receives the worker's
+ * progress messages; `onOrphan` receives a result that arrives after
+ * `onProgress` threw (the call is rejected with that throw), so its owner can
+ * free what the worker built.
+ */
+export function run(module, message, transfer = [], onProgress = null, onOrphan = null) {
+  const entry = get(module);
+  const id = entry.next++;
+  return new Promise((resolve, reject) => {
+    entry.pending.set(id, { resolve, reject, onProgress, onOrphan, failed: null });
+    entry.worker.ref();
+    try {
+      entry.worker.postMessage({ id, ...message }, transfer);
+    } catch (e) {
+      // A non-cloneable value in `message` (an options object holding a
+      // function, say) throws synchronously from `postMessage` itself --
+      // the worker never sees this call, so undo the bookkeeping above.
+      settle(entry, id);
+      reject(e);
+    }
+  });
+}
+
+if (!isMainThread) {
+  await load({ backend: workerData.backend, library: workerData.library });
+  const mod = workerData.module === 'reader' ? await import('./cadaclysm.js') : await import('./cadaclysm_blacksmith.js');
   const buffersOf = (obj) => [...new Set(Object.values(obj).filter((v) => ArrayBuffer.isView(v)).map((v) => v.buffer))];
 
   const ops = workerData.module === 'reader' ? {

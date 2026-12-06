@@ -22,20 +22,20 @@ private func text(_ bytes: [UInt8]) -> String { String(decoding: bytes, as: UTF8
 final class BlacksmithSolidDrawingTests: XCTestCase {
     func testAFaceTellsItsRoundRadiusAndChamferDistance() throws {
         let cube = try Solid.cuboid(10, 10, 10)
-        let vertical = try cube.edges.filter { e in
+        let vertical = try cube.edgeRows.filter { e in
             guard e.isLine, let d = e.direction else { return false }
             return abs(d.z) > 0.99
         }
         XCTAssertEqual(vertical.count, 4)
         let rounded = try cube.fillet(vertical, 1.5)
-        let radii = try (0..<rounded.faces).map { try rounded.faceRoundRadius($0) }
+        let radii = try (0..<rounded.faceCount).map { try rounded.faceRoundRadius($0) }
         XCTAssertEqual(Set(radii.map { ($0 * 1e9).rounded() / 1e9 }), [0, 1.5], "\(radii)")
         XCTAssertEqual(radii.filter { $0 != 0 }.count, 4, "one round a vertical edge")
-        for f in 0..<(try rounded.faces) { XCTAssertEqual(try rounded.faceChamferDistance(f), 0) }
+        for f in 0..<(try rounded.faceCount) { XCTAssertEqual(try rounded.faceChamferDistance(f), 0) }
         let bevelled = try cube.chamfer(vertical, 2.0)
-        let distances = try (0..<bevelled.faces).map { try bevelled.faceChamferDistance($0) }
+        let distances = try (0..<bevelled.faceCount).map { try bevelled.faceChamferDistance($0) }
         XCTAssertEqual(distances.filter { abs($0 - 2.0) < 1e-9 }.count, 4, "\(distances)")
-        for f in 0..<(try bevelled.faces) { XCTAssertEqual(try bevelled.faceRoundRadius(f), 0) }
+        for f in 0..<(try bevelled.faceCount) { XCTAssertEqual(try bevelled.faceRoundRadius(f), 0) }
         XCTAssertTrue(refusal { _ = try cube.faceRoundRadius(6) }?.hasPrefix("face_round_radius: face 6 of 6") ?? false)
         XCTAssertTrue(refusal { _ = try cube.faceChamferDistance(6) }?.hasPrefix("face_chamfer_distance: face 6 of 6") ?? false)
     }

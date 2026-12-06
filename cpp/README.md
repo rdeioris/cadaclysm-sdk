@@ -3,7 +3,7 @@
 A header-only C++17 wrapper over the cadaclysm library's two C APIs: `cadaclysm.hpp` (the reader) and
 `cadaclysm_blacksmith.hpp` (the kernel), with `result.hpp` beside them. The object model
 is `cadaclysm.py`'s, in its spelling: `scene.metres_per_unit()`,
-`Workplane::xy().extrude(profile, 6).solid()`.
+`Solid::extrude(profile, frame, 6)`.
 
 ## Install
 
@@ -20,24 +20,25 @@ target_link_libraries(app PRIVATE cadaclysm::blacksmith)   # or cadaclysm::reade
 `CADACLYSM_FLAVOUR` picks the library behind both targets:
 
 - `full` (the default): `cadaclysm`, the reader and the kernel in one library;
-- `reader`: `cadaclysm_reader`, the reader alone. Linking `cadaclysm::blacksmith` then fails
-  to generate, naming `cadaclysm::the_reader_flavour_has_no_kernel__configure_with_CADACLYSM_FLAVOUR_full`;
-- `kernel-reader`: `cadaclysm_kernel_reader` behind all three targets; a kernel writer or
-  parts call it leaves out fails to link;
 - `kernel`: `cadaclysm_kernel` behind `cadaclysm::blacksmith` and `cadaclysm::cadaclysm`;
   linking `cadaclysm::reader` or `cadaclysm::view` fails to generate;
+- `formats`: `cadaclysm_formats`, the file formats alone. Linking `cadaclysm::blacksmith` then
+  fails to generate, naming `cadaclysm::the_formats_flavour_has_no_kernel__configure_with_CADACLYSM_FLAVOUR_full`;
 - `separate`: `cadaclysm_capi` and `cadaclysm_blacksmith`, the two libraries of earlier
   releases.
 
+Any other value, the 0.16 names `reader` and `kernel-reader` included, stops configuring with
+`CADACLYSM_FLAVOUR must be full, kernel, formats or separate`.
+
 In a release archive the default is that archive's own flavour, so `find_package` needs no
-flag. `cadaclysm-<v>-<platform>` (full) and `-kernel-reader` provide `cadaclysm::cadaclysm`,
+flag. `cadaclysm-<v>-<platform>` (full) provides `cadaclysm::cadaclysm`,
 `cadaclysm::reader` and `cadaclysm::blacksmith`; `-kernel` provides `cadaclysm::cadaclysm`
-and `cadaclysm::blacksmith`; `-reader` provides `cadaclysm::cadaclysm` and
+and `cadaclysm::blacksmith`; `-formats` provides `cadaclysm::cadaclysm` and
 `cadaclysm::reader`. Every archive adds `cadaclysm::view_loader` and `cadaclysm::view`;
-`-kernel` refuses `cadaclysm::view` when CMake generates, since the view needs the reader.
+`-kernel` refuses `cadaclysm::view` when CMake generates, since `cadaclysm::view` links `cadaclysm::reader` (the formats) to read scenes, and `-kernel` has none.
 
 `cadaclysm::flavour()` and `cadaclysm::features()` (and their `cadaclysm::blacksmith` twins)
-say which library is linked: `"full"`, `"kernel-reader"`, `"kernel"` or `"reader"` and its
+say which library is linked: `"full"`, `"kernel"` or `"formats"` and its
 features, or `"reader"` / `"kernel"` and no features for the separate pair.
 
 Without CMake, add `<archive>/include` to the include path and link
@@ -59,7 +60,8 @@ using namespace cadaclysm::blacksmith;
 
 cadaclysm::Result<Solid> plate_with_pin() {
     CADACLYSM_TRY(outline, Profile::rect(40, 20));
-    CADACLYSM_TRY(plate, Workplane::xy().extrude(outline, 6).solid());
+    CADACLYSM_TRY(xy, Frame::xy());
+    CADACLYSM_TRY(plate, Solid::extrude(outline, xy, 6));
     CADACLYSM_TRY(pin, Solid::cylinder(4, 10));
     CADACLYSM_TRY(moved, pin.translate(0, 0, 6));
     return plate.join(moved);
@@ -76,8 +78,8 @@ int main() {
 function (one per line). `CADACLYSM_TRY_VOID(expr)` does the same for a `Result<void>`.
 `map` and `and_then` chain without the macro.
 
-The builders (`Path`, `SweepPath`, `Workplane`) keep the first refused step and skip the
-rest; `end()`, `end_open()` or `solid()` report it, and `err()` shows it early.
+The builders (`Path`, `SweepPath`) keep the first refused step and skip the rest;
+`end()`, `end_open()` or the call taking the path report it, and `err()` shows it early.
 
 ## Drawing SVG
 
@@ -93,11 +95,11 @@ CADACLYSM_TRY_VOID(scene.svg("model.svg", options));
 ```
 
 `view` is one of `SvgView`'s seven (`front`, `back`, `left`, `right`, `top`, `bottom`,
-`iso`, the default), which fills `azimuth`/`elevation` in degrees unless they are set
+`iso`, the default), which fills `azimuth`/`elevation` in radians unless they are set
 directly (`std::optional<double>`, not `nullopt`); `up` (`"y"` or `"z"`, `nullopt` by
 default) falls back to the scene's own convention. `stroke`/`set_background` are packed
 `0xRRGGBB`; `set_background` left `nullopt` is no `<rect>` at all, the page left
-transparent. A refused option (`fov` outside `0..179`, say) is an `Error` naming the
+transparent. A refused option (`fov`, in radians, outside 1 to 179 degrees, say) is an `Error` naming the
 field, worded by the library itself -- test with `if (!result)`, as any other call.
 
 The kernel has its own `cadaclysm::blacksmith::SvgOptions`/`SvgView` (no scene to
@@ -113,7 +115,7 @@ other with `cadaclysm::view::use(path)` or `CADACLYSM_VIEW`. Link `cadaclysm::vi
 **and** `cadaclysm::blacksmith` (the view library is not linked: `view_loader` compiles in
 where to look). `cadaclysm::view` is the linked C library itself, for a host that calls
 `cadaclysm_view.h` directly. A missing library is refused with "no view library: ...", naming
-where it looked, and the view library must speak ABI 1.33.
+where it looked, and the view library must speak ABI 1.41.
 
 ```cpp
 #include <cadaclysm/view.hpp>
@@ -240,11 +242,27 @@ inline-namespace tag, so most mismatches are link errors rather than silent layo
 mismatches -- but not all: GCC and Clang do not mangle a variable's type, so an
 `extern Scene g;` defined in a translation unit that disagrees can still link.
 
+## Queries
+
+`solid.faces()`, `solid.edges()` and `solid.vertices()` are queries bound to the solid (the
+counts are `face_count()` and `vertex_count()`, the edge records `edge_rows()`). Steps chain
+and return a new query; the terminals are `all()`, `one()` and `first()`, each a `Result`:
+
+```cpp
+auto top = part.faces().planar().facing(bs::Z).one();                 // Result<std::uint32_t>
+auto rim = part.edges().of(part.faces().planar().facing(bs::Z)).convex().all();
+auto lid = part.fillet(part.edges().of((part.faces().max)(bs::Z)), 1.0); // a query where ids go
+```
+
+`bs::Query::faces()` is the same rule with no solid (`.all(solid)`); `to_json()` and
+`Query::from_json()` read and write the canonical text. A query that cannot be written (a
+number that is not finite, `|` of two entities) is refused by `to_json()` and the terminals.
+
 ## windows.h
 
-`Selector::max` and `Selector::min` are declared parenthesised, so windows.h's `max`
+A query's `max` and `min` steps are declared parenthesised, so windows.h's `max`
 and `min` macros cannot break the header. Where your code includes windows.h without
-`NOMINMAX`, call them as `(Selector::max)(Axis::z)`.
+`NOMINMAX`, call them as `(solid.faces().max)(bs::Z)`.
 
 `cadaclysm/view.hpp` includes windows.h itself, through `view_loader.h`, with
 `WIN32_LEAN_AND_MEAN` and `NOMINMAX` defined for the include (and left as it found them).
@@ -261,5 +279,5 @@ cmake -S . -B build -DCADACLYSM_LIBRARY_DIR=<repo>/target/release
 cmake --build build && ctest --test-dir build --output-on-failure
 ```
 
-With `-DCADACLYSM_FLAVOUR=reader` only the tests that need no kernel are built: the smoke
+With `-DCADACLYSM_FLAVOUR=formats` only the tests that need no kernel are built: the smoke
 and the kernel tests are left out.

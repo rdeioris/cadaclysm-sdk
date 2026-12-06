@@ -21,7 +21,7 @@ private func refusal(_ body: () throws -> Void) -> String? {
 
 /// The face of `solid` whose outward normal is `n` and whose frame origin has z `z`.
 private func face(_ solid: Solid, facing n: SIMD3<Double>, atZ z: Double) throws -> Int {
-    for f in 0..<(try solid.faces) {
+    for f in 0..<(try solid.faceCount) {
         let fr = try solid.faceFrame(f)
         if abs(fr[9] - n.x) < 1e-9 && abs(fr[10] - n.y) < 1e-9 && abs(fr[11] - n.z) < 1e-9 && abs(fr[2] - z) < 1e-9 { return f }
     }
@@ -41,7 +41,7 @@ final class BlacksmithSheetMetalTests: XCTestCase {
         let plate = try Solid.sheetBase(try Profile.rect(60, 40), rule)
         XCTAssertEqual(try volume(plate), 2400, accuracy: 1e-12 * 2400)
         let top = try face(plate, facing: [0, 0, 1], atZ: 0)
-        let edges = try plate.edges.filter { $0.faces.contains(top) }
+        let edges = try plate.edgeRows.filter { $0.faces.contains(top) }
         XCTAssertEqual(edges.count, 4)
         let tray = try plate.sheetFlange(edges, Double.pi / 2, 15, rule)
 
@@ -136,7 +136,7 @@ final class BlacksmithSheetMetalTests: XCTestCase {
         let rule = SheetRule(1.0)
         let plate = try Solid.sheetBase(try Profile.rect(60, 40), rule)
         let top = try face(plate, facing: [0, 0, 1], atZ: 0)
-        let edge = try XCTUnwrap(try plate.edges.first { $0.faces.contains(top) })
+        let edge = try XCTUnwrap(try plate.edgeRows.first { $0.faces.contains(top) })
         let rope = try plate.sheetHem([edge], .rope, 0, rule, gap: 2)
         XCTAssertEqual(try rope.sheetInfo().bends.count, 2, "a rope hem's curl in two halves")
         let twice = try plate.sheetHem([edge], .double, 8, rule)
@@ -166,7 +166,7 @@ final class BlacksmithSheetMetalTests: XCTestCase {
         XCTAssertEqual(try volume(ripped), 2400 - 20, accuracy: 1e-6 * 2380)
         XCTAssertTrue(refusal { _ = try Solid.cuboid(10, 10, 10).sheetRipFace(0) }?.hasPrefix("sheet_rip_face: ") ?? false)
 
-        let corners = try plate.edges.filter { !$0.faces.contains(top) && !$0.faces.contains(bottom) }
+        let corners = try plate.edgeRows.filter { !$0.faces.contains(top) && !$0.faces.contains(bottom) }
         XCTAssertEqual(corners.count, 4)
         let rounded = try plate.sheetFillet(corners, 3, rule)
         let roundedWant = 2400 - (4 - Double.pi) * 9
@@ -178,5 +178,166 @@ final class BlacksmithSheetMetalTests: XCTestCase {
         let e = corners[0]
         XCTAssertTrue(refusal { _ = try plate.sheetJoin(e, e, rule) }?.hasPrefix("sheet_join: ") ?? false)
     }
-}
 
+    func testJogsClosedCornersTrimsAndForms() throws {
+        let rule = SheetRule(1.0)
+        let plate = try Solid.sheetBase(try Profile.rect(60, 40), rule)
+        let top = try face(plate, facing: [0, 0, 1], atZ: 0)
+        let line: (SIMD3<Double>, SIMD3<Double>) = ([10, -20, 0], [10, 20, 0])
+
+        // A jog of 5 at right angles: two bends; the flat keeps its length, or grows by what the jog
+        // takes over its projected advance (2 allowances and a run of 2, against 3).
+        let jog = try plate.sheetJog(top, line, 5, rule)
+        XCTAssertTrue(try jog.isSheetMetal())
+        let jogInfo = try jog.sheetInfo()
+        XCTAssertEqual(jogInfo.bends.count, 2)
+        XCTAssertEqual(try volume(try jog.flatPattern(jogInfo.fixedFace, rule).body), 2400, accuracy: 1e-9 * 2400)
+        let kept = try plate.sheetJog(top, line, 5, rule, fixedLength: true)
+        let grownWant = 2400 + 40 * (Double.pi * 1.44 + 2 - 3)
+        XCTAssertEqual(try volume(try kept.flatPattern(try kept.sheetInfo().fixedFace, rule).body), grownWant, accuracy: 1e-9 * grownWant)
+        XCTAssertTrue(refusal { _ = try plate.sheetJog(top, line, 1, rule) }?.hasPrefix("sheet_jog: ") ?? false)
+
+        // Closed corners, butt: each wall runs on the set-back and R, less the gap (1.9), 13 high.
+        let tray = try plate.sheetFlange(try plate.edgeRows.filter { $0.faces.contains(top) }, Double.pi / 2, 15, rule)
+        let openFlat = try tray.flatPattern(try tray.sheetInfo().fixedFace, rule)
+        let openVolume = try volume(try openFlat.body)
+        let closed = try tray.sheetCloseCorners(rule)
+        let closedVolume = try volume(try closed.flatPattern(try closed.sheetInfo().fixedFace, rule).body)
+        XCTAssertEqual(closedVolume - openVolume, 4 * 2 * 1.9 * 13, accuracy: 1e-6 * 197.6)
+        XCTAssertTrue(refusal { _ = try plate.sheetCloseCorners(rule) }?.hasPrefix("sheet_close_corners: ") ?? false)
+
+        // The blank trimmed: the eight flange tips chamfered 2, the bends kept.
+        let trimmed = try openFlat.trim(relief: .none, cornerBreak: .chamfer, breakSize: 2)
+        XCTAssertEqual(try volume(try trimmed.body), openVolume - 16, accuracy: 1e-9 * openVolume)
+        XCTAssertEqual(trimmed.bends.count, 4)
+        XCTAssertEqual(trimmed.bends, openFlat.bends)
+
+        // A dimple: the blank keeps the material, the flat lists the footprint.
+        let dimpled = try plate.sheetForm(top, [-15, 0, 0], [1, 0, 0], .dimple, rule, width: 12, depth: 3)
+        XCTAssertGreaterThan(try volume(dimpled), 2400)
+        let fp = try dimpled.flatPattern(try face(dimpled, facing: [0, 0, 1], atZ: 0), rule)
+        XCTAssertEqual(try volume(try fp.body), 2400, accuracy: 1e-9 * 2400)
+        XCTAssertEqual(fp.forms.count, 1)
+        let dimple = try XCTUnwrap(fp.forms.first)
+        XCTAssertEqual(dimple.kind, .dimple)
+        XCTAssertFalse(dimple.lanced)
+        XCTAssertEqual(dimple.centre.x, -15, accuracy: 1e-6)
+        XCTAssertEqual(dimple.centre.y, 0, accuracy: 1e-6)
+        XCTAssertGreaterThan(dimple.outline.count, 2)
+        for p in dimple.outline {
+            XCTAssertEqual(((p.x + 15) * (p.x + 15) + p.y * p.y).squareRoot(), 6, accuracy: 1e-6, "\(p)")
+        }
+        let dxf = try fp.dxf(labels: true)
+        XCTAssertTrue(dxf.contains("FORM") && dxf.contains("F1 DIMPLE"))
+        XCTAssertTrue(refusal { _ = try plate.sheetForm(top, [29, 0, 0], [1, 0, 0], .dimple, rule, width: 12, depth: 3) }?
+            .hasPrefix("sheet_form: ") ?? false)
+    }
+
+    func testGussetsPunchesAndStandingForms() throws {
+        let rule = SheetRule(1.0)
+        let plate = try Solid.sheetBase(try Profile.rect(60, 40), rule)
+        let top = try face(plate, facing: [0, 0, 1], atZ: 0)
+        let edge = try XCTUnwrap(try plate.edgeRows.first { $0.faces.contains(top) })
+        let bracket = try plate.sheetFlange([edge], Double.pi / 2, 20, rule)
+        let bend = try XCTUnwrap(try bracket.sheetInfo().bends.first)
+        let d = bend.line.end - bend.line.start
+        let length = (d * d).sum().squareRoot()
+
+        // Two gussets 6 wide and 3 deep, 10 apart: the blank stays the plain bracket's, the flat
+        // outlines both, and a gusset cannot stand on the flat.
+        let g = try bracket.sheetGusset(bend.aFace, length / 2 - 5, rule, width: 6, depth: 3, count: 2, spacing: 10)
+        XCTAssertTrue(try g.isSheetMetal())
+        XCTAssertGreaterThan(try volume(g), try volume(bracket))
+        let flat = try g.flatPattern(try face(g, facing: [0, 0, 1], atZ: 0), rule)
+        let plain = try bracket.flatPattern(try face(bracket, facing: [0, 0, 1], atZ: 0), rule)
+        let plainVolume = try volume(try plain.body)
+        XCTAssertEqual(try volume(try flat.body), plainVolume, accuracy: 1e-9 * plainVolume)
+        XCTAssertEqual(flat.forms.map(\.kind), [.gusset, .gusset])
+        XCTAssertTrue(refusal { _ = try flat.formedBody([0]) }?.hasPrefix("flat_pattern_formed_body: ") ?? false)
+        XCTAssertTrue(refusal { _ = try bracket.sheetGusset(bend.aFace, length / 2, rule, width: 6, depth: 0.5) }?
+            .hasPrefix("sheet_gusset: ") ?? false)
+
+        // A frustum standing on the top (radius 8 to 5, 4 high) punches its form: the blank keeps
+        // the material, the flat lists a punch, and it stands on the flat when asked.
+        let tool = try Solid.extrudeTapered(try Profile.circle(8), try Frame.xy(), 4, -atan(0.75))
+        let p = try plate.sheetPunch(top, tool, rule)
+        XCTAssertTrue(try p.isSheetMetal())
+        let punched = try volume(p)
+        XCTAssertGreaterThan(punched, 2400)
+        let fp = try p.flatPattern(try face(p, facing: [0, 0, 1], atZ: 0), rule)
+        XCTAssertEqual(try volume(try fp.body), 2400, accuracy: 1e-9 * 2400)
+        XCTAssertEqual(fp.forms.map(\.kind), [.punch])
+        XCTAssertEqual(try volume(try fp.formedBody()), punched, accuracy: 1e-6 * punched)
+        XCTAssertEqual(try volume(try fp.formedBody([0])), punched, accuracy: 1e-6 * punched)
+        XCTAssertTrue(refusal { _ = try fp.formedBody([3]) }?.hasPrefix("flat_pattern_formed_body: ") ?? false)
+        XCTAssertTrue(refusal { _ = try plate.sheetPunch(top, tool, rule, removal: [99]) }?.hasPrefix("sheet_punch: ") ?? false)
+    }
+
+    func testBendTablesOverridesAndGauges() throws {
+        let rule = SheetRule(1.0)
+        let plate = try Solid.sheetBase(try Profile.rect(60, 40), rule)
+        let top = try face(plate, facing: [0, 0, 1], atZ: 0)
+        let tray = try plate.sheetFlange(try plate.edgeRows.filter { $0.faces.contains(top) }, Double.pi / 2, 15, rule)
+        let inside = try face(tray, facing: [0, 0, 1], atZ: 0)
+        let kAllowance = Double.pi / 2 * 1.44
+        let v0 = try volume(try tray.flatPattern(inside, rule).body)
+
+        // A deduction of 1.9 at T 1, R 1, 90 degrees: every zone 4 - 1.9 = 2.1 wide.
+        let table = try BendTable("# kind: deduction\nthickness,radius,angle_deg,deduction\n1,1,90,1.9\n")
+        XCTAssertEqual(table.kind, .deduction)
+        let at90 = try table.lookup(1, 1, Double.pi / 2)
+        XCTAssertEqual(at90.allowance, 2.1, accuracy: 1e-12)
+        XCTAssertEqual(at90.deduction, 1.9, accuracy: 1e-12)
+        XCTAssertEqual(at90.kFactor, 2.1 / (Double.pi / 2) - 1, accuracy: 1e-12)
+        XCTAssertEqual(try table.lookup(1, 1, Double.pi / 4).allowance, 1.05, accuracy: 1e-12)
+        var tabledRule = rule
+        tabledRule.bendTable = table
+        let tabled = try tray.flatPattern(inside, tabledRule)
+        XCTAssertEqual(tabled.bends.count, 4)
+        for b in tabled.bends {
+            XCTAssertEqual(b.deduction, 1.9, accuracy: 1e-9, "\(b)")
+            XCTAssertEqual(b.allowance, 2.1, accuracy: 1e-9, "\(b)")
+        }
+        let vTabled = try volume(try tabled.body)
+        let want = v0 + 2 * (58 + 38) * (2.1 - kAllowance)
+        XCTAssertEqual(vTabled, want, accuracy: 1e-6 * want)
+        XCTAssertEqual(try volume(try tray.flatPattern(inside, rule, bendTable: table).body), vTabled)
+        let rows = try BendTable.fromRows(.allowance, [(1, 1, Double.pi / 2, 2.1)])
+        XCTAssertEqual(rows.kind, .allowance)
+        XCTAssertEqual(try volume(try tray.flatPattern(inside, rule, bendTable: rows).body), vTabled, accuracy: 1e-12 * vTabled)
+
+        // One bend's own allowance wins; the other three keep the K-factor.
+        let bend = try XCTUnwrap(try tray.sheetInfo(fixedFace: inside).bends.first)
+        let over = try tray.flatPattern(inside, rule, overrides: [BendOverride(bend.aFace, .allowance, 3.0)])
+        let widths = over.bends.map(\.allowance).sorted()
+        XCTAssertEqual(widths.count, 4)
+        for (got, w) in zip(widths, [kAllowance, kAllowance, kAllowance, 3.0]) {
+            XCTAssertEqual(got, w, accuracy: 1e-9)
+        }
+
+        // Refusals.
+        XCTAssertTrue(refusal { _ = try BendTable("thickness,radius,angle\n1,1,1\n") }?.hasPrefix("bend_table_kind: ") ?? false)
+        XCTAssertTrue(refusal { _ = try table.lookup(2, 1, Double.pi / 2) }?.hasPrefix("bend_table_lookup: ") ?? false)
+        XCTAssertTrue(refusal { _ = try tray.flatPattern(inside, rule, overrides: [BendOverride(bend.aFace, .allowance, 0.5)]) }?
+            .hasPrefix("flat_pattern_with: ") ?? false)
+        XCTAssertEqual(BendKind.allCases.map(\.rawValue), [0, 1, 2])
+
+        // Gauges: built in, and from CSV.
+        let steel = try GaugeTable("steel")
+        XCTAssertEqual(steel.names.count, 28)
+        XCTAssertEqual(steel.names[13], "16")
+        let sixteen = try steel.rule("16ga")
+        XCTAssertEqual(sixteen.thickness, 0.0598 * 25.4)
+        XCTAssertEqual(sixteen.bendRadius, 0.0598 * 25.4)
+        XCTAssertEqual(sixteen.kFactor, 0.44)
+        let brass = try GaugeTable("gauge,thickness,k_factor\nA,2,0.4\n")
+        XCTAssertEqual(brass.names, ["A"])
+        let a = try brass.rule("A")
+        XCTAssertEqual(a.thickness, 2)
+        XCTAssertEqual(a.bendRadius, 2)
+        XCTAssertEqual(a.kFactor, 0.4)
+        XCTAssertTrue(refusal { _ = try steel.rule("99") }?.hasPrefix("gauge_rule: ") ?? false)
+        XCTAssertTrue(refusal { _ = try GaugeTable("unobtainium") }?.hasPrefix("gauge_count: ") ?? false)
+        XCTAssertEqual(try SheetRule.gauge("aluminium", "10").thickness, 0.1019 * 25.4)
+    }
+}

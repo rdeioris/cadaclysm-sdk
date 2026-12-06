@@ -103,6 +103,8 @@ pub struct CadaclysmOpenOptions {
     pub pick_user: *mut c_void,
     pub lightmap_resolution: u32,
     pub recognize_tolerance: f64,
+    /// JSON healing steps, or null for none.
+    pub heal: *const c_char,
 }
 
 #[repr(C)]
@@ -677,6 +679,46 @@ entry_points! {
         out: *mut CadaclysmElementState,
         capacity: u32
     ) -> i64;
+    fn cadaclysm_pmi_count(scene: *const CadaclysmScene) -> u32;
+    fn cadaclysm_pmi_kind(scene: *const CadaclysmScene, item: u32) -> i32;
+    fn cadaclysm_pmi_kind_name(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_type(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_name(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_label(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_text(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_callout(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_value(scene: *const CadaclysmScene, item: u32) -> f64;
+    fn cadaclysm_pmi_lower(scene: *const CadaclysmScene, item: u32) -> f64;
+    fn cadaclysm_pmi_upper(scene: *const CadaclysmScene, item: u32) -> f64;
+    fn cadaclysm_pmi_fit(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_modifier_count(scene: *const CadaclysmScene, item: u32) -> u32;
+    fn cadaclysm_pmi_modifier(scene: *const CadaclysmScene, item: u32, modifier: u32) -> *const c_char;
+    fn cadaclysm_pmi_datum_count(scene: *const CadaclysmScene, item: u32) -> u32;
+    fn cadaclysm_pmi_datum_label(scene: *const CadaclysmScene, item: u32, datum: u32) -> *const c_char;
+    fn cadaclysm_pmi_datum_modifiers(scene: *const CadaclysmScene, item: u32, datum: u32) -> *const c_char;
+    fn cadaclysm_pmi_target_count(scene: *const CadaclysmScene, item: u32) -> u32;
+    fn cadaclysm_pmi_target(
+        scene: *const CadaclysmScene,
+        item: u32,
+        target: u32,
+        node: *mut u32,
+        element_kind: *mut u32,
+        index: *mut u32,
+        side: *mut u32
+    ) -> bool;
+    fn cadaclysm_pmi_polyline_count(scene: *const CadaclysmScene, item: u32) -> u32;
+    fn cadaclysm_pmi_polyline(scene: *const CadaclysmScene, item: u32, polyline: u32, points_out: *mut f64, capacity: u32) -> u32;
+    fn cadaclysm_pmi_unit_size(scene: *const CadaclysmScene, item: u32) -> f64;
+    fn cadaclysm_pmi_unit_second_size(scene: *const CadaclysmScene, item: u32) -> f64;
+    fn cadaclysm_pmi_unit_area(scene: *const CadaclysmScene, item: u32) -> *const c_char;
+    fn cadaclysm_pmi_view_count(scene: *const CadaclysmScene) -> u32;
+    fn cadaclysm_pmi_view_name(scene: *const CadaclysmScene, view: u32) -> *const c_char;
+    fn cadaclysm_pmi_view_camera(scene: *const CadaclysmScene, view: u32, out: *mut f64) -> bool;
+    fn cadaclysm_pmi_view_perspective(scene: *const CadaclysmScene, view: u32) -> i32;
+    fn cadaclysm_pmi_view_item_count(scene: *const CadaclysmScene, view: u32) -> u32;
+    fn cadaclysm_pmi_view_item(scene: *const CadaclysmScene, view: u32, item: u32) -> u32;
+    fn cadaclysm_pmi_view_clip_plane_count(scene: *const CadaclysmScene, view: u32) -> u32;
+    fn cadaclysm_pmi_view_clip_plane(scene: *const CadaclysmScene, view: u32, plane: u32, out: *mut f64) -> bool;
     fn cadaclysm_calendar_count(scene: *const CadaclysmScene) -> u32;
     fn cadaclysm_calendar_name(scene: *const CadaclysmScene, c: u32) -> *const c_char;
     fn cadaclysm_calendar_identification(scene: *const CadaclysmScene, c: u32) -> *const c_char;
@@ -756,12 +798,12 @@ entry_points! {
 /// The libraries that carry the node API, in the order they are looked for: the single
 /// library's flavours that hold it, then the separate library of earlier releases. As
 /// `cadaclysm-capi-rt`'s `READER_STEMS`.
-pub const LIBRARY_STEMS: &[&str] = &["cadaclysm", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi"];
+pub const LIBRARY_STEMS: &[&str] = &["cadaclysm", "cadaclysm_formats", "cadaclysm_kernel_reader", "cadaclysm_reader", "cadaclysm_capi"];
 
 static LIBRARY: Loader<Api> = Loader::new(
     LIBRARY_STEMS,
     &["CADACLYSM_LIBRARY"],
-    Half { feature: "nodes", what: "node API", instead: "cadaclysm, cadaclysm_kernel_reader or cadaclysm_reader" },
+    Half { feature: "nodes", what: "node API", instead: "cadaclysm or cadaclysm_formats" },
     Api::bind,
     ENTRY_POINTS,
 );

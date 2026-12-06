@@ -70,7 +70,7 @@ final class BlacksmithMeasureTests: XCTestCase {
     func testEdgeLengthOfACylinderRim() throws {
         let cylinder = try Solid.cylinder(2.5, 4)
         var circles = 0
-        for edge in try cylinder.edges where edge.kind == "circle" {
+        for edge in try cylinder.edgeRows where edge.kind == "circle" {
             let length = try cylinder.edgeLength(edge.index, 1e-9)
             XCTAssertEqual(length.length, 5 * Double.pi, accuracy: max(length.error, 1e-9))
             XCTAssertTrue(length.error >= 0 && length.error <= 1e-6 * length.length, "error \(length.error)")
@@ -80,7 +80,7 @@ final class BlacksmithMeasureTests: XCTestCase {
         }
         XCTAssertGreaterThan(circles, 0)
         let cube = try Solid.cuboid(1, 1, 1)
-        let count = try cube.edges.count
+        let count = try cube.edgeRows.count
         let past = refusal { _ = try cube.edgeLength(count) }
         XCTAssertTrue(past?.hasPrefix("edge_length: ") ?? false, past ?? "no error")
     }
@@ -187,7 +187,7 @@ final class BlacksmithMeasureTests: XCTestCase {
         XCTAssertEqual(found.kindB, "face")
         XCTAssertNil(found.edgeB)
         let rounded = try box.fillet([Int(edge)], 0.2)
-        XCTAssertEqual(try rounded.faces, try box.faces + 1)
+        XCTAssertEqual(try rounded.faceCount, try box.faceCount + 1)
     }
 
     func testClosestRefusesAZeroTolerance() throws {

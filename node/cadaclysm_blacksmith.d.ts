@@ -1,7 +1,79 @@
 /// <reference types="node" />
 /** The cadaclysm_blacksmith C ABI for Node.js. See cadaclysm_blacksmith.js for the semantics. */
-import type { Node, Scene } from './cadaclysm';
-import type { ShowOptions, Camera } from './cadaclysm_view';
+import type { Node, Scene } from './cadaclysm.js';
+
+export interface LoadOptions {
+  /** 'auto' (default): native in Node when the platform library is found, else wasm. */
+  backend?: 'auto' | 'native' | 'wasm';
+  /** A wasm package's module (`await import('@cadaclysm/wasm-kernel')`); Node only: defaults to `@cadaclysm/wasm`; a browser must pass it. */
+  wasm?: object;
+  /** The license's text, a path (Node) or a URL. */
+  license?: string | URL;
+  /** Node: a directory or file holding the native library, searched first. */
+  library?: string;
+  /** Browser: the files paths name, by base name; writes land here too. */
+  files?: Map<string, Uint8Array | string>;
+}
+export class LoadError extends Error {}
+/** Bind the backend. Call once, and await it, before anything else. */
+export function load(options?: LoadOptions): Promise<{ kind: 'native' | 'wasm' }>;
+
+/** One PMI item on a solid, from `Solid.pmi()`: the reader's `Pmi` fields but for the node
+ *  (a target is `[element, index, side]`) and with no polylines. */
+export class Pmi {
+  private constructor();
+  readonly index: number;
+  readonly kind: 'datum' | 'datum_target' | 'dimension' | 'tolerance' | 'note' | 'surface_finish' | 'graphical';
+  readonly type: string; readonly name: string; readonly label: string; readonly text: string; readonly callout: string;
+  readonly value: number | null; readonly lower: number | null; readonly upper: number | null;
+  readonly fit: string;
+  readonly modifiers: string[];
+  readonly datums: [string, string[]][];
+  readonly targets: ['face' | 'edge' | 'body', number, number][];
+  readonly polylines: [number, number, number][][];
+  /** A per-unit tolerance's unit (`Solid.withPmiUnit`); null for a zone over the whole feature. */
+  readonly unitSize: number | null;
+  /** A rectangular unit area's second side; null otherwise. */
+  readonly unitSecondSize: number | null;
+  /** `''` per unit length (or no unit), else the unit area's shape. */
+  readonly unitArea: '' | 'square' | 'rectangular' | 'circular';
+}
+/** One saved view on a solid, from `Solid.pmiViews()`: the reader's `PmiView` fields, in the
+ *  solid's own frame and units, its `items` indices into `Solid.pmi()`. */
+export class PmiView {
+  private constructor();
+  readonly index: number;
+  readonly name: string;
+  readonly eye: [number, number, number];
+  /** The unit vector the camera looks along. */
+  readonly direction: [number, number, number];
+  /** The unit vector up on the screen. */
+  readonly up: [number, number, number];
+  /** True for a central projection, false for a parallel one. */
+  readonly perspective: boolean;
+  readonly viewPlaneDistance: number;
+  readonly windowWidth: number;
+  readonly windowHeight: number;
+  /** The clipping planes' distances from the eye; null where the view does not clip. */
+  readonly frontClip: number | null;
+  readonly backClip: number | null;
+  /** Section planes: the model is shown only behind every one, on the side each normal points away from. */
+  readonly clipPlanes: { point: [number, number, number]; normal: [number, number, number] }[];
+  /** Indices into `Solid.pmi()` of the items the view shows, ascending. */
+  readonly items: number[];
+}
+/** What `Solid.withPmiView` takes beside the name and the camera's eye, direction and up. */
+export interface PmiViewOptions {
+  perspective?: boolean;
+  viewPlaneDistance?: number;
+  windowWidth?: number;
+  windowHeight?: number;
+  frontClip?: number | null;
+  backClip?: number | null;
+  clipPlanes?: Iterable<[Iterable<number>, Iterable<number>] | { point: Iterable<number>; normal: Iterable<number> }>;
+  items?: Iterable<number>;
+}
+import type { ShowOptions, Camera } from './cadaclysm_view.js';
 
 export class BuildError extends Error {
   constructor(message: string, ids?: number[]);
@@ -14,10 +86,8 @@ export interface SilhouetteCurves { points: Float64Array; weights: Float64Array;
 export const NONE: number;
 export const UNITS: { readonly m: 0; readonly mm: 1; readonly in: 2 };
 export type Unit = keyof typeof UNITS;
-export declare const Axis: { readonly X: 0; readonly Y: 1; readonly Z: 2 };
-export type AxisValue = 0 | 1 | 2;
 
-/** front back left right top bottom iso, `[azimuth, elevation]` degrees each. */
+/** front back left right top bottom iso, `[azimuth, elevation]` radians each. */
 export type SvgViewName = 'front' | 'back' | 'left' | 'right' | 'top' | 'bottom' | 'iso';
 export declare const SvgView: Readonly<Record<SvgViewName, readonly [number, number]>>;
 
@@ -25,13 +95,13 @@ export declare const SvgView: Readonly<Record<SvgViewName, readonly [number, num
 export interface SvgOptions {
   /** Fills `azimuth`/`elevation` unless they are set directly. Default 'iso'. */
   view?: SvgViewName;
-  /** Degrees about the up axis from +X, overriding `view`'s. -90 looks from -Y, the front. */
+  /** Radians about the up axis from +X, overriding `view`'s. -pi/2 looks from -Y, the front. */
   azimuth?: number | null;
-  /** Degrees above the horizon, overriding `view`'s. */
+  /** Radians above the horizon, overriding `view`'s. */
   elevation?: number | null;
   /** 'y' or 'z'; default 'z'. */
   up?: 'y' | 'z' | null;
-  /** Vertical field of view in degrees; 0 (the default) is orthographic. */
+  /** Vertical field of view in radians (1 to 179 degrees); 0 (the default) is orthographic. */
   fov?: number;
   /** The page's viewBox, page units; 0 is 1000. */
   width?: number;
@@ -83,7 +153,7 @@ export type Progress = (phase: string, done: number, total: number) => void;
 export type DocumentProgress = (node: string, phase: string, done: number, total: number) => void;
 
 export function libraryPath(): string;
-/** Which library this is: `'full'`, `'kernel-reader'` or `'kernel'`; `'kernel'` for the separate `cadaclysm_blacksmith`, `'wasm'` in the browser. */
+/** Which library this is: `'full'` or `'kernel'`; `'kernel'` for the separate `cadaclysm_blacksmith`, `'wasm'` in the browser. */
 export function flavour(): string;
 /** The features the library was built with, comma-separated; `''` for the separate `cadaclysm_blacksmith` and in the browser. */
 export function features(): string;
@@ -106,7 +176,7 @@ export function licenseNoticeCount(): number;
  * Set a kernel option, by its name, for the whole process from the next call on:
  * `boolean.mesh_budget`, `boolean.finest_tolerance`, `profile_boolean.point_budget`,
  * `measure.default_accuracy`, `step.validation_properties`, `step.validation_accuracy`,
- * `tolerance.relative`, `tolerance.angular` or `intersect.free_form_exact`.
+ * `tolerance.relative`, `tolerance.angular`, `intersect.free_form_exact`, `boolean.free_form_exact` or `boolean.fuzzy_value`.
  * Throws `BuildError` -- and changes nothing -- for a name that
  * is not an option or a value it does not take. The step pair stamps a written STEP part file
  * with each body's measured area, volume and centroid, there for the kernel that reads the
@@ -116,10 +186,88 @@ export function licenseNoticeCount(): number;
  * free-form faces too (NURBS, extrusion, revolution and sum faces, held exactly) rather
  * than send them to the mesh route; off by default, since an exact answer there costs
  * several times the mesh route's.
+ * `boolean.free_form_exact` (0 or 1, default 0) does the same for join, cut, common and split:
+ * their exact route takes free-form faces too, and where it cannot certify a step it
+ * refuses and the mesh route answers, as with it off; off by default, since the attempt
+ * costs time on a free-form body.
+ * `boolean.fuzzy_value` (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
+ * section work at the larger of their tolerance and it, so faces, edges and vertices
+ * within it of one another are taken as one.
  */
 export function setOption(name: string, value: number): void;
 /** A kernel option's value, by its name: what `setOption` last set, else its default. Throws `BuildError` for a name that is not an option. */
 export function option(name: string): number;
+/** One unit word `Units.list()` gives: `si` how many of its quantity's SI unit (metres, radians, kilograms, seconds, newtons, pascals, joules, watts) one is. */
+export interface UnitInfo { name: string; quantity: string; si: number }
+/**
+ * Unit conversion, unit expressions and formatting, with no document: the parser `Document.eval`
+ * reads `3 in` with, on its own. A unit text is unit words -- lengths `mm cm m in ft um km yd`, angles
+ * `deg rad`, masses `mg g kg t lb oz`, times `ms s min h`, forces `N kN lbf`, pressures `Pa kPa MPa GPa
+ * bar psi`, energies `J kJ`, powers `W kW` -- each with an optional integer power, joined by `*` or `/`,
+ * brackets grouping (`'mm^2'`, `'kg/m^3'`, `'mm/(s*s)'`). Failures throw `BuildError`.
+ */
+export class Units {
+  /** `value` in `from` as a number in `to` (`convert(1, 'in', 'mm')` is 25.4); throws (`convert: ...`) for an unknown unit or two dimensions. */
+  static convert(value: number, from: string, to: string): number;
+  /** A unit expression with no names (`'1 in + 3 mm'`) as a number in `unit`; a bare number is in `unit` already. Throws (`evaluate: ...`). */
+  static evaluate(text: string, unit: string): number;
+  /** `value` (in `unit`) with `precision` decimals (default 3) and the unit: `'12.700 mm'`; a negative precision: the shortest text that reads back. */
+  static format(value: number, unit: string, precision?: number): string;
+  /** The unit words, `[{name: 'mm', quantity: 'length', si: 0.001}, ...]`: lengths and angles first, then masses, times, forces, pressures, energies, powers. */
+  static list(): UnitInfo[];
+  /** `unit` written plainly, each word once with its power (`'mm*mm/s'` is `'mm^2/s'`), `'1'` where nothing is left; throws (`simplify: ...`). */
+  static simplify(unit: string): string;
+  /** A `Quantity` read from `text`: a number then a unit keeps that unit simplified (`'3 N*m/m'` is `3 N`), another expression comes back in base units (`'1 in + 3 mm'` is `28.4 mm`); throws (`parse: ...`). */
+  static parse(text: string): Quantity;
+}
+/** A number with its unit (FeatureScript's `ValueWithUnits`); `add`/`sub` keep this unit, `mul`/`div` combine the units, a plain number scales. Frozen. */
+export class Quantity {
+  constructor(value: number, unit?: string);
+  readonly value: number;
+  /** The unit, simplified (`Units.simplify`). */
+  readonly unit: string;
+  /** This quantity in `unit`; throws (`convert: ...`) across dimensions. */
+  to(unit: string): Quantity;
+  /** The number this quantity is in `unit`. */
+  inUnit(unit: string): number;
+  /** Whether `other`, converted to this unit, is within `tolerance` (1e-9 by default) of this value. */
+  closeTo(other: Quantity | number, tolerance?: number): boolean;
+  /** `Units.format` with this value and unit (the shortest text by default). */
+  format(precision?: number): string;
+  add(other: Quantity | number): Quantity;
+  sub(other: Quantity | number): Quantity;
+  mul(other: Quantity | number): Quantity;
+  div(other: Quantity | number): Quantity;
+  neg(): Quantity;
+  /** Whether `other` is a `Quantity` of the same value and unit text. */
+  equals(other: unknown): boolean;
+  /** `12.5 mm`. */
+  toString(): string;
+}
+/** A part property's value: text, a number, or a date (read back as a `Date` at UTC midnight; given as a `Date` or `{date: 'YYYY-MM-DD'}`). */
+export type PropertyValue = string | number | Date;
+/** What `withProperty` / `setProperty` take: a `PropertyValue` or `{date: 'YYYY-MM-DD'}`. */
+export type PropertyInput = PropertyValue | { date: string };
+/** A physical material: density in kg/m^3, the moduli in Pa, the expansion in 1/K; null where unknown. */
+export interface Material {
+  name: string; density: number; youngs_modulus: number | null; poisson_ratio: number | null;
+  yield_strength: number | null; thermal_expansion: number | null;
+}
+/** Every physical material: the built-in table less any a user one shadows, then the user materials in definition order. */
+export function materials(): Material[];
+/** The physical material `name` (any case; `steel`, `aluminium`, ... name a representative built-in). Throws `BuildError` (`material: ...`) for an unknown name. */
+export function material(name: string): Material;
+/** Define (or redefine) a user material, process-wide (`density` kg/m^3). Throws `BuildError` (`define_material: ...`) for a figure out of range. */
+export function defineMaterial(name: string, density: number, options?: { youngsModulus?: number | null; poissonRatio?: number | null; yieldStrength?: number | null; thermalExpansion?: number | null }): void;
+/** Remove the user material `name`; whether there was one. */
+export function forgetMaterial(name: string): boolean;
+/** One row of `Assembly.bom`: `kind` `part` or `assembly`; a mass null where unknown (a line in `notes`). */
+export interface BomRow {
+  item: string; level: number; quantity: number; kind: string;
+  properties: { [key: string]: string | number | { date: string } }; unit_mass: number | null; total_mass: number | null;
+}
+/** `Assembly.bom`'s answer. */
+export interface Bom { mode: string; columns: string[]; rows: BomRow[]; notes: string[] }
 /** What a solid declares about its own precision: `absolute`, a length, and `angular`, radians -- null where nothing declared it. */
 export interface Tolerances { readonly absolute: number | null; readonly angular: number | null }
 /** The tolerance a verb given a null (or 0) `tolerance` works at over `solids` (0 for none). */
@@ -131,6 +279,10 @@ export class Profile {
   private constructor();
   static rect(w: number, h: number): Profile;
   static circle(r: number): Profile;
+  /** The section table's `designation` (see `sectionNames`) as an exact profile centred on its box, `h` along y; throws `section_profile: ...`. */
+  static section(designation: string): Profile;
+  /** A section of `kind` from its dimensions, laid out as `section`'s (a radius 0: the kind's own); throws `section_custom: ...`. */
+  static sectionCustom(kind: SectionKind, h: number, b: number, t: number, tf?: number, r1?: number, r2?: number): Profile;
   static slot(centre: Point2, length: number, r: number): Profile;
   static polygon(points: Point2[]): Profile;
   static regularPolygon(centre: Point2, radius: number, sides: number, angle?: number): Profile;
@@ -142,6 +294,12 @@ export class Profile {
   static circumscribedPolygon(centre: Point2, radius: number, sides: number, angle?: number): Profile;
   static star(centre: Point2, outer: number, inner: number, points: number, angle?: number): Profile;
   static spline(points: Point2[], degree?: number, weights?: ArrayLike<number> | null, closed?: boolean): Profile;
+  /** The planar curve of `degree` (1 to 7) through `points` in order (OCCT's Geom2dAPI_Interpolate): closed and periodic, or open with optional end tangents. */
+  static through(points: Point2[], degree?: number, closed?: boolean, startTangent?: Point2 | null, endTangent?: Point2 | null): Profile;
+  /** A planar curve of `degree` within `tolerance` of every point, through the first and the last (OCCT's Geom2dAPI_PointsToBSpline), and the largest distance from a point to it. */
+  static fit(points: Point2[], degree?: number, tolerance?: number): [Profile, number];
+  /** The planar curve of the formulas `x(t)`, `y(t)` (text, angles in radians) as a one-segment profile, closed where its ends meet, and the fit's largest deviation from the formulas. */
+  static equation(x: string, y?: string, options?: EquationOptions): [Profile, number];
   static path(start: Point2): Path;
   static parabola(vertex: Point2, axis: Point2, focal: number, from: number, to: number): Path;
   static chain(pieces: Iterable<Profile>, tolerance?: number | null): Profile;
@@ -163,6 +321,8 @@ export class Profile {
   static fromBeziers(beziers: ArrayLike<number>, recognise?: boolean): Profile;
   /** This profile as rational cubic Béziers, sixteen numbers each, on the sketch plane or carried onto `frame` (twelve numbers). */
   beziers(frame?: ArrayLike<number> | null): Float64Array;
+  /** Each Bezier `beziers()` hands back, its segment within the profile (an arc split into several Beziers repeats its index). */
+  bezierSegments(): Uint32Array;
   /** A profile from piece definitions in `curve.polycurve`'s `pieces` grammar (objects or their JSON text), chained and joined within `tolerance`; closed where the ends meet or `closed` asks. */
   static fromPieces(pieces: string | Iterable<Record<string, unknown>>, closed?: boolean, tolerance?: number | null): Profile;
   /** The outline as piece definitions, one per segment: lines, arcs through their middle, cubic `spline` pieces for the rest. */
@@ -188,6 +348,8 @@ export class Profile {
   length(accuracy?: number): Length;
   /** The region's area properties in the profile's own plane (holes subtracted whatever their winding); `accuracy` (relative, in (0, 1)) undefined or null is 1e-9. Fusion's `Profile.areaProperties`. */
   areaProperties(accuracy?: number | null): AreaProperties;
+  /** The medial axis of this closed region, holes allowed (OCCT's BRepMAT2d), as branches between junctions and ends, each point with its distance to the boundary. */
+  medialAxis(tolerance?: number | null): MedialBranch[];
   /** The point `s` along the outer loop from its start; `segment` is the side. */
   pointAtLength(s: number, accuracy?: number): At;
   /** The outer loop in `n` (1 to 1,000,000) pieces of equal arc length: `n` samples (a profile's outer loop is closed). */
@@ -210,6 +372,8 @@ export class Profile {
   difference(other: Profile, tolerance?: number | null): Profile[];
   /** Every region the closed `profiles` split the plane into, each once (Rhino's `CreateBooleanRegions`). */
   static regions(profiles: Iterable<Profile>, tolerance?: number | null): Profile[];
+  /** The segments a pattern hatch draws (OCCT's Hatch_Hatcher): `pattern` ('ANSI31' by default, 'ANSI37', 'ANSI32' / 'STEEL') turned `angle` radians, spacing times `scale`; each `[[x0, y0], [x1, y1]]`. Throws `profile_hatch_lines: ...`. */
+  hatchLines(pattern?: string, angle?: number, scale?: number): [[number, number], [number, number]][];
   /** Where `point` lies against this closed profile: 'on' within `tolerance` of a loop, else 'inside' or 'outside' (even-odd). */
   contains(point: Point2, tolerance?: number | null): ProfileContainment;
   /** How this closed profile's region stands to `other`'s (Rhino's `PlanarClosedCurveRelationship`, touching and overlapping told apart). */
@@ -270,6 +434,8 @@ export class SweepPath {
   constructor(at: Point3);
   static at(point: Point3): SweepPath;
   static along(curve: Profile, frame: FrameLike, tolerance?: number | null, open?: boolean): SweepPath;
+  /** The path a `CompositeCurve` runs along: lines, exact arcs, and 3D biarcs within `tolerance` (null: the chain's). */
+  static alongComposite(chain: CompositeCurve, tolerance?: number | null): SweepPath;
   lineTo(point: Point3): this;
   arc(centre: Point3, axis: Point3, angle: number): this;
   close(): void;
@@ -289,6 +455,10 @@ export class Frame implements Iterable<number> {
   static xz(origin?: Point3): Frame;
   static yz(origin?: Point3): Frame;
   static at(origin: Point3, normal: Point3, x?: Point3 | null): Frame;
+  /** The line the planes of `a` and `b` meet on: its point nearest the world origin, its unit direction `a.z x b.z`. Throws `BuildError` (`axis_of_planes: ...`) for parallel planes. */
+  static axisOfPlanes(a: FrameLike, b: FrameLike): Ray;
+  /** The point the planes of `a`, `b` and `c` share. Throws `BuildError` (`point_three_planes: ...`) for planes that meet in no single point. */
+  static pointThreePlanes(a: FrameLike, b: FrameLike, c: FrameLike): number[];
   readonly origin: number[];
   readonly x: number[];
   readonly y: number[];
@@ -714,6 +884,54 @@ export class Slant {
 /** A `Slant`, or a bare number for `Slant.flat(number)`. */
 export type SlantLike = Slant | number;
 
+/** Where one side of a feature ends: a `FeatureBound`'s `kind`. */
+export type FeatureBoundKind = 'none' | 'distance' | 'through_all' | 'to_next' | 'to_face' | 'to_body' | 'to_point' | 'to_plane';
+/** How a feature meets its target: a `FeatureSpec`'s `operation`. */
+export type FeatureOperation = 'new_body' | 'join' | 'cut' | 'intersect';
+/** Where a feature starts: a `FeatureSpec`'s `start`. */
+export type FeatureStart = 'profile' | 'offset' | 'face';
+/** Where one side of a feature ends (`Solid.extrudeFeature`, `revolveFeature`, `sweepFeature`); `new FeatureBound()` is none. Frozen. */
+export class FeatureBound {
+  constructor(kind?: FeatureBoundKind, value?: number, face?: number | null, point?: Point3, normal?: Point3, offset?: number);
+  readonly kind: FeatureBoundKind;
+  readonly value: number;
+  readonly face: number | null;
+  readonly point: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly offset: number;
+  static distance(value: number): FeatureBound;
+  static throughAll(): FeatureBound;
+  static toNext(): FeatureBound;
+  static toFace(face: number, offset?: number): FeatureBound;
+  static toBody(offset?: number): FeatureBound;
+  static toPoint(point: Point3, offset?: number): FeatureBound;
+  static toPlane(point: Point3, normal: Point3, offset?: number): FeatureBound;
+}
+/** A `FeatureSpec`'s options past `side1`: side two (none), the operation (`'new_body'`), the start (`'profile'`), thin walls (0). */
+export interface FeatureSpecOptions {
+  side2?: FeatureBound;
+  operation?: FeatureOperation;
+  start?: FeatureStart;
+  startOffset?: number;
+  startFace?: number | null;
+  thinInside?: number;
+  thinOutside?: number;
+}
+/** One feature: where each side ends, how it meets the target, where it starts, its thin walls. Frozen. */
+export class FeatureSpec {
+  constructor(side1: FeatureBound, options?: FeatureSpecOptions);
+  readonly side1: FeatureBound;
+  readonly side2: FeatureBound;
+  readonly operation: FeatureOperation;
+  readonly start: FeatureStart;
+  readonly startOffset: number;
+  readonly startFace: number | null;
+  readonly thinInside: number;
+  readonly thinOutside: number;
+  /** Mid-plane: `total` split evenly either side of the profile. */
+  static symmetric(total: number, options?: Omit<FeatureSpecOptions, 'side2'>): FeatureSpec;
+}
+
 /** What a small feature is: a `SmallFeature`'s, `HealFix`'s or `HealRefusal`'s `kind`. */
 export type SmallFeatureKind = 'short_edge' | 'collapsed_edge' | 'sliver_face' | 'tiny_face' | 'tiny_body' | 'small_hole';
 /** Why `heal` left a small feature: a `HealRefusal`'s `why`. */
@@ -809,6 +1027,47 @@ export interface FromMeshReport {
   readonly spheres: number;
   readonly tori: number;
 }
+/** `NurbsSurface.fromEquation`'s and `Solid.fromEquation`'s options: the ranges `u`, `v` (default [0, 1]), the names the formulas read, the fit's tolerance (1e-3), degree (3), `closed` (one for both directions or a pair; null: where the opposite sides meet), the most grid samples (null or 0: 250000), the frame the coordinates are read in and the variables' names (['u', 'v']). */
+export interface EquationSurfaceOptions {
+  u?: [number, number];
+  v?: [number, number];
+  params?: Record<string, number> | Map<string, number> | null;
+  tolerance?: number | null;
+  degree?: number;
+  closed?: boolean | null | [boolean | null, boolean | null];
+  maxPoints?: number | null;
+  frame?: ArrayLike<number> | Frame | null;
+  vars?: [string, string];
+}
+/** `NurbsSurface.fromHeight`'s and `Solid.fromHeight`'s options: the rectangle `x`, `y` (default [0, 1]) and the rest as `EquationSurfaceOptions`'. */
+export interface HeightOptions {
+  x?: [number, number];
+  y?: [number, number];
+  params?: Record<string, number> | Map<string, number> | null;
+  tolerance?: number | null;
+  degree?: number;
+  maxPoints?: number | null;
+}
+/** How a surface from formulas was fitted: the largest deviation found between the surface and the formulas (`error`), the grid points evaluated (`samples`), whether it closes along `[u, v]` (`closed`) and is smooth across that seam (`periodic`), and which sides collapse to a point, `[u0, u1, v0, v1]` (`poles`: a sphere's ends). */
+export interface EquationSurfaceReport {
+  readonly error: number;
+  readonly samples: number;
+  readonly closed: [boolean, boolean];
+  readonly periodic: [boolean, boolean];
+  readonly poles: [boolean, boolean, boolean, boolean];
+}
+/** How an implicit field was meshed: the mesh's enclosed `volume`, the largest first-order distance `|f| / |grad f|` from its vertices and triangle centres to the field's surface (`deviation`), the grid points evaluated (`samples`), its `triangles`, and whether it is watertight (`closed`). */
+export interface ImplicitReport {
+  readonly volume: number;
+  readonly deviation: number;
+  readonly samples: number;
+  readonly triangles: number;
+  readonly closed: boolean;
+}
+/** A lattice infill's triply periodic surface: the gyroid, Schwarz's P or Schwarz's D (diamond). */
+export type Lattice = 'gyroid' | 'schwarz_p' | 'diamond';
+/** `Solid.latticeInfill`'s lattices by name: their C codes (`CADACLYSM_BLACKSMITH_LATTICE_*`). */
+export const LATTICES: Readonly<{ gyroid: 0; schwarz_p: 1; diamond: 2 }>;
 /** A face's analytic kind as `recognize` gives it: a `RecognizedFace`'s `kind`. */
 export type RecognizedFaceKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus';
 /** An edge curve's analytic kind as `recognize` gives it: a `RecognizedEdge`'s `kind`. */
@@ -888,6 +1147,17 @@ export interface Mass {
  * A closed solid's box on its principal axes (`Solid.orientedBox`). Not the minimal box in
  * general, and with equal moments the axes are a free choice.
  */
+/** `Solid.booleanMany`'s operation. */
+export type BooleanManyOp = 'join' | 'cut' | 'common';
+/** A bare mesh's measures (`TriangleMesh.measure`). */
+export interface MeshMeasure {
+  /** The triangles' total area. */
+  area: number;
+  /** The volume they enclose, signed by the winding; meaningful only for a closed mesh. */
+  volume: number;
+  /** That volume's centroid, or the triangles' area centroid where the volume is zero (an open or flat mesh). */
+  centroid: number[];
+}
 export interface OrientedBox {
   /** The box's middle, not the body's centroid. */
   readonly centre: number[];
@@ -1124,6 +1394,8 @@ export class Solid {
   static cylinder(r: number, h: number): Solid;
   static cone(r: number, h: number): Solid;
   static sphere(r: number): Solid;
+  /** An ellipsoid of semi-axes `rx`, `ry`, `rz` along x, y and z about the origin, exact (one rational NURBS face); throws `ellipsoid: ...` for a radius not positive and finite. */
+  static ellipsoid(rx: number, ry: number, rz: number): Solid;
   static torus(major: number, minor: number): Solid;
   static wedge(x: number, y: number, z: number, topX: number): Solid;
   /** A right pyramid of `sides` sides (at least 3): its base the regular polygon of circumradius `r` on z=0, its first corner on +x, its tip at (0, 0, `h`). */
@@ -1138,8 +1410,18 @@ export class Solid {
   static foldFlat(profile: Profile, bends: Iterable<Bend>, rule: SheetRule, frame?: FrameLike | null, tolerance?: number | null): Solid;
   /** The sheet lofted through the section curves, `degree` across them; `loose` shapes it by them, `closed` makes it periodic across them. */
   static loftCurves(sections: Iterable<NurbsCurve>, degree?: number, loose?: boolean, closed?: boolean): Solid;
+  /** The surface of `NurbsSurface.railRevolve` as a one-face sheet, or with `solid` a closed body (the profile closed; an open rail capped by a plane at each end). */
+  static railRevolve(profile: NurbsCurve, rail: NurbsCurve, axis: AxisLine, scaleHeight?: boolean, solid?: boolean): Solid;
   /** `sections` swept along `rail`; `frame` `'rmf'` rotation-minimising or `'fixed'` keeping `up` upright. The sheet's `sheetError` says how close the fit is. */
   static sweepRail(rail: NurbsCurve, sections: Iterable<NurbsCurve>, frame?: SweepFrame, up?: Point3 | null, tolerance?: number | null): Solid;
+  /** `sections` swept along `rail` (OCCT's `MakePipeShell`): a trihedron by `options.frame`, twist and scale laws, blended between; `guide` steers the `'spine'` / `'guide'` frames. `sheetError` says how close the fit is; throws `sweep_along: ...`. */
+  static sweepAlong(rail: NurbsCurve, sections: Iterable<NurbsCurve>, guide?: NurbsCurve | null, options?: SweepAlongOptions | null, tolerance?: number | null): Solid;
+  /** A sketch (its JSON, or the `Sketch`) swept along `path` and solved again at every station (dimensions may be expressions of `s`); `guides[i]` pins the point `options.guidePoints[i]` names. `sheetError` says how close the skin is; throws `varsweep: ...`. */
+  static varsweep(path: NurbsCurve, section: string | Sketch, guides?: Iterable<NurbsCurve> | null, options?: VarsweepOptions | null, tolerance?: number | null): Solid;
+  /** A pipe along `rail`: a circle of `radius` (or a square / triangle whose sides lie `radius` from it), hollow with walls `thickness` thick where above zero; throws `pipe_along: ...`. */
+  static pipeAlong(rail: NurbsCurve, radius: number, thickness?: number, options?: PipeAlongOptions | null, tolerance?: number | null): Solid;
+  /** `sections` lofted, ruled or smooth, through `rails` or round `centreline`; `sheetError` is the steered fit's error (0 unsteered); throws `loft_along: ...`. */
+  static loftAlong(sections: Iterable<NurbsCurve>, rails?: Iterable<NurbsCurve> | null, centreline?: NurbsCurve | null, options?: LoftAlongOptions | null, tolerance?: number | null): Solid;
   /** `sections` swept between two rails. */
   static sweepTwoRails(railA: NurbsCurve, railB: NurbsCurve, sections: Iterable<NurbsCurve>, tolerance?: number | null): Solid;
   /** The Coons sheet of 2, 3 or 4 boundary curves meeting end to end. */
@@ -1152,12 +1434,42 @@ export class Solid {
   static blendSides(a: Solid, sideA: SheetSide, b: Solid, sideB: SheetSide, level?: number, bulge?: number, faceA?: number, faceB?: number): Solid;
   /** The sheet filling a hole of 3 or more sides; its `patchReport` holds the worst continuity. */
   static nSidedPatch(boundaries: Iterable<PatchBoundary>, bulge?: number, tolerance?: number | null): Solid;
+  /** `nSidedPatch` passing through interior `guides` and `points` too; `patchReport.guides` is the largest distance from the guides to the patch. */
+  static nSidedPatchGuided(boundaries: Iterable<PatchBoundary>, guides?: Iterable<NurbsCurve>, points?: Iterable<Point3>, bulge?: number, tolerance?: number | null): Solid;
+  /** The loft through `sections` with its first section meeting `start`'s face and its last `end`'s (null: free); `matchReport` is [start, end]. */
+  static loftMatched(sections: Iterable<NurbsCurve>, start?: FaceMatch | null, end?: FaceMatch | null, degree?: number): Solid;
+  /** `networkSurface` with up to four sides (first u, last u, first v, last v; null free) meeting faces; `sheetError` and `matchReport` (four `Continuity`s). */
+  static networkSurfaceMatched(uCurves: Iterable<NurbsCurve>, vCurves: Iterable<NurbsCurve>, sides?: Iterable<FaceMatch | null>, tolerance?: number | null): Solid;
   /** The sheets joined into one body, and what the join did. */
   static joinSheets(sheets: Iterable<Solid>, tolerance?: number | null): [Solid, JoinReport];
+  /** `joinSheets` under the builders' name: the sheets sewn into a shell or a solid, `[solid, report]`. */
+  static shellFromFaces(sheets: Iterable<Solid>, tolerance?: number | null): [Solid, JoinReport];
+  /**
+   * A one-face sheet on the analytic surface `kind` (`'plane'`, `'cylinder'`, `'cone'`, `'sphere'`, `'torus'` or its code 0 to 4), given as
+   * fourteen numbers (a frame -- origin, x, y, z -- then `a` and `b`), bounded by `loops` (lists of `NurbsCurve`, the outer loop first).
+   * `tolerance` null: the effective one. Throws `BuildError` (`face_from: ...`, `face_from_surface: ...`).
+   */
+  static faceFromSurface(kind: SurfaceKind | number, surface: Iterable<number>, loops: Iterable<Iterable<NurbsCurve>>, tolerance?: number | null): Solid;
+  /** `faceFromSurface` on a `NurbsSurface`: the loops are curves in space on it. */
+  static faceFromNurbs(surface: NurbsSurface, loops: Iterable<Iterable<NurbsCurve>>, tolerance?: number | null): Solid;
+  /** `faceFromSurface` on the surface face `face` of `solid` lies on, whatever its kind; the new face is bounded by `loops`. */
+  static faceFromFace(solid: Solid, face: FaceQuery, loops: Iterable<Iterable<NurbsCurve>>, tolerance?: number | null): Solid;
+  /** A wire body of one edge: `curve` from parameter `t0` to `t1` (either order). */
+  static edgeFrom(curve: NurbsCurve, t0: number, t1: number): Solid;
+  /** A wire body of `curves`, one edge each; ends within `tolerance` are welded. It may branch. */
+  static wireFrom(curves: Iterable<NurbsCurve>, tolerance?: number | null): Solid;
+  /** The `sheets` sewn into one closed solid; throws `BuildError` (`solid_from_faces: 4 edges are unpaired: ...`) where the result does not close. */
+  static solidFromFaces(sheets: Iterable<Solid>, tolerance?: number | null): Solid;
+  /** Solids from bounding sheets: the closed cells `bodies` bound, those holding a point of `points` (null: every cell), side by side or `fuse`d into one. */
+  static fillCells(bodies: Iterable<Solid>, points?: Iterable<Point3> | null, fuse?: boolean, tolerance?: number | null): Solid;
   static extrude(profile: Profile, frame: FrameLike, height: number): Solid;
   static extrudeOpen(profile: Profile, frame: FrameLike, height: number): Solid;
   static extrudeTapered(profile: Profile, frame: FrameLike, height: number, taper: number): Solid;
   static extrudeOpenTapered(profile: Profile, frame: FrameLike, height: number, taper: number): Solid;
+  /** The draft sheet of `profile` on `frame` (OCCT's BRepOffsetAPI_MakeDraft): walls along z leaning `angle` radians, `length` long or up to the `stop` body. */
+  static draftSheet(profile: Profile, frame: FrameLike, angle: number, length?: number, stop?: Solid | null, tolerance?: number | null): Solid;
+  /** `spine` (a closed profile on `frame`) evolved by `profile` (OCCT's BRepOffsetAPI_MakeEvolved): x the offset from the spine, y the height; closed solid or shell. */
+  static evolved(spine: Profile, frame: FrameLike, profile: Profile, closed?: boolean, join?: EvolvedJoin, tolerance?: number | null): Solid;
   static extrudeBetween(profile: Profile, frame: FrameLike, bottom: SlantLike, top: SlantLike): Solid;
   static extrudeOpenBetween(profile: Profile, frame: FrameLike, bottom: SlantLike, top: SlantLike): Solid;
   static loft(a: Profile, frameA: FrameLike, b: Profile, frameB: FrameLike): Solid;
@@ -1171,18 +1483,32 @@ export class Solid {
   static revolveOpenInPlane(profile: Profile, frame: FrameLike, a: Point2, b: Point2, angle: number): Solid;
   static sweep(profile: Profile, frame: FrameLike, path: SweepPath): Solid;
   static sweepOpen(profile: Profile, frame: FrameLike, path: SweepPath): Solid;
+  /** `profile` on `frame` extruded as a CAD feature: each side of `spec` to a distance, through all, up to next, a face, a body, a vertex or a plane, joined, cut or intersected with `target`; faces and bodies read off `bound` (null: the target). */
+  static extrudeFeature(profile: Profile, frame: FrameLike, spec: FeatureSpec, target?: Solid | null, bound?: Solid | null, tolerance?: number | null): Solid;
+  /** `profile` on `frame` revolved as a feature about the axis through the sketch points `a` and `b`; distances are angles in radians. */
+  static revolveFeature(profile: Profile, frame: FrameLike, a: Point2, b: Point2, spec: FeatureSpec, target?: Solid | null, bound?: Solid | null, tolerance?: number | null): Solid;
+  /** `profile` on `frame` swept along `path` as a feature: side one none for the whole path, or up to a face, a body, the next change or a plane. */
+  static sweepFeature(profile: Profile, frame: FrameLike, path: SweepPath, spec: FeatureSpec, target?: Solid | null, bound?: Solid | null, tolerance?: number | null): Solid;
   static pipe(path: SweepPath, radius: number, thickness?: number): Solid;
   extrudeFaces(height: number): Solid;
   static face(profile: Profile, frame: FrameLike): Solid;
   faceSheet(face: number): Solid;
   /** This solid offset by `distance` along its faces' outward normals, sharp joins; each face keeps its source face's colour, id and attributes; edges are matched by position. */
   offset(distance: number, tolerance?: number | null): Solid;
+  /** This body's wrap (NX's wrap geometry): `wrap` of this one solid; throws `wrap: ...`. */
+  wrapped(offset?: number, tolerance?: number | null, planes?: Iterable<[Point3, Point3]> | null): Solid;
   /** Face `face` alone, as an open sheet moved `distance` along its outward normal. */
-  offsetFace(face: number, distance: number, tolerance?: number | null): Solid;
+  offsetFace(face: FaceQuery, distance: number, tolerance?: number | null): Solid;
   /** This solid with its faces split along `curves`, in place: one body with more faces (OCCT's BRepFeat_SplitShape); `faces[i]` (null: every face) is where curve `i` lies. */
   splitFaces(curves: NurbsCurve | Iterable<NurbsCurve>, faces?: Iterable<number | null> | null, tolerance?: number | null): Solid;
   /** This solid with its faces split along its silhouette seen along `direction`, in place (Fusion's silhouette split). */
   splitAlongSilhouette(direction: Point3, tolerance?: number | null): Solid;
+  /** This solid with edge `edge` split at each of `fractions` of its length (Onshape's opSplitEdges): one edge more per fraction, every face as it was; throws `split_edge: ...`. */
+  splitEdge(edge: Edge | number, fractions: number | Iterable<number>, tolerance?: number | null): Solid;
+  /** The curves on this body's faces where the draft angle against the pull `direction` is `angle` (radians, inside (-pi/2, pi/2); Onshape's opCreateIsocline), one `Isocline` each; throws `isoclines: ...`. */
+  isoclines(direction: Point3, angle: number, tolerance?: number | null): Isocline[];
+  /** This solid with its faces split along its `isoclines` against `direction` at `angle` (Onshape's opSplitByIsocline); throws `split_along_isocline: ...`. */
+  splitAlongIsocline(direction: Point3, angle: number, tolerance?: number | null): Solid;
   /** This solid with face `face` untrimmed: its holes, its outer boundary (made the surface's natural one) or both (Fusion's UntrimFeatures, Rhino's RemoveHoles and Untrim). */
   untrim(face: number, which?: Untrim, tolerance?: number | null): Solid;
   /** This solid taken apart along its edges into bodies, listed faces first (Fusion's UnstitchFeatures, Rhino's UnjoinEdges); `faces` null: every face a sheet of its own. */
@@ -1193,7 +1519,31 @@ export class Solid {
   changeSeam(face: number, parameter: number, alongU?: boolean, tolerance?: number | null): Solid;
   /** This one-face sheet and `other` merged along a side they share into one one-face sheet (Rhino's Brep.MergeSurfaces). */
   mergeSurfaces(other: Solid, tolerance?: number | null): Solid;
-  dropFaces(faces: Iterable<number>): Solid;
+  /** This solid with its faces divided along their own isolines: closed faces into `figure` pieces (default 2), by turn (`figure` radians), by area or at C0 knots (OCCT's ShapeUpgrade_ShapeDivide*). */
+  divideFaces(how: DivideFaces, figure?: number | null, tolerance?: number | null): Solid;
+  /** This solid with its lumps under `volume` or narrower than `width` removed or merged into the solid they touch (OCCT's ShapeFix_FixSmallSolid), and how many were removed, merged and kept. */
+  healSmallSolids(volume?: number | null, width?: number | null, mode?: SmallSolidMode, tolerance?: number | null): SmallSolidsHealed;
+  /** This solid rebuilt with faces, edges and vertices replaced or removed, the shared topology kept one (OCCT's BRepTools_ReShape). */
+  reshape(changes?: ReshapeChanges, tolerance?: number | null): Solid;
+  /** This solid with the faces at `faces` replaced by face `targetFace` of `target`, its surface trimmed to fit (Fusion's ReplaceFaceFeatures); the new face is the last. */
+  replaceFaces(faces: Iterable<number>, target: Solid, targetFace?: number, tolerance?: number | null): Solid;
+  /** This solid with the faces at `faces` deleted, the gap closed by `mode` (`'heal'` by default: the faces beside them grown to meet; `'patch'`: a new face; `'open'`: left open). */
+  deleteFaces(faces: Iterable<number>, mode?: DeleteMode, tolerance?: number | null): Solid;
+  /** This solid with the faces at `faces` moved rigidly by `transform`, the faces beside them grown or cut back to follow. */
+  moveFaces(faces: Iterable<number>, transform: Transform | MatrixLike, tolerance?: number | null): Solid;
+  /** This solid with the faces at `faces` offset along their normals by `distance`, the faces beside them grown or cut back to follow. */
+  offsetFaces(faces: Iterable<number>, distance: number, tolerance?: number | null): Solid;
+  /** This solid with the round faces at `faces` (cylinders, cones, spheres, tori) given the radius `radius`. */
+  resizeFaces(faces: Iterable<number>, radius: number, tolerance?: number | null): Solid;
+  /** The holes, rounds, chamfers, bosses and pockets of this solid (`kinds` null: all; `maxSize` 0: any size). */
+  detectFeatures(kinds?: Iterable<FeatureKind> | FeatureKind | null, maxSize?: number): DetectedFeature[];
+  /** This solid with the features `detectFeatures` finds of `kinds` (null: all) and no larger than `maxSize` (0: any) removed. */
+  removeFeatures(kinds?: Iterable<FeatureKind> | FeatureKind | null, maxSize?: number, tolerance?: number | null): Solid;
+  /** This solid with the faces at `faces` copied to each of `transforms` (rigid), the faces around them grown or cut to take the copies. */
+  patternFaces(faces: Iterable<number>, transforms: Iterable<Transform | MatrixLike>, tolerance?: number | null): Solid;
+  /** This body with faces `faceA` and `faceB` extended -- or cut back -- until they meet (Rhino's Brep.ExtendBrepFacesToConnect). */
+  extendFacesToConnect(faceA: number, faceB: number, tolerance?: number | null): Solid;
+  dropFaces(faces: FaceIds): Solid;
   /** What is wrong with this solid: free edges and wires, small features, loose edges, what sewing would do, and, asked for, the mesh's cracks. Nothing moves. */
   health(options?: HealthOptions): HealthReport;
   /** This solid with its small features removed, and what was done; this one is left as it was. */
@@ -1230,10 +1580,24 @@ export class Solid {
   convertToNurbs(level?: NurbsLevel): Solid;
   /** The trims the `transform` / `convertToNurbs` call that made this solid lost; 0 otherwise. */
   readonly inexactTrims: number;
+  /** Every NURBS face and edge curve outside the caps refitted within them (OCCT's ShapeCustom_BSplineRestriction): degree, spans either way (null: no cap) and continuity (0 C0, 1 C1, 2 C2), within `tolerance` (null: 1e-4 of the diagonal); and what it did. */
+  restrictBsplines(maxDegree?: number | null, maxSegments?: number | null, continuity?: number, tolerance?: number | null): RestrictBsplines;
+  /** Every cylinder, cone, sphere and torus rewritten as the exact surface of revolution it is (OCCT's ShapeCustom_ConvertToRevolution); the result's `converted` counts them. */
+  convertToRevolution(): Solid;
+  /** The surfaces the `convertToRevolution` call that made this solid converted; 0 otherwise. */
+  readonly converted: number;
+  /** Through a healing pipeline (OCCT's ShapeProcess): `steps` as JSON text, a list of steps or `{ name, steps }`; the healed solid and one parsed report record a step. */
+  process(steps: string | ProcessStep[] | { name?: string; steps: ProcessStep[] }): Processed;
+  /** Placed by `t` made rigid (OCCT's BRepTools_PurgeLocations): the scale, shear or mirror of `t` baked into the solid, and its proper rigid rest. */
+  purgePlacement(t: Transform | MatrixLike): PurgedPlacement;
   /** On a fitted sheet (`sweepRail`, `sweepTwoRails`, `edgeSurface`, `networkSurface`, `filletSurfaces`, `flange`, `extrudeTo`, `faired`) how far its fit is from what was asked; null elsewhere. */
   readonly sheetError: number | null;
+  /** On a solid a `Morph` made, how far it strayed from the true morph (0 where exact); on one from `fromEquation` or `fromHeight`, the fit's largest deviation from the formulas; null otherwise. */
+  readonly fitError: number | null;
   /** On the sheet from `nSidedPatch`, its report; null elsewhere. */
   readonly patchReport: PatchReport | null;
+  /** On the sheet from `loftMatched` (start, end) or `networkSurfaceMatched` (four sides), each side's continuity against its face; null elsewhere. */
+  readonly matchReport: readonly Continuity[] | null;
   /** How well this face's side meets `other`'s along `otherSide`. */
   continuity(side: SheetSide, other: Solid, otherSide: SheetSide, face?: number, otherFace?: number, samples?: number): Continuity;
   /** How well the two faces of edge `edge` meet along it (a square crease reads an angle of pi/2). */
@@ -1245,9 +1609,11 @@ export class Solid {
   /** The worst kink of the highlight lines crossing edge `edge`, at `samples` points along it. */
   highlightKink(edge: Edge | number, samples?: number): HighlightKink;
   /** Faces `faces` drafted to `angle` (radians, the new draft angle, positive where a face looks partly along the pull) against `plane`'s z about the neutral plane through its origin; throws `draft: ...`. */
-  draft(faces: number | Iterable<number>, plane: FrameLike, angle: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  draft(faces: FaceIds | number, plane: FrameLike, angle: number, tolerance?: number | null, progress?: Progress | null): Solid;
   /** Faces `faces` drafted both ways from the neutral plane `plane`: above it to `above` against +z, below it to `below` against -z. */
-  draftTwoSided(faces: number | Iterable<number>, plane: FrameLike, above: number, below: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  draftTwoSided(faces: FaceIds | number, plane: FrameLike, above: number, below: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  /** The whole body drafted about the planar parting line through `edges` (square to `pull`; Onshape's opBodyDraft): walls above it to `above` against +pull, below it to `below` against -pull (radians); throws `body_draft: ...`. */
+  bodyDraft(edges: EdgeIds, pull: Point3, above: number, below: number, tolerance?: number | null): Solid;
   /** The point of face `face` nearest `point` and the draft angle there against `pull`. */
   draftAngleAt(face: number, point: Point3, pull: Point3): DraftPoint;
   /** Every face's draft against `pull`, one `FaceDraft` per face in face order; `threshold` in radians (1 degree by default). */
@@ -1274,14 +1640,31 @@ export class Solid {
   sheetFillet(edges: Iterable<Edge | number>, radius: number, rule: SheetRule, tolerance?: number | null): Solid;
   /** Chamfers `distance` along both sides on thickness `edges`, as `sheetFillet`; throws `sheet_chamfer: ...`. */
   sheetChamfer(edges: Iterable<Edge | number>, distance: number, rule: SheetRule, tolerance?: number | null): Solid;
+  /** A jog on flat broad face `face` along the line through two points `line`: the far material set `offset` off by two bends of `rule`'s radius turned `angle` (0: a right angle) and back; `dimension` what the offset measures; with `fixedLength` the far end stays and the flat grows; throws `sheet_jog: ...`. */
+  sheetJog(face: number, line: [Point3, Point3] | ArrayLike<number>, offset: number, rule: SheetRule, angle?: number, dimension?: JogDimension,
+    fixedLength?: boolean, tolerance?: number | null): Solid;
+  /** Closed corners where two right-angle flanges off one wall meet square, as `closure` says, `gap` apart (0: the rule's miter gap); no `faces`: every corner; throws `sheet_close_corners: ...`. */
+  sheetCloseCorners(rule: SheetRule, closure?: SheetClosure, faces?: Iterable<number>, gap?: number, tolerance?: number | null): Solid;
+  /** A formed feature `kind` pressed into flat broad face `face` at `point`, its length along `direction`; `depth` > 0 out of the face, < 0 into it; throws `sheet_form: ...`. */
+  sheetForm(face: number, point: Point3, direction: Point3, kind: Exclude<FormKind, 'gusset' | 'punch'>, rule: SheetRule, width: number, depth: number,
+    length?: number, radius?: number, tolerance?: number | null): Solid;
+  /** Stiffening gussets across the bend whose face is `face` (either cylinder): the first `at` along the bend's line, then `count - 1` more every `spacing`, each `width` across its foot pushing the bend's outside corner in by `depth`, its sides leaning `draft` (radians) or with `rounded` a half-round crest; throws `sheet_gusset: ...`. */
+  sheetGusset(face: number, at: number, rule: SheetRule, width: number, depth: number, draft?: number, rounded?: boolean, count?: number, spacing?: number,
+    tolerance?: number | null): Solid;
+  /** A form punched into flat broad face `face` by the tool body `tool` standing on it, the tool's faces in `removal` cut open; `FlatPattern.forms` lists it as a `'punch'`; throws `sheet_punch: ...`. */
+  sheetPunch(face: number, tool: Solid, rule: SheetRule, removal?: Iterable<number>, tolerance?: number | null): Solid;
   /** Whether the body is sheet metal: two broad sides of constant thickness, flat faces and cylindrical bends. */
   isSheetMetal(tolerance?: number | null): boolean;
   /** The faces of every bend, two a bend; throws for a body that is not sheet metal. */
   sheetBendFaces(tolerance?: number | null): number[];
   /** The body read as sheet metal from `fixedFace` (null: its largest flat broad face); throws `sheet_info: ...`. */
   sheetInfo(fixedFace?: number | null, tolerance?: number | null): SheetInfo;
-  /** The body unfolded from flat broad face `fixedFace` under `rule`, every bend laid flat at its allowance; throws `flat_pattern: ...`. */
-  flatPattern(fixedFace: number, rule: SheetRule, tolerance?: number | null): FlatPattern;
+  /** The body unfolded from flat broad face `fixedFace` under `rule`, every bend laid flat at its allowance -- or at the bend table's value (`bendTable`, else the rule's), each bend's own `overrides` over both; throws `flat_pattern: ...` (`flat_pattern_with: ...` with a table or overrides). */
+  flatPattern(fixedFace: number, rule: SheetRule, tolerance?: number | null, bendTable?: BendTable | null, overrides?: Iterable<BendOverride>): FlatPattern;
+  /** A cosmetic fillet weld of leg `size` along concave edge `edge` (a line or a circle), and its length; throws `weld_bead: ...`. */
+  weldBead(edge: Edge | number, size: number): WeldBead;
+  /** The rigid motion carrying this body onto `other` as twelve numbers (a frame), or null when they are not the same body within `tolerance`. */
+  coincidenceTransform(other: Solid, tolerance?: number | null): number[] | null;
   /** Faces `faces` (null: all) laid flat in the xy plane, `curves` and `points` following; throws `unroll: ...`. */
   unroll(faces?: Iterable<number> | null, curves?: Iterable<NurbsCurve>, points?: Iterable<Point3>, explode?: boolean, tolerance?: number | null): Unrolled;
   /** Faces `faces` (null: all) laid flat in the xy plane with the least distortion, developable or not, `curves` and `points` following; throws `squish: ...`. */
@@ -1301,10 +1684,6 @@ export class Solid {
   edgeConvexity(edge: Edge | number, angularTolerance?: number | null, samples?: number): EdgeConvexity;
   /** Every edge's convexity kind, in `edges()`' order. */
   edgesConvexity(angularTolerance?: number | null): Convexity[];
-  /** The indices of the edges whose faces meet concave all along (Fusion's `concaveEdges`). */
-  concaveEdges(angularTolerance?: number | null): number[];
-  /** The indices of the edges whose faces meet convex all along (Fusion's `convexEdges`). */
-  convexEdges(angularTolerance?: number | null): number[];
   /** Face `face` and every face reached from it across smooth edges, breadth first (Fusion's `tangentiallyConnectedFaces`). */
   tangentFaces(face: number, angularTolerance?: number | null): number[];
   /** Edge `edge` and every edge reached from it through vertices where the curves run on with the same tangent, in the order found (Fusion's `tangentiallyConnectedEdges`). */
@@ -1315,6 +1694,18 @@ export class Solid {
   angleTo(kind: AngleEntity, index: Edge | number, other: Solid, otherKind: AngleEntity, otherIndex: Edge | number): Angle;
   /** Face `face`'s smallest radius of curvature (Infinity for a plane), signed curvature, where and its direction; a grid of `samples` steps each way where no closed form answers. Fusion's `MinimumRadiusAnalyses`. */
   faceMinimumRadius(face: number, samples?: number): MinimumRadius;
+  /** Face `face`'s exact curvature at its nearest point to `point`, signed about the outward normal (a ball's outside positive). */
+  faceCurvatureAt(face: number, point: Point3): FaceCurvature;
+  /** Face `face`'s curvature over a `samples` x `samples` grid inside its trims (0: 32). */
+  faceCurvatureMap(face: number, samples?: number): FaceCurvatureMap;
+  /** Face `face`'s slope against `direction`: the range of the angle (radians) between its outward normal and the direction. */
+  faceSlope(face: number, direction: Point3, samples?: number): FaceSlope;
+  /** How far `points` stand off face `face`, signed by its outward normal; `within` counts those within `tolerance` (null: effective). */
+  pointsDeviation(face: number, points: Iterable<Point3>, tolerance?: number | null): FaceDeviation;
+  /** How far face `face` stands off `other`'s face `otherFace`, and the largest angle between their normals. */
+  facesDeviation(face: number, other: Solid, otherFace: number, samples?: number, tolerance?: number | null): FaceDeviation;
+  /** Face `face`'s tangent plane at `t` (0 to 1) along its edge `edge`. */
+  faceTangentPlaneAtEdge(face: number, edge: Edge | number, t?: number): EdgeTangentPlane;
   /** The face as a sheet of its own, its side bent to meet `other`'s at G`level` (0, 1 or 2). */
   match(side: SheetSide, other: Solid, otherSide: SheetSide, level?: number, face?: number, otherFace?: number): Solid;
   /** This sheet cut along `curve`, nothing removed. */
@@ -1341,16 +1732,52 @@ export class Solid {
   hole(points: Point3 | Iterable<Point3>, diameter: number, options?: HoleOptions): [Solid, HoleReport];
   /** The tool `hole` cuts with, from the same arguments. */
   holeTool(points: Point3 | Iterable<Point3>, diameter: number, options?: HoleOptions): Solid;
+  /** This body with a dome `height` high on planar face `face` (SOLIDWORKS' InsertDome): spherical or elliptical, joined or, `inward`, cut as a dish. */
+  dome(face: number, height: number, shape?: DomeShape, inward?: boolean, tolerance?: number | null): Solid;
+  /** `tool` copied over planar face `face` on a grid, as many copies as fit, and cut or joined (SOLIDWORKS' fill pattern), and what it did. */
+  fillPattern(face: number, tool: Solid, op: FeatureOp, spacing: number, options?: FillPatternOptions): [Solid, FillReport];
+  /** The solid on `point`'s side of face `face`'s whole surface, bounded to cover `reach` (OCCT's BRepPrimAPI_MakeHalfSpace). */
+  halfSpace(face: number, point: Point3, reach: Solid, tolerance?: number | null): Solid;
+  /** This body's faces sampled as `count` points, or `density` points per unit area, each with its face's outward normal (OCCT's BRepLib_PointCloudShape); the same seed gives the same points. */
+  pointCloud(count?: number | null, density?: number | null, seed?: number | bigint, tolerance?: number | null): CloudPoint[];
+  /** How far each edge's exact curve strays from each face it bounds (OCCT's BRepLib_CheckCurveOnSurface), one row an edge and face. */
+  edgeDeviations(): EdgeDeviation[];
+  /** The mid-surface of this thin body (SOLIDWORKS' mid-surface): the sheet halfway between its paired opposite faces, each patch's thickness, and the faces it could not match. */
+  midSurface(maxThickness?: number | null, tolerance?: number | null): MidSurface;
+  /** The spine of this pipe-like body from planar face `start` to planar face `end` (OCCT's BRepOffsetAPI_MiddlePath); its `fitError` is the largest distance to a section centroid. */
+  middlePath(start: number, end: number, tolerance?: number | null): NurbsCurve;
+  /** Where `curve` meets this solid's faces (only face `face` when given; Rhino's Intersection.CurveBrep), exact, in order along the curve; throws `solid_curve_hits: ...`. */
+  curveHits(curve: NurbsCurve, tolerance?: number | null, face?: number | null): FaceHit[];
+  /** Where the ray from `origin` along `direction` meets this solid's faces, `t` in units of the direction's length; throws `solid_ray_hits: ...`. */
+  rayHits(origin: Point3, direction: Point3, tolerance?: number | null): FaceHit[];
+  /** A point strictly inside this closed solid (Rhino's Brep.GetPointInside); throws `solid_point_inside: ...` for an open body. */
+  pointInside(tolerance?: number | null): number[];
   /** This body with a screw thread cut into cylindrical face `face`, and what it did. */
-  thread(face: number, size?: string | ThreadSize | null, options?: ThreadOptions): [Solid, ThreadReport];
-  /** The cutter `thread` cuts with, from the same arguments: one closed coil. */
-  threadTool(face: number, size?: string | ThreadSize | null, options?: ThreadOptions): Solid;
+  thread(face: FaceQuery, size?: string | ThreadSize | null, options?: ThreadOptions): [Solid, ThreadReport];
+  /** The cutter `thread` cuts with, from the same arguments: one closed coil a start. */
+  threadTool(face: FaceQuery, size?: string | ThreadSize | null, options?: ThreadOptions): Solid;
   /** This body unchanged but for a cosmetic thread recorded on face `face`. */
   cosmeticThread(face: number, size?: string | ThreadSize | null, options?: CosmeticThreadOptions): Solid;
   /** Face `face`'s cosmetic thread record, or null where it has no complete one. */
   threadRecord(face: number): ThreadRecord | null;
   /** Every face's cosmetic thread record, as `[face, record]` in face order. */
   threadRecords(): [number, ThreadRecord][];
+  /** `curve`, drawn flat, laid onto face `face` (length-true, or projected from a `plane`), and what the map did. */
+  wrapCurve(face: FaceQuery, curve: NurbsCurve, options?: WrapOptions): [NurbsCurve, WrapReport];
+  /** `profiles`, drawn flat, laid onto face `face` as one sheet, mapped as `wrapCurve` maps. */
+  wrapProfiles(face: FaceQuery, profiles: Profile | Iterable<Profile>, options?: WrapOptions): [Solid, WrapReport];
+  /** This body with face `face` split along `curves`, drawn flat and laid onto it as `wrapCurve` lays them. */
+  scribe(face: FaceQuery, curves: NurbsCurve | Iterable<NurbsCurve>, options?: WrapOptions): [Solid, WrapReport];
+  /** This body with `profiles` embossed onto face `face`: raised `height` and joined, or recessed (`height` < 0) and cut. */
+  emboss(face: FaceQuery, profiles: Profile | Iterable<Profile>, height: number, options?: EmbossOptions): [Solid, EmbossReport];
+  /** The tool `emboss` joins or cuts, from the same arguments. */
+  embossTool(face: FaceQuery, profiles: Profile | Iterable<Profile>, height: number, options?: EmbossOptions): [Solid, WrapReport];
+  /** This body indented by `tool`: the tool offset by `clearance` cut out, a wall `thickness` thick joined where it pushes through. */
+  indent(tool: Solid, clearance: number, thickness: number, options?: IndentOptions): [Solid, IndentReport];
+  /** This body drilled at `points` with an advanced hole: the `near` elements from the point, the `far` ones back from the far face. */
+  holeStack(points: Point3 | Iterable<Point3>, near: Iterable<HoleElement>, far?: Iterable<HoleElement>, options?: HoleStackOptions): [Solid, StackReport];
+  /** The tool `holeStack` cuts with, from the same arguments. */
+  holeStackTool(points: Point3 | Iterable<Point3>, near: Iterable<HoleElement>, far?: Iterable<HoleElement>, options?: HoleStackOptions): Solid;
   /** This body with a rib along `curve`, an open curve in `plane`, thickened `thickness`. */
   rib(curve: NurbsCurve, plane: FrameLike, thickness: number, options?: RibOptions): Solid;
   /** The slab `rib` joins, alone, from the same arguments. */
@@ -1380,6 +1807,26 @@ export class Solid {
   regions(): Region[];
   /** Finite region `region` (an index into `regions()`, a whole number from 0 to 4294967295) as a closed solid of its own. */
   regionSolid(region: number): Solid;
+  /** `solids` glued into one with no boolean run (OCCT's BOPAlgo_GlueFull): the whole faces they share dropped; throws `glue: ...`. */
+  static glue(solids: Iterable<Solid>, tolerance?: number | null): Solid;
+  /** `targets` combined with `tools` in one kernel call: a join gives one body, a cut or common one per target; throws `boolean_many: ...` naming every failed body. */
+  static booleanMany(targets: Iterable<Solid>, tools?: Iterable<Solid>, op?: BooleanManyOp, tolerance?: number | null): Solid[];
+  /** `solids` side by side as one solid, no boolean and nothing compared (OCCT's TopoDS_Compound): its bodies are its `lumps()`, its volume the sum; throws `compound: ...`. */
+  static compound(solids: Iterable<Solid>): Solid;
+  /** `solids` as one compsolid (OCCT's TopoDS_CompSolid): each shared face kept once as the wall between two cells; throws `compsolid: ...`. */
+  static compsolid(solids: Iterable<Solid>, tolerance?: number | null): Solid;
+  /** How many cells this body holds: 1 for an ordinary solid, one per solid of a compsolid, one per cell of a merge. */
+  cellCount(): number;
+  /** Cell `index` (`0 .. cellCount()`) as a closed solid of its own; throws `cell: ...` past the count. */
+  cell(index: number): Solid;
+  /** Every cell, as `cell(i)` for each `i`. */
+  cells(): Solid[];
+  /** The pieces of `curves` inside (`'common'`) or outside (`'cut'`, `'join'`) this closed solid; throws `curves_boolean: ...`. */
+  curvesBoolean(curves: Iterable<NurbsCurve>, op?: 'join' | 'cut' | 'common', tolerance?: number | null): NurbsCurve[];
+  /** This solid made periodic (OCCT's BOPAlgo_MakePeriodic, trimmed) along each axis whose `period` is above 0, one period from `first`; throws `make_periodic: ...`. */
+  makePeriodic(period: Point3, first?: Point3, tolerance?: number | null): Solid;
+  /** `counts[k]` copies of this solid `period[k]` apart along x, y and z, glued where they share whole faces; throws `repeat: ...`. */
+  repeat(period: Point3, counts: [number, number, number], tolerance?: number | null): Solid;
   /**
    * Where this solid's faces cross or coincide with `other`'s: chains along the curves the faces
    * meet on (one per face pair per branch -- join them by matching ends) and overlaps where a face
@@ -1432,9 +1879,16 @@ export class Solid {
    */
   hits(profile: Profile, frame: FrameLike, tolerance?: number | null, progress?: Progress | null): SolidHits;
   splitSheetAsync(tool: Solid, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
-  readonly faces: number;
+  /** How many faces this solid has: the ids `faces()` and the face calls run over. */
+  readonly faceCount: number;
+  /** Every face, as a `Query` bound to this solid. */
+  faces(): Query;
+  /** Every edge (the `fillet` table's ids), as a `Query` bound to this solid. */
+  edges(): Query;
+  /** Every vertex (`vertexRef`'s ids), as a `Query` bound to this solid. */
+  vertices(): Query;
   faceKind(face: number): string;
-  /** The solid's box at a thousandth of its own extent, in `double`: the same cost at any size. */
+  /** The solid's exact box, in `double`, with no mesh: its edges' and curved faces' own extremes, tight (`boundsAt` is a mesh's box). */
   readonly bounds: [number[], number[]];
   /** `bounds` in `double`: exact far from the origin. */
   readonly bounds64: [number[], number[]];
@@ -1460,8 +1914,16 @@ export class Solid {
   mass(accuracy?: number): Mass;
   /** This closed solid's box on its principal axes; `accuracy` 0 or less asks for the box's own default, 1e-5. */
   orientedBox(accuracy?: number): OrientedBox;
+  /** The box of least volume found holding this body, in any orientation (open bodies too), as an `OrientedBox`, largest extent first; `accuracy` 0 or less: 1e-4 of the diagonal; throws `minimal_box: ...`. */
+  minimalBox(accuracy?: number): OrientedBox;
   /** The length of edge `edge` (an index into `edges()`), measured to the relative `accuracy` (0: the default). */
   edgeLength(edge: number, accuracy?: number): Length;
+  /** Face `face`'s exact area to the relative `accuracy` (0: the default), measured as `mass` measures a body, so the faces' areas add up to the body's. */
+  faceArea(face: number, accuracy?: number): FaceArea;
+  /** The faces `faces` as one thin shell of unit areal density, to the relative `accuracy` (0: the default): area, centroid, inertia, principal moments, axes and radii, each beside its error. Throws for no faces, a face past the end or named twice. */
+  facesMass(faces: Iterable<number>, accuracy?: number): AreaMass;
+  /** The edges `edges` (`Edge` objects or indices) as one wire of unit length density, each over its own curve range, to the relative `accuracy` (0: the default): `NurbsCurve.mass`'s figures for a set of edges. Throws for no edges, an edge past the end or named twice, an edge with no exact curve. */
+  edgesMass(edges: Iterable<Edge | number>, accuracy?: number): LengthMass;
   /** The point of edge `edge` `s` along it from the start of its curve range; `accuracy` 0 or less asks for the default. */
   edgePointAtLength(edge: number, s: number, accuracy?: number): At;
   /** Edge `edge` in `n` (1 to 1,000,000) pieces of equal arc length: `n + 1` samples, or `n` for a closed edge. */
@@ -1549,10 +2011,66 @@ export class Solid {
    * refused option or a body with no measurable geometry.
    */
   silhouetteBeziers(options?: SvgOptions): SilhouetteCurves;
-  selectFace(selector: Selector): number;
   /** An `RTree` over this solid's faces: one entry per face, its id the face index, its box holding the face (grown by a thousandth of the solid's extent). The tree outlives the solid. */
   faceTree(): RTree;
-  faceFrame(face: number): number[];
+  faceFrame(face: FaceQuery): number[];
+  /** The solid's shells (sets of faces joined through shared edges): `kind`, `faces`. A wire body has none. */
+  readonly shells: Shell[];
+  /** The shell face `face` is on (an index into `shells`). */
+  faceShell(face: FaceQuery): number;
+  /** The loops bounding face `face`, in the brep's order, with their coedges and edges. */
+  faceLoops(face: FaceQuery): Loop[];
+  /** The vertices on edge `edge` in order along it. */
+  edgeVertices(edge: number | Edge | Query): number[];
+  /** The edges with vertex `vertex` on them, ascending. */
+  vertexEdges(vertex: number | Query): number[];
+  faceFlags(face: FaceQuery): FaceFlags;
+  edgeFlags(edge: number | Edge | Query): EdgeFlags;
+  /** The edges bounding face `face`, ascending (Rhino's `BrepFace.AdjacentEdges`). */
+  faceEdges(face: FaceQuery): number[];
+  /** The faces sharing an edge with face `face`, ascending, the face itself left out. */
+  faceAdjacentFaces(face: FaceQuery): number[];
+  /** The faces with vertex `vertex` on one of their edges, ascending. */
+  vertexFaces(vertex: number | Query): number[];
+  /** The coedges on the same edge as a coedge (a `Coedge`, or its face, loop and coedge index), as `[face, loop, coedge]`. */
+  coedgePartners(coedge: Coedge): CoedgeAddress[];
+  coedgePartners(face: FaceQuery, loop: number, coedge: number): CoedgeAddress[];
+  /** Every `what` under `under` numbered `index` (OCCT's `TopExp::MapShapes`): a number each, `[face, loop]` for a loop, `[face, loop, coedge]` for a coedge. */
+  topologyCollect(what: 'loop' | 4, under: TopoKind | number, index?: number): [number, number][];
+  topologyCollect(what: 'coedge' | 5, under: TopoKind | number, index?: number): CoedgeAddress[];
+  topologyCollect(what: TopoKind | number, under: TopoKind | number, index?: number): number[];
+  /** Whether face `face` and face `otherFace` of `other` lie on the same surface, overlapping or not. */
+  facesSameSurface(face: FaceQuery, other: Solid, otherFace: FaceQuery): boolean;
+  /** Whether face `face` and face `otherFace` of `other` are coincident: on the same surface and overlapping over some area. */
+  facesCoincident(face: FaceQuery, other: Solid, otherFace: FaceQuery): boolean;
+  /** How edge `edge`'s faces meet at parameter `t` of its curve's range (Rhino's `BrepEdge.ConcavityAt`): `[kind, signed angle]`; `angularTolerance` null: the solid's declared angle. */
+  edgeConvexityAt(edge: number | Edge | Query, t: number, angularTolerance?: number | null): [Convexity, number];
+  /** Whether edge `edge` is between exactly two faces and smooth all along (Rhino's `BrepEdge.IsSmoothManifoldEdge`). */
+  edgeIsSmoothManifold(edge: number | Edge | Query, angularTolerance?: number | null): boolean;
+  /** Face `face`'s surface as data (Fusion's `BRepFace.geometry`): kind, frame, radii, a swept face's profile, a NURBS face's surface. Throws `BuildError` (`face_geometry: ...`). */
+  faceGeometry(face: number): Surface;
+  /** The least distance between a chosen entity of this solid and one of `other` (this solid again for two of its own); each side a kind and its index (ignored for a body). `tolerance` null: the effective tolerance. Throws `BuildError` (`entity_distance: ...`). */
+  entityDistance(kindA: EntityKind | number, indexA: number | Edge, other: Solid, kindB: EntityKind | number, indexB: number | Edge, tolerance?: number | null): EntityDistance;
+  /** The plane through straight edge `edge` at `angle` radians to flat face `face`'s plane (null: the first flat face on the edge); origin the edge's start, x along it. */
+  frameAtAngle(edge: number | Edge, angle: number, face?: number | null): Frame;
+  /** The plane tangent to face `face` where it comes nearest `point`, z the outward normal. */
+  frameTangent(face: number, point: Point3): Frame;
+  /** The plane through two straight edges that cross or run parallel; origin `edgeA`'s start, x along it. */
+  frameThroughEdges(edgeA: number | Edge, edgeB: number | Edge): Frame;
+  /** The plane square to edge `edge` at arc length `length` from its start, z the tangent. */
+  frameNormalToEdge(edge: number | Edge, length: number): Frame;
+  /** The axis of a cylinder, cone, torus or revolution face. Throws `BuildError` (`axis_of_face: ...`) for any other kind. */
+  axisOfFace(face: number): Ray;
+  /** A straight edge's line, or a circular or elliptical edge's axis through its centre. */
+  axisOfEdge(edge: number | Edge): Ray;
+  /** The outward normal of face `face` where it comes nearest `point`. */
+  axisNormal(face: number, point: Point3): Ray;
+  /** Where two edges meet (straight edges: their infinite lines, within `tolerance`; null: the effective tolerance). Throws `BuildError` (`point_edge_edge: ...`) for parallel lines and edges that do not meet. */
+  pointEdgeEdge(edgeA: number | Edge, edgeB: number | Edge, tolerance?: number | null): number[];
+  /** Where edge `edge` crosses the plane of `frame`. */
+  pointEdgePlane(edge: number | Edge, frame: FrameLike): number[];
+  /** The centre of a circular or elliptical edge. */
+  pointCentre(edge: number | Edge): number[];
   /** Face `face` by what it is, eight numbers (kind, point x y z, normal x y z, extent): what a feature made on the face keeps, to find the face again with `findFace` on a rebuilt solid. */
   faceRef(face: number): number[];
   /** The face `faceRef` refers to, `hint` the index it had; null where it is gone. */
@@ -1591,22 +2109,73 @@ export class Solid {
   readonly attributes: ReadonlyMap<string, string>;
   /** Attribute `key`, null where this solid has none. */
   attribute(key: string): string | null;
-  /** This solid with attribute `key` set to `value`: a new solid, tracked if this one was not. */
-  withAttribute(key: string, value: string): Solid;
+  /** This solid with attribute `key` set to `value` (text or a typed `AttributeValue`): a new solid, tracked if this one was not. */
+  withAttribute(key: string, value: string | AttributeValue): Solid;
+  /** Attribute `key` as an `AttributeValue`, null where this solid has none. */
+  attributeValue(key: string): AttributeValue | null;
+  /** Face `face`'s attribute `key` as an `AttributeValue`, null where it has none. */
+  faceAttributeValue(face: FaceQuery, key: string): AttributeValue | null;
+  /** Edge `edge`'s attribute `key` as an `AttributeValue`, null where it has none. */
+  edgeAttribute(edge: number | Edge | Query, key: string): AttributeValue | null;
+  /** Vertex `vertex`'s attribute `key` as an `AttributeValue`, null where it has none. */
+  vertexAttribute(vertex: number | Query, key: string): AttributeValue | null;
+  /** Edge `edge`'s attributes, read-only, in key order; they follow the edge through verbs. */
+  edgeAttributes(edge: number | Edge | Query): ReadonlyMap<string, AttributeValue>;
+  /** Vertex `vertex`'s attributes, read-only, in key order. */
+  vertexAttributes(vertex: number | Query): ReadonlyMap<string, AttributeValue>;
+  /** This solid with edge `edge`'s attribute `key` set to `value` (text or an `AttributeValue`). */
+  withEdgeAttribute(edge: number | Edge | Query, key: string, value: string | AttributeValue): Solid;
+  /** This solid with vertex `vertex`'s attribute `key` set to `value` (text or an `AttributeValue`). */
+  withVertexAttribute(vertex: number | Query, key: string, value: string | AttributeValue): Solid;
+  /** This solid without edge `edge`'s attribute `key`. */
+  withoutEdgeAttribute(edge: number | Edge | Query, key: string): Solid;
+  /** This solid without vertex `vertex`'s attribute `key`. */
+  withoutVertexAttribute(vertex: number | Query, key: string): Solid;
   /** This solid with every attribute given set, in key order. */
   withAttributes(attributes: Attributes): Solid;
   /** This solid without attribute `key`. */
   withoutAttribute(key: string): Solid;
+  /** This solid's part properties, read-only, in key order; written to STEP on the part's product and to `.3dm` as user text. */
+  readonly properties: ReadonlyMap<string, PropertyValue>;
+  /** This solid with part property `key` set to `value`: a new solid. Throws `BuildError` (`with_property: ...`) for an empty key or a malformed date. */
+  withProperty(key: string, value: PropertyInput): Solid;
+  /** This solid with every property given set, in key order. */
+  withProperties(properties: Map<string, PropertyInput> | Iterable<[string, PropertyInput]> | { [key: string]: PropertyInput }): Solid;
+  /** This solid without part property `key`. */
+  withoutProperty(key: string): Solid;
+  /** This solid with the `part:<key>` ones of a file node's `[name, text]` attributes as properties. */
+  withFileProperties(pairs: Iterable<[string, string]>): Solid;
   /** Face `face`'s attributes, read-only, in key order; they stay in memory. */
   faceAttributes(face: number): ReadonlyMap<string, string>;
   /** Face `face`'s attribute `key`, null where it has none. */
   faceAttribute(face: number, key: string): string | null;
-  /** This solid with face `face`'s attribute `key` set to `value`. */
-  withFaceAttribute(face: number, key: string, value: string): Solid;
+  /** This solid with face `face`'s attribute `key` set to `value` (text or an `AttributeValue`). */
+  withFaceAttribute(face: number, key: string, value: string | AttributeValue): Solid;
   /** This solid with every attribute given set on face `face`, in key order. */
   withFaceAttributes(face: number, attributes: Attributes): Solid;
   /** This solid without face `face`'s attribute `key`. */
   withoutFaceAttribute(face: number, key: string): Solid;
+  /** This solid's PMI: datums, dimensions, tolerances and notes on its faces and edges, carried through every verb. */
+  pmi(): Pmi[];
+  /** This solid with datum `label` (capital letters) on face `face`. */
+  withDatum(face: number, label: string): Solid;
+  /** This solid with a dimension of class `type` on `faces` and `edges`; `lower`/`upper` null: no bound. */
+  withDimension(type: string, faces: FaceIds, edges: EdgeIds, originCount: number, value: number, lower?: number | null, upper?: number | null): Solid;
+  /** This solid with a geometric tolerance of class `type` on `faces` and `edges`, its datum reference frame and modifiers. */
+  withTolerance(type: string, faces: FaceIds, edges: EdgeIds, value: number, datums?: Iterable<string>, modifiers?: Iterable<string>): Solid;
+  /** This solid with a note on `faces` and `edges`, or on the solid as a whole with neither. */
+  withNote(faces: FaceIds, edges: EdgeIds, text: string): Solid;
+  /** This solid with tolerance `index`'s zone held per unit: per unit length for `area` `''`, else
+   *  per unit area (`'square'`, `'rectangular'` -- `size` by `second` -- or `'circular'`); `size` null clears it. */
+  withPmiUnit(index: number, area?: '' | 'square' | 'rectangular' | 'circular', size?: number | null, second?: number | null): Solid;
+  /** This solid without PMI item `index`. */
+  withoutPmi(index: number): Solid;
+  /** This solid's saved views: named cameras showing some of `pmi()`, carried through every verb. */
+  pmiViews(): PmiView[];
+  /** This solid with a saved view added: a camera `name` at `eye` looking along `direction`, `up` up, in the solid's frame. */
+  withPmiView(name: string, eye: Iterable<number>, direction: Iterable<number>, up: Iterable<number>, options?: PmiViewOptions): Solid;
+  /** This solid without saved view `index`. */
+  withoutPmiView(index: number): Solid;
   /** This solid, named `name`. The name rides through a one-source operation (`place`, `coloured`, ...),
    *  dropped by a two-source one (`join`, `cut`, `common`, ...) or a fresh primitive; see `name`. */
   named(name: string): Solid;
@@ -1625,33 +2194,46 @@ export class Solid {
   readonly styleLocation: string | null;
   /** This solid's outside style's name in its library, or null. */
   readonly styleIdentification: string | null;
-  coloured(colour: string | Iterable<number>, face?: number | null): Solid;
+  coloured(colour: string | Iterable<number>, face?: FaceQuery | null): Solid;
   readonly colour: [number, number, number] | null;
   faceColour(face: number): [number, number, number] | null;
   /** This solid with its edges coloured: every edge, or with `edges` (`Edge` objects or indices,
    *  as `fillet` takes them) just those, whose colour then wins over the all-edges one. An empty
    *  list colours no edge. Inherited as face colours are: a move keeps every one, a boolean or a
    *  fillet gives each edge the colour of the input edge it lies on, a new edge the all-edges one. */
-  edgesColoured(colour: string | Iterable<number>, edges?: Iterable<Edge | number> | null): Solid;
+  edgesColoured(colour: string | Iterable<number>, edges?: EdgeIds | null): Solid;
   /** Edge `edge`'s (an `Edge` or its index) colour as drawn -- its own, else the solid's edge colour -- or null. */
   edgeColour(edge: Edge | number): [number, number, number] | null;
   /** This solid as a `Document`'s `solid.body` node holds it, parsed: the kernel's own B-rep as a record of its tables, and its colours. What `Document.addSolid` puts in a document. */
   documentBody(): { [key: string]: any };
-  edges(): Edge[];
+  /** The edges a fillet indexes, as `Edge` records (copied; safe to keep): row `i` is edge `i`. */
+  readonly edgeRows: Edge[];
   /** A `radiusEnd` other than `radius` runs the radius along a spline edge (the varying fillet). */
-  fillet(edges: Iterable<Edge | number>, radius: number, tolerance?: number | null, progress?: Progress | null, radiusEnd?: number | null): Solid;
+  fillet(edges: EdgeIds, radius: number, tolerance?: number | null, progress?: Progress | null, radiusEnd?: number | null): Solid;
   /** A chain of spline edges rounded with the radius following a law of `[share, radius]` stations along it (share: 0 to 1 of the chain's arc length). */
-  filletLaw(edges: Iterable<Edge | number>, law: Iterable<[number, number]>, tolerance?: number | null): Solid;
+  filletLaw(edges: EdgeIds, law: Iterable<[number, number]>, tolerance?: number | null): Solid;
   /** `fillet` sized by the chord between the two lines where the round meets its faces, instead of the radius. */
-  filletChord(edges: Iterable<Edge | number>, chord: number, tolerance?: number | null): Solid;
+  filletChord(edges: EdgeIds, chord: number, tolerance?: number | null): Solid;
+  /** `fillet` with the cross-section's shape chosen: circular, a conic of `rho` (strictly between 0 and 1) or curvature-continuous (G2); the setbacks stay the rolling ball's of `radius`. */
+  filletShaped(edges: EdgeIds, radius: number, shape?: FilletShape, rho?: number, tolerance?: number | null): Solid;
   /** `fillet` with two set-backs: `distance` along `face`, `distanceOther` along each edge's other face, the band a conic. */
-  filletAsymmetric(edges: Iterable<Edge | number>, face: number, distance: number, distanceOther: number, tolerance?: number | null): Solid;
+  filletAsymmetric(edges: EdgeIds, face: FaceQuery, distance: number, distanceOther: number, tolerance?: number | null): Solid;
   /** A full round: face `centre` replaced by a round tangent to faces `side` and `otherSide` either side of it, its radius solved from the three. */
   filletFullRound(side: number, centre: number, otherSide: number, tolerance?: number | null): Solid;
   /** `fillet` at `radius` of the edges `rule` picks among those of `faces` (or between `faces` and `between`). */
   filletRule(faces: Iterable<number>, radius: number, between?: Iterable<number> | null, rule?: EdgeRule, tolerance?: number | null): Solid;
-  chamfer(edges: Iterable<Edge | number>, distance: number, tolerance?: number | null): Solid;
-  pushPull(face: number | Iterable<number>, distance: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  chamfer(edges: EdgeIds, distance: number, tolerance?: number | null): Solid;
+  /** `chamfer` with two set-backs: `distance` along face `face` (which every edge borders), `distanceOther` along the other face; throws `chamfer: ...`. */
+  chamferTwoDistances(edges: Iterable<Edge | number>, face: number, distance: number, distanceOther: number, tolerance?: number | null): Solid;
+  /** `chamferTwoDistances` by a distance along face `face` and the bevel's `angle` (radians, in (0, pi)) off it; throws `chamfer: ...`. */
+  chamferAngle(edges: Iterable<Edge | number>, face: number, distance: number, angle: number, tolerance?: number | null): Solid;
+  /** This body with faces `faces` turned the other side out (every face when null or empty); throws `flip: ...`. */
+  flip(faces?: Iterable<number> | null): Solid;
+  /** This body with every edge's and vertex's tolerance worked out from its geometry. */
+  resetTolerances(): Solid;
+  /** Whether edge `edge` carries a recorded tolerance above `threshold` (0 or less: the body's effective tolerance); throws `edge_is_tolerant: ...`. */
+  isTolerant(edge: Edge | number, threshold?: number): boolean;
+  pushPull(face: FaceIds | number, distance: number, tolerance?: number | null, progress?: Progress | null): Solid;
   mergeFlush(): Solid;
   refillet(face: number, radius: number, tolerance?: number | null): Solid;
   unfillet(face: number): Solid;
@@ -1659,13 +2241,27 @@ export class Solid {
   unchamfer(face: number): Solid;
   split(tool: Solid, tolerance?: number | null, progress?: Progress | null): Solid[];
   splitByPlane(plane: FrameLike, tolerance?: number | null, progress?: Progress | null): Solid[];
+  /** This solid split by the open `sheet` (flat or curved) into every piece it cuts it into; `extend` runs a one-face sheet on past the solid first. */
+  splitBySheet(sheet: Solid, extend?: boolean, tolerance?: number | null): Solid[];
+  /** This sheet trimmed by the open sheet `tool`: the pieces in front of (`'front'`) or behind (`'back'`) its faces kept, or those on `point`'s side. */
+  trimBySheet(tool: Solid, keep?: SheetTrimKeep, point?: Point3 | null, extend?: boolean, tolerance?: number | null): Solid;
+  /** This sheet and `other` trimmed against each other, each read as `trimBySheet` reads it: `[this, other]`. */
+  mutualTrim(other: Solid, keep?: SheetTrimKeep, point?: Point3 | null, otherKeep?: SheetTrimKeep, otherPoint?: Point3 | null, tolerance?: number | null): [Solid, Solid];
+  /** This body with its faces split where `tool` (an open sheet or a closed body) crosses them, nothing taken away. */
+  splitFacesBySheet(tool: Solid, tolerance?: number | null): Solid;
+  /** This body with its faces split along the plane through `plane`'s origin square to its z, nothing taken away. */
+  splitFacesByPlane(plane: FrameLike, tolerance?: number | null): Solid;
+  /** This body and `other` imprinted on each other, neither fused: `[this, other]`. */
+  imprintBodies(other: Solid, tolerance?: number | null): [Solid, Solid];
   splitByProfile(profile: Profile, frame: FrameLike, tolerance?: number | null, progress?: Progress | null): Solid[];
   lumps(): Solid[];
-  shell(thickness: number, open?: Iterable<number>, tolerance?: number | null, progress?: Progress | null): Solid;
+  shell(thickness: number, open?: FaceIds, tolerance?: number | null, progress?: Progress | null): Solid;
+  /** `shell` with walls of more than one thickness: face `faces[i]` gets wall `thicknesses[i]`, every other face `thickness`. */
+  shellVaried(thickness: number, open?: FaceIds, faces?: FaceIds, thicknesses?: Iterable<number>, tolerance?: number | null, progress?: Progress | null): Solid;
   thicken(thickness: number, tolerance?: number | null, progress?: Progress | null): Solid;
   filletAsync(edges: Iterable<Edge | number>, radius: number, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
   chamferAsync(edges: Iterable<Edge | number>, distance: number, tolerance?: number | null): Promise<Solid>;
-  shellAsync(thickness: number, open?: Iterable<number>, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
+  shellAsync(thickness: number, open?: FaceIds, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
   thickenAsync(thickness: number, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
   /**
    * `schema` as `stepText` takes it; the reader is given the schema's path only when
@@ -1677,6 +2273,17 @@ export class Solid {
     options?: FromMeshOptions): { solid: Solid; report: FromMeshReport };
   /** `fromMesh` over a reader node's `mesh64()`, in the node's own frame (not placed). */
   static fromMeshNode(node: Node, options?: FromMeshOptions): { solid: Solid; report: FromMeshReport };
+  /** The solid the formulas' surface bounds (NX's body by equation; angles in radians): a surface closed both ways (a torus), or closed one way with poles at the other's ends (a sphere), is its whole boundary; an open one is thickened by `thickness` along its normal. Its `fitError` is the report's `error`; throws `solid_from_equation: ...`. */
+  static fromEquation(x: string, y?: string | null, z?: string | null, options?: EquationSurfaceOptions & { thickness?: number }): { solid: Solid; report: EquationSurfaceReport };
+  /** The solid between the height field `z = f(x, y)` and the plane `z = base` (default 0): the surface, four walls and a floor; throws `solid_from_height: ...`. */
+  static fromHeight(z: string, options?: HeightOptions & { base?: number }): { solid: Solid; report: EquationSurfaceReport };
+  /** The solid inside the implicit field `f(x, y, z) < 0` within `bounds` (six numbers or two corners), meshed at `voxel` and made a B-rep in `mode` (default `'faceted'`); throws `solid_from_implicit: ...`, a bad `mode` `TypeError`. */
+  static fromImplicit(f: string, bounds: ArrayLike<number> | [Point3, Point3], voxel: number,
+    options?: { params?: Record<string, number> | Map<string, number> | null; maxVoxels?: number | null; mode?: FromMeshMode }): { solid: Solid; report: ImplicitReport };
+  /** This solid as a skin `wall` thick filled with a `lattice` (default `'gyroid'`), one period every `cell`, its sheet `thickness` thick, meshed watertight at `voxel`; throws `triangle_mesh_lattice_infill: ...`, a bad `lattice` `TypeError`. */
+  latticeInfillMesh(wall: number, cell: number, thickness: number, voxel: number, options?: { lattice?: Lattice; maxVoxels?: number | null }): { mesh: TriangleMesh; report: ImplicitReport };
+  /** `latticeInfillMesh`'s mesh made a solid in `mode` (default `'faceted'`); throws `solid_lattice_infill: ...`, a bad `lattice` or `mode` `TypeError`. */
+  latticeInfill(wall: number, cell: number, thickness: number, voxel: number, options?: { lattice?: Lattice; maxVoxels?: number | null; mode?: FromMeshMode }): { solid: Solid; report: ImplicitReport };
   static fromNode(scene: Scene, node: Node | number, placed?: boolean): Solid;
   static open(path: string, body?: number | null): Solid;
   static openAll(path: string): Solid[];
@@ -1731,6 +2338,22 @@ export interface PairWithOptions {
  * it at a frame. Unlike `Solid`, placing shares rather than copies. `close()` frees this
  * handle; it does not free what was placed in it if that is still reachable elsewhere.
  */
+/** One placement `Assembly.massProperties` weighed: its path, its solid's name (null for none), density, mass, volume and placed centroid. */
+export interface AssemblyMassPart {
+  path: string; name: string | null; density: number; mass: number; volume: number; centroid: [number, number, number];
+}
+/**
+ * An assembly's mass properties at rest, each figure beside a first-order bound on its error:
+ * `inertia` about the centroid, `inertiaOrigin` about the assembly's origin (rows, products of
+ * inertia negated), `principalMoments` ascending with `principalAxes` row `i` belonging to moment `i`.
+ */
+export interface AssemblyMass {
+  mass: number; massError: number; volume: number; volumeError: number; area: number; areaError: number;
+  centroid: [number, number, number]; centroidError: number;
+  inertia: number[][]; inertiaError: number; inertiaOrigin: number[][]; inertiaOriginError: number;
+  principalMoments: [number, number, number]; principalAxes: number[][];
+  accuracyMet: boolean; fromMesh: boolean; parts: AssemblyMassPart[];
+}
 export class Assembly {
   constructor(name: string);
   readonly closed: boolean;
@@ -1794,6 +2417,30 @@ export class Assembly {
    * a backslash (as `pose`'s keys). The index `sweptClash`'s rows use.
    */
   parts(): string[];
+  /** Expand compound parts into sub-assemblies (OCCT's XCAFDoc_Editor::Expand): `placement` one of this assembly's, null every compound part in the tree; how many were expanded. */
+  expand(placement?: string | null): number;
+  /** Every length in this assembly and the assemblies under it times `factor`, about the origin (OCCT's XCAFDoc_Editor::RescaleGeometry); angles kept. */
+  rescale(factor: number): void;
+  /**
+   * The mass properties at rest: every solid under it weighed by `densities` (by placement path, an
+   * ancestor's path or the solid's name) else `density` (default 1), summed by the parallel-axis
+   * theorem, each body measured to the relative `accuracy` (0: the default). Throws `BuildError`
+   * (`assembly_mass: ...`) for an empty assembly, a bad density or key, an open part, or zero mass.
+   */
+  /** This assembly's own part properties, a read-only snapshot in key order. */
+  readonly properties: ReadonlyMap<string, PropertyValue>;
+  /** Set this assembly's own part property `key`; null removes it. Throws `BuildError` (`assembly_set_property: ...`). */
+  setProperty(key: string, value: PropertyInput | null): void;
+  /** Remove this assembly's own part property `key`. */
+  removeProperty(key: string): void;
+  /**
+   * The bill of materials: `mode` `top`, `indented` or `parts`; rows grouped by identity or by
+   * property `groupBy`; `columns` the property keys a CSV shows. Throws `BuildError` (`bom: ...`).
+   */
+  bom(mode?: 'top' | 'indented' | 'parts' | string, groupBy?: string | null, columns?: Iterable<string> | null): Bom;
+  /** `bom` as CSV: header `item,quantity,<columns>,unit_mass,total_mass`, CRLF line ends. */
+  bomCsv(mode?: 'top' | 'indented' | 'parts' | string, groupBy?: string | null, columns?: Iterable<string> | null): string;
+  massProperties(options?: { density?: number; densities?: { [key: string]: number } | Map<string, number> | null; accuracy?: number }): AssemblyMass;
   /**
    * Every solid's world placement, in `parts()` order: 12 numbers a part (origin, x axis,
    * y axis, z axis), flat, its placement frames composed from the top down.
@@ -1805,6 +2452,26 @@ export class Assembly {
    * per-frame call of an animation. Throws `BuildError` in `posed_placements:` words.
    */
   posedPlacements(values?: PosedValues | null, options?: PosedOptions): Float64Array;
+  /** Give joint `joint` the pair `candidate` (from `inferJoints`) proposes: its kind at its frame; `ranges` as `pair`'s. */
+  pairCandidate(joint: string, candidate: JointCandidate, options?: { ranges?: Iterable<PairRange> | null }): void;
+  /**
+   * Append a step to the exploded view `explode` (its first step makes it); returns the step's
+   * index. `components` placement paths as `parts()` spells them. `'translate'` moves them
+   * `amount` along `direction`, `'rotate'` turns them `amount` radians about `direction` through
+   * `pivot`, `'radial'` moves each part `amount` away from the axis `direction` through `pivot`.
+   * Throws `BuildError` in `explode_step:` words.
+   */
+  explodeStep(explode: string, components: string | Iterable<string>, kind?: ExplodeKind, direction?: Point3, amount?: number, pivot?: Point3 | null): number;
+  /** How many steps the exploded view `explode` has; throws `BuildError` for an unknown one. */
+  explodeStepCount(explode: string): number;
+  /** Every solid's world placement at `t` (0 assembled, the step count fully exploded) of the exploded view `explode`, as `partPlacements()`: 12 numbers a part, flat. */
+  explodedPlacements(explode: string, t: number): Float64Array;
+  /** Solid `part`'s explode line (`parts()` index): its reference point from assembled to fully exploded. */
+  explodeTrail(explode: string, part: number): [number, number, number][];
+  /** `explodeTrail` for every solid, in `parts()` order. */
+  explodeTrails(explode: string): [number, number, number][][];
+  /** The exploded view `explode` as an `Animation`, step `k` over `[k, k+1] * secondsPerStep` (1 by default). */
+  explodeAnimation(explode: string, secondsPerStep?: number): Animation;
   /**
    * Every pair of this assembly's solids (indexed as `parts()` lists them) that penetrates,
    * touches or comes within `clearance` (0 by default) of the other anywhere while this
@@ -1844,12 +2511,137 @@ export class Assembly {
   toScene(schema?: string | null): Scene;
 }
 
-export class Selector {
-  static max(axis: AxisValue): Selector;
-  static min(axis: AxisValue): Selector;
-  static normal(direction: Point3): Selector;
-  static index(i: number): Selector;
+/** A direction as a frozen `[x, y, z]` array. */
+export type Direction = readonly [number, number, number];
+/** The world's X, Y and Z directions, frozen. `neg(Z)` is the opposite. Anywhere a query takes a direction, any array of 3 numbers does too. */
+export declare const X: Direction;
+export declare const Y: Direction;
+export declare const Z: Direction;
+/** The direction opposite `direction` (frozen). */
+export declare function neg(direction: Iterable<number>): Direction;
+/** A comparison: `radius(3)`, `radius(3, { tol: 0.1 })` or `radius({ lo: 1, hi: 5 })`. */
+export interface QueryCompare { eq?: number; lo?: number; hi?: number; tol?: number }
+/** Face ids, or a query over faces: what a verb takes where it takes a list of faces. */
+export type FaceIds = Iterable<number> | Query;
+/** Edge objects, edge ids, or a query over edges. */
+export type EdgeIds = Iterable<Edge | number> | Query;
+/** One face: an id, or a query that must pick exactly one. */
+export type FaceQuery = number | Query;
+/** The steps a `Query` and a `Filter` share. Each method returns a new object. */
+declare abstract class QuerySteps<Self> {
+  /** Keep the faces whose surface kind, or the edges whose curve kind, is one of `words`. */
+  kind(...words: string[]): Self;
+  kind(words: Iterable<string>): Self;
+  planar(): Self; cylindrical(): Self; conical(): Self; spherical(): Self; toroidal(): Self; linear(): Self; circular(): Self;
+  /** `radius(3)`, `radius(3, { tol })` or `radius({ lo, hi })`. */
+  radius(eq: number | QueryCompare, options?: QueryCompare): Self;
+  area(eq: number | QueryCompare, options?: QueryCompare): Self;
+  length(eq: number | QueryCompare, options?: QueryCompare): Self;
+  /** The planar faces whose outward normal is within `angle` (radians) of `dir`. */
+  facing(dir: Iterable<number>, angle?: number | null): Self;
+  parallel(dir: Iterable<number>, angle?: number | null): Self;
+  perpendicular(dir: Iterable<number>, angle?: number | null): Self;
+  convex(angle?: number | null): Self; concave(angle?: number | null): Self; smooth(angle?: number | null): Self;
+  /** The entities incident to some entity of `q` (a query of another kind). */
+  of(q: Query): Self;
+  /** The entities sharing a boundary with some entity of `q` (the same kind), not in it. */
+  adjacent(q: Query): Self;
+  /** The faces, edges or vertices on a shell: a kind (`'outer'`, `'void'`, `'open'`) or a shell's index. */
+  shell(which: ShellKind | number): Self;
+  /** The edges and vertices on the outer loop of some face of `q` (a faces query). */
+  outerLoop(q: Query): Self;
+  /** The edges and vertices on an inner loop (a hole) of some face of `q` (a faces query). */
+  innerLoops(q: Query): Self;
+  /** The faces capping a sweep: `'start'`, `'end'` or `'any'` (the default). */
+  cap(which?: CapWord): Self;
+  /** The entities within `radius` (not negative) of the point `to`. */
+  within(to: Iterable<number>, radius: number): Self;
+  /** The entities the point `p` lies on: `within(p, 0)`. */
+  containsPoint(p: Iterable<number>): Self;
+  /** The entities the infinite line through `origin` along `dir` (not zero) meets, within `tol`. */
+  intersectsLine(origin: Iterable<number>, dir: Iterable<number>, tol?: number | null): Self;
+  /** The entities lying on the axis through `origin` along `dir`. */
+  onAxis(origin: Iterable<number>, dir: Iterable<number>, tol?: number | null): Self;
+  /** The entities the plane through `origin` with `normal` (not zero) cuts or touches. */
+  intersectsPlane(origin: Iterable<number>, normal: Iterable<number>, tol?: number | null): Self;
+  /** The entities lying in the plane through `origin` with `normal`. */
+  onPlane(origin: Iterable<number>, normal: Iterable<number>, tol?: number | null): Self;
+  /** The entities wholly on the side of the plane that `normal` points to. */
+  inFrontOf(origin: Iterable<number>, normal: Iterable<number>, tol?: number | null): Self;
+  /** The entities `q` (a query of the same kind) picks. */
+  matching(q: Query): Self;
+  /** The entities with attribute `key`; with `value`, only those whose value equals it. */
+  hasAttribute(key: string, value?: string | number | Iterable<number> | AttributeValue | null): Self;
+  /** The entities whose attribute `key`'s text form matches the glob `pattern` (`*`, `?`). */
+  hasAttributeMatching(key: string, pattern: string): Self;
+  /** The edges with one face in `q1` and another in `q2`. */
+  between(q1: Query, q2: Query): Self;
+  /** The entity a recorded reference (`faceRef`, `edgeRef`, `vertexRef`'s numbers) finds. */
+  ref(r: Iterable<number> | { [key: string]: any }): Self;
+  not(f: Filter): Self;
+  and(...fs: Filter[]): Self;
+  or(...fs: Filter[]): Self;
+  max(dir: Iterable<number>, tol?: number | null): Self;
+  min(dir: Iterable<number>, tol?: number | null): Self;
+  largest(tol?: number | null): Self;
+  smallest(tol?: number | null): Self;
+  nearest(point: Iterable<number>, tol?: number | null): Self;
 }
+/** Bare steps with no entity yet: what `not`, `and` and `or` take. `planar()`, `radius(3)` and the other free functions return one. */
+export declare class Filter extends QuerySteps<Filter> {
+  constructor(steps?: readonly unknown[]);
+  /** The steps as JSON text. */
+  toJSON(): string;
+}
+/**
+ * Which faces, edges or vertices of a solid: a rule, not a set of ids. Immutable. `Query.faces()` is
+ * unbound (`all(solid)`); `solid.faces()` is bound to its solid. `all()` gives ascending ids (maybe
+ * none), `one()` throws for none or several, `first()` for none.
+ */
+export declare class Query extends QuerySteps<Query> {
+  constructor(entity: 'faces' | 'edges' | 'vertices', steps?: readonly unknown[], solid?: Solid | null);
+  static faces(): Query;
+  static edges(): Query;
+  static vertices(): Query;
+  readonly entity: 'faces' | 'edges' | 'vertices';
+  /** The canonical JSON text the library reads; `JSON.stringify(q)` writes it as a string. */
+  toJSON(): string;
+  /** A query from its JSON text, or from the object it parses to. */
+  static fromJSON(text: string | { [key: string]: any }): Query;
+  /** Whether `other` is the same query (the same canonical JSON). */
+  equals(other: Query): boolean;
+  all(solid?: Solid): number[];
+  one(solid?: Solid): number;
+  first(solid?: Solid): number;
+}
+export declare function kind(...words: string[]): Filter;
+export declare function planar(): Filter;
+export declare function cylindrical(): Filter;
+export declare function conical(): Filter;
+export declare function spherical(): Filter;
+export declare function toroidal(): Filter;
+export declare function linear(): Filter;
+export declare function circular(): Filter;
+export declare function radius(eq: number | QueryCompare, options?: QueryCompare): Filter;
+export declare function area(eq: number | QueryCompare, options?: QueryCompare): Filter;
+export declare function length(eq: number | QueryCompare, options?: QueryCompare): Filter;
+export declare function facing(dir: Iterable<number>, angle?: number | null): Filter;
+export declare function parallel(dir: Iterable<number>, angle?: number | null): Filter;
+export declare function perpendicular(dir: Iterable<number>, angle?: number | null): Filter;
+export declare function convex(angle?: number | null): Filter;
+export declare function concave(angle?: number | null): Filter;
+export declare function smooth(angle?: number | null): Filter;
+export declare function shell(which: ShellKind | number): Filter;
+export declare function cap(which?: CapWord): Filter;
+export declare function within(to: Iterable<number>, radius: number): Filter;
+export declare function containsPoint(p: Iterable<number>): Filter;
+export declare function intersectsLine(origin: Iterable<number>, dir: Iterable<number>, tol?: number | null): Filter;
+export declare function onAxis(origin: Iterable<number>, dir: Iterable<number>, tol?: number | null): Filter;
+export declare function intersectsPlane(origin: Iterable<number>, normal: Iterable<number>, tol?: number | null): Filter;
+export declare function onPlane(origin: Iterable<number>, normal: Iterable<number>, tol?: number | null): Filter;
+export declare function inFrontOf(origin: Iterable<number>, normal: Iterable<number>, tol?: number | null): Filter;
+export declare function hasAttribute(key: string, value?: string | number | Iterable<number> | AttributeValue | null): Filter;
+export declare function hasAttributeMatching(key: string, pattern: string): Filter;
 /**
  * One edge's exact curve, as plain data (`Edge.curve`): `kind` is `line`, `circle`, `ellipse`, `parabola`, `hyperbola` or `nurbs`.
  *
@@ -2126,10 +2918,164 @@ export class TriangleMesh {
   readonly triangleCount: number;
   /** The box of every vertex as `[min, max]`. */
   readonly bounds: [number[], number[]];
+  /** The triangles' area, the volume they enclose (signed by the winding) and its centroid (the area's for an open or flat mesh). */
+  measure(): MeshMeasure;
+  /** The silhouette seen along `direction` (and, with `boundary`, true by default, an open mesh's rim), chained into polylines, projected onto `plane` if given; throws `mesh_silhouette: ...`. */
+  silhouette(direction: Point3, options?: SilhouetteOptions): Silhouette[];
+  /** The silhouette seen from the point `eye` (a perspective view), as `silhouette`; throws `mesh_silhouette: ...`. */
+  silhouetteFrom(eye: Point3, options?: SilhouetteOptions): Silhouette[];
+  /** `count` points spread at random over the triangles by area, the same for the same `seed` (0 by default); throws `triangle_mesh_sample_points: ...` for a mesh with no area. */
+  samplePoints(count: number, seed?: number): MeshSample[];
+  /** Where the line `origin + t direction`, `t` in `[t0, t1]` (a ray by default), passes through the triangles, in increasing `t`; throws `triangle_mesh_line_hits: ...`. */
+  lineHits(origin: Point3, direction: Point3, t0?: number, t1?: number): MeshHit[];
+  /** Where the polyline through `points` passes through the triangles, `t` the segment index plus the fraction; throws `triangle_mesh_polyline_hits: ...`. */
+  polylineHits(points: Iterable<Point3>): MeshHit[];
+  /** The mesh cut by the plane through `origin` with `normal` (Rhino's Intersection.MeshPlane); throws `triangle_mesh_plane_section: ...` for a zero normal. */
+  planeSection(origin: Point3, normal: Point3): MeshSection[];
+  /** Where `point` lies against the mesh (Rhino's Mesh.IsPointInside): on within `tolerance` (null: to rounding), else by the winding number. */
+  contains(point: Point3, tolerance?: number | null): Containment;
   /** The nearest point of the mesh to `p` (the lower triangle where several share it), or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit; a point on the mesh is within 0). Exact. */
   closestPoint(p: Point3, maxDistance?: number | null): MeshPoint | null;
   /** The nearest points of `curve` and the mesh (`crossing` true, distance 0, at the earliest crossing in `t`), or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit). A mesh has no inside. Exact. */
   curveClosestPoints(curve: NurbsCurve, maxDistance?: number | null): CurveMeshFoot | null;
+  /** The vertices as `[x, y, z]` triples, in index order: what the constructor takes. */
+  readonly positions: number[][];
+  /** The triangles as `[i, j, k]` vertex-index triples: what the constructor takes. */
+  readonly indices: number[][];
+  /** The mesh as one file's bytes in `format`, any `meshFile` writes: the file's one body, uncoloured (a light grey in a glTF), 3MF in millimetres. `name` the body's (null or empty: `Mesh`). */
+  file(format?: 'stl' | 'stl-ascii' | 'obj' | 'glb' | 'gltf' | '3mf' | 'ply' | 'ply-ascii', name?: string | null): Buffer;
+  /** The mesh's defects (Rhino's `Mesh.Check`), counted on its own vertex indices -- nothing is welded first. */
+  check(): MeshCheck;
+  /** The topological vertices (Rhino's `Mesh.TopologyVertices`) as `[x, y, z]`: mesh vertices at one position are one. */
+  topologyVertices(): number[][];
+  /** The topological vertex of each mesh vertex, in mesh-vertex order. */
+  topologyVertexOf(): number[];
+  /** The topological edges, in the order first met, as `[a, b, triangles]` (1 naked, 2 manifold, more non-manifold). */
+  topologyEdges(): [number, number, number][];
+  /** The triangles round topological edge `edge`, ascending. */
+  edgeTriangles(edge: number): number[];
+  /** The naked topological edges (one triangle each), ascending; a closed mesh has none. */
+  nakedEdges(): number[];
+  /** How many disjoint pieces the mesh is (Rhino's `DisjointMeshCount`). */
+  disjointCount(): number;
+  /** The mesh repaired (Rhino's `Weld`, `CullDegenerateFaces`, `CullUnusedVertices`, `UnifyNormals`; Fusion's mesh repair "rebuild"): points within `weldTolerance` welded (undefined, null, 0 or NaN: a millionth of the box diagonal), degenerate and duplicate triangles and unused vertices dropped, each component oriented and each closed one pointed outward. Non-manifold edges are kept. Throws for a negative or infinite tolerance or a mesh left with no triangle. */
+  repaired(weldTolerance?: number | null): { mesh: TriangleMesh; report: MeshRepairReport };
+  /** The mesh with each boundary loop of at most `maxEdges` edges (undefined, null or 0: every loop) closed by a fair patch (Rhino's `FillHoles`, Fusion's "close holes"); `filled` the loops closed. Weld an STL mesh first (`repaired`). */
+  holesFilled(maxEdges?: number | null): { mesh: TriangleMesh; filled: number };
+  /** The mesh smoothed (Rhino's `Mesh.Smooth`) by `iterations` passes of `method` (default 'taubin', which does not shrink), `factor` in (0, 1]. With `keepBoundary` (default false) boundary points stay put; otherwise they move along the boundary only. */
+  smoothed(iterations: number, factor: number, method?: MeshSmoothMethod, keepBoundary?: boolean): TriangleMesh;
+  /** The mesh made a wall `thickness` thick (Fusion's mesh shell), grown 'inside' (the default: the mesh is the outer face), 'outside' or 'both' (half each way). An open mesh's rims are joined, so a sheet comes back closed. Orient it first (`repaired`). */
+  shelled(thickness: number, direction?: MeshShellDirection): TriangleMesh;
+  /** Every pair of triangles that cross or overlap (Rhino's `Mesh.GetSelfIntersections`), ascending. */
+  selfIntersections(): MeshSelfIntersection[];
+  /** A closed box from `min` to `max` (Rhino's `Mesh.CreateFromBox`), each face a grid of `divisions` (`[x, y, z]`, default `[1, 1, 1]`) cells, facing outward; throws `triangle_mesh_box: ...`. */
+  static box(min: Point3, max: Point3, divisions?: [number, number, number] | ArrayLike<number>): TriangleMesh;
+  /** The implicit field `f(x, y, z)` (inside where negative; with `gyroid`, `schwarz_p`, `diamond`, `smin`, `smax`, `metaballs`) over `bounds` (six numbers or two corners), meshed watertight by dual contouring at `voxel`; `maxVoxels` null or 0: 256^3. Throws `triangle_mesh_from_implicit: ...`. */
+  static fromImplicit(f: string, bounds: ArrayLike<number> | [Point3, Point3], voxel: number,
+    options?: { params?: Record<string, number> | Map<string, number> | null; maxVoxels?: number | null }): { mesh: TriangleMesh; report: ImplicitReport };
+  /** An open grid of `divisions` (default `[1, 1]`) cells over `origin + s xAxis + t yAxis`, `s`, `t` in [0, 1], facing `xAxis x yAxis` (Rhino's `Mesh.CreateFromPlane`). */
+  static plane(origin: Point3, xAxis: Point3, yAxis: Point3, divisions?: [number, number] | ArrayLike<number>): TriangleMesh;
+  /** A UV sphere (Rhino's `Mesh.CreateFromSphere`): `segments` (default 32) round the z axis, `rings` (default 16) pole to pole. */
+  static sphere(centre: Point3, radius: number, segments?: number, rings?: number): TriangleMesh;
+  /** An icosphere (Rhino's `Mesh.CreateIcoSphere`), `20 * 4**subdivisions` triangles (default 3). */
+  static icoSphere(centre: Point3, radius: number, subdivisions?: number): TriangleMesh;
+  /** A quad sphere (Rhino's `Mesh.CreateQuadSphere`), `12 * subdivisions**2` triangles (default 8). */
+  static quadSphere(centre: Point3, radius: number, subdivisions?: number): TriangleMesh;
+  /** A cylinder from `base` to `top` (Rhino's `Mesh.CreateFromCylinder`), `segments` (default 32) round, capped where `caps` (default true). */
+  static cylinder(base: Point3, top: Point3, radius: number, segments?: number, caps?: boolean): TriangleMesh;
+  /** A cone from the circle round `base` to `apex` (Rhino's `Mesh.CreateFromCone`), `segments` (default 32) round, its base capped where `cap` (default true). */
+  static cone(base: Point3, apex: Point3, radius: number, segments?: number, cap?: boolean): TriangleMesh;
+  /** A torus round `axis` through `centre` (Rhino's `Mesh.CreateFromTorus`): core radius `major`, tube radius `minor`, `segments` (default 48) and `tubeSegments` (default 24) round. */
+  static torus(centre: Point3, axis: Point3, major: number, minor: number, segments?: number, tubeSegments?: number): TriangleMesh;
+  /** The planar region inside the closed polyline `outline`, less its `holes` (Rhino's `Mesh.CreateFromClosedPolyline`), a constrained Delaunay triangulation with no point added. */
+  static fromPolylines(outline: Iterable<Point3>, holes?: Iterable<Iterable<Point3>>): TriangleMesh;
+  /** A tube of `radius` along `curve` (Rhino's `Mesh.CreateFromCurvePipe`), `segments` (default 16) round, at stations within `tolerance` (null: a thousandth of its box diagonal); an open curve's tube capped where `caps` (default true). */
+  static pipe(curve: NurbsCurve, radius: number, segments?: number, tolerance?: number | null, caps?: boolean): TriangleMesh;
+  /** The open strip `curve` sweeps moved by `direction` (Rhino's `Mesh.CreateFromCurveExtrusion`), at the pipe's stations. */
+  static extrusion(curve: NurbsCurve, direction: Point3, tolerance?: number | null): TriangleMesh;
+  /** Everything inside this mesh or `other` (Rhino's `Mesh.CreateBooleanUnion`); both closed. */
+  union(other: TriangleMesh): TriangleMesh;
+  /** Everything inside this mesh and outside `other` (Rhino's `Mesh.CreateBooleanDifference`); throws for an empty result. */
+  difference(other: TriangleMesh): TriangleMesh;
+  /** Everything inside both meshes (Rhino's `Mesh.CreateBooleanIntersection`); throws `triangle_mesh_boolean: the result is empty` for meshes apart. */
+  intersection(other: TriangleMesh): TriangleMesh;
+  /** This mesh split by `other` (Rhino's `Mesh.CreateBooleanSplit`) as `[outside, inside]`, each closed by `other`'s surface, null where empty. */
+  split(other: TriangleMesh): [TriangleMesh | null, TriangleMesh | null];
+  /** This mesh subdivided `levels` times (default 1), each triangle into four (Loop where `smooth`, default true). */
+  subdivided(levels?: number, smooth?: boolean): TriangleMesh;
+  /** This mesh reduced to at most `targetTriangles` (Rhino's `Mesh.Reduce`) by quadric edge collapse. */
+  reduced(targetTriangles: number): TriangleMesh;
+  /** This mesh with every edge shorter than `minLength` collapsed (Rhino's `CollapseFacesByEdgeLength`); `collapsed` the collapses. */
+  collapsedShortEdges(minLength: number): { mesh: TriangleMesh; collapsed: number };
+  /** The lone offset surface `distance` along the normals (Rhino's `Mesh.Offset` without solidify); throws `triangle_mesh_offset: ...` for 0. */
+  offset(distance: number): TriangleMesh;
+  /** This mesh with naked edges within `distance` welded or split onto each other (Rhino's `HealNakedEdges`); `healed` the naked edges closed. */
+  nakedEdgesHealed(distance: number): { mesh: TriangleMesh; healed: number };
+  /** This mesh unwelded (Rhino's `Mesh.Unweld`) across edges whose normals are at least `angle` radians (default 0: every edge) apart. */
+  unwelded(angle?: number): TriangleMesh;
+  /** The point at `barycentric` on `triangle` (Rhino's `Mesh.PointAt`). */
+  pointAt(triangle: number, barycentric: Point3): number[];
+  /** The unit normal at `barycentric` on `triangle` (Rhino's `Mesh.NormalAt`). */
+  normalAt(triangle: number, barycentric: Point3): number[];
+  /** This mesh unwrapped (Rhino's `MeshUnwrapper`, LSCM), charts within `maxAngle` radians (null: 60 degrees), packed in 0..1. */
+  unwrapped(maxAngle?: number | null): MeshUnwrap;
+}
+/** A `TriangleMesh` unwrapped (`TriangleMesh.unwrapped`): each triangle's three corner `[u, v]`s, each triangle's chart, and how many charts. Frozen. */
+export class MeshUnwrap {
+  private constructor();
+  readonly uvs: readonly (readonly (readonly [number, number])[])[];
+  readonly charts: readonly number[];
+  readonly chartCount: number;
+}
+/** `TriangleMesh.smoothed`'s method: Laplacian (shrinks) or Taubin (a Laplacian pass, then one back; does not shrink). */
+export type MeshSmoothMethod = 'laplacian' | 'taubin';
+/** `TriangleMesh.shelled`'s direction: the mesh is the outer face ('inside'), the inner one ('outside'), or half each way ('both'). */
+export type MeshShellDirection = 'inside' | 'outside' | 'both';
+/** A `TriangleMesh`'s defects (`TriangleMesh.check`), counted on its own vertex indices. Frozen. */
+export interface MeshCheck {
+  readonly vertices: number;
+  readonly triangles: number;
+  /** Vertices no triangle uses. */
+  readonly unusedVertices: number;
+  /** Triangles repeating a vertex or of no area. */
+  readonly degenerateTriangles: number;
+  /** Triangles with the same three vertices as an earlier one. */
+  readonly duplicateTriangles: number;
+  /** Edges of one triangle. */
+  readonly boundaryEdges: number;
+  /** The holes the boundary edges ring. */
+  readonly boundaryLoops: number;
+  /** Edges of three or more triangles. */
+  readonly nonManifoldEdges: number;
+  /** Edges two triangles walk the same way. */
+  readonly disorientedEdges: number;
+  /** Edge-connected components. */
+  readonly components: number;
+  /** No boundary, non-manifold, degenerate or duplicate, and oriented. */
+  readonly closed: boolean;
+  /** No disoriented edge. */
+  readonly oriented: boolean;
+}
+/** What `TriangleMesh.repaired` did. Frozen. */
+export interface MeshRepairReport {
+  readonly weldedVertices: number;
+  readonly unusedVertices: number;
+  readonly degenerateTriangles: number;
+  readonly duplicateTriangles: number;
+  /** Triangles turned over to orient their component. */
+  readonly flippedTriangles: number;
+}
+/** Two triangles of a `TriangleMesh` that cross or overlap (`TriangleMesh.selfIntersections`). Frozen. */
+export interface MeshSelfIntersection {
+  /** The lower triangle. */
+  readonly a: number;
+  /** The higher triangle. */
+  readonly b: number;
+  /** True where they lie in one plane over each other, false where they cross. */
+  readonly overlap: boolean;
+  /** The crossing segment's ends, or two far-apart points of the overlap. */
+  readonly p: number[];
+  readonly q: number[];
 }
 /** A hidden-line line's kind, `HLR_KINDS[code]`. */
 export type HlrKind = 'sharp' | 'smooth' | 'outline' | 'iso' | 'boundary';
@@ -2201,6 +3147,15 @@ export function hlr(solids: Iterable<Solid>, options?: HlrOptions): Hlr;
 export function hlrMesh(meshes: Iterable<TriangleMesh>, options?: HlrOptions): Hlr;
 /** The boundary of the union of the solids' projections, as closed profiles in view coordinates; a through hole seen along its axis is a hole. */
 export function projectedOutline(solids: Iterable<Solid>, options?: HlrOptions): Profile[];
+/** What `spunProfile` gives: the closed profiles, the worst distance of a fitted piece from the exact outline (0 when none was fitted) and how many pieces were fitted. */
+export class SpunProfile {
+  private constructor();
+  readonly profiles: Profile[];
+  readonly deviation: number;
+  readonly fitted: number;
+}
+/** The spun profile of the solids about `axis` (Fusion's createSpunProfile), cut by the half plane toward `toward`: profile x the distance from the axis, y the height along it; free-form folds fitted within `tolerance` (null: a millionth of the outline's size). */
+export function spunProfile(solids: Iterable<Solid>, axis: AxisLine, toward: Point3, tolerance?: number | null): SpunProfile;
 /**
  * A flat drawing page: hidden-line views, profiles, hatches and text, written as SVG or DXF
  * R2000. Each `add*` changes the page and returns it. `close()` frees its handle; so does leaving
@@ -2225,12 +3180,48 @@ export class Page {
   /** `flat`'s flat pattern at `at`: the outline on `OUTLINE`, bend lines on `BEND_UP`/`BEND_DOWN`; `extents` the zones' edges on `BEND_EXTENT`, `table` a ruled bend table on `BEND_TABLE`, `labels` a label on each line, `notes` a bend note under each on `BEND_NOTE`, `dimensions` the overall width and height on `DIMENSION`, `folded` the folded part's front view beside the flat on `FOLDED`/`FOLDED_HIDDEN`. */
   addFlatPattern(flat: FlatPattern, at?: [number, number], extents?: boolean, table?: boolean, labels?: boolean, notes?: boolean,
     dimensions?: boolean, folded?: boolean): this;
+  /** A model view of `solids`: `options` (`view`, `at`, `scale`, `tolerance`, ...). The view's number. */
+  addModelView(solids: Solid[], options?: Record<string, unknown> | null): number;
+  /** A view derived from `parent`: `kind` `'projected'`, `'auxiliary'`, `'section'` or `'detail'`. The view's number. */
+  addDerivedView(parent: number, kind: string, options?: Record<string, unknown> | null): number;
+  /** A break on `view` between `start` and `end` along `axis`, `gap` wide on the paper. The band's number. */
+  addViewBreak(view: number, start: number, end: number, axis?: string, gap?: number): number;
+  /** A dimension (or the `'auto'` set) on `view`. How many were added. */
+  addDimension(view: number, kind: string, options?: Record<string, unknown> | null): number;
+  /** `sketch`'s dimensional constraints on `view`. How many were added. */
+  addSketchDimensions(view: number, sketch: Sketch, options?: Record<string, unknown> | null): number;
+  /** A hole table for `view`. How many holes it lists. */
+  addHoleTable(view: number, options?: Record<string, unknown> | null): number;
+  /** The page as a sheet of paper (`size`, `orientation`, `margin`, `border`, `zones`, `projection`, `titleBlock`), replacing any it had. */
+  setPaper(options?: Record<string, unknown> | null): this;
+  /** Defines or restyles layer `name` (`colour`, `weight`, `linetype`). */
+  setLayer(name: string, options?: Record<string, unknown> | null): this;
+  /** Annotations of `kind` on `view` (-1: loose on the sheet). How many were added. */
+  addAnnotation(view: number, kind: string, options?: Record<string, unknown> | null): number;
+  /** A `'revision'` or `'general'` table of `rows`. Its row count. */
+  addTable(kind?: string, rows?: Iterable<unknown> | null, options?: Record<string, unknown> | null): number;
+  /** A parts list from `assembly`'s bill of materials (`columns`, `mode`, `groupBy`, `at`, `balloons`). Its row count. */
+  addPartsList(assembly: Assembly, options?: Record<string, unknown> | null): number;
+  /** The page as a one-page PDF. */
+  pdf(): Buffer;
+  /** The page's views, dimensions, tables, paper, annotations, balloons and layers. */
+  info(): {
+    views: Array<Record<string, any>>; dimensions: Array<Record<string, any>>; tables: Array<Record<string, any>>;
+    paper: { size: string; width: number; height: number; fields: Record<string, string> } | null;
+    annotations: Array<{ kind: string; view: number | null; text: string }>;
+    balloons: Array<{ item: string; view: number }>;
+    layers: Array<{ name: string; colour: [number, number, number]; weight: number | null; linetype: string }>;
+  };
   close(): void;
   readonly closed: boolean;
   [Symbol.dispose](): void;
 }
+/** `pages` as one PDF, a page each in order; each title block's `sheet` reads `n / count`. */
+export function pagesPdf(pages: Iterable<Page>): Buffer;
 /** A DXF file's closed loops as profiles, holes nested; `tolerance` null the effective tolerance over the drawing's extents. */
 export function dxfProfiles(text: string, tolerance?: number | null): Profile[];
+/** An SVG file's closed shapes as profiles, chained and nested as `dxfProfiles` does. */
+export function svgProfiles(text: string, tolerance?: number | null): Profile[];
 /**
  * An untrimmed NURBS surface, immutable: nearest points and nearest points to a curve, answered
  * exactly against it. `points` is the control net of `counts = [nU, nV]` points, rows along `u`
@@ -2248,8 +3239,12 @@ export class NurbsSurface {
   close(): void;
   readonly closed: boolean;
   [Symbol.dispose](): void;
-  /** The fit's bound on the distance from the exact surface: set only by `offset`, else null. */
+  /** The fit's bound on the distance from the exact surface: set only by `offset`, `fromEquation` and `fromHeight`, else null. */
   readonly fitError: number | null;
+  /** The surface of the formulas `x(u, v)`, `y(u, v)`, `z(u, v)` (text in the expression language, angles in radians) over `u` and `v`, fitted in the formulas' own parameters (its domain is the rectangle); `fitError` the report's `error`. Throws `nurbs_surface_from_equation: ...`. */
+  static fromEquation(x: string, y?: string | null, z?: string | null, options?: EquationSurfaceOptions): { surface: NurbsSurface; report: EquationSurfaceReport };
+  /** The height field `z = f(x, y)` over the rectangle `x`, `y` as a surface over that rectangle (never closed). Throws `nurbs_surface_from_height: ...`. */
+  static fromHeight(z: string, options?: HeightOptions): { surface: NurbsSurface; report: EquationSurfaceReport };
   /** The degree along `u`. */
   readonly degreeU: number;
   /** The degree along `v`. */
@@ -2264,6 +3259,8 @@ export class NurbsSurface {
   normalAt(u: number, v: number): number[];
   /** The whole surface as an open one-face sheet. The sheet's face is this surface reparametrised over [0, 1] x [0, 1]: its `Solid.faceSurface` has domain [0, 1]^2, not this one's. */
   toSheet(): Solid;
+  /** Where this untrimmed surface and `other` meet (Rhino's Intersection.SurfaceSurface): both as sheets, intersected as `Solid.intersect` (every chain's faces 0). */
+  intersect(other: NurbsSurface, tolerance?: number | null, progress?: Progress | null): Intersection;
   /** The nearest point of the surface to `p` (the lower `u`, then `v`, among equal distances), or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit; a point on the surface is within 0). Exact. */
   closestPoint(p: Point3, maxDistance?: number | null): SurfacePoint | null;
   /** The nearest points of `curve` and the surface (`crossing` true, distance 0, at the earliest crossing in `t`), or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit). Exact. */
@@ -2286,6 +3283,8 @@ export class NurbsSurface {
   extend(side: SurfaceSide, length: number): NurbsSurface;
   /** This surface moved `distance` along its normal (Rhino's Surface.Offset), refitted within `tolerance`; `fitError` is the fit's bound, 0 for a plane. */
   offset(distance: number, tolerance?: number | null): NurbsSurface;
+  /** `profile` revolved once about `axis` while `rail` scales it (Rhino's CreateRailRevolvedSurface); with `scaleHeight` its heights along the axis scale too. Exact. */
+  static railRevolve(profile: NurbsCurve, rail: NurbsCurve, axis: AxisLine, scaleHeight?: boolean): NurbsSurface;
   /** This surface and `other` joined along a side they share into one surface (Rhino's MergeSurfaces); `tolerance` defaults to 1e-6, null the nets' effective tolerance. */
   merge(other: NurbsSurface, tolerance?: number | null): NurbsSurface;
   /** `count` surfaces evenly between this surface and `other`, surface `i` at `(i + 1) / (count + 1)` (Rhino's CreateTweenSurfaces on matched nets). */
@@ -2294,6 +3293,10 @@ export class NurbsSurface {
   secondDerivatives(u: number, v: number): [number[], number[], number[], number[], number[], number[]];
   /** The principal, Gaussian and mean curvatures and the principal directions at `(u, v)`. Throws at a pole. */
   curvature(u: number, v: number): SurfaceCurvature;
+  /** The point and its partials to third order at `(u, v)`: `[S, Su, Sv, Suu, Suv, Svv, Suuu, Suuv, Suvv, Svvv]`, three numbers each. */
+  thirdDerivatives(u: number, v: number): number[][];
+  /** How the principal, Gaussian and mean curvatures change at `(u, v)` along `direction` (not along the normal; Onshape's evFaceCurvatureDerivative). Throws at a pole. */
+  curvatureDerivative(u: number, v: number, direction: Point3): CurvatureDerivative;
   /** The bicubic Hermite surface through a `u.length` x `v.length` grid: each node's point, `dS/du`, `dS/dv` and twist (node `(i, j)` at `i * v.length + j`). */
   static hermite(u: Iterable<number>, v: Iterable<number>, points: Iterable<Point3> | Iterable<number> | Float64Array, du: Iterable<Point3> | Iterable<number> | Float64Array,
     dv: Iterable<Point3> | Iterable<number> | Float64Array, twists: Iterable<Point3> | Iterable<number> | Float64Array): NurbsSurface;
@@ -2306,6 +3309,33 @@ export type SurfaceSide = 'u_start' | 'u_end' | 'v_start' | 'v_end';
 export type Untrim = 'holes' | 'outer' | 'all';
 /** How `Solid.ruledFromEdges` rules off each edge. */
 export type Ruling = 'tangent' | 'normal' | 'direction';
+/** How `Solid.divideFaces` divides faces. */
+export type DivideFaces = 'closed' | 'angle' | 'area' | 'continuity';
+/** What `Solid.healSmallSolids` does with a small solid. */
+export type SmallSolidMode = 'remove' | 'merge' | 'merge_else_remove';
+/** What `Solid.healSmallSolids` did: the healed solid, and how many small solids it removed, merged into a neighbour and kept. */
+export interface SmallSolidsHealed { solid: Solid; removed: number; merged: number; kept: number }
+/** What `Solid.restrictBsplines` did: the tolerance used, the surfaces and edge curves refitted, the furthest a refit moved, and how many were outside a cap and left. */
+export interface RestrictReport { tolerance: number; surfaces: number; curves: number; maxDeviation: number; refused: number }
+/** `Solid.restrictBsplines`' answer: the restricted solid and its report. */
+export interface RestrictBsplines { solid: Solid; report: RestrictReport }
+/** One step of `Solid.process` (and of the reader's `heal` open option): `op` one of `sew`, `heal`, `recognize`, `convert_to_nurbs`, `convert_to_revolution`, `restrict_bsplines`, an optional `name`, and the operator's parameters. */
+export interface ProcessStep { op: string; name?: string; [parameter: string]: unknown }
+/** One record of `Solid.process`' report: the step's `op`, its `name` where given, what it `changed`, and the operator's own figures. */
+export interface ProcessRecord { op: string; name?: string; changed: number; [figure: string]: unknown }
+/** `Solid.process`' answer: the healed solid and one record a step. */
+export interface Processed { solid: Solid; report: ProcessRecord[] }
+/** `Solid.purgePlacement`'s answer: the solid with the non-rigid part baked in, and the rigid rest to place it by. */
+export interface PurgedPlacement { solid: Solid; rigid: Transform }
+/** What `Solid.reshape` changes: faces by index, edges as Edges or indices into `edges()`, vertices by index into `vertexRef`'s list. */
+export interface ReshapeChanges {
+  removeFaces?: Iterable<number>;
+  replaceFaces?: Iterable<[number, Solid]>;
+  removeEdges?: Iterable<Edge | number>;
+  replaceEdges?: Iterable<[Edge | number, NurbsCurve]>;
+  removeVertices?: Iterable<number>;
+  replaceVertices?: Iterable<[number, Point3]>;
+}
 /**
  * A surface's bending at a point (`NurbsSurface.curvature`), signed about `normal` (`dS/du x dS/dv`,
  * unit): positive where the surface bends toward the normal. `k1 >= k2` are the principal curvatures,
@@ -2320,6 +3350,27 @@ export class SurfaceCurvature {
   readonly gaussian: number;
   readonly mean: number;
   readonly normal: number[];
+}
+/**
+ * How a surface's bending changes at a point along `direction` (`NurbsSurface.curvatureDerivative`):
+ * the principal curvatures, the unit direction the rates are taken along, each curvature's rate per
+ * unit length along it and its gradient on the surface. `umbilic` where k1 == k2 (every point of a
+ * sphere): the rates and gradients are then the mean curvature's. Frozen.
+ */
+export class CurvatureDerivative {
+  private constructor();
+  readonly k1: number;
+  readonly k2: number;
+  readonly direction: number[];
+  readonly dK1: number;
+  readonly dK2: number;
+  readonly dGaussian: number;
+  readonly dMean: number;
+  readonly gradK1: number[];
+  readonly gradK2: number[];
+  readonly gradGaussian: number[];
+  readonly gradMean: number[];
+  readonly umbilic: boolean;
 }
 /**
  * Parts meshed once, asked pose after pose which of them interfere. `close()` frees this handle;
@@ -2489,8 +3540,8 @@ export class PolygonSet {
   distanceToPoint(point: Point2): number;
   /** The least distance from the outline to `point`, inside or out. */
   boundaryDistance(point: Point2): number;
-  /** Each polygon as a straight-sided `Profile` with its holes. */
-  toProfiles(): Profile[];
+  /** Each polygon as a straight-sided `Profile` with its holes; `arcTolerance` (0 or omitted: straight sides) turns each run of 3+ sides on one circle within it into one exact arc. */
+  toProfiles(arcTolerance?: number): Profile[];
   /** The parts of the polyline in the set, outline included, in the line's own order. */
   clipPolyline(points: Iterable<Point2>): number[][][];
 }
@@ -2626,6 +3677,50 @@ export type InterpolatorMode = 'nearest' | 'linear' | 'cosine' | 'cubic' | 'catm
  * numbers (answered as arrays). An open list clamps `t` to its ends; a `cyclic` one wraps it.
  * It never changes once made; `close()` frees it, so does leaving a `using` block or the garbage collector.
  */
+/** What `Morph.mesh` returns: the morphed vertices and the triangles over them. */
+export interface MorphedMesh {
+  positions: number[][];
+  triangles: number[][];
+}
+
+/**
+ * A space morph, as Rhino's `Rhino.Geometry.Morphs`: a map of space applied to points, a triangle
+ * mesh, a `NurbsCurve`, a `NurbsSurface` or a `Solid`. Points and mesh vertices map exactly; a
+ * curve, surface or solid is refitted within the tolerance, its `fitError` the deviation (0 where
+ * the morph is affine over it and the result is exact). Immutable; `close()` frees it.
+ */
+export class Morph {
+  private constructor();
+  close(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
+  /** Space turned about `start -> end` by 0 at `start` and `angle` radians at `end`; `infinite` keeps turning past both ends. */
+  static twist(start: Point3, end: Point3, angle: number, infinite?: boolean): Morph;
+  /** The spine `start -> end` bent through `point` (`angle` 0) or toward it by `angle`, keeping its length. */
+  static bend(start: Point3, end: Point3, point: Point3, angle?: number, straight?: boolean, symmetric?: boolean): Morph;
+  /** Space across `start -> end` scaled from 1 to `endRadius / startRadius`; `flat` a one-way direction (null round). */
+  static taper(start: Point3, end: Point3, startRadius: number, endRadius: number, flat?: Point3 | null, infinite?: boolean): Morph;
+  /** The span `start -> end` stretched to `newLength`. */
+  static stretch(start: Point3, end: Point3, newLength: number): Morph;
+  /** Space along `source` carried to `target`. */
+  static flow(source: NurbsCurve, target: NurbsCurve, preventStretching?: boolean): Morph;
+  /** The neighbourhood of `plane` laid on `surface` at `(u, v)`. */
+  static splop(plane: FrameLike, surface: NurbsSurface, u: number, v: number, scale?: number, angle?: number): Morph;
+  /** Space near `source` carried to `target`. */
+  static sporph(source: NurbsSurface, target: NurbsSurface): Morph;
+  /** A whirlpool about `plane`'s normal: `angle` within `radius0`, none from `radius1`. */
+  static maelstrom(plane: FrameLike, radius0: number, radius1: number, angle: number): Morph;
+  /** A copy with `tolerance` (null or 0 automatic), `quickPreview` and `preserveStructure`. */
+  withOptions(tolerance?: number | null, quickPreview?: boolean, preserveStructure?: boolean): Morph;
+  readonly kind: 'twist' | 'bend' | 'taper' | 'stretch' | 'flow' | 'splop' | 'sporph' | 'maelstrom';
+  point(p: Point3): number[];
+  points(points: Iterable<Point3>): number[][];
+  mesh(positions: Iterable<Point3>, triangles: Iterable<ArrayLike<number>>): MorphedMesh;
+  curve(curve: NurbsCurve): NurbsCurve;
+  surface(surface: NurbsSurface): NurbsSurface;
+  solid(solid: Solid): Solid;
+}
+
 export class Interpolator {
   constructor(samples: Iterable<number> | Iterable<ArrayLike<number>>, cyclic?: boolean);
   close(): void;
@@ -2665,6 +3760,23 @@ export interface LengthMass {
   readonly accuracyMet: boolean;
   readonly fromPolyline: boolean;
 }
+/** A face set's mass properties as a thin shell of unit areal density (`Solid.facesMass`), each figure beside its error: `LengthMass`'s with the area for the length and no `fromPolyline`. */
+export interface AreaMass {
+  readonly area: number;
+  readonly areaError: number;
+  readonly centroid: number[];
+  readonly centroidError: number;
+  /** About the centroid, 3x3 rows, the products negated. */
+  readonly inertia: number[][];
+  readonly inertiaError: number;
+  /** Ascending. */
+  readonly principalMoments: number[];
+  /** Row `i` the unit axis of moment `i`, right-handed. */
+  readonly principalAxes: number[][];
+  /** The radii of gyration about the principal axes. */
+  readonly radii: number[];
+  readonly accuracyMet: boolean;
+}
 /** One curve of a solid's section or contours (`Solid.sectionCurves`, `Solid.contourCurves`). Frozen. */
 export class SectionCurve {
   private constructor();
@@ -2677,6 +3789,112 @@ export class SectionCurve {
   readonly exact: boolean;
   /** Its fit error; 0 where exact. */
   readonly error: number;
+}
+/** `TriangleMesh.silhouette`'s options. */
+export interface SilhouetteOptions {
+  /** Include an open mesh's rim edges; true by default. */
+  boundary?: boolean;
+  /** Project every point onto this plane (`[point, normal]` or six numbers) along the view; null (the default) none. */
+  plane?: [Point3, Point3] | ArrayLike<number> | null;
+}
+/** One chain of `TriangleMesh.silhouette`: the degree-1 `curve` through its `points`, `closed` where the first point is repeated last. Frozen. */
+export class Silhouette {
+  private constructor();
+  readonly curve: NurbsCurve;
+  readonly points: readonly number[][];
+  readonly closed: boolean;
+}
+/** One curve of `Solid.isoclines`. Frozen. */
+export class Isocline {
+  private constructor();
+  readonly curve: NurbsCurve;
+  /** The face it lies on. */
+  readonly face: number;
+  /** It comes back to its start. */
+  readonly closed: boolean;
+  /** It is the surface's exact answer (a circle or line on a sphere, cylinder or cone). */
+  readonly exact: boolean;
+  /** Its fit error; 0 where exact. */
+  readonly error: number;
+}
+/** One face's exact area (`Solid.faceArea`) beside an estimate of its error. Frozen. */
+export class FaceArea {
+  private constructor();
+  readonly area: number;
+  /** An estimate of how far `area` is from the true area. */
+  readonly areaError: number;
+  /** The error came under the accuracy asked for. */
+  readonly accuracyMet: boolean;
+  /** The face had no exact surface form and its mesh was measured. */
+  readonly fromMesh: boolean;
+}
+/** One stretch of `CompositeCurve.projected`. Frozen. */
+export class ProjectedCurve {
+  private constructor();
+  /** The curve (owned); its `fitError` is `error`. */
+  readonly curve: NurbsCurve;
+  /** The face it lies on. */
+  readonly face: number;
+  /** It comes back to its start. */
+  readonly closed: boolean;
+  /** It is the wire's exact image (onto a plane). */
+  readonly exact: boolean;
+  /** How far a fitted one stands off the exact image; 0 where exact. */
+  readonly error: number;
+}
+/** The nearest point of a `CompositeCurve` (`CompositeCurve.closestPoint`). Frozen. */
+export class CompositeFoot {
+  private constructor();
+  /** The chain's parameter there. */
+  readonly t: number;
+  readonly point: number[];
+  readonly distance: number;
+  /** The piece it lies on. */
+  readonly piece: number;
+}
+/** `CompositeCurve.projected`'s options: `along` (cylindrical) or `eye` (conical), else along the faces' normals within `maxDistance`. */
+export interface ProjectionOptions {
+  /** The faces to project onto; null or absent: every face. */
+  faces?: Iterable<number> | null;
+  along?: Point3 | null;
+  eye?: Point3 | null;
+  maxDistance?: number | null;
+  tolerance?: number | null;
+}
+/**
+ * A chain of curves walked as one curve (OpenCascade's `BRepAdaptor_CompCurve`, Fusion's `Path`):
+ * piece `i` occupies `[start_i, start_i + its own span]` of one parameter starting at 0. Immutable.
+ */
+export class CompositeCurve {
+  /** `curves` laid end to end, in whatever order and direction makes their ends meet within `tolerance` (null: their effective tolerance). */
+  constructor(curves: Iterable<NurbsCurve>, tolerance?: number | null);
+  /** Edges `edges` of `solid` laid end to end into one chain, each edge's exact curve over its range. */
+  static fromEdges(solid: Solid, edges: Iterable<Edge | number>, tolerance?: number | null): CompositeCurve;
+  close(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
+  /** How many pieces. */
+  readonly count: number;
+  /** The pieces in chain order, each running the way the chain does (owned). */
+  readonly pieces: NurbsCurve[];
+  /** The range piece `i` occupies in the chain's parameter. */
+  pieceRange(i: number): [number, number];
+  /** `[0, total]`. */
+  readonly domain: [number, number];
+  /** The chain's end comes back to its start. */
+  readonly isClosed: boolean;
+  /** The point at the chain's parameter `t` (clamped to the domain). */
+  point(t: number): number[];
+  /** `[C, C', C'', ...]` at `t` up to `order` (at most 8). */
+  derivatives(t: number, order?: number): number[][];
+  /** The chain's length, to the relative `accuracy` (0: the default). */
+  length(accuracy?: number): Length;
+  /** The nearest point of the chain to `p`. */
+  closestPoint(p: Point3): CompositeFoot;
+  /** The chain joined into one curve (C0 at the joints, exact). */
+  toNurbs(): NurbsCurve;
+  /** The chain projected onto faces of `solid`: along a direction, from an eye, or along the faces' normals. */
+  projected(solid: Solid, options?: ProjectionOptions): ProjectedCurve[];
 }
 /** A curve's bending at a parameter (`NurbsCurve.curvature`). Frozen. */
 export class Curvature {
@@ -2694,7 +3912,70 @@ export class Curvature {
 /** A side of a sheet's face: a boundary isocurve of its NURBS surface. */
 export type SheetSide = 'u0' | 'u1' | 'v0' | 'v1';
 export type SweepFrame = 'rmf' | 'fixed';
+/** A law along a sweep, `s` the fraction of the rail's length. */
+export type SweepLaw =
+  | { law: 'constant'; value: number }
+  | { law: 'linear' | 's'; start: number; end: number }
+  | { law: 'interpolated'; values: Iterable<[number, number]>; smooth?: boolean };
+/** `Solid.sweepAlong`'s trihedron. */
+export type SweepAlongFrame = 'corrected_frenet' | 'frenet' | 'fixed' | 'binormal' | 'spine' | 'guide';
+/** `Solid.pipeAlong`'s options (every field optional). */
+export interface PipeAlongOptions {
+  section?: 'circle' | 'square' | 'triangle';
+  caps?: 'flat' | 'none';
+  frame?: Exclude<SweepAlongFrame, 'spine' | 'guide'>;
+  up?: Point3 | null;
+  /** Radians by the rail's end, or a law. */
+  twist?: number | SweepLaw | null;
+  /** The end's scale, or a law. */
+  scale?: number | SweepLaw | null;
+  /** Radians the rim leans out (instead of `scale`). */
+  taper?: number | null;
+}
+/** `Solid.varsweep`'s options (every field optional). */
+export interface VarsweepOptions {
+  frame?: 'corrected_frenet' | 'frenet' | 'fixed' | 'binormal';
+  up?: Point3 | null;
+  xAxis?: Point3 | null;
+  /** Sketch point ids, one per guide. */
+  guidePoints?: string[] | null;
+  /** 2 to 2048. */
+  stations?: number | null;
+  solid?: boolean | null;
+}
+/** `Solid.sweepAlong`'s options (every field optional). */
+export interface SweepAlongOptions {
+  frame?: SweepAlongFrame;
+  up?: Point3 | null;
+  curvilinear?: boolean | null;
+  guideScaling?: 'none' | 'scale' | 'stretch' | null;
+  twist?: number | SweepLaw | null;
+  scale?: number | SweepLaw | null;
+  taper?: number | null;
+  blend?: 'linear' | 'smooth';
+  solid?: boolean | null;
+}
+/** A loft end: `'free'`, `'normal'`, or a condition with its figures. */
+export type LoftEnd = 'free' | 'normal' | {
+  condition: 'free' | 'normal' | 'direction' | 'point';
+  weight?: number;
+  direction?: Point3;
+  point?: Point3;
+  tangent?: boolean;
+  axis?: Point3;
+};
+/** `Solid.loftAlong`'s options (every field optional). */
+export interface LoftAlongOptions {
+  /** 1..7, default 3. */
+  degree?: number;
+  closed?: boolean;
+  start?: LoftEnd;
+  end?: LoftEnd;
+  solid?: boolean | null;
+}
 export type TrimKeep = 'outside' | 'inside' | 'left' | 'right';
+/** Which side of a trimming sheet's faces a sheet trim keeps: in front (where their normals point) or behind. */
+export type SheetTrimKeep = 'front' | 'back';
 /** One side of an N-sided patch's hole: a curve (met at G0), `[sheet, side, level?]` or an object. */
 export type PatchBoundary = NurbsCurve | [Solid, SheetSide] | [Solid, SheetSide, number]
   | { sheet: Solid; side: SheetSide; level?: number; face?: number; range?: [number, number] };
@@ -2756,6 +4037,17 @@ export class DraftPoint {
 /** What a face's draft is (`FaceDraft.kind`). */
 export type DraftKind = 'positive' | 'negative' | 'vertical' | 'mixed' | 'undercut';
 /** One face's draft over a body (`Solid.draftAnalysis`): angles in radians, areas the measuring mesh's. Frozen. */
+/** `Solid.evolved`'s corner joins: mitred, or rounded where the offset pulls corners apart. */
+export type EvolvedJoin = 'sharp' | 'round';
+/** One branch of `Profile.medialAxis`: its points end to end with their radii, a cubic spline through them and its error; `closed` for a branch closing on itself. Frozen. */
+export class MedialBranch {
+  private constructor();
+  readonly points: readonly (readonly [number, number])[];
+  readonly radii: readonly number[];
+  readonly curve: Profile;
+  readonly error: number;
+  readonly closed: boolean;
+}
 export class FaceDraft {
   private constructor();
   readonly face: number;
@@ -2774,6 +4066,16 @@ export type SheetRelief = 'none' | 'rectangular' | 'round' | 'tear';
 export type SheetCorner = 'none' | 'square' | 'round' | 'tear';
 /** A hem's kind (`Solid.sheetHem`). */
 export type HemKind = 'flat' | 'open' | 'rolled' | 'teardrop' | 'rope' | 'double';
+/** What a jog's offset measures (`Solid.sheetJog`): face to face, the clear gap, outside to outside. */
+export type JogDimension = 'faces' | 'inside' | 'overall';
+/** How closed corners meet (`Solid.sheetCloseCorners`). */
+export type SheetClosure = 'butt' | 'overlap' | 'underlap';
+/** How a flat's convex corners are broken (`FlatPattern.trim`). */
+export type CornerBreak = 'none' | 'fillet' | 'chamfer';
+/** A formed feature's kind: `Solid.sheetForm`'s five tools, then `Solid.sheetGusset`'s and `Solid.sheetPunch`'s forms. */
+export type FormKind = 'louvre' | 'dimple' | 'emboss' | 'lance' | 'rib' | 'gusset' | 'punch';
+/** The formed features' kinds, in their C codes' order (`Solid.sheetForm` takes the first five). */
+export const FORM_KINDS: readonly ['louvre', 'dimple', 'emboss', 'lance', 'rib', 'gusset', 'punch'];
 /** `Solid.filletRule`'s rule: the convex and concave edges, the concave ones only, the convex ones only. */
 export type EdgeRule = 'all' | 'concave' | 'convex';
 
@@ -2789,10 +4091,40 @@ export interface SheetRuleOptions {
   corner?: SheetCorner;
   cornerSize?: number;
   miterGap?: number;
+  /** Where set, `Solid.flatPattern` lays each bend at the table's value instead of `kFactor`; null by default. */
+  bendTable?: BendTable | null;
+}
+/** A bend table's and a bend override's kind. */
+export type BendKind = 'allowance' | 'deduction' | 'k_factor';
+/** The bend kinds, in their C codes' order. */
+export const BEND_KINDS: readonly ['allowance', 'deduction', 'k_factor'];
+/** One bend's own value for `Solid.flatPattern`: `face` either of the bend's faces (`BendInfo.aFace`/`bFace`). */
+export type BendOverride = readonly [face: number, kind: BendKind, value: number];
+/** A bend table (CSV or JSON text): a bend's allowance, deduction or K-factor by thickness, inner radius and angle; throws `bend_table_kind: ...` for text that does not read. Frozen. */
+export class BendTable {
+  constructor(text: string);
+  readonly text: string;
+  readonly kind: BendKind;
+  /** A table of `kind` from `[thickness, radius, angle (radians), value]` rows. */
+  static fromRows(kind: BendKind, rows: Iterable<readonly [number, number, number, number]>): BendTable;
+  /** `[allowance, deduction, kFactor]` for a bend turned `angle` (radians) at inner `radius` in sheet `thickness` thick; throws `bend_table_lookup: ...` past the table. */
+  lookup(thickness: number, radius: number, angle: number): [number, number, number];
+}
+/** A material's gauge table: a built-in material (`'steel'`, `'stainless'`, `'aluminium'`) or CSV/JSON text; throws `gauge_count: ...` for one that does not read. Frozen. */
+export class GaugeTable {
+  constructor(table: string);
+  readonly table: string;
+  /** The gauges, in the table's order. */
+  readonly names: readonly string[];
+  /** The rule for gauge `gauge` (`'16'`, `'16ga'`, `'16 gauge'`), then `changes`; throws `gauge_rule: ...`. */
+  rule(gauge: string, changes?: SheetRuleOptions): SheetRule;
 }
 /** How a sheet-metal part is made: its `thickness`, bends and reliefs. Frozen. */
 export class SheetRule {
   constructor(thickness: number, options?: SheetRuleOptions);
+  /** The rule for gauge `gauge` of `table` (`GaugeTable(table).rule(gauge, changes)`); throws `gauge_count: ...` / `gauge_rule: ...`. */
+  static gauge(table: string, gauge: string, changes?: SheetRuleOptions): SheetRule;
+  readonly bendTable: BendTable | null;
   readonly thickness: number;
   readonly bendRadius: number | null;
   readonly kFactor: number;
@@ -2833,6 +4165,14 @@ export class FlatBend {
   readonly allowance: number;
   readonly deduction: number;
 }
+/** A formed feature of a flat pattern: its `kind`, `centre` and footprint `outline` (a closed ring of `[x, y]` points) in the flat's plane; `lanced` where the press cuts the sheet. Frozen. */
+export class FlatForm {
+  private constructor();
+  readonly kind: FormKind;
+  readonly centre: [number, number];
+  readonly outline: [number, number][];
+  readonly lanced: boolean;
+}
 /** A bend to fold (`Solid.foldFlat`): its `line` across the flat, the signed `angle` (> 0 up), inner `radius` and `kFactor`. Frozen. */
 export class Bend {
   constructor(line: [Point2, Point2], angle: number, radius: number, kFactor: number);
@@ -2848,10 +4188,16 @@ export class FlatPattern {
   readonly frame: number[];
   readonly bends: FlatBend[];
   readonly foldBends: Bend[];
+  /** The formed features' footprints. */
+  readonly forms: FlatForm[];
   /** The flat body, a new solid. */
   readonly body: Solid;
   /** The flat's outline in the frame's plane, a new profile. */
   readonly profile: Profile;
+  /** The flat trimmed for the blank, a new flat pattern: corner reliefs where two bend zones end, convex corners broken; throws `flat_pattern_trim: ...`. */
+  trim(relief?: SheetCorner, reliefSize?: number, cornerBreak?: CornerBreak, breakSize?: number, tolerance?: number | null): FlatPattern;
+  /** The flat blank with formed features left standing, a new solid: `forms` indices into `forms` (null: every form but the gussets); throws `flat_pattern_formed_body: ...`. */
+  formedBody(forms?: Iterable<number> | null, tolerance?: number | null): Solid;
   /** The flat pattern alone as DXF R2000 text in `units`. */
   dxf(units?: keyof typeof PAGE_UNITS, extents?: boolean, table?: boolean, labels?: boolean, notes?: boolean, dimensions?: boolean,
     folded?: boolean): string;
@@ -2890,6 +4236,277 @@ export class Squished {
   readonly curves: NurbsCurve[][];
   readonly points: (number[] | null)[];
 }
+/** A section kind (`Profile.sectionCustom`, `Section.kind`), in `CADACLYSM_BLACKSMITH_SECTION_*` code order. */
+export type SectionKind = 'square_tube' | 'rect_tube' | 'round_tube' | 'angle' | 'channel' | 'i_beam';
+/** The profile's point laid on a weldment member's line (`Weldment.add`). */
+export type WeldAnchor = 'origin' | 'centre' | 'bottom_left' | 'bottom' | 'bottom_right' | 'left' | 'right' | 'top_left' | 'top' | 'top_right' | 'centroid';
+/** How two members of one weldment group meeting end to end are trimmed (`Weldment.add`). */
+export type WeldCorner = 'miter' | 'butt' | 'square';
+/** How a joint is trimmed (`Weldment.trim`). */
+export type WeldTrim = 'miter' | 'butt' | 'trim_to_member' | 'square';
+/** `Profile.sectionCustom`'s kinds, in their C code order. */
+export const SECTION_KINDS: readonly SectionKind[];
+/** `Weldment.add`'s anchors by name: their C codes. */
+export const WELD_ANCHORS: Readonly<Record<WeldAnchor, number>>;
+/** `Weldment.add`'s group corners by name: their C codes. */
+export const WELD_CORNERS: Readonly<Record<WeldCorner, number>>;
+/** `Weldment.trim`'s joint trims by name: their C codes. */
+export const WELD_TRIMS: Readonly<Record<WeldTrim, number>>;
+/** One row of the section table (`section`): depth `h`, width `b`, wall or web `t`, flange `tf`, root radius `r1`, toe or outer radius `r2`. Frozen. */
+export class Section {
+  private constructor();
+  readonly designation: string;
+  readonly kind: SectionKind;
+  readonly h: number;
+  readonly b: number;
+  readonly t: number;
+  readonly tf: number;
+  readonly r1: number;
+  readonly r2: number;
+}
+/** The section table's designations, in table order (`SHS`, `RHS`, `CHS`, `L`, `UPE`, `IPE`). */
+export function sectionNames(): string[];
+/** The table's section `designation` (matched ignoring case and spaces) as its dimensions; throws `section_dimensions: ...` for a name not in the table. */
+export function section(designation: string): Section;
+/** One structure member (`Weldment.members`): its line, `frame` (twelve numbers, z along the member), stock `length`, end cut `angles` (radians from square), `group` and the member each end stops on (`restsOn`, null for none). Frozen. */
+export class Member {
+  private constructor();
+  readonly start: number[];
+  readonly end: number[];
+  readonly frame: number[];
+  readonly length: number;
+  readonly angles: readonly [number, number];
+  readonly group: number;
+  readonly restsOn: readonly [number | null, number | null];
+}
+/** `Weldment.add`'s options. */
+export interface WeldmentAddOptions {
+  /** The profile's point laid on the line; `'centre'` by default. */
+  anchor?: WeldAnchor;
+  /** The profile moved by `[x, y]` after it is anchored, turned and mirrored. */
+  offset?: Point2;
+  /** Radians the profile is turned. */
+  rotation?: number;
+  /** Mirror the profile about its y axis. */
+  mirror?: boolean;
+  /** Where the profile's y points; null (the default) +Z. */
+  up?: Point3 | null;
+  /** How the group's members meeting end to end are trimmed; `'miter'` by default. */
+  corner?: WeldCorner;
+}
+/** A weld bead and its length (`Weldment.weld`, `Solid.weldBead`). */
+export interface WeldBead {
+  readonly bead: Solid;
+  readonly length: number;
+}
+/** A frame of structure members: profiles swept along lines in groups, their joints, end caps, gussets and joint welds. `close()` frees its handle. */
+export class Weldment {
+  /** `tolerance`: how near two line ends must be to meet (null: 1e-6 of the lines' extent). */
+  constructor(tolerance?: number | null);
+  /** A group of members, `profile` swept along each `[start, end]` line; returns the first new member's index; throws `weldment_add: ...`. */
+  add(profile: Profile, lines: Iterable<[Point3, Point3] | Iterable<Point3>>, options?: WeldmentAddOptions): number;
+  /** The joint where members `a` and `b` meet, cut as `kind` (`'butt'` by default); throws `weldment_trim: ...`. */
+  trim(a: number, b: number, kind?: WeldTrim): this;
+  /** How many members. */
+  readonly count: number;
+  /** Member `i`'s solid; throws `weldment_member: ...`. */
+  member(i: number): Solid;
+  /** Member `i`'s line, frame, length, end angles, group and rests. */
+  info(i: number): Member;
+  /** Every member's `info`, in order. */
+  members(): Member[];
+  /** Every member's solid, in order. */
+  solids(): Solid[];
+  /** A plate of `thickness` closing member `member`'s end `end` (0 start, 1 end), inset `offset`, inside the bore if `inward`; throws `weldment_end_cap: ...`. */
+  endCap(member: number, end: number, thickness: number, offset?: number, inward?: boolean): Solid;
+  /** A triangular plate in the corner of members `a` and `b`, legs `legA` and `legB`, its inner corner chamfered `chamfer`, moved `offset` off their plane; throws `weldment_gusset: ...`. */
+  gusset(a: number, b: number, legA: number, legB: number, thickness: number, chamfer?: number, offset?: number): Solid;
+  /** The fillet weld of leg `size` all round member `b`'s end where it stops on member `a`; throws `weldment_weld: ...`. */
+  weld(a: number, b: number, size: number): WeldBead;
+  close(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
+}
+/** One line of a cut list: the identical `bodies`, their `tag`, the stock `length`, the end cut `angles` (`[low, high]`, radians from square) and one body's `volume`. Frozen. */
+export class CutGroup {
+  private constructor();
+  readonly bodies: readonly number[];
+  readonly tag: string;
+  readonly length: number;
+  readonly angles: readonly [number, number];
+  readonly volume: number;
+}
+/** Bodies grouped where they are the same body up to a rigid motion, and the list as CSV (`item,quantity,tag,length,angle1,angle2,volume,bodies`). Frozen. */
+export class CutList {
+  private constructor();
+  readonly groups: readonly CutGroup[];
+  readonly csv: string;
+}
+/** `solids` grouped into identical bodies (mirror images apart), `tags` one per solid (null: none); throws `cut_list: ...`. */
+export function cutList(solids: Iterable<Solid>, tags?: Iterable<string> | null, tolerance?: number | null): CutList;
+/** An exploded view step's kind (`Assembly.explodeStep`). */
+export type ExplodeKind = 'translate' | 'rotate' | 'radial';
+/** A joint `inferJoints` proposes: its `kind` (a name `Assembly.pair` takes), contact `frame` (twelve numbers), `score` in (0, 1], one-line `reason`, and the faces and edge-table edges of each solid it rests on (null: none). Frozen. */
+export class JointCandidate {
+  private constructor();
+  readonly kind: string;
+  readonly frame: readonly number[];
+  readonly score: number;
+  readonly reason: string;
+  readonly faceA: number | null;
+  readonly faceB: number | null;
+  readonly edgeA: number | null;
+  readonly edgeB: number | null;
+}
+/** A face or edge-table edge to keep `inferJoints`' candidates to: a face index, `['face', i]` or `['edge', i]`. */
+export type JointPick = number | ['face' | 'edge', number];
+/** `inferJoints`' options. */
+export interface InferJointsOptions {
+  /** Where `a` is placed (null: where it is). */
+  frameA?: FrameLike | null;
+  /** Where `b` is placed (null: where it is). */
+  frameB?: FrameLike | null;
+  /** Keep the candidates resting on this face or edge of `a`. */
+  pickA?: JointPick | null;
+  /** Keep the candidates resting on this face or edge of `b`. */
+  pickB?: JointPick | null;
+  /** null: the inputs' effective tolerance. */
+  tolerance?: number | null;
+}
+/** The joints `a` and `b` suggest, best first (empty where nothing fits); throws `infer_joints: ...`. */
+export function inferJoints(a: Solid, b: Solid, options?: InferJointsOptions): JointCandidate[];
+/** A structure system corner's trim rule (`StructureSystem.setCorner`). */
+export type StructureRule = 'open' | 'miter' | 'butt' | 'square' | 'end_cap';
+/** Which of a member is at a corner. */
+export type StructurePlace = 'start' | 'end' | 'through';
+/** How a structure member's path was given. */
+export type StructureSource = 'points' | 'planes' | 'edge' | 'sketch_line';
+/** `StructureSystem.setCorner`'s rules by name: their C codes. */
+export const STRUCTURE_RULES: Readonly<Record<StructureRule, number>>;
+/** A corner member's places, in their C code order. */
+export const STRUCTURE_PLACES: readonly StructurePlace[];
+/** A member's sources, in their C code order. */
+export const STRUCTURE_SOURCES: readonly StructureSource[];
+/** A plane as `[point, normal]` or six numbers. */
+export type PlaneLike = [Point3, Point3] | ArrayLike<number>;
+/** How a structure member is laid (`StructureSystem.addPoints` and its siblings). */
+export interface StructureMemberOptions {
+  /** The profile's point laid on the line; `'centre'` by default. */
+  anchor?: WeldAnchor;
+  /** The profile moved by `[x, y]` after it is anchored, turned and mirrored. */
+  offset?: Point2;
+  /** Radians the profile is turned. */
+  rotation?: number;
+  /** Mirror the profile about its y axis. */
+  mirror?: boolean;
+  /** Where the profile's y points; null (the default) +Z. */
+  up?: Point3 | null;
+  /** The member's cut-list tag; null (the default) none. */
+  tag?: string | null;
+}
+/** `StructureSystem.setCorner`'s options. */
+export interface StructureCornerOptions {
+  /** The member on top of a butt; null (the default) none. */
+  top?: number | null;
+  /** An end cap's plate thickness. */
+  thickness?: number;
+  /** An end cap's inset. */
+  offset?: number;
+  /** An end cap set into the bore. */
+  inward?: boolean;
+}
+/** An end cap at a structure corner. */
+export interface StructureCap {
+  readonly thickness: number;
+  readonly offset: number;
+  readonly inward: boolean;
+}
+/** One row of a structure system's corner table: its `point`, its `members` as `[member, place]` pairs, its `rule`, the member on `top` of a butt (null otherwise) and an end cap's `cap` (null otherwise). Frozen. */
+export class StructureCorner {
+  private constructor();
+  readonly point: readonly number[];
+  readonly members: readonly (readonly [number, StructurePlace])[];
+  readonly rule: StructureRule;
+  readonly top: number | null;
+  readonly cap: StructureCap | null;
+}
+/** A structure system: straight members laid four ways and a corner table of trim rules found where their ends meet; the bodies give a cut list. `close()` frees its handle. */
+export class StructureSystem {
+  /** `tolerance`: how near two member ends must be to meet (null: 1e-6 of the lines' extent). */
+  constructor(tolerance?: number | null);
+  /** A member from `start` to `end`; returns its index; throws `structure_add_points: ...`. */
+  addPoints(profile: Profile, start: Point3, end: Point3, options?: StructureMemberOptions): number;
+  /** A member where planes `a` and `b` meet, from plane `start` to plane `end`; throws `structure_add_planes: ...`. */
+  addPlanes(profile: Profile, a: PlaneLike, b: PlaneLike, start: PlaneLike, end: PlaneLike, options?: StructureMemberOptions): number;
+  /** A member along `solid`'s straight edge `edge`; throws `structure_add_edge: ...`. */
+  addEdge(profile: Profile, solid: Solid, edge: Edge | number, options?: StructureMemberOptions): number;
+  /** A member along `sketch`'s line entity `line`, the sketch laid in space by `frame`; throws `structure_add_sketch_line: ...`. */
+  addSketchLine(profile: Profile, sketch: Sketch, line: number, frame: FrameLike, options?: StructureMemberOptions): number;
+  /** How many members. */
+  readonly count: number;
+  /** Member `i`'s solid; throws `structure_member: ...`. */
+  member(i: number): Solid;
+  /** Member `i`'s line, frame, length, end angles, group (its own index) and rests. */
+  info(i: number): Member;
+  /** Every member's `info`, in order. */
+  members(): Member[];
+  /** Member `i`'s cut-list tag (`''` for none). */
+  tag(i: number): string;
+  /** How member `i`'s path was given. */
+  source(i: number): StructureSource;
+  /** Corner `i`'s record. */
+  corner(i: number): StructureCorner;
+  /** The corner table, in order. */
+  corners(): StructureCorner[];
+  /** Corner `i`'s rule (rebuilds); throws `structure_set_corner: ...` for a rule that does not fit the corner. */
+  setCorner(i: number, rule: StructureRule, options?: StructureCornerOptions): this;
+  /** Every body: the members, then the end caps in corner order. */
+  bodies(): Solid[];
+  /** The bodies' cut list, members tagged with their tags and end caps `'end cap'`. */
+  cutList(tolerance?: number | null): CutList;
+  close(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
+}
+/** One placed copy of a nesting: `transform` `[a, b, c, d, e, f]` takes the part's `(x, y)` to `(a x + b y + c, d x + e y + f)` on its sheet. Frozen. */
+export class NestPlacement {
+  private constructor();
+  readonly part: number;
+  readonly copy: number;
+  readonly sheet: number;
+  readonly angle: number;
+  readonly transform: readonly number[];
+}
+/** A nesting's answer: placements in placing order, the unplaced `[part, copy]` pairs, the sheets used and their utilisation. Frozen. */
+export class Nest {
+  private constructor();
+  readonly placements: readonly NestPlacement[];
+  readonly unplaced: readonly (readonly [number, number])[];
+  readonly sheets: number;
+  readonly sheetUtilisation: readonly number[];
+  readonly utilisation: number;
+}
+/** `nest`'s options. */
+export interface NestOptions {
+  /** Copies of each profile; null (the default) one each. */
+  quantities?: Iterable<number> | null;
+  /** Higher placed first; null (the default) 0 each. */
+  priorities?: Iterable<number> | null;
+  /** At most this many sheets; 0 (the default) as many as needed. */
+  maxSheets?: number;
+  /** The least gap between parts. */
+  spacing?: number;
+  /** The least gap to the sheet's edges. */
+  margin?: number;
+  /** Equal turning steps; 4 (the default) every 90 degrees, 1 none. */
+  rotations?: number;
+  /** The grid cell; null (the default) the larger sheet side / 400. */
+  resolution?: number | null;
+  /** The chord tolerance for curved sides; null (the default) resolution / 10. */
+  tolerance?: number | null;
+}
+/** 2D true-shape nesting of closed `profiles` (holes kept) onto `sheetWidth` x `sheetHeight` sheets; deterministic; throws `nest: ...`. */
+export function nest(profiles: Iterable<Profile>, sheetWidth: number, sheetHeight: number, options?: NestOptions): Nest;
 /** Where a point lies against a face. */
 export type FaceRelation = 'inside' | 'boundary' | 'off';
 /** How an edge's two faces meet. */
@@ -3051,6 +4668,70 @@ export class PatchReport {
   readonly boundary: Continuity;
   readonly internal: Continuity;
   readonly cornerAngle: number;
+  /** The largest distance from the guides to the patch (`Solid.nSidedPatchGuided`); 0 for a patch with none. */
+  readonly guides: number;
+}
+/** A face a matched loft's end or network's side meets: `[solid, face]` (G1), `[solid, face, level]` (0, 1 or 2) or an object (`weight` how fast the sheet leaves the face, 1 by default). */
+export type FaceMatch = [Solid, number] | [Solid, number, number] | { solid: Solid; face?: number; level?: number; weight?: number };
+/** A face's bending at one point (`Solid.faceCurvatureAt`), signed about its outward normal. Frozen. */
+export class FaceCurvature {
+  private constructor();
+  readonly point: number[];
+  readonly uv: number[];
+  readonly normal: number[];
+  readonly max: number;
+  readonly min: number;
+  readonly maxDirection: number[];
+  readonly minDirection: number[];
+  readonly gaussian: number;
+  readonly mean: number;
+}
+/** The least and greatest of one figure over a face, and where each is. Frozen. */
+export class ValueRange {
+  private constructor();
+  readonly min: number;
+  readonly max: number;
+  readonly minAt: number[];
+  readonly maxAt: number[];
+}
+/** A face's curvature over all of it (`Solid.faceCurvatureMap`). Frozen. */
+export class FaceCurvatureMap {
+  private constructor();
+  readonly samples: number;
+  readonly gaussian: ValueRange;
+  readonly mean: ValueRange;
+  readonly max: ValueRange;
+  readonly min: ValueRange;
+  readonly radius: number;
+  readonly radiusAt: number[];
+}
+/** A face's slope against a direction (`Solid.faceSlope`), radians. Frozen. */
+export class FaceSlope {
+  private constructor();
+  readonly samples: number;
+  readonly angle: ValueRange;
+}
+/** How far points or another face stand off a face (`Solid.pointsDeviation`, `Solid.facesDeviation`). Frozen. */
+export class FaceDeviation {
+  private constructor();
+  readonly count: number;
+  readonly within: number;
+  readonly max: number;
+  readonly maxAt: number[];
+  readonly mean: number;
+  readonly rms: number;
+  readonly low: number;
+  readonly high: number;
+  readonly angle: number;
+  readonly angleAt: number[];
+}
+/** A face's tangent plane at a point of one of its edges (`Solid.faceTangentPlaneAtEdge`). Frozen. */
+export class EdgeTangentPlane {
+  private constructor();
+  readonly point: number[];
+  readonly normal: number[];
+  readonly tangent: number[];
+  readonly inward: number[];
 }
 /** What `Solid.joinSheets` did. Frozen. */
 export class JoinReport {
@@ -3092,7 +4773,7 @@ export interface HoleOptions {
   extent?: HoleExtent;
   depth?: number | null;
   tipAngle?: number;
-  face?: number | null;
+  face?: FaceQuery | null;
   head?: HoleHead | null;
   headDiameter?: number;
   headDepth?: number;
@@ -3112,12 +4793,14 @@ export interface CosmeticThreadOptions {
   offset?: number;
   reverse?: boolean;
   leftHanded?: boolean;
+  /** Threads side by side, a pitch apart (1 to 255; 1 by default). */
+  starts?: number;
   tolerance?: number | null;
 }
-/** `Solid.thread`'s options; `angle` the included flank angle, radians (60 degrees by default). */
-export interface ThreadOptions extends CosmeticThreadOptions { angle?: number }
+/** `Solid.thread`'s options; `angle` the included flank angle, radians (null: the size's, 60 degrees, a BSPT row's 55). */
+export interface ThreadOptions extends CosmeticThreadOptions { angle?: number | null }
 /** A thread size table row's family. */
-export type ThreadFamily = 'iso_metric_coarse' | 'iso_metric_fine' | 'unc' | 'unf';
+export type ThreadFamily = 'iso_metric_coarse' | 'iso_metric_fine' | 'unc' | 'unf' | 'npt' | 'bspt';
 /** One row of the thread size table; millimetres. Frozen. */
 export class ThreadSize {
   private constructor();
@@ -3155,6 +4838,77 @@ export class ThreadRecord {
   readonly internal: boolean;
   readonly leftHanded: boolean;
   readonly reverse: boolean;
+  /** Threads side by side (1 for an ordinary thread). */
+  readonly starts: number;
+  /** The radius grown per unit along the span (0: parallel). */
+  readonly taper: number;
+}
+/** A wrap's mapping: `anchor` (length-true), or `plane` and `direction` (projected); an anchor and a plane together are refused. */
+export interface WrapOptions {
+  anchor?: Point3 | null;
+  plane?: FrameLike | null;
+  direction?: Point3 | null;
+  tolerance?: number | null;
+}
+/** `Solid.emboss`'s options: `draft` the walls' lean, radians (0 to 60 degrees). */
+export interface EmbossOptions extends WrapOptions { draft?: number }
+/** `Solid.indent`'s options: `direction` null presses from the tool's centre to the body's. */
+export interface IndentOptions { direction?: Point3 | null; tolerance?: number | null }
+/** `Solid.holeStack`'s options, as `hole`'s (`tipAngle` 118 degrees by default). */
+export interface HoleStackOptions {
+  direction?: Point3 | null;
+  extent?: HoleExtent;
+  depth?: number | null;
+  face?: FaceQuery | null;
+  tipAngle?: number;
+  tolerance?: number | null;
+}
+/** A wrap's map: exact (planes, cylinders, cones), developed, projected, or a best fit. */
+export type WrapKind = 'exact' | 'developed' | 'projected' | 'best_fit';
+/** What a wrap did. Frozen. */
+export class WrapReport {
+  protected constructor();
+  readonly kind: WrapKind;
+  readonly deviation: number;
+  /** min, max, mean (1 where exact). */
+  readonly stretch: readonly [number, number, number];
+}
+/** What `Solid.emboss` did. Frozen. */
+export class EmbossReport extends WrapReport {
+  private constructor();
+  readonly facesAdded: number;
+}
+/** What `Solid.indent` did. Frozen. */
+export class IndentReport {
+  private constructor();
+  readonly bulges: number;
+  readonly dropped: number;
+  readonly direction: readonly [number, number, number];
+}
+/** What `Solid.holeStack` did. Frozen. */
+export class StackReport {
+  private constructor();
+  readonly holes: number;
+  readonly facesAdded: number;
+  /** Each hole's far face along its axis, one a point. */
+  readonly exits: readonly number[];
+}
+/** `HoleElement.tapped`'s options. */
+export interface TappedOptions {
+  diameter?: number;
+  threadLength?: number | null;
+  leftHanded?: boolean;
+  starts?: number;
+  modelled?: boolean;
+}
+/** One element of `Solid.holeStack`'s near or far stack. Frozen. */
+export class HoleElement {
+  constructor(numbers: ArrayLike<number>);
+  readonly numbers: readonly number[];
+  static bore(diameter: number, depth?: number | null): HoleElement;
+  static countersink(diameter: number, angle?: number): HoleElement;
+  static taper(diameter: number, angle: number, depth: number): HoleElement;
+  static tapped(size: string | ThreadSize, depth?: number | null, options?: TappedOptions): HoleElement;
 }
 /** The whole thread size table. */
 export function threadSizes(): ThreadSize[];
@@ -3173,6 +4927,388 @@ export class PatternReport {
   readonly booleans: number;
   readonly missed: number;
 }
+/** How `Solid.deleteFaces` closes the gap. */
+export type DeleteMode = 'heal' | 'patch' | 'open';
+/** A kind of feature `Solid.detectFeatures` and `Solid.removeFeatures` look for. */
+export type FeatureKind = 'hole' | 'round' | 'chamfer' | 'boss' | 'pocket';
+/** One feature `Solid.detectFeatures` found. Frozen. */
+export class DetectedFeature {
+  private constructor();
+  readonly kind: FeatureKind;
+  /** Its face indices, ascending. */
+  readonly faces: readonly number[];
+  readonly size: number;
+}
+/** `Solid.dome`'s shape. */
+export type DomeShape = 'spherical' | 'elliptical';
+/** `Solid.filletShaped`'s cross-section. */
+export type FilletShape = 'circular' | 'conic' | 'curvature';
+/** `Solid.fillPattern`'s grid. */
+export type FillLayout = 'square' | 'hexagonal' | 'circular';
+/** `Solid.fillPattern`'s options: the grid (`'square'` by default) through `origin` (null: the face's boundary centroid) turned `angle` radians, kept `margin` clear of the edges. */
+export interface FillPatternOptions { layout?: FillLayout; margin?: number; angle?: number; origin?: Point3 | null; tolerance?: number | null }
+/** What `Solid.fillPattern` did. Frozen. */
+export class FillReport {
+  private constructor();
+  readonly instances: number;
+  readonly skipped: number;
+  readonly booleans: number;
+  readonly missed: number;
+}
+/** A body's role in a hole series. */
+export type SeriesRole = 'missed' | 'start' | 'middle' | 'end';
+/** `holeSeries`' options; angles in radians (`headAngle` 90 degrees, `tipAngle` 118 by default), `endDepth` null for through. */
+export interface HoleSeriesOptions {
+  head?: HoleHead | null;
+  headDiameter?: number;
+  headDepth?: number;
+  headAngle?: number;
+  endDepth?: number | null;
+  tipAngle?: number;
+  tolerance?: number | null;
+}
+/** What `holeSeries` did: the bodies in the order given, each one's role and entry distance (NaN for a body missed). Frozen. */
+export class HoleSeriesResult {
+  private constructor();
+  readonly bodies: readonly Solid[];
+  readonly roles: readonly SeriesRole[];
+  readonly entries: readonly number[];
+}
+/** The bodies drilled along one axis by one hole series (SOLIDWORKS' hole series): start (with the head), middles, end (through or blind). */
+export function holeSeries(bodies: Iterable<Solid>, point: Point3, direction: Point3, startDiameter: number, middleDiameter: number, endDiameter: number, options?: HoleSeriesOptions): HoleSeriesResult;
+/** A point of `Solid.pointCloud`, with its face's outward unit normal. Frozen. */
+export class CloudPoint {
+  private constructor();
+  readonly point: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly face: number;
+}
+/** A row of `Solid.edgeDeviations`: the worst deviation of edge `edge` from face `face`, the curve's parameter there and the pcurve's (NaN: no pcurve). Frozen. */
+export class EdgeDeviation {
+  private constructor();
+  readonly edge: number;
+  readonly face: number;
+  readonly deviation: number;
+  readonly parameter: number;
+  readonly pcurveParameter: number;
+}
+/** A patch of `Solid.midSurface`'s sheet: its face of the sheet, the body face `source` offset to make it, the `partner` face across the wall, the wall `thickness` and the patch's `area`. Frozen. */
+export class MidPatch {
+  private constructor();
+  readonly face: number;
+  readonly source: number;
+  readonly partner: number;
+  readonly thickness: number;
+  readonly area: number;
+}
+/** What `Solid.midSurface` made of a thin body: the `sheet`, one `MidPatch` per face of it, and the body faces it could not match (`unmatched`). Frozen. */
+export class MidSurface {
+  private constructor();
+  readonly sheet: Solid;
+  readonly patches: readonly MidPatch[];
+  readonly unmatched: readonly number[];
+}
+/** Two free edges running along one another (`contiguousEdges`): each edge's body, edge and face, the widest `gap`, the shared stretch's length (`overlap`), and `full` where each lies along the whole of the other. Frozen. */
+export class ContiguousPair {
+  private constructor();
+  readonly bodyA: number;
+  readonly edgeA: number;
+  readonly faceA: number;
+  readonly bodyB: number;
+  readonly edgeB: number;
+  readonly faceB: number;
+  readonly gap: number;
+  readonly overlap: number;
+  readonly full: boolean;
+}
+/** The free edges of `solids` that run along one another within `tolerance` (OCCT's BRepOffsetAPI_FindContigousEdges), whole pairs first; nothing is changed. */
+export function contiguousEdges(solids: Iterable<Solid>, tolerance?: number | null): ContiguousPair[];
+/** One place two curves meet (`NurbsCurve.curveHits`): a point or an overlap (`a0..a1` on the curve asked along `b0..b1` on the other), `touch` where tangent. Frozen. */
+export class CurveCurveHit {
+  private constructor();
+  readonly overlap: boolean;
+  readonly touch: boolean;
+  readonly a0: number;
+  readonly a1: number;
+  readonly b0: number;
+  readonly b1: number;
+  readonly pointA0: readonly [number, number, number];
+  readonly pointA1: readonly [number, number, number];
+  readonly pointB0: readonly [number, number, number];
+  readonly pointB1: readonly [number, number, number];
+  readonly distance: number;
+}
+/** How far apart two curves run (`NurbsCurve.deviation`): the largest distance and where, the smallest and where. Frozen. */
+export class CurveDeviation {
+  private constructor();
+  readonly maxDistance: number;
+  readonly maxTA: number;
+  readonly maxTB: number;
+  readonly maxA: readonly [number, number, number];
+  readonly maxB: readonly [number, number, number];
+  readonly minDistance: number;
+  readonly minTA: number;
+  readonly minTB: number;
+  readonly minA: readonly [number, number, number];
+  readonly minB: readonly [number, number, number];
+}
+/** A `FaceHit`'s kind. */
+export type FaceHitKind = 'cross' | 'touch' | 'overlap';
+/** One place a curve or a ray meets a solid's face (`Solid.curveHits`, `Solid.rayHits`); `uv0`/`uv1` null where the foot lies on the face's boundary. Frozen. */
+export class FaceHit {
+  private constructor();
+  readonly kind: FaceHitKind;
+  readonly face: number;
+  readonly t0: number;
+  readonly t1: number;
+  readonly point0: readonly [number, number, number];
+  readonly point1: readonly [number, number, number];
+  readonly uv0: readonly [number, number] | null;
+  readonly uv1: readonly [number, number] | null;
+  readonly distance: number;
+  readonly normal: readonly [number, number, number];
+}
+/** A shell's kind: closed enclosing positive volume, closed enclosing a cavity, or open (a sheet, a skin with a hole). */
+export type ShellKind = 'outer' | 'void' | 'open';
+export type CapWord = 'start' | 'end' | 'any';
+export type TrimType = 'unknown' | 'boundary' | 'mated' | 'seam' | 'singular';
+export type CoedgeIso = 'none' | 'u_iso' | 'v_iso' | 'west' | 'south' | 'east' | 'north';
+export const SHELL_KINDS: readonly ShellKind[];
+export const LOOP_KINDS: readonly ('outer' | 'inner')[];
+export const TRIM_TYPES: readonly TrimType[];
+export const ISO_KINDS: readonly CoedgeIso[];
+export const CAP_KINDS: readonly (null | 'start' | 'end')[];
+/** The topology kinds `Solid.topologyCollect` takes, by their C codes (0 solid .. 7 vertex). */
+export type TopoKind = 'solid' | 'lump' | 'shell' | 'face' | 'loop' | 'coedge' | 'edge' | 'vertex';
+export const TOPO_KINDS: readonly TopoKind[];
+/** A typed attribute's kind. */
+export type AttributeKind = 'text' | 'number' | 'point' | 'vector';
+/**
+ * A typed attribute value on a solid, face, edge or vertex: `text` its text form (what the string readers and the
+ * STEP and 3dm writers use: `2.5`, `[1,2,3]`), `number` a number's value (else null), `numbers` a point's or
+ * vector's three (else null). Frozen.
+ */
+export class AttributeValue {
+  readonly kind: AttributeKind;
+  readonly text: string;
+  readonly number: number | null;
+  readonly numbers: readonly number[] | null;
+  static text(text: string): AttributeValue;
+  static number(x: number): AttributeValue;
+  static point(p: Iterable<number>): AttributeValue;
+  static vector(v: Iterable<number>): AttributeValue;
+  toString(): string;
+  /** The same kind with the same text form. */
+  equals(other: AttributeValue): boolean;
+}
+/** A coedge's address: `[face, loop, coedge]`. */
+export type CoedgeAddress = [number, number, number];
+/** One shell of a solid (`Solid.shells`). Frozen. */
+export class Shell {
+  readonly index: number;
+  readonly kind: ShellKind;
+  readonly faces: readonly number[];
+}
+/** One coedge of a face's loop: the edge row it lies on (null: none), its sense along the edge, its end vertices, its trim type and where it lies in the face's parameter box. Frozen. */
+export class Coedge {
+  readonly face: number;
+  readonly loop: number;
+  readonly index: number;
+  readonly edge: number | null;
+  readonly sense: boolean;
+  readonly start: number | null;
+  readonly end: number | null;
+  readonly degenerate: boolean;
+  readonly trimType: TrimType;
+  readonly iso: CoedgeIso;
+  /** The coedge as a curve in its face's surface parameters (u, v as x and y); the caller owns it. */
+  pcurve(): NurbsCurve;
+  /** The coedge's piece of curve in space, in its direction; the caller owns it. */
+  curve(): NurbsCurve;
+}
+/** One loop of a face (`Solid.faceLoops`). Frozen. */
+export class Loop {
+  readonly face: number;
+  readonly index: number;
+  readonly kind: 'outer' | 'inner';
+  readonly coedges: readonly Coedge[];
+  readonly edges: readonly number[];
+}
+/** A face's flags (`Solid.faceFlags`); `periodU` and `periodV` null where not periodic. Frozen. */
+export class FaceFlags {
+  readonly periodicU: boolean;
+  readonly periodU: number | null;
+  readonly periodicV: boolean;
+  readonly periodV: number | null;
+  readonly reversed: boolean;
+  readonly cap: 'start' | 'end' | null;
+  readonly singularU: boolean;
+  readonly singularV: boolean;
+}
+/** An edge's flags (`Solid.edgeFlags`): `faces` is how many faces it borders (0 a wire edge). Frozen. */
+export class EdgeFlags {
+  readonly closed: boolean;
+  readonly seam: boolean;
+  readonly faces: number;
+  readonly degenerate: boolean;
+}
+/** The kinds `Surface.kind` reads, in the order of their C codes. */
+export type SurfaceKind = 'plane' | 'cylinder' | 'cone' | 'sphere' | 'torus' | 'nurbs' | 'revolution' | 'extrusion' | 'other';
+export const SURFACE_KINDS: readonly SurfaceKind[];
+/** What `Solid.entityDistance` measures between, in the order of their C codes. */
+export type EntityKind = 'body' | 'face' | 'edge' | 'vertex';
+export const ENTITY_KINDS: readonly EntityKind[];
+/** A `SurfaceHit`'s kind. */
+export type SurfaceHitKind = 'line' | 'circle' | 'ellipse' | 'point' | 'coincident' | 'curve';
+/**
+ * A surface as data, unbounded: what `Solid.faceGeometry` reads off a face, or an analytic one made here to
+ * intersect. Fields a kind does not use are null (`frame` too, for a NURBS or other face). Frozen.
+ */
+export class Surface {
+  /** An analytic surface: `kind` plane, cylinder, cone, sphere or torus; `a`, `b` the figures the static constructors name. */
+  constructor(kind: SurfaceKind, frame: FrameLike, a?: number, b?: number);
+  static plane(frame: FrameLike): Surface;
+  static cylinder(frame: FrameLike, radius: number): Surface;
+  /** The cone of `radius` on the frame's x-y plane, widening by `tan(halfAngle)` per unit along its z. */
+  static cone(frame: FrameLike, radius: number, halfAngle: number): Surface;
+  static sphere(frame: FrameLike, radius: number): Surface;
+  static torus(frame: FrameLike, major: number, minor: number): Surface;
+  readonly kind: SurfaceKind;
+  readonly frame: Frame | null;
+  readonly radius: number | null;
+  readonly halfAngle: number | null;
+  readonly major: number | null;
+  readonly minor: number | null;
+  /** The face's outward side is against the surface's own normal. */
+  readonly reversed: boolean;
+  /** A revolution's or an extrusion's profile, world coordinates. */
+  readonly profile: NurbsCurve | null;
+  /** An extrusion's vector, its length included. */
+  readonly direction: readonly [number, number, number] | null;
+  /** A NURBS face's surface. */
+  readonly nurbs: NurbsSurface | null;
+  /** A cylinder's, cone's, torus's or revolution's axis, null for any other kind. */
+  readonly axis: Ray | null;
+  /** Where this analytic surface and `other` meet; empty: they do not. `tolerance` null: the effective tolerance. Throws `BuildError` (`surface_intersect: ...`) for a NURBS, revolution or extrusion side. */
+  intersect(other: Surface, tolerance?: number | null): SurfaceHit[];
+}
+/** One meeting of two surfaces (`Surface.intersect`); fields its kind does not use are null, `curve` null for a point or a coincident pair. Frozen. */
+export class SurfaceHit {
+  private constructor();
+  readonly kind: SurfaceHitKind;
+  readonly tangent: boolean;
+  readonly point: readonly [number, number, number] | null;
+  readonly direction: readonly [number, number, number] | null;
+  readonly frame: Frame | null;
+  readonly radius: number | null;
+  readonly r1: number | null;
+  readonly r2: number | null;
+  readonly separation: number | null;
+  readonly curve: NurbsCurve | null;
+}
+/** The least distance between two chosen entities (`Solid.entityDistance`); a vertex's or a body's parameters NaN, an edge's second NaN. Frozen. */
+export class EntityDistance {
+  private constructor();
+  readonly distance: number;
+  readonly pointA: readonly [number, number, number];
+  readonly pointB: readonly [number, number, number];
+  readonly parametersA: readonly [number, number];
+  readonly parametersB: readonly [number, number];
+  /** How far `distance` may lie above the true least distance. */
+  readonly error: number;
+  /** False where the search fell back to the mesh's answer. */
+  readonly refined: boolean;
+}
+/** One strike of `rayShoot`: the point, the body (index into the solids given) and face struck, the face's outward normal. Frozen. */
+export class RayBounce {
+  private constructor();
+  readonly point: readonly [number, number, number];
+  readonly body: number;
+  readonly face: number;
+  readonly normal: readonly [number, number, number];
+}
+/** One place a line or polyline passes through a triangle mesh: its parameter, the triangle, the barycentric weights, the point. Frozen. */
+export class MeshHit {
+  private constructor();
+  readonly t: number;
+  readonly triangle: number;
+  readonly barycentric: readonly [number, number, number];
+  readonly point: readonly [number, number, number];
+}
+/** One polyline of `TriangleMesh.planeSection`: the degree-1 `curve` through its `points`, `closed` where the first point is repeated last. Frozen. */
+export class MeshSection {
+  private constructor();
+  readonly curve: NurbsCurve;
+  readonly points: readonly number[][];
+  readonly closed: boolean;
+}
+/** A ray shot from `origin` along `direction` through `solids`, reflected off each face it strikes (Rhino's Intersection.RayShoot), at most `maxReflections` (10 by default) strikes. */
+export function rayShoot(solids: Iterable<Solid>, origin: Point3, direction: Point3, maxReflections?: number, tolerance?: number | null): RayBounce[];
+/** One hit of `projectPointsToSolids`/`projectPointsToMeshes`: the point's `index`, the body's or mesh's `target` index, the face or triangle `element`, the signed `t` (`point + t direction`), the hit `point`. Frozen. */
+export class ProjectedPoint {
+  private constructor();
+  readonly index: number;
+  readonly target: number;
+  readonly element: number;
+  readonly t: number;
+  readonly point: readonly [number, number, number];
+}
+/** Points projected onto bodies along `direction`, the whole line ahead and behind (Rhino's Intersection.ProjectPointsToBreps), by point then by `t`; throws `project_points_to_solids: ...`. */
+export function projectPointsToSolids(solids: Iterable<Solid>, points: Iterable<Point3>, direction: Point3, tolerance?: number | null): ProjectedPoint[];
+/** Points projected onto triangle meshes along `direction` (Rhino's Intersection.ProjectPointsToMeshes), by point then by `t`; throws `project_points_to_meshes: ...`. */
+export function projectPointsToMeshes(meshes: Iterable<TriangleMesh>, points: Iterable<Point3>, direction: Point3): ProjectedPoint[];
+/** One point of `TriangleMesh.samplePoints`: the `point` and the `triangle` it lies on. Frozen. */
+export class MeshSample {
+  private constructor();
+  readonly point: readonly [number, number, number];
+  readonly triangle: number;
+}
+/** `NurbsCurve.recognize`'s kinds, by C's code. */
+export const RECOGNIZED_KINDS: readonly ['none', 'line', 'circle', 'arc', 'ellipse', 'elliptic_arc'];
+export type RecognizedKind = 'none' | 'line' | 'circle' | 'arc' | 'ellipse' | 'elliptic_arc';
+/** What `NurbsCurve.recognize` found: the kind, worst deviation (null for none), centre, x axis, normal, radii, the angles from `xAxis`, the ends, and the plane it lies in (or null). Frozen. */
+export class CurveRecognition {
+  private constructor();
+  readonly kind: RecognizedKind;
+  readonly deviation: number | null;
+  readonly center: readonly [number, number, number];
+  readonly xAxis: readonly [number, number, number];
+  readonly normal: readonly [number, number, number];
+  readonly radius: number;
+  readonly minorRadius: number;
+  readonly angles: readonly [number, number];
+  readonly start: readonly [number, number, number];
+  readonly end: readonly [number, number, number];
+  readonly plane: readonly [readonly [number, number, number], readonly [number, number, number]] | null;
+}
+/**
+ * The convex solid enclosing `solids`, its faces pushed out by `offset` (NX's wrap geometry); curved bodies followed by their mesh at `tolerance`
+ * (null: the bodies' effective tolerance). `planes`, each `[origin, normal]`, at most 8, split the geometry first, each side wrapped on its own and
+ * the wraps united. Throws `BuildError` (`wrap: ...`) for no solids, a negative `offset`, a zero plane normal, more than 8 planes, no volume.
+ */
+export function wrap(solids: Iterable<Solid>, offset?: number, tolerance?: number | null, planes?: Iterable<[Point3, Point3]> | null): Solid;
+/** What a `MeshClash` row found: the meshes overlap, their boundaries lie within the tolerance, or within the clearance. */
+export type MeshClashKind = 'penetrating' | 'touching' | 'too_close';
+/** One pair `meshClash` found: the mesh indices, the kind, the gap, the closest pair and their triangles (null where a vertex stands for its mesh), the depth, the crossing triangle pairs. Frozen. */
+export class MeshClash {
+  private constructor();
+  readonly a: number;
+  readonly b: number;
+  readonly kind: MeshClashKind;
+  readonly distance: number;
+  readonly onA: readonly [number, number, number];
+  readonly onB: readonly [number, number, number];
+  readonly triangleA: number | null;
+  readonly triangleB: number | null;
+  readonly depth: number;
+  readonly crossings: number;
+}
+/**
+ * Every pair of `meshes` -- or, with `others`, every mesh against every one of `others` -- that penetrates, touches or comes within `clearance`
+ * (Rhino's MeshClash / MeshInterference), as `MeshClash` rows in pair order. `tolerance` null: rounding. `allowed` flat index pairs never asked.
+ * Throws `BuildError` (`triangle_mesh_clash: ...`) for an empty set, an `allowed` pair out of range, a `clearance` negative or not finite.
+ */
+export function meshClash(meshes: Iterable<TriangleMesh>, others?: Iterable<TriangleMesh> | null, clearance?: number, tolerance?: number | null, allowed?: ArrayLike<number>): MeshClash[];
 /** What `Solid.hole` did. Frozen. */
 export class HoleReport {
   private constructor();
@@ -3191,8 +5327,8 @@ export class Pattern {
   static mirror(plane: FrameLike): Transform[];
   static along(curve: NurbsCurve, count: number, spacing?: number | null, orient?: PatternOrient, skip?: Iterable<number>): Transform[];
 }
-/** How `NurbsCurve.tween` blends: control point by control point, after making the curves compatible, or through arc-length samples. */
-export type TweenMethod = 'plain' | 'matching' | 'sampling';
+/** How `NurbsCurve.tween` blends: control point by control point, after making the curves compatible, through arc-length samples, or through them after searching `other`'s start and direction (`'corresponded'`; `'rigid'` also turns and scales each piece). */
+export type TweenMethod = 'plain' | 'matching' | 'sampling' | 'corresponded' | 'rigid';
 /** `NurbsCurve.conicType`'s answer (null: no conic). */
 export type ConicType = 'circle' | 'ellipse' | 'hyperbola' | 'parabola';
 /** `NurbsCurve.conicType`'s answers by the C ABI's number: null (none), then the four conics. */
@@ -3208,9 +5344,13 @@ export class NurbsCurve {
   close(): void;
   readonly closed: boolean;
   [Symbol.dispose](): void;
-  /** The largest distance from the fitted points; null unless made by `fit`, `fair`, `faired`, `projectToFace` or `pullToFace`. */
+  /** The largest distance from the fitted points; null unless made by `fit`, `fair`, `faired`, `projectToFace`, `pullToFace` or `fromEquation`. */
   readonly fitError: number | null;
+  /** How many samples `fromEquation` took; null for every other constructor. */
+  readonly samples: number | null;
   static through(points: Iterable<Point3>, degree?: number, closed?: boolean, startTangent?: Point3 | null, endTangent?: Point3 | null): NurbsCurve;
+  /** The cubic Hermite spline through `points` with first derivatives `tangents` there (one per point), the parameter 0, 1, 2, ... point to point; throws `nurbs_curve_hermite: ...`. */
+  static hermite(points: Iterable<Point3>, tangents: Iterable<Point3>): NurbsCurve;
   static fit(points: Iterable<Point3>, degree?: number, tolerance?: number | null): NurbsCurve;
   /** The smoothest curve of `degree` (3 to 7) within `tolerance` of the points; `noInflection` true holds the whole curve, `[i, j]` (point indices, null an open end) a span, free of inflections. */
   static fair(points: Iterable<Point3>, degree?: number, tolerance?: number | null, noInflection?: NoInflection): NurbsCurve;
@@ -3218,11 +5358,19 @@ export class NurbsCurve {
   static isocurve(solid: Solid, face: number, alongU: boolean, at: number): NurbsCurve;
   /** A helix or spiral about `axis` (six numbers, or a point and a direction) from `start`; `endRadius` null: a helix. Its `fitError` is its largest distance from the exact spiral. */
   static spiral(axis: ArrayLike<number> | [Point3, Point3], start: Point3, pitch: number, turns: number, endRadius?: number | null): NurbsCurve;
+  /** The curve of the formulas `x(t)`, `y(t)`, `z(t)` (text in the expression language, angles in radians) over `t`, fitted in `t` (its domain is `t`); `fitError` the largest deviation, `samples` how many samples it took. */
+  static fromEquation(x: string, y?: string | null, z?: string | null, options?: EquationOptions & { frame?: ArrayLike<number> | Frame | null }): NurbsCurve;
   /** The pieces of face `face`'s isocurve inside its trims, in order along it; each one's `fitError` 0 where exact. */
+  /** The space curve whose projections along `directionA` and `directionB` are `a` and `b` (FeatureScript's `projectCurves`). */
+  static fromTwoViews(a: NurbsCurve, directionA: Point3, b: NurbsCurve, directionB: Point3, tolerance?: number | null): SectionCurve[];
   static faceIsocurves(solid: Solid, face: number, alongU: boolean, at: number, tolerance?: number | null): NurbsCurve[];
   static blend(a: NurbsCurve, aEnd: boolean, b: NurbsCurve, bEnd: boolean, continuity?: number, bulge?: number): NurbsCurve;
   static join(curves: Iterable<NurbsCurve>, tolerance?: number): NurbsCurve;
-  /** `count` curves blending from this one to `other`; `samples` is required by `'sampling'` and refused otherwise. */
+  /** Where this curve and `other` meet within `tolerance` (Rhino's Intersection.CurveCurve): crossings, touches and overlaps in order along this curve; throws `nurbs_curve_curve_hits: ...`. */
+  curveHits(other: NurbsCurve, tolerance?: number | null): CurveCurveHit[];
+  /** How far apart this curve and `other` run (Rhino's Curve.GetDistancesBetweenCurves): the largest distance within `tolerance`, the smallest exact. */
+  deviation(other: NurbsCurve, tolerance?: number | null): CurveDeviation;
+  /** `count` curves blending from this one to `other`; `samples` is required by `'sampling'`, `'corresponded'` and `'rigid'` and refused otherwise. */
   tween(other: NurbsCurve, count: number, method?: TweenMethod, samples?: number | null, align?: boolean, tolerance?: number | null): NurbsCurve[];
   projectToPlane(origin: Point3, normal: Point3, direction?: Point3 | null): NurbsCurve;
   projectToFace(solid: Solid, face: number, direction: Point3, tolerance?: number | null): NurbsCurve;
@@ -3300,6 +5448,16 @@ export class NurbsCurve {
   /** The point and its derivatives up to `order` (at most 8): `order + 1` points. */
   derivatives(t: number, order?: number): number[][];
   curvature(t: number): Curvature;
+  /** This curve as a line, circle or arc, ellipse or elliptic arc within `tolerance` (null: effective), with its plane (Rhino's TryGetArc/TryGetPlane). */
+  recognize(tolerance?: number | null): CurveRecognition;
+  /** This curve lowered to `degree` within `tolerance` (null: effective); its `fitError` the deviation. Throws `nurbs_curve_reduce_degree: ...`. */
+  reduceDegree(degree: number, tolerance?: number | null): NurbsCurve;
+  /** The torsion at `t`, positive for a right-handed helix, 0 where straight or planar; throws `nurbs_curve_torsion: ...`. */
+  torsion(t: number): number;
+  /** The rate of change of curvature per unit length at `t` (dk/ds); throws `nurbs_curve_curvature_derivative: ...`. */
+  curvatureDerivative(t: number): number;
+  /** Rotation-minimising frames at the parameters `ts` (x the unit tangent), each the same whichever others are asked for; throws `nurbs_curve_perpendicular_frames: ...`. */
+  perpendicularFrames(ts: Iterable<number>): Frame[];
   length(accuracy?: number): Length;
   pointAtLength(s: number, accuracy?: number): At;
   /** The length over `[t0, t1]` of the curve's parameter. */
@@ -3329,7 +5487,9 @@ export class NurbsCurve {
   comb(n?: number, scale?: number): [number[], number[]][];
 }
 /** An animation channel's name; `'visible'` and `'ghost'` always hold, as `'nearest'`. */
-export type AnimationChannel = 'translate' | 'rotate' | 'scale' | 'visible' | 'colour' | 'ghost' | 'value';
+export type AnimationChannel = 'translate' | 'rotate' | 'scale' | 'visible' | 'colour' | 'ghost' | 'value' | 'eye' | 'look';
+/** A camera at a time, as `Animation.cameraAt` reads it: where it stands and the point it looks at. */
+export interface AnimationCamera { eye: number[]; look: number[] }
 /** One key of a track: `[time, value]`, the time in seconds, the value a number or an array of numbers. */
 export type AnimationKey = readonly [number, number | ArrayLike<number>];
 /**
@@ -3373,7 +5533,7 @@ export class Animation {
   /** Sets the point a rotate or scale track works about, and a rotate's axis (+Z by default). */
   setPivot(track: number, pivot: ArrayLike<number>, axis?: ArrayLike<number>): void;
   translate(target: string, keys: Iterable<AnimationKey>, mode?: InterpolatorMode): number;
-  /** Keys are degrees; `pivot` the origin and `axis` +Z by default. */
+  /** Keys are radians; `pivot` the origin and `axis` +Z by default. */
   rotate(target: string, keys: Iterable<AnimationKey>, options?: { pivot?: ArrayLike<number>; axis?: ArrayLike<number>; mode?: InterpolatorMode }): number;
   scale(target: string, keys: Iterable<AnimationKey>, options?: { pivot?: ArrayLike<number>; mode?: InterpolatorMode }): number;
   /** Always `'nearest'`. */
@@ -3382,6 +5542,14 @@ export class Animation {
   /** Always `'nearest'`. */
   ghost(target: string, keys: Iterable<AnimationKey>): number;
   value(target: string, keys: Iterable<AnimationKey>, mode?: InterpolatorMode): number;
+  /** A camera eye track: keys `[time, [x, y, z]]`, where the camera stands. */
+  eye(target: string, keys: Iterable<AnimationKey>, mode?: InterpolatorMode): number;
+  /** A camera look track: keys `[time, [x, y, z]]`, the point it looks at; one key holds it. */
+  look(target: string, keys: Iterable<AnimationKey>, mode?: InterpolatorMode): number;
+  /** The camera at `t`: the first target keying both an eye and a look track; null for none. */
+  cameraAt(t: number): AnimationCamera | null;
+  /** Keys a camera along `curve` from `start` to `end` seconds: `count` eye keys at even arc length, a look track `lookAhead` (a fraction of the length, 0 for none) further along; answers the eye track's index (the look's is the next). */
+  cameraPath(target: string, curve: NurbsCurve, start: number, end: number, count: number, lookAhead?: number, mode?: InterpolatorMode): number;
   /** Track `i` as it was given. */
   track(i: number): AnimationTrack;
   /** Track `track`'s value at `t` seconds: a number at dimension 1, an array otherwise. */
@@ -3426,7 +5594,11 @@ export class SubdMesh {
   indices: Uint32Array;
   triangleFace: Uint32Array;
 }
-/** What `Subd.toSolid` did and how close it came, with the world points it measured at. */
+/**
+ * What `Subd.toSolid` did and how close it came, with the world points it measured at; the
+ * solid's `faces` and how many of them (`packedFaces`) hold more than one patch merged into one
+ * surface (0 with packing off).
+ */
 export class SubdReport {
   private constructor();
   regular: number;
@@ -3434,9 +5606,12 @@ export class SubdReport {
   steps: number;
   levels: number;
   deviation: number;
-  g1AngleDeg: number;
+  /** The largest tangent break across an uncreased side, in radians. */
+  g1Angle: number;
   deviationAt: [number, number, number];
   g1At: [number, number, number];
+  faces: number;
+  packedFaces: number;
 }
 /**
  * A Catmull-Clark control cage, immutable: every edit returns a new `Subd` whose `selection`
@@ -3480,23 +5655,53 @@ export class Subd {
   /** Null when nothing is near (not an error); a point that is not finite throws. */
   pick(point: Point3, kind: 'vertex' | 'face'): number | null;
   pick(point: Point3, kind: 'edge'): SubdEdge | null;
-  toSolid(tolerance?: number, g1Angle?: number, maxLevels?: number): { solid: Solid; report: SubdReport };
+  /** `g1Angle` in radians, 0.1 degrees by default; `maxLevels` 2 to 7, 7 by default; `pack` true by default (a box cage is six faces). */
+  toSolid(tolerance?: number, g1Angle?: number, maxLevels?: number, pack?: boolean): { solid: Solid; report: SubdReport };
 }
-export type SketchEntityKind = 'point' | 'line' | 'circle' | 'arc' | 'free_curve';
+export type SketchEntityKind = 'point' | 'line' | 'circle' | 'arc' | 'free_curve' | 'ellipse' | 'elliptical_arc' | 'fitted_spline' | 'text' | 'equation_curve'
+  | 'parabola' | 'surface' | 'text_box' | 'text_path' | 'image';
+/** A text box's alignment across (`Sketch.addTextBox`). */
+export type SketchHAlign = 'left' | 'centre' | 'right';
+/** A text box's alignment up (`Sketch.addTextBox`). */
+export type SketchVAlign = 'top' | 'middle' | 'bottom';
+/** `NurbsCurve.fromEquation`'s and `Profile.equation`'s options: the range `t` (default [0, 1]), the names the formulas read, the fit's tolerance (1e-4), degree (3), `closed` (null: where the ends meet), the most samples (null or 0: 5000) and the variable's name ('t'). */
+export interface EquationOptions {
+  t?: [number, number];
+  params?: Record<string, number> | Map<string, number> | null;
+  tolerance?: number | null;
+  degree?: number;
+  closed?: boolean | null;
+  maxPoints?: number | null;
+  var?: string;
+}
 export type SketchConstraintKind =
   | 'coincident' | 'point_on_line' | 'point_on_circle' | 'horizontal' | 'vertical' | 'parallel' | 'perpendicular'
   | 'collinear' | 'tangent' | 'tangent_at_end' | 'concentric' | 'equal_length' | 'equal_radius' | 'midpoint'
   | 'symmetric' | 'fix' | 'distance' | 'point_line_distance' | 'line_distance' | 'circle_line_distance'
   | 'circle_distance' | 'horizontal_distance' | 'vertical_distance' | 'length' | 'angle' | 'radius' | 'diameter'
-  | 'smooth' | 'translated' | 'rotated';
-/** A regular polygon (`Sketch.addPolygon`): side `k` runs corner `k` to corner `k + 1`. */
-export interface SketchPolygon { centre: number; circumcircle: number; incircle: number; corners: number[]; sides: number[]; }
+  | 'smooth' | 'translated' | 'rotated' | 'concentric_distance' | 'major_radius' | 'minor_radius'
+  | 'on_surface' | 'parallel_to_surface' | 'perpendicular_to_surface' | 'surface_distance' | 'centreline_distance'
+  | 'rho' | 'tangent_distance' | 'placed';
+/** A regular polygon (`Sketch.addPolygonAt`): side `k` runs corner `k` to corner `k + 1`; `feature` its feature id (`Sketch.feature`, `setCount`). */
+export interface SketchPolygon { centre: number; circumcircle: number; incircle: number; corners: number[]; sides: number[]; feature: number; }
 /** A chamfer (`Sketch.chamfer`, `chamferAngle`): the new `line`, its end `points` (on `a`, on `b`), the old `corner`, the two driving `dimensions`. */
 export interface SketchChamfer { line: number; points: [number, number]; corner: number; dimensions: [number, number]; }
-/** A sketch pattern: `copies[j]` is copy j's entity ids in the order given, `steps` the construction step lines, `dimensions` the driving ones. */
-export interface SketchPattern { copies: number[][]; steps: number[]; dimensions: number[]; }
+/** A fillet (`Sketch.fillet`): the new `arc`, its tangent `points` (on `a`, on `b`), its `centre`, the old `corner`, the two `tangents` holding the arc at its joints and the driving `radius` dimension. */
+export interface SketchFillet { arc: number; points: [number, number]; centre: number; corner: number; tangents: [number, number]; radius: number; }
+/** A sketch pattern: `copies[j]` is copy j's entity ids in the order given, `steps` the construction step lines, `dimensions` the driving ones, `feature` its feature id (`Sketch.feature`, `setCount`). */
+export interface SketchPattern { copies: number[][]; steps: number[]; dimensions: number[]; feature: number; }
+/** A sketch feature's kind (`Sketch.featureKind`). */
+export type SketchFeatureKind = 'circular' | 'rectangular' | 'polygon';
 /** `Sketch.mirror`'s answer: one copy per source entity, in order, and the constraints holding them. */
 export interface SketchMirror { copies: number[]; constraints: number[]; }
+/** A straight slot (`Sketch.addSlotAt`, `addSlotCentreAt`, `addSlotOverallAt`): its two arc `centres`, the construction `centreline`, the two cap `arcs` (about centre 0, then 1), the two `sides`, and its other `points`. */
+export interface SketchSlot { centres: [number, number]; centreline: number; arcs: [number, number]; sides: [number, number]; points: number[]; }
+/** An arc slot (`Sketch.addArcSlotAt`, `addArcSlotThroughAt`): its `centre`, the centreline's `ends`, the construction `centreline` arc, the `outer` and `inner` arcs and the two `caps` (start, end). */
+export interface SketchArcSlot { centre: number; ends: [number, number]; centreline: number; outer: number; inner: number; caps: [number, number]; }
+/** A circle tangent to curves (`Sketch.addCircleTwoTangents`, `addCircleThreeTangents`): one tangent per curve, in order; `radius` the driving dimension for two tangents, null for three. */
+export interface SketchTangentCircle { centre: number; circle: number; tangents: number[]; radius: number | null; }
+/** An offset (`Sketch.offset`): `copies[k][i]` is side k's copy of curve i (the positive side first), the construction `connectors`, the offset `dimensions` (the first named `offsetN` and driving). */
+export interface SketchOffset { copies: number[][]; connectors: number[]; dimensions: number[]; }
 export type SketchSense = 'auto' | 'positive' | 'negative';
 export type SketchEnd = 'start' | 'end';
 export type SketchStatus = 'converged' | 'conflicting' | 'diverged';
@@ -3539,14 +5744,87 @@ export class Sketch {
   /** `weights` null for a plain B-spline, or one per control point counting the start. */
   addNurbs(start: number, points: Iterable<Point2>, knots: ArrayLike<number>, degree?: number, weights?: ArrayLike<number> | null): number;
   /** `[corners, sides]`, four ids each. */
-  addRect(a: Point2, b: Point2): [number[], number[]];
-  /** A regular polygon of `sides` (3 to 1024), corner 0 at `vertex`. */
-  addPolygon(centre: Point2, vertex: Point2, sides: number): SketchPolygon;
+  addRectAt(a: Point2, b: Point2): [number[], number[]];
+  /** A circle of radius `r` about a new centre point: `[centre, circle]`. */
+  addCircleAt(centre: Point2, r: number): [number, number];
+  /** A counter-clockwise arc about a new centre point between two new points: `[centre, start, end, arc]`. */
+  addArcAt(centre: Point2, start: Point2, end: Point2): [number, number, number, number];
+  /** An ellipse about the point `centre`, its major radius to the point `major`, its minor to the point `minor`. */
+  addEllipse(centre: number, major: number, minor: number): number;
+  /** Counter-clockwise from the point `start` to the point `end` on the ellipse of `centre`, `major`, `minor`. */
+  addEllipticalArc(centre: number, major: number, minor: number, start: number, end: number): number;
+  /** Through the points `points` (at least 2); a handle null for a natural end. */
+  addFittedSpline(points: Iterable<number>, startHandle?: number | null, endHandle?: number | null): number;
+  /** From the point `anchor` with the point `top` above it; `font` null for the built-in one. */
+  addText(anchor: number, top: number, text: string, font?: string | null): number;
+  /** A piece of the parabola with vertex `vertex` and focus `focus` from the point `start` to the point `end` (kind 'parabola'). */
+  addParabola(vertex: number, focus: number, start: number, end: number): number;
+  /** `text` in lines inside the box with corners at the points `corner` and `opposite`, `height` (default 1) a capital's height (kind 'text_box'). */
+  addTextBox(corner: number, opposite: number, text: string, font?: string | null, height?: number, halign?: SketchHAlign, valign?: SketchVAlign): number;
+  /** `text` along the sketch curve `curve`, on its left; `fit` spreads it over the whole curve (kind 'text_path'). */
+  addTextPath(curve: number, text: string, font?: string | null, height?: number, fit?: boolean): number;
+  /** A reference image `width` x `height` pixels (`rgba` four bytes a pixel, rows top first) with its bottom edge from the point `origin` to the point `along` (kind 'image'). */
+  addImage(origin: number, along: number, rgba: Uint8Array | ArrayLike<number>, width: number, height: number): number;
+  /** The image's `[width, height]` in pixels. */
+  imageSize(id: number): [number, number];
+  /** The image's pixels, rows top first. */
+  imageRgba(id: number): Buffer;
+  /** The image's corners in space on the plane of `frame`: bottom-left, bottom-right, top-right, top-left, 12 numbers. */
+  imageCorners(id: number, frame: FrameLike): number[];
+  /** `[centre, major, minor, ellipse]`. */
+  addEllipseAt(centre: Point2, major: Point2, minor: number): [number, number, number, number];
+  /** `[centre, major, minor, start, end, arc]`. */
+  addEllipticalArcAt(centre: Point2, major: Point2, minor: number, start: Point2, end: Point2): [number, number, number, number, number, number];
+  /** `[spline, startHandle, endHandle, points]`, a handle null where absent. */
+  addFittedSplineAt(points: Iterable<Point2>, startHandle?: Point2 | null, endHandle?: Point2 | null): [number, number | null, number | null, number[]];
+  /** `angle` in radians: `[anchor, top, text]`. */
+  addTextAt(anchor: Point2, size: number, text: string, angle?: number, font?: string | null): [number, number, number];
+  /** A rigid curve from the formulas `x`, `y` (angles in radians) over `t`: `[start, end, curve]`. `params` numbers or `"=expression"` text over the sketch's parameters. */
+  addEquationCurveAt(x: string, y: string, options?: { t?: [number, number]; params?: Record<string, number | string> | Map<string, number | string> | null; var?: string; tolerance?: number }): [number, number, number];
+  /** `[start, end]`, null where the spline has none. */
+  splineHandles(id: number): [number | null, number | null];
+  text(id: number): string;
+  /** '' for the built-in font. */
+  textFont(id: number): string;
+  setText(id: number, text: string): void;
+  addSlotAt(a: Point2, b: Point2, width: number): SketchSlot;
+  addSlotCentreAt(centre: Point2, end: Point2, width: number): SketchSlot;
+  addSlotOverallAt(a: Point2, b: Point2, width: number): SketchSlot;
+  addArcSlotAt(centre: Point2, start: Point2, end: Point2, width: number): SketchArcSlot;
+  addArcSlotThroughAt(start: Point2, through: Point2, end: Point2, width: number): SketchArcSlot;
+  addCircleTwoTangents(a: number, b: number, r: number, hint: Point2): SketchTangentCircle;
+  addCircleThreeTangents(a: number, b: number, c: number, hint: Point2): SketchTangentCircle;
+  /** `[point, second]`: the new joint point and the new piece. */
+  split(curve: number, at: Point2): [number, number];
+  /** The pieces, in order (C's `sketch_break`). */
+  breakCurve(curve: number, near: Point2): number[];
+  /** The pieces left, in order (maybe none). */
+  trim(curve: number, near: Point2): number[];
+  /** `[point, target, constraint]`. */
+  extend(curve: number, end?: SketchEnd): [number, number, number];
+  offset(curves: Iterable<number>, distance: number, twoSided?: boolean): SketchOffset;
+  /** A regular polygon of `sides` (3 to 1024, or an `'=expression'`), corner 0 at `vertex`. */
+  addPolygonAt(centre: Point2, vertex: Point2, sides: number | string): SketchPolygon;
   chamfer(a: number, b: number, da: number, db: number): SketchChamfer;
   /** `angle` in radians. */
   chamferAngle(a: number, b: number, da: number, angle: number): SketchChamfer;
-  patternRectangular(entities: Iterable<number>, d1: Point2, n1: number, d2?: Point2, n2?: number): SketchPattern;
-  patternCircular(entities: Iterable<number>, centre: number, count: number, step: number): SketchPattern;
+  /** `radius` a number or an `'=expression'`. */
+  fillet(a: number, b: number, radius: number | string): SketchFillet;
+  /** Each count a number or an `'=expression'`. */
+  patternRectangular(entities: Iterable<number>, d1: Point2, n1: number | string, d2?: Point2, n2?: number | string): SketchPattern;
+  /** `count` a number or an `'=expression'`; `step` a number in radians or an `'=expression'` in radians too. */
+  patternCircular(entities: Iterable<number>, centre: number, count: number | string, step: number | string): SketchPattern;
+  /** The live feature ids (patterns and polygons), in the order they were made. */
+  features(): number[];
+  featureKind(feature: number): SketchFeatureKind;
+  /** The feature as it is now, as its verb returned it. */
+  feature(feature: number): SketchPolygon | SketchPattern;
+  /** `which` 0 (circular count, polygon sides, rectangular n1) or 1 (rectangular n2). */
+  count(feature: number, which?: number): number;
+  /** Without its `=`; null for a number. */
+  countExpression(feature: number, which?: number): string | null;
+  /** `value` a number or an `'=expression'`; a change rebuilds the copies with new ids. */
+  setCount(feature: number, which: number, value: number | string): SolveReport;
   mirror(entities: Iterable<number>, line: number): SketchMirror;
   /** The new constraint ids. */
   autoConstrain(tolerance?: number, dimensions?: boolean): number[];
@@ -3564,6 +5842,29 @@ export class Sketch {
   removeEntity(id: number): number[];
   reference(other: Sketch, entity: number): number;
   updateReference(id: number, other: Sketch): SolveReport;
+  /** `solid`'s `edges` projected onto the plane of `frame` as fixed geometry: one entity id an edge. */
+  projectEdges(solid: Solid, edges: Iterable<number | Edge>, frame: FrameLike, construction?: boolean): number[];
+  /** Every boundary edge of `solid`'s `faces` projected as `projectEdges`. */
+  projectFaces(solid: Solid, faces: Iterable<number>, frame: FrameLike, construction?: boolean): number[];
+  /** Where the plane of `frame` cuts `solid`, as fixed geometry. */
+  intersectPlane(solid: Solid, frame: FrameLike, construction?: boolean, tolerance?: number | null): number[];
+  /** `solid`'s face `face` as a fixed surface entity (kind 'surface') in the plane of `frame`. */
+  referenceFace(solid: Solid, face: number, frame: FrameLike): number;
+  /** The outline of `solid`'s `faces` (null: every face) seen along the normal of `frame`, as fixed geometry. */
+  projectSilhouette(solid: Solid, frame: FrameLike, faces?: Iterable<number> | null, construction?: boolean, tolerance?: number | null): number[];
+  /** Where `solid`'s `edges` pierce the plane of `frame`, as fixed points. */
+  pierceEdges(solid: Solid, edges: Iterable<number | Edge>, frame: FrameLike): number[];
+  /** A block named `name` of `entities` about the point `base`: its id. */
+  defineBlock(name: string, entities: Iterable<number>, base: number): number;
+  /** An instance of `block` at (`x`, `y`) turned by `angle` radians: `[at, dir, copies...]`. */
+  insertBlock(block: number, x: number, y: number, angle?: number): number[];
+  blocks(): number[];
+  blockName(block: number): string;
+  /** `[base, entities...]`. */
+  blockDefinition(block: number): number[];
+  blockInstanceCount(block: number): number;
+  /** `[at, dir, copies...]`. */
+  blockInstance(block: number, index: number): number[];
   coincident(a: number, b: number): number;
   pointOnLine(point: number, line: number): number;
   pointOnCircle(point: number, circle: number): number;
@@ -3583,19 +5884,37 @@ export class Sketch {
   smooth(a: number, b: number): number;
   translated(a: number, b: number, from: number, to: number): number;
   rotated(a: number, b: number, centre: number, from: number, to: number): number;
-  distance(a: number, b: number, value: number, driving?: boolean): number;
-  pointLineDistance(point: number, line: number, value: number, driving?: boolean, sense?: SketchSense): number;
-  lineDistance(a: number, b: number, value: number, driving?: boolean, sense?: SketchSense): number;
-  circleLineDistance(circle: number, line: number, value: number, driving?: boolean, sense?: SketchSense): number;
-  circleDistance(a: number, b: number, value: number, driving?: boolean): number;
-  horizontalDistance(a: number, b: number, value: number, driving?: boolean): number;
-  verticalDistance(a: number, b: number, value: number, driving?: boolean): number;
-  length(line: number, value: number, driving?: boolean): number;
-  /** In radians. */
-  angle(a: number, b: number, value: number, driving?: boolean): number;
+  /** A point, or a line on a planar face, on the surface entity `surface`. */
+  onSurface(entity: number, surface: number): number;
+  parallelToSurface(line: number, surface: number): number;
+  perpendicularToSurface(line: number, surface: number): number;
+  /** A block's hold: `b = at + R(a - base)`. */
+  placed(a: number, b: number, base: number, at: number, dir: number): number;
+  /** `value` a number, or an `'=expression'` evaluated before every solve; `name` names the dimension. */
+  distance(a: number, b: number, value: number | string, driving?: boolean, name?: string | null): number;
+  pointLineDistance(point: number, line: number, value: number | string, driving?: boolean, sense?: SketchSense, name?: string | null): number;
+  lineDistance(a: number, b: number, value: number | string, driving?: boolean, sense?: SketchSense, name?: string | null): number;
+  circleLineDistance(circle: number, line: number, value: number | string, driving?: boolean, sense?: SketchSense, name?: string | null): number;
+  circleDistance(a: number, b: number, value: number | string, driving?: boolean, name?: string | null): number;
+  horizontalDistance(a: number, b: number, value: number | string, driving?: boolean, name?: string | null): number;
+  verticalDistance(a: number, b: number, value: number | string, driving?: boolean, name?: string | null): number;
+  length(line: number, value: number | string, driving?: boolean, name?: string | null): number;
+  /** A number in radians, or an `'=expression'` in radians too. */
+  angle(a: number, b: number, value: number | string, driving?: boolean, name?: string | null): number;
   /** The RADIUS dimension (kind 'radius'); `radius(id)` reads a radius. */
-  radiusOf(circle: number, value: number, driving?: boolean): number;
-  diameter(circle: number, value: number, driving?: boolean): number;
+  radiusOf(circle: number, value: number | string, driving?: boolean, name?: string | null): number;
+  diameter(circle: number, value: number | string, driving?: boolean, name?: string | null): number;
+  /** `b`'s radius less `a`'s (signed), the two held concentric. */
+  concentricDistance(a: number, b: number, value: number | string, driving?: boolean, name?: string | null): number;
+  majorRadius(ellipse: number, value: number | string, driving?: boolean, name?: string | null): number;
+  minorRadius(ellipse: number, value: number | string, driving?: boolean, name?: string | null): number;
+  surfaceDistance(entity: number, surface: number, value: number | string, driving?: boolean, sense?: SketchSense, name?: string | null): number;
+  /** Twice the point's distance from the line `axis`: a revolve's diameter. */
+  centrelineDistance(point: number, axis: number, value: number | string, driving?: boolean, sense?: SketchSense, name?: string | null): number;
+  /** A conic free curve's rho, between 0 and 1. */
+  rho(conic: number, value: number | string, driving?: boolean, name?: string | null): number;
+  /** To the circle's near (`sense` 'positive', the default) or far ('negative') tangent. */
+  tangentDistance(entity: number, circle: number, value: number | string, driving?: boolean, sense?: SketchSense, name?: string | null): number;
   constraints(): number[];
   constraintKind(id: number): SketchConstraintKind;
   constraintRefs(id: number): number[];
@@ -3609,6 +5928,20 @@ export class Sketch {
   setValue(id: number, value: number): SolveReport;
   setDriving(id: number, driving: boolean): SolveReport;
   measure(id: number): number;
+  setDimensionName(id: number, name: string | null): void;
+  /** Null when the dimension has none (or `id` is not a dimension). */
+  dimensionName(id: number): string | null;
+  /** `=` optional; null clears it. */
+  setExpression(id: number, text: string | null): SolveReport;
+  /** Without its `=`; null when it has none. */
+  expression(id: number): string | null;
+  setParam(name: string, value: number | string): SolveReport;
+  removeParam(name: string): void;
+  /** Each a number, or an expression's text with its `=`. */
+  params(): Record<string, number | string>;
+  rename(from: string, to: string): void;
+  save(): string;
+  static load(text: string): Sketch;
   solve(): SolveReport;
   /** `moves` a `Map` or a plain object of point id to its `[x, y]` target. */
   drag(moves: Map<number, Point2> | Record<number, Point2>): SolveReport;
@@ -3622,29 +5955,17 @@ export class Hit {
   run: boolean; touch: boolean; start: number[]; end: number[];
   aStart: Spot; aEnd: Spot; bStart: Spot; bEnd: Spot;
 }
-export class Workplane {
-  frame: number[];
-  constructor(frame: FrameLike, solid?: Solid | null);
-  static xy(): Workplane; static xz(): Workplane; static yz(): Workplane;
-  static on(frame: FrameLike): Workplane;
-  static fromSolid(solid: Solid): Workplane;
-  cuboid(x: number, y: number, z: number): this;
-  cylinder(r: number, h: number): this;
-  extrude(profile: Profile, height: number): this;
-  face(profile: Profile): this;
-  revolve(profile: Profile, angle: number): this;
-  translate(dx: number, dy: number, dz: number): this;
-  faces(selector: Selector): this;
-  workplane(): this;
-  solid(): Solid;
-}
 
 // ---- the document: a node graph of constructive verbs, with parameters and a history --------
 
 /** What an edit changed: the ids added, changed and removed, and the parameter names touched. */
 export interface ChangedSet { added: string[]; changed: string[]; removed: string[]; params: string[]; [key: string]: any }
 /** One node's status after an evaluation. */
-export interface NodeStatus { id: string; state: 'ok' | 'error' | 'blocked' | 'pending'; [key: string]: any }
+export interface NodeStatus { id: string; state: 'ok' | 'error' | 'blocked' | 'pending' | 'rolled_back'; [key: string]: any }
+/** A linked component or jig against its source file: `checkLinks`' entries (`updateLinks` adds `updated`). */
+export interface LinkStatus { name: string; what: 'component' | 'jig'; path: string; auto_update: boolean; status: 'up_to_date' | 'changed' | 'missing' | 'unreadable'; hash: string; source_hash?: string; message?: string; version?: string; source_version?: string; updated?: boolean }
+/** What `updateLinks` did: the check entries after the update, and the changed set, as `apply` returns it. */
+export interface LinksUpdate { links: LinkStatus[]; changed: Record<string, any> }
 /** A node the evaluation left in error or blocked. */
 export interface NodeError { id: string; state: string; message: string; [key: string]: any }
 /** One node kind: its `name`, `inputs`, `output`, `cost` and `help`. */
@@ -3773,10 +6094,16 @@ export class Document {
   errors(): NodeError[];
   /** Node `id`'s value, parsed; throws `BuildError` for a node with none. */
   value(id: string): any;
+  /** `text` (an expression, its `=` optional) evaluated against the document as it is, parsed; `params` overrides parameters for this call only. Throws `BuildError` (`document_eval: ...`). */
+  eval(text: string, params?: { [name: string]: unknown } | string | null): any;
   /** What node `id` evaluated to, by its kind: a `Solid`, a `Profile`, an array of `Profile`, a `NurbsCurve`, a `Subd`, an array of these, or a value; null for no such node or one that failed. */
   result(id: string): any;
   /** A counter that moves with every change to the document's state, never with an evaluation, a save or a read; 1 for a new or loaded document. */
   readonly revision: number;
+  /** The rollback marker: the nodes before this position are evaluated, the rest `rolled_back`; null for no marker. */
+  readonly rollback: number | null;
+  /** Moves the rollback marker to position `at`, or just after node `after`; with neither, takes it away. One undoable commit, as `apply`. */
+  rollTo(at?: number | null, options?: { after?: string | null; message?: string | null }): ChangedSet;
   /** The nodes as `save` writes them: all in document order, or those `ids` names, in that order. */
   nodes(ids?: Iterable<string> | null): Array<Record<string, any>>;
   /** The ids node `id` reads (with `transitive`, however far), in document order. */
@@ -3787,6 +6114,28 @@ export class Document {
   resultBeziers(id: string, frame?: ArrayLike<number> | null): Float64Array;
   /** App `app`'s own data about the document, or null when it keeps none. */
   meta(app: string): any;
+  /** Every configuration (name, params overrides, suppressed and hidden nodes, material, label, ...), in document order. */
+  configurations(): Array<Record<string, any>>;
+  /** The document's own physical materials by name, as the `material` ops set them. */
+  materials(): { [name: string]: { name?: string; density: number; [figure: string]: any } };
+  /** The document as the active configuration makes it. */
+  configuration(): { name: string | null; params: Record<string, any>; suppressed: string[]; hidden: string[]; material: any; label: any };
+  /** Every linked component against its source file (paths relative to `baseDir`, null: the current folder), in name order. */
+  checkLinks(baseDir?: string | null): LinkStatus[];
+  /** Replaces linked copies from their source files, one commit: `name`'s link only (throws when its source is missing), or every changed link; `autoOnly`: only links with `auto_update`. */
+  updateLinks(baseDir?: string | null, name?: string | null, autoOnly?: boolean, message?: string | null): LinksUpdate;
+  /** `checkLinks` with the sources handed in: `{path: text or null}` (or its JSON text). */
+  checkLinksFrom(sources: string | Record<string, string | null>): LinkStatus[];
+  /** `updateLinks` with the sources handed in, as `checkLinksFrom` takes them. */
+  updateLinksFrom(sources: string | Record<string, string | null>, name?: string | null, autoOnly?: boolean, message?: string | null): LinksUpdate;
+  /** Node `id` as the last evaluation left it: health, state, parents, children, bodies, `traced`, and its `faces`/`edges` provenance. Throws for an id that is no node. */
+  feature(id: string): Record<string, any>;
+  /** Which node made each face and edge of node `id`'s result: `{faces: [{created, modified}], edges: [...]}`. Throws until evaluated. */
+  owners(id: string): { faces: Array<{ created: string; modified: string }>; edges: Array<{ created: string; modified: string }> };
+  /** Node `id`'s definition: `{id, kind, ..., args: [{name, role, type, written, value}]}`. */
+  definition(id: string): { id: string; kind: string; args: Array<Record<string, any>>; [key: string]: any };
+  /** Writes node `id`'s arguments back, one commit: `{name: value | null}` (or JSON text), the definition's `args` list, or the whole definition. Throws for an argument the kind lacks. */
+  setDefinition(id: string, args: string | Record<string, any> | Array<Record<string, any>>, message?: string | null): ChangedSet;
   /** `op` tried on a scratch copy, the nodes `ids` names evaluated; their results are the probe's until `end()`. With `body`, ended on leaving and `body`'s return returned. */
   probe(op: string | Record<string, unknown>, ids: Iterable<string>): { statuses: NodeStatus[]; end(): void };
   probe<T>(op: string | Record<string, unknown>, ids: Iterable<string>, body: (statuses: NodeStatus[]) => T): T;
@@ -3796,11 +6145,13 @@ export class Document {
 
 /** A cutter: Grbl tool `number` (1 to 255, the `T` word), `diameter` and `fluteLength` in
  * mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed, ramping into its cuts at
- * `rampAngle` degrees. Immutable; a job keeps its own copy. */
+ * `rampAngle` radians. Immutable; a job keeps its own copy. */
 export class Tool {
   private constructor();
+  /** The library's own ramp angle, 3 degrees in radians (0.05235987755982988). */
+  static readonly DEFAULT_RAMP_ANGLE: number;
   /** A flat end mill. Throws for a `number` outside 1..255, a size, feed or speed not
-   * positive and finite, or a `rampAngle` outside (0, 90]. */
+   * positive and finite, or a `rampAngle` (radians; default `DEFAULT_RAMP_ANGLE`) outside (0, pi/2]. */
   static flat(number: number, diameter: number, fluteLength: number, feed: number, plunge: number, rpm: number, rampAngle?: number): Tool;
   /** A ball end mill, as `flat` but its tip a half sphere of the diameter; in 2.5D it cuts
    * where a flat does, `bottom` being the tip. */
@@ -3816,7 +6167,7 @@ export class Tool {
   readonly diameter: number;
   /** How far up the cutting edge reaches from the tip, in mm. */
   readonly fluteLength: number;
-  /** A V-bit's included angle, in degrees; `null` for every other shape. */
+  /** A V-bit's included angle, in radians; `null` for every other shape. */
   readonly angle: number | null;
   /** A bull-nose's corner radius, in mm; `null` for every other shape. */
   readonly cornerRadius: number | null;
@@ -4014,6 +6365,7 @@ export class FemMesh {
   readonly watertight: boolean;
   /** Always false here: a `Solid` always has a B-rep, so this library has no mesh-only body. */
   readonly fromMesh: boolean;
+  /** The smallest interior angle of any triangle, in radians. */
   readonly minAngle: number;
   readonly worstTriangle: number;
   readonly longestEdge: number;

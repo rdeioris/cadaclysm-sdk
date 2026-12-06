@@ -65,7 +65,7 @@ static bool same_at(const bs::At& a, const bs::At& b) {
 // 1
 static Result<void> a_quarter_of_a_rim() {
     CADACLYSM_TRY(cylinder, bs::Solid::cylinder(2.5, 4));
-    CADACLYSM_TRY(edges, cylinder.edges());
+    CADACLYSM_TRY(edges, cylinder.edge_rows());
     int circles = 0;
     for (const bs::Edge& e : edges) {
         if (!e.curve || e.curve->kind != "circle") continue;
@@ -100,7 +100,7 @@ static Result<void> a_quarter_of_a_rim() {
 // 2
 static Result<void> an_open_edge() {
     CADACLYSM_TRY(cuboid, bs::Solid::cuboid(2, 3, 4));
-    CADACLYSM_TRY(edges, cuboid.edges());
+    CADACLYSM_TRY(edges, cuboid.edge_rows());
     bool found = false;
     for (const bs::Edge& e : edges) {
         if (!e.curve || e.curve->kind != "line") continue;
@@ -151,7 +151,7 @@ static Result<void> the_slot() {
 // 4
 static Result<void> refusals() {
     CADACLYSM_TRY(cylinder, bs::Solid::cylinder(2.5, 4));
-    CADACLYSM_TRY(edges, cylinder.edges());
+    CADACLYSM_TRY(edges, cylinder.edge_rows());
     const std::uint32_t i = 0;
     refused(cylinder.edge_point_at_length(i, -1.0), "edge_point_at_length: ", "", "edge point at -1");
     refused(cylinder.edge_point_at_length(i, 100.0), "edge_point_at_length: ", "", "edge point at 100");

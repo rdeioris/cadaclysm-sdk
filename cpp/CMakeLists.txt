@@ -1,8 +1,7 @@
 # The C++ wrapper's own tests. Not needed to *use* the headers -- a customer links
 # cadaclysm::reader / cadaclysm::blacksmith from cmake/cadaclysmConfig.cmake instead.
-# CADACLYSM_FLAVOUR (full, kernel-reader, reader or separate) picks the library they link, as
-# that file says; under reader only the tests that need no kernel are built, and under
-# kernel-reader the tests that call a kernel writer it leaves out are not built. The kernel
+# CADACLYSM_FLAVOUR (full, kernel, formats or separate) picks the library they link, as
+# that file says; under formats only the tests that need no kernel are built. The kernel
 # flavour has no reader, which most of these tests open files through: it is not built here.
 cmake_minimum_required(VERSION 3.16)
 project(cadaclysm_cpp LANGUAGES CXX)
@@ -80,6 +79,13 @@ if(CADACLYSM_LIBRARY_DIR)
               "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE_DIR:cadaclysm_kinematics_test>")
     add_test(NAME kinematics COMMAND cadaclysm_kinematics_test "${CADACLYSM_SAMPLE}")
 
+    # Scene::pmi(): the PMI facts against samples/pmi-block.stp, beside the same sample.
+    add_executable(cadaclysm_pmi_test tests/pmi_test.cpp)
+    target_link_libraries(cadaclysm_pmi_test PRIVATE cadaclysm::reader)
+    add_custom_command(TARGET cadaclysm_pmi_test POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+              "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE_DIR:cadaclysm_pmi_test>")
+    add_test(NAME pmi COMMAND cadaclysm_pmi_test "${CADACLYSM_SAMPLE}")
     # Node::material, Scene::image_count / image: samples/textured-quad.glb, beside the
     # sample, and the sample itself (cube.scad: no material, no image).
     get_filename_component(_cadaclysm_sample_dir "${CADACLYSM_SAMPLE}" DIRECTORY)
@@ -121,9 +127,9 @@ if(CADACLYSM_LIBRARY_DIR)
   # answers for itself, the separate pair as "reader"/"kernel" with no features.
   add_executable(cadaclysm_flavour_test tests/flavour_test.cpp)
   set(_cadaclysm_flavour_files "$<TARGET_FILE:cadaclysm::reader>")
-  if(cadaclysm_FLAVOUR STREQUAL "reader")
+  if(cadaclysm_FLAVOUR STREQUAL "formats")
     target_link_libraries(cadaclysm_flavour_test PRIVATE cadaclysm::reader)
-    target_compile_definitions(cadaclysm_flavour_test PRIVATE CADACLYSM_FLAVOUR_TEST_READER)
+    target_compile_definitions(cadaclysm_flavour_test PRIVATE CADACLYSM_FLAVOUR_TEST_FORMATS)
   else()
     target_link_libraries(cadaclysm_flavour_test PRIVATE cadaclysm::blacksmith)
     list(APPEND _cadaclysm_flavour_files "$<TARGET_FILE:cadaclysm::blacksmith>")
@@ -134,7 +140,8 @@ if(CADACLYSM_LIBRARY_DIR)
   add_test(NAME flavour COMMAND cadaclysm_flavour_test ${cadaclysm_FLAVOUR})
 
   # The configuration's refusals, generated in a project of their own (tests/refuse): an
-  # unknown flavour stops at the include; under reader, linking cadaclysm::blacksmith fails
+  # unknown flavour (the 0.16 names reader and kernel-reader among them) stops at the include;
+  # under formats, linking cadaclysm::blacksmith fails
   # to generate, naming the missing kernel.
   set(_cadaclysm_refuse
     "${CMAKE_COMMAND}" -S "${CMAKE_CURRENT_SOURCE_DIR}/tests/refuse" -G "${CMAKE_GENERATOR}"
@@ -142,16 +149,22 @@ if(CADACLYSM_LIBRARY_DIR)
   add_test(NAME flavour_unknown COMMAND ${_cadaclysm_refuse}
            -B "${CMAKE_CURRENT_BINARY_DIR}/refuse-unknown" -DCADACLYSM_FLAVOUR=bogus)
   set_tests_properties(flavour_unknown PROPERTIES PASS_REGULAR_EXPRESSION
-    "CADACLYSM_FLAVOUR=bogus: use full, kernel-reader, kernel")
-  if(cadaclysm_FLAVOUR STREQUAL "reader")
-    add_test(NAME flavour_reader_has_no_kernel COMMAND ${_cadaclysm_refuse}
-             -B "${CMAKE_CURRENT_BINARY_DIR}/refuse-reader" -DCADACLYSM_FLAVOUR=reader)
-    set_tests_properties(flavour_reader_has_no_kernel PROPERTIES PASS_REGULAR_EXPRESSION
-      "cadaclysm::the_reader_flavour_has_no_kernel__configure_with_CADACLYSM_FLAVOUR_full")
+    "CADACLYSM_FLAVOUR must be full, kernel, formats or separate")
+  foreach(_cadaclysm_old reader kernel-reader)
+    add_test(NAME flavour_${_cadaclysm_old}_refused COMMAND ${_cadaclysm_refuse}
+             -B "${CMAKE_CURRENT_BINARY_DIR}/refuse-${_cadaclysm_old}" -DCADACLYSM_FLAVOUR=${_cadaclysm_old})
+    set_tests_properties(flavour_${_cadaclysm_old}_refused PROPERTIES PASS_REGULAR_EXPRESSION
+      "CADACLYSM_FLAVOUR must be full, kernel, formats or separate")
+  endforeach()
+  if(cadaclysm_FLAVOUR STREQUAL "formats")
+    add_test(NAME flavour_formats_has_no_kernel COMMAND ${_cadaclysm_refuse}
+             -B "${CMAKE_CURRENT_BINARY_DIR}/refuse-formats" -DCADACLYSM_FLAVOUR=formats)
+    set_tests_properties(flavour_formats_has_no_kernel PROPERTIES PASS_REGULAR_EXPRESSION
+      "cadaclysm::the_formats_flavour_has_no_kernel__configure_with_CADACLYSM_FLAVOUR_full")
   endif()
 
-  # Everything below links the kernel, which the reader flavour does not have.
-  if(cadaclysm_FLAVOUR STREQUAL "reader")
+  # Everything below links the kernel, which the formats flavour does not have.
+  if(cadaclysm_FLAVOUR STREQUAL "formats")
     return()
   endif()
 
@@ -238,7 +251,7 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_sketch_test>")
   add_test(NAME sketch COMMAND cadaclysm_sketch_test ${CADACLYSM_LICENSE})
 
-  # Sketch part 2: smooth/translated/rotated, add_polygon, chamfer, patterns, auto_constrain, at
+  # Sketch part 2: smooth/translated/rotated, add_polygon_at, chamfer, patterns, auto_constrain, at
   # parity with the Python reference's part 2 sketch tests. Needs a license, no sample file.
   add_executable(cadaclysm_sketch2_test tests/sketch2_test.cpp)
   target_link_libraries(cadaclysm_sketch2_test PRIVATE cadaclysm::blacksmith Threads::Threads)
@@ -310,6 +323,17 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_mesh_closest_test>")
   add_test(NAME mesh_closest COMMAND cadaclysm_mesh_closest_test ${CADACLYSM_LICENSE})
 
+  # Mesh repair: an open cube checked, filled, repaired, shelled and smoothed, two crossing
+  # triangles' self-intersection and the refusals, at parity with the other wrappers' tests.
+  # Needs a license, no sample file.
+  add_executable(cadaclysm_mesh_repair_test tests/mesh_repair_test.cpp)
+  target_link_libraries(cadaclysm_mesh_repair_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_mesh_repair_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_mesh_repair_test>")
+  add_test(NAME mesh_repair COMMAND cadaclysm_mesh_repair_test ${CADACLYSM_LICENSE})
+
   # A triangle mesh made a B-rep: a unit cube merged and faceted, less a triangle an open shell,
   # the refusals, and a STEP cube's node read back through the reader's mesh, at parity with the
   # Python reference's tests. Needs a license, no sample file.
@@ -331,6 +355,28 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_inspect_test>")
   add_test(NAME inspect COMMAND cadaclysm_inspect_test ${CADACLYSM_LICENSE})
+
+  # Topology (shells, loops, coedges, flags) and the B-rep builder (faces, edges and wires from
+  # curves, solids from faces), at parity with the Python reference's topology_builder test.
+  # Needs a license, no sample file.
+  add_executable(cadaclysm_topology_builder_test tests/topology_builder_test.cpp)
+  target_link_libraries(cadaclysm_topology_builder_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_topology_builder_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_topology_builder_test>")
+  add_test(NAME topology_builder COMMAND cadaclysm_topology_builder_test ${CADACLYSM_LICENSE})
+
+  # Typed attributes on every holder, topology walks and collections, concavity at a parameter,
+  # face coincidence, mesh topology and the new query steps, at parity with the C ABI's
+  # topology_walk_abi test. Needs a license, no sample file.
+  add_executable(cadaclysm_topology_walk_test tests/topology_walk_test.cpp)
+  target_link_libraries(cadaclysm_topology_walk_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_topology_walk_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_topology_walk_test>")
+  add_test(NAME topology_walk COMMAND cadaclysm_topology_walk_test ${CADACLYSM_LICENSE})
 
   # Closest points against an untrimmed NURBS surface: the flat sheet's interior, edge and corner
   # feet in closed form, a line through it and a line beside its edge, the max distance, a solid's
@@ -387,6 +433,17 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_curve_objects_test>")
   add_test(NAME curve_objects COMMAND cadaclysm_curve_objects_test ${CADACLYSM_LICENSE})
 
+  # Composite curves and wire projection: a chain of lines walked as one curve, a rim piped round,
+  # a line projected onto a box and across a cylinder's wall, at parity with the Python
+  # reference's tests. Needs a license, no sample file.
+  add_executable(cadaclysm_composite_curve_test tests/composite_curve_test.cpp)
+  target_link_libraries(cadaclysm_composite_curve_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_composite_curve_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_composite_curve_test>")
+  add_test(NAME composite_curve COMMAND cadaclysm_composite_curve_test ${CADACLYSM_LICENSE})
+
   # Sheets from curves (loft_curves ... join_sheets) and their records, at parity with the Python
   # reference's tests. No sample file.
   add_executable(cadaclysm_curve_sheets_test tests/curve_sheets_test.cpp)
@@ -396,6 +453,16 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_curve_sheets_test>")
   add_test(NAME curve_sheets COMMAND cadaclysm_curve_sheets_test ${CADACLYSM_LICENSE})
+
+  # Surface continuity (the guided patch, matched lofts and networks, face curvature, slope,
+  # deviation, tangent plane at an edge, dk/ds), at parity with the Python reference's tests.
+  add_executable(cadaclysm_surface_continuity_test tests/surface_continuity_test.cpp)
+  target_link_libraries(cadaclysm_surface_continuity_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_surface_continuity_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_surface_continuity_test>")
+  add_test(NAME surface_continuity COMMAND cadaclysm_surface_continuity_test ${CADACLYSM_LICENSE})
 
   # Threads: the size table, modelled and cosmetic threads and the tapped hole, at parity with the
   # Python reference's tests. Its own test because each modelled thread takes a minute or two.
@@ -419,6 +486,97 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_draft_test>")
   add_test(NAME draft COMMAND cadaclysm_draft_test ${CADACLYSM_LICENSE})
 
+  # Queries: the builder, its canonical JSON, the cross-wrapper fixture (query_fixture.json, in the
+  # kernel's C ABI tests; the test is left out where that file is not beside this one), the
+  # terminals' words, the verbs that take a query, and the removals. Needs a license.
+  set(_cadaclysm_query_fixture "${CMAKE_CURRENT_SOURCE_DIR}/../../../cadaclysm-blacksmith-capi/tests/query_fixture.json")
+  if(EXISTS "${_cadaclysm_query_fixture}")
+    add_executable(cadaclysm_query_test tests/query_test.cpp)
+    target_link_libraries(cadaclysm_query_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+    add_custom_command(TARGET cadaclysm_query_test POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+              "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+              "$<TARGET_FILE_DIR:cadaclysm_query_test>")
+    add_test(NAME query COMMAND cadaclysm_query_test "${_cadaclysm_query_fixture}" ${CADACLYSM_LICENSE})
+    else()
+    message(STATUS "query test skipped: ${_cadaclysm_query_fixture} not found")
+  endif()
+
+  # The parting-line tools: a face's exact area, a surface's third derivatives and curvature
+  # rates, split edges, isoclines and the split along them, and body draft, at parity with the
+  # Python reference's tests. Needs a license, no sample file.
+  add_executable(cadaclysm_parting_test tests/parting_test.cpp)
+  target_link_libraries(cadaclysm_parting_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_parting_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_parting_test>")
+  add_test(NAME parting COMMAND cadaclysm_parting_test ${CADACLYSM_LICENSE})
+
+  # A face set's and an edge set's mass properties: a cylinder's wall as a thin shell and its
+  # rims as a wire, at parity with the Python reference's tests. Needs a license, no sample file.
+  add_executable(cadaclysm_faces_mass_test tests/faces_mass_test.cpp)
+  target_link_libraries(cadaclysm_faces_mass_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_faces_mass_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_faces_mass_test>")
+  add_test(NAME faces_mass COMMAND cadaclysm_faces_mass_test ${CADACLYSM_LICENSE})
+
+  # Shell with a thickness per face: a block opened at the top, its floor thicker than its walls,
+  # at parity with the Python reference's tests. Needs a license, no sample file.
+  add_executable(cadaclysm_shell_varied_test tests/shell_varied_test.cpp)
+  target_link_libraries(cadaclysm_shell_varied_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_shell_varied_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_shell_varied_test>")
+  add_test(NAME shell_varied COMMAND cadaclysm_shell_varied_test ${CADACLYSM_LICENSE})
+
+  # Emboss, wrap, indent, hole stacks and multi-start threads: a square embossed on a can and a
+  # line wrapped onto it, a ball indenting a plate, a hole with a far-side counterbore, a
+  # two-start M10, at parity with the Python reference's tests. Needs a license, no sample file.
+  add_executable(cadaclysm_emboss_test tests/emboss_test.cpp)
+  target_link_libraries(cadaclysm_emboss_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_emboss_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_emboss_test>")
+  add_test(NAME emboss COMMAND cadaclysm_emboss_test ${CADACLYSM_LICENSE})
+
+  # Topology operations: glue, a compsolid and its cells, curves against a solid, a periodic cell
+  # and its repeat, mixed solid x sheet booleans and the fuzzy value, at parity with the Python
+  # reference's tests. Needs a license, no sample file.
+  add_executable(cadaclysm_topology_ops_test tests/topology_ops_test.cpp)
+  target_link_libraries(cadaclysm_topology_ops_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_topology_ops_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_topology_ops_test>")
+  add_test(NAME topology_ops COMMAND cadaclysm_topology_ops_test ${CADACLYSM_LICENSE})
+
+  # Modelling extras: flip, two-distance and angle chamfers, tolerance reset, booleans over lists
+  # and the minimal box, at parity with the Python reference's tests. Needs a license, no sample
+  # file.
+  add_executable(cadaclysm_modelling_extras_test tests/modelling_extras_test.cpp)
+  target_link_libraries(cadaclysm_modelling_extras_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_modelling_extras_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_modelling_extras_test>")
+  add_test(NAME modelling_extras COMMAND cadaclysm_modelling_extras_test ${CADACLYSM_LICENSE})
+
+  # Curve and mesh extras: the ellipsoid, the Hermite spline, torsion, rotation-minimising frames
+  # and a bare mesh's measures, at parity with the Python reference's tests. Needs a license, no
+  # sample file.
+  add_executable(cadaclysm_curve_mesh_extras_test tests/curve_mesh_extras_test.cpp)
+  target_link_libraries(cadaclysm_curve_mesh_extras_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_curve_mesh_extras_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_curve_mesh_extras_test>")
+  add_test(NAME curve_mesh_extras COMMAND cadaclysm_curve_mesh_extras_test ${CADACLYSM_LICENSE})
+
   # Sheet metal and unroll: a tray flanged, read, laid flat, drawn and folded back, a cylinder
   # unrolled, at parity with the Python reference's tests. Needs a license, no sample file.
   add_executable(cadaclysm_sheet_metal_test tests/sheet_metal_test.cpp)
@@ -428,6 +586,59 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_sheet_metal_test>")
   add_test(NAME sheet_metal COMMAND cadaclysm_sheet_metal_test ${CADACLYSM_LICENSE})
+
+  # Drawing views, dimensions and the hole table on a Page, at parity with the Python reference's
+  # tests. Needs a license, no sample file.
+  add_executable(cadaclysm_drawing_views_test tests/drawing_views_test.cpp)
+  target_link_libraries(cadaclysm_drawing_views_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_drawing_views_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_drawing_views_test>")
+  add_test(NAME drawing_views COMMAND cadaclysm_drawing_views_test ${CADACLYSM_LICENSE})
+
+  # Drawing sheets: paper and title block, layers, annotations, a revision table, a parts list
+  # and PDF, at parity with the Python reference's test. Needs a license, no sample file.
+  add_executable(cadaclysm_drawing_completion_test tests/drawing_completion_test.cpp)
+  target_link_libraries(cadaclysm_drawing_completion_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_drawing_completion_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_drawing_completion_test>")
+  add_test(NAME drawing_completion COMMAND cadaclysm_drawing_completion_test ${CADACLYSM_LICENSE})
+
+  # Frames and weldments: the section table, a table top frame mitred and butted, its cut list,
+  # welds, a gusset, an end cap and a weld bead, at parity with the Python reference's tests.
+  # Needs a license, no sample file.
+  add_executable(cadaclysm_weldment_test tests/weldment_test.cpp)
+  target_link_libraries(cadaclysm_weldment_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_weldment_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_weldment_test>")
+  add_test(NAME weldment COMMAND cadaclysm_weldment_test ${CADACLYSM_LICENSE})
+
+  # Pin-slot joints, joint inference and exploded views, at parity with the Python reference's
+  # tests. Needs a license, no sample file.
+  add_executable(cadaclysm_mechanisms_plus_test tests/mechanisms_plus_test.cpp)
+  target_link_libraries(cadaclysm_mechanisms_plus_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_mechanisms_plus_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_mechanisms_plus_test>")
+  add_test(NAME mechanisms_plus COMMAND cadaclysm_mechanisms_plus_test ${CADACLYSM_LICENSE})
+
+  # Structure systems, 2D nesting and mesh silhouettes: a portal frame's corner table and its
+  # butt, square and end-cap rules, rectangles nested by hand count, a part dropped into a hole,
+  # a cube's silhouette along its diagonal, at parity with the Python reference's tests. Needs a
+  # license, no sample file.
+  add_executable(cadaclysm_structure_nest_silhouette_test tests/structure_nest_silhouette_test.cpp)
+  target_link_libraries(cadaclysm_structure_nest_silhouette_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_structure_nest_silhouette_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_structure_nest_silhouette_test>")
+  add_test(NAME structure_nest_silhouette COMMAND cadaclysm_structure_nest_silhouette_test ${CADACLYSM_LICENSE})
 
   # The 2D profile toolkit: booleans, regions, containment, relationship, deviation, offset
   # corner and end styles, polyline tools, at parity with the Python reference's tests. Needs a
@@ -439,6 +650,28 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_profile_toolkit_test>")
   add_test(NAME profile_toolkit COMMAND cadaclysm_profile_toolkit_test ${CADACLYSM_LICENSE})
+
+  # Planar constructions: the 2D spline through and fitted to points, the medial axis, the draft
+  # sheet and the evolved solid, at parity with the Python reference's tests. Needs a license, no
+  # sample file.
+  add_executable(cadaclysm_planar_constructions_test tests/planar_constructions_test.cpp)
+  target_link_libraries(cadaclysm_planar_constructions_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_planar_constructions_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_planar_constructions_test>")
+  add_test(NAME planar_constructions COMMAND cadaclysm_planar_constructions_test ${CADACLYSM_LICENSE})
+
+  # Feature extents: extrude, revolve and sweep features ending up to next, on a face, at a vertex
+  # and on a plane, with thin walls, at parity with the Python reference's test_feature_extents.
+  # Needs a license, no sample file.
+  add_executable(cadaclysm_feature_extents_test tests/feature_extents_test.cpp)
+  target_link_libraries(cadaclysm_feature_extents_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_feature_extents_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_feature_extents_test>")
+  add_test(NAME feature_extents COMMAND cadaclysm_feature_extents_test ${CADACLYSM_LICENSE})
 
   # Gear profiles: involute and cycloidal gears and the involute centre distance, at parity with
   # the Python reference's tests. Needs a license, no sample file.
@@ -459,6 +692,29 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_naca_test>")
   add_test(NAME naca COMMAND cadaclysm_naca_test ${CADACLYSM_LICENSE})
+
+  # Equation-driven curves: NurbsCurve::from_equation, Profile::equation and
+  # Sketch::add_equation_curve_at, at parity with the Python reference's tests. Needs a license,
+  # no sample file.
+  add_executable(cadaclysm_equation_curves_test tests/equation_curves_test.cpp)
+  target_link_libraries(cadaclysm_equation_curves_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_equation_curves_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_equation_curves_test>")
+  add_test(NAME equation_curves COMMAND cadaclysm_equation_curves_test ${CADACLYSM_LICENSE})
+
+  # Equation surfaces and solids, implicit fields and lattice infill: NurbsSurface::from_equation,
+  # Solid::from_equation / from_height / from_implicit, TriangleMesh::from_implicit and
+  # Solid::lattice_infill, at parity with the Python reference's tests. Needs a license, no
+  # sample file.
+  add_executable(cadaclysm_equation_solids_test tests/equation_solids_test.cpp)
+  target_link_libraries(cadaclysm_equation_solids_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_equation_solids_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_equation_solids_test>")
+  add_test(NAME equation_solids COMMAND cadaclysm_equation_solids_test ${CADACLYSM_LICENSE})
 
   # The planar contact solver, contact_settle, at parity with the Python reference's tests.
   # Needs a license, no sample file.
@@ -511,6 +767,39 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_swept_clash_test>")
   add_test(NAME swept_clash COMMAND cadaclysm_swept_clash_test ${CADACLYSM_LICENSE})
 
+  # Assembly::mass_properties, Units and Document::rollback/roll_to, at parity with the Python
+  # reference's test_assembly_mass_properties_*, test_units_* and test_document_rollback_marker.
+  # Needs a license, no sample file.
+  add_executable(cadaclysm_mass_units_rollback_test tests/mass_units_rollback_test.cpp)
+  target_link_libraries(cadaclysm_mass_units_rollback_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_mass_units_rollback_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_mass_units_rollback_test>")
+  add_test(NAME mass_units_rollback COMMAND cadaclysm_mass_units_rollback_test ${CADACLYSM_LICENSE})
+
+  # Solid part properties, Assembly properties and bill of materials, the materials table and
+  # Document::materials, at parity with the Python reference's test_part_properties_*,
+  # test_assembly_properties_and_bom, test_materials_* and test_document_materials_*. Needs a
+  # license, no sample file.
+  add_executable(cadaclysm_properties_bom_materials_test tests/properties_bom_materials_test.cpp)
+  target_link_libraries(cadaclysm_properties_bom_materials_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_properties_bom_materials_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_properties_bom_materials_test>")
+  add_test(NAME properties_bom_materials COMMAND cadaclysm_properties_bom_materials_test ${CADACLYSM_LICENSE})
+
+  # wrap(), Solid::wrapped and mesh_clash(), at parity with the Python reference's wrap and mesh
+  # clash tests. No sample file.
+  add_executable(cadaclysm_wrap_mesh_clash_test tests/wrap_mesh_clash_test.cpp)
+  target_link_libraries(cadaclysm_wrap_mesh_clash_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_wrap_mesh_clash_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_wrap_mesh_clash_test>")
+  add_test(NAME wrap_mesh_clash COMMAND cadaclysm_wrap_mesh_clash_test ${CADACLYSM_LICENSE})
+
   # Face and edge ids, origins, History, attributes and the edge and vertex references, at
   # parity with the Python reference's TestIdentity tests (identity plan C3). No sample file.
   add_executable(cadaclysm_identity_test tests/identity_test.cpp)
@@ -520,6 +809,18 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_identity_test>")
   add_test(NAME identity COMMAND cadaclysm_identity_test ${CADACLYSM_LICENSE})
+
+  # Solid::pmi and the PMI verbs, at parity with the Python reference's test_pmi_* tests, and
+  # Solid::from_node keeping samples/pmi-block.stp's items, beside the same sample.
+  if(CADACLYSM_SAMPLE)
+    add_executable(cadaclysm_solid_pmi_test tests/solid_pmi_test.cpp)
+    target_link_libraries(cadaclysm_solid_pmi_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+    add_custom_command(TARGET cadaclysm_solid_pmi_test POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+              "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+              "$<TARGET_FILE_DIR:cadaclysm_solid_pmi_test>")
+    add_test(NAME solid_pmi COMMAND cadaclysm_solid_pmi_test "${CADACLYSM_SAMPLE}" ${CADACLYSM_LICENSE})
+  endif()
 
   # ThicknessGauge, the Thickness rows, thickness(), mesh_thickness() and Solid::thickness_at_face,
   # at parity with the Python reference's test_thickness_* and test_mesh_thickness_* tests (wall
@@ -589,6 +890,22 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_recognize_test>")
   add_test(NAME recognize COMMAND cadaclysm_recognize_test "${_cadaclysm_ball}" ${CADACLYSM_LICENSE})
 
+  # Solid::restrict_bsplines / convert_to_revolution / process / purge_placement,
+  # Assembly::expand / rescale, OpenOptions::heal and open_all baking a scaled placement, at
+  # parity with the Python reference's TestShapeCustom. The reader half opens the ACIS crate's
+  # Rhino fixtures, which an SDK checkout does not carry: "-" skips it there.
+  set(_cadaclysm_rhino "${CMAKE_CURRENT_SOURCE_DIR}/../../../cadaclysm-acis/tests/fixtures/rhino")
+  if(NOT EXISTS "${_cadaclysm_rhino}/box-union-sphere.3dm")
+    set(_cadaclysm_rhino "-")
+  endif()
+  add_executable(cadaclysm_shape_custom_test tests/shape_custom_test.cpp)
+  target_link_libraries(cadaclysm_shape_custom_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_shape_custom_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_shape_custom_test>")
+  add_test(NAME shape_custom COMMAND cadaclysm_shape_custom_test "${_cadaclysm_rhino}" ${CADACLYSM_LICENSE})
+
   # Interpolator, Profile::circumscribed_polygon and Solid::merge / regions / region_solid, at
   # parity with the Python reference's interpolator, circumscribed-polygon and merge tests. No
   # sample file.
@@ -599,6 +916,15 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_interpolator_merge_test>")
   add_test(NAME interpolator_merge COMMAND cadaclysm_interpolator_merge_test ${CADACLYSM_LICENSE})
+
+  # Morph (space morphs), at parity with the Python reference's test_morph_*. No sample file.
+  add_executable(cadaclysm_morph_test tests/morph_test.cpp)
+  target_link_libraries(cadaclysm_morph_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_morph_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_morph_test>")
+  add_test(NAME morph COMMAND cadaclysm_morph_test ${CADACLYSM_LICENSE})
 
   # Animation, AnimationTrack and AnimationChannel, at parity with the Python reference's
   # test_animation_* tests. No sample file.
@@ -624,6 +950,9 @@ if(CADACLYSM_LIBRARY_DIR)
   # two small files in its working directory (the build directory) and removes them.
   add_executable(cadaclysm_document_test tests/document_test.cpp)
   target_link_libraries(cadaclysm_document_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  if(MSVC)  # Document::scope is flagged unreachable (C4702) at /O2 once this test instantiates it
+    target_compile_options(cadaclysm_document_test PRIVATE /wd4702)
+  endif()
   add_custom_command(TARGET cadaclysm_document_test POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
@@ -706,22 +1035,4 @@ if(CADACLYSM_LIBRARY_DIR)
   # optimiser-only warnings in it.
   add_library(cadaclysm_user_calls OBJECT tests/user_calls.cpp)
   target_link_libraries(cadaclysm_user_calls PRIVATE cadaclysm::blacksmith)
-
-  # The kernel-reader flavour leaves out the kernel's B-rep writers: these tests call
-  # Solid::step or Assembly::step, which then fail to link, so they are neither built nor run.
-  if(cadaclysm_FLAVOUR STREQUAL "kernel-reader")
-    foreach(_cadaclysm_test smoke smoke_fast assembly mechanism pair subd curve_sheets identity
-                            posed document view)
-      set(_cadaclysm_target cadaclysm_${_cadaclysm_test})
-      if(NOT _cadaclysm_test MATCHES "^smoke")
-        set(_cadaclysm_target cadaclysm_${_cadaclysm_test}_test)
-      endif()
-      set_target_properties(${_cadaclysm_target} PROPERTIES EXCLUDE_FROM_ALL TRUE)
-    endforeach()
-    set_tests_properties(assembly mechanism pair subd curve_sheets identity posed document view
-                         PROPERTIES DISABLED TRUE)
-    if(CADACLYSM_SAMPLE)
-      set_tests_properties(cadaclysm_smoke cadaclysm_smoke_fast PROPERTIES DISABLED TRUE)
-    endif()
-  endif()
 endif()

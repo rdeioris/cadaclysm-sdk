@@ -27,8 +27,8 @@ import Blacksmith
 import Cadaclysm
 
 // Build a part and write it as STEP.
-let plate = try Workplane.xy().extrude(Profile.rect(80, 40).withHole(Profile.circle(4)), 6).solid()
-let pin = try Workplane.fromSolid(plate).faces(.max(.z)).workplane().cylinder(5, 10).solid()
+let plate = try Solid.extrude(Profile.rect(80, 40).withHole(Profile.circle(4)), Frame.xy(), 6)
+let pin = try Solid.cylinder(5, 10).place(Frame.of(plate.faceFrame(plate.faces().max(.z).one())))
 try plate.join(pin).step("part.stp")
 
 // Read it back: the tree, and what to draw.
@@ -39,9 +39,10 @@ for placement in scene.placements {
 ```
 
 Module functions are spelled with the module's name: `Cadaclysm.open`,
-`Cadaclysm.license`, `Blacksmith.writeStep`. Selectors and axes read best with a leading
-dot, `.faces(.max(.z))`: on Apple platforms Foundation has a `Selector` of its own, so a
-file importing both spells ours `Blacksmith.Selector`.
+`Cadaclysm.license`, `Blacksmith.writeStep`. Which faces, edges or vertices is a `Query`:
+`solid.faces().planar().facing(.z).max(.z).one()`; directions are `SIMD3<Double>`, with `.x`,
+`.y` and `.z` for the world's. `solid.faceCount` and `solid.edgeRows` are the count and the
+edge records.
 
 The API reference is at https://cadaclysm.blitter.studio/docs/swift.html.
 
@@ -71,7 +72,7 @@ try view.save("sphere.png")
 
 `show()` and `view()` are on `Solid`, `Scene`, `Node` and `Pose`, and take a
 `ShowOptions(view:azimuth:elevation:zoom:up:edges:width:height:hint:title:tolerance:)`, every
-argument optional (`edges:` is true by default, `tolerance:` is a `Double?` for solids only).
+argument optional (`azimuth:`/`elevation:` in radians, `edges:` is true by default, `tolerance:` is a `Double?` for solids only).
 Every colour argument is a `Colour`: a `String` -- `"#rgb"`, `"#rrggbb"` or a CSS colour name,
 read by the view library's own parser -- or three or four floats (`SIMD3<Float>`,
 `SIMD4<Float>`, `[Float]`).
@@ -111,8 +112,8 @@ library:
 1. `CADACLYSM_LIB_DIR`, when it is set (and then nothing else);
 2. `../lib` beside this package -- an SDK checkout after `python fetch.py`;
 3. `target/release` of the cadaclysm repository -- after
-   `cargo build --release -p cadaclysm-lib-full` (`CADACLYSM_FLAVOUR=reader`:
-   `-p cadaclysm-lib-reader`; `separate`: `-p cadaclysm-capi -p cadaclysm-blacksmith-capi`).
+   `cargo build --release -p cadaclysm-lib-full` (`CADACLYSM_FLAVOUR=formats`:
+   `-p cadaclysm-lib-formats`; `separate`: `-p cadaclysm-capi -p cadaclysm-blacksmith-capi`).
 
 On macOS and Linux that directory is written into the executables' rpath, so they run
 without `DYLD_LIBRARY_PATH` or `LD_LIBRARY_PATH`. On Windows it has to be on `PATH` when a

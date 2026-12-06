@@ -64,7 +64,7 @@ static Frame plane_at(double z) { return must(Frame::xy({0, 0, z}), "Frame::xy")
 
 // The face of `s` whose outward normal is `n`.
 static std::uint32_t facing(const Solid& s, const Vec3& n) {
-    for (std::uint32_t f = 0; f < s.faces(); ++f) {
+    for (std::uint32_t f = 0; f < s.face_count(); ++f) {
         Vec3 z = must(s.face_frame(f), "face_frame").z();
         if (std::fabs(z[0] - n[0]) < 1e-9 && std::fabs(z[1] - n[1]) < 1e-9 && std::fabs(z[2] - n[2]) < 1e-9) return f;
     }
@@ -78,7 +78,7 @@ static Result<void> draft_a_box_side_to_the_closed_form() {
     Solid block = must(Solid::cuboid(2, 3, 4), "cuboid");
     std::uint32_t side = facing(block, {1, 0, 0});
     Solid out = must(block.draft({side}, plane_at(-2), a), "draft");
-    check(out.faces() == 6, "the drafted box has 6 faces, not " + std::to_string(out.faces()));
+    check(out.face_count() == 6, "the drafted box has 6 faces, not " + std::to_string(out.face_count()));
     double want = 24 - 16 * 3 * std::tan(a) / 2;
     double got = must(out.mass(), "mass").volume;
     check(std::fabs(got - want) <= 1e-9 * want, "the drafted box's volume " + num(got) + ", not " + num(want));

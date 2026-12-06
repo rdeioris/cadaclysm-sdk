@@ -4,8 +4,9 @@
 //! environment variables and its own function table.
 //!
 //! One library of any flavour serves both: the single library's flavours (`cadaclysm`,
-//! `cadaclysm_kernel_reader`, `cadaclysm_kernel`, `cadaclysm_reader`) are looked for
-//! first, then the separate library of earlier releases. A flavour binds what it has;
+//! `cadaclysm_kernel`, `cadaclysm_formats`) are looked for first, then the names earlier
+//! releases shipped them under (`cadaclysm_kernel_reader`, `cadaclysm_reader`, the separate
+//! `cadaclysm_capi`). A flavour binds what it has;
 //! an entry point it leaves out is refused by name where the crate would call it
 //! ([`Flavour`]), and a flavour without a half at all is refused when that half loads.
 
@@ -113,7 +114,7 @@ macro_rules! entry_points {
 /// `cadaclysm_features()` answer, and the entry points of this crate's table it leaves out.
 #[derive(Debug, Clone)]
 pub struct Flavour {
-    /// `"full"`, `"kernel-reader"`, `"kernel"` or `"reader"`.
+    /// `"full"`, `"kernel"` or `"formats"`.
     pub name: String,
     /// The features it was built with, comma-separated (`"nodes,kernel,bim"`).
     pub features: String,

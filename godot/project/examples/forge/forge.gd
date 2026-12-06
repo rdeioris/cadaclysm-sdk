@@ -20,7 +20,7 @@ func flange() -> CadaclysmSolid:
 		.cut(CadaclysmSolid.cylinder(9, boss + 40).translate(0, 0, -20))
 	# Round the circle where the boss meets the disc: the one curved edge at z = 8, r = 16.
 	var joint := []
-	for edge in body.edges:
+	for edge in body.edge_rows:
 		var p: Vector3 = edge.segments[0]
 		if not edge.is_line and absf(p.z - 8) < 1e-3 and absf(Vector2(p.x, p.y).length() - 16) < 1e-3:
 			joint.append(edge)
@@ -34,7 +34,7 @@ func rebuild() -> void:
 	$Millimetres/Body.mesh = upright.array_mesh(0.02)
 	$Millimetres/Edges.mesh = upright.edge_mesh(0.02)
 	bounds = upright.bounds
-	$Hud/Title.text = "%d holes, a %d mm boss: %d faces, built in %.0f ms" % [holes, boss, part.faces, took]
+	$Hud/Title.text = "%d holes, a %d mm boss: %d faces, built in %.0f ms" % [holes, boss, part.face_count, took]
 
 func _ready() -> void:
 	rebuild()

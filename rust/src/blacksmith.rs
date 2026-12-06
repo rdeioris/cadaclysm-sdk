@@ -1,19 +1,16 @@
 //! The exact modelling kernel, `cadaclysm_blacksmith`, as Rust types.
 //!
 //! ```no_run
-//! use cadaclysm_sdk::blacksmith::{Axis, Profile, Selector, Workplane, DEFAULT_TOLERANCE, FILLET_TOLERANCE};
+//! use cadaclysm_sdk::blacksmith::{Frame, Profile, Solid, DEFAULT_TOLERANCE, FILLET_TOLERANCE, Z};
 //!
 //! fn main() -> cadaclysm_sdk::Result<()> {
 //!     let outline = Profile::rect(80.0, 40.0)?.with_hole(&Profile::circle(4.0)?)?;
-//!     let plate = Workplane::xy().extrude(&outline, 6.0)?.solid()?;
-//!     let pin = Workplane::from_solid(&plate)
-//!         .faces(&Selector::Max(Axis::Z))?
-//!         .on_face()?
-//!         .cylinder(5.0, 10.0)?
-//!         .solid()?;
+//!     let plate = Solid::extrude(&outline, &Frame::xy([0.0; 3]), 6.0)?;
+//!     let top = plate.face_frame(plate.faces().planar().facing(Z).max(Z))?;
+//!     let pin = Solid::cylinder(5.0, 10.0)?.place(&top)?;
 //!     let part = plate.join(&pin, DEFAULT_TOLERANCE)?;
 //!     let corners: Vec<u32> = part
-//!         .edges()?
+//!         .edge_rows()?
 //!         .iter()
 //!         .filter(|e| e.direction().is_some_and(|d| d[2].abs() > 0.99))
 //!         .map(|e| e.index)
@@ -168,8 +165,10 @@ impl Mass {
 /// Whether a brep's faces make a manifold, as plain data ([`Brep::manifold`]).
 
 
+pub mod query;
 pub mod sys;
 
+pub use query::{neg, BoundQuery, CapPick, Cmp, Dir, EdgeIds, Entity, FaceId, FaceIds, Filter, Query, ShellPick, X, Y, Z};
 use sys::Api;
 
 /// What the kernel returns for "none" -- `CADACLYSM_BLACKSMITH_NONE`.
@@ -266,7 +265,7 @@ pub fn library_path() -> Result<PathBuf> {
     }
 }
 
-/// Which library this is: `"full"`, `"kernel-reader"` or `"kernel"` for a flavour of the single
+/// Which library this is: `"full"` or `"kernel"` for a flavour of the single
 /// library, `"kernel"` for the separate `cadaclysm_blacksmith` of earlier releases. Loads the
 /// library if nothing has yet.
 pub fn flavour() -> Result<String> {
@@ -314,8 +313,8 @@ pub fn license(text_or_path: impl AsRef<std::ffi::OsStr>) -> Result<()> {
 /// Set a kernel option, by its name, for the whole process from the next call on:
 /// `"boolean.mesh_budget"`, `"boolean.finest_tolerance"`, `"profile_boolean.point_budget"`,
 /// `"measure.default_accuracy"`, `"step.validation_properties"`,
-/// `"step.validation_accuracy"`, `"tolerance.relative"`, `"tolerance.angular"` or
-/// `"intersect.free_form_exact"`. An error -- and nothing changed -- for a name that is
+/// `"step.validation_accuracy"`, `"tolerance.relative"`, `"tolerance.angular"`,
+/// `"intersect.free_form_exact"`, `"boolean.free_form_exact"` or `"boolean.fuzzy_value"`. An error -- and nothing changed -- for a name that is
 /// not an option or a value it does not take, saying which and what it takes. The step pair
 /// stamp a written STEP part file with each body's measured area, volume and centroid, there
 /// for the kernel that reads the file to check the transfer against; off by default, since it
@@ -324,6 +323,13 @@ pub fn license(text_or_path: impl AsRef<std::ffi::OsStr>) -> Result<()> {
 /// take free-form faces too (NURBS, extrusion, revolution and sum faces, held exactly)
 /// rather than send them to the mesh route; off by default, since an exact answer there
 /// costs several times the mesh route's.
+/// `"boolean.free_form_exact"` (0 or 1, default 0) does the same for join, cut, common and split:
+/// their exact route takes free-form faces too, and where it cannot certify a step it
+/// refuses and the mesh route answers, as with it off; off by default, since the attempt
+/// costs time on a free-form body.
+/// `"boolean.fuzzy_value"` (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
+/// section work at the larger of their tolerance and it, so faces, edges and vertices
+/// within it of one another are taken as one.
 pub fn set_option(name: &str, value: f64) -> Result<()> {
     let api = api()?;
     let given = c_text("option name", name)?;
@@ -344,6 +350,390 @@ pub fn option(name: &str) -> Result<f64> {
         Ok(out)
     } else {
         Err(fail(api, &format!("no option {name:?}")))
+    }
+}
+
+/// A part property's value ([`Solid::with_property`], [`Assembly::set_property`]): text, a
+/// number, or a calendar date (`YYYY-MM-DD`, checked by the kernel). Built from `&str`,
+/// `String`, `f64` and the integer types by `into()`; a date by [`PropertyValue::date`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum PropertyValue {
+    Text(String),
+    Number(f64),
+    /// `YYYY-MM-DD`; the kernel refuses one that is not a real day.
+    Date(String),
+}
+
+impl PropertyValue {
+    /// The date `text` (`YYYY-MM-DD`) as a property value.
+    pub fn date(text: impl Into<String>) -> PropertyValue {
+        PropertyValue::Date(text.into())
+    }
+
+    /// The value as the JSON the kernel reads: a string, a number, or `{"date": "..."}`. A
+    /// number that is not finite goes as `null`, which the kernel refuses.
+    fn json(&self) -> String {
+        let mut out = String::new();
+        match self {
+            PropertyValue::Text(t) => json_string(&mut out, t),
+            PropertyValue::Number(n) => out.push_str(&json_number(*n)),
+            PropertyValue::Date(d) => {
+                out.push_str(r#"{"date": "#);
+                json_string(&mut out, d);
+                out.push('}');
+            }
+        }
+        out
+    }
+}
+
+impl From<&str> for PropertyValue {
+    fn from(v: &str) -> Self {
+        PropertyValue::Text(v.to_string())
+    }
+}
+
+impl From<String> for PropertyValue {
+    fn from(v: String) -> Self {
+        PropertyValue::Text(v)
+    }
+}
+
+impl From<&String> for PropertyValue {
+    fn from(v: &String) -> Self {
+        PropertyValue::Text(v.clone())
+    }
+}
+
+impl From<f64> for PropertyValue {
+    fn from(v: f64) -> Self {
+        PropertyValue::Number(v)
+    }
+}
+
+impl From<f32> for PropertyValue {
+    fn from(v: f32) -> Self {
+        PropertyValue::Number(f64::from(v))
+    }
+}
+
+macro_rules! property_from_int {
+    ($($t:ty),*) => {$(
+        impl From<$t> for PropertyValue {
+            fn from(v: $t) -> Self {
+                PropertyValue::Number(v as f64)
+            }
+        }
+    )*};
+}
+property_from_int!(i8, i16, i32, i64, u8, u16, u32, u64, usize, isize);
+
+/// A typed attribute value on a solid, a face, an edge or a vertex ([`Solid::with_attribute`],
+/// [`Solid::with_edge_attribute`], ...): text, a number, a point or a vector. Every value has a
+/// text form ([`AttributeValue::text_form`]) -- text itself, a number as JSON writes it (`2.5`,
+/// `3`), a point or a vector as a JSON list (`[1,2,3]`) -- which the string readers
+/// ([`Solid::attribute`], [`Solid::face_attribute`]) return. Made from `&str`, `String` and
+/// `f64` by `into()`, or by [`AttributeValue::point`] and [`AttributeValue::vector`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum AttributeValue {
+    Text(String),
+    Number(f64),
+    Point([f64; 3]),
+    Vector([f64; 3]),
+}
+
+impl AttributeValue {
+    pub fn text(t: impl Into<String>) -> AttributeValue {
+        AttributeValue::Text(t.into())
+    }
+
+    pub fn number(x: f64) -> AttributeValue {
+        AttributeValue::Number(x)
+    }
+
+    pub fn point(p: [f64; 3]) -> AttributeValue {
+        AttributeValue::Point(p)
+    }
+
+    pub fn vector(v: [f64; 3]) -> AttributeValue {
+        AttributeValue::Vector(v)
+    }
+
+    /// `"text"`, `"number"`, `"point"` or `"vector"`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            AttributeValue::Text(_) => "text",
+            AttributeValue::Number(_) => "number",
+            AttributeValue::Point(_) => "point",
+            AttributeValue::Vector(_) => "vector",
+        }
+    }
+
+    /// The text form, as the kernel writes it and the string readers return it.
+    pub fn text_form(&self) -> String {
+        match self {
+            AttributeValue::Text(t) => t.clone(),
+            AttributeValue::Number(x) => query::num_text(*x),
+            AttributeValue::Point(p) | AttributeValue::Vector(p) => format!("[{}]", p.iter().map(|c| query::num_text(*c)).collect::<Vec<_>>().join(",")),
+        }
+    }
+
+    /// The text of a text value.
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            AttributeValue::Text(t) => Some(t),
+            _ => None,
+        }
+    }
+
+    /// The number of a number value.
+    pub fn as_number(&self) -> Option<f64> {
+        match self {
+            AttributeValue::Number(x) => Some(*x),
+            _ => None,
+        }
+    }
+
+    /// The three numbers of a point or a vector.
+    pub fn as_triple(&self) -> Option<[f64; 3]> {
+        match self {
+            AttributeValue::Point(p) | AttributeValue::Vector(p) => Some(*p),
+            _ => None,
+        }
+    }
+
+    /// The C entries' coding: the value type (1 text, 2 number, 3 point, 4 vector) and three
+    /// doubles.
+    fn code(&self) -> (u32, [f64; 3]) {
+        let nan = f64::NAN;
+        match self {
+            AttributeValue::Text(_) => (1, [nan; 3]),
+            AttributeValue::Number(x) => (2, [*x, nan, nan]),
+            AttributeValue::Point(p) => (3, *p),
+            AttributeValue::Vector(v) => (4, *v),
+        }
+    }
+}
+
+impl fmt::Display for AttributeValue {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.text_form())
+    }
+}
+
+impl From<&str> for AttributeValue {
+    fn from(v: &str) -> Self {
+        AttributeValue::Text(v.to_string())
+    }
+}
+
+impl From<String> for AttributeValue {
+    fn from(v: String) -> Self {
+        AttributeValue::Text(v)
+    }
+}
+
+impl From<&String> for AttributeValue {
+    fn from(v: &String) -> Self {
+        AttributeValue::Text(v.clone())
+    }
+}
+
+impl From<f64> for AttributeValue {
+    fn from(v: f64) -> Self {
+        AttributeValue::Number(v)
+    }
+}
+
+/// `n` as a JSON number, `null` when not finite (refused by the kernel).
+fn json_number(n: f64) -> String {
+    if n.is_finite() {
+        format!("{n:?}")
+    } else {
+        "null".to_string()
+    }
+}
+
+/// Every physical material, as the JSON text of a list: the built-in table (steels,
+/// aluminiums, titanium, brass, copper, ABS, PLA, PETG, nylons, woods; typical handbook
+/// values) less any a user material shadows, then the user materials in the order they were
+/// defined. Each `{"name", "density" (kg/m^3), "youngs_modulus" (Pa), "poisson_ratio",
+/// "yield_strength" (Pa), "thermal_expansion" (1/K)}`, an unknown figure `null`.
+pub fn materials() -> Result<String> {
+    let api = api()?;
+    owned_text(api, unsafe { (api.cadaclysm_blacksmith_materials)() }, "materials")
+}
+
+/// The physical material called `name` (any case; `steel`, `aluminium`, `stainless steel`,
+/// `titanium`, `nylon`, `brass`, `copper` name a representative built-in), a user one before a
+/// built-in, as the JSON text of one material object. An error (`material: ...`) for an
+/// unknown name.
+pub fn material(name: &str) -> Result<String> {
+    let api = api()?;
+    let name = c_text("material: the name", name)?;
+    owned_text(api, unsafe { (api.cadaclysm_blacksmith_material)(name.as_ptr()) }, "material")
+}
+
+/// Define (or redefine) a user material, process-wide: `density` in kg/m^3, the moduli in
+/// Pa, `thermal_expansion` in 1/K (`None`: unknown). It shadows a built-in of the same name;
+/// a part whose `material` property names it weighs by its density. An error
+/// (`define_material: ...`) for a figure out of range.
+pub fn define_material(
+    name: &str,
+    density: f64,
+    youngs_modulus: Option<f64>,
+    poisson_ratio: Option<f64>,
+    yield_strength: Option<f64>,
+    thermal_expansion: Option<f64>,
+) -> Result<()> {
+    let api = api()?;
+    let mut json = String::from(r#"{"name": "#);
+    json_string(&mut json, name);
+    json.push_str(r#", "density": "#);
+    json.push_str(&json_number(density));
+    for (key, value) in [
+        ("youngs_modulus", youngs_modulus),
+        ("poisson_ratio", poisson_ratio),
+        ("yield_strength", yield_strength),
+        ("thermal_expansion", thermal_expansion),
+    ] {
+        if let Some(v) = value {
+            json.push_str(&format!(r#", "{key}": {}"#, json_number(v)));
+        }
+    }
+    json.push('}');
+    let json = c_text("define_material", &json)?;
+    if unsafe { (api.cadaclysm_blacksmith_define_material)(json.as_ptr()) } {
+        Ok(())
+    } else {
+        Err(fail(api, "define_material"))
+    }
+}
+
+/// Remove the user material `name`; whether there was one (a built-in it shadowed shows
+/// again; a built-in cannot be removed).
+pub fn forget_material(name: &str) -> Result<bool> {
+    let api = api()?;
+    let name = c_text("forget_material: the name", name)?;
+    let had = unsafe { (api.cadaclysm_blacksmith_forget_material)(name.as_ptr()) };
+    if !had && failed(api) {
+        return Err(fail(api, "forget_material"));
+    }
+    Ok(had)
+}
+
+/// Unit conversion, unit expressions and formatting, with no document: the parser
+/// [`Document::eval`] reads `3 in` with, on its own (OCCT's `UnitsAPI`, Fusion's
+/// `UnitsManager`).
+///
+/// A unit text is unit words -- `mm cm m in ft` (lengths), `deg rad` (angles) -- each with an
+/// optional integer power, joined by `*` or `/`: `"mm"`, `"in^3"`, `"mm^2"`, `"deg/mm"`. Numbers
+/// in the SDK's own calls carry no unit (they are in model units); these convert at the edges.
+pub struct Units;
+
+impl Units {
+    /// `value` in unit `from` as a number in unit `to` (`convert(1.0, "in", "mm")` is 25.4).
+    /// An error (`convert: ...`) for a unit that does not read and for two units of different
+    /// dimensions.
+    pub fn convert(value: f64, from: &str, to: &str) -> Result<f64> {
+        let api = api()?;
+        let (from, to) = (c_text("convert: from", from)?, c_text("convert: to", to)?);
+        let mut out = 0.0f64;
+        if unsafe { (api.cadaclysm_blacksmith_units_convert)(value, from.as_ptr(), to.as_ptr(), &mut out) } {
+            Ok(out)
+        } else {
+            Err(fail(api, "convert"))
+        }
+    }
+
+    /// `text`, a unit expression with no names (`"1 in + 3 mm"`, `"2 mm * 3 mm"`,
+    /// `"pi * 1 rad"`), as a number in `unit`. A bare number is in `unit` already
+    /// (`evaluate("2 + 1 in", "in")` is 3). An error (`evaluate: ...`) with the parser's words,
+    /// for a name, or for a result of another dimension.
+    pub fn evaluate(text: &str, unit: &str) -> Result<f64> {
+        let api = api()?;
+        let (text, unit) = (c_text("evaluate: text", text)?, c_text("evaluate: unit", unit)?);
+        let mut out = 0.0f64;
+        if unsafe { (api.cadaclysm_blacksmith_units_evaluate)(text.as_ptr(), unit.as_ptr(), &mut out) } {
+            Ok(out)
+        } else {
+            Err(fail(api, "evaluate"))
+        }
+    }
+
+    /// `value` (a number in `unit`) with `precision` decimals and the unit: `"12.700 mm"` at
+    /// 3 (Python's default); a negative `precision` writes the shortest text that reads back to
+    /// the same number. An error (`format: ...`) for a unit that does not read or a value that
+    /// is not finite.
+    pub fn format(value: f64, unit: &str, precision: i32) -> Result<String> {
+        let api = api()?;
+        let unit = c_text("format: unit", unit)?;
+        owned_text(api, unsafe { (api.cadaclysm_blacksmith_units_format)(value, unit.as_ptr(), precision) }, "format")
+    }
+
+    /// The unit words, as the JSON text of a list: `[{"name": "mm", "quantity": "length",
+    /// "si": 0.001}, ...]`, `si` the metres or radians one is.
+    pub fn list() -> Result<String> {
+        let api = api()?;
+        owned_text(api, unsafe { (api.cadaclysm_blacksmith_units_list)() }, "units_list")
+    }
+
+    /// `unit` written plainly: each word once with its total power, the raised ones first, then
+    /// `/` each lowered one (`"mm*mm/s"` is `"mm^2/s"`, `"(N*m)/(N)"` is `"m"`), `"1"` where
+    /// nothing is left; the words are kept (`"in*mm"` stays). An error (`simplify: ...`) for a
+    /// unit that does not read.
+    pub fn simplify(unit: &str) -> Result<String> {
+        let api = api()?;
+        let unit = c_text("simplify: unit", unit)?;
+        owned_text(api, unsafe { (api.cadaclysm_blacksmith_units_simplify)(unit.as_ptr()) }, "simplify")
+    }
+
+    /// A [`Quantity`] read from `text`: a number then a unit (`"12.5 mm"`, `"3 N*m/m"`) keeps
+    /// that unit, simplified (`3 N`); any other expression with no names (`"1 in + 3 mm"`) comes
+    /// back in its dimension's base unit -- `mm`, `rad`, `kg` and `s` to their powers (`28.4
+    /// mm`); a bare number has the unit `"1"` (FeatureScript's `evaluateExpression`). An error
+    /// (`parse: ...`) with the parser's words or for a name.
+    pub fn parse(text: &str) -> Result<Quantity> {
+        let api = api()?;
+        let text = c_text("parse: text", text)?;
+        let mut value = 0.0f64;
+        if !unsafe { (api.cadaclysm_blacksmith_units_parse_value)(text.as_ptr(), &mut value) } {
+            return Err(fail(api, "parse"));
+        }
+        let unit = owned_text(api, unsafe { (api.cadaclysm_blacksmith_units_parse_unit)(text.as_ptr()) }, "parse")?;
+        Ok(Quantity { value, unit })
+    }
+}
+
+/// A number with its unit (FeatureScript's `ValueWithUnits`), as [`Units::parse`] reads one:
+/// `value` in `unit` (a unit text, `"1"` for none).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Quantity {
+    pub value: f64,
+    pub unit: String,
+}
+
+impl Quantity {
+    /// `value` in `unit`, the unit [`Units::simplify`]d. An error (`simplify: ...`) for a unit
+    /// that does not read.
+    pub fn new(value: f64, unit: &str) -> Result<Quantity> {
+        Ok(Quantity { value, unit: Units::simplify(unit)? })
+    }
+
+    /// This quantity in `unit`. An error (`convert: ...`) across dimensions.
+    pub fn to(&self, unit: &str) -> Result<Quantity> {
+        Ok(Quantity { value: self.in_unit(unit)?, unit: unit.to_string() })
+    }
+
+    /// The number this quantity is in `unit`. An error (`convert: ...`) across dimensions.
+    pub fn in_unit(&self, unit: &str) -> Result<f64> {
+        Units::convert(self.value, &self.unit, unit)
+    }
+}
+
+impl fmt::Display for Quantity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} {}", self.value, self.unit)
     }
 }
 
@@ -2772,6 +3162,64 @@ impl Profile {
         Profile::wrap(api, raw, "profile_spline")
     }
 
+    /// The planar curve of `degree` (1 to 7) through `points` in order, chord-length parameters
+    /// (OCCT's `Geom2dAPI_Interpolate`), as a one-segment profile -- [`NurbsCurve::through`] in the
+    /// plane. `closed` makes it periodic, smooth through its own start, and the profile closes on
+    /// itself; open, it starts on the first point and ends on the last, and `start_tangent` /
+    /// `end_tangent` are the directions it leaves and arrives along (their length does not
+    /// matter). Refused (`profile_through: ...`) for a degree out of range, too few points, a point
+    /// not finite or repeating the one before, end tangents on a closed curve.
+    pub fn through(points: &[[f64; 2]], degree: u32, closed: bool, start_tangent: Option<[f64; 2]>, end_tangent: Option<[f64; 2]>) -> Result<Profile> {
+        let api = api()?;
+        let tangent = |t: &Option<[f64; 2]>| t.as_ref().map_or(ptr::null(), |t| t.as_ptr());
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_profile_through)(points.as_ptr().cast(), points.len(), degree, closed, tangent(&start_tangent), tangent(&end_tangent))
+        };
+        Profile::wrap(api, raw, "profile_through")
+    }
+
+    /// A planar curve of `degree` (1 to 7) within `tolerance` of every point, through the first and
+    /// the last -- least squares with as few control points as reach the tolerance (OCCT's
+    /// `Geom2dAPI_PointsToBSpline`, the algorithm of [`NurbsCurve::fit`]) -- as a one-segment open
+    /// profile, with the largest distance from a point to it. Refused (`profile_fit: ...`) for a
+    /// degree out of range, a tolerance not positive, too few points, a tolerance that cannot be
+    /// reached.
+    pub fn fit(points: &[[f64; 2]], degree: u32, tolerance: f64) -> Result<(Profile, f64)> {
+        let api = api()?;
+        let mut error = 0.0f64;
+        let raw = unsafe { (api.cadaclysm_blacksmith_profile_fit)(points.as_ptr().cast(), points.len(), degree, tolerance, &mut error) };
+        Ok((Profile::wrap(api, raw, "profile_fit")?, error))
+    }
+
+    /// The planar curve of the formulas `x(t)`, `y(t)` over `t` as a one-segment profile --
+    /// closed on itself where its ends meet -- and the fit's largest deviation from the
+    /// formulas. The formulas, units (angles in radians) and settings are
+    /// [`NurbsCurve::from_equation`]'s; refused (`profile_equation: ...`) as it is.
+    pub fn equation(x: &str, y: &str, t: (f64, f64), params: &[(&str, f64)], options: &EquationOptions) -> Result<(Profile, f64)> {
+        let what = "profile_equation";
+        let api = api()?;
+        let (cx, cy) = (c_text(&format!("{what}: x"), x)?, c_text(&format!("{what}: y"), y)?);
+        let var = c_text(&format!("{what}: var"), &options.var)?;
+        let params = equation_params(what, &number_params(params))?;
+        let mut error = 0.0f64;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_profile_equation)(
+                cx.as_ptr(),
+                cy.as_ptr(),
+                var.as_ptr(),
+                t.0,
+                t.1,
+                c_opt(&params),
+                options.tolerance,
+                options.degree,
+                options.closed_code(),
+                options.max_points,
+                &mut error,
+            )
+        };
+        Ok((Profile::wrap(api, raw, what)?, error))
+    }
+
     /// An outline drawn a segment at a time from `start`.
     pub fn path(start: [f64; 2]) -> Result<Path> {
         Path::begin(start)
@@ -2922,6 +3370,22 @@ impl Profile {
         let ok = unsafe { (self.api.cadaclysm_blacksmith_profile_beziers)(self.raw(), frame_ptr, out.as_mut_ptr()) };
         if !ok {
             return Err(fail(self.api, "profile_beziers"));
+        }
+        Ok(out)
+    }
+
+    /// For each Bezier of [`beziers`](Self::beziers), in the same order, the profile segment it
+    /// came from: a segment drawn as several Beziers (an arc, a circle) repeats its index, so
+    /// there is one index a Bezier (`beziers(None).len() / 16`).
+    pub fn bezier_segments(&self) -> Result<Vec<u32>> {
+        let count = unsafe { (self.api.cadaclysm_blacksmith_profile_bezier_count)(self.raw()) } as usize;
+        if count == 0 && failed(self.api) {
+            return Err(fail(self.api, "profile_bezier_segments"));
+        }
+        let mut out = vec![0u32; count];
+        let ok = unsafe { (self.api.cadaclysm_blacksmith_profile_bezier_segments)(self.raw(), out.as_mut_ptr()) };
+        if !ok {
+            return Err(fail(self.api, "profile_bezier_segments"));
         }
         Ok(out)
     }
@@ -3184,6 +3648,21 @@ impl Profile {
         let handles: Vec<_> = profiles.iter().map(|p| p.raw()).collect();
         let list = unsafe { (api.cadaclysm_blacksmith_profile_regions)(handles.as_ptr(), handles.len(), tolerance) };
         profile_list(api, list, "profile_regions")
+    }
+
+    /// The segments a pattern hatch of this profile draws (OCCT's `Hatch_Hatcher` /
+    /// `Geom2dHatch`): the outline filled, holes left out, `pattern` (`"ANSI31"`, `"ANSI37"`,
+    /// `"ANSI32"` / `"STEEL"`; Python's default ANSI31) turned `angle` radians and its spacing
+    /// times `scale`, read in the profile's units as millimetres (ANSI31's lines are 3.175
+    /// apart); each segment's two ends. Refused (`profile_hatch_lines: ...`) for an unknown
+    /// pattern or a scale not positive.
+    pub fn hatch_lines(&self, pattern: &str, angle: f64, scale: f64) -> Result<Vec<([f64; 2], [f64; 2])>> {
+        let what = "profile_hatch_lines";
+        let pat = c_text("profile_hatch_lines: pattern", pattern)?;
+        let flat = two_call_rows(self.api, what, 4, |out| unsafe {
+            (self.api.cadaclysm_blacksmith_profile_hatch_lines)(self.raw(), pat.as_ptr(), angle, scale, out)
+        })?;
+        Ok(flat.chunks_exact(4).map(|r| ([r[0], r[1]], [r[2], r[3]])).collect())
     }
 
     /// Where `point` lies against this closed profile: [`Containment::On`] within
@@ -3643,6 +4122,16 @@ impl SweepPath {
         SweepPath::wrap(api, raw, "sweep_path_along")
     }
 
+    /// The path the chain `chain` runs along: a straight piece a straight piece, a piece on a
+    /// circle (within `tolerance`) an exact arc, and any other piece fitted with 3D biarcs --
+    /// arcs tangent to each other and to the curve at both ends -- halved until each is within
+    /// `tolerance` (`None`: the tolerance the chain was made at). Corners are the chain's own.
+    pub fn along_composite(chain: &CompositeCurve, tolerance: Option<f64>) -> Result<SweepPath> {
+        let api = chain.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_sweep_path_along_composite)(chain.raw(), tol_arg(tolerance)) };
+        SweepPath::wrap(api, raw, "sweep_path_along_composite")
+    }
+
     fn step(self, ok: bool, what: &str) -> Result<SweepPath> {
         if ok {
             Ok(self)
@@ -3656,7 +4145,7 @@ impl SweepPath {
         self.step(ok, "sweep_path_line_to")
     }
 
-    /// Turn `angle` radians (in `(0, 2π]`) about the axis through `centre` along
+    /// Turn `angle` radians (in `[-2π, 0)` or `(0, 2π]`; negative turns the other way) about the axis through `centre` along
     /// `axis` (need not be unit).
     pub fn arc(self, centre: [f64; 3], axis: [f64; 3], angle: f64) -> Result<SweepPath> {
         let [cx, cy, cz] = centre;
@@ -3711,35 +4200,6 @@ impl From<f64> for Slant {
 }
 
 // ---- selecting, edges -------------------------------------------------------------
-
-/// A world axis, for [`Selector::Max`] and [`Selector::Min`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Axis {
-    X = 0,
-    Y = 1,
-    Z = 2,
-}
-
-/// Which face: furthest along an axis, furthest against it, by outward normal, or by
-/// index.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Selector {
-    Max(Axis),
-    Min(Axis),
-    Normal([f64; 3]),
-    Index(u32),
-}
-
-impl Selector {
-    fn raw(&self) -> (u32, Option<[f64; 3]>, u32) {
-        match *self {
-            Selector::Max(axis) => (0, None, axis as u32),
-            Selector::Min(axis) => (1, None, axis as u32),
-            Selector::Normal(v) => (2, Some(v), 0),
-            Selector::Index(i) => (3, None, i),
-        }
-    }
-}
 
 /// One edge's, or one intersection chain's, exact curve as plain data copied out
 /// ([`Edge::curve`], [`Chain::curve`]): `kind` is `"line"`, `"circle"`, `"ellipse"` or
@@ -4186,6 +4646,25 @@ impl From<sys::CadaclysmBlacksmithLength> for Length {
     }
 }
 
+/// One face's exact area ([`Solid::face_area`]) beside an estimate of its error, measured as
+/// [`Solid::mass`] measures a body's area, so a body's face areas add up to its area.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceArea {
+    pub area: f64,
+    pub area_error: f64,
+    /// The error is inside the accuracy asked for (the area is honest either way, only less
+    /// certain).
+    pub accuracy_met: bool,
+    /// The face had no exact surface form and its mesh was measured.
+    pub from_mesh: bool,
+}
+
+impl From<sys::CadaclysmBlacksmithFaceArea> for FaceArea {
+    fn from(r: sys::CadaclysmBlacksmithFaceArea) -> FaceArea {
+        FaceArea { area: r.area, area_error: r.area_error, accuracy_met: r.accuracy_met != 0, from_mesh: r.from_mesh != 0 }
+    }
+}
+
 /// A point on an edge or a profile's outer loop at a distance along it
 /// ([`Solid::edge_point_at_length`], [`Profile::point_at_length`] and the divides): the
 /// `point`, the unit `tangent`, the curve's own `parameter`, and the `error` estimate of the
@@ -4286,6 +4765,44 @@ impl From<sys::CadaclysmBlacksmithLengthMass> for LengthMass {
     }
 }
 
+/// A set of faces' mass properties as a thin shell of unit areal density
+/// ([`Solid::faces_mass`]), each figure beside an estimate of its own error: [`LengthMass`]
+/// with the area for the length and no `from_polyline`. `inertia` is row-major about the
+/// centroid, the products negated; `principal_moments` ascend, row `i` of `principal_axes`
+/// belonging to moment `i`; `radii[i]` is the radius of gyration about it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct AreaMass {
+    pub area: f64,
+    pub area_error: f64,
+    pub centroid: [f64; 3],
+    pub centroid_error: f64,
+    pub inertia: [[f64; 3]; 3],
+    pub inertia_error: f64,
+    pub principal_moments: [f64; 3],
+    pub principal_axes: [[f64; 3]; 3],
+    pub radii: [f64; 3],
+    /// Every error is within the accuracy asked of its scale.
+    pub accuracy_met: bool,
+}
+
+impl From<sys::CadaclysmBlacksmithAreaMass> for AreaMass {
+    fn from(r: sys::CadaclysmBlacksmithAreaMass) -> AreaMass {
+        let rows = |m: [f64; 9]| [[m[0], m[1], m[2]], [m[3], m[4], m[5]], [m[6], m[7], m[8]]];
+        AreaMass {
+            area: r.area,
+            area_error: r.area_error,
+            centroid: r.centroid,
+            centroid_error: r.centroid_error,
+            inertia: rows(r.inertia),
+            inertia_error: r.inertia_error,
+            principal_moments: r.principal_moments,
+            principal_axes: rows(r.principal_axes),
+            radii: r.radii,
+            accuracy_met: r.accuracy_met != 0,
+        }
+    }
+}
+
 /// Which isocurve a curve runs along ([`NurbsCurve::is_isoparametric`]): along `u` with `v`
 /// held at the value, or along `v` with `u` held.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -4302,6 +4819,19 @@ pub enum Isoparametric {
 pub struct SectionCurve {
     pub curve: NurbsCurve,
     pub plane: u32,
+    pub closed: bool,
+    pub exact: bool,
+    pub error: f64,
+}
+
+/// One curve of [`Solid::isoclines`]: the `curve` (its `fit_error` is `error`), the `face` it
+/// lies on, `closed` where it comes back to its start, `exact` where it is the surface's exact
+/// answer (a circle or line on a sphere, cylinder or cone), and `error`, its fit error, 0 where
+/// exact.
+#[derive(Clone, Debug)]
+pub struct Isocline {
+    pub curve: NurbsCurve,
+    pub face: u32,
     pub closed: bool,
     pub exact: bool,
     pub error: f64,
@@ -4338,6 +4868,227 @@ fn curve_list_of(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithCurveList,
         out.push(SectionCurve { curve, plane: info.plane, closed: info.closed != 0, exact: info.exact != 0, error: info.error });
     }
     Ok(out)
+}
+
+// ---- CompositeCurve: a chain walked as one curve -------------------------------------
+
+/// One stretch of [`CompositeCurve::projected`]: the `curve` (its `fit_error` is `error`), the
+/// `face` it lies on, whether it is `closed`, whether it is the wire's `exact` image (onto a
+/// plane), and `error`, how far a fitted one stands off the exact image (0 where exact).
+#[derive(Clone, Debug)]
+pub struct ProjectedCurve {
+    pub curve: NurbsCurve,
+    pub face: u32,
+    pub closed: bool,
+    pub exact: bool,
+    pub error: f64,
+}
+
+/// The nearest point of a [`CompositeCurve`] ([`CompositeCurve::closest_point`]): the chain's
+/// parameter `t`, the `point`, its `distance` and the `piece` it lies on (the earlier on a tie).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CompositeFoot {
+    pub t: f64,
+    pub point: [f64; 3],
+    pub distance: f64,
+    pub piece: u32,
+}
+
+/// Where [`CompositeCurve::projected`] carries a chain onto a solid's faces (the C ABI's
+/// `CADACLYSM_BLACKSMITH_PROJECT_*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Projection {
+    /// Along the faces' normals -- each point to its nearest point on a face's surface -- kept
+    /// within `max_distance` (`None`: no limit).
+    Normal { max_distance: Option<f64> },
+    /// Along the direction, both ways (cylindrical).
+    Along([f64; 3]),
+    /// Along the rays from the eye at this point through the chain, beyond the eye (conical).
+    FromEye([f64; 3]),
+}
+
+impl Projection {
+    /// The C `mode`, the `vector` it reads (or none) and the `max_distance`.
+    fn args(&self) -> (u32, Option<[f64; 3]>, f64) {
+        match *self {
+            Projection::Normal { max_distance } => (0, None, max_distance.unwrap_or(f64::NAN)),
+            Projection::Along(d) => (1, Some(d), f64::NAN),
+            Projection::FromEye(e) => (2, Some(e), f64::NAN),
+        }
+    }
+}
+
+/// A chain of curves walked as one curve (OpenCascade's `BRepAdaptor_CompCurve`, Fusion's
+/// `Path`): its pieces laid end to end, each kept as it is (only reversed where it runs the
+/// other way), with one parameter -- piece `i` occupies `[start_i, start_i + its own span]`, the
+/// first starting at 0. At a joint the piece starting there answers. Immutable; dropping it
+/// frees it.
+///
+/// [`projected`](Self::projected) carries it onto a solid's faces;
+/// [`SweepPath::along_composite`] turns it into a path to sweep or pipe along.
+pub struct CompositeCurve {
+    handle: NonNull<sys::CadaclysmBlacksmithCompositeCurve>,
+    api: &'static Api,
+}
+
+// Immutable once built, and the library's chain owns copies of its pieces.
+unsafe impl Send for CompositeCurve {}
+unsafe impl Sync for CompositeCurve {}
+
+impl Drop for CompositeCurve {
+    fn drop(&mut self) {
+        unsafe { (self.api.cadaclysm_blacksmith_composite_curve_free)(self.handle.as_ptr()) }
+    }
+}
+
+impl fmt::Debug for CompositeCurve {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CompositeCurve({:p})", self.handle)
+    }
+}
+
+impl CompositeCurve {
+    fn wrap(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithCompositeCurve, what: &str) -> Result<CompositeCurve> {
+        NonNull::new(raw).map(|handle| CompositeCurve { handle, api }).ok_or_else(|| fail(api, what))
+    }
+
+    fn raw(&self) -> *const sys::CadaclysmBlacksmithCompositeCurve {
+        self.handle.as_ptr()
+    }
+
+    /// `curves` laid end to end into one chain, in whatever order and direction makes their ends
+    /// meet within `tolerance` (`None`: their effective tolerance): the first keeps its
+    /// direction, each other is attached at the end of the chain it meets, reversed where it runs
+    /// the other way. The curves are copied. Refused for no curves or one meeting neither end of
+    /// the chain.
+    pub fn new(curves: &[&NurbsCurve], tolerance: Option<f64>) -> Result<CompositeCurve> {
+        let api = api()?;
+        let handles: Vec<*const sys::CadaclysmBlacksmithNurbsCurve> = curves.iter().map(|c| c.raw()).collect();
+        let raw = unsafe { (api.cadaclysm_blacksmith_composite_curve_new)(handles.as_ptr(), handles.len(), tol_arg(tolerance)) };
+        CompositeCurve::wrap(api, raw, "composite_curve_new")
+    }
+
+    /// Edges `edges` of `solid` laid end to end into one chain, as [`new`](Self::new) lays
+    /// curves: each edge's exact curve over its range (Fusion's `Path.create` over edges).
+    /// `tolerance` `None`: the solid's effective tolerance.
+    pub fn from_edges(solid: &Solid, edges: &[u32], tolerance: Option<f64>) -> Result<CompositeCurve> {
+        let api = solid.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_composite_curve_from_edges)(solid.raw(), edges.as_ptr(), edges.len(), tol_arg(tolerance)) };
+        CompositeCurve::wrap(api, raw, "composite_curve_from_edges")
+    }
+
+    /// How many pieces the chain holds.
+    pub fn len(&self) -> u32 {
+        unsafe { (self.api.cadaclysm_blacksmith_composite_curve_piece_count)(self.raw()) }
+    }
+
+    /// Never true for a chain the library built: it holds at least one piece.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Piece `i`, a copy running the way the chain does.
+    pub fn piece(&self, i: u32) -> Result<NurbsCurve> {
+        NurbsCurve::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_composite_curve_piece)(self.raw(), i) }, "composite_curve_piece")
+    }
+
+    /// The pieces in chain order, each running the way the chain does.
+    pub fn pieces(&self) -> Result<Vec<NurbsCurve>> {
+        (0..self.len()).map(|i| self.piece(i)).collect()
+    }
+
+    /// The range piece `i` occupies in the chain's parameter.
+    pub fn piece_range(&self, i: u32) -> Result<(f64, f64)> {
+        let mut out = [0.0; 2];
+        if !unsafe { (self.api.cadaclysm_blacksmith_composite_curve_piece_range)(self.raw(), i, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "composite_curve_piece_range"));
+        }
+        Ok((out[0], out[1]))
+    }
+
+    /// `(0, total)`, the pieces' spans summed.
+    pub fn domain(&self) -> Result<(f64, f64)> {
+        let mut out = [0.0; 2];
+        if !unsafe { (self.api.cadaclysm_blacksmith_composite_curve_domain)(self.raw(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "composite_curve_domain"));
+        }
+        Ok((out[0], out[1]))
+    }
+
+    /// Whether the chain's end comes back to its start within the tolerance it was made at.
+    pub fn is_closed(&self) -> bool {
+        unsafe { (self.api.cadaclysm_blacksmith_composite_curve_is_closed)(self.raw()) }
+    }
+
+    /// The point at the chain's parameter `t` (clamped to the domain).
+    pub fn point(&self, t: f64) -> Result<[f64; 3]> {
+        let mut out = [0.0; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_composite_curve_point)(self.raw(), t, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "composite_curve_point"));
+        }
+        Ok(out)
+    }
+
+    /// The point and its derivatives at `t` up to `order` (at most 8), with respect to the
+    /// chain's parameter: `[C, C', C'', ...]`. At a joint, the piece starting there.
+    pub fn derivatives(&self, t: f64, order: u32) -> Result<Vec<[f64; 3]>> {
+        let mut out = vec![0.0; 3 * (order.min(8) as usize + 1)];
+        if !unsafe { (self.api.cadaclysm_blacksmith_composite_curve_derivatives)(self.raw(), t, order, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "composite_curve_derivatives"));
+        }
+        Ok(out.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect())
+    }
+
+    /// The chain's length, every piece's summed, to the relative `accuracy` (0: the default).
+    pub fn length(&self, accuracy: f64) -> Result<Length> {
+        let mut raw = sys::CadaclysmBlacksmithLength::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_composite_curve_length)(self.raw(), accuracy, &mut raw) } {
+            return Err(fail(self.api, "composite_curve_length"));
+        }
+        Ok(raw.into())
+    }
+
+    /// The nearest point of the chain to `p`.
+    pub fn closest_point(&self, p: [f64; 3]) -> Result<CompositeFoot> {
+        let mut out = [0.0f64; 6];
+        if unsafe { (self.api.cadaclysm_blacksmith_composite_curve_closest_point)(self.raw(), p.as_ptr(), out.as_mut_ptr()) } < 0 {
+            return Err(fail(self.api, "composite_curve_closest_point"));
+        }
+        Ok(CompositeFoot { t: out[0], point: [out[1], out[2], out[3]], distance: out[4], piece: out[5] as u32 })
+    }
+
+    /// The chain joined into one curve (Rhino's `JoinCurves` of its pieces): C0 at the joints,
+    /// exact; its own parameter, each piece over `[k, k + 1]`.
+    pub fn to_nurbs(&self) -> Result<NurbsCurve> {
+        NurbsCurve::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_composite_curve_to_nurbs)(self.raw()) }, "composite_curve_to_nurbs")
+    }
+
+    /// The chain projected onto `faces` of `solid` (`None`: every face; OpenCascade's
+    /// `BRepAlgo_NormalProjection` and `BRepProj_Projection`) the way `how` says. A face receives
+    /// the stretches whose image lies inside its trims, cut at its edges; a ray crossing a face
+    /// twice gives both. Each [`ProjectedCurve`] is exact onto a plane and fitted within
+    /// `tolerance` (`None`: the solid's effective tolerance) elsewhere; a chain missing every
+    /// face gives none.
+    pub fn projected(&self, solid: &Solid, faces: Option<&[u32]>, how: Projection, tolerance: Option<f64>) -> Result<Vec<ProjectedCurve>> {
+        let (mode, vector, max_distance) = how.args();
+        let faces = faces.unwrap_or(&[]);
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_composite_curve_projected)(
+                self.raw(),
+                solid.raw(),
+                faces.as_ptr(),
+                faces.len(),
+                mode,
+                opt_ptr(&vector),
+                max_distance,
+                tol_arg(tolerance),
+            )
+        };
+        Ok(curve_list_of(self.api, raw, "composite_curve_projected")?
+            .into_iter()
+            .map(|r| ProjectedCurve { curve: r.curve, face: r.plane, closed: r.closed, exact: r.exact, error: r.error })
+            .collect())
+    }
 }
 
 // ---- NurbsCurve: curves in space ----------------------------------------------------
@@ -4381,9 +5132,16 @@ pub enum TweenMethod {
     /// The curves made compatible exactly (degree elevation, knot merging), then blended in
     /// homogeneous coordinates -- rational curves stay rational.
     Matching,
-    /// Both divided by arc length into `samples` pieces (required here, refused otherwise), and
-    /// a cubic interpolated through the blended samples.
+    /// Both divided by arc length into `samples` pieces (required here and by the two below,
+    /// refused otherwise), and a cubic interpolated through the blended samples.
     Sampling,
+    /// `other`'s start and direction searched first (64 starts on a closed curve, each both ways
+    /// round; an open one both ways) for the blend that bends least, then blended as sampling.
+    Corresponded,
+    /// The same search, then each piece between the samples turned and scaled, so the tweens
+    /// keep their length. Both avoid the pinch a mismatched start or direction causes; flat
+    /// curves that wind differently (a circle into a figure-eight) still pass through a cusp.
+    Rigid,
 }
 
 impl TweenMethod {
@@ -4392,16 +5150,37 @@ impl TweenMethod {
             TweenMethod::Plain => 0,
             TweenMethod::Matching => 1,
             TweenMethod::Sampling => 2,
+            TweenMethod::Corresponded => 3,
+            TweenMethod::Rigid => 4,
         }
     }
 
-    /// The method named `"plain"`, `"matching"` or `"sampling"`; another word is refused.
+    /// The method's name, as [`TweenMethod::parse`] reads it.
+    pub fn name(self) -> &'static str {
+        match self {
+            TweenMethod::Plain => "plain",
+            TweenMethod::Matching => "matching",
+            TweenMethod::Sampling => "sampling",
+            TweenMethod::Corresponded => "corresponded",
+            TweenMethod::Rigid => "rigid",
+        }
+    }
+
+    /// Whether the method reads `samples`.
+    fn sampled(self) -> bool {
+        self.code() >= 2
+    }
+
+    /// The method named `"plain"`, `"matching"`, `"sampling"`, `"corresponded"` or `"rigid"`;
+    /// another word is refused.
     pub fn parse(name: &str) -> Result<TweenMethod> {
         match name {
             "plain" => Ok(TweenMethod::Plain),
             "matching" => Ok(TweenMethod::Matching),
             "sampling" => Ok(TweenMethod::Sampling),
-            other => Err(Error::new(format!("nurbs_curve_tween: method must be one of plain, matching, sampling, not '{other}'"))),
+            "corresponded" => Ok(TweenMethod::Corresponded),
+            "rigid" => Ok(TweenMethod::Rigid),
+            other => Err(Error::new(format!("nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not '{other}'"))),
         }
     }
 }
@@ -4444,6 +5223,7 @@ pub struct NurbsCurve {
     handle: NonNull<sys::CadaclysmBlacksmithNurbsCurve>,
     api: &'static Api,
     fit_error: Option<f64>,
+    samples: Option<u32>,
 }
 
 // Immutable once built, and the library's curve owns its data outright (as `Profile` does).
@@ -4468,13 +5248,223 @@ impl Clone for NurbsCurve {
         let raw = unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_clone)(self.raw()) };
         let mut copy = NurbsCurve::wrap(self.api, raw, "nurbs_curve_clone").unwrap_or_else(|e| panic!("{e}"));
         copy.fit_error = self.fit_error;
+        copy.samples = self.samples;
         copy
+    }
+}
+
+/// A value an equation's formulas read by name ([`NurbsCurve::from_equation`],
+/// [`Profile::equation`], [`Sketch::add_equation_curve_at`]): a number, or -- for a sketch's
+/// equation curve only -- `"=expression"` text over the sketch's parameters, re-read before
+/// each solve.
+#[derive(Clone, Debug, PartialEq)]
+pub enum EquationParam {
+    Number(f64),
+    Expression(String),
+}
+
+impl From<f64> for EquationParam {
+    fn from(v: f64) -> EquationParam {
+        EquationParam::Number(v)
+    }
+}
+
+impl From<&str> for EquationParam {
+    fn from(v: &str) -> EquationParam {
+        EquationParam::Expression(v.to_string())
+    }
+}
+
+/// `text` as a JSON string literal.
+fn json_quoted(text: &str) -> String {
+    let mut out = String::from("\"");
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// An equation's `params` as the C ABI takes them: a JSON object of names and numbers (or
+/// `"=expression"` text), `None` for none. A number that is not finite is refused here, in the
+/// calling verb's words, since JSON cannot carry it.
+fn equation_params(what: &str, params: &[(&str, EquationParam)]) -> Result<Option<CString>> {
+    if params.is_empty() {
+        return Ok(None);
+    }
+    let mut out = String::from("{");
+    for (i, (name, value)) in params.iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&json_quoted(name));
+        out.push_str(": ");
+        match value {
+            EquationParam::Number(v) if v.is_finite() => out.push_str(&format!("{v:?}")),
+            EquationParam::Number(v) => return Err(Error::new(format!("{what}: param {name} is {v}, not a finite number"))),
+            EquationParam::Expression(e) => out.push_str(&json_quoted(e)),
+        }
+    }
+    out.push('}');
+    c_text(&format!("{what}: params"), &out).map(Some)
+}
+
+/// Numbers-only params as [`EquationParam`]s.
+fn number_params<'a>(params: &[(&'a str, f64)]) -> Vec<(&'a str, EquationParam)> {
+    params.iter().map(|&(k, v)| (k, EquationParam::Number(v))).collect()
+}
+
+/// The settings [`NurbsCurve::from_equation`] and [`Profile::equation`] take beyond the
+/// formulas and the range; [`Default`] is the library's defaults (and Python's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EquationOptions {
+    /// The fit's tolerance (1e-4); 0 or NaN also asks for 1e-4.
+    pub tolerance: f64,
+    /// The fitted curve's degree, 1 to 7 (3).
+    pub degree: u32,
+    /// `None` closes the curve where its ends meet within the tolerance (periodic where the
+    /// seam is smooth), `Some(false)` never, `Some(true)` always (refused if the ends are
+    /// further apart).
+    pub closed: Option<bool>,
+    /// The most samples spent before the tolerance is called unreachable (0: 5000).
+    pub max_points: u32,
+    /// The sampling variable's name (`"t"`).
+    pub var: String,
+}
+
+impl Default for EquationOptions {
+    fn default() -> EquationOptions {
+        EquationOptions { tolerance: 1e-4, degree: 3, closed: None, max_points: 0, var: "t".to_string() }
+    }
+}
+
+impl EquationOptions {
+    fn closed_code(&self) -> i32 {
+        self.closed.map_or(-1, i32::from)
+    }
+}
+
+/// The settings [`NurbsSurface::from_equation`], [`Solid::from_equation`] and the height fields
+/// ([`NurbsSurface::from_height`], [`Solid::from_height`], which read only `tolerance`, `degree`
+/// and `max_points`) take beyond the formulas and the ranges; [`Default`] is the library's
+/// defaults (and Python's).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EquationSurfaceOptions {
+    /// The fit's tolerance (1e-3); 0 or NaN also asks for 1e-3.
+    pub tolerance: f64,
+    /// The fitted surface's degree each way, 1 to 7 (3; the next odd degree in a periodic
+    /// direction).
+    pub degree: u32,
+    /// Along `u` and `v`: `None` closes a direction where its opposite sides meet within the
+    /// tolerance (periodic where the seam is smooth), `Some(false)` never, `Some(true)` always
+    /// (refused if the sides are further apart).
+    pub closed: (Option<bool>, Option<bool>),
+    /// The most grid samples spent before the tolerance is called unreachable (0: 250000).
+    pub max_points: u32,
+    /// The two variables' names (`("u", "v")`).
+    pub vars: (String, String),
+}
+
+impl Default for EquationSurfaceOptions {
+    fn default() -> EquationSurfaceOptions {
+        EquationSurfaceOptions { tolerance: 1e-3, degree: 3, closed: (None, None), max_points: 0, vars: ("u".to_string(), "v".to_string()) }
+    }
+}
+
+/// How a surface from formulas was fitted ([`NurbsSurface::from_equation`],
+/// [`Solid::from_equation`], the height fields). `error`: the largest deviation found between the
+/// surface and the formulas, at the samples and between them. `samples`: the grid points
+/// evaluated. `closed`: whether the surface closes along `(u, v)` (its opposite sides meet);
+/// `periodic`: whether that seam is smooth, the surface periodic there. `poles`: which sides
+/// collapse to a point, `[u0, u1, v0, v1]` (a sphere's ends).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EquationSurfaceReport {
+    pub error: f64,
+    pub samples: u32,
+    pub closed: (bool, bool),
+    pub periodic: (bool, bool),
+    pub poles: [bool; 4],
+}
+
+impl EquationSurfaceReport {
+    fn of(r: &[f64; sys::CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN]) -> EquationSurfaceReport {
+        let p = r[6] as u32;
+        EquationSurfaceReport {
+            error: r[0],
+            samples: r[1] as u32,
+            closed: (r[2] != 0.0, r[4] != 0.0),
+            periodic: (r[3] != 0.0, r[5] != 0.0),
+            poles: [p & 1 != 0, p & 2 != 0, p & 4 != 0, p & 8 != 0],
+        }
+    }
+}
+
+/// How an implicit field was meshed ([`TriangleMesh::from_implicit`], [`Solid::from_implicit`],
+/// the lattice infills). `volume`: the mesh's enclosed volume. `deviation`: the largest
+/// first-order distance `|f| / |grad f|` from the mesh's vertices and triangle centres to the
+/// field's surface -- a volume error is at most the mesh's area times it. `samples`: the grid
+/// points evaluated; `triangles`: the mesh's; `closed`: watertight.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ImplicitReport {
+    pub volume: f64,
+    pub deviation: f64,
+    pub samples: u32,
+    pub triangles: u32,
+    pub closed: bool,
+}
+
+impl ImplicitReport {
+    fn of(r: &[f64; sys::CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN]) -> ImplicitReport {
+        ImplicitReport { volume: r[0], deviation: r[1], samples: r[2] as u32, triangles: r[3] as u32, closed: r[4] != 0.0 }
+    }
+}
+
+/// The triply periodic surface [`Solid::lattice_infill`] fills with; each is
+/// `CADACLYSM_BLACKSMITH_LATTICE_*`, `Gyroid` the default. Python's lattice names.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Lattice {
+    /// The gyroid.
+    #[default]
+    Gyroid = sys::CADACLYSM_BLACKSMITH_LATTICE_GYROID,
+    /// Schwarz's P surface.
+    SchwarzP = sys::CADACLYSM_BLACKSMITH_LATTICE_SCHWARZ_P,
+    /// Schwarz's D (diamond) surface.
+    Diamond = sys::CADACLYSM_BLACKSMITH_LATTICE_DIAMOND,
+}
+
+/// The C strings an equation surface's call takes: `x`, `y`, `z`, the two variables' names and
+/// the params (`None` for none).
+struct EquationSurfaceText {
+    x: CString,
+    y: CString,
+    z: CString,
+    u_var: CString,
+    v_var: CString,
+    params: Option<CString>,
+}
+
+impl EquationSurfaceText {
+    fn new(what: &str, x: &str, y: &str, z: &str, params: &[(&str, f64)], options: &EquationSurfaceOptions) -> Result<EquationSurfaceText> {
+        Ok(EquationSurfaceText {
+            x: c_text(&format!("{what}: x"), x)?,
+            y: c_text(&format!("{what}: y"), y)?,
+            z: c_text(&format!("{what}: z"), z)?,
+            u_var: c_text(&format!("{what}: u var"), &options.vars.0)?,
+            v_var: c_text(&format!("{what}: v var"), &options.vars.1)?,
+            params: equation_params(what, &number_params(params))?,
+        })
     }
 }
 
 impl NurbsCurve {
     fn wrap(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithNurbsCurve, what: &str) -> Result<NurbsCurve> {
-        NonNull::new(raw).map(|handle| NurbsCurve { handle, api, fit_error: None }).ok_or_else(|| fail(api, what))
+        NonNull::new(raw).map(|handle| NurbsCurve { handle, api, fit_error: None, samples: None }).ok_or_else(|| fail(api, what))
     }
 
     fn raw(&self) -> *const sys::CadaclysmBlacksmithNurbsCurve {
@@ -4527,6 +5517,28 @@ impl NurbsCurve {
         NurbsCurve::wrap(api, raw, "nurbs_curve_through")
     }
 
+    /// The cubic Hermite spline through `points` with first derivatives `tangents` there (one per
+    /// point; Revit's `HermiteSpline`): the parameter runs 0, 1, 2, ... from point to point, each
+    /// span the cubic Bezier `P_i, P_i + T_i / 3, P_(i+1) - T_(i+1) / 3, P_(i+1)`. Refused
+    /// (`nurbs_curve_hermite: ...`) for fewer than two points, a different number of tangents, or
+    /// a coordinate that is not finite.
+    pub fn hermite(points: &[[f64; 3]], tangents: &[[f64; 3]]) -> Result<NurbsCurve> {
+        let api = api()?;
+        if tangents.len() != points.len() {
+            return Err(Error::new(format!(
+                "nurbs_curve_hermite: {} points need {} tangents, got {}",
+                points.len(),
+                points.len(),
+                tangents.len()
+            )));
+        }
+        let xyz = flat_points(points);
+        let txyz = flat_points(tangents);
+        let at = |v: &Vec<f64>| if v.is_empty() { ptr::null() } else { v.as_ptr() };
+        let raw = unsafe { (api.cadaclysm_blacksmith_nurbs_curve_hermite)(at(&xyz), at(&txyz), points.len()) };
+        NurbsCurve::wrap(api, raw, "nurbs_curve_hermite")
+    }
+
     /// A curve of `degree` within `tolerance` of every point, through the first and the last
     /// (least squares); its [`fit_error`](Self::fit_error) is the largest distance from a point
     /// to it. `None` asks for the inputs' effective tolerance; see [`NURBS_CURVE_TOLERANCE`].
@@ -4536,6 +5548,61 @@ impl NurbsCurve {
         let mut error = 0.0;
         let raw = unsafe { (api.cadaclysm_blacksmith_nurbs_curve_fit)(xyz.as_ptr(), points.len(), degree, tol_arg(tolerance), &mut error) };
         NurbsCurve::fitted(api, raw, error, "nurbs_curve_fit")
+    }
+
+    /// The curve of the formulas `x(t)`, `y(t)`, `z(t)` over `t` (SOLIDWORKS' equation-driven
+    /// curve, NX's law curve by equation): sampled adaptively, fitted in the formulas' own
+    /// parameter -- its domain is `t`, and [`point`](Self::point)`(t)` lies within
+    /// [`fit_error`](Self::fit_error) of the formulas' point at `t` -- and checked against the
+    /// formulas between the samples too. `fit_error` is the largest deviation found,
+    /// [`samples`](Self::samples) how many samples it took.
+    ///
+    /// The formulas are text in the document's expression language: its functions, units and
+    /// dimension checks. **Angles are radians**: `sin`, `cos` and `tan` read a plain number as
+    /// radians, so `cos(2 * pi * t)` over `t = (0, 1)` is one turn; `cos(deg(t))` reads `t` as
+    /// degrees. Each coordinate must come out a length or a plain number. `x = "t"` gives the
+    /// explicit `y = f(x)` form; pass `"0"` for an unused `y` or `z`. `params` names the other
+    /// numbers the formulas read; `frame` is where the formulas' coordinates are read (`None`:
+    /// the world). Refused (`nurbs_curve_from_equation: ...`) for a formula that does not parse
+    /// or reads an unknown name, one that fails or is not finite at some `t` ("y at t = 0.5:
+    /// sqrt of a negative number"), a coordinate that is not a length, and a tolerance not
+    /// reached within `max_points`.
+    pub fn from_equation(
+        x: &str,
+        y: &str,
+        z: &str,
+        t: (f64, f64),
+        params: &[(&str, f64)],
+        options: &EquationOptions,
+        frame: Option<&Frame>,
+    ) -> Result<NurbsCurve> {
+        let what = "nurbs_curve_from_equation";
+        let api = api()?;
+        let (cx, cy, cz) = (c_text(&format!("{what}: x"), x)?, c_text(&format!("{what}: y"), y)?, c_text(&format!("{what}: z"), z)?);
+        let var = c_text(&format!("{what}: var"), &options.var)?;
+        let params = equation_params(what, &number_params(params))?;
+        let (mut error, mut samples) = (0.0f64, 0u32);
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_nurbs_curve_from_equation)(
+                cx.as_ptr(),
+                cy.as_ptr(),
+                cz.as_ptr(),
+                var.as_ptr(),
+                t.0,
+                t.1,
+                c_opt(&params),
+                options.tolerance,
+                options.degree,
+                options.closed_code(),
+                options.max_points,
+                frame.map_or(ptr::null(), |f| f.v.as_ptr()),
+                &mut error,
+                &mut samples,
+            )
+        };
+        let mut curve = NurbsCurve::fitted(api, raw, error, what)?;
+        curve.samples = Some(samples);
+        Ok(curve)
     }
 
     /// The smoothest curve of `degree` (3 to 7; 5 usually) within `tolerance` of every point,
@@ -4573,6 +5640,22 @@ impl NurbsCurve {
         NurbsCurve::wrap(api, raw, "nurbs_curve_from_face_isocurve")
     }
 
+    /// The space curve whose projection along `direction_a` is `a` and along `direction_b` is
+    /// `b` (FeatureScript's `projectCurves`: two sketches' curves, each direction its sketch's
+    /// normal) -- where the sheets the two curves sweep along their directions cross. Each
+    /// result is a cubic within `tolerance` (`None`: both curves' own) of the exact crossing
+    /// (`exact` false, `error` how far), running as `a` runs; stretches meeting end to end are
+    /// one curve, `closed` where it comes back to its start. Pieces of either curve flat along
+    /// `direction_a × direction_b` are left out; no overlap is an empty list. An error
+    /// (`nurbs_curve_from_two_views: ...`) for a direction zero or the two parallel.
+    pub fn from_two_views(a: &NurbsCurve, direction_a: [f64; 3], b: &NurbsCurve, direction_b: [f64; 3], tolerance: Option<f64>) -> Result<Vec<SectionCurve>> {
+        let api = a.api;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_nurbs_curve_from_two_views)(a.raw(), direction_a.as_ptr(), b.raw(), direction_b.as_ptr(), tol_arg(tolerance))
+        };
+        curve_list_of(api, raw, "nurbs_curve_from_two_views")
+    }
+
     /// The pieces of face `face`'s isocurve that lie inside its trims, in order along it: along
     /// `u` at `v = at` when `along_u`, else along `v` at `u = at`. Exact on every surface kind
     /// (a sampled profile's falls back to a fit at `tolerance`); each piece's
@@ -4601,8 +5684,8 @@ impl NurbsCurve {
 
     /// The curve bridging `a` (at its end when `a_end`, else its start) to `b` (at its end when
     /// `b_end`, else its start): `continuity` 1 matches position and tangent (a cubic), 2 also
-    /// the curvature (a quintic; the usual choice); `bulge` (positive, usually 1) scales how far
-    /// the tangents reach.
+    /// the curvature (a quintic; the usual choice), 3 also the curvature's rate of change (G3,
+    /// a septic); `bulge` (positive, usually 1) scales how far the tangents reach.
     pub fn blend(a: &NurbsCurve, a_end: bool, b: &NurbsCurve, b_end: bool, continuity: u32, bulge: f64) -> Result<NurbsCurve> {
         let raw = unsafe { (a.api.cadaclysm_blacksmith_nurbs_curve_blend)(a.raw(), a_end, b.raw(), b_end, continuity, bulge) };
         NurbsCurve::wrap(a.api, raw, "nurbs_curve_blend")
@@ -4623,15 +5706,15 @@ impl NurbsCurve {
 
     /// `count` curves blending evenly from this curve to `other` (Rhino's CreateTweenCurves
     /// family), tween `i` at the fraction `(i + 1) / (count + 1)`. `samples` is required by
-    /// [`TweenMethod::Sampling`] and refused for the others. `align` turns `other`, and moves a
-    /// closed curve's seam, to line it up with this one first. `tolerance` `None`: the inputs'
+    /// [`TweenMethod::Sampling`], [`TweenMethod::Corresponded`] and [`TweenMethod::Rigid`] and
+    /// refused for the others. `align` turns `other`, and moves a closed curve's seam, to line it
+    /// up with this one first; corresponded and rigid ignore it. `tolerance` `None`: the inputs'
     /// effective tolerance. A count of 0, one curve closed and the other open, plain on curves
     /// that are not compatible, or too few samples is refused.
     pub fn tween(&self, other: &NurbsCurve, count: u32, method: TweenMethod, samples: Option<u32>, align: bool, tolerance: Option<f64>) -> Result<Vec<NurbsCurve>> {
-        match (method, samples) {
-            (TweenMethod::Sampling, None) => return Err(Error::new("nurbs_curve_tween: sampling needs samples")),
-            (TweenMethod::Plain, Some(_)) => return Err(Error::new("nurbs_curve_tween: samples is read only by sampling, not plain")),
-            (TweenMethod::Matching, Some(_)) => return Err(Error::new("nurbs_curve_tween: samples is read only by sampling, not matching")),
+        match (method.sampled(), samples) {
+            (true, None) => return Err(Error::new(format!("nurbs_curve_tween: {} needs samples", method.name()))),
+            (false, Some(_)) => return Err(Error::new(format!("nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not {}", method.name()))),
             _ => {}
         }
         let mut out: Vec<*mut sys::CadaclysmBlacksmithNurbsCurve> = vec![ptr::null_mut(); (count as usize).max(1)];
@@ -4866,6 +5949,12 @@ impl NurbsCurve {
         self.fit_error
     }
 
+    /// How many samples [`from_equation`](Self::from_equation) took; `None` for every other
+    /// constructor.
+    pub fn samples(&self) -> Option<u32> {
+        self.samples
+    }
+
     pub fn degree(&self) -> u32 {
         unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_degree)(self.raw()) }
     }
@@ -4934,6 +6023,97 @@ impl NurbsCurve {
             return Err(fail(self.api, "nurbs_curve_curvature"));
         }
         Ok(raw.into())
+    }
+
+    /// The torsion at `t` (Rhino's `TorsionAt`): how fast the osculating plane turns about the
+    /// tangent per unit length, positive for a right-handed helix; 0 where the curve is straight
+    /// or planar. Refused (`nurbs_curve_torsion: ...`) outside the domain or where there is no
+    /// tangent.
+    pub fn torsion(&self, t: f64) -> Result<f64> {
+        let mut out = 0.0f64;
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_torsion)(self.raw(), t, &mut out) } {
+            return Err(fail(self.api, "nurbs_curve_torsion"));
+        }
+        Ok(out)
+    }
+
+    /// How fast the curvature changes along the curve at `t`, per unit length (dk/ds; Onshape's
+    /// `evEdgeCurvatureDerivative`), exactly; where the curve is straight (an inflection), the
+    /// rate the curvature's size grows from zero. Refused (`nurbs_curve_curvature_derivative:
+    /// ...`) outside the domain or where there is no tangent.
+    pub fn curvature_derivative(&self, t: f64) -> Result<f64> {
+        let mut out = 0.0f64;
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_curvature_derivative)(self.raw(), t, &mut out) } {
+            return Err(fail(self.api, "nurbs_curve_curvature_derivative"));
+        }
+        Ok(out)
+    }
+
+    /// This curve as a line segment, a circle or arc, or an ellipse or elliptic arc within
+    /// `tolerance` (Rhino's `TryGetLine/Arc/Circle/Ellipse` and `TryGetPlane`, OCCT's
+    /// `GeomConvert_CurveToAnaCurve`), with the plane it lies in: see [`CurveRecognition`].
+    /// `tolerance` `None`: the curve's effective tolerance. Refused (`nurbs_curve_recognize:
+    /// ...`) for a negative tolerance.
+    pub fn recognize(&self, tolerance: Option<f64>) -> Result<CurveRecognition> {
+        let mut v = [0.0f64; 28];
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_recognize)(self.raw(), tol_arg(tolerance), v.as_mut_ptr()) } {
+            return Err(fail(self.api, "nurbs_curve_recognize"));
+        }
+        let kind = match v[0] as u32 {
+            1 => "line",
+            2 => "circle",
+            3 => "arc",
+            4 => "ellipse",
+            5 => "elliptic_arc",
+            _ => "none",
+        };
+        Ok(CurveRecognition {
+            kind,
+            deviation: if v[1].is_nan() { None } else { Some(v[1]) },
+            center: [v[2], v[3], v[4]],
+            x_axis: [v[5], v[6], v[7]],
+            normal: [v[8], v[9], v[10]],
+            radius: v[11],
+            minor_radius: v[12],
+            angles: [v[13], v[14]],
+            start: [v[15], v[16], v[17]],
+            end: [v[18], v[19], v[20]],
+            plane: if v[21] == 1.0 { Some(([v[22], v[23], v[24]], [v[25], v[26], v[27]])) } else { None },
+        })
+    }
+
+    /// This curve lowered to `degree` within `tolerance` (OCCT's degree reduction, ACIS's
+    /// `bs3_curve_reduce`): a non-rational B-spline over the same domain from the same start to
+    /// the same end; its [`fit_error`](Self::fit_error) is the largest distance between the two
+    /// at equal parameters. `tolerance` `None`: the curve's effective tolerance. Refused
+    /// (`nurbs_curve_reduce_degree: ...`) for a degree of 0 or not below this one's, or a
+    /// tolerance no fit reaches.
+    pub fn reduce_degree(&self, degree: u32, tolerance: Option<f64>) -> Result<NurbsCurve> {
+        let mut error = 0.0;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_reduce_degree)(self.raw(), degree, tol_arg(tolerance), &mut error) };
+        NurbsCurve::fitted(self.api, raw, error, "nurbs_curve_reduce_degree")
+    }
+
+    /// Rotation-minimising frames at the parameters `ts` (Rhino's `GetPerpendicularFrames`):
+    /// each [`Frame`]'s origin on the curve, its x the unit tangent, its y and z turned about it
+    /// no more than the curve turns them -- propagated from the curve's start, so a frame is the
+    /// same whichever others are asked for. Refused (`nurbs_curve_perpendicular_frames: ...`) for
+    /// a parameter outside the domain or where the curve has no tangent.
+    pub fn perpendicular_frames(&self, ts: &[f64]) -> Result<Vec<Frame>> {
+        if ts.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut out = vec![0.0f64; 12 * ts.len()];
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_perpendicular_frames)(self.raw(), ts.as_ptr(), ts.len(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "nurbs_curve_perpendicular_frames"));
+        }
+        out.chunks_exact(12)
+            .map(|c| {
+                let mut v = [0.0; 12];
+                v.copy_from_slice(c);
+                Frame::of(v)
+            })
+            .collect()
     }
 
     /// The curve's length, to the relative `accuracy` (0 asks for the default).
@@ -5485,6 +6665,39 @@ impl std::str::FromStr for TrimKeep {
     }
 }
 
+/// Which side of the tool [`Solid::trim_by_sheet`] and [`Solid::mutual_trim`] keep when no
+/// point is given (`"front"`, `"back"` parse to them): `Front` the pieces in front of the
+/// tool's faces (where their normals point), `Back` those behind.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SheetKeep {
+    #[default]
+    Front,
+    Back,
+}
+
+impl SheetKeep {
+    /// The side as C takes it: 0 and the point where one is given, else 1 for front, -1 for back.
+    fn side(self, point: &Option<[f64; 3]>) -> (i32, *const f64) {
+        match (point, self) {
+            (Some(p), _) => (0, p.as_ptr()),
+            (None, SheetKeep::Front) => (1, ptr::null()),
+            (None, SheetKeep::Back) => (-1, ptr::null()),
+        }
+    }
+}
+
+impl std::str::FromStr for SheetKeep {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<SheetKeep> {
+        match s {
+            "front" => Ok(SheetKeep::Front),
+            "back" => Ok(SheetKeep::Back),
+            other => Err(Error::new(format!("trim_by_sheet: keep must be 'front' or 'back', not '{other}'"))),
+        }
+    }
+}
+
 /// How well two faces meet along their sides ([`Solid::continuity`]): the largest `gap` between
 /// the sides (G0), the largest `angle` between their normals in radians (G1), the largest
 /// difference of normal `curvature` across the edge (G2), each with where it was found
@@ -5618,6 +6831,64 @@ pub struct FaceDraft {
 
 /// A [`FaceDraft`]'s kind by its `CADACLYSM_BLACKSMITH_DRAFT_*` code (POSITIVE 0 .. UNDERCUT 4).
 const DRAFT_KINDS: [&str; 5] = ["positive", "negative", "vertical", "mixed", "undercut"];
+
+/// One branch of a region's medial axis ([`Profile::medial_axis`]): `points` along it end to end,
+/// each on the axis to rounding, `radii` the distance to the boundary at each, `curve` a cubic
+/// spline through them (a one-segment open profile) and `error` the largest distance from a point
+/// to it; `closed` for a branch that closes on itself (the axis of a ring), whose last point
+/// repeats its first.
+#[derive(Debug)]
+pub struct MedialBranch {
+    pub points: Vec<[f64; 2]>,
+    pub radii: Vec<f64>,
+    pub curve: Profile,
+    pub error: f64,
+    pub closed: bool,
+}
+
+/// Frees a medial axis the library handed back, on every path out.
+struct MedialAxisGuard {
+    raw: *mut sys::CadaclysmBlacksmithMedialAxis,
+    api: &'static Api,
+}
+
+impl Drop for MedialAxisGuard {
+    fn drop(&mut self) {
+        unsafe { (self.api.cadaclysm_blacksmith_medial_axis_free)(self.raw) };
+    }
+}
+
+/// How [`Solid::evolved`] draws the spine's corners at each offset (`"sharp"` and `"round"` parse
+/// to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum EvolvedJoin {
+    /// The corners mitred at every offset.
+    #[default]
+    Sharp,
+    /// The corners the offset pulls apart rounded (the profile wholly on one side of the spine).
+    Round,
+}
+
+impl EvolvedJoin {
+    fn code(self) -> u32 {
+        match self {
+            EvolvedJoin::Sharp => sys::CADACLYSM_BLACKSMITH_EVOLVED_SHARP,
+            EvolvedJoin::Round => sys::CADACLYSM_BLACKSMITH_EVOLVED_ROUND,
+        }
+    }
+}
+
+impl std::str::FromStr for EvolvedJoin {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<EvolvedJoin> {
+        match s {
+            "sharp" => Ok(EvolvedJoin::Sharp),
+            "round" => Ok(EvolvedJoin::Round),
+            other => Err(Error::new(format!("evolved: unknown join '{other}' (sharp or round)"))),
+        }
+    }
+}
 
 /// Frees a draft analysis the library handed back, on every path out.
 struct DraftAnalysisGuard {
@@ -6400,6 +7671,181 @@ impl std::str::FromStr for HemKind {
     }
 }
 
+/// What a [`Solid::sheet_jog`]'s offset measures (`"faces"`, `"inside"`, `"overall"` parse to
+/// them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum JogDimension {
+    /// Top face to top face.
+    #[default]
+    Faces,
+    /// The clear gap between the two walls.
+    Inside,
+    /// Overall, outside face to outside face.
+    Overall,
+}
+
+impl JogDimension {
+    fn code(self) -> u32 {
+        match self {
+            JogDimension::Faces => sys::CADACLYSM_BLACKSMITH_JOG_FACES,
+            JogDimension::Inside => sys::CADACLYSM_BLACKSMITH_JOG_INSIDE,
+            JogDimension::Overall => sys::CADACLYSM_BLACKSMITH_JOG_OVERALL,
+        }
+    }
+}
+
+impl std::str::FromStr for JogDimension {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<JogDimension> {
+        match s {
+            "faces" => Ok(JogDimension::Faces),
+            "inside" => Ok(JogDimension::Inside),
+            "overall" => Ok(JogDimension::Overall),
+            other => Err(Error::new(format!("sheet_jog: dimension must be 'faces', 'inside' or 'overall', not '{other}'"))),
+        }
+    }
+}
+
+/// How a [`Solid::sheet_close_corners`] corner closes (`"butt"`, `"overlap"`, `"underlap"`
+/// parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Closure {
+    /// Each wall runs on to the other's inner face.
+    #[default]
+    Butt,
+    /// The first wall runs on to the other's outer face, covering its end.
+    Overlap,
+    /// The second wall covers the first's end.
+    Underlap,
+}
+
+impl Closure {
+    fn code(self) -> u32 {
+        match self {
+            Closure::Butt => sys::CADACLYSM_BLACKSMITH_CLOSURE_BUTT,
+            Closure::Overlap => sys::CADACLYSM_BLACKSMITH_CLOSURE_OVERLAP,
+            Closure::Underlap => sys::CADACLYSM_BLACKSMITH_CLOSURE_UNDERLAP,
+        }
+    }
+}
+
+impl std::str::FromStr for Closure {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<Closure> {
+        match s {
+            "butt" => Ok(Closure::Butt),
+            "overlap" => Ok(Closure::Overlap),
+            "underlap" => Ok(Closure::Underlap),
+            other => Err(Error::new(format!("sheet_close_corners: closure must be 'butt', 'overlap' or 'underlap', not '{other}'"))),
+        }
+    }
+}
+
+/// How [`FlatPattern::trim`] breaks the outline's convex corners (`"none"`, `"fillet"`,
+/// `"chamfer"` parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum CornerBreak {
+    /// The corners left sharp.
+    #[default]
+    None,
+    /// The corners rounded.
+    Fillet,
+    /// The corners chamfered.
+    Chamfer,
+}
+
+impl CornerBreak {
+    fn code(self) -> u32 {
+        match self {
+            CornerBreak::None => sys::CADACLYSM_BLACKSMITH_BREAK_NONE,
+            CornerBreak::Fillet => sys::CADACLYSM_BLACKSMITH_BREAK_FILLET,
+            CornerBreak::Chamfer => sys::CADACLYSM_BLACKSMITH_BREAK_CHAMFER,
+        }
+    }
+}
+
+impl std::str::FromStr for CornerBreak {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<CornerBreak> {
+        match s {
+            "none" => Ok(CornerBreak::None),
+            "fillet" => Ok(CornerBreak::Fillet),
+            "chamfer" => Ok(CornerBreak::Chamfer),
+            other => Err(Error::new(format!("flat_pattern_trim: corner_break must be 'none', 'fillet' or 'chamfer', not '{other}'"))),
+        }
+    }
+}
+
+/// A formed feature's kind: the first five are [`Solid::sheet_form`]'s tools from the library
+/// (`"louvre"`, `"dimple"`, `"emboss"`, `"lance"`, `"rib"` parse to them); a flat pattern's
+/// [`FlatForm::kind`] can also read [`FormKind::Gusset`] ([`Solid::sheet_gusset`]) and
+/// [`FormKind::Punch`] ([`Solid::sheet_punch`]), which `sheet_form` refuses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FormKind {
+    /// A louvre, a hood lanced along one long side.
+    #[default]
+    Louvre,
+    /// A dimple, a spherical cap.
+    Dimple,
+    /// An emboss, a rounded rectangle raised or sunk with square walls.
+    Emboss,
+    /// A lance, a bridge lanced along both long sides.
+    Lance,
+    /// A rib, a round bead along a straight run, its ends rounded.
+    Rib,
+    /// A gusset pressed across a bend ([`Solid::sheet_gusset`]); no tool of `sheet_form`.
+    Gusset,
+    /// A form punched by a tool body ([`Solid::sheet_punch`]); no tool of `sheet_form`.
+    Punch,
+}
+
+impl FormKind {
+    fn code(self) -> u32 {
+        match self {
+            FormKind::Louvre => sys::CADACLYSM_BLACKSMITH_FORM_LOUVRE,
+            FormKind::Dimple => sys::CADACLYSM_BLACKSMITH_FORM_DIMPLE,
+            FormKind::Emboss => sys::CADACLYSM_BLACKSMITH_FORM_EMBOSS,
+            FormKind::Lance => sys::CADACLYSM_BLACKSMITH_FORM_LANCE,
+            FormKind::Rib => sys::CADACLYSM_BLACKSMITH_FORM_RIB,
+            FormKind::Gusset => sys::CADACLYSM_BLACKSMITH_FORM_GUSSET,
+            FormKind::Punch => sys::CADACLYSM_BLACKSMITH_FORM_PUNCH,
+        }
+    }
+
+    fn from_code(code: u32) -> Result<FormKind> {
+        match code {
+            sys::CADACLYSM_BLACKSMITH_FORM_LOUVRE => Ok(FormKind::Louvre),
+            sys::CADACLYSM_BLACKSMITH_FORM_DIMPLE => Ok(FormKind::Dimple),
+            sys::CADACLYSM_BLACKSMITH_FORM_EMBOSS => Ok(FormKind::Emboss),
+            sys::CADACLYSM_BLACKSMITH_FORM_LANCE => Ok(FormKind::Lance),
+            sys::CADACLYSM_BLACKSMITH_FORM_RIB => Ok(FormKind::Rib),
+            sys::CADACLYSM_BLACKSMITH_FORM_GUSSET => Ok(FormKind::Gusset),
+            sys::CADACLYSM_BLACKSMITH_FORM_PUNCH => Ok(FormKind::Punch),
+            other => Err(Error::new(format!("flat_pattern_form: unknown form kind {other}"))),
+        }
+    }
+}
+
+impl std::str::FromStr for FormKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<FormKind> {
+        match s {
+            "louvre" => Ok(FormKind::Louvre),
+            "dimple" => Ok(FormKind::Dimple),
+            "emboss" => Ok(FormKind::Emboss),
+            "lance" => Ok(FormKind::Lance),
+            "rib" => Ok(FormKind::Rib),
+            other => Err(Error::new(format!(
+                "sheet_form: kind must be 'louvre', 'dimple', 'emboss', 'lance' or 'rib', not '{other}'"
+            ))),
+        }
+    }
+}
+
 /// Which edges [`Solid::fillet_rule`] rounds of those its faces pick (`"all"`, `"concave"`,
 /// `"convex"` parse to them).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -6442,8 +7888,10 @@ impl std::str::FromStr for EdgeRule {
 /// its width (0: `T`) and depth (0: `T / 2`); the `corner` relief where two bends meet and its
 /// size (0: `2 T`); the gap between two flanges meeting at a corner (0: `T / 10`).
 /// [`SheetRule::new`] gives the defaults: radius the thickness, K-factor 0.44, rectangular bend
-/// reliefs, round corner reliefs, every size from the thickness.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// reliefs, round corner reliefs, every size from the thickness, no bend table. Where
+/// `bend_table` is set, [`Solid::flat_pattern`] lays each bend at the table's allowance,
+/// deduction or K-factor instead of `k_factor`.
+#[derive(Clone, Debug, PartialEq)]
 pub struct SheetRule {
     pub thickness: f64,
     pub bend_radius: Option<f64>,
@@ -6454,6 +7902,7 @@ pub struct SheetRule {
     pub corner: CornerRelief,
     pub corner_size: f64,
     pub miter_gap: f64,
+    pub bend_table: Option<BendTable>,
 }
 
 impl SheetRule {
@@ -6469,7 +7918,17 @@ impl SheetRule {
             corner: CornerRelief::Round,
             corner_size: 0.0,
             miter_gap: 0.0,
+            bend_table: None,
         }
+    }
+
+    /// The rule for gauge `gauge` of `table` (a built-in material, `"steel"`, `"stainless"` or
+    /// `"aluminium"`, or a [`GaugeTable`]'s CSV or JSON text): its thickness, bend radius and
+    /// K-factor, the rest the defaults -- `GaugeTable::new(table)?.rule(gauge)`. Refused
+    /// (`gauge_count: ...`, `gauge_rule: ...`) for a table that does not read and a gauge it does
+    /// not list.
+    pub fn gauge(table: &str, gauge: &str) -> Result<SheetRule> {
+        GaugeTable::new(table)?.rule(gauge)
     }
 
     fn raw(&self) -> sys::CadaclysmBlacksmithSheetRule {
@@ -6484,6 +7943,196 @@ impl SheetRule {
             corner_size: self.corner_size,
             miter_gap: self.miter_gap,
         }
+    }
+}
+
+/// A bend table's or a bend override's value: the bend allowance, the bend deduction or the
+/// K-factor (`"allowance"`, `"deduction"`, `"k_factor"` parse to them; [`BEND_KINDS`] lists
+/// them by their C code).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BendKind {
+    /// The bend allowance, the neutral layer's length through the bend.
+    #[default]
+    Allowance,
+    /// The bend deduction: the two outer set-backs less the allowance.
+    Deduction,
+    /// The K-factor itself.
+    KFactor,
+}
+
+/// A bend table's and a bend override's kinds, by their C code.
+pub const BEND_KINDS: [BendKind; 3] = [BendKind::Allowance, BendKind::Deduction, BendKind::KFactor];
+
+impl BendKind {
+    fn code(self) -> u32 {
+        match self {
+            BendKind::Allowance => sys::CADACLYSM_BLACKSMITH_BEND_ALLOWANCE,
+            BendKind::Deduction => sys::CADACLYSM_BLACKSMITH_BEND_DEDUCTION,
+            BendKind::KFactor => sys::CADACLYSM_BLACKSMITH_BEND_K_FACTOR,
+        }
+    }
+
+    fn from_code(code: i32) -> Result<BendKind> {
+        usize::try_from(code)
+            .ok()
+            .and_then(|i| BEND_KINDS.get(i).copied())
+            .ok_or_else(|| Error::new(format!("bend_table_kind: unknown bend kind {code}")))
+    }
+
+    /// Its name: `"allowance"`, `"deduction"` or `"k_factor"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            BendKind::Allowance => "allowance",
+            BendKind::Deduction => "deduction",
+            BendKind::KFactor => "k_factor",
+        }
+    }
+}
+
+impl std::str::FromStr for BendKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<BendKind> {
+        match s {
+            "allowance" => Ok(BendKind::Allowance),
+            "deduction" => Ok(BendKind::Deduction),
+            "k_factor" => Ok(BendKind::KFactor),
+            other => Err(Error::new(format!("bend kind must be 'allowance', 'deduction' or 'k_factor', not '{other}'"))),
+        }
+    }
+}
+
+/// One bend's own value for [`Solid::flat_pattern_with`], over the bend table: `face` either of
+/// the bend's faces ([`BendInfo::a_face`] / [`BendInfo::b_face`]), `kind` what `value` is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BendOverride {
+    pub face: u32,
+    pub kind: BendKind,
+    pub value: f64,
+}
+
+impl BendOverride {
+    /// Bend `face`'s own `kind` `value`.
+    pub fn new(face: u32, kind: BendKind, value: f64) -> BendOverride {
+        BendOverride { face, kind, value }
+    }
+}
+
+/// A bend table (CSV or JSON text): a bend's allowance, deduction or K-factor by sheet
+/// thickness, inner radius and bend angle, interpolated linearly between the rows. CSV: a
+/// header row of `thickness`, `radius`, `angle` (radians; or `angle_deg` in degrees; optional
+/// in a K-factor table) and one value column named `allowance`, `deduction` or `k_factor`, then
+/// a row per entry. JSON: `{"kind": "deduction", "rows": [...]}`. Set it on a [`SheetRule`]
+/// (or pass it to [`Solid::flat_pattern_with`]) and the flat lays each bend at the table's
+/// value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BendTable {
+    text: String,
+    kind: BendKind,
+}
+
+impl BendTable {
+    /// The table `text` holds. Refused (`bend_table_kind: ...`) for text that does not read.
+    pub fn new(text: &str) -> Result<BendTable> {
+        let api = api()?;
+        let c = c_text("bend_table_kind: the table", text)?;
+        let code = unsafe { (api.cadaclysm_blacksmith_bend_table_kind)(c.as_ptr()) };
+        if code < 0 {
+            return Err(fail(api, "bend_table_kind"));
+        }
+        Ok(BendTable { text: text.to_string(), kind: BendKind::from_code(code)? })
+    }
+
+    /// A table of `kind` from `[thickness, radius, angle, value]` rows, the angle in radians.
+    pub fn from_rows(kind: BendKind, rows: &[[f64; 4]]) -> Result<BendTable> {
+        let mut text = format!("thickness,radius,angle,{}\n", kind.name());
+        for row in rows {
+            let cells: Vec<String> = row.iter().map(|x| format!("{x:?}")).collect();
+            text.push_str(&cells.join(","));
+            text.push('\n');
+        }
+        BendTable::new(&text)
+    }
+
+    /// Its CSV or JSON text.
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// What it holds: allowances, deductions or K-factors.
+    pub fn kind(&self) -> BendKind {
+        self.kind
+    }
+
+    /// What the table gives a bend turned `angle` (radians) at inner `radius` in sheet
+    /// `thickness` thick: `[allowance, deduction, k_factor]`. Refused (`bend_table_lookup: ...`)
+    /// past what the table lists.
+    pub fn lookup(&self, thickness: f64, radius: f64, angle: f64) -> Result<[f64; 3]> {
+        let api = api()?;
+        let c = c_text("bend_table_lookup: the table", &self.text)?;
+        let mut out = [0.0f64; 3];
+        if unsafe { (api.cadaclysm_blacksmith_bend_table_lookup)(c.as_ptr(), thickness, radius, angle, out.as_mut_ptr()) } {
+            Ok(out)
+        } else {
+            Err(fail(api, "bend_table_lookup"))
+        }
+    }
+}
+
+/// A material's gauge table: a built-in material (`"steel"`: Manufacturers' Standard Gauge,
+/// bend radius `T`, K 0.44; `"stainless"`: US Standard, `T`, 0.45; `"aluminium"`: Brown &
+/// Sharpe, `1.5 T`, 0.43; gauges 3 to 30 in millimetres) or CSV (`gauge`, `thickness`, optional
+/// `bend_radius`, `k_factor`) or JSON (`{"material": ..., "gauges": [...]}`) text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GaugeTable {
+    table: String,
+    names: Vec<String>,
+}
+
+impl GaugeTable {
+    /// The table `table` names or holds, its gauges read. Refused (`gauge_count: ...`) for one
+    /// that does not read.
+    pub fn new(table: &str) -> Result<GaugeTable> {
+        let api = api()?;
+        let c = c_text("gauge_count: the table", table)?;
+        let n = unsafe { (api.cadaclysm_blacksmith_gauge_count)(c.as_ptr()) };
+        if n < 0 {
+            return Err(fail(api, "gauge_count"));
+        }
+        let mut names = Vec::with_capacity(n as usize);
+        for i in 0..n as u32 {
+            let raw = unsafe { (api.cadaclysm_blacksmith_gauge_name)(c.as_ptr(), i) };
+            if raw.is_null() {
+                return Err(fail(api, "gauge_name"));
+            }
+            names.push(unsafe { text(raw as *const c_char) });
+            unsafe { (api.cadaclysm_blacksmith_string_free)(raw) };
+        }
+        Ok(GaugeTable { table: table.to_string(), names })
+    }
+
+    /// The material name or the table's text, as given.
+    pub fn table(&self) -> &str {
+        &self.table
+    }
+
+    /// The gauges, in the table's order.
+    pub fn names(&self) -> &[String] {
+        &self.names
+    }
+
+    /// The rule for gauge `gauge` (`"16"`, `"16ga"` and `"16 gauge"` alike): its thickness, bend
+    /// radius and K-factor, the rest the defaults. Refused (`gauge_rule: ...`) for a gauge the
+    /// table does not list.
+    pub fn rule(&self, gauge: &str) -> Result<SheetRule> {
+        let api = api()?;
+        let table = c_text("gauge_rule: the table", &self.table)?;
+        let name = c_text("gauge_rule: the gauge", gauge)?;
+        let mut r = sys::CadaclysmBlacksmithSheetRule::default();
+        if !unsafe { (api.cadaclysm_blacksmith_gauge_rule)(table.as_ptr(), name.as_ptr(), &mut r) } {
+            return Err(fail(api, "gauge_rule"));
+        }
+        Ok(SheetRule { bend_radius: Some(r.bend_radius), k_factor: r.k_factor, ..SheetRule::new(r.thickness) })
     }
 }
 
@@ -6555,6 +8204,17 @@ impl From<sys::CadaclysmBlacksmithFlatBend> for FlatBend {
     }
 }
 
+/// A formed feature of a flat pattern ([`FlatPattern::forms`]): its `kind`, its `centre` and its
+/// footprint seen from the flat's top (`outline`, a closed ring of points, the first not
+/// repeated), in the flat's plane; `lanced` where the press cuts the sheet (louvres and lances).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FlatForm {
+    pub kind: FormKind,
+    pub centre: [f64; 2],
+    pub outline: Vec<[f64; 2]>,
+    pub lanced: bool,
+}
+
 /// A bend to fold ([`Solid::fold_flat`]): its `line` across the flat (two points), the signed
 /// `angle` (> 0 up), inner `radius` and `k_factor`.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -6605,7 +8265,8 @@ fn flat_flags(extents: bool, table: bool, labels: bool, notes: bool, dimensions:
 /// A sheet body laid flat ([`Solid::flat_pattern`]): its flat [`body`](Self::body), its outline
 /// ([`profile`](Self::profile)) in its [`frame`](Self::frame), the bend zones as drawn
 /// ([`bends`](Self::bends)) and the part's bends as [`Solid::fold_flat`] takes them back
-/// ([`fold_bends`](Self::fold_bends)), the last three read when it is made.
+/// ([`fold_bends`](Self::fold_bends)) and the formed features ([`forms`](Self::forms)), the
+/// last four read when it is made.
 /// [`dxf`](Self::dxf) writes it for a cutter; [`Page::add_flat_pattern`] places it on a drawing.
 /// Dropping it frees the handle.
 pub struct FlatPattern {
@@ -6614,6 +8275,7 @@ pub struct FlatPattern {
     frame: Frame,
     bends: Vec<FlatBend>,
     fold_bends: Vec<Bend>,
+    forms: Vec<FlatForm>,
 }
 
 // Immutable once made, and the library's flat pattern owns its data outright.
@@ -6636,7 +8298,7 @@ impl FlatPattern {
     fn wrap(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithFlatPattern, what: &str) -> Result<FlatPattern> {
         let handle = NonNull::new(raw).ok_or_else(|| fail(api, what))?;
         // Owned from here: an Err below drops it, and the drop frees the handle.
-        let mut flat = FlatPattern { handle, api, frame: Frame::XY, bends: Vec::new(), fold_bends: Vec::new() };
+        let mut flat = FlatPattern { handle, api, frame: Frame::XY, bends: Vec::new(), fold_bends: Vec::new(), forms: Vec::new() };
         let h = flat.handle.as_ptr() as *const sys::CadaclysmBlacksmithFlatPattern;
         let mut fr = [0.0; 12];
         if !unsafe { (api.cadaclysm_blacksmith_flat_pattern_frame)(h, fr.as_mut_ptr()) } {
@@ -6656,6 +8318,19 @@ impl FlatPattern {
                 return Err(fail(api, "flat_pattern_fold_bend"));
             }
             flat.fold_bends.push(b.into());
+        }
+        for i in 0..unsafe { (api.cadaclysm_blacksmith_flat_pattern_form_count)(h) } {
+            let mut g = sys::CadaclysmBlacksmithFlatForm::default();
+            if !unsafe { (api.cadaclysm_blacksmith_flat_pattern_form)(h, i, &mut g) } {
+                return Err(fail(api, "flat_pattern_form"));
+            }
+            let n = unsafe { (api.cadaclysm_blacksmith_flat_pattern_form_point_count)(h, i) } as usize;
+            let mut pts = vec![0.0; 2 * n.max(1)];
+            if !unsafe { (api.cadaclysm_blacksmith_flat_pattern_form_outline)(h, i, pts.as_mut_ptr()) } {
+                return Err(fail(api, "flat_pattern_form_outline"));
+            }
+            let outline = (0..n).map(|k| [pts[2 * k], pts[2 * k + 1]]).collect();
+            flat.forms.push(FlatForm { kind: FormKind::from_code(g.kind)?, centre: g.centre, outline, lanced: g.lanced != 0 });
         }
         Ok(flat)
     }
@@ -6689,12 +8364,40 @@ impl FlatPattern {
         &self.fold_bends
     }
 
+    /// The formed features ([`Solid::sheet_form`], [`Solid::sheet_gusset`],
+    /// [`Solid::sheet_punch`]) the flat draws, each with its footprint.
+    pub fn forms(&self) -> &[FlatForm] {
+        &self.forms
+    }
+
+    /// The flat blank with formed features left standing, for a form that is not flattened:
+    /// `forms` indices into [`forms`](Self::forms) (empty: every form but the gussets).
+    /// [`body`](Self::body) stays the plain blank. Refused (`flat_pattern_formed_body: ...`) for
+    /// an index out of range and a gusset, which crosses a bend and cannot stand on the flat.
+    pub fn formed_body(&self, forms: &[u32], tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_flat_pattern_formed_body)(self.raw(), forms.as_ptr(), forms.len(), tol_arg(tolerance)) };
+        Solid::wrap(self.api, raw, "flat_pattern_formed_body")
+    }
+
+    /// The flat trimmed for the blank, as a new flat pattern: a corner `relief` (`relief_size`
+    /// across, 0 the rule's corner size) wherever two bend zones end at a corner, and every
+    /// convex corner between two straight sides off the bend zones broken by `corner_break`
+    /// (`break_size` the radius or the chamfer's leg). The bends, the forms and the folded part
+    /// are kept. Refused (`flat_pattern_trim: ...`) for a size not positive.
+    pub fn trim(&self, relief: CornerRelief, relief_size: f64, corner_break: CornerBreak, break_size: f64, tolerance: Option<f64>) -> Result<FlatPattern> {
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_flat_pattern_trim)(self.raw(), relief.code(), relief_size, corner_break.code(), break_size, tol_arg(tolerance))
+        };
+        FlatPattern::wrap(self.api, raw, "flat_pattern_trim")
+    }
+
     /// The flat pattern alone as DXF R2000 text in `units`: the outline on layer `OUTLINE`,
     /// each bend line on `BEND_UP` (green) or `BEND_DOWN` (red); `extents` adds the zones'
     /// edges on `BEND_EXTENT`, `table` a ruled table of the bends on `BEND_TABLE`, `labels` a
     /// label on each line, `notes` a bend note under each on `BEND_NOTE`, `dimensions` the overall
     /// width and height on `DIMENSION`, `folded` the folded part's front view beside the flat on
-    /// `FOLDED` / `FOLDED_HIDDEN`.
+    /// `FOLDED` / `FOLDED_HIDDEN`. Every formed feature's footprint is on `FORM` (`FORM_LANCE`
+    /// where the press cuts), labelled with `labels`.
     #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
     pub fn dxf(&self, units: PageUnits, extents: bool, table: bool, labels: bool, notes: bool, dimensions: bool, folded: bool) -> Result<String> {
         let flags = flat_flags(extents, table, labels, notes, dimensions, folded);
@@ -6801,18 +8504,169 @@ impl Drop for SquishedGuard {
 /// `boundary` against the neighbours (the gap over every side, the angle over those met at G1
 /// or G2, the curvature jump over those at G2), the worst `internal` across the patch's own
 /// spokes, and `corner_angle` (radians), the most a corner of the hole leaves no patch able to
-/// meet: zero where the neighbours meet each other at G1.
+/// meet: zero where the neighbours meet each other at G1. `guides` is the largest distance
+/// from the guides to the patch ([`Solid::n_sided_patch_guided`]); 0 for a patch with none.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PatchReport {
     pub faces: u32,
     pub boundary: Continuity,
     pub internal: Continuity,
     pub corner_angle: f64,
+    pub guides: f64,
 }
 
 impl From<sys::CadaclysmBlacksmithPatchReport> for PatchReport {
     fn from(r: sys::CadaclysmBlacksmithPatchReport) -> PatchReport {
-        PatchReport { faces: r.faces, boundary: r.boundary.into(), internal: r.internal.into(), corner_angle: r.corner_angle }
+        PatchReport { faces: r.faces, boundary: r.boundary.into(), internal: r.internal.into(), corner_angle: r.corner_angle, guides: 0.0 }
+    }
+}
+
+/// A face's bending at one point ([`Solid::face_curvature_at`]), signed about its outward
+/// normal -- positive bending away from it, as a ball's outside does: the face's `point` and its
+/// surface parameters `uv`, the outward unit `normal`, the larger and smaller principal
+/// curvatures `max` and `min` (1/length) and their unit directions, `gaussian` (`max * min`) and
+/// `mean` (`(max + min) / 2`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceCurvature {
+    pub point: [f64; 3],
+    pub uv: [f64; 2],
+    pub normal: [f64; 3],
+    pub max: f64,
+    pub min: f64,
+    pub max_direction: [f64; 3],
+    pub min_direction: [f64; 3],
+    pub gaussian: f64,
+    pub mean: f64,
+}
+
+impl From<sys::CadaclysmBlacksmithFaceCurvature> for FaceCurvature {
+    fn from(r: sys::CadaclysmBlacksmithFaceCurvature) -> FaceCurvature {
+        FaceCurvature {
+            point: r.point,
+            uv: r.uv,
+            normal: r.normal,
+            max: r.max,
+            min: r.min,
+            max_direction: r.max_direction,
+            min_direction: r.min_direction,
+            gaussian: r.gaussian,
+            mean: r.mean,
+        }
+    }
+}
+
+/// The least and greatest of one figure over a face, and where each is.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ValueRange {
+    pub min: f64,
+    pub max: f64,
+    pub min_at: [f64; 3],
+    pub max_at: [f64; 3],
+}
+
+impl From<sys::CadaclysmBlacksmithRange> for ValueRange {
+    fn from(r: sys::CadaclysmBlacksmithRange) -> ValueRange {
+        ValueRange { min: r.min, max: r.max, min_at: r.min_at, max_at: r.max_at }
+    }
+}
+
+/// A face's curvature over all of it ([`Solid::face_curvature_map`]; Fusion's curvature map):
+/// how many `samples` inside its trims were read, the [`ValueRange`] of the `gaussian`, `mean`,
+/// larger (`max`) and smaller (`min`) principal curvature over them, signed as
+/// [`FaceCurvature`] signs them, and the smallest `radius` of curvature (infinite for a flat
+/// face) and where it is (`radius_at`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceCurvatureMap {
+    pub samples: u32,
+    pub gaussian: ValueRange,
+    pub mean: ValueRange,
+    pub max: ValueRange,
+    pub min: ValueRange,
+    pub radius: f64,
+    pub radius_at: [f64; 3],
+}
+
+impl From<sys::CadaclysmBlacksmithFaceCurvatureMap> for FaceCurvatureMap {
+    fn from(r: sys::CadaclysmBlacksmithFaceCurvatureMap) -> FaceCurvatureMap {
+        FaceCurvatureMap {
+            samples: r.samples,
+            gaussian: r.gaussian.into(),
+            mean: r.mean.into(),
+            max: r.max.into(),
+            min: r.min.into(),
+            radius: r.radius,
+            radius_at: r.radius_at,
+        }
+    }
+}
+
+/// A face's slope against a direction ([`Solid::face_slope`]): how many `samples` were read and
+/// the [`ValueRange`] of the `angle` in radians (0 to pi) between the face's outward normal and
+/// the direction -- 0 facing along it, pi/2 standing square to it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceSlope {
+    pub samples: u32,
+    pub angle: ValueRange,
+}
+
+impl From<sys::CadaclysmBlacksmithFaceSlope> for FaceSlope {
+    fn from(r: sys::CadaclysmBlacksmithFaceSlope) -> FaceSlope {
+        FaceSlope { samples: r.samples, angle: r.angle.into() }
+    }
+}
+
+/// How far points or another face stand off a face ([`Solid::points_deviation`],
+/// [`Solid::faces_deviation`]; apart from the profiles' [`Deviation`]), each measured to its nearest point of the trimmed face and signed by the
+/// face's outward normal (positive outside): `count` measured and `within` the tolerance, the
+/// largest distance `max` and the point there `max_at`, the `mean` and `rms` distance, the most
+/// negative (`low`) and most positive (`high`) signed one, and between two faces the largest
+/// `angle` (radians) between their normals and where (`angle_at`; 0 for points).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FaceDeviation {
+    pub count: u32,
+    pub within: u32,
+    pub max: f64,
+    pub max_at: [f64; 3],
+    pub mean: f64,
+    pub rms: f64,
+    pub low: f64,
+    pub high: f64,
+    pub angle: f64,
+    pub angle_at: [f64; 3],
+}
+
+impl From<sys::CadaclysmBlacksmithDeviation> for FaceDeviation {
+    fn from(r: sys::CadaclysmBlacksmithDeviation) -> FaceDeviation {
+        FaceDeviation {
+            count: r.count,
+            within: r.within,
+            max: r.max,
+            max_at: r.max_at,
+            mean: r.mean,
+            rms: r.rms,
+            low: r.low,
+            high: r.high,
+            angle: r.angle,
+            angle_at: r.angle_at,
+        }
+    }
+}
+
+/// A face's tangent plane at a point of one of its edges ([`Solid::face_tangent_plane_at_edge`];
+/// Onshape's `evFaceTangentPlaneAtEdge`): the edge's `point`, the face's outward unit `normal`,
+/// the edge's unit `tangent` the way its curve runs, and the unit direction in the plane square
+/// to the edge `inward`, into the face.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EdgeTangentPlane {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub tangent: [f64; 3],
+    pub inward: [f64; 3],
+}
+
+impl From<sys::CadaclysmBlacksmithEdgeTangentPlane> for EdgeTangentPlane {
+    fn from(r: sys::CadaclysmBlacksmithEdgeTangentPlane) -> EdgeTangentPlane {
+        EdgeTangentPlane { point: r.point, normal: r.normal, tangent: r.tangent, inward: r.inward }
     }
 }
 
@@ -6942,6 +8796,46 @@ impl<'a> From<&'a NurbsCurve> for PatchBoundary<'a> {
     }
 }
 
+/// A face a matched loft's end ([`Solid::loft_matched`]) or a matched network's side
+/// ([`Solid::network_surface_matched`]) meets: face `face` of `solid` at G`level` (0, 1 or 2),
+/// the surface leaving it `weight` times as fast as it would unmatched (1 usually; 0 or NaN: 1).
+/// A free end or side is `None`.
+#[derive(Clone, Copy, Debug)]
+pub struct FaceMatch<'a> {
+    pub solid: &'a Solid,
+    pub face: u32,
+    pub level: u32,
+    pub weight: f64,
+}
+
+impl<'a> FaceMatch<'a> {
+    /// Face `face` of `solid`, met at G1 with weight 1.
+    pub fn new(solid: &'a Solid, face: u32) -> FaceMatch<'a> {
+        FaceMatch { solid, face, level: 1, weight: 1.0 }
+    }
+
+    /// Met at G`to` (0, 1 or 2).
+    pub fn level(mut self, to: u32) -> FaceMatch<'a> {
+        self.level = to;
+        self
+    }
+
+    /// Leaving the face `to` times as fast as unmatched.
+    pub fn weight(mut self, to: f64) -> FaceMatch<'a> {
+        self.weight = to;
+        self
+    }
+
+    fn raw(&self) -> sys::CadaclysmBlacksmithFaceMatch {
+        sys::CadaclysmBlacksmithFaceMatch { solid: self.solid.raw(), face: self.face, level: self.level, weight: self.weight }
+    }
+
+    /// A free end or side: a NULL solid.
+    fn free() -> sys::CadaclysmBlacksmithFaceMatch {
+        sys::CadaclysmBlacksmithFaceMatch { solid: ptr::null(), face: 0, level: 0, weight: 1.0 }
+    }
+}
+
 /// The handles of a curve list, for the C calls (the curves stay borrowed for the call).
 fn curve_handles(curves: &[&NurbsCurve]) -> Vec<*const sys::CadaclysmBlacksmithNurbsCurve> {
     curves.iter().map(|c| c.raw()).collect()
@@ -6956,6 +8850,7 @@ impl Solid {
     }
 
     /// On a sheet from [`sweep_rail`](Self::sweep_rail), [`sweep_two_rails`](Self::sweep_two_rails),
+    /// [`sweep_along`](Self::sweep_along), [`pipe_along`](Self::pipe_along), [`loft_along`](Self::loft_along),
     /// [`edge_surface`](Self::edge_surface), [`network_surface`](Self::network_surface),
     /// [`fillet_surfaces`](Self::fillet_surfaces), [`faired`](Self::faired), [`flange`](Self::flange) or
     /// [`extrude_to`](Self::extrude_to), how close the fitted sheet is to what it was
@@ -6965,10 +8860,26 @@ impl Solid {
         self.sheet_error
     }
 
+    /// On a solid from [`Morph::solid`], how far its refit strays from the true morph (0 where
+    /// exact); on one from [`from_equation`](Self::from_equation) or
+    /// [`from_height`](Self::from_height), the fit's largest deviation from the formulas; `None`
+    /// on every other solid.
+    pub fn fit_error(&self) -> Option<f64> {
+        self.fit_error
+    }
+
     /// On the sheet [`n_sided_patch`](Self::n_sided_patch) made, how well it meets its
     /// neighbours; `None` on every other solid.
     pub fn patch_report(&self) -> Option<&PatchReport> {
         self.patch_report.as_ref()
+    }
+
+    /// On the sheet [`loft_matched`](Self::loft_matched) made, each end's [`Continuity`]
+    /// against its face (start, end); on one [`network_surface_matched`](Self::network_surface_matched)
+    /// made, each side's (first `u`, last `u`, first `v`, last `v`) -- all 0 where free. `None`
+    /// on every other solid.
+    pub fn match_report(&self) -> Option<&[Continuity]> {
+        self.match_report.as_deref()
     }
 
     /// The sheet lofted through `sections`, `degree` across them (lowered to fit); `loose`
@@ -6993,6 +8904,119 @@ impl Solid {
             (api.cadaclysm_blacksmith_sweep_rail)(rail.raw(), handles.as_ptr(), handles.len(), frame.code(), opt_ptr(&up), tol_arg(tolerance), &mut error)
         };
         Solid::fitted(Solid::wrap(api, raw, "sweep_rail"), error)
+    }
+
+    /// `sections` swept along `rail` (OCCT's `MakePipeShell`): each carried by a trihedron from
+    /// the rail point nearest its centre, turned by a twist law, scaled by a scale law, blended
+    /// between, fitted within `tolerance` (`None`: the default; the sheet's
+    /// [`sheet_error`](Self::sheet_error) says how close). `guide` steers the `"spine"` and
+    /// `"guide"` frames. `options` is one JSON object (`None` or empty: all defaults): `frame`
+    /// (`"corrected_frenet"`, `"frenet"`, `"fixed"`, `"binormal"`, `"spine"`, `"guide"`), `up`
+    /// `[x, y, z]`, `curvilinear`, `guide_scaling` (`"none"`, `"scale"`, `"stretch"`), `twist`
+    /// (radians by the end, or a law object such as `{"law": "linear", "start": 0, "end": 1.5707963267948966}`),
+    /// `scale` (the end's scale, or a law object), `taper` (radians), `blend` (`"linear"`,
+    /// `"smooth"`), `solid`. Refused as `sweep_along: ...`.
+    pub fn sweep_along(rail: &NurbsCurve, sections: &[&NurbsCurve], guide: Option<&NurbsCurve>, options: Option<&str>, tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("sweep_along: options", o)).transpose()?;
+        let handles = curve_handles(sections);
+        let mut error = 0.0;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_sweep_along)(
+                rail.raw(),
+                handles.as_ptr(),
+                handles.len(),
+                guide.map_or(ptr::null(), |g| g.raw()),
+                options.as_ref().map_or(ptr::null(), |o| o.as_ptr()),
+                tol_arg(tolerance),
+                &mut error,
+            )
+        };
+        Solid::fitted(Solid::wrap(api, raw, "sweep_along"), error)
+    }
+
+    /// A variational sweep (NX's `VarsweepBuilder`): the `section` sketch (the JSON a sketch
+    /// saves) drawn in the plane square to `path` and solved again at every station, skinned
+    /// within `tolerance` (`None`: the default; [`sheet_error`](Self::sheet_error) says how
+    /// close). Its `"=expressions"` read `s` (the fraction of the path travelled) and
+    /// `distance`; guide `i` pins the sketch point `guide_points[i]`. `options` is one JSON
+    /// object (`None` or empty: all defaults): `frame` (`"corrected_frenet"`, `"frenet"`,
+    /// `"fixed"`, `"binormal"` with `up`), `x_axis` `[x, y, z]`, `guide_points` (sketch point
+    /// ids), `stations` (2 to 2048), `solid`. Refused as `varsweep: ...`, naming the station's
+    /// `s` where a station fails.
+    pub fn varsweep(path: &NurbsCurve, section: &str, guides: &[&NurbsCurve], options: Option<&str>, tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let section = c_text("varsweep: section", section)?;
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("varsweep: options", o)).transpose()?;
+        let handles = curve_handles(guides);
+        let mut error = 0.0;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_varsweep)(
+                path.raw(),
+                section.as_ptr(),
+                if handles.is_empty() { ptr::null() } else { handles.as_ptr() },
+                handles.len(),
+                options.as_ref().map_or(ptr::null(), |o| o.as_ptr()),
+                tol_arg(tolerance),
+                &mut error,
+            )
+        };
+        Solid::fitted(Solid::wrap(api, raw, "varsweep"), error)
+    }
+
+    /// A pipe along `rail` (OCCT's `MakePipe`, Rhino's `CreateThickPipe`): a circle of
+    /// `radius`, or a square or triangle whose sides lie `radius` from the rail, hollow with
+    /// walls `thickness` thick where above zero. `options` is one JSON object (`None` or empty:
+    /// all defaults): `section` (`"circle"`, `"square"`, `"triangle"`), `caps` (`"flat"`: a
+    /// solid, `"none"`: the open wall), and `frame`, `up`, `twist`, `scale`, `taper` as
+    /// [`sweep_along`](Self::sweep_along) (no spine or guide). A closed rail makes a ring.
+    /// Fitted within `tolerance` ([`sheet_error`](Self::sheet_error)). Refused as `pipe_along: ...`.
+    pub fn pipe_along(rail: &NurbsCurve, radius: f64, thickness: f64, options: Option<&str>, tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("pipe_along: options", o)).transpose()?;
+        let mut error = 0.0;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_pipe_along)(rail.raw(), radius, thickness, options.as_ref().map_or(ptr::null(), |o| o.as_ptr()), tol_arg(tolerance), &mut error)
+        };
+        Solid::fitted(Solid::wrap(api, raw, "pipe_along"), error)
+    }
+
+    /// `sections` lofted (OCCT's `ThruSections`, Fusion's loft): ruled or smooth, through
+    /// `rails` (each touching every section) or round `centreline` (the loft's centre following
+    /// it). `options` is one JSON object (`None` or empty: all defaults): `degree` (1..7, 3),
+    /// `closed`, `start` / `end` (`"free"`, `"normal"` or `{"condition": "free" | "normal" |
+    /// "direction" | "point", "weight", "direction": [x, y, z], "point": [x, y, z], "tangent",
+    /// "axis": [x, y, z]}`: a point end runs the loft to that point), `solid`. The
+    /// [`sheet_error`](Self::sheet_error) is the steered fit's error (0 unsteered), within
+    /// `tolerance`. Refused as `loft_along: ...`.
+    pub fn loft_along(sections: &[&NurbsCurve], rails: &[&NurbsCurve], centreline: Option<&NurbsCurve>, options: Option<&str>, tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("loft_along: options", o)).transpose()?;
+        let handles = curve_handles(sections);
+        let rail_handles = curve_handles(rails);
+        let mut error = 0.0;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_loft_along)(
+                handles.as_ptr(),
+                handles.len(),
+                rail_handles.as_ptr(),
+                rail_handles.len(),
+                centreline.map_or(ptr::null(), |c| c.raw()),
+                options.as_ref().map_or(ptr::null(), |o| o.as_ptr()),
+                tol_arg(tolerance),
+                &mut error,
+            )
+        };
+        Solid::fitted(Solid::wrap(api, raw, "loft_along"), error)
+    }
+
+    /// The surface of [`NurbsSurface::rail_revolve`] as a one-face sheet, or with `solid` a closed
+    /// body: the profile must be closed, and an open rail is capped by a plane at each end.
+    /// Refused as that call is, and (`solid`) for an open profile.
+    pub fn rail_revolve(profile: &NurbsCurve, rail: &NurbsCurve, axis: &AxisLine, scale_height: bool, solid: bool) -> Result<Solid> {
+        let api = profile.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_rail_revolve)(profile.raw(), rail.raw(), axis_raw(axis).as_ptr(), scale_height, solid) };
+        Solid::wrap(api, raw, "rail_revolve")
     }
 
     /// `sections` swept between two rails: each section's first end on `rail_a` and last on
@@ -7030,6 +9054,76 @@ impl Solid {
             (api.cadaclysm_blacksmith_network_surface)(u.as_ptr(), u.len(), v.as_ptr(), v.len(), tol_arg(tolerance), &mut error)
         };
         Solid::fitted(Solid::wrap(api, raw, "network_surface"), error)
+    }
+
+    /// [`network_surface`](Self::network_surface) with its four sides meeting faces -- NX's
+    /// through curve mesh with G0/G1/G2 per boundary: `sides` up to four [`FaceMatch`]es (`None`
+    /// free) in the order the first `u` curve, the last `u` curve, the first `v` curve, the last
+    /// `v` curve. Each matched side's curve lies on its face; the curves across a side are kept,
+    /// so a corner meets the face as well as they do. [`sheet_error`](Self::sheet_error) is the
+    /// largest distance from the matched sheet to every curve, and
+    /// [`match_report`](Self::match_report) each side's [`Continuity`] against its face.
+    pub fn network_surface_matched(
+        u_curves: &[&NurbsCurve],
+        v_curves: &[&NurbsCurve],
+        sides: &[Option<FaceMatch<'_>>],
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        if sides.len() > 4 {
+            return Err(Error::new("network_surface_matched: at most four sides"));
+        }
+        let api = api()?;
+        let (u, v) = (curve_handles(u_curves), curve_handles(v_curves));
+        let mut rows = [FaceMatch::free(); 4];
+        for (row, side) in rows.iter_mut().zip(sides) {
+            if let Some(m) = side {
+                *row = m.raw();
+            }
+        }
+        let mut error = 0.0;
+        let mut out = [sys::CadaclysmBlacksmithContinuity::default(); 4];
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_network_surface_matched)(
+                u.as_ptr(),
+                u.len(),
+                v.as_ptr(),
+                v.len(),
+                rows.as_ptr(),
+                tol_arg(tolerance),
+                &mut error,
+                out.as_mut_ptr(),
+            )
+        };
+        let mut sheet = Solid::fitted(Solid::wrap(api, raw, "network_surface_matched"), error)?;
+        sheet.match_report = Some(out.iter().map(|&c| c.into()).collect());
+        Ok(sheet)
+    }
+
+    /// The sheet lofted through `sections` (as [`loft_curves`](Self::loft_curves), `degree`
+    /// across them, 3 usually) with its first section meeting `start`'s face and its last
+    /// `end`'s (`None`: free) -- Onshape's loft with MATCH_TANGENT / MATCH_CURVATURE, NX's
+    /// through curves with G1/G2 to faces. The end sections lie on their faces; the loft still
+    /// passes every section. [`match_report`](Self::match_report) holds each end's
+    /// [`Continuity`] against its face (start, end; all 0 where free).
+    pub fn loft_matched(sections: &[&NurbsCurve], start: Option<FaceMatch<'_>>, end: Option<FaceMatch<'_>>, degree: u32) -> Result<Solid> {
+        let api = api()?;
+        let handles = curve_handles(sections);
+        let (ms, me) = (start.map(|m| m.raw()), end.map(|m| m.raw()));
+        let (mut a, mut b) = (sys::CadaclysmBlacksmithContinuity::default(), sys::CadaclysmBlacksmithContinuity::default());
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_loft_matched)(
+                handles.as_ptr(),
+                handles.len(),
+                degree,
+                ms.as_ref().map_or(ptr::null(), |m| m as *const _),
+                me.as_ref().map_or(ptr::null(), |m| m as *const _),
+                &mut a,
+                &mut b,
+            )
+        };
+        let mut sheet = Solid::wrap(api, raw, "loft_matched")?;
+        sheet.match_report = Some(vec![a.into(), b.into()]);
+        Ok(sheet)
     }
 
     /// How well face `face` of this solid, along `side`, meets face `other_face` of `other`
@@ -7146,7 +9240,8 @@ impl Solid {
     /// sphere, torus or free-form face, a curved neighbour not drafted with it, a hole through a
     /// drafted plane, a face that closes up at the angle asked, and a result that does not close.
     /// `tolerance` `None`: the effective one.
-    pub fn draft(&self, faces: &[u32], plane: &Frame, angle: f64, tolerance: Option<f64>) -> Result<Solid> {
+    pub fn draft(&self, faces: impl Into<FaceIds>, plane: &Frame, angle: f64, tolerance: Option<f64>) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "draft")?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_draft)(self.raw(), faces.as_ptr(), faces.len(), plane.v.as_ptr(), angle, tol_arg(tolerance), NO_PROGRESS, ptr::null_mut())
         };
@@ -7160,7 +9255,8 @@ impl Solid {
     /// plane, each side drafted and the halves joined back, the faces the plane cut in two made one
     /// again. The faces come back in the join's order, each keeping its colour. Refused as
     /// [`draft`](Self::draft) is.
-    pub fn draft_two_sided(&self, faces: &[u32], plane: &Frame, above: f64, below: f64, tolerance: Option<f64>) -> Result<Solid> {
+    pub fn draft_two_sided(&self, faces: impl Into<FaceIds>, plane: &Frame, above: f64, below: f64, tolerance: Option<f64>) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "draft_two_sided")?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_draft_two_sided)(
                 self.raw(),
@@ -7175,6 +9271,26 @@ impl Solid {
             )
         };
         self.next(raw, "draft")
+    }
+
+    /// The whole body drafted about a planar parting line (Onshape's `opBodyDraft`): the parting
+    /// `edges` (the indices [`edge_rows`](Self::edge_rows) and [`fillet`](Self::fillet) use) must lie in
+    /// one plane square to `pull`; every wall -- every face but the planes square to the pull --
+    /// is turned about that plane, those above it (along `+pull`) to `above` against `+pull` and
+    /// those below to `below` against `-pull` (radians), so for positive angles both sides narrow
+    /// away from the parting line. A parting line round the body's bottom drafts every wall one
+    /// way, to `above`. Walls may be planes, and cylinders and cones along the pull, as
+    /// [`draft_two_sided`](Self::draft_two_sided) drafts them. `tolerance` `None`: the effective
+    /// one. Refused (`body_draft: ...`) for no parting edges, an edge past the end, parting edges
+    /// not in one plane square to the pull (a stepped or slanted parting line, which is not
+    /// drafted), a pull zero or not finite, an angle outside (-pi/2, pi/2), and a wall that is a
+    /// sphere, torus or free-form surface or a cylinder or cone across the pull (named by its face).
+    pub fn body_draft(&self, edges: impl Into<EdgeIds>, pull: [f64; 3], above: f64, below: f64, tolerance: Option<f64>) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "body_draft")?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_body_draft)(self.raw(), edges.as_ptr(), edges.len(), pull.as_ptr(), above, below, tol_arg(tolerance))
+        };
+        self.next(raw, "body_draft")
     }
 
     /// The point of face `face` nearest `point` and the draft angle there against the pull
@@ -7344,6 +9460,137 @@ impl Solid {
         self.next(raw, "sheet_chamfer")
     }
 
+    /// A jog on flat broad face `face` along the line through two points `line`: the material
+    /// beyond the line (away from the part's largest face) set `offset` off the wall -- towards
+    /// the side `face` looks to when positive -- by two bends of `rule`'s radius turned `angle`
+    /// (0: a right angle; at most a right angle) and back. `dimension` says what the offset
+    /// measures. With `fixed_length` the far wall's end stays where it was and the flat grows
+    /// by what the jog takes; otherwise the flat keeps its length. Refused (`sheet_jog: ...`)
+    /// for a face that is not a flat broad face, a bend, a hole or a form in the jog and an
+    /// offset less than the two bends need.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheet_jog(
+        &self,
+        face: u32,
+        line: [[f64; 3]; 2],
+        offset: f64,
+        rule: &SheetRule,
+        angle: f64,
+        dimension: JogDimension,
+        fixed_length: bool,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        let rule = rule.raw();
+        let [a, b] = line;
+        let pts = [a[0], a[1], a[2], b[0], b[1], b[2]];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_sheet_jog)(self.raw(), face, pts.as_ptr(), offset, angle, dimension.code(), fixed_length, &rule, tol_arg(tolerance))
+        };
+        self.next(raw, "sheet_jog")
+    }
+
+    /// Closed corners: where two right-angle flanges off one wall meet square, each flange's
+    /// wall runs on along its edge to meet the other as `closure` says, `gap` apart (0: `rule`'s
+    /// miter gap). With no `faces` every such corner is closed, the earlier bend's flange the
+    /// first wall; otherwise only the corners of the flanges whose broad faces are listed.
+    /// Refused (`sheet_close_corners: ...`) for no corner to close, a flange that carries
+    /// further bends and walls that would run into each other.
+    pub fn sheet_close_corners(&self, rule: &SheetRule, closure: Closure, faces: &[u32], gap: f64, tolerance: Option<f64>) -> Result<Solid> {
+        let rule = rule.raw();
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_sheet_close_corners)(self.raw(), faces.as_ptr(), faces.len(), closure.code(), gap, &rule, tol_arg(tolerance))
+        };
+        self.next(raw, "sheet_close_corners")
+    }
+
+    /// A formed feature from the library pressed into flat broad face `face`, centred at
+    /// `point`, its length along `direction` (in the face's plane): `length` a louvre's, an
+    /// emboss's and a lance's length, a rib's straight run (unused by a dimple); `width` across
+    /// (a dimple's diameter, a rib's chord); `depth` how far it stands out of the face (> 0) or
+    /// into it (< 0); `radius` an emboss's corner radius (0 square) or a lance's leg run (0: the
+    /// depth). The form unfolds with its wall and [`FlatPattern::forms`] lists its footprint.
+    /// Refused (`sheet_form: ...`) for a size the sheet cannot make and a form that crosses a
+    /// bend, a hole, the outline or another form.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sheet_form(
+        &self,
+        face: u32,
+        point: [f64; 3],
+        direction: [f64; 3],
+        kind: FormKind,
+        rule: &SheetRule,
+        width: f64,
+        depth: f64,
+        length: f64,
+        radius: f64,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        let rule = rule.raw();
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_sheet_form)(
+                self.raw(),
+                face,
+                point.as_ptr(),
+                direction.as_ptr(),
+                kind.code(),
+                length,
+                width,
+                depth,
+                radius,
+                &rule,
+                tol_arg(tolerance),
+            )
+        };
+        self.next(raw, "sheet_form")
+    }
+
+    /// Stiffening gussets pressed across the bend whose face is `face` (either cylinder): the
+    /// first `at` along the bend's line (as [`Solid::sheet_info`]'s bend line runs), then
+    /// `count - 1` more every `spacing`. Each is `width` across its foot and pushes the bend's
+    /// outside corner in by `depth`; its sides lean `draft` (radians), or with `rounded` its
+    /// crest is a half-round of the width. The part stays sheet metal: the flat pattern keeps
+    /// the plain blank and outlines each gusset ([`FormKind::Gusset`]). Refused
+    /// (`sheet_gusset: ...`) for a face that is not a bend's, a depth that does not push the
+    /// bend in, a gusset past the bend's end, one whose legs leave the walls and a count of 0.
+    #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+    pub fn sheet_gusset(
+        &self,
+        face: u32,
+        at: f64,
+        rule: &SheetRule,
+        width: f64,
+        depth: f64,
+        draft: f64,
+        rounded: bool,
+        count: u32,
+        spacing: f64,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        if count < 1 {
+            return Err(Error::new("sheet_gusset: count must be at least 1"));
+        }
+        let rule = rule.raw();
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_sheet_gusset)(self.raw(), face, at, width, depth, draft, rounded, count, spacing, &rule, tol_arg(tolerance))
+        };
+        self.next(raw, "sheet_gusset")
+    }
+
+    /// A form punched into flat broad face `face` by the tool body `tool`, standing on that
+    /// face and pressing out of it: the sheet takes the tool's shape at the sheet's thickness,
+    /// and each of the tool's faces in `removal` is cut open (empty: none). The form unfolds
+    /// with its wall and [`FlatPattern::forms`] lists it as [`FormKind::Punch`];
+    /// [`FlatPattern::formed_body`] leaves it standing on the flat. Refused (`sheet_punch: ...`)
+    /// for a tool that does not touch the face, a removal face out of range and a form that
+    /// crosses a bend or the outline.
+    pub fn sheet_punch(&self, face: u32, tool: &Solid, rule: &SheetRule, removal: &[u32], tolerance: Option<f64>) -> Result<Solid> {
+        let rule = rule.raw();
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_sheet_punch)(self.raw(), face, tool.raw(), removal.as_ptr(), removal.len(), &rule, tol_arg(tolerance))
+        };
+        self.next(raw, "sheet_punch")
+    }
+
     /// Whether the body is sheet metal: two broad sides of constant thickness, flat faces and
     /// cylindrical bends, side faces one thickness wide.
     pub fn is_sheet_metal(&self, tolerance: Option<f64>) -> bool {
@@ -7353,7 +9600,7 @@ impl Solid {
     /// The faces of every bend (two a bend, inner and outer). Refused (`sheet_bend_faces: ...`)
     /// for a body that is not sheet metal.
     pub fn sheet_bend_faces(&self, tolerance: Option<f64>) -> Result<Vec<u32>> {
-        let mut out = vec![0u32; self.faces()?.max(1) as usize];
+        let mut out = vec![0u32; self.face_count()?.max(1) as usize];
         let n = unsafe { (self.api.cadaclysm_blacksmith_sheet_bend_faces)(self.raw(), tol_arg(tolerance), out.as_mut_ptr()) };
         if n < 0 {
             return Err(fail(self.api, "sheet_bend_faces"));
@@ -7381,13 +9628,50 @@ impl Solid {
     }
 
     /// The body unfolded from flat broad face `fixed_face` under `rule`: every bend laid flat at
-    /// its allowance `|angle| (R + K T)`. Refused (`flat_pattern: ...`) for a body that is not
-    /// sheet metal, a face that is not a flat broad face, a rule thickness not the body's, and a
-    /// flat that overlaps itself.
+    /// its allowance `|angle| (R + K T)` -- or at the rule's [`SheetRule::bend_table`] value
+    /// where it has one ([`flat_pattern_with`](Self::flat_pattern_with) takes a table and
+    /// per-bend overrides). Refused (`flat_pattern: ...`, `flat_pattern_with: ...` with a table)
+    /// for a body that is not sheet metal, a face that is not a flat broad face, a rule thickness
+    /// not the body's, a flat that overlaps itself and a bend the table does not cover.
     pub fn flat_pattern(&self, fixed_face: u32, rule: &SheetRule, tolerance: Option<f64>) -> Result<FlatPattern> {
-        let rule = rule.raw();
-        let raw = unsafe { (self.api.cadaclysm_blacksmith_flat_pattern)(self.raw(), fixed_face, &rule, tol_arg(tolerance)) };
-        FlatPattern::wrap(self.api, raw, "flat_pattern")
+        self.flat_pattern_with(fixed_face, rule, None, &[], tolerance)
+    }
+
+    /// [`flat_pattern`](Self::flat_pattern) with a bend table and per-bend overrides: every bend
+    /// laid at the table's value (`bend_table`, else the rule's [`SheetRule::bend_table`]), and a
+    /// bend's own `overrides` over both. No table and no overrides lay exactly what
+    /// `flat_pattern` lays. Refused (`flat_pattern_with: ...` with a table or overrides) for what
+    /// `flat_pattern` refuses, a bend the table does not cover, an override face out of range and
+    /// a value that puts a bend's neutral layer outside the sheet.
+    pub fn flat_pattern_with(
+        &self,
+        fixed_face: u32,
+        rule: &SheetRule,
+        bend_table: Option<&BendTable>,
+        overrides: &[BendOverride],
+        tolerance: Option<f64>,
+    ) -> Result<FlatPattern> {
+        let table = bend_table.or(rule.bend_table.as_ref());
+        let raw_rule = rule.raw();
+        if table.is_none() && overrides.is_empty() {
+            let raw = unsafe { (self.api.cadaclysm_blacksmith_flat_pattern)(self.raw(), fixed_face, &raw_rule, tol_arg(tolerance)) };
+            return FlatPattern::wrap(self.api, raw, "flat_pattern");
+        }
+        let text = table.map(|t| c_text("flat_pattern_with: the bend table", t.text())).transpose()?;
+        let rows: Vec<sys::CadaclysmBlacksmithBendOverride> =
+            overrides.iter().map(|o| sys::CadaclysmBlacksmithBendOverride { face: o.face, kind: o.kind.code(), value: o.value }).collect();
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_flat_pattern_with)(
+                self.raw(),
+                fixed_face,
+                &raw_rule,
+                text.as_ref().map_or(ptr::null(), |t| t.as_ptr()),
+                rows.as_ptr(),
+                rows.len(),
+                tol_arg(tolerance),
+            )
+        };
+        FlatPattern::wrap(self.api, raw, "flat_pattern_with")
     }
 
     /// Faces `faces` (`None`: all) laid flat in the xy plane -- Rhino's `Unroller`. Planes,
@@ -7659,7 +9943,7 @@ impl Solid {
     }
 
     /// Every edge's convexity kind (as [`edge_convexity`](Self::edge_convexity)'s, 16 samples),
-    /// in [`edges`](Self::edges)' order.
+    /// in [`edge_rows`](Self::edge_rows)' order.
     pub fn edges_convexity(&self, angular_tolerance: Option<f64>) -> Result<Vec<String>> {
         let n = unsafe { (self.api.cadaclysm_blacksmith_edge_count)(self.raw()) } as usize;
         let mut out = vec![0u32; n.max(1)];
@@ -7667,16 +9951,6 @@ impl Solid {
             return Err(fail(self.api, "edges_convexity"));
         }
         Ok(out[..n].iter().map(|&k| word_of(&CONVEXITY, k)).collect())
-    }
-
-    /// The indices of the edges whose faces meet concave all along (Fusion's `concaveEdges`).
-    pub fn concave_edges(&self, angular_tolerance: Option<f64>) -> Result<Vec<u32>> {
-        Ok(self.edges_convexity(angular_tolerance)?.iter().enumerate().filter(|(_, k)| *k == "concave").map(|(i, _)| i as u32).collect())
-    }
-
-    /// The indices of the edges whose faces meet convex all along (Fusion's `convexEdges`).
-    pub fn convex_edges(&self, angular_tolerance: Option<f64>) -> Result<Vec<u32>> {
-        Ok(self.edges_convexity(angular_tolerance)?.iter().enumerate().filter(|(_, k)| *k == "convex").map(|(i, _)| i as u32).collect())
     }
 
     /// Face `face` and every face reached from it across edges whose faces meet smoothly
@@ -7757,6 +10031,85 @@ impl Solid {
         }
     }
 
+    /// Face `face`'s curvature at its nearest point to `point`, exactly, from the face's own
+    /// surface (a NURBS, a plane or a quadric; a swept surface's derivatives differenced): see
+    /// [`FaceCurvature`], positive bending away from the outward normal. Refused
+    /// (`face_curvature_at: ...`) for a face out of range or without a surface, or a place with
+    /// no normal (an apex).
+    pub fn face_curvature_at(&self, face: u32, point: [f64; 3]) -> Result<FaceCurvature> {
+        let mut out = sys::CadaclysmBlacksmithFaceCurvature::default();
+        if unsafe { (self.api.cadaclysm_blacksmith_face_curvature_at)(self.raw(), face, point.as_ptr(), &mut out) } {
+            Ok(out.into())
+        } else {
+            Err(fail(self.api, "face_curvature_at"))
+        }
+    }
+
+    /// Face `face`'s curvature over all of it (Fusion's curvature map, NX's face curvature
+    /// analysis): a `samples` x `samples` grid (4 to 512; 0 or 32 usually) over the face's
+    /// trims, each sample inside them read exactly from its surface. See [`FaceCurvatureMap`].
+    pub fn face_curvature_map(&self, face: u32, samples: u32) -> Result<FaceCurvatureMap> {
+        let mut out = sys::CadaclysmBlacksmithFaceCurvatureMap::default();
+        if unsafe { (self.api.cadaclysm_blacksmith_face_curvature_map)(self.raw(), face, samples, &mut out) } {
+            Ok(out.into())
+        } else {
+            Err(fail(self.api, "face_curvature_map"))
+        }
+    }
+
+    /// Face `face`'s slope against `direction` (any length; NX's slope analysis): the range of
+    /// the angle between its outward normal and the direction over a `samples` x `samples`
+    /// grid (0 or 32 usually). See [`FaceSlope`].
+    pub fn face_slope(&self, face: u32, direction: [f64; 3], samples: u32) -> Result<FaceSlope> {
+        let mut out = sys::CadaclysmBlacksmithFaceSlope::default();
+        if unsafe { (self.api.cadaclysm_blacksmith_face_slope)(self.raw(), face, direction.as_ptr(), samples, &mut out) } {
+            Ok(out.into())
+        } else {
+            Err(fail(self.api, "face_slope"))
+        }
+    }
+
+    /// How far `points` stand off face `face` (NX's deviation gauge), each to its nearest point
+    /// of the trimmed face, signed by the outward normal; `within` counts those within
+    /// `tolerance` (`None`: the solid's effective tolerance). See [`FaceDeviation`].
+    pub fn points_deviation(&self, face: u32, points: &[[f64; 3]], tolerance: Option<f64>) -> Result<FaceDeviation> {
+        let flat = flat_points(points);
+        let mut out = sys::CadaclysmBlacksmithDeviation::default();
+        if unsafe { (self.api.cadaclysm_blacksmith_points_deviation)(self.raw(), face, flat.as_ptr(), points.len(), tol_arg(tolerance), &mut out) } {
+            Ok(out.into())
+        } else {
+            Err(fail(self.api, "points_deviation"))
+        }
+    }
+
+    /// How far face `face` stands off `other`'s face `other_face` (NX's deviation gauge): a
+    /// `samples` x `samples` grid (0 or 32 usually) of the first face measured to the second,
+    /// with the largest angle between their normals; `within` counts those within `tolerance`
+    /// (`None`: the bodies' effective tolerance). See [`FaceDeviation`].
+    pub fn faces_deviation(&self, face: u32, other: &Solid, other_face: u32, samples: u32, tolerance: Option<f64>) -> Result<FaceDeviation> {
+        let mut out = sys::CadaclysmBlacksmithDeviation::default();
+        let ok = unsafe {
+            (self.api.cadaclysm_blacksmith_faces_deviation)(self.raw(), face, other.raw(), other_face, samples, tol_arg(tolerance), &mut out)
+        };
+        if ok {
+            Ok(out.into())
+        } else {
+            Err(fail(self.api, "faces_deviation"))
+        }
+    }
+
+    /// Face `face`'s tangent plane at `t` (0 to 1; 0.5 the middle) along its edge `edge` (an
+    /// [`Edge::index`]; Onshape's `evFaceTangentPlaneAtEdge`): see [`EdgeTangentPlane`]. Refused
+    /// for an edge that does not bound the face.
+    pub fn face_tangent_plane_at_edge(&self, face: u32, edge: u32, t: f64) -> Result<EdgeTangentPlane> {
+        let mut out = sys::CadaclysmBlacksmithEdgeTangentPlane::default();
+        if unsafe { (self.api.cadaclysm_blacksmith_face_tangent_plane_at_edge)(self.raw(), face, edge, t, &mut out) } {
+            Ok(out.into())
+        } else {
+            Err(fail(self.api, "face_tangent_plane_at_edge"))
+        }
+    }
+
     /// Face `face` as a sheet of its own, its side `side` bent to meet `other`'s `other_side` at
     /// G`level` (2 usually): 0 position, 1 tangent plane, 2 curvature. The opposite side stays
     /// where it was.
@@ -7792,6 +10145,44 @@ impl Solid {
         let raw = unsafe { (api.cadaclysm_blacksmith_n_sided_patch)(rows.as_ptr(), rows.len(), bulge, tol_arg(tolerance), &mut report) };
         let mut patch = Solid::wrap(api, raw, "n_sided_patch")?;
         patch.patch_report = Some(report.into());
+        Ok(patch)
+    }
+
+    /// [`n_sided_patch`](Self::n_sided_patch) passing through interior `guides` (curves) and
+    /// `points` too -- Fusion's patch with interior rails and points, Onshape's fill with guides,
+    /// OCCT's MakeFilling with curve and point constraints -- each boundary still met at its
+    /// level. The patch is solved, each guide sample's foot found on it, and solved again
+    /// through them. The result's [`patch_report`](Self::patch_report) `guides` is the largest
+    /// distance from the guides to the patch.
+    pub fn n_sided_patch_guided(
+        boundaries: &[PatchBoundary<'_>],
+        guides: &[&NurbsCurve],
+        points: &[[f64; 3]],
+        bulge: f64,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        let api = api()?;
+        let rows: Vec<sys::CadaclysmBlacksmithPatchBoundary> = boundaries.iter().map(PatchBoundary::raw).collect();
+        let handles = curve_handles(guides);
+        let flat = flat_points(points);
+        let mut report = sys::CadaclysmBlacksmithPatchReport::default();
+        let mut deviation = 0.0;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_n_sided_patch_guided)(
+                rows.as_ptr(),
+                rows.len(),
+                if handles.is_empty() { ptr::null() } else { handles.as_ptr() },
+                handles.len(),
+                if flat.is_empty() { ptr::null() } else { flat.as_ptr() },
+                points.len(),
+                bulge,
+                tol_arg(tolerance),
+                &mut report,
+                &mut deviation,
+            )
+        };
+        let mut patch = Solid::wrap(api, raw, "n_sided_patch_guided")?;
+        patch.patch_report = Some(PatchReport { guides: deviation, ..report.into() });
         Ok(patch)
     }
 
@@ -7835,7 +10226,7 @@ impl Solid {
             )
         };
         // Own whatever rails came back first, so every path frees them.
-        let own = |raw: *mut sys::CadaclysmBlacksmithNurbsCurve| NonNull::new(raw).map(|handle| NurbsCurve { handle, api, fit_error: None });
+        let own = |raw: *mut sys::CadaclysmBlacksmithNurbsCurve| NonNull::new(raw).map(|handle| NurbsCurve { handle, api, fit_error: None, samples: None });
         let (rail_a, rail_b) = (own(rail_a), own(rail_b));
         let sheet = Solid::fitted(Solid::wrap(api, raw, "fillet_surfaces"), error)?;
         match (rail_a, rail_b) {
@@ -7848,7 +10239,8 @@ impl Solid {
     /// in arc length along each edge, `radius` at the end where the edge's curve starts (spline
     /// edges only: the crease between two faces on NURBS surfaces). A `radius_end` of `None` or
     /// equal to `radius` is the constant [`fillet`](Self::fillet).
-    pub fn fillet_varying(&self, edges: &[u32], radius: f64, radius_end: Option<f64>, tolerance: f64) -> Result<Solid> {
+    pub fn fillet_varying(&self, edges: impl Into<EdgeIds>, radius: f64, radius_end: Option<f64>, tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "fillet")?;
         match radius_end {
             Some(end) if end != radius => {
                 let raw = unsafe { (self.api.cadaclysm_blacksmith_fillet_varying)(self.raw(), edges.as_ptr(), edges.len(), radius, end, tolerance) };
@@ -7865,7 +10257,8 @@ impl Solid {
     /// `edges` must run end to end into one open chain, each running on tangent into the next;
     /// the chain runs the way the first edge's curve does. One edge is a chain of one.
     /// `tolerance` is the fillet surfaces' fit.
-    pub fn fillet_law(&self, edges: &[u32], law: &[(f64, f64)], tolerance: f64) -> Result<Solid> {
+    pub fn fillet_law(&self, edges: impl Into<EdgeIds>, law: &[(f64, f64)], tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "fillet_law")?;
         let shares: Vec<f64> = law.iter().map(|&(f, _)| f).collect();
         let radii: Vec<f64> = law.iter().map(|&(_, r)| r).collect();
         let raw = unsafe {
@@ -7880,9 +10273,23 @@ impl Solid {
     /// different angles are refused); a whole rim takes its own radius, solved in its meridian
     /// plane; spline edges, in a call of their own, roll a ball sized so its rails stand `chord`
     /// apart. A box's edge by chord `c` is `fillet(.., c / 2f64.sqrt(), ..)`.
-    pub fn fillet_chord(&self, edges: &[u32], chord: f64, tolerance: f64) -> Result<Solid> {
+    pub fn fillet_chord(&self, edges: impl Into<EdgeIds>, chord: f64, tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "fillet_chord")?;
         let raw = unsafe { (self.api.cadaclysm_blacksmith_fillet_chord)(self.raw(), edges.as_ptr(), edges.len(), chord, tolerance) };
         self.next(raw, "fillet_chord")
+    }
+
+    /// [`fillet`](Self::fillet) with the cross-section's shape chosen: circular (the fillet
+    /// itself), a conic of `rho` (strictly between 0 and 1: a parabola at 0.5) or
+    /// curvature-continuous (G2). The setbacks are the rolling ball's of `radius` whatever the
+    /// shape; the conic and G2 shapes round each picked edge between any two faces, and edges
+    /// meeting at a corner are refused. `rho` is read only for [`FilletShape::Conic`].
+    pub fn fillet_shaped(&self, edges: impl Into<EdgeIds>, radius: f64, shape: FilletShape, rho: f64, tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "fillet_shaped")?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_fillet_shaped)(self.raw(), edges.as_ptr(), edges.len(), radius, shape.code(), rho, tolerance)
+        };
+        self.next(raw, "fillet_shaped")
     }
 
     /// [`fillet`](Self::fillet) with two set-backs: each straight edge cut back `distance` along
@@ -7891,7 +10298,9 @@ impl Solid {
     /// agree. Edges between two planes, convex or concave, ending against planes, running on into
     /// each other, or meeting at a convex corner whose sections agree; circular and spline edges,
     /// an end against a curved face and fillets meeting with different sections are refused.
-    pub fn fillet_asymmetric(&self, edges: &[u32], face: u32, distance: f64, distance_other: f64, tolerance: f64) -> Result<Solid> {
+    pub fn fillet_asymmetric(&self, edges: impl Into<EdgeIds>, face: impl Into<FaceId>, distance: f64, distance_other: f64, tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "fillet_asymmetric")?;
+        let face = face.into().resolve(self, "fillet_asymmetric")?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_fillet_asymmetric)(self.raw(), edges.as_ptr(), edges.len(), face, distance, distance_other, tolerance)
         };
@@ -7948,7 +10357,7 @@ impl Solid {
     }
 
     /// `section` swept along each of `edges` (naked edges of this sheet, indices into
-    /// [`edges`](Self::edges)) on the face's own frame: at every point of the edge the section's
+    /// [`edge_rows`](Self::edge_rows)) on the face's own frame: at every point of the edge the section's
     /// `x` runs outward from the face -- square to the edge, in the face's tangent plane -- and
     /// its `y` along the face's normal, so a section from `(0, 0)` to `(0, -10)` turns the edge
     /// under by 10 all along it however the panel curves, `(0, 0)` to `(10, 0)` carries the face
@@ -7966,7 +10375,7 @@ impl Solid {
         Solid::fitted(self.next(raw, "flange"), error)
     }
 
-    /// Each of `edges` (naked edges of this sheet, indices into [`edges`](Self::edges)) slid
+    /// Each of `edges` (naked edges of this sheet, indices into [`edge_rows`](Self::edge_rows)) slid
     /// along `direction` until it meets `target`: every point of the edge travels along the
     /// direction to its first hit on `target`'s faces (trimmed, not their whole surfaces). One
     /// wall per edge -- the edge's own curve swept straight, bounded by the curve through the
@@ -8008,6 +10417,153 @@ impl Solid {
         Ok((Solid::wrap(api, raw, "join_sheets")?, report.into()))
     }
 
+    /// Solids from bounding sheets (OCCT's `BOPAlgo_MakerVolume`; Fusion's boundary fill with
+    /// sheets as tools): `bodies` -- sheets, and closed solids -- cut through one another, and the
+    /// closed cells their pieces bound built as solids. `points` picks the cells a point lies
+    /// inside (empty for every cell). The cells come side by side in one solid, in cell order,
+    /// one lump each, or -- `fuse` -- made one, the walls between picked cells gone. Refused for
+    /// no bodies, bodies that bound no closed cell, a point in no cell or on a wall.
+    pub fn fill_cells(bodies: &[&Solid], points: &[[f64; 3]], fuse: bool, tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = bodies.iter().map(|s| s.raw()).collect();
+        let flat = flat_points(points);
+        let at = if points.is_empty() { ptr::null() } else { flat.as_ptr() };
+        let raw = unsafe { (api.cadaclysm_blacksmith_fill_cells)(handles.as_ptr(), handles.len(), at, points.len(), fuse, tol_arg(tolerance)) };
+        Solid::wrap(api, raw, "fill_cells")
+    }
+
+    /// `solids` glued into one solid with no boolean run (OCCT's `BOPAlgo_GlueFull` and
+    /// `LocOpe_Gluer`): every whole face two of them share -- the same surface, the same edges,
+    /// facing opposite ways, to `tolerance` -- dropped from both and its edges joined, every
+    /// other face kept as it was, in the solids' order, keeping its colour. The solids are
+    /// trusted to touch nowhere but along those faces. Refused (`glue: ...`) for fewer than two
+    /// solids, an open one, solids that share no whole face, a face shared only in part
+    /// ([`join`](Self::join) imprints one on the other), two faces that are one but face the
+    /// same way, and a result that does not close. `tolerance` `None`: the inputs' effective
+    /// tolerance.
+    pub fn glue(solids: &[&Solid], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+        let raw = unsafe { (api.cadaclysm_blacksmith_glue)(handles.as_ptr(), handles.len(), tol_arg(tolerance)) };
+        Solid::wrap(api, raw, "glue")
+    }
+
+    /// `targets` combined with `tools` in one call, in the kernel: [`BooleanOp::Join`] gives one
+    /// body (every target and tool, joined piece by piece); [`BooleanOp::Cut`] and
+    /// [`BooleanOp::Common`] one body per target, in order -- a cut takes the tools whose boxes
+    /// reach the target away at once (falling back to one at a time), a common keeps what the
+    /// target shares with every tool. Refused (`boolean_many: target i: ...; ...`) naming every
+    /// body that failed (the others freed), or for no targets, or a cut or common with no tools.
+    /// `tolerance` `None`: the inputs' effective tolerance.
+    pub fn boolean_many(targets: &[&Solid], tools: &[&Solid], op: BooleanOp, tolerance: Option<f64>) -> Result<Vec<Solid>> {
+        let api = api()?;
+        let th: Vec<*const sys::CadaclysmBlacksmithSolid> = targets.iter().map(|s| s.raw()).collect();
+        let kh: Vec<*const sys::CadaclysmBlacksmithSolid> = tools.iter().map(|s| s.raw()).collect();
+        let kp = if kh.is_empty() { ptr::null() } else { kh.as_ptr() };
+        let mut out: Vec<*mut sys::CadaclysmBlacksmithSolid> = vec![ptr::null_mut(); th.len().max(1)];
+        let n = unsafe {
+            (api.cadaclysm_blacksmith_boolean_many)(th.as_ptr(), th.len(), kp, kh.len(), op.code(), tol_arg(tolerance), out.as_mut_ptr())
+        } as usize;
+        let got = &out[..n.min(out.len())];
+        if n == 0 || got.iter().any(|h| h.is_null()) {
+            // Read the reason before any free can overwrite it, then free what did come back.
+            let err = fail(api, "boolean_many");
+            for &h in got.iter().filter(|h| !h.is_null()) {
+                drop(Solid::wrap(api, h, "boolean_many"));
+            }
+            return Err(err);
+        }
+        got.iter().map(|&h| Solid::wrap(api, h, "boolean_many")).collect()
+    }
+
+    /// `solids` side by side as one solid, with no boolean run and nothing compared (OCCT's
+    /// `TopoDS_Compound`, `BRep_Builder::MakeCompound`): disjoint, touching or overlapping, each
+    /// keeps its faces, edges and colours, in the solids' order. Its bodies are its
+    /// [`lumps`](Self::lumps) -- one per connected body given, two touching face to face staying
+    /// two -- and its volume, area and box are the solids' sums and union. It shows as one item
+    /// and writes as one: STEP one solid per body in one shape, `.brep` one solid per body under
+    /// one compound. One solid gives a copy. Refused (`compound: ...`) for no solids and a wire
+    /// body.
+    pub fn compound(solids: &[&Solid]) -> Result<Solid> {
+        let api = api()?;
+        let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+        let raw = unsafe { (api.cadaclysm_blacksmith_compound)(handles.as_ptr(), handles.len()) };
+        Solid::wrap(api, raw, "compound")
+    }
+
+    /// `solids` as one compsolid (OCCT's `TopoDS_CompSolid`): a body whose cells are the solids,
+    /// every whole face two of them share kept once as the wall between them (the second
+    /// solid's copy dropped), every other face as it was, keeping its colour. Walk it with
+    /// [`cell_count`](Self::cell_count) and [`cell`](Self::cell) (or [`cells`](Self::cells));
+    /// the verbs that need a manifold solid refuse it, and `step` writes it as one solid per
+    /// cell sharing the wall faces. One solid is a compsolid of one cell. Refused
+    /// (`compsolid: ...`) as [`glue`](Self::glue) is, but for a result that does not close.
+    pub fn compsolid(solids: &[&Solid], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+        let raw = unsafe { (api.cadaclysm_blacksmith_compsolid)(handles.as_ptr(), handles.len(), tol_arg(tolerance)) };
+        Solid::wrap(api, raw, "compsolid")
+    }
+
+    /// How many cells this body holds -- its finite regions: 1 for an ordinary solid, one per
+    /// solid of a [`compsolid`](Self::compsolid), one per cell of a merge.
+    pub fn cell_count(&self) -> Result<u32> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_cell_count)(self.raw()) };
+        if n == 0 {
+            return Err(fail(self.api, "cell_count"));
+        }
+        Ok(n)
+    }
+
+    /// Cell `index` (`0 .. cell_count()`, in region order) as a closed solid of its own: the
+    /// faces bounding it, each turned to point out of it, each keeping its colour. Refused
+    /// (`cell: ...`) for an index past the cells.
+    pub fn cell(&self, index: u32) -> Result<Solid> {
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_cell)(self.raw(), index) }, "cell")
+    }
+
+    /// Every cell, as [`cell`](Self::cell) for each index: a compsolid's solids, an ordinary
+    /// solid itself.
+    pub fn cells(&self) -> Result<Vec<Solid>> {
+        (0..self.cell_count()?).map(|i| self.cell(i)).collect()
+    }
+
+    /// The pieces of `curves` (edges, a wire's curves) against this closed solid, by
+    /// OpenCascade's rules for a solid and an edge: [`CurvesOp::Common`] keeps the pieces inside
+    /// the solid or on its boundary, [`CurvesOp::Cut`] (the curves less the solid) and
+    /// [`CurvesOp::Join`] (the pieces that sit beside the unchanged solid in a fuse) the pieces
+    /// outside it. Each piece is its curve between two crossings, exactly, in curve order.
+    /// Crossings are found by classifying 256 points along each curve and bisecting, so a dip in
+    /// and out between two samples is missed. Refused (`curves_boolean: ...`) for an open solid,
+    /// no curves and nothing kept. `tolerance` `None`: the solid's effective tolerance.
+    pub fn curves_boolean(&self, curves: &[&NurbsCurve], op: CurvesOp, tolerance: Option<f64>) -> Result<Vec<NurbsCurve>> {
+        let handles = curve_handles(curves);
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_curves_boolean)(self.raw(), handles.as_ptr(), handles.len(), op.code(), tol_arg(tolerance)) };
+        Ok(curve_list_of(self.api, raw, "curves_boolean")?.into_iter().map(|c| c.curve).collect())
+    }
+
+    /// This solid made periodic (OCCT's `BOPAlgo_MakePeriodic`, trimmed): along x, y and z
+    /// wherever `period` is above 0, trimmed to one period from `first` in that direction; a
+    /// period of 0 leaves a direction as it is, and a direction along which the solid already
+    /// lies within its period is not cut. Faces keep their colours. Refused
+    /// (`make_periodic: ...`) for no period above 0, a negative one, an open solid, and a period
+    /// that leaves nothing. `tolerance` `None`: the solid's effective tolerance.
+    pub fn make_periodic(&self, period: [f64; 3], first: [f64; 3], tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_make_periodic)(self.raw(), period.as_ptr(), first.as_ptr(), tol_arg(tolerance)) };
+        self.next(raw, "make_periodic")
+    }
+
+    /// `counts[k]` copies of this solid along x, y and z (OCCT's `MakePeriodic::XRepeat` and
+    /// kin), copy `i` moved by `i * period[k]`, the original the first: glued where they share
+    /// whole faces (a periodic cell's opposite sides), side by side where they do not touch,
+    /// joined by the boolean where they overlap. A count of 1 is no repetition. Refused
+    /// (`repeat: ...`) for a count of 0, a direction repeated with no period above 0, and more
+    /// than 4096 copies. `tolerance` `None`: the solid's effective tolerance.
+    pub fn repeat(&self, period: [f64; 3], counts: [u32; 3], tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_repeat)(self.raw(), period.as_ptr(), counts.as_ptr(), tol_arg(tolerance)) };
+        self.next(raw, "repeat")
+    }
+
     /// This sheet cut along `curve`, a curve lying on it (within ten times `tolerance`), with no
     /// direction: the cut is made in each face's own parameters, so it follows the curve however
     /// far the sheet rolls, and runs across the seams of a joined sheet. An open curve is carried
@@ -8035,6 +10591,102 @@ impl Solid {
         // Both wrapped first, so each is freed whatever the other does.
         let (left, right) = (self.next(out[0], "panel_gap"), self.next(out[1], "panel_gap"));
         Ok((left?, right?))
+    }
+
+    /// This solid split by the open `sheet` -- flat or curved, one face or many -- into every
+    /// piece it cuts it into, each a solid (OCCT's `BRepAlgoAPI_Splitter` with a face for its
+    /// tool; Fusion's split body by a surface). The new faces are pieces of the sheet's, every
+    /// new edge the exact crossing. With `extend` a one-face sheet is first run on past this
+    /// solid (its surface continued past its edges, curvature-continuously), so a sheet that
+    /// stops short still cuts through. Faces keep the colours of the faces they are pieces of.
+    /// `tolerance` `None`: the inputs' effective tolerance. Refused (`split_by_sheet: ...`) for a
+    /// body that is not closed, a tool that is not an open sheet, a sheet that cuts nothing
+    /// through (it misses, only touches, or stops inside -- pass `extend`), a tool face lying on
+    /// a face of the solid, and pieces whose volumes do not add up to the solid's.
+    pub fn split_by_sheet(&self, sheet: &Solid, extend: bool, tolerance: Option<f64>) -> Result<Vec<Solid>> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_split_by_sheet)(self.raw(), sheet.raw(), extend, tol_arg(tolerance)) };
+        self.next(raw, "split_by_sheet")?.lumps()
+    }
+
+    /// This sheet trimmed by the open sheet `tool` (flat or curved): cut where the tool crosses
+    /// it, and the pieces on one side of the tool kept -- [`SheetKeep::Front`] those in front of
+    /// the tool's faces (where their normals point), [`SheetKeep::Back`] those behind, or,
+    /// `point` given (`keep` then ignored), those on the side the point lies on (Fusion's trim,
+    /// FeatureScript's `opSplitFace` with one side dropped). With `extend` a one-face tool is
+    /// first run on past this sheet. `tolerance` `None`: the inputs' effective tolerance.
+    /// Refused (`trim_by_sheet: ...`) for a tool that cuts nothing through (pass `extend`),
+    /// nothing on the side kept, or a point on the tool.
+    pub fn trim_by_sheet(&self, tool: &Solid, keep: SheetKeep, point: Option<[f64; 3]>, extend: bool, tolerance: Option<f64>) -> Result<Solid> {
+        let (side, at) = keep.side(&point);
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_trim_by_sheet)(self.raw(), tool.raw(), side, at, extend, tol_arg(tolerance)) };
+        self.next(raw, "trim_by_sheet")
+    }
+
+    /// This sheet and `other` trimmed against each other (FeatureScript's `mutualTrim`): this
+    /// one keeps `keep`'s (or `point`'s) side of `other`, `other` keeps `other_keep`'s (or
+    /// `other_point`'s) side of this one, each read as [`trim_by_sheet`](Self::trim_by_sheet)
+    /// reads it. Each must cut the other through. This sheet trimmed first, then `other`; they
+    /// meet along the crossing, each with its own copy of the edge
+    /// ([`join_sheets`](Self::join_sheets) sews them). Refused (`mutual_trim: ...`) as
+    /// `trim_by_sheet` for either trim.
+    pub fn mutual_trim(
+        &self,
+        other: &Solid,
+        keep: SheetKeep,
+        point: Option<[f64; 3]>,
+        other_keep: SheetKeep,
+        other_point: Option<[f64; 3]>,
+        tolerance: Option<f64>,
+    ) -> Result<(Solid, Solid)> {
+        let (side_a, at_a) = keep.side(&point);
+        let (side_b, at_b) = other_keep.side(&other_point);
+        let mut out: [*mut sys::CadaclysmBlacksmithSolid; 2] = [ptr::null_mut(); 2];
+        let ok = unsafe {
+            (self.api.cadaclysm_blacksmith_mutual_trim)(self.raw(), other.raw(), side_a, at_a, side_b, at_b, tol_arg(tolerance), out.as_mut_ptr())
+        };
+        if !ok {
+            return Err(fail(self.api, "mutual_trim"));
+        }
+        // Both wrapped first, so each is freed whatever the other does.
+        let (a, b) = (self.next(out[0], "mutual_trim"), self.next(out[1], "mutual_trim"));
+        Ok((a?, b?))
+    }
+
+    /// This body with its faces split where `tool` -- an open sheet, flat or curved, or a closed
+    /// body -- crosses them, nothing taken away (Fusion's and FeatureScript's split face by a
+    /// surface): still one body, closed if it was, its volume unchanged, with more faces. A
+    /// stretch the tool leaves hanging inside a face is not laid. Both pieces of a split face
+    /// keep its colour and attributes; the first keeps its id. Refused
+    /// (`split_faces_by_sheet: ...`) for a tool that crosses no face all the way through, or a
+    /// tool face lying on a face.
+    pub fn split_faces_by_sheet(&self, tool: &Solid, tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_split_faces_by_sheet)(self.raw(), tool.raw(), tol_arg(tolerance)) };
+        self.next(raw, "split_faces_by_sheet")
+    }
+
+    /// This body with its faces split along the plane through `plane`'s origin square to its z,
+    /// nothing taken away -- as [`split_faces_by_sheet`](Self::split_faces_by_sheet). Refused
+    /// (`split_faces_by_plane: ...`) for a plane that crosses no face.
+    pub fn split_faces_by_plane(&self, plane: &Frame, tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_split_faces_by_plane)(self.raw(), plane.v.as_ptr(), tol_arg(tolerance)) };
+        self.next(raw, "split_faces_by_plane")
+    }
+
+    /// This body and `other` imprinted on each other, neither fused into the other (ACIS's
+    /// `api_imprint`; Fusion's imprint of overlapping bodies): each one's faces split where the
+    /// other crosses them, each still the body it was -- closed if it was, its volume unchanged
+    /// -- the two with matching edges along every crossing. Solids and sheets alike. This body
+    /// first, then `other`. Refused (`imprint_bodies: ...`) for bodies that do not cross or
+    /// faces lying on one another.
+    pub fn imprint_bodies(&self, other: &Solid, tolerance: Option<f64>) -> Result<(Solid, Solid)> {
+        let mut out: [*mut sys::CadaclysmBlacksmithSolid; 2] = [ptr::null_mut(); 2];
+        let ok = unsafe { (self.api.cadaclysm_blacksmith_imprint_bodies)(self.raw(), other.raw(), tol_arg(tolerance), out.as_mut_ptr()) };
+        if !ok {
+            return Err(fail(self.api, "imprint_bodies"));
+        }
+        // Both wrapped first, so each is freed whatever the other does.
+        let (a, b) = (self.next(out[0], "imprint_bodies"), self.next(out[1], "imprint_bodies"));
+        Ok((a?, b?))
     }
 
     /// This sheet with an opening recessed into it along `outline` -- a window, a lamp, a grille
@@ -8130,6 +10782,7 @@ impl Solid {
         let mut report = [0.0f64; 2];
         let mut bottoms = vec![0.0f64; n.max(1)];
         let o = options;
+        let face = self.hole_face(o, "hole")?;
         if let Some(thread) = &o.thread {
             let designation = c_text("hole_threaded: the thread", thread)?;
             let mut depths = vec![0.0f64; n.max(1)];
@@ -8143,7 +10796,7 @@ impl Solid {
                     o.extent.code(),
                     o.depth.unwrap_or(f64::NAN),
                     o.tip_angle,
-                    o.face.unwrap_or(NONE),
+                    face,
                     o.head.code(),
                     o.head_diameter,
                     o.head_depth,
@@ -8172,7 +10825,7 @@ impl Solid {
                 o.extent.code(),
                 o.depth.unwrap_or(f64::NAN),
                 o.tip_angle,
-                o.face.unwrap_or(NONE),
+                face,
                 o.head.code(),
                 o.head_diameter,
                 o.head_depth,
@@ -8193,6 +10846,7 @@ impl Solid {
     pub fn hole_tool(&self, points: &[[f64; 3]], diameter: f64, options: &HoleOptions) -> Result<Solid> {
         let flat = flat_points(points);
         let o = options;
+        let face = self.hole_face(o, "hole_tool")?;
         if let Some(thread) = &o.thread {
             let designation = c_text("hole_threaded_tool: the thread", thread)?;
             let raw = unsafe {
@@ -8205,7 +10859,7 @@ impl Solid {
                     o.extent.code(),
                     o.depth.unwrap_or(f64::NAN),
                     o.tip_angle,
-                    o.face.unwrap_or(NONE),
+                    face,
                     o.head.code(),
                     o.head_diameter,
                     o.head_depth,
@@ -8228,7 +10882,7 @@ impl Solid {
                 o.extent.code(),
                 o.depth.unwrap_or(f64::NAN),
                 o.tip_angle,
-                o.face.unwrap_or(NONE),
+                face,
                 o.head.code(),
                 o.head_diameter,
                 o.head_depth,
@@ -8239,11 +10893,17 @@ impl Solid {
         self.next(raw, "hole_tool")
     }
 
+    /// The face a `ToFace` hole ends on, a query resolved on this solid; `NONE` for no face.
+    fn hole_face(&self, o: &HoleOptions, what: &str) -> Result<u32> {
+        o.face.as_ref().map_or(Ok(NONE), |f| f.resolve(self, what))
+    }
+
     /// A thread call's C arguments: the size as C text (or none), the flags.
     fn thread_args(what: &str, size: Option<&str>, o: &ThreadOptions) -> Result<(Option<CString>, u32)> {
         let size = size.map(|s| c_text(&format!("{what}: the size"), s)).transpose()?;
         let flags = if o.left_handed { sys::CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED } else { 0 }
-            | if o.reverse { sys::CADACLYSM_BLACKSMITH_THREAD_REVERSE } else { 0 };
+            | if o.reverse { sys::CADACLYSM_BLACKSMITH_THREAD_REVERSE } else { 0 }
+            | starts_flags(o.starts, what)?;
         Ok((size, flags))
     }
 
@@ -8262,8 +10922,15 @@ impl Solid {
     /// cylindrical, a size not in the table, a size and a pitch or diameter both given, neither,
     /// figures not positive, an angle out of range, the face outside the band, the span past the
     /// face, or a cut that removes nothing.
-    pub fn thread(&self, face: u32, size: Option<&str>, options: &ThreadOptions) -> Result<(Solid, ThreadReport)> {
+    ///
+    /// [`ThreadOptions::starts`] cuts that many threads side by side, a pitch apart, each of
+    /// lead `starts x pitch`. On a cone (under 45 degrees) the thread tapers with it, the major
+    /// read where the span starts; a pipe thread's size (`"1/2-14 NPT"`, `"R1/2"`) needs a cone
+    /// tapering 1 in 16 on the diameter. [`ThreadOptions::angle`] `None` is the size's (60
+    /// degrees; a BSPT row's 55).
+    pub fn thread(&self, face: impl Into<FaceId>, size: Option<&str>, options: &ThreadOptions) -> Result<(Solid, ThreadReport)> {
         let o = options;
+        let face = face.into().resolve(self, "thread")?;
         let (size, flags) = Self::thread_args("thread", size, o)?;
         let mut r = [0.0f64; 13];
         let raw = unsafe {
@@ -8273,7 +10940,7 @@ impl Solid {
                 size.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
                 o.pitch.unwrap_or(f64::NAN),
                 o.diameter.unwrap_or(f64::NAN),
-                o.angle,
+                o.angle.unwrap_or(f64::NAN),
                 o.length.unwrap_or(f64::NAN),
                 o.offset,
                 flags,
@@ -8298,9 +10965,10 @@ impl Solid {
         ))
     }
 
-    /// The cutter [`Solid::thread`] cuts with, from the same arguments: one closed coil.
-    pub fn thread_tool(&self, face: u32, size: Option<&str>, options: &ThreadOptions) -> Result<Solid> {
+    /// The cutter [`Solid::thread`] cuts with, from the same arguments: one closed coil a start.
+    pub fn thread_tool(&self, face: impl Into<FaceId>, size: Option<&str>, options: &ThreadOptions) -> Result<Solid> {
         let o = options;
+        let face = face.into().resolve(self, "thread_tool")?;
         let (size, flags) = Self::thread_args("thread_tool", size, o)?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_thread_tool)(
@@ -8309,7 +10977,7 @@ impl Solid {
                 size.as_ref().map_or(ptr::null(), |s| s.as_ptr()),
                 o.pitch.unwrap_or(f64::NAN),
                 o.diameter.unwrap_or(f64::NAN),
-                o.angle,
+                o.angle.unwrap_or(f64::NAN),
                 o.length.unwrap_or(f64::NAN),
                 o.offset,
                 flags,
@@ -8324,8 +10992,9 @@ impl Solid {
     /// figures written as the face's `thread.*` attributes, which verbs carry to the faces of
     /// their results. Read it back with [`Solid::thread_record`]. Refused, starting
     /// `"cosmetic_thread: "`, as [`Solid::thread`] is.
-    pub fn cosmetic_thread(&self, face: u32, size: Option<&str>, options: &ThreadOptions) -> Result<Solid> {
+    pub fn cosmetic_thread(&self, face: impl Into<FaceId>, size: Option<&str>, options: &ThreadOptions) -> Result<Solid> {
         let o = options;
+        let face = face.into().resolve(self, "cosmetic_thread")?;
         let (size, flags) = Self::thread_args("cosmetic_thread", size, o)?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_cosmetic_thread)(
@@ -8353,6 +11022,8 @@ impl Solid {
             return if failed(self.api) { Err(fail(self.api, "thread_record")) } else { Ok(None) };
         }
         let designation = self.face_attribute(face, "thread.designation")?.unwrap_or_default();
+        let mut form = [1.0f64, 0.0];
+        unsafe { (self.api.cadaclysm_blacksmith_thread_record_form)(self.raw(), face, form.as_mut_ptr()) };
         Ok(Some(ThreadRecord {
             designation,
             major: r[0],
@@ -8362,18 +11033,225 @@ impl Solid {
             internal: r[4] != 0.0,
             left_handed: r[5] != 0.0,
             reverse: r[6] != 0.0,
+            starts: form[0] as u32,
+            taper: form[1],
         }))
     }
 
     /// Every face's cosmetic thread record, as `(face, record)` in face order.
     pub fn thread_records(&self) -> Result<Vec<(u32, ThreadRecord)>> {
         let mut out = Vec::new();
-        for face in 0..self.faces()? {
+        for face in 0..self.face_count()? {
             if let Some(r) = self.thread_record(face)? {
                 out.push((face, r));
             }
         }
         Ok(out)
+    }
+
+    /// `curve`, drawn flat (its x, y; its z a height off the face), laid onto face `face`, and a
+    /// [`WrapReport`]. Without [`WrapOptions::plane`] the mapping is length-true: the face's own
+    /// development -- where [`Solid::unroll`] lays the face alone -- inverted, so lengths along
+    /// the face are kept and the wrapped curve unrolls back to itself (exact on planes,
+    /// cylinders and cones; a face that is not developable takes a best fit, its squish
+    /// inverted); [`WrapOptions::anchor`] moves the flat origin to that point's place on the
+    /// face. With a plane each flat point is the plane's, carried along
+    /// [`WrapOptions::direction`] (`None`: the plane's normal) onto the face. Refused
+    /// (`wrap_curve: ...`) for an anchor and a plane together, a direction without a plane, and
+    /// the library's refusals.
+    pub fn wrap_curve(&self, face: impl Into<FaceId>, curve: &NurbsCurve, options: &WrapOptions) -> Result<(NurbsCurve, WrapReport)> {
+        let what = "wrap_curve";
+        let face = face.into().resolve(self, what)?;
+        let mode = options.mode(what)?;
+        let mut r = [0.0f64; 5];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_wrap_curve)(
+                self.raw(),
+                face,
+                curve.raw(),
+                mode,
+                opt_ptr(&options.anchor),
+                options.plane.as_ref().map_or(ptr::null(), |p| p.v.as_ptr()),
+                opt_ptr(&options.direction),
+                tol_arg(options.tolerance),
+                r.as_mut_ptr(),
+            )
+        };
+        Ok((NurbsCurve::wrap(self.api, raw, what)?, WrapReport::from_numbers(&r)))
+    }
+
+    /// `profiles`, drawn flat, laid onto face `face` as one sheet (a face a profile), mapped as
+    /// [`Solid::wrap_curve`] maps, and a [`WrapReport`].
+    pub fn wrap_profiles(&self, face: impl Into<FaceId>, profiles: &[&Profile], options: &WrapOptions) -> Result<(Solid, WrapReport)> {
+        let what = "wrap_profiles";
+        let face = face.into().resolve(self, what)?;
+        let mode = options.mode(what)?;
+        let handles: Vec<_> = profiles.iter().map(|p| p.raw()).collect();
+        let mut r = [0.0f64; 5];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_wrap_profiles)(
+                self.raw(),
+                face,
+                handles.as_ptr(),
+                handles.len() as u32,
+                mode,
+                opt_ptr(&options.anchor),
+                options.plane.as_ref().map_or(ptr::null(), |p| p.v.as_ptr()),
+                opt_ptr(&options.direction),
+                tol_arg(options.tolerance),
+                r.as_mut_ptr(),
+            )
+        };
+        Ok((self.next(raw, what)?, WrapReport::from_numbers(&r)))
+    }
+
+    /// This body with face `face` split along `curves`, drawn flat and laid onto it as
+    /// [`Solid::wrap_curve`] lays them (each must close or cross the face from edge to edge),
+    /// and a [`WrapReport`]. The volume is unchanged.
+    pub fn scribe(&self, face: impl Into<FaceId>, curves: &[&NurbsCurve], options: &WrapOptions) -> Result<(Solid, WrapReport)> {
+        let what = "scribe";
+        let face = face.into().resolve(self, what)?;
+        let mode = options.mode(what)?;
+        let handles = curve_handles(curves);
+        let mut r = [0.0f64; 5];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_scribe)(
+                self.raw(),
+                face,
+                handles.as_ptr(),
+                handles.len() as u32,
+                mode,
+                opt_ptr(&options.anchor),
+                options.plane.as_ref().map_or(ptr::null(), |p| p.v.as_ptr()),
+                opt_ptr(&options.direction),
+                tol_arg(options.tolerance),
+                r.as_mut_ptr(),
+            )
+        };
+        Ok((self.next(raw, what)?, WrapReport::from_numbers(&r)))
+    }
+
+    /// This body with `profiles` (text: [`Profile::text`]'s) embossed onto face `face`, laid on
+    /// as [`Solid::wrap_curve`] lays curves: raised `height` along the face's outward normal and
+    /// joined, or recessed (`height` < 0) and cut, the walls leaning in toward the far end by
+    /// `draft` radians (0 to 60 degrees), and an [`EmbossReport`]. One boolean. Refused
+    /// (`emboss: ...`) for a height of zero, a draft out of range, or a tool that changes
+    /// nothing. Python's default draft is 0.
+    pub fn emboss(&self, face: impl Into<FaceId>, profiles: &[&Profile], height: f64, draft: f64, options: &WrapOptions) -> Result<(Solid, EmbossReport)> {
+        let mut r = [0.0f64; 6];
+        let solid = self.emboss_call("emboss", face.into(), profiles, height, draft, options, &mut r)?;
+        Ok((solid, EmbossReport { kind: WrapKind::of(r[0]), deviation: r[1], stretch: [r[2], r[3], r[4]], faces_added: r[5] as u32 }))
+    }
+
+    /// The tool [`Solid::emboss`] joins or cuts, from the same arguments, and a [`WrapReport`].
+    pub fn emboss_tool(&self, face: impl Into<FaceId>, profiles: &[&Profile], height: f64, draft: f64, options: &WrapOptions) -> Result<(Solid, WrapReport)> {
+        let mut r = [0.0f64; 5];
+        let solid = self.emboss_call("emboss_tool", face.into(), profiles, height, draft, options, &mut r)?;
+        Ok((solid, WrapReport::from_numbers(&r)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn emboss_call(&self, what: &str, face: FaceId, profiles: &[&Profile], height: f64, draft: f64, options: &WrapOptions, report: &mut [f64]) -> Result<Solid> {
+        let face = face.resolve(self, what)?;
+        let mode = options.mode(what)?;
+        let handles: Vec<_> = profiles.iter().map(|p| p.raw()).collect();
+        let call = if what == "emboss" { self.api.cadaclysm_blacksmith_emboss } else { self.api.cadaclysm_blacksmith_emboss_tool };
+        let raw = unsafe {
+            call(
+                self.raw(),
+                face,
+                handles.as_ptr(),
+                handles.len() as u32,
+                height,
+                draft,
+                mode,
+                opt_ptr(&options.anchor),
+                options.plane.as_ref().map_or(ptr::null(), |p| p.v.as_ptr()),
+                opt_ptr(&options.direction),
+                tol_arg(options.tolerance),
+                report.as_mut_ptr(),
+            )
+        };
+        self.next(raw, what)
+    }
+
+    /// This body indented by `tool`: the tool offset by `clearance` cut out, and where the tool
+    /// pushes through, a wall `thickness` thick following it joined on the far side; pressed
+    /// along `direction` (`None`: from the tool's centre to this body's), and an
+    /// [`IndentReport`]. Refused (`indent: ...`) for a clearance negative, a thickness not
+    /// positive, a tool that does not offset, or one that misses.
+    pub fn indent(&self, tool: &Solid, clearance: f64, thickness: f64, direction: Option<[f64; 3]>, tolerance: Option<f64>) -> Result<(Solid, IndentReport)> {
+        let mut r = [0.0f64; 5];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_indent)(self.raw(), tool.raw(), clearance, thickness, opt_ptr(&direction), tol_arg(tolerance), r.as_mut_ptr())
+        };
+        let solid = self.next(raw, "indent")?;
+        Ok((solid, IndentReport { bulges: r[0] as u32, dropped: r[1] as u32, direction: [r[2], r[3], r[4]] }))
+    }
+
+    /// This body drilled at `points` with an advanced hole: the `near` [`HoleElement`]s from
+    /// the point along the axis, the `far` ones back from where the axis last leaves the
+    /// material, and a [`StackReport`]. The near stack's last element may leave its depth open,
+    /// running to the far stack or the hole's end. The direction, extent, depth, face and tip
+    /// angle are [`HoleStackOptions`] as [`Solid::hole`]'s (a far stack needs a hole that goes
+    /// through). Refused (`hole_stack: ...`) for an element out of range, stacks that overlap, a
+    /// far stack on a blind hole, and [`Solid::hole`]'s refusals.
+    pub fn hole_stack(&self, points: &[[f64; 3]], near: &[HoleElement], far: &[HoleElement], options: &HoleStackOptions) -> Result<(Solid, StackReport)> {
+        let what = "hole_stack";
+        let (flat, nv, fv) = stack_numbers(points, near, far);
+        let face = options.face.as_ref().map_or(Ok(NONE), |f| f.resolve(self, what))?;
+        let n = points.len();
+        let mut report = [0.0f64; 2];
+        let mut exits = vec![0.0f64; n.max(1)];
+        let o = options;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_hole_stack)(
+                self.raw(),
+                flat.as_ptr(),
+                n as u32,
+                opt_ptr(&o.direction),
+                o.extent.code(),
+                o.depth.unwrap_or(f64::NAN),
+                face,
+                o.tip_angle,
+                nv.as_ptr(),
+                near.len() as u32,
+                fv.as_ptr(),
+                far.len() as u32,
+                tol_arg(o.tolerance),
+                report.as_mut_ptr(),
+                exits.as_mut_ptr(),
+            )
+        };
+        let solid = self.next(raw, what)?;
+        exits.truncate(n);
+        Ok((solid, StackReport { holes: report[0] as u32, faces_added: report[1] as u32, exits }))
+    }
+
+    /// The tool [`Solid::hole_stack`] cuts with, from the same arguments.
+    pub fn hole_stack_tool(&self, points: &[[f64; 3]], near: &[HoleElement], far: &[HoleElement], options: &HoleStackOptions) -> Result<Solid> {
+        let what = "hole_stack_tool";
+        let (flat, nv, fv) = stack_numbers(points, near, far);
+        let face = options.face.as_ref().map_or(Ok(NONE), |f| f.resolve(self, what))?;
+        let o = options;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_hole_stack_tool)(
+                self.raw(),
+                flat.as_ptr(),
+                points.len() as u32,
+                opt_ptr(&o.direction),
+                o.extent.code(),
+                o.depth.unwrap_or(f64::NAN),
+                face,
+                o.tip_angle,
+                nv.as_ptr(),
+                near.len() as u32,
+                fv.as_ptr(),
+                far.len() as u32,
+                tol_arg(o.tolerance),
+            )
+        };
+        self.next(raw, what)
     }
 
     /// This body with a rib along `curve`, an open curve lying in `plane`: the region of the
@@ -8532,14 +11410,20 @@ pub enum ThreadFamily {
     Unc,
     /// UNF (ASME B1.1): `"unf"`.
     Unf,
+    /// NPT (ASME B1.20.1), a tapered pipe thread: `"npt"`.
+    Npt,
+    /// BSPT (ISO 7-1), a tapered pipe thread: `"bspt"`.
+    Bspt,
 }
 
 /// One row of the thread size table ([`thread_sizes`], [`thread_size`]): its `family`,
-/// `designation` (`"M10"`, `"M10x1.25"`, `"1/4-20 UNC"`), `size` (`"M10"`, `"1/4"`), and in
-/// millimetres the `major` diameter, the `pitch`, the basic `minor` diameter `D - 1.082532 P`,
-/// the `pitch_diameter` `D - 0.649519 P`, the `tap_drill` `D - P` (the ~75 % engagement rule,
-/// not a drill chart) and ISO 273's `clearance` holes by fit (`"fine"`, `"medium"`,
-/// `"coarse"`; empty for a UN row or a size ISO 273 has no row for).
+/// `designation` (`"M10"`, `"M10x1.25"`, `"1/4-20 UNC"`, `"1/2-14 NPT"`, `"R1/2"`), `size`
+/// (`"M10"`, `"1/4"`), and in millimetres the `major` diameter (a pipe thread's at the small end
+/// of its gauge length), the `pitch`, the basic `minor` diameter `D - 5/4 H`, the
+/// `pitch_diameter` `D - 3/4 H`, the `tap_drill` `D - P` (the ~75 % engagement rule, not a drill
+/// chart) and the `clearance` holes by fit (`"fine"`, `"medium"`, `"coarse"`: ISO 273's for a
+/// metric row, the inch chart's close, normal and loose for a UN row; empty for a pipe thread or
+/// a size with no row).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThreadSize {
     pub family: ThreadFamily,
@@ -8572,7 +11456,9 @@ pub struct ThreadReport {
 
 /// A cosmetic thread as a face carries it ([`Solid::cosmetic_thread`], or a tapped hole not
 /// modelled): the `designation` (`""` for an explicit form), `major`, `pitch`, the span's
-/// `length` and `offset`, and whether it is `internal`, `left_handed`, `reverse`.
+/// `length` and `offset`, whether it is `internal`, `left_handed`, `reverse`, its `starts` (1
+/// for an ordinary thread) and its `taper` (the radius grown per unit along the span; 0
+/// parallel).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ThreadRecord {
     pub designation: String,
@@ -8583,12 +11469,15 @@ pub struct ThreadRecord {
     pub internal: bool,
     pub left_handed: bool,
     pub reverse: bool,
+    pub starts: u32,
+    pub taper: f64,
 }
 
 /// The form and span of a [`Solid::thread`], [`Solid::thread_tool`] or
 /// [`Solid::cosmetic_thread`] beyond its face and size. `Default` is Python's defaults: no
 /// explicit pitch or diameter, the rest of the face, offset 0, from the open end, right-handed,
-/// 60-degree flanks (radians), the inputs' effective tolerance.
+/// one start, the size's flank angle (60 degrees; a BSPT row's 55), the inputs' effective
+/// tolerance.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThreadOptions {
     /// An explicit form's pitch (the size `None`).
@@ -8601,8 +11490,10 @@ pub struct ThreadOptions {
     /// Start the span from the face's other end.
     pub reverse: bool,
     pub left_handed: bool,
-    /// The included flank angle (unused by a cosmetic thread).
-    pub angle: f64,
+    /// The included flank angle, radians (unused by a cosmetic thread); `None`: the size's.
+    pub angle: Option<f64>,
+    /// Threads side by side, a pitch apart, each of lead `starts x pitch` (1 to 255).
+    pub starts: u32,
     pub tolerance: Option<f64>,
 }
 
@@ -8615,10 +11506,223 @@ impl Default for ThreadOptions {
             offset: 0.0,
             reverse: false,
             left_handed: false,
-            angle: 60f64.to_radians(),
+            angle: None,
+            starts: 1,
             tolerance: None,
         }
     }
+}
+
+/// `starts` in thread flags' bits 8 to 15 (1: nothing).
+fn starts_flags(starts: u32, what: &str) -> Result<u32> {
+    if !(1..=255).contains(&starts) {
+        return Err(Error::new(format!("{what}: starts {starts} is not a whole number from 1 to 255")));
+    }
+    Ok(if starts == 1 { 0 } else { starts << sys::CADACLYSM_BLACKSMITH_THREAD_STARTS_SHIFT })
+}
+
+/// How a wrap ([`Solid::wrap_curve`], [`Solid::emboss`] ...) maps the flat drawing onto the
+/// face. `Default` is Python's defaults: the length-true mapping, its flat origin where the
+/// face's development puts it, the inputs' effective tolerance.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct WrapOptions {
+    /// The length-true mapping's flat origin, moved to this point's place on the face.
+    pub anchor: Option<[f64; 3]>,
+    /// The projected mapping: each flat point is this frame's, carried onto the face.
+    pub plane: Option<Frame>,
+    /// The projected mapping's direction; `None`: the plane's normal.
+    pub direction: Option<[f64; 3]>,
+    pub tolerance: Option<f64>,
+}
+
+impl WrapOptions {
+    /// The C mapping code, refusing an anchor with a plane and a direction without one.
+    fn mode(&self, what: &str) -> Result<u32> {
+        match (&self.plane, &self.anchor, &self.direction) {
+            (None, _, Some(_)) => Err(Error::new(format!("{what}: a direction takes a plane (the projected mapping)"))),
+            (None, _, None) => Ok(sys::CADACLYSM_BLACKSMITH_WRAP_LENGTH_TRUE),
+            (Some(_), Some(_), _) => Err(Error::new(format!("{what}: an anchor is the length-true mapping's; a plane is the projected one's"))),
+            (Some(_), None, _) => Ok(sys::CADACLYSM_BLACKSMITH_WRAP_PROJECTED),
+        }
+    }
+}
+
+/// The map a wrap used (Python's `"exact"`, `"developed"`, `"projected"`, `"best_fit"`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WrapKind {
+    /// Exact: planes, cylinders and cones.
+    #[default]
+    Exact,
+    /// Through a developable spline's grid.
+    Developed,
+    /// Projected from a plane.
+    Projected,
+    /// A best fit on a face that is not developable.
+    BestFit,
+}
+
+impl WrapKind {
+    fn of(code: f64) -> WrapKind {
+        match code as u32 {
+            0 => WrapKind::Exact,
+            1 => WrapKind::Developed,
+            2 => WrapKind::Projected,
+            _ => WrapKind::BestFit,
+        }
+    }
+}
+
+/// What a wrap did ([`Solid::wrap_curve`], [`Solid::emboss_tool`] ...): the map's `kind`, the
+/// refit's largest `deviation` from the true map, and how the map stretches lengths, wrapped
+/// over flat: `stretch` as `[min, max, mean]` (1 where exact).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct WrapReport {
+    pub kind: WrapKind,
+    pub deviation: f64,
+    pub stretch: [f64; 3],
+}
+
+impl WrapReport {
+    fn from_numbers(r: &[f64; 5]) -> WrapReport {
+        WrapReport { kind: WrapKind::of(r[0]), deviation: r[1], stretch: [r[2], r[3], r[4]] }
+    }
+}
+
+/// What [`Solid::emboss`] did: a [`WrapReport`]'s fields, and `faces_added`, the result's
+/// faces on no surface of the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EmbossReport {
+    pub kind: WrapKind,
+    pub deviation: f64,
+    pub stretch: [f64; 3],
+    pub faces_added: u32,
+}
+
+/// What [`Solid::indent`] did: the `bulges` joined on the far side, the pieces `dropped` (the
+/// tool's way in) and the press `direction` used.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct IndentReport {
+    pub bulges: u32,
+    pub dropped: u32,
+    pub direction: [f64; 3],
+}
+
+/// What [`Solid::hole_stack`] did: the `holes` drilled, the `faces_added`, and each hole's far
+/// face along its axis (`exits`, one a point).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StackReport {
+    pub holes: u32,
+    pub faces_added: u32,
+    pub exits: Vec<f64>,
+}
+
+/// One element of [`Solid::hole_stack`]'s near or far stack: its seven `numbers` as C takes
+/// them (kind, diameter, depth -- NaN open --, angle, thread row, thread length -- NaN --,
+/// thread flags). Build with [`HoleElement::bore`] (a counterbore, a clearance or plain bore),
+/// [`HoleElement::countersink`], [`HoleElement::taper`] or [`HoleElement::tapped`]. Angles in
+/// radians; an open depth (the near stack's last element only) runs on to the far stack or the
+/// hole's end.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoleElement {
+    pub numbers: [f64; 7],
+}
+
+impl HoleElement {
+    /// A straight bore `diameter` across, `depth` deep (`None`: open).
+    pub fn bore(diameter: f64, depth: Option<f64>) -> HoleElement {
+        HoleElement { numbers: [sys::CADACLYSM_BLACKSMITH_ELEMENT_BORE as f64, diameter, depth.unwrap_or(f64::NAN), 0.0, 0.0, f64::NAN, 0.0] }
+    }
+
+    /// A cone of included `angle` (Python's default 90 degrees) from `diameter` down to the
+    /// next element's diameter.
+    pub fn countersink(diameter: f64, angle: f64) -> HoleElement {
+        HoleElement { numbers: [sys::CADACLYSM_BLACKSMITH_ELEMENT_COUNTERSINK as f64, diameter, f64::NAN, angle, 0.0, f64::NAN, 0.0] }
+    }
+
+    /// A cone from `diameter` narrowing by the half angle `angle` over `depth`.
+    pub fn taper(diameter: f64, angle: f64, depth: f64) -> HoleElement {
+        HoleElement { numbers: [sys::CADACLYSM_BLACKSMITH_ELEMENT_TAPER as f64, diameter, depth, angle, 0.0, f64::NAN, 0.0] }
+    }
+
+    /// A tapped bore: `size` (a designation, or a [`ThreadSize`]'s `designation`) from the
+    /// thread table (a pipe thread's -- `"1/8-27 NPT"` -- taps a tapered bore with a tapered
+    /// thread, its small end at the element's end), `depth` deep (`None`: open); the rest is
+    /// `options`. Refused (`hole_stack: ...`) for a size not in the table or starts out of range.
+    pub fn tapped(size: &str, depth: Option<f64>, options: &TappedOptions) -> Result<HoleElement> {
+        let api = api()?;
+        let d = c_text("hole_stack: the size", size)?;
+        let row = unsafe { (api.cadaclysm_blacksmith_thread_size_find)(d.as_ptr()) };
+        if row < 0 {
+            return Err(fail(api, "hole_stack"));
+        }
+        let o = options;
+        let flags = (if o.left_handed { sys::CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED } else { 0 })
+            | (if o.modelled { 0 } else { sys::CADACLYSM_BLACKSMITH_THREAD_COSMETIC })
+            | starts_flags(o.starts, "hole_stack")?;
+        Ok(HoleElement {
+            numbers: [
+                sys::CADACLYSM_BLACKSMITH_ELEMENT_TAPPED as f64,
+                o.diameter,
+                depth.unwrap_or(f64::NAN),
+                0.0,
+                row as f64,
+                o.thread_length.unwrap_or(f64::NAN),
+                flags as f64,
+            ],
+        })
+    }
+}
+
+/// [`HoleElement::tapped`]'s form beyond its size and depth. `Default` is Python's defaults:
+/// the tap drill, the thread the element's depth long, right-handed, one start, modelled.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TappedOptions {
+    /// The bore's diameter; 0: the tap drill.
+    pub diameter: f64,
+    /// The thread's length; `None`: the element's depth.
+    pub thread_length: Option<f64>,
+    pub left_handed: bool,
+    pub starts: u32,
+    /// Cut the thread (true), or drill the bore alone (false).
+    pub modelled: bool,
+}
+
+impl Default for TappedOptions {
+    fn default() -> TappedOptions {
+        TappedOptions { diameter: 0.0, thread_length: None, left_handed: false, starts: 1, modelled: true }
+    }
+}
+
+/// The spec of a [`Solid::hole_stack`] beyond its points and stacks, as [`HoleOptions`]'.
+/// `Default` is Python's defaults: no direction (each point's face's inward normal), through,
+/// no depth, no face, a 118-degree drill point, the inputs' effective tolerance.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HoleStackOptions {
+    pub direction: Option<[f64; 3]>,
+    pub extent: HoleExtent,
+    pub depth: Option<f64>,
+    pub face: Option<FaceId>,
+    pub tip_angle: f64,
+    pub tolerance: Option<f64>,
+}
+
+impl Default for HoleStackOptions {
+    fn default() -> HoleStackOptions {
+        HoleStackOptions { direction: None, extent: HoleExtent::Through, depth: None, face: None, tip_angle: 118f64.to_radians(), tolerance: None }
+    }
+}
+
+/// A hole stack's points and elements as the C arrays (an empty stack as one unread element,
+/// so its pointer is never dangling).
+fn stack_numbers(points: &[[f64; 3]], near: &[HoleElement], far: &[HoleElement]) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+    let flat = |es: &[HoleElement]| -> Vec<f64> {
+        let mut v: Vec<f64> = es.iter().flat_map(|e| e.numbers).collect();
+        if v.is_empty() {
+            v.resize(7, 0.0);
+        }
+        v
+    };
+    (flat_points(points), flat(near), flat(far))
 }
 
 fn thread_row(api: &'static Api, index: u32) -> Result<ThreadSize> {
@@ -8631,6 +11735,8 @@ fn thread_row(api: &'static Api, index: u32) -> Result<ThreadSize> {
         sys::CADACLYSM_BLACKSMITH_THREAD_ISO_METRIC_COARSE => ThreadFamily::IsoMetricCoarse,
         sys::CADACLYSM_BLACKSMITH_THREAD_ISO_METRIC_FINE => ThreadFamily::IsoMetricFine,
         sys::CADACLYSM_BLACKSMITH_THREAD_UNC => ThreadFamily::Unc,
+        sys::CADACLYSM_BLACKSMITH_THREAD_NPT => ThreadFamily::Npt,
+        sys::CADACLYSM_BLACKSMITH_THREAD_BSPT => ThreadFamily::Bspt,
         _ => ThreadFamily::Unf,
     };
     let clearance = ["fine", "medium", "coarse"].iter().zip(&n[6..9]).filter(|(_, v)| **v > 0.0).map(|(k, v)| (k.to_string(), *v)).collect();
@@ -8648,7 +11754,8 @@ fn thread_row(api: &'static Api, index: u32) -> Result<ThreadSize> {
 }
 
 /// The whole thread size table: ISO metric coarse M1 .. M64, ISO metric fine M8x1 .. M64x4,
-/// UNC #1 .. 1-1/2", UNF #0 .. 1-1/2", in that order, each by ascending major.
+/// UNC #1 .. 1-1/2", UNF #0 .. 1-1/2", NPT 1/16 .. 2, BSPT R1/16 .. R2, in that order, each by
+/// ascending major.
 pub fn thread_sizes() -> Result<Vec<ThreadSize>> {
     let api = api()?;
     let n = unsafe { (api.cadaclysm_blacksmith_thread_size_count)() };
@@ -8768,7 +11875,7 @@ pub struct HoleOptions {
     /// A blind hole's drill point, its included angle (0 or pi: a flat bottom).
     pub tip_angle: f64,
     /// The face a `ToFace` hole ends on; `None` for the other extents.
-    pub face: Option<u32>,
+    pub face: Option<FaceId>,
     pub head: HoleHead,
     pub head_diameter: f64,
     pub head_depth: f64,
@@ -8838,6 +11945,171 @@ impl std::str::FromStr for FeatureOp {
             "cut" => Ok(FeatureOp::Cut),
             "join" => Ok(FeatureOp::Join),
             other => Err(Error::new(format!("pattern_feature: op must be 'cut' or 'join', not '{other}'"))),
+        }
+    }
+}
+
+/// How [`Solid::delete_faces`] deals with the gap (`"heal"`, `"patch"` and `"open"` parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DeleteMode {
+    /// Grow the faces round the gap on their own surfaces until they close it.
+    #[default]
+    Heal,
+    /// Fill each ring of edges round the gap with a flat face.
+    Patch,
+    /// Leave the gap open, a sheet.
+    Open,
+}
+
+impl DeleteMode {
+    fn code(self) -> u32 {
+        match self {
+            DeleteMode::Heal => sys::CADACLYSM_BLACKSMITH_DELETE_HEAL,
+            DeleteMode::Patch => sys::CADACLYSM_BLACKSMITH_DELETE_PATCH,
+            DeleteMode::Open => sys::CADACLYSM_BLACKSMITH_DELETE_OPEN,
+        }
+    }
+}
+
+impl std::str::FromStr for DeleteMode {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<DeleteMode> {
+        match s {
+            "heal" => Ok(DeleteMode::Heal),
+            "patch" => Ok(DeleteMode::Patch),
+            "open" => Ok(DeleteMode::Open),
+            other => Err(Error::new(format!("delete_faces: mode must be 'heal', 'patch' or 'open', not '{other}'"))),
+        }
+    }
+}
+
+/// A kind of feature [`Solid::detect_features`] finds (`"hole"`, `"round"`, `"chamfer"`, `"boss"`
+/// and `"pocket"` parse to them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FeatureKind {
+    /// A round hole, blind or through; its size the diameter.
+    Hole,
+    /// A round (fillet); its size the radius.
+    Round,
+    /// A chamfer; its size the distance.
+    Chamfer,
+    /// Faces standing out of one face; its size the largest extent.
+    Boss,
+    /// Faces sunk into one face; its size the largest extent.
+    Pocket,
+}
+
+impl FeatureKind {
+    fn bit(self) -> u32 {
+        match self {
+            FeatureKind::Hole => sys::CADACLYSM_BLACKSMITH_FEATURE_HOLE,
+            FeatureKind::Round => sys::CADACLYSM_BLACKSMITH_FEATURE_ROUND,
+            FeatureKind::Chamfer => sys::CADACLYSM_BLACKSMITH_FEATURE_CHAMFER,
+            FeatureKind::Boss => sys::CADACLYSM_BLACKSMITH_FEATURE_BOSS,
+            FeatureKind::Pocket => sys::CADACLYSM_BLACKSMITH_FEATURE_POCKET,
+        }
+    }
+
+    fn from_bit(bit: u32) -> Option<FeatureKind> {
+        [FeatureKind::Hole, FeatureKind::Round, FeatureKind::Chamfer, FeatureKind::Boss, FeatureKind::Pocket].into_iter().find(|k| k.bit() == bit)
+    }
+
+    /// `kinds` as the library's mask: 0 (all of them) for none.
+    fn mask(kinds: &[FeatureKind]) -> u32 {
+        kinds.iter().fold(0, |m, k| m | k.bit())
+    }
+}
+
+impl std::str::FromStr for FeatureKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<FeatureKind> {
+        match s {
+            "hole" => Ok(FeatureKind::Hole),
+            "round" => Ok(FeatureKind::Round),
+            "chamfer" => Ok(FeatureKind::Chamfer),
+            "boss" => Ok(FeatureKind::Boss),
+            "pocket" => Ok(FeatureKind::Pocket),
+            other => Err(Error::new(format!("detect_features: kind must be 'hole', 'round', 'chamfer', 'boss' or 'pocket', not '{other}'"))),
+        }
+    }
+}
+
+/// One feature [`Solid::detect_features`] found: its `kind`, its `faces` (ascending) and its
+/// `size` (a hole's diameter, a round's radius, a chamfer's distance, a boss's or pocket's
+/// largest extent).
+#[derive(Clone, Debug, PartialEq)]
+pub struct DetectedFeature {
+    pub kind: FeatureKind,
+    pub faces: Vec<u32>,
+    pub size: f64,
+}
+
+/// Which pieces [`Solid::curves_boolean`] keeps (`"join"`, `"cut"` and `"common"` parse to them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CurvesOp {
+    /// The pieces outside the solid: those that sit beside it in a fuse.
+    Join,
+    /// The pieces outside the solid: the curves less the solid.
+    Cut,
+    /// The pieces inside the solid or on its boundary.
+    Common,
+}
+
+impl CurvesOp {
+    fn code(self) -> u32 {
+        match self {
+            CurvesOp::Join => 0,
+            CurvesOp::Cut => 1,
+            CurvesOp::Common => 2,
+        }
+    }
+}
+
+impl std::str::FromStr for CurvesOp {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<CurvesOp> {
+        match s {
+            "join" => Ok(CurvesOp::Join),
+            "cut" => Ok(CurvesOp::Cut),
+            "common" => Ok(CurvesOp::Common),
+            other => Err(Error::new(format!("curves_boolean: op must be 'join', 'cut' or 'common', not '{other}'"))),
+        }
+    }
+}
+
+/// How [`Solid::boolean_many`] combines its lists (`"join"`, `"cut"` and `"common"` parse to them).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BooleanOp {
+    /// Every target and tool joined into one body.
+    Join,
+    /// Every tool cut from each target.
+    Cut,
+    /// What each target shares with every tool.
+    Common,
+}
+
+impl BooleanOp {
+    fn code(self) -> u32 {
+        match self {
+            BooleanOp::Join => 0,
+            BooleanOp::Cut => 1,
+            BooleanOp::Common => 2,
+        }
+    }
+}
+
+impl std::str::FromStr for BooleanOp {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<BooleanOp> {
+        match s {
+            "join" => Ok(BooleanOp::Join),
+            "cut" => Ok(BooleanOp::Cut),
+            "common" => Ok(BooleanOp::Common),
+            other => Err(Error::new(format!("boolean_many: op must be 'join', 'cut' or 'common', not '{other}'"))),
         }
     }
 }
@@ -9288,6 +12560,16 @@ impl CurveSurfaceFoot {
     }
 }
 
+/// A bare mesh's measures ([`TriangleMesh::measure`]): its `area`, the `volume` it encloses
+/// (signed by the winding; meaningful for a closed mesh) and that volume's `centroid` (the
+/// area's, for a mesh enclosing none).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshMeasure {
+    pub area: f64,
+    pub volume: f64,
+    pub centroid: [f64; 3],
+}
+
 /// The nearest point of a [`TriangleMesh`] to a query point ([`TriangleMesh::closest_point`]).
 /// Exact: no tolerance, no `refined` figure. `point` lies on the mesh, `distance` from the query
 /// point. `triangle` is the lowest-numbered triangle holding the point: on an edge or a vertex
@@ -9575,6 +12857,30 @@ impl TriangleMesh {
         NonNull::new(raw).map(|handle| TriangleMesh { handle, api }).ok_or_else(|| fail(api, what))
     }
 
+    /// The implicit field `f(x, y, z)` -- inside where it is negative -- over the box `bounds`
+    /// (`[x0, y0, z0, x1, y1, z1]`), meshed watertight by dual contouring at `voxel`, and an
+    /// [`ImplicitReport`]. The field is cut by the box, so what reaches it closes on its faces;
+    /// sharp creases (an `smax`, a box's corners) stay sharp.
+    ///
+    /// `f` is text in the document's expression language over `x`, `y`, `z` and `params`, with
+    /// the fields `gyroid(x, y, z, cell)`, `schwarz_p(...)`, `diamond(...)`, the blends
+    /// `smin(a, b, k)` and `smax(a, b, k)`, and `metaballs(x, y, z, centres, radii)`. A sphere:
+    /// `"sqrt(x^2 + y^2 + z^2) - 10"`; a gyroid sheet: `"abs(gyroid(x, y, z, 10)) - 0.4"`.
+    /// `max_voxels` 0: 256^3 samples.
+    ///
+    /// Refused (`triangle_mesh_from_implicit: ...`) for a formula that does not parse or fails, a
+    /// voxel that is not a positive length, an empty box, a grid over `max_voxels` (naming the
+    /// voxel that would fit), and a field inside nowhere.
+    pub fn from_implicit(f: &str, params: &[(&str, f64)], bounds: [f64; 6], voxel: f64, max_voxels: u32) -> Result<(TriangleMesh, ImplicitReport)> {
+        let what = "triangle_mesh_from_implicit";
+        let api = api()?;
+        let cf = c_text(&format!("{what}: f"), f)?;
+        let params = equation_params(what, &number_params(params))?;
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN];
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_from_implicit)(cf.as_ptr(), c_opt(&params), bounds.as_ptr(), voxel, max_voxels, r.as_mut_ptr()) };
+        Ok((TriangleMesh::adopt(api, raw, what)?, ImplicitReport::of(&r)))
+    }
+
     /// How many vertices the mesh holds.
     pub fn vertex_count(&self) -> u32 {
         unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_vertex_count)(self.handle.as_ptr()) }
@@ -9592,6 +12898,19 @@ impl TriangleMesh {
             return Err(fail(self.api, "triangle_mesh_bounds"));
         }
         Ok(([out[0], out[1], out[2]], [out[3], out[4], out[5]]))
+    }
+
+    /// The mesh's [`MeshMeasure`] (Fusion's `MeshBody.area`/`volume`, Rhino's `Mesh.Volume`): the
+    /// triangles' total `area`; the `volume` they enclose, signed by the winding (positive for a
+    /// closed mesh wound outward; meaningful only for a closed one); and the `centroid` of that
+    /// volume, or of the triangles' area where the volume is zero to rounding (an open or flat
+    /// mesh).
+    pub fn measure(&self) -> Result<MeshMeasure> {
+        let mut out = [0.0f64; 5];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_measure)(self.handle.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "triangle_mesh_measure"));
+        }
+        Ok(MeshMeasure { area: out[0], volume: out[1], centroid: [out[2], out[3], out[4]] })
     }
 
     /// The nearest point of the mesh to `p`, as a [`MeshPoint`] -- exact, the lower triangle
@@ -9629,6 +12948,531 @@ impl TriangleMesh {
             return Ok(None);
         }
         CurveMeshFoot::of(&raw).map(Some)
+    }
+
+    /// The vertices, in index order: what [`TriangleMesh::new`] takes.
+    pub fn positions(&self) -> Result<Vec<[f64; 3]>> {
+        let mut out = vec![[0.0f64; 3]; self.vertex_count() as usize];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_positions)(self.handle.as_ptr(), out.as_mut_ptr().cast::<f64>()) } {
+            return Err(fail(self.api, "triangle_mesh_positions"));
+        }
+        Ok(out)
+    }
+
+    /// The triangles, three vertex indices each: what [`TriangleMesh::new`] takes.
+    pub fn indices(&self) -> Result<Vec<[u32; 3]>> {
+        let mut out = vec![[0u32; 3]; self.triangle_count() as usize];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_indices)(self.handle.as_ptr(), out.as_mut_ptr().cast::<u32>()) } {
+            return Err(fail(self.api, "triangle_mesh_indices"));
+        }
+        Ok(out)
+    }
+
+    /// The mesh as one file's bytes in `format`, any [`mesh_file`] writes (`"stl"`, `"stl-ascii"`,
+    /// `"obj"`, `"glb"`, `"gltf"`, `"3mf"`, `"ply"`, `"ply-ascii"`): the file's one body,
+    /// uncoloured (a light grey in a glTF), 3MF in millimetres, each vertex with its triangles'
+    /// area-weighted normal where the format stores one. `name` the body's (`None` or empty:
+    /// `Mesh`).
+    pub fn file(&self, format: &str, name: Option<&str>) -> Result<Vec<u8>> {
+        let format = CString::new(format).map_err(|_| Error::new("triangle_mesh_file: the format has a NUL byte"))?;
+        let name = name.map(|n| CString::new(n).map_err(|_| Error::new("triangle_mesh_file: the name has a NUL byte"))).transpose()?;
+        self.api.require("cadaclysm_blacksmith_triangle_mesh_file").map_err(Error::new)?;
+        let mut len = 0usize;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_triangle_mesh_file)(self.handle.as_ptr(), format.as_ptr(), name.as_ref().map_or(ptr::null(), |n| n.as_ptr()), &mut len)
+        };
+        if raw.is_null() {
+            return Err(fail(self.api, "triangle_mesh_file"));
+        }
+        let bytes = unsafe { std::slice::from_raw_parts(raw, len) }.to_vec();
+        unsafe { (self.api.cadaclysm_blacksmith_bytes_free)(raw, len) };
+        Ok(bytes)
+    }
+
+    /// The mesh's defects (Rhino's `Mesh.Check`), counted on its own vertex indices -- nothing is
+    /// welded first: see [`MeshCheck`].
+    pub fn check(&self) -> Result<MeshCheck> {
+        let mut c = [0u32; 12];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_check)(self.handle.as_ptr(), c.as_mut_ptr()) } {
+            return Err(fail(self.api, "triangle_mesh_check"));
+        }
+        Ok(MeshCheck {
+            vertices: c[0],
+            triangles: c[1],
+            unused_vertices: c[2],
+            degenerate_triangles: c[3],
+            duplicate_triangles: c[4],
+            boundary_edges: c[5],
+            boundary_loops: c[6],
+            non_manifold_edges: c[7],
+            disoriented_edges: c[8],
+            components: c[9],
+            closed: c[10] != 0,
+            oriented: c[11] != 0,
+        })
+    }
+
+    /// The mesh repaired (Rhino's `Weld`, `CullDegenerateFaces`, `CullUnusedVertices`,
+    /// `UnifyNormals`; Fusion's mesh repair "rebuild"), and what was done ([`MeshRepairReport`]):
+    /// points within `weld_tolerance` welded (transitively; `None`, 0 or NaN: a millionth of the
+    /// box diagonal), degenerate and duplicate triangles and unused vertices dropped, each
+    /// edge-connected component oriented consistently and each closed one pointed outward, a void
+    /// inside another inward. Non-manifold edges are kept. A negative or infinite tolerance, or a
+    /// mesh left with no triangle, is refused.
+    pub fn repaired(&self, weld_tolerance: Option<f64>) -> Result<(TriangleMesh, MeshRepairReport)> {
+        let mut r = [0u32; 5];
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_repair)(self.handle.as_ptr(), tol_arg(weld_tolerance), r.as_mut_ptr()) };
+        let mesh = TriangleMesh::adopt(self.api, raw, "triangle_mesh_repair")?;
+        Ok((
+            mesh,
+            MeshRepairReport {
+                welded_vertices: r[0],
+                unused_vertices: r[1],
+                degenerate_triangles: r[2],
+                duplicate_triangles: r[3],
+                flipped_triangles: r[4],
+            },
+        ))
+    }
+
+    /// The mesh with each boundary loop of at most `max_edges` edges (`None` or 0: every loop)
+    /// closed by a fair patch (Rhino's `FillHoles`, Fusion's mesh repair "close holes"), and the
+    /// number of loops filled. Each patch triangle walks its rim edge against the mesh, so an
+    /// oriented mesh stays oriented. Weld an STL mesh first ([`TriangleMesh::repaired`]):
+    /// unwelded, every triangle is a hole.
+    pub fn holes_filled(&self, max_edges: Option<u32>) -> Result<(TriangleMesh, u32)> {
+        let mut filled = 0u32;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_fill_holes)(self.handle.as_ptr(), max_edges.unwrap_or(0), &mut filled) };
+        Ok((TriangleMesh::adopt(self.api, raw, "triangle_mesh_fill_holes")?, filled))
+    }
+
+    /// The mesh smoothed (Rhino's `Mesh.Smooth`, Fusion's mesh smooth) by `iterations` passes of
+    /// `method`, `factor` in (0, 1]. With `keep_boundary` the points on a boundary edge stay put;
+    /// otherwise they move along the boundary only. Points on a non-manifold edge always stay. A
+    /// factor outside (0, 1] is refused.
+    pub fn smoothed(&self, iterations: u32, factor: f64, method: SmoothMethod, keep_boundary: bool) -> Result<TriangleMesh> {
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_triangle_mesh_smooth)(self.handle.as_ptr(), iterations, factor, method.code(), keep_boundary)
+        };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_smooth")
+    }
+
+    /// The mesh made a wall `thickness` thick (Fusion's mesh shell; Rhino's `Mesh.Offset` with
+    /// solidify), grown `direction`: each vertex moves so its triangles' planes move by the offset
+    /// (a box's walls come out exactly `thickness` thick, corners included), and an open mesh's
+    /// rims are joined to their offsets, so a sheet comes back closed. Orient the mesh first
+    /// ([`TriangleMesh::repaired`]); where the thickness exceeds the local radius of curvature the
+    /// offset crosses itself ([`TriangleMesh::self_intersections`] finds it). A thickness not
+    /// positive and finite is refused.
+    pub fn shelled(&self, thickness: f64, direction: ShellDirection) -> Result<TriangleMesh> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_shell)(self.handle.as_ptr(), thickness, direction.code()) };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_shell")
+    }
+
+    /// Every pair of the mesh's triangles that cross or overlap (Rhino's
+    /// `Mesh.GetSelfIntersections`), ascending. Triangles sharing a vertex count only where they
+    /// cross away from it, two sharing an edge only where they fold onto each other.
+    pub fn self_intersections(&self) -> Result<Vec<MeshSelfIntersection>> {
+        let f = self.api.cadaclysm_blacksmith_triangle_mesh_self_intersections;
+        let count = unsafe { f(self.handle.as_ptr(), ptr::null_mut(), ptr::null_mut(), 0) };
+        if count < 0 {
+            return Err(fail(self.api, "triangle_mesh_self_intersections"));
+        }
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let n = u32::try_from(count).map_err(|_| Error::new(format!("triangle_mesh_self_intersections: {count} crossings")))?;
+        let mut pairs = vec![0u32; 3 * n as usize];
+        let mut points = vec![0.0f64; 6 * n as usize];
+        if unsafe { f(self.handle.as_ptr(), pairs.as_mut_ptr(), points.as_mut_ptr(), n) } < 0 {
+            return Err(fail(self.api, "triangle_mesh_self_intersections"));
+        }
+        Ok((0..n as usize)
+            .map(|k| MeshSelfIntersection {
+                a: pairs[3 * k],
+                b: pairs[3 * k + 1],
+                overlap: pairs[3 * k + 2] != 0,
+                p: [points[6 * k], points[6 * k + 1], points[6 * k + 2]],
+                q: [points[6 * k + 3], points[6 * k + 4], points[6 * k + 5]],
+            })
+            .collect())
+    }
+
+    // ---- the mesh toolbox: primitives, booleans, editing, evaluation, unwrap ----------------
+
+    /// A closed box from `min` to `max` (Rhino's `Mesh.CreateFromBox`), each face a grid of
+    /// `divisions` (x, y, z; each 1..=1024) cells, two triangles a cell, facing outward. Refused
+    /// (`triangle_mesh_box: ...`) for a corner not finite, `min` not below `max` on every axis, or
+    /// a division out of range.
+    pub fn box_(min: [f64; 3], max: [f64; 3], divisions: [u32; 3]) -> Result<TriangleMesh> {
+        let api = api()?;
+        let [nx, ny, nz] = divisions;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_box)(min.as_ptr(), max.as_ptr(), nx, ny, nz) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_box")
+    }
+
+    /// An open grid of `divisions` cells (each 1..=1024) over `origin + s x_axis + t y_axis`, `s`
+    /// and `t` in [0, 1], facing `x_axis × y_axis` (Rhino's `Mesh.CreateFromPlane`). Refused
+    /// (`triangle_mesh_plane: ...`) for axes zero or parallel, or a division out of range.
+    pub fn plane(origin: [f64; 3], x_axis: [f64; 3], y_axis: [f64; 3], divisions: [u32; 2]) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_triangle_mesh_plane)(origin.as_ptr(), x_axis.as_ptr(), y_axis.as_ptr(), divisions[0], divisions[1])
+        };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_plane")
+    }
+
+    /// A UV sphere (Rhino's `Mesh.CreateFromSphere`): `segments` (3..=4096) round the z axis,
+    /// `rings` (2..=4096) from pole to pole, each pole one vertex (Python's defaults: 32, 16).
+    /// Refused (`triangle_mesh_sphere: ...`) for a radius not positive and finite or a count out
+    /// of range.
+    pub fn sphere(centre: [f64; 3], radius: f64, segments: u32, rings: u32) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_sphere)(centre.as_ptr(), radius, segments, rings) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_sphere")
+    }
+
+    /// An icosphere (Rhino's `Mesh.CreateIcoSphere`): an icosahedron split in four `subdivisions`
+    /// times (0..=7; Python's default 3), the new points on the sphere -- `20 * 4^n` triangles.
+    pub fn ico_sphere(centre: [f64; 3], radius: f64, subdivisions: u32) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_ico_sphere)(centre.as_ptr(), radius, subdivisions) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_ico_sphere")
+    }
+
+    /// A quad sphere (Rhino's `Mesh.CreateQuadSphere`): a cube of `subdivisions` squared cells a
+    /// face (1..=256; Python's default 8), spaced at equal angles and pushed onto the sphere, each
+    /// cell two triangles -- `12 n²` triangles.
+    pub fn quad_sphere(centre: [f64; 3], radius: f64, subdivisions: u32) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_quad_sphere)(centre.as_ptr(), radius, subdivisions) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_quad_sphere")
+    }
+
+    /// A cylinder from `base` to `top` (Rhino's `Mesh.CreateFromCylinder`), `segments` (3..=4096;
+    /// Python's default 32) round, closed by a fan at each end where `caps`, else an open tube.
+    pub fn cylinder(base: [f64; 3], top: [f64; 3], radius: f64, segments: u32, caps: bool) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_cylinder)(base.as_ptr(), top.as_ptr(), radius, segments, caps) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_cylinder")
+    }
+
+    /// A cone from the circle of `radius` round `base` to `apex` (Rhino's `Mesh.CreateFromCone`),
+    /// `segments` (3..=4096; Python's default 32) round, its base closed by a fan where `cap`.
+    pub fn cone(base: [f64; 3], apex: [f64; 3], radius: f64, segments: u32, cap: bool) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_cone)(base.as_ptr(), apex.as_ptr(), radius, segments, cap) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_cone")
+    }
+
+    /// A torus round `axis` through `centre` (Rhino's `Mesh.CreateFromTorus`): a core circle of
+    /// radius `major`, `segments` round it, a tube of radius `minor` (below `major`),
+    /// `tube_segments` round (each 3..=4096; Python's defaults 48, 24).
+    pub fn torus(centre: [f64; 3], axis: [f64; 3], major: f64, minor: f64, segments: u32, tube_segments: u32) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_torus)(centre.as_ptr(), axis.as_ptr(), major, minor, segments, tube_segments) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_torus")
+    }
+
+    /// The planar region inside the closed polyline `outline`, less its `holes` (Rhino's
+    /// `Mesh.CreateFromClosedPolyline` and `CreateFromTessellation`): a constrained Delaunay
+    /// triangulation in the outline's best-fit plane, every edge kept and no point added, facing
+    /// the way the outline winds (right-hand rule). A repeated closing point is dropped. Refused
+    /// (`triangle_mesh_from_polylines: ...`) for a loop of fewer than three distinct points, loops
+    /// crossing or touching, a hole outside the outline, or points off the plane.
+    pub fn from_polylines(outline: &[[f64; 3]], holes: &[&[[f64; 3]]]) -> Result<TriangleMesh> {
+        let api = api()?;
+        let what = "triangle_mesh_from_polylines";
+        let loops: Vec<&[[f64; 3]]> = std::iter::once(outline).chain(holes.iter().copied()).collect();
+        let mut flat: Vec<f64> = loops.iter().flat_map(|l| l.iter().flatten().copied()).collect();
+        let counts = loops
+            .iter()
+            .map(|l| u32::try_from(l.len()).map_err(|_| Error::new(format!("{what}: a loop of {} points", l.len()))))
+            .collect::<Result<Vec<u32>>>()?;
+        if flat.is_empty() {
+            flat.push(0.0);
+        }
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_from_polylines)(flat.as_ptr(), counts.as_ptr(), counts.len()) };
+        TriangleMesh::adopt(api, raw, what)
+    }
+
+    /// A tube of `radius` along `curve` (Rhino's `Mesh.CreateFromCurvePipe`): rings of `segments`
+    /// (3..=4096; Python's default 16) points on rotation-minimising frames, at stations where the
+    /// curve sags no more than `tolerance` (`None`: a thousandth of its box diagonal) from its
+    /// chords. A closed curve gives a tube closed on itself; an open one is capped where `caps`.
+    pub fn pipe(curve: &NurbsCurve, radius: f64, segments: u32, tolerance: Option<f64>, caps: bool) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_pipe)(curve.raw(), radius, segments, tolerance.unwrap_or(0.0), caps) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_pipe")
+    }
+
+    /// The open strip `curve` sweeps moved by `direction` (Rhino's
+    /// `Mesh.CreateFromCurveExtrusion`), at the pipe's stations (`tolerance` as there), facing
+    /// tangent × direction; a closed curve gives a band.
+    pub fn extrusion(curve: &NurbsCurve, direction: [f64; 3], tolerance: Option<f64>) -> Result<TriangleMesh> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_triangle_mesh_extrusion)(curve.raw(), direction.as_ptr(), tolerance.unwrap_or(0.0)) };
+        TriangleMesh::adopt(api, raw, "triangle_mesh_extrusion")
+    }
+
+    fn boolean(&self, other: &TriangleMesh, op: u32) -> Result<TriangleMesh> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_boolean)(self.handle.as_ptr(), other.handle.as_ptr(), op) };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_boolean")
+    }
+
+    /// Everything inside this mesh or `other` (Rhino's `Mesh.CreateBooleanUnion`), a new closed
+    /// mesh. Both must be closed once welded at their default tolerance; they are cut along each
+    /// other, a face they share in one plane kept once. Refused (`triangle_mesh_boolean: ...`)
+    /// for a mesh that is not closed.
+    pub fn union(&self, other: &TriangleMesh) -> Result<TriangleMesh> {
+        self.boolean(other, 0)
+    }
+
+    /// Everything inside this mesh and outside `other` (Rhino's `Mesh.CreateBooleanDifference`),
+    /// a new closed mesh. Refused for a mesh that is not closed, or an empty result.
+    pub fn difference(&self, other: &TriangleMesh) -> Result<TriangleMesh> {
+        self.boolean(other, 1)
+    }
+
+    /// Everything inside both meshes (Rhino's `Mesh.CreateBooleanIntersection`), a new closed
+    /// mesh. Refused for a mesh that is not closed, or an empty result (meshes apart:
+    /// `triangle_mesh_boolean: the result is empty`).
+    pub fn intersection(&self, other: &TriangleMesh) -> Result<TriangleMesh> {
+        self.boolean(other, 2)
+    }
+
+    /// This mesh split by `other` (Rhino's `Mesh.CreateBooleanSplit`): the part outside it and
+    /// the part inside it, each closed by `other`'s surface, `None` where empty. Refused
+    /// (`triangle_mesh_split: ...`) for a mesh that is not closed.
+    pub fn split(&self, other: &TriangleMesh) -> Result<(Option<TriangleMesh>, Option<TriangleMesh>)> {
+        let (mut outside, mut inside) = (ptr::null_mut(), ptr::null_mut());
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_split)(self.handle.as_ptr(), other.handle.as_ptr(), &mut outside, &mut inside) } {
+            return Err(fail(self.api, "triangle_mesh_split"));
+        }
+        let part = |raw: *mut sys::CadaclysmBlacksmithTriangleMesh| NonNull::new(raw).map(|handle| TriangleMesh { handle, api: self.api });
+        Ok((part(outside), part(inside)))
+    }
+
+    /// This mesh subdivided `levels` times (1..=6), each triangle into four, a new mesh (Rhino's
+    /// `CreateRefinedLoopMesh` where `smooth`, else `Subdivide` with flat midpoints); a rim stays
+    /// a curve.
+    pub fn subdivided(&self, levels: u32, smooth: bool) -> Result<TriangleMesh> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_subdivide)(self.handle.as_ptr(), levels, smooth) };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_subdivide")
+    }
+
+    /// This mesh reduced to at most `target_triangles` (Rhino's `Mesh.Reduce`) by quadric edge
+    /// collapse, a new mesh. Refused (`triangle_mesh_reduce: ...`) for a target of 0.
+    pub fn reduced(&self, target_triangles: u32) -> Result<TriangleMesh> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_reduce)(self.handle.as_ptr(), target_triangles) };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_reduce")
+    }
+
+    /// This mesh with every edge shorter than `min_length` collapsed (Rhino's
+    /// `CollapseFacesByEdgeLength`), and the number of collapses; a collapse that would make it
+    /// non-manifold or turn a triangle over is skipped.
+    pub fn collapsed_short_edges(&self, min_length: f64) -> Result<(TriangleMesh, u32)> {
+        let mut n = 0u32;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_collapse_short_edges)(self.handle.as_ptr(), min_length, &mut n) };
+        Ok((TriangleMesh::adopt(self.api, raw, "triangle_mesh_collapse_short_edges")?, n))
+    }
+
+    /// The lone offset surface `distance` along the normals (Rhino's `Mesh.Offset` without
+    /// solidify; negative against them), a new mesh with the same triangles. Refused
+    /// (`triangle_mesh_offset: ...`) for a distance of 0 or not finite.
+    pub fn offset(&self, distance: f64) -> Result<TriangleMesh> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_offset)(self.handle.as_ptr(), distance) };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_offset")
+    }
+
+    /// This mesh with naked edges within `distance` of each other welded or split onto each other
+    /// (Rhino's `HealNakedEdges`, `MatchEdges`), and the number of naked edges closed.
+    pub fn naked_edges_healed(&self, distance: f64) -> Result<(TriangleMesh, u32)> {
+        let mut n = 0u32;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_heal_naked_edges)(self.handle.as_ptr(), distance, &mut n) };
+        Ok((TriangleMesh::adopt(self.api, raw, "triangle_mesh_heal_naked_edges")?, n))
+    }
+
+    /// This mesh unwelded (Rhino's `Mesh.Unweld`): an edge stays shared only where its two
+    /// triangles' normals are less than `angle` radians (0..=pi) apart; 0 gives every triangle
+    /// its own corners. Triangle order is kept.
+    pub fn unwelded(&self, angle: f64) -> Result<TriangleMesh> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_unweld)(self.handle.as_ptr(), angle) };
+        TriangleMesh::adopt(self.api, raw, "triangle_mesh_unweld")
+    }
+
+    /// The point at `barycentric` (three weights, divided by their sum) on `triangle` (Rhino's
+    /// `Mesh.PointAt`). Refused (`triangle_mesh_point_at: ...`) for a triangle past the count or
+    /// weights not finite or summing to 0.
+    pub fn point_at(&self, triangle: u32, barycentric: [f64; 3]) -> Result<[f64; 3]> {
+        let mut out = [0.0f64; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_point_at)(self.handle.as_ptr(), triangle, barycentric.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "triangle_mesh_point_at"));
+        }
+        Ok(out)
+    }
+
+    /// The unit normal at `barycentric` on `triangle` (Rhino's `Mesh.NormalAt`): the
+    /// angle-weighted vertex normals blended by the weights, the face normal where the blend
+    /// vanishes. Refused (`triangle_mesh_normal_at: ...`) as [`point_at`](Self::point_at).
+    pub fn normal_at(&self, triangle: u32, barycentric: [f64; 3]) -> Result<[f64; 3]> {
+        let mut out = [0.0f64; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_normal_at)(self.handle.as_ptr(), triangle, barycentric.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "triangle_mesh_normal_at"));
+        }
+        Ok(out)
+    }
+
+    /// This mesh unwrapped (Rhino's `MeshUnwrapper`, LSCM), as a [`MeshUnwrap`]: charts grown
+    /// while their triangles' normals stay within `max_angle` radians (`None`: 60 degrees) of the
+    /// chart's, cut until each is a disk, flattened by least-squares conformal maps at their true
+    /// area and packed without overlap in 0..1. Refused (`triangle_mesh_unwrap: ...`) for an
+    /// angle out of range.
+    pub fn unwrapped(&self, max_angle: Option<f64>) -> Result<MeshUnwrap> {
+        let n = self.triangle_count() as usize;
+        let mut uvs = vec![[[0.0f64; 2]; 3]; n.max(1)];
+        let mut charts = vec![0u32; n.max(1)];
+        let mut chart_count = 0u32;
+        let ok = unsafe {
+            (self.api.cadaclysm_blacksmith_triangle_mesh_unwrap)(
+                self.handle.as_ptr(),
+                max_angle.unwrap_or(0.0),
+                uvs.as_mut_ptr().cast::<f64>(),
+                charts.as_mut_ptr(),
+                &mut chart_count,
+            )
+        };
+        if !ok {
+            return Err(fail(self.api, "triangle_mesh_unwrap"));
+        }
+        uvs.truncate(n);
+        charts.truncate(n);
+        Ok(MeshUnwrap { uvs, charts, chart_count })
+    }
+}
+
+/// A [`TriangleMesh`] unwrapped ([`TriangleMesh::unwrapped`]; Rhino's `MeshUnwrapper`): `uvs`
+/// holds each triangle's three corner `[u, v]`s in the unit square, in triangle and corner order;
+/// `charts` each triangle's chart, numbered from 0 in order of first triangle; `chart_count` how
+/// many charts. A vertex has one uv within its chart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshUnwrap {
+    pub uvs: Vec<[[f64; 2]; 3]>,
+    pub charts: Vec<u32>,
+    pub chart_count: u32,
+}
+
+/// A [`TriangleMesh`]'s defects ([`TriangleMesh::check`]; Rhino's `Mesh.Check`), counted on its
+/// own vertex indices. `degenerate_triangles` repeat a vertex or have no area;
+/// `duplicate_triangles` name the same three vertices as an earlier one; `boundary_edges` belong
+/// to one triangle, `boundary_loops` are the holes they ring; `non_manifold_edges` belong to three
+/// or more; `disoriented_edges` are walked the same way by their two triangles; `components` are
+/// edge-connected. `closed`: no boundary, non-manifold, degenerate or duplicate, and oriented;
+/// `oriented`: no disoriented edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MeshCheck {
+    pub vertices: u32,
+    pub triangles: u32,
+    pub unused_vertices: u32,
+    pub degenerate_triangles: u32,
+    pub duplicate_triangles: u32,
+    pub boundary_edges: u32,
+    pub boundary_loops: u32,
+    pub non_manifold_edges: u32,
+    pub disoriented_edges: u32,
+    pub components: u32,
+    pub closed: bool,
+    pub oriented: bool,
+}
+
+/// What [`TriangleMesh::repaired`] did: vertices welded away, unused vertices, degenerate and
+/// duplicate triangles dropped, and triangles turned over to orient their component.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct MeshRepairReport {
+    pub welded_vertices: u32,
+    pub unused_vertices: u32,
+    pub degenerate_triangles: u32,
+    pub duplicate_triangles: u32,
+    pub flipped_triangles: u32,
+}
+
+/// Two triangles of a [`TriangleMesh`] that cross or overlap
+/// ([`TriangleMesh::self_intersections`]): `a < b`, `overlap` true where they lie in one plane
+/// over each other, false where they cross; `p` and `q` the crossing segment's ends, or for an
+/// overlap two far-apart points of it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MeshSelfIntersection {
+    pub a: u32,
+    pub b: u32,
+    pub overlap: bool,
+    pub p: [f64; 3],
+    pub q: [f64; 3],
+}
+
+/// How [`TriangleMesh::smoothed`] moves each point (`"laplacian"`, `"taubin"` parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SmoothMethod {
+    /// Each point moves `factor` of the way to its edge neighbours' mean; shrinks.
+    Laplacian,
+    /// A Laplacian pass by `factor`, then one back by μ with 1/λ + 1/μ = 0.1; does not shrink.
+    #[default]
+    Taubin,
+}
+
+impl SmoothMethod {
+    fn code(self) -> u32 {
+        match self {
+            SmoothMethod::Laplacian => 0,
+            SmoothMethod::Taubin => 1,
+        }
+    }
+}
+
+impl std::str::FromStr for SmoothMethod {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<SmoothMethod> {
+        match s {
+            "laplacian" => Ok(SmoothMethod::Laplacian),
+            "taubin" => Ok(SmoothMethod::Taubin),
+            other => Err(Error::new(format!("triangle_mesh_smooth: method must be 'laplacian' or 'taubin', not '{other}'"))),
+        }
+    }
+}
+
+/// Which way [`TriangleMesh::shelled`] grows the wall (`"inside"`, `"outside"`, `"both"` parse to
+/// them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ShellDirection {
+    /// The mesh is the outer face, its offset by `-thickness` turned over the inner one.
+    #[default]
+    Inside,
+    /// The offset by `thickness` is the outer face, the mesh turned over the inner one.
+    Outside,
+    /// Half the thickness each way.
+    Both,
+}
+
+impl ShellDirection {
+    fn code(self) -> u32 {
+        match self {
+            ShellDirection::Inside => 0,
+            ShellDirection::Outside => 1,
+            ShellDirection::Both => 2,
+        }
+    }
+}
+
+impl std::str::FromStr for ShellDirection {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<ShellDirection> {
+        match s {
+            "inside" => Ok(ShellDirection::Inside),
+            "outside" => Ok(ShellDirection::Outside),
+            "both" => Ok(ShellDirection::Both),
+            other => Err(Error::new(format!("triangle_mesh_shell: direction must be 'inside', 'outside' or 'both', not '{other}'"))),
+        }
     }
 }
 
@@ -9719,6 +13563,86 @@ impl NurbsSurface {
 
     fn adopt(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithNurbsSurface, what: &str) -> Result<NurbsSurface> {
         NonNull::new(raw).map(|handle| NurbsSurface { handle, api, fit_error: None }).ok_or_else(|| fail(api, what))
+    }
+
+    /// The surface of the formulas `x(u, v)`, `y(u, v)`, `z(u, v)` over `u = (u0, u1)` and
+    /// `v = (v0, v1)` (NX's body by equation, as a sheet), and an [`EquationSurfaceReport`]:
+    /// sampled on a grid that refines itself where the fit misses, interpolated in the formulas'
+    /// own parameters -- the surface's domain is the rectangle, and its point at `(u, v)` lies
+    /// within [`fit_error`](Self::fit_error) of the formulas' point there -- and checked between
+    /// the samples.
+    ///
+    /// The formulas are text in the document's expression language, as
+    /// [`NurbsCurve::from_equation`]'s: its functions, units and dimension checks; **angles are
+    /// radians**. Pass `"0"` for an unused `y` or `z`. `params` names the other numbers the
+    /// formulas read; `frame` is where the coordinates are read (`None`: the world). A side whose
+    /// samples all meet in one point is a pole (a sphere's ends), made exactly degenerate.
+    ///
+    /// A torus: `x = "(R + r * cos(v)) * cos(u)"`, `y = "(R + r * cos(v)) * sin(u)"`,
+    /// `z = "r * sin(v)"` over `u = v = (0, 2 * pi)`.
+    ///
+    /// Refused (`nurbs_surface_from_equation: ...`) for a formula that does not parse, reads an
+    /// unknown name, fails or is not finite at some `(u, v)` (named), a coordinate that is not a
+    /// length, no surface, a tolerance not reached within `max_points`, and a surface that passes
+    /// through itself.
+    pub fn from_equation(
+        x: &str,
+        y: &str,
+        z: &str,
+        u: (f64, f64),
+        v: (f64, f64),
+        params: &[(&str, f64)],
+        options: &EquationSurfaceOptions,
+        frame: Option<&Frame>,
+    ) -> Result<(NurbsSurface, EquationSurfaceReport)> {
+        let what = "nurbs_surface_from_equation";
+        let api = api()?;
+        let t = EquationSurfaceText::new(what, x, y, z, params, options)?;
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN];
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_nurbs_surface_from_equation)(
+                t.x.as_ptr(),
+                t.y.as_ptr(),
+                t.z.as_ptr(),
+                t.u_var.as_ptr(),
+                t.v_var.as_ptr(),
+                u.0,
+                u.1,
+                v.0,
+                v.1,
+                c_opt(&t.params),
+                options.tolerance,
+                options.degree,
+                options.closed.0.map_or(-1, i32::from),
+                options.closed.1.map_or(-1, i32::from),
+                options.max_points,
+                frame.map_or(ptr::null(), |f| f.v.as_ptr()),
+                r.as_mut_ptr(),
+            )
+        };
+        let mut surface = NurbsSurface::adopt(api, raw, what)?;
+        let report = EquationSurfaceReport::of(&r);
+        surface.fit_error = Some(report.error);
+        Ok((surface, report))
+    }
+
+    /// The height field `z = f(x, y)` over `x = (x0, x1)`, `y = (y0, y1)` as a surface, as
+    /// [`from_equation`](Self::from_equation) with `x` and `y` its own parameters (never closed;
+    /// `options.closed` and `options.vars` unread). Refused (`nurbs_surface_from_height: ...`) as
+    /// that is.
+    pub fn from_height(z: &str, x: (f64, f64), y: (f64, f64), params: &[(&str, f64)], options: &EquationSurfaceOptions) -> Result<(NurbsSurface, EquationSurfaceReport)> {
+        let what = "nurbs_surface_from_height";
+        let api = api()?;
+        let cz = c_text(&format!("{what}: z"), z)?;
+        let params = equation_params(what, &number_params(params))?;
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN];
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_nurbs_surface_from_height)(cz.as_ptr(), x.0, x.1, y.0, y.1, c_opt(&params), options.tolerance, options.degree, options.max_points, r.as_mut_ptr())
+        };
+        let mut surface = NurbsSurface::adopt(api, raw, what)?;
+        let report = EquationSurfaceReport::of(&r);
+        surface.fit_error = Some(report.error);
+        Ok((surface, report))
     }
 
     fn pair(&self, what: &str, read: unsafe extern "C" fn(*const sys::CadaclysmBlacksmithNurbsSurface, *mut u32) -> bool) -> Result<(u32, u32)> {
@@ -9907,6 +13831,17 @@ impl NurbsSurface {
         Ok(out)
     }
 
+    /// `profile` revolved once about `axis` (a point on it and its direction) while `rail` scales
+    /// it (Rhino's `CreateRailRevolvedSurface`): at each angle the profile is scaled about the axis
+    /// so that its end nearer the rail rides on the rail; with `scale_height` its heights along the
+    /// axis scale the same way. Exact: the two curves' tensor product. Refused for an axis with no
+    /// direction, a reference end on the axis, or (with `scale_height`) one at the axis's height.
+    pub fn rail_revolve(profile: &NurbsCurve, rail: &NurbsCurve, axis: &AxisLine, scale_height: bool) -> Result<NurbsSurface> {
+        let api = profile.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_nurbs_surface_rail_revolve)(profile.raw(), rail.raw(), axis_raw(axis).as_ptr(), scale_height) };
+        NurbsSurface::adopt(api, raw, "nurbs_surface_rail_revolve")
+    }
+
     /// This surface and `other` joined along a side they share into one surface (Rhino's
     /// `MergeSurfaces`): a side of each, any of the four either way along, must be the same curve
     /// within `tolerance` (`None`: the two nets' effective tolerance); `other` is turned to
@@ -9936,7 +13871,8 @@ impl NurbsSurface {
     }
 
     /// The fit's bound on the distance from the exact surface: set only on a surface from
-    /// [`offset`](Self::offset), else `None`.
+    /// [`offset`](Self::offset), [`from_equation`](Self::from_equation) or
+    /// [`from_height`](Self::from_height), else `None`.
     pub fn fit_error(&self) -> Option<f64> {
         self.fit_error
     }
@@ -9961,6 +13897,32 @@ impl NurbsSurface {
         let mut raw = sys::CadaclysmBlacksmithSurfaceCurvature::default();
         if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_surface_curvature)(self.handle.as_ptr(), u, v, &mut raw) } {
             return Err(fail(self.api, "nurbs_surface_curvature"));
+        }
+        Ok(raw.into())
+    }
+
+    /// The point and every partial derivative to third order at `(u, v)`: `[S, Su, Sv, Suu, Suv,
+    /// Svv, Suuu, Suuv, Suvv, Svvv]` (Fusion's `SurfaceEvaluator` third derivatives); the first
+    /// six are [`second_derivatives`](Self::second_derivatives). A parameter outside the domain or
+    /// not finite is refused.
+    pub fn third_derivatives(&self, u: f64, v: f64) -> Result<[[f64; 3]; 10]> {
+        let mut o = [0.0f64; 30];
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_surface_third_derivatives)(self.handle.as_ptr(), u, v, o.as_mut_ptr()) } {
+            return Err(fail(self.api, "nurbs_surface_third_derivatives"));
+        }
+        Ok(std::array::from_fn(|i| [o[3 * i], o[3 * i + 1], o[3 * i + 2]]))
+    }
+
+    /// How the principal, Gaussian and mean curvatures change at `(u, v)` along `direction` (any
+    /// vector not along the normal; its part along the normal is taken out), exactly, from the
+    /// third derivatives (Onshape's `evFaceCurvatureDerivative`). A trimmed face's surface comes
+    /// from [`Solid::face_surface`]. Refused (`nurbs_surface_curvature_derivative: ...`) for a
+    /// parameter outside the domain or not finite, a pole (no normal), and a direction zero, not
+    /// finite or along the normal.
+    pub fn curvature_derivative(&self, u: f64, v: f64, direction: [f64; 3]) -> Result<CurvatureDerivative> {
+        let mut raw = sys::CadaclysmBlacksmithCurvatureDerivative::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_surface_curvature_derivative)(self.handle.as_ptr(), u, v, direction.as_ptr(), &mut raw) } {
+            return Err(fail(self.api, "nurbs_surface_curvature_derivative"));
         }
         Ok(raw.into())
     }
@@ -10105,6 +14067,695 @@ impl Ruling {
     }
 }
 
+/// How [`Solid::divide_faces`] divides faces (`CADACLYSM_BLACKSMITH_DIVIDE_*`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Divide {
+    /// Every face going all the way round its surface cut into this many pieces (a whole 2 to
+    /// 64) along each direction it closes (OCCT's `ShapeDivideClosed`).
+    Closed(u32),
+    /// Every face of a surface of revolution turning further than this many radians round its
+    /// axis cut into equal turns (`ShapeDivideAngle`).
+    Angle(f64),
+    /// Every face larger than this area cut into a grid of pieces no larger (`ShapeDivideArea`).
+    Area(f64),
+    /// Every face whose surface is only C0 inside it cut at those knots (`ShapeDivideContinuity`).
+    Continuity,
+}
+
+impl Divide {
+    fn code(self) -> (u32, f64) {
+        match self {
+            Divide::Closed(n) => (sys::CADACLYSM_BLACKSMITH_DIVIDE_CLOSED, f64::from(n)),
+            Divide::Angle(a) => (sys::CADACLYSM_BLACKSMITH_DIVIDE_ANGLE, a),
+            Divide::Area(a) => (sys::CADACLYSM_BLACKSMITH_DIVIDE_AREA, a),
+            Divide::Continuity => (sys::CADACLYSM_BLACKSMITH_DIVIDE_CONTINUITY, 0.0),
+        }
+    }
+}
+
+/// What [`Solid::heal_small_solids`] does with a small solid (`CADACLYSM_BLACKSMITH_SMALL_SOLIDS_*`;
+/// `"remove"`, `"merge"` and `"merge_else_remove"` parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SmallSolidMode {
+    /// Every small solid removed.
+    Remove,
+    /// Every small solid merged into the solid it touches, kept where it touches none.
+    Merge,
+    /// Merged where it touches a solid, else removed.
+    #[default]
+    MergeElseRemove,
+}
+
+impl SmallSolidMode {
+    fn code(self) -> u32 {
+        match self {
+            SmallSolidMode::Remove => sys::CADACLYSM_BLACKSMITH_SMALL_SOLIDS_REMOVE,
+            SmallSolidMode::Merge => sys::CADACLYSM_BLACKSMITH_SMALL_SOLIDS_MERGE,
+            SmallSolidMode::MergeElseRemove => sys::CADACLYSM_BLACKSMITH_SMALL_SOLIDS_MERGE_ELSE_REMOVE,
+        }
+    }
+}
+
+impl std::str::FromStr for SmallSolidMode {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<SmallSolidMode> {
+        match s {
+            "remove" => Ok(SmallSolidMode::Remove),
+            "merge" => Ok(SmallSolidMode::Merge),
+            "merge_else_remove" => Ok(SmallSolidMode::MergeElseRemove),
+            other => Err(Error::new(format!("heal_small_solids: mode is 'remove', 'merge' or 'merge_else_remove', not '{other}'"))),
+        }
+    }
+}
+
+/// What [`Solid::restrict_bsplines`] did: the tolerance used, how many NURBS surfaces and edge
+/// curves it refitted, the furthest a refit moved, and how many were outside a cap and left (no
+/// fit within the caps came within the tolerance).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RestrictReport {
+    pub tolerance: f64,
+    pub surfaces: u32,
+    pub curves: u32,
+    pub max_deviation: f64,
+    pub refused: u32,
+}
+
+/// What [`Solid::heal_small_solids`] did: the healed solid, and how many small solids it
+/// removed, merged into a neighbour and kept.
+#[derive(Debug)]
+pub struct SmallSolidsHealed {
+    pub solid: Solid,
+    pub removed: u32,
+    pub merged: u32,
+    pub kept: u32,
+}
+
+/// What [`Solid::reshape`] changes, every index into the solid as it is: faces by index, edges
+/// by index into [`Solid::edge_rows`], vertices by index into the vertex list
+/// ([`Solid::vertex_count`]). Every list is empty by default.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Reshape<'a> {
+    /// Faces removed, their edges left open on their neighbours.
+    pub remove_faces: &'a [u32],
+    /// Each face replaced by the faces of the sheet: each rim edge of the sheet running where an
+    /// edge of the face ran becomes that edge.
+    pub replace_faces: &'a [(u32, &'a Solid)],
+    /// Edges removed, each joining the two faces on one surface either side of it into one.
+    pub remove_edges: &'a [u32],
+    /// Each edge given the curve on every face, running between its two vertices.
+    pub replace_edges: &'a [(u32, &'a NurbsCurve)],
+    /// Vertices removed, each joining the two edges on one curve at it into one.
+    pub remove_vertices: &'a [u32],
+    /// Each vertex moved to the point, every edge ending at it moving with it.
+    pub replace_vertices: &'a [(u32, [f64; 3])],
+}
+
+/// The shape of a [`Solid::dome`] (`"spherical"` and `"elliptical"` parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum DomeShape {
+    /// The sphere through the face's furthest point whose top stands the height above its centre.
+    #[default]
+    Spherical,
+    /// The half ellipsoid of revolution with the face's reach across and the height up.
+    Elliptical,
+}
+
+impl DomeShape {
+    fn code(self) -> u32 {
+        match self {
+            DomeShape::Spherical => sys::CADACLYSM_BLACKSMITH_DOME_SPHERICAL,
+            DomeShape::Elliptical => sys::CADACLYSM_BLACKSMITH_DOME_ELLIPTICAL,
+        }
+    }
+}
+
+impl std::str::FromStr for DomeShape {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<DomeShape> {
+        match s {
+            "spherical" => Ok(DomeShape::Spherical),
+            "elliptical" => Ok(DomeShape::Elliptical),
+            other => Err(Error::new(format!("dome: shape '{other}' is not one of 'spherical', 'elliptical'"))),
+        }
+    }
+}
+
+/// The cross-section of a [`Solid::fillet_shaped`] (`"circular"`, `"conic"` and `"curvature"`
+/// parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FilletShape {
+    /// The circular arc: the fillet itself.
+    #[default]
+    Circular,
+    /// A conic of `rho`, strictly between 0 and 1: a parabola at 0.5, flatter below, fuller above.
+    Conic,
+    /// Curvature-continuous (G2): the section meets each face at that face's own curvature.
+    CurvatureContinuous,
+}
+
+impl FilletShape {
+    fn code(self) -> u32 {
+        match self {
+            FilletShape::Circular => 0,
+            FilletShape::Conic => 1,
+            FilletShape::CurvatureContinuous => 2,
+        }
+    }
+}
+
+impl std::str::FromStr for FilletShape {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<FilletShape> {
+        match s {
+            "circular" => Ok(FilletShape::Circular),
+            "conic" => Ok(FilletShape::Conic),
+            "curvature" => Ok(FilletShape::CurvatureContinuous),
+            other => Err(Error::new(format!("fillet_shaped: shape '{other}' is not one of 'circular', 'conic', 'curvature'"))),
+        }
+    }
+}
+
+/// The grid of a [`Solid::fill_pattern`] (`"square"`, `"hexagonal"` and `"circular"` parse to
+/// them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FillLayout {
+    /// Rows and columns `spacing` apart.
+    #[default]
+    Square,
+    /// Each copy `spacing` from its six neighbours.
+    Hexagonal,
+    /// Rings `spacing` apart round the origin.
+    Circular,
+}
+
+impl FillLayout {
+    fn code(self) -> u32 {
+        match self {
+            FillLayout::Square => sys::CADACLYSM_BLACKSMITH_FILL_SQUARE,
+            FillLayout::Hexagonal => sys::CADACLYSM_BLACKSMITH_FILL_HEXAGONAL,
+            FillLayout::Circular => sys::CADACLYSM_BLACKSMITH_FILL_CIRCULAR,
+        }
+    }
+}
+
+impl std::str::FromStr for FillLayout {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<FillLayout> {
+        match s {
+            "square" => Ok(FillLayout::Square),
+            "hexagonal" => Ok(FillLayout::Hexagonal),
+            "circular" => Ok(FillLayout::Circular),
+            other => Err(Error::new(format!("fill_pattern: layout '{other}' is not one of 'square', 'hexagonal', 'circular'"))),
+        }
+    }
+}
+
+/// The grid of a [`Solid::fill_pattern`] beyond its tool, op and spacing. `Default` is Python's
+/// defaults: a square grid, no margin, no turn, through the face's boundary centroid, the inputs'
+/// effective tolerance.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FillOptions {
+    pub layout: FillLayout,
+    /// How far clear of every edge the circle round a copy must lie.
+    pub margin: f64,
+    /// The grid's first axis, the face frame's x turned this many radians about the outward normal.
+    pub angle: f64,
+    /// The grid's origin in the face's plane; `None`: the face's boundary centroid.
+    pub origin: Option<[f64; 3]>,
+    pub tolerance: Option<f64>,
+}
+
+/// What [`Solid::fill_pattern`] did: copies placed, grid points `skipped` (inside the face but
+/// crossing its edges or margin), booleans run, copies that `missed` the body.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FillReport {
+    pub instances: u32,
+    pub skipped: u32,
+    pub booleans: u32,
+    pub missed: u32,
+}
+
+/// A body's part in a [`hole_series`] (`CADACLYSM_BLACKSMITH_SERIES_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SeriesRole {
+    /// The axis misses it: as it was.
+    Missed,
+    /// The first body on the axis, drilled with the head.
+    Start,
+    /// A body between the start and the end.
+    Middle,
+    /// The last body on the axis.
+    End,
+}
+
+impl SeriesRole {
+    fn from_code(code: u32) -> SeriesRole {
+        match code {
+            sys::CADACLYSM_BLACKSMITH_SERIES_START => SeriesRole::Start,
+            sys::CADACLYSM_BLACKSMITH_SERIES_MIDDLE => SeriesRole::Middle,
+            sys::CADACLYSM_BLACKSMITH_SERIES_END => SeriesRole::End,
+            _ => SeriesRole::Missed,
+        }
+    }
+}
+
+/// The spec of a [`hole_series`] beyond its axis and diameters. `Default` is Python's defaults:
+/// no head (head diameter and depth 0, a 90-degree countersink), the end drilled through, a
+/// 118-degree drill point, the inputs' effective tolerance. Angles in radians.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoleSeriesOptions {
+    /// The start's head, from its entry.
+    pub head: HoleHead,
+    pub head_diameter: f64,
+    pub head_depth: f64,
+    /// A countersink's included angle.
+    pub head_angle: f64,
+    /// The end's depth of full bore from its entry; `None`: through.
+    pub end_depth: Option<f64>,
+    /// A blind end's drill point, its included angle (0 or pi: a flat bottom).
+    pub tip_angle: f64,
+    pub tolerance: Option<f64>,
+}
+
+impl Default for HoleSeriesOptions {
+    fn default() -> HoleSeriesOptions {
+        HoleSeriesOptions {
+            head: HoleHead::Simple,
+            head_diameter: 0.0,
+            head_depth: 0.0,
+            head_angle: 90f64.to_radians(),
+            end_depth: None,
+            tip_angle: 118f64.to_radians(),
+            tolerance: None,
+        }
+    }
+}
+
+/// What [`hole_series`] did: the `bodies` in the order given (drilled, or as they were), each
+/// one's role and its entry distance along the axis from the point (NaN for a body missed).
+#[derive(Debug)]
+pub struct HoleSeriesResult {
+    pub bodies: Vec<Solid>,
+    pub roles: Vec<SeriesRole>,
+    pub entries: Vec<f64>,
+}
+
+/// `bodies` drilled along one axis by one hole series (SOLIDWORKS' hole series): the axis from
+/// `point` along `direction`; the bodies it enters, nearest first, are the series -- the first (the
+/// start) drilled through with `start_diameter` and the head ([`HoleSeriesOptions::head`], from its
+/// entry), each middle one through with `middle_diameter`, the last (the end) with `end_diameter`,
+/// through, or blind [`HoleSeriesOptions::end_depth`] deep from its entry with a drill point of
+/// [`HoleSeriesOptions::tip_angle`]. Bodies the axis misses come back as they were. Refused for a
+/// zero direction, a diameter not positive, fewer than two bodies on the axis, or a body's own hole
+/// refusals.
+pub fn hole_series(
+    bodies: &[&Solid],
+    point: [f64; 3],
+    direction: [f64; 3],
+    start_diameter: f64,
+    middle_diameter: f64,
+    end_diameter: f64,
+    options: &HoleSeriesOptions,
+) -> Result<HoleSeriesResult> {
+    let api = api()?;
+    let what = "hole_series";
+    let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = bodies.iter().map(|s| s.raw()).collect();
+    let n = handles.len();
+    let mut out: Vec<*mut sys::CadaclysmBlacksmithSolid> = vec![ptr::null_mut(); n.max(1)];
+    let mut roles = vec![0u32; n.max(1)];
+    let mut entries = vec![0.0f64; n.max(1)];
+    let o = options;
+    let ok = unsafe {
+        (api.cadaclysm_blacksmith_hole_series)(
+            handles.as_ptr(),
+            n,
+            point.as_ptr(),
+            direction.as_ptr(),
+            start_diameter,
+            o.head.code(),
+            o.head_diameter,
+            o.head_depth,
+            o.head_angle,
+            middle_diameter,
+            end_diameter,
+            o.end_depth.unwrap_or(f64::NAN),
+            o.tip_angle,
+            tol_arg(o.tolerance),
+            out.as_mut_ptr(),
+            roles.as_mut_ptr(),
+            entries.as_mut_ptr(),
+        )
+    };
+    if !ok {
+        return Err(fail(api, what));
+    }
+    // Wrap every handle first, so each is freed whatever the others do.
+    let wrapped: Vec<Result<Solid>> = out.iter().take(n).map(|&raw| Solid::wrap(api, raw, what)).collect();
+    let bodies = wrapped.into_iter().collect::<Result<Vec<Solid>>>()?;
+    roles.truncate(n);
+    entries.truncate(n);
+    Ok(HoleSeriesResult { bodies, roles: roles.into_iter().map(SeriesRole::from_code).collect(), entries })
+}
+
+/// A point of [`Solid::point_cloud`]: on face `face`, with that face's outward unit `normal` there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CloudPoint {
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub face: u32,
+}
+
+/// A row of [`Solid::edge_deviations`]: how far edge `edge` (the index [`Solid::edge_rows`] uses)
+/// strays from face `face` at worst, the edge curve's `parameter` there, and the pcurve's (NaN
+/// where the edge has no pcurve and the surface itself was asked).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeDeviation {
+    pub edge: u32,
+    pub face: u32,
+    pub deviation: f64,
+    pub parameter: f64,
+    pub pcurve_parameter: f64,
+}
+
+/// A patch of [`Solid::mid_surface`]'s sheet: its `face` of the sheet, the body's face `source`
+/// offset to make it, `partner` the first body face facing it across the wall, the wall
+/// `thickness` there and the patch's `area`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MidPatch {
+    pub face: u32,
+    pub source: u32,
+    pub partner: u32,
+    pub thickness: f64,
+    pub area: f64,
+}
+
+/// What [`Solid::mid_surface`] made of a thin body: the mid-surface `sheet`, one [`MidPatch`] per
+/// face of it, and the body faces it could not match (`unmatched`): neither paired with an
+/// opposite face nor a side within a wall's thickness of one.
+#[derive(Debug)]
+pub struct MidSurface {
+    pub sheet: Solid,
+    pub patches: Vec<MidPatch>,
+    pub unmatched: Vec<u32>,
+}
+
+/// Two free edges running along one another ([`contiguous_edges`]): each edge's body (index into
+/// the bodies given), its index into that body's [`Solid::edge_rows`] and the face it borders; the
+/// widest `gap` over the stretch they share, that stretch's length (`overlap`), and `full` where
+/// each lies along the whole of the other (sewable as it is) rather than only part.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContiguousPair {
+    pub body_a: u32,
+    pub edge_a: u32,
+    pub face_a: u32,
+    pub body_b: u32,
+    pub edge_b: u32,
+    pub face_b: u32,
+    pub gap: f64,
+    pub overlap: f64,
+    pub full: bool,
+}
+
+/// Edges that coincide across faces that are not sewn (OCCT's
+/// `BRepOffsetAPI_FindContigousEdges`): the free edges of `solids` -- bordered by one face --
+/// that run along one another within `tolerance` (`None`: the bodies' effective tolerance), one
+/// [`ContiguousPair`] each, whole pairs first, then those that only partly overlap. Nothing is
+/// changed. Refused (`contiguous_edges: ...`) for no solids.
+pub fn contiguous_edges(solids: &[&Solid], tolerance: Option<f64>) -> Result<Vec<ContiguousPair>> {
+    let api = api()?;
+    let what = "contiguous_edges";
+    if solids.is_empty() {
+        return Err(Error::new("contiguous_edges: no bodies were given"));
+    }
+    let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+    let tol = tol_arg(tolerance);
+    let n = unsafe { (api.cadaclysm_blacksmith_contiguous_edges)(handles.as_ptr(), handles.len(), tol, ptr::null_mut()) };
+    if n == 0 {
+        return if failed(api) { Err(fail(api, what)) } else { Ok(Vec::new()) };
+    }
+    let mut flat = vec![0.0f64; 9 * n as usize];
+    if unsafe { (api.cadaclysm_blacksmith_contiguous_edges)(handles.as_ptr(), handles.len(), tol, flat.as_mut_ptr()) } != n {
+        return Err(fail(api, what));
+    }
+    Ok(flat
+        .chunks_exact(9)
+        .map(|r| ContiguousPair {
+            body_a: r[0] as u32,
+            edge_a: r[1] as u32,
+            face_a: r[2] as u32,
+            body_b: r[3] as u32,
+            edge_b: r[4] as u32,
+            face_b: r[5] as u32,
+            gap: r[6],
+            overlap: r[7],
+            full: r[8] != 0.0,
+        })
+        .collect())
+}
+
+/// How one side of a feature ends ([`FeatureBound::kind`]; `"none"`, `"distance"`,
+/// `"through_all"`, `"to_next"`, `"to_face"`, `"to_body"`, `"to_point"`, `"to_plane"` parse to
+/// them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum BoundKind {
+    /// No side (no second side; a sweep's whole path).
+    #[default]
+    None,
+    /// [`FeatureBound::value`] along the sweep -- for a revolution an angle in radians.
+    Distance,
+    /// Past the bound body's box; a revolution's full turn.
+    ThroughAll,
+    /// Up to the next change between air and material.
+    ToNext,
+    /// Up to the bound body's [`FeatureBound::face`].
+    ToFace,
+    /// Up to the bound body.
+    ToBody,
+    /// The plane through [`FeatureBound::point`] square to the sweep; a revolution's half-plane
+    /// through the axis and it.
+    ToPoint,
+    /// The plane through [`FeatureBound::point`] square to [`FeatureBound::normal`].
+    ToPlane,
+}
+
+impl BoundKind {
+    fn code(self) -> u32 {
+        match self {
+            BoundKind::None => sys::CADACLYSM_BLACKSMITH_BOUND_NONE,
+            BoundKind::Distance => sys::CADACLYSM_BLACKSMITH_BOUND_DISTANCE,
+            BoundKind::ThroughAll => sys::CADACLYSM_BLACKSMITH_BOUND_THROUGH_ALL,
+            BoundKind::ToNext => sys::CADACLYSM_BLACKSMITH_BOUND_TO_NEXT,
+            BoundKind::ToFace => sys::CADACLYSM_BLACKSMITH_BOUND_TO_FACE,
+            BoundKind::ToBody => sys::CADACLYSM_BLACKSMITH_BOUND_TO_BODY,
+            BoundKind::ToPoint => sys::CADACLYSM_BLACKSMITH_BOUND_TO_POINT,
+            BoundKind::ToPlane => sys::CADACLYSM_BLACKSMITH_BOUND_TO_PLANE,
+        }
+    }
+}
+
+impl std::str::FromStr for BoundKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<BoundKind> {
+        match s {
+            "none" => Ok(BoundKind::None),
+            "distance" => Ok(BoundKind::Distance),
+            "through_all" => Ok(BoundKind::ThroughAll),
+            "to_next" => Ok(BoundKind::ToNext),
+            "to_face" => Ok(BoundKind::ToFace),
+            "to_body" => Ok(BoundKind::ToBody),
+            "to_point" => Ok(BoundKind::ToPoint),
+            "to_plane" => Ok(BoundKind::ToPlane),
+            other => Err(Error::new(format!(
+                "feature: unknown bound '{other}' (one of none, distance, through_all, to_next, to_face, to_body, to_point, to_plane)"
+            ))),
+        }
+    }
+}
+
+/// What a feature does with its target ([`FeatureSpec::operation`]; `"new_body"`, `"join"`,
+/// `"cut"`, `"intersect"` parse to them).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FeatureOperation {
+    /// A body of its own; the target, if any, untouched.
+    #[default]
+    NewBody,
+    /// Joined to the target.
+    Join,
+    /// Cut from the target.
+    Cut,
+    /// Intersected with the target.
+    Intersect,
+}
+
+impl FeatureOperation {
+    fn code(self) -> u32 {
+        match self {
+            FeatureOperation::NewBody => sys::CADACLYSM_BLACKSMITH_FEATURE_NEW_BODY,
+            FeatureOperation::Join => sys::CADACLYSM_BLACKSMITH_FEATURE_JOIN_BODY,
+            FeatureOperation::Cut => sys::CADACLYSM_BLACKSMITH_FEATURE_CUT_BODY,
+            FeatureOperation::Intersect => sys::CADACLYSM_BLACKSMITH_FEATURE_INTERSECT_BODY,
+        }
+    }
+}
+
+impl std::str::FromStr for FeatureOperation {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<FeatureOperation> {
+        match s {
+            "new_body" => Ok(FeatureOperation::NewBody),
+            "join" => Ok(FeatureOperation::Join),
+            "cut" => Ok(FeatureOperation::Cut),
+            "intersect" => Ok(FeatureOperation::Intersect),
+            other => Err(Error::new(format!("feature: unknown operation '{other}' (one of new_body, join, cut, intersect)"))),
+        }
+    }
+}
+
+/// Where a feature starts ([`FeatureSpec::start`]; `"profile"`, `"offset"`, `"face"` parse to
+/// them) -- an extrusion's only.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum FeatureStart {
+    /// On the profile.
+    #[default]
+    Profile,
+    /// [`FeatureSpec::start_offset`] along the sweep.
+    Offset,
+    /// On the bound body's [`FeatureSpec::start_face`], moved [`FeatureSpec::start_offset`].
+    Face,
+}
+
+impl FeatureStart {
+    fn code(self) -> u32 {
+        match self {
+            FeatureStart::Profile => sys::CADACLYSM_BLACKSMITH_FEATURE_START_PROFILE,
+            FeatureStart::Offset => sys::CADACLYSM_BLACKSMITH_FEATURE_START_OFFSET,
+            FeatureStart::Face => sys::CADACLYSM_BLACKSMITH_FEATURE_START_FACE,
+        }
+    }
+}
+
+impl std::str::FromStr for FeatureStart {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<FeatureStart> {
+        match s {
+            "profile" => Ok(FeatureStart::Profile),
+            "offset" => Ok(FeatureStart::Offset),
+            "face" => Ok(FeatureStart::Face),
+            other => Err(Error::new(format!("feature: unknown start '{other}' (one of profile, offset, face)"))),
+        }
+    }
+}
+
+/// Where one side of a feature ends ([`Solid::extrude_feature`], [`Solid::revolve_feature`],
+/// [`Solid::sweep_feature`]): its [`BoundKind`], the distance `value`, the bound body's `face`,
+/// the `point` and `normal` of a vertex or plane end, and `offset` past the bound along the sweep
+/// (negative, short of it). Build one with the constructors; the default is
+/// [`BoundKind::None`].
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FeatureBound {
+    pub kind: BoundKind,
+    pub value: f64,
+    pub face: Option<u32>,
+    pub point: [f64; 3],
+    pub normal: [f64; 3],
+    pub offset: f64,
+}
+
+impl FeatureBound {
+    /// `value` along the sweep (for a revolution an angle in radians).
+    pub fn distance(value: f64) -> FeatureBound {
+        FeatureBound { kind: BoundKind::Distance, value, ..FeatureBound::default() }
+    }
+
+    /// Past the bound body's box; a revolution's full turn.
+    pub fn through_all() -> FeatureBound {
+        FeatureBound { kind: BoundKind::ThroughAll, ..FeatureBound::default() }
+    }
+
+    /// Up to the next change between air and material.
+    pub fn to_next() -> FeatureBound {
+        FeatureBound { kind: BoundKind::ToNext, ..FeatureBound::default() }
+    }
+
+    /// Up to the bound body's `face`, then `offset` past it.
+    pub fn to_face(face: u32, offset: f64) -> FeatureBound {
+        FeatureBound { kind: BoundKind::ToFace, face: Some(face), offset, ..FeatureBound::default() }
+    }
+
+    /// Up to the bound body, then `offset` past it.
+    pub fn to_body(offset: f64) -> FeatureBound {
+        FeatureBound { kind: BoundKind::ToBody, offset, ..FeatureBound::default() }
+    }
+
+    /// Up to the plane through `point` square to the sweep (a revolution's half-plane through the
+    /// axis and it), then `offset` past it.
+    pub fn to_point(point: [f64; 3], offset: f64) -> FeatureBound {
+        FeatureBound { kind: BoundKind::ToPoint, point, offset, ..FeatureBound::default() }
+    }
+
+    /// Up to the plane through `point` square to `normal`, then `offset` past it.
+    pub fn to_plane(point: [f64; 3], normal: [f64; 3], offset: f64) -> FeatureBound {
+        FeatureBound { kind: BoundKind::ToPlane, point, normal, offset, ..FeatureBound::default() }
+    }
+
+    fn numbers(&self) -> [f64; 10] {
+        let [px, py, pz] = self.point;
+        let [nx, ny, nz] = self.normal;
+        [f64::from(self.kind.code()), self.value, self.face.map_or(f64::NAN, f64::from), px, py, pz, nx, ny, nz, self.offset]
+    }
+}
+
+/// One feature: `side1` along the sweep (an extrusion's frame z, a revolution's right-handed
+/// turn, a sweep's path), `side2` the other way ([`BoundKind::None`] for none); its `operation`
+/// against the target; where it `start`s (`start_offset` along the sweep, or on the bound body's
+/// `start_face` moved `start_offset`) -- an extrusion's only; thin walls `thin_inside` in from a
+/// closed profile's loops and `thin_outside` out (left and right of an open chain), both 0 for a
+/// full section.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FeatureSpec {
+    pub side1: FeatureBound,
+    pub side2: FeatureBound,
+    pub operation: FeatureOperation,
+    pub start: FeatureStart,
+    pub start_offset: f64,
+    pub start_face: Option<u32>,
+    pub thin_inside: f64,
+    pub thin_outside: f64,
+}
+
+impl FeatureSpec {
+    /// A new body ending at `side1`, no second side, starting on the profile.
+    pub fn new(side1: FeatureBound) -> FeatureSpec {
+        FeatureSpec { side1, ..FeatureSpec::default() }
+    }
+
+    /// Mid-plane: `total` split evenly either side of the profile.
+    pub fn symmetric(total: f64) -> FeatureSpec {
+        let half = FeatureBound::distance(total / 2.0);
+        FeatureSpec { side1: half, side2: half, ..FeatureSpec::default() }
+    }
+
+    fn raw(&self) -> [f64; sys::CADACLYSM_BLACKSMITH_FEATURE_SPEC_LEN] {
+        let mut v = [0.0; sys::CADACLYSM_BLACKSMITH_FEATURE_SPEC_LEN];
+        v[0] = f64::from(self.operation.code());
+        v[1] = f64::from(self.start.code());
+        v[2] = self.start_offset;
+        v[3] = self.start_face.map_or(f64::NAN, f64::from);
+        v[4..14].copy_from_slice(&self.side1.numbers());
+        v[14..24].copy_from_slice(&self.side2.numbers());
+        v[24] = self.thin_inside;
+        v[25] = self.thin_outside;
+        v
+    }
+}
+
 /// A surface's bending at a point ([`NurbsSurface::curvature`]), signed about `normal`
 /// (`dS/du x dS/dv`, unit): a curvature is positive where the surface bends toward the normal.
 /// `k1 >= k2` the principal curvatures, `dir1` and `dir2` their unit directions (any orthonormal
@@ -10123,6 +14774,50 @@ pub struct SurfaceCurvature {
 impl From<sys::CadaclysmBlacksmithSurfaceCurvature> for SurfaceCurvature {
     fn from(r: sys::CadaclysmBlacksmithSurfaceCurvature) -> SurfaceCurvature {
         SurfaceCurvature { k1: r.k1, k2: r.k2, dir1: r.dir1, dir2: r.dir2, gaussian: r.gaussian, mean: r.mean, normal: r.normal }
+    }
+}
+
+/// How a surface's bending changes at a point along a direction
+/// ([`NurbsSurface::curvature_derivative`]; Onshape's `evFaceCurvatureDerivative`), exactly, from
+/// its third derivatives. `k1 >= k2` the principal curvatures there, signed as
+/// [`SurfaceCurvature`] signs them; `direction` the unit tangent the rates are taken along (the
+/// direction asked for, its part along the normal taken out); `d_k1`, `d_k2`, `d_gaussian`,
+/// `d_mean` each curvature's rate of change per unit length along it; `grad_*` each one's
+/// gradient on the surface, the tangent vector whose dot product with a unit tangent is the rate
+/// along it. `umbilic` is true where the principal curvatures meet (every point of a sphere) and
+/// have no derivative of their own: their rates and gradients are then the mean curvature's.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CurvatureDerivative {
+    pub k1: f64,
+    pub k2: f64,
+    pub direction: [f64; 3],
+    pub d_k1: f64,
+    pub d_k2: f64,
+    pub d_gaussian: f64,
+    pub d_mean: f64,
+    pub grad_k1: [f64; 3],
+    pub grad_k2: [f64; 3],
+    pub grad_gaussian: [f64; 3],
+    pub grad_mean: [f64; 3],
+    pub umbilic: bool,
+}
+
+impl From<sys::CadaclysmBlacksmithCurvatureDerivative> for CurvatureDerivative {
+    fn from(r: sys::CadaclysmBlacksmithCurvatureDerivative) -> CurvatureDerivative {
+        CurvatureDerivative {
+            k1: r.k1,
+            k2: r.k2,
+            direction: r.direction,
+            d_k1: r.d_k1,
+            d_k2: r.d_k2,
+            d_gaussian: r.d_gaussian,
+            d_mean: r.d_mean,
+            grad_k1: r.grad_k1,
+            grad_k2: r.grad_k2,
+            grad_gaussian: r.grad_gaussian,
+            grad_mean: r.grad_mean,
+            umbilic: r.umbilic != 0,
+        }
     }
 }
 
@@ -10432,6 +15127,43 @@ pub fn projected_outline(solids: &[&Solid], options: &HlrOptions) -> Result<Vec<
     profile_list(api, unsafe { (api.cadaclysm_blacksmith_projected_outline)(handles.as_ptr(), handles.len(), &raw) }, "projected_outline")
 }
 
+/// What [`spun_profile`] gives: the closed `profiles` (outer loops counter-clockwise, holes
+/// clockwise), the worst distance of a fitted piece from the exact outline (`deviation`, 0 when
+/// nothing was fitted) and how many pieces were `fitted`.
+pub struct SpunProfile {
+    pub profiles: Vec<Profile>,
+    pub deviation: f64,
+    pub fitted: u32,
+}
+
+impl fmt::Debug for SpunProfile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SpunProfile")
+            .field("profiles", &self.profiles.len())
+            .field("deviation", &self.deviation)
+            .field("fitted", &self.fitted)
+            .finish()
+    }
+}
+
+/// The spun profile of `solids` about `axis` (a point on it and its direction; Fusion's
+/// `createSpunProfile`): the region the bodies sweep when spun about the axis, cut by the half
+/// plane through the axis toward `toward`. Profile x is the distance from the axis, y the height
+/// along it from the axis point. Plane, cylinder, cone, sphere and torus faces and line and circle
+/// edges give exact lines, arcs and hyperbolas; free-form folds are fitted within `tolerance`
+/// (`None`: a millionth of the outline's size). Refused for no solids or a `toward` along the
+/// axis.
+pub fn spun_profile(solids: &[&Solid], axis: &AxisLine, toward: [f64; 3], tolerance: Option<f64>) -> Result<SpunProfile> {
+    let api = api()?;
+    let handles: Vec<_> = solids.iter().map(|s| s.raw()).collect();
+    let (mut deviation, mut fitted) = (0.0, 0u32);
+    let raw = unsafe {
+        (api.cadaclysm_blacksmith_spun_profile)(handles.as_ptr(), handles.len(), axis_raw(axis).as_ptr(), toward.as_ptr(), tol_arg(tolerance), &mut deviation, &mut fitted)
+    };
+    let profiles = profile_list(api, raw, "spun_profile")?;
+    Ok(SpunProfile { profiles, deviation, fitted })
+}
+
 /// A page's units, DXF's `$INSUNITS` codes.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum PageUnits {
@@ -10588,6 +15320,169 @@ impl Page {
         self.done(n >= 0, "page_add_flat_pattern")
     }
 
+    fn counted(&self, n: i32, what: &str) -> Result<i32> {
+        if n < 0 { Err(fail(self.api, what)) } else { Ok(n) }
+    }
+
+    /// A model view of `solids` (their effective tolerance when `"tolerance"` is not given):
+    /// `options` an object text -- `"view"` (`"top"`, `"front"`, ..., default `"front"`), `"at"`
+    /// the paper point, `"scale"`, `"tolerance"`, ... (`None` or empty: all defaults). Answers the
+    /// view number. Refused as `page_add_model_view: ...`.
+    pub fn add_model_view(&mut self, solids: &[&Solid], options: Option<&str>) -> Result<i32> {
+        let handles: Vec<_> = solids.iter().map(|s| s.raw()).collect();
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("page_add_model_view: options", o)).transpose()?;
+        let n = unsafe {
+            (self.api.cadaclysm_blacksmith_page_add_model_view)(
+                self.handle.as_ptr(),
+                handles.as_ptr(),
+                handles.len(),
+                options.as_ref().map_or(ptr::null(), |o| o.as_ptr()),
+            )
+        };
+        self.counted(n, "page_add_model_view")
+    }
+
+    /// `options` (an object text; `None`, empty or `{}` is an empty one) with `"kind":"<kind>"`
+    /// put first.
+    fn with_kind(what: &str, kind: &str, options: Option<&str>) -> Result<CString> {
+        Page::with_key(what, "kind", kind, options)
+    }
+
+    /// `options` (an object text; `None`, empty or `{}` is an empty one) with `"<key>":<value>`
+    /// put first, `value` written as a JSON string.
+    fn with_key(what: &str, key: &str, value: &str, options: Option<&str>) -> Result<CString> {
+        let rest = options.and_then(|o| o.find('{').map(|i| o[i + 1..].trim_start())).filter(|r| !r.starts_with('}') && !r.is_empty());
+        let mut text = format!("{{\"{key}\":");
+        json_string(&mut text, value);
+        match rest {
+            Some(rest) => {
+                text.push(',');
+                text.push_str(rest);
+            }
+            None => text.push('}'),
+        }
+        c_text(what, &text)
+    }
+
+    /// Gives the page a sheet of paper, replacing any it had: `options` an object text --
+    /// `"size"` `iso-a0` ... `iso-a4`, `ansi-a` ... `ansi-e` or `[width, height]` mm (default
+    /// `iso-a3`), `"orientation"`, `"margin"`, `"border"`, `"zones"`, `"projection"`,
+    /// `"title_block"` (true, false or `{"template", "fields"}`). The title block fills from the
+    /// first model view's solid's properties and the views' scale; the given `fields` win.
+    /// Refused as `page_set_paper: ...`.
+    pub fn set_paper(&mut self, options: Option<&str>) -> Result<&mut Page> {
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("page_set_paper: options", o)).transpose()?;
+        let ok = unsafe { (self.api.cadaclysm_blacksmith_page_set_paper)(self.handle.as_ptr(), opt_c_ptr(&options)) };
+        self.done(ok, "page_set_paper")
+    }
+
+    /// Defines or restyles layer `name`: `options` an object text -- `"colour"` `[r, g, b]`
+    /// (0 to 1) or an index 1 to 255, `"weight"` mm, `"linetype"` `continuous`, `hidden`,
+    /// `center` or `phantom` (`"name"` is added to it). A built-in layer restyled keeps the
+    /// style; SVG, DXF and PDF all draw it. Refused as `page_set_layer: ...`.
+    pub fn set_layer(&mut self, name: &str, options: Option<&str>) -> Result<&mut Page> {
+        let json = Page::with_key("page_set_layer: options", "name", name, options)?;
+        let ok = unsafe { (self.api.cadaclysm_blacksmith_page_set_layer)(self.handle.as_ptr(), json.as_ptr()) };
+        self.done(ok, "page_set_layer")
+    }
+
+    /// Annotations on view `view`, or loose on the sheet with `view` -1: `kind` `"note"`,
+    /// `"balloon"`, `"gdt"`, `"datum"`, `"surface_finish"`, `"centre_marks"`,
+    /// `"centre_lines"`, `"centre_mark"`, `"centre_line"` or `"pmi"`; `options` an object text
+    /// of its options (`"kind"` is added to it). Answers how many annotations were added.
+    /// Refused as `page_add_annotation: ...`.
+    pub fn add_annotation(&mut self, view: i32, kind: &str, options: Option<&str>) -> Result<i32> {
+        let json = Page::with_kind("page_add_annotation: options", kind, options)?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_page_add_annotation)(self.handle.as_ptr(), view, json.as_ptr()) };
+        self.counted(n, "page_add_annotation")
+    }
+
+    /// A table on the sheet: `kind` `"revision"` (`"rows"` each `{"rev", "description",
+    /// "date", "by"}` or a list) or `"general"` (`"rows"`, the first the header); `options` an
+    /// object text holding `"rows"`, `"at"`, `"text_height"` (`"kind"` is added to it). Answers
+    /// its row count, the header not counted. Refused as `page_add_table: ...`.
+    pub fn add_table(&mut self, kind: &str, options: Option<&str>) -> Result<i32> {
+        let json = Page::with_kind("page_add_table: options", kind, options)?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_page_add_table)(self.handle.as_ptr(), json.as_ptr()) };
+        self.counted(n, "page_add_table")
+    }
+
+    /// A parts list from `assembly`'s bill of materials: ITEM, QTY and the `"columns"`,
+    /// `"mode"` and `"group_by"` as the BOM takes them, `"at"`, `"text_height"`; `"balloons"` a
+    /// view number balloons each row on that view. Answers the row count. Refused as
+    /// `page_add_parts_list: ...`.
+    pub fn add_parts_list(&mut self, assembly: &Assembly, options: Option<&str>) -> Result<i32> {
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("page_add_parts_list: options", o)).transpose()?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_page_add_parts_list)(self.handle.as_ptr(), assembly.raw(), opt_c_ptr(&options)) };
+        self.counted(n, "page_add_parts_list")
+    }
+
+    /// The page as a one-page PDF's bytes: the paper's size (else its extents and 10 mm), each
+    /// layer an optional content group in its colour, weight and linetype.
+    pub fn pdf(&self) -> Result<Vec<u8>> {
+        let mut len = 0usize;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_page_pdf)(self.handle.as_ptr(), &mut len) };
+        taken_bytes(self.api, raw, len, "page_pdf")
+    }
+
+    /// A view derived from view `parent`: `kind` `"projected"`, `"section"`, `"detail"` or
+    /// `"auxiliary"`; `options` an object text of that kind's options (`"kind"` is added to it).
+    /// Answers the new view's number. Refused as `page_add_derived_view: ...`.
+    pub fn add_derived_view(&mut self, parent: i32, kind: &str, options: Option<&str>) -> Result<i32> {
+        let json = Page::with_kind("page_add_derived_view: options", kind, options)?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_page_add_derived_view)(self.handle.as_ptr(), parent, json.as_ptr()) };
+        self.counted(n, "page_add_derived_view")
+    }
+
+    /// A break of view `view` from `start` to `end` along `axis` (`"x"` or `"y"`), closed to a
+    /// `gap` of paper. Answers the break number. Refused as `page_add_view_break: ...`.
+    pub fn add_view_break(&mut self, view: i32, start: f64, end: f64, axis: &str, gap: f64) -> Result<i32> {
+        let json = c_text("page_add_view_break: axis", &format!("{{\"axis\":\"{axis}\",\"from\":{start:?},\"to\":{end:?},\"gap\":{gap:?}}}"))?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_page_add_view_break)(self.handle.as_ptr(), view, json.as_ptr()) };
+        self.counted(n, "page_add_view_break")
+    }
+
+    /// A dimension on view `view`: `kind` `"horizontal"`, `"vertical"`, `"linear"`, `"radius"`,
+    /// `"diameter"`, `"angular"`, `"auto"`, ...; `options` an object text of its options
+    /// (`"kind"` is added to it). Answers how many dimensions were added. Refused as
+    /// `page_add_dimension: ...`.
+    pub fn add_dimension(&mut self, view: i32, kind: &str, options: Option<&str>) -> Result<i32> {
+        let json = Page::with_kind("page_add_dimension: options", kind, options)?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_page_add_dimension)(self.handle.as_ptr(), view, json.as_ptr()) };
+        self.counted(n, "page_add_dimension")
+    }
+
+    /// The dimensions of `sketch`'s dimensional constraints on view `view` (`{"driven":true}`
+    /// adds the driven ones too). Answers how many were added. Refused as
+    /// `page_add_sketch_dimensions: ...`.
+    pub fn add_sketch_dimensions(&mut self, view: i32, sketch: &Sketch, options: Option<&str>) -> Result<i32> {
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("page_add_sketch_dimensions: options", o)).transpose()?;
+        let n = unsafe {
+            (self.api.cadaclysm_blacksmith_page_add_sketch_dimensions)(
+                self.handle.as_ptr(),
+                view,
+                sketch.raw(),
+                options.as_ref().map_or(ptr::null(), |o| o.as_ptr()),
+            )
+        };
+        self.counted(n, "page_add_sketch_dimensions")
+    }
+
+    /// A hole table for view `view`. Answers how many holes it lists. Refused as
+    /// `page_add_hole_table: ...`.
+    pub fn add_hole_table(&mut self, view: i32, options: Option<&str>) -> Result<i32> {
+        let options = options.filter(|o| !o.is_empty()).map(|o| c_text("page_add_hole_table: options", o)).transpose()?;
+        let n = unsafe {
+            (self.api.cadaclysm_blacksmith_page_add_hole_table)(self.handle.as_ptr(), view, options.as_ref().map_or(ptr::null(), |o| o.as_ptr()))
+        };
+        self.counted(n, "page_add_hole_table")
+    }
+
+    /// The page's views, dimensions and tables as JSON text.
+    pub fn info(&self) -> Result<String> {
+        self.owned(unsafe { (self.api.cadaclysm_blacksmith_page_info_json)(self.handle.as_ptr()) }, "page_info_json")
+    }
+
     /// How many entities the page holds.
     pub fn entity_count(&self) -> u32 {
         unsafe { (self.api.cadaclysm_blacksmith_page_entity_count)(self.handle.as_ptr()) }
@@ -10613,6 +15508,27 @@ impl Page {
     }
 }
 
+/// Owned bytes a call handed over, copied out and released with `bytes_free`; null is the
+/// failure `last_error` names.
+fn taken_bytes(api: &Api, raw: *mut u8, len: usize, what: &str) -> Result<Vec<u8>> {
+    if raw.is_null() {
+        return Err(fail(api, what));
+    }
+    let bytes = unsafe { std::slice::from_raw_parts(raw, len) }.to_vec();
+    unsafe { (api.cadaclysm_blacksmith_bytes_free)(raw, len) };
+    Ok(bytes)
+}
+
+/// `pages` as one PDF's bytes, a page each in order; each title block's `sheet` reads
+/// `n / count` unless its own fields set it. Refused as `pages_pdf: no pages` for none.
+pub fn pages_pdf(pages: &[&Page]) -> Result<Vec<u8>> {
+    let api = api()?;
+    let handles: Vec<*const sys::CadaclysmBlacksmithPage> = pages.iter().map(|p| p.handle.as_ptr() as *const _).collect();
+    let mut len = 0usize;
+    let raw = unsafe { (api.cadaclysm_blacksmith_pages_pdf)(handles.as_ptr(), handles.len(), &mut len) };
+    taken_bytes(api, raw, len, "pages_pdf")
+}
+
 /// A DXF file's closed loops as profiles: its lines, arcs, circles, ellipses, polylines and
 /// splines (blocks inserted) chained end to end within `tolerance` (`None`: the effective
 /// tolerance over the drawing's extents) into closed loops, holes nested in the loops around
@@ -10621,6 +15537,18 @@ pub fn dxf_profiles(text: &str, tolerance: Option<f64>) -> Result<Vec<Profile>> 
     let api = api()?;
     let words = c_text("dxf_profiles: the text", text)?;
     profile_list(api, unsafe { (api.cadaclysm_blacksmith_dxf_profiles)(words.as_ptr(), tolerance.unwrap_or(0.0)) }, "dxf_profiles")
+}
+
+/// An SVG file's closed shapes as profiles: its paths (lines, cubic and quadratic Beziers and
+/// elliptical arcs), rectangles (rounded too), circles, ellipses and polygons, each with its
+/// groups' transforms, every curve exact, y flipped so the drawing reads upright -- chained
+/// and nested as [`dxf_profiles`] does, in the file's user units. `tolerance` `None`: the
+/// effective tolerance over the drawing's extents. Refused for text with no `<svg>` element
+/// or a path or transform that cannot be read.
+pub fn svg_profiles(text: &str, tolerance: Option<f64>) -> Result<Vec<Profile>> {
+    let api = api()?;
+    let words = c_text("svg_profiles: the text", text)?;
+    profile_list(api, unsafe { (api.cadaclysm_blacksmith_svg_profiles)(words.as_ptr(), tolerance.unwrap_or(0.0)) }, "svg_profiles")
 }
 
 impl Profile {
@@ -10646,6 +15574,42 @@ impl Profile {
         } else {
             Err(fail(self.api, "profile_area_properties"))
         }
+    }
+
+    /// The medial axis of this closed region, holes allowed (OCCT's `BRepMAT2d`): the points inside
+    /// it with two or more nearest boundary points, as [`MedialBranch`]es between junctions and ends
+    /// -- a convex corner (radius 0), a junction, or the centre of a boundary arc curving round the
+    /// material. Every point lies on the axis to rounding, with its radius (its distance to the
+    /// boundary); each branch's spline is fitted to its points within `tolerance` (`None`: the
+    /// profile's effective tolerance). Refused (`profile_medial_axis: ...`) for a region whose loops
+    /// cross.
+    pub fn medial_axis(&self, tolerance: Option<f64>) -> Result<Vec<MedialBranch>> {
+        let api = self.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_profile_medial_axis)(self.raw(), tol_arg(tolerance)) };
+        if raw.is_null() {
+            return Err(fail(api, "profile_medial_axis"));
+        }
+        // Read every branch, then free the axis on every path out.
+        let axis = MedialAxisGuard { raw, api };
+        let count = unsafe { (api.cadaclysm_blacksmith_medial_axis_count)(axis.raw) };
+        let mut out = Vec::with_capacity(count as usize);
+        for i in 0..count {
+            let n = unsafe { (api.cadaclysm_blacksmith_medial_axis_branch_points)(axis.raw, i, ptr::null_mut(), 0) };
+            if n < 0 {
+                return Err(fail(api, "medial_axis_branch_points"));
+            }
+            let mut flat = vec![0.0f64; 3 * n as usize];
+            if unsafe { (api.cadaclysm_blacksmith_medial_axis_branch_points)(axis.raw, i, flat.as_mut_ptr(), n as u32) } != n {
+                return Err(fail(api, "medial_axis_branch_points"));
+            }
+            let mut error = 0.0f64;
+            let curve = Profile::wrap(api, unsafe { (api.cadaclysm_blacksmith_medial_axis_branch_curve)(axis.raw, i, &mut error) }, "medial_axis_branch_curve")?;
+            let points: Vec<[f64; 2]> = flat.chunks_exact(3).map(|p| [p[0], p[1]]).collect();
+            let radii: Vec<f64> = flat.chunks_exact(3).map(|p| p[2]).collect();
+            let closed = points.len() > 2 && points.first() == points.last();
+            out.push(MedialBranch { points, radii, curve, error, closed });
+        }
+        Ok(out)
     }
 
     /// The point `s` along the outer loop from its start, to a relative `accuracy` in
@@ -10775,6 +15739,12 @@ pub struct Solid {
     sheet_error: Option<f64>,
     /// What [`Solid::patch_report`] reads: written by `n_sided_patch`.
     patch_report: Option<PatchReport>,
+    /// What [`Solid::match_report`] reads: written by `loft_matched` / `network_surface_matched`.
+    match_report: Option<Vec<Continuity>>,
+    /// What [`Solid::fit_error`] reads: written by [`Morph::solid`].
+    fit_error: Option<f64>,
+    /// What [`Solid::converted`] reads: written by `convert_to_revolution`.
+    converted: u32,
 }
 
 // A solid owns its brep reference and its caches outright, so it may move to another
@@ -10799,7 +15769,7 @@ const NO_PROGRESS: sys::CadaclysmBlacksmithProgress = None;
 
 impl Solid {
     fn wrap(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithSolid, what: &str) -> Result<Solid> {
-        NonNull::new(raw).map(|handle| Solid { handle, api, inexact_trims: 0, sheet_error: None, patch_report: None }).ok_or_else(|| fail(api, what))
+        NonNull::new(raw).map(|handle| Solid { handle, api, inexact_trims: 0, sheet_error: None, patch_report: None, match_report: None, fit_error: None, converted: 0 }).ok_or_else(|| fail(api, what))
     }
 
     fn raw(&self) -> *const sys::CadaclysmBlacksmithSolid {
@@ -10915,6 +15885,15 @@ impl Solid {
         Solid::wrap(api, unsafe { (api.cadaclysm_blacksmith_sphere)(r) }, "sphere")
     }
 
+    /// An ellipsoid of semi-axes `rx`, `ry`, `rz` along x, y and z about the origin
+    /// (FeatureScript's `fEllipsoid`): the unit sphere stretched, exact, its one face a rational
+    /// NURBS (equal radii give the sphere itself). Refused (`ellipsoid: ...`) for a radius that is
+    /// not positive and finite.
+    pub fn ellipsoid(rx: f64, ry: f64, rz: f64) -> Result<Solid> {
+        let api = api()?;
+        Solid::wrap(api, unsafe { (api.cadaclysm_blacksmith_ellipsoid)(rx, ry, rz) }, "ellipsoid")
+    }
+
     pub fn torus(major: f64, minor: f64) -> Result<Solid> {
         let api = api()?;
         Solid::wrap(api, unsafe { (api.cadaclysm_blacksmith_torus)(major, minor) }, "torus")
@@ -10956,6 +15935,39 @@ impl Solid {
         let api = profile.api;
         let raw = unsafe { (api.cadaclysm_blacksmith_extrude_open_tapered)(profile.raw(), frame.v.as_ptr(), height, taper) };
         Solid::wrap(api, raw, "extrude_open_tapered")
+    }
+
+    /// The draft sheet of `profile` drawn on `frame` (OCCT's `BRepOffsetAPI_MakeDraft`): the curve,
+    /// open or closed, swept along the frame's `z` while leaning `angle` radians out of it to the
+    /// right of its walk (outward for a closed curve walked counter-clockwise; in, when negative) --
+    /// exact walls, a plane off a line and a cone off an arc, straight corners mitred. Without
+    /// `stop` the walls run `length` (back along `-z` when negative); with a closed `stop` body they
+    /// run along `z` (back when `length` is negative) until they enter it, and only the walls still
+    /// reaching back to the curve are kept. `tolerance` `None` is the inputs' effective tolerance.
+    /// Refused (`draft_sheet: ...`) for an angle of a right angle or more, a length of zero without
+    /// a stop, a draft that closes the curve, a stop body behind the curve's plane or never reached.
+    pub fn draft_sheet(profile: &Profile, frame: &Frame, angle: f64, length: f64, stop: Option<&Solid>, tolerance: Option<f64>) -> Result<Solid> {
+        let api = profile.api;
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_draft_sheet)(profile.raw(), frame.v.as_ptr(), angle, length, stop.map_or(ptr::null(), Solid::raw), tol_arg(tolerance))
+        };
+        Solid::wrap(api, raw, "draft_sheet")
+    }
+
+    /// `spine` (a closed profile on `frame`, holes allowed) evolved by `profile` (OCCT's
+    /// `BRepOffsetAPI_MakeEvolved`): `profile` is drawn in the spine's offset plane, its `x` the
+    /// distance out from the spine's boundary (negative inside) and its `y` the height along the
+    /// frame's `z`, its sides straight. Every side sweeps a band -- the spine offset to the side's
+    /// start ruled to the spine offset to its end. `closed` reads the profile as a closed region and
+    /// returns the closed solid; otherwise the bands come back as a shell. `join` mitres or rounds
+    /// the corners the offset pulls apart ([`EvolvedJoin`]). `tolerance` `None` is the inputs'
+    /// effective tolerance. Refused (`evolved: ...`) for a profile side that is not a line, an
+    /// offset along the profile that changes the spine's shape, round joins with the profile on
+    /// both sides of a spine with corners.
+    pub fn evolved(spine: &Profile, frame: &Frame, profile: &Profile, closed: bool, join: EvolvedJoin, tolerance: Option<f64>) -> Result<Solid> {
+        let api = spine.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_evolved)(spine.raw(), frame.v.as_ptr(), profile.raw(), closed, join.code(), tol_arg(tolerance)) };
+        Solid::wrap(api, raw, "evolved")
     }
 
     /// `extrude` between two planes instead of two heights -- each a [`Slant`], or a
@@ -11057,6 +16069,102 @@ impl Solid {
         Solid::wrap(api, unsafe { (api.cadaclysm_blacksmith_sweep)(profile.raw(), frame.v.as_ptr(), path.raw()) }, "sweep")
     }
 
+    /// `profile` on `frame` extruded as a CAD feature (Fusion's extents, SOLIDWORKS' end
+    /// conditions): each side of `spec` ends at a distance, through all, up to next, a face, a
+    /// body, a vertex or a plane; it may start off the profile or on a face, have thin walls, and
+    /// join, cut or intersect `target` in one call. Faces and bodies are read off `bound` (`None`:
+    /// the target). Ends on a plane (a distance, a vertex, a plane, a planar face's whole plane,
+    /// through all) are exact caps; a cylinder, sphere or torus face, a body or the next change
+    /// cut a long tool down by booleans, keeping the piece holding the start. `tolerance` `None`
+    /// is the inputs' effective tolerance. Refused (`extrude_feature: ...`) for an operation with
+    /// no target, an extent with no body to read, a face past the end, a plane holding the sweep,
+    /// a face on another surface, a bound never met, an open chain without thin walls.
+    pub fn extrude_feature(
+        profile: &Profile,
+        frame: &Frame,
+        spec: &FeatureSpec,
+        target: Option<&Solid>,
+        bound: Option<&Solid>,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        let api = profile.api;
+        let spec = spec.raw();
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_extrude_feature)(
+                profile.raw(),
+                frame.v.as_ptr(),
+                spec.as_ptr(),
+                target.map_or(ptr::null(), Solid::raw),
+                bound.map_or(ptr::null(), Solid::raw),
+                tol_arg(tolerance),
+            )
+        };
+        Solid::wrap(api, raw, "extrude_feature")
+    }
+
+    /// `profile` on `frame` revolved as a feature about the axis through the sketch points `a`
+    /// and `b` (as [`Solid::revolve_in_plane`]): side one turns right-handed about `b - a`, side
+    /// two the other way, distances angles in radians. Through all is a full turn; a vertex, or a
+    /// plane or planar face holding the axis, ends it at the exact angle; any other end is side
+    /// one's, side two then an angle or none. Offsets and start options are refused. Refused
+    /// (`revolve_feature: ...`) besides as [`Solid::extrude_feature`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn revolve_feature(
+        profile: &Profile,
+        frame: &Frame,
+        a: [f64; 2],
+        b: [f64; 2],
+        spec: &FeatureSpec,
+        target: Option<&Solid>,
+        bound: Option<&Solid>,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        let api = profile.api;
+        let axis = [a[0], a[1], b[0], b[1]];
+        let spec = spec.raw();
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_revolve_feature)(
+                profile.raw(),
+                frame.v.as_ptr(),
+                axis.as_ptr(),
+                spec.as_ptr(),
+                target.map_or(ptr::null(), Solid::raw),
+                bound.map_or(ptr::null(), Solid::raw),
+                tol_arg(tolerance),
+            )
+        };
+        Solid::wrap(api, raw, "revolve_feature")
+    }
+
+    /// `profile` on `frame` swept along `path` as a feature (as [`Solid::sweep`]): side one
+    /// [`BoundKind::None`] for the whole path, or up to a face, a body, the next change or a
+    /// plane along it -- OCCT's pipe feature up to a face; no second side, start option or
+    /// offset. Refused (`sweep_feature: ...`) besides as [`Solid::extrude_feature`].
+    pub fn sweep_feature(
+        profile: &Profile,
+        frame: &Frame,
+        path: &SweepPath,
+        spec: &FeatureSpec,
+        target: Option<&Solid>,
+        bound: Option<&Solid>,
+        tolerance: Option<f64>,
+    ) -> Result<Solid> {
+        let api = profile.api;
+        let spec = spec.raw();
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_sweep_feature)(
+                profile.raw(),
+                frame.v.as_ptr(),
+                path.raw(),
+                spec.as_ptr(),
+                target.map_or(ptr::null(), Solid::raw),
+                bound.map_or(ptr::null(), Solid::raw),
+                tol_arg(tolerance),
+            )
+        };
+        Solid::wrap(api, raw, "sweep_feature")
+    }
+
     /// `sweep` for a curve: one wall per segment per piece, no caps.
     pub fn sweep_open(profile: &Profile, frame: &Frame, path: &SweepPath) -> Result<Solid> {
         let api = profile.api;
@@ -11081,14 +16189,19 @@ impl Solid {
     // -- from files
 
     /// The body `node` draws, as a solid -- **sharing the reader's brep, not copying
-    /// it**. The scene can be dropped before the solid: the brep lives on.
+    /// it**. The scene can be dropped before the solid: the brep lives on. The file's PMI
+    /// items that annotate this node and no other come with it ([`Solid::pmi`]).
     ///
     /// `placed` puts it where the node's transform does (a moved copy unless that is the
     /// identity), which needs a scene opened in its native convention; `false` keeps the
     /// node's own frame. The reader and kernel libraries must be from one release.
     pub fn from_node(node: &Node<'_>, placed: bool) -> Result<Solid> {
         let what = format!("from_node: node {} ({})", node.index(), node.label());
-        let solid = from_brep(node, &what)?.ok_or_else(|| Error::new(no_brep(&what)))?;
+        let scene = node.scene();
+        let views = scene.pmi_views();
+        let first = if views.is_empty() { None } else { first_body(scene) };
+        let file = FilePmi { items: &scene.pmi(), views: &views, matrix: Some(node.transform()), first };
+        let solid = from_brep(node, &what, &file)?.ok_or_else(|| Error::new(no_brep(&what)))?;
         if !placed {
             return Ok(solid);
         }
@@ -11100,6 +16213,114 @@ impl Solid {
             ));
         }
         solid.placed(&transform, "from_node")
+    }
+
+    /// The solid the formulas' surface bounds (NX's body by equation), and the fit's
+    /// [`EquationSurfaceReport`]: the surface as [`NurbsSurface::from_equation`] fits it (the
+    /// same arguments); one closed both ways (a torus), or closed one way with poles at the
+    /// other's ends (a sphere), is the solid's whole boundary. An open surface is thickened by
+    /// `thickness` along its normal (`d/du x d/dv`; against it when negative). Its
+    /// [`fit_error`](Self::fit_error) is the report's `error`. Refused
+    /// (`solid_from_equation: ...`) as the surface is, and for an open surface with no thickness.
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_equation(
+        x: &str,
+        y: &str,
+        z: &str,
+        u: (f64, f64),
+        v: (f64, f64),
+        params: &[(&str, f64)],
+        options: &EquationSurfaceOptions,
+        frame: Option<&Frame>,
+        thickness: f64,
+    ) -> Result<(Solid, EquationSurfaceReport)> {
+        let what = "solid_from_equation";
+        let api = api()?;
+        let t = EquationSurfaceText::new(what, x, y, z, params, options)?;
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN];
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_solid_from_equation)(
+                t.x.as_ptr(),
+                t.y.as_ptr(),
+                t.z.as_ptr(),
+                t.u_var.as_ptr(),
+                t.v_var.as_ptr(),
+                u.0,
+                u.1,
+                v.0,
+                v.1,
+                c_opt(&t.params),
+                options.tolerance,
+                options.degree,
+                options.closed.0.map_or(-1, i32::from),
+                options.closed.1.map_or(-1, i32::from),
+                options.max_points,
+                frame.map_or(ptr::null(), |f| f.v.as_ptr()),
+                thickness,
+                r.as_mut_ptr(),
+            )
+        };
+        let mut solid = Solid::wrap(api, raw, what)?;
+        let report = EquationSurfaceReport::of(&r);
+        solid.fit_error = Some(report.error);
+        Ok((solid, report))
+    }
+
+    /// The solid between the height field `z = f(x, y)` over the rectangle and the plane
+    /// `z = base`: the field's surface ([`NurbsSurface::from_height`], the same arguments), four
+    /// walls and a floor. Refused (`solid_from_height: ...`) as the surface is, and where the
+    /// field reaches the base.
+    pub fn from_height(z: &str, x: (f64, f64), y: (f64, f64), params: &[(&str, f64)], options: &EquationSurfaceOptions, base: f64) -> Result<(Solid, EquationSurfaceReport)> {
+        let what = "solid_from_height";
+        let api = api()?;
+        let cz = c_text(&format!("{what}: z"), z)?;
+        let params = equation_params(what, &number_params(params))?;
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_EQUATION_SURFACE_REPORT_LEN];
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_solid_from_height)(cz.as_ptr(), x.0, x.1, y.0, y.1, c_opt(&params), options.tolerance, options.degree, options.max_points, base, r.as_mut_ptr())
+        };
+        let mut solid = Solid::wrap(api, raw, what)?;
+        let report = EquationSurfaceReport::of(&r);
+        solid.fit_error = Some(report.error);
+        Ok((solid, report))
+    }
+
+    /// The solid inside the implicit field `f(x, y, z) < 0` within `bounds`: the mesh
+    /// [`TriangleMesh::from_implicit`] makes (the same arguments), made a B-rep in `mode` as
+    /// [`from_mesh`](Self::from_mesh) does ([`FromMeshMode::Planes`] gives the box's flat cuts
+    /// one face each; Python's default is [`FromMeshMode::Faceted`]). Refused
+    /// (`solid_from_implicit: ...`) as the mesh is, and for a mesh that does not close.
+    pub fn from_implicit(f: &str, params: &[(&str, f64)], bounds: [f64; 6], voxel: f64, max_voxels: u32, mode: FromMeshMode) -> Result<(Solid, ImplicitReport)> {
+        let what = "solid_from_implicit";
+        let api = api()?;
+        let cf = c_text(&format!("{what}: f"), f)?;
+        let params = equation_params(what, &number_params(params))?;
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN];
+        let raw = unsafe { (api.cadaclysm_blacksmith_solid_from_implicit)(cf.as_ptr(), c_opt(&params), bounds.as_ptr(), voxel, max_voxels, mode as u32, r.as_mut_ptr()) };
+        Ok((Solid::wrap(api, raw, what)?, ImplicitReport::of(&r)))
+    }
+
+    /// This solid as a skin `wall` thick filled with `lattice`, one period every `cell`, its sheet
+    /// `thickness` thick -- all measured on the solid's exact signed distance -- meshed
+    /// watertight at `voxel` as [`TriangleMesh::from_implicit`] meshes (`max_voxels` 0: 256^3),
+    /// and an [`ImplicitReport`]. Refused (`triangle_mesh_lattice_infill: ...`) for an open
+    /// solid, a length that is not positive, or a grid over `max_voxels`.
+    pub fn lattice_infill_mesh(&self, wall: f64, cell: f64, thickness: f64, voxel: f64, lattice: Lattice, max_voxels: u32) -> Result<(TriangleMesh, ImplicitReport)> {
+        let what = "triangle_mesh_lattice_infill";
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN];
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_lattice_infill)(self.raw(), wall, lattice as u32, cell, thickness, voxel, max_voxels, r.as_mut_ptr()) };
+        Ok((TriangleMesh::adopt(self.api, raw, what)?, ImplicitReport::of(&r)))
+    }
+
+    /// [`lattice_infill_mesh`](Self::lattice_infill_mesh)'s mesh made a solid in `mode`, as
+    /// [`from_mesh`](Self::from_mesh) does (Python's default is [`FromMeshMode::Faceted`]).
+    /// Refused (`solid_lattice_infill: ...`) as the mesh is, and for a mesh that does not close.
+    #[allow(clippy::too_many_arguments)]
+    pub fn lattice_infill(&self, wall: f64, cell: f64, thickness: f64, voxel: f64, lattice: Lattice, max_voxels: u32, mode: FromMeshMode) -> Result<(Solid, ImplicitReport)> {
+        let what = "solid_lattice_infill";
+        let mut r = [0.0f64; sys::CADACLYSM_BLACKSMITH_IMPLICIT_REPORT_LEN];
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_solid_lattice_infill)(self.raw(), wall, lattice as u32, cell, thickness, voxel, max_voxels, mode as u32, r.as_mut_ptr()) };
+        Ok((self.next(raw, what)?, ImplicitReport::of(&r)))
     }
 
     /// A triangle mesh made a B-rep, and a [`FromMeshReport`] of what it became. `positions`
@@ -11178,7 +16399,8 @@ impl Solid {
 
     /// The body a CAD file holds, as a solid, read where it draws in the file's own
     /// units and axes: STEP, ACIS, Rhino, OCCT `.brep`, IGES, IFC or OpenSCAD. A file of several
-    /// bodies needs `body` (0-based, in drawing order) -- or [`Solid::open_all`].
+    /// bodies opens as their [`Solid::compound`] (each body one of its [`lumps`](Self::lumps));
+    /// `body` (0-based, in drawing order) picks one, [`Solid::open_all`] gives them apart.
     ///
     /// What such a solid can do is what its geometry allows: fillet and chamfer want
     /// line and circle edges, and every verb meshes its operands first, so its cost
@@ -11189,11 +16411,7 @@ impl Solid {
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         match body {
             None if solids.len() == 1 => Ok(solids.remove(0)),
-            None => Err(Error::new(format!(
-                "open: {name} holds {} bodies: pass a body (0 to {}), or use Solid::open_all",
-                solids.len(),
-                solids.len() - 1
-            ))),
+            None => Solid::compound(&solids.iter().collect::<Vec<_>>()),
             Some(body) if body < solids.len() => Ok(solids.swap_remove(body)),
             Some(body) => Err(Error::new(format!("open: {name} has no body {body}: it holds {}", solids.len()))),
         }
@@ -11205,10 +16423,13 @@ impl Solid {
         let path = path.as_ref();
         let scene = crate::open(path).map_err(|e| Error::new(format!("open: {e}")))?;
         let mut solids = Vec::new();
+        let (pmi, views) = (scene.pmi(), scene.pmi_views());
+        let first = if views.is_empty() { None } else { first_body(&scene) };
         for placement in scene.placements() {
             let node = placement.geometry();
             let what = format!("open: {}", node.label());
-            if let Some(solid) = from_brep(&node, &what)? {
+            let file = FilePmi { items: &pmi, views: &views, matrix: Some(placement.transform()), first };
+            if let Some(solid) = from_brep(&node, &what, &file)? {
                 solids.push(solid.placed(&placement.transform(), &what)?);
             }
         }
@@ -11223,8 +16444,10 @@ impl Solid {
     }
 
     /// `self` moved by a row-major placement: itself at the identity, a moved copy for
-    /// a rigid move (a mirror included), refused for a scale or shear, which a brep
-    /// cannot follow exactly.
+    /// a rigid move (a mirror included), and for a placement that scales or shears the
+    /// placement baked into the geometry ([`transform`](Self::transform), OCCT's
+    /// `BRepTools_PurgeLocations`): a uniform scale keeps every surface's kind, a
+    /// non-uniform one turns the curved surfaces into their exact NURBS.
     fn placed(self, m: &[[f64; 4]; 4], what: &str) -> Result<Solid> {
         if is_identity(m) {
             return Ok(self);
@@ -11234,7 +16457,8 @@ impl Solid {
             for j in 0..3 {
                 let expected = if i == j { 1.0 } else { 0.0 };
                 if (dot(column(i), column(j)) - expected).abs() > 1e-9 {
-                    return Err(Error::new(format!("{what}: the placement scales or shears, which a brep cannot follow")));
+                    let t = Transform::from_matrix(*m).map_err(|e| Error::new(format!("{what}: {e}")))?;
+                    return self.transform(&t).map_err(|e| Error::new(format!("{what}: {e}")));
                 }
             }
         }
@@ -11269,7 +16493,8 @@ impl Solid {
     /// face) gives a closed solid. `tolerance` `None` is the solid's effective tolerance. Refused
     /// for a face this solid has not, a distance that is 0, NaN or infinite, or an offset that
     /// folds over.
-    pub fn offset_face(&self, face: u32, distance: f64, tolerance: Option<f64>) -> Result<Solid> {
+    pub fn offset_face(&self, face: impl Into<FaceId>, distance: f64, tolerance: Option<f64>) -> Result<Solid> {
+        let face = face.into().resolve(self, "offset_face")?;
         self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_offset_face)(self.raw(), face, distance, tol_arg(tolerance)) }, "solid_offset_face")
     }
 
@@ -11316,6 +16541,48 @@ impl Solid {
         )
     }
 
+    /// This solid with edge `edge` (the index [`edge_rows`](Self::edge_rows) and [`fillet`](Self::fillet)
+    /// use) split at each of `fractions` of its length (Onshape's `opSplitEdges`), measured from
+    /// the start of its own range as [`edge_point_at_length`](Self::edge_point_at_length)
+    /// measures: one edge more per fraction, the pieces each an edge of their own (a line's or a
+    /// circle's too), every face as it was -- same surfaces, order, area, colours and attributes.
+    /// Where the edge already ran through a vertex its pieces there come apart too (a
+    /// primitive's rim is two half circles, so one fraction gives three arcs). The fractions may
+    /// come in any order; `tolerance` `None` is the solid's effective tolerance. Refused
+    /// (`split_edge: ...`) for an edge past the end, no fractions, a fraction not strictly
+    /// between 0 and 1 or given twice, and an edge whose uses carry no edge id to cut by.
+    pub fn split_edge(&self, edge: u32, fractions: &[f64], tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_split_edge)(self.raw(), edge, fractions.as_ptr(), fractions.len(), tol_arg(tolerance)) };
+        self.next(raw, "split_edge")
+    }
+
+    /// The isoclines of this body against the pull `direction` (normalised) at the draft angle
+    /// `angle` (radians, inside (-pi/2, pi/2)): the curves on its faces where the draft angle
+    /// `asin(n . d)` -- as [`draft_angle_at`](Self::draft_angle_at) reads it -- is `angle`
+    /// (Onshape's `opCreateIsocline`), trimmed to their faces, one [`Isocline`] each. Exact
+    /// circles and lines on spheres, cylinders and cones; a cubic fitted within `tolerance`
+    /// (`None`: the effective tolerance) elsewhere. `angle` 0 is the silhouette seen along
+    /// `direction`. A face leaning at `angle` all over (a plane) gives no curve. Refused
+    /// (`isoclines: ...`) for a direction zero or not finite and an angle outside (-pi/2, pi/2).
+    pub fn isoclines(&self, direction: [f64; 3], angle: f64, tolerance: Option<f64>) -> Result<Vec<Isocline>> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_isoclines)(self.raw(), direction.as_ptr(), angle, tol_arg(tolerance)) };
+        Ok(curve_list_of(self.api, raw, "isoclines")?
+            .into_iter()
+            .map(|c| Isocline { curve: c.curve, face: c.plane, closed: c.closed, exact: c.exact, error: c.error })
+            .collect())
+    }
+
+    /// This solid with its faces split along its [`isoclines`](Self::isoclines) against
+    /// `direction` at `angle` (radians; Onshape's `opSplitByIsocline`): every face a curve
+    /// crosses cut into the part leaning more than `angle` and the part leaning less, still one
+    /// closed body. Colours, ids and attributes as [`split_faces`](Self::split_faces). Refused
+    /// (`split_along_isocline: ...`) as [`isoclines`](Self::isoclines) is, and for isoclines
+    /// crossing no face.
+    pub fn split_along_isocline(&self, direction: [f64; 3], angle: f64, tolerance: Option<f64>) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_split_along_isocline)(self.raw(), direction.as_ptr(), angle, tol_arg(tolerance)) };
+        self.next(raw, "split_along_isocline")
+    }
+
     /// This solid with face `face` untrimmed (Fusion's `UntrimFeatures`, Rhino's `RemoveHoles`
     /// and `Untrim`): [`Untrim::Holes`] takes every hole away (a neighbour that shared one of its
     /// edges keeps it as a free edge, so a bored solid becomes an open sheet), [`Untrim::Outer`]
@@ -11344,7 +16611,7 @@ impl Solid {
         self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_unstitch)(self.raw(), at, faces.len(), together) }, "unstitch")?.lumps()
     }
 
-    /// A sheet of ruled faces, one off each of `edges` (indices into [`edges`](Self::edges);
+    /// A sheet of ruled faces, one off each of `edges` (indices into [`edge_rows`](Self::edge_rows);
     /// Fusion's `RuledSurfaceFeatures` from edges): each face runs from the edge `distance` along
     /// its `ruling`, turned by `angle` radians about the edge -- a positive angle tilts a tangent
     /// ruling towards the face's outward normal and a normal ruling back over the face. A negative
@@ -11392,9 +16659,497 @@ impl Solid {
         self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_merge_surfaces)(self.raw(), other.raw(), tol_arg(tolerance)) }, "merge_surfaces")
     }
 
+    /// This solid with its faces divided along their own isolines, still one closed body with
+    /// more faces (OCCT's `ShapeUpgrade_ShapeDivide*`): [`Divide::Closed`] cuts every face that
+    /// goes all the way round its surface into pieces along each direction it closes -- a
+    /// cylinder's wall in halves, a torus in quarters; [`Divide::Angle`] cuts every face of a
+    /// cylinder, cone, sphere, torus or surface of revolution turning further than the angle
+    /// round its axis into equal turns; [`Divide::Area`] cuts every face larger than the area
+    /// into a grid of pieces no larger, as square as the face allows; [`Divide::Continuity`]
+    /// cuts every face whose surface is only C0 inside it at those knots, so each piece is C1.
+    /// Every cut is the surface's exact isoline, and an edge a cut ends on is split on both its
+    /// faces. A face whose cuts would run into a pole (a sphere's meridians, a cone's rulings to
+    /// its apex) is left whole; a body with nothing to divide comes back as it was. Each piece
+    /// keeps its face's colour and attributes; the first keeps its id, the others get new ids
+    /// whose origin is the face. `tolerance` `None` is the solid's effective tolerance. Refused
+    /// for a figure out of range or a body that is not a manifold.
+    pub fn divide_faces(&self, how: Divide, tolerance: Option<f64>) -> Result<Solid> {
+        let (how, figure) = how.code();
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_divide_faces)(self.raw(), how, figure, tol_arg(tolerance)) }, "divide_faces")
+    }
+
+    /// This solid with every NURBS face and edge curve outside the caps refitted within them
+    /// (OCCT's `ShapeCustom_BSplineRestriction`), and a [`RestrictReport`]: a degree no higher
+    /// than `max_degree`, no more than `max_segments` spans either way (`None`: no cap on
+    /// either), and `continuity` (0 C0, 1 C1, 2 C2) at every interior knot -- what a writer to a
+    /// format with limits needs. Each refit keeps its domain, so every trim still reads its face,
+    /// and lies within `tolerance` of the old geometry (`None`: `1e-4` of the body's diagonal);
+    /// one that no fit within the caps brings within it is left and counted as `refused`.
+    /// Analytic and swept faces have no degree: convert them first
+    /// ([`convert_to_nurbs`](Self::convert_to_nurbs)). Colours and name kept. Refused for a
+    /// continuity past 2 or a degree cap not above it.
+    pub fn restrict_bsplines(&self, max_degree: Option<u32>, max_segments: Option<u32>, continuity: u32, tolerance: Option<f64>) -> Result<(Solid, RestrictReport)> {
+        let mut report = [0.0f64; sys::CADACLYSM_BLACKSMITH_RESTRICT_REPORT];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_solid_restrict_bsplines)(
+                self.raw(),
+                max_degree.unwrap_or(0),
+                max_segments.unwrap_or(0),
+                continuity,
+                tol_arg(tolerance),
+                report.as_mut_ptr(),
+            )
+        };
+        let solid = self.next(raw, "restrict_bsplines")?;
+        let report = RestrictReport {
+            tolerance: report[0],
+            surfaces: report[1] as u32,
+            curves: report[2] as u32,
+            max_deviation: report[3],
+            refused: report[4] as u32,
+        };
+        Ok((solid, report))
+    }
+
+    /// This solid with every cylinder, cone, sphere and torus rewritten as the exact surface of
+    /// revolution it is (OCCT's `ShapeCustom_ConvertToRevolution`): a line or an arc spun about
+    /// the axis, with the same parameters, so no trim changes. Colours and name kept; the
+    /// result's [`converted`](Self::converted) says how many surfaces were.
+    /// [`recognize`](Self::recognize) takes them back (`ShapeCustom_SweptToElementary`).
+    pub fn convert_to_revolution(&self) -> Result<Solid> {
+        let mut n = 0u32;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_solid_convert_to_revolution)(self.raw(), &mut n) };
+        let mut out = self.next(raw, "convert_to_revolution")?;
+        out.converted = n;
+        Ok(out)
+    }
+
+    /// On a solid from [`convert_to_revolution`](Self::convert_to_revolution), how many surfaces
+    /// that call converted; 0 on every other solid.
+    pub fn converted(&self) -> u32 {
+        self.converted
+    }
+
+    /// This solid through a healing pipeline (OCCT's `ShapeProcess`), and the report as JSON
+    /// text: a list, one object a step, each with `op`, `name` where given, `changed` (what the
+    /// step changed) and the operator's own figures. `steps` is JSON: a list of steps, or
+    /// `{"name": ..., "steps": [...]}`; a step is `{"op": ..., "name"?: ..., parameters}` with
+    /// `op` one of `"sew"` (`tolerance`, `vertex`), `"heal"` (`tolerance`, `edges`, `faces`,
+    /// `holes`), `"recognize"` (`tolerance`), `"convert_to_nurbs"` (`level`: `"procedural"`,
+    /// `"analytic"`, `"all"`), `"convert_to_revolution"` and `"restrict_bsplines"`
+    /// (`max_degree`, `max_segments`, `continuity`, `tolerance`), run in order. Refused, naming
+    /// the step, for JSON that does not parse, an unknown operator or parameter, a value of the
+    /// wrong kind, or a step that refuses.
+    pub fn process(&self, steps: &str) -> Result<(Solid, String)> {
+        let steps = c_text("steps", steps)?;
+        let mut report: *mut c_char = ptr::null_mut();
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_solid_process)(self.raw(), steps.as_ptr(), &mut report) };
+        let text = if report.is_null() {
+            String::new()
+        } else {
+            let text = unsafe { text(report) };
+            unsafe { (self.api.cadaclysm_blacksmith_string_free)(report) };
+            text
+        };
+        Ok((self.next(raw, "process")?, text))
+    }
+
+    /// This solid placed by `t` made rigid (OCCT's `BRepTools_PurgeLocations`): the part of `t`
+    /// that scales, shears or mirrors baked into the returned solid, and the proper rigid rest
+    /// of `t` (a rotation with no reflection, and the translation) -- placing the result by it
+    /// is placing this solid by `t`. A uniform scale or a mirror keeps every surface's kind; a
+    /// non-uniform scale or a shear turns the curved ones into their exact NURBS, and the
+    /// result's [`inexact_trims`](Self::inexact_trims) counts the trims that lost (as
+    /// [`transform`](Self::transform)'s). A rigid right-handed `t` comes back as itself.
+    /// Refused for a singular `t`.
+    pub fn purge_placement(&self, t: &Transform) -> Result<(Solid, Transform)> {
+        let mut rigid = [0.0f64; 16];
+        let mut lost = 0u32;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_solid_purge_placement)(self.raw(), t.rows.as_ptr(), rigid.as_mut_ptr(), &mut lost) };
+        let mut out = self.next(raw, "purge_placement")?;
+        out.inexact_trims = lost;
+        Ok((out, Transform::from_rows(&rigid)?))
+    }
+
+    /// This solid with its small solids healed away (OCCT's `ShapeFix_FixSmallSolid`): each
+    /// closed lump -- an edge-connected run of faces -- with less volume than `volume`, or
+    /// narrower than `width` (twice its volume over its area: a slab's thickness), removed or
+    /// merged as `mode` says. A merge is the exact union with the solid, not small itself, whose
+    /// boundary comes within `tolerance` of it (the nearest, then the largest), and must come
+    /// out one closed solid. An open sheet is never small. At least one of `volume` and `width`
+    /// must be given. Returns the healed solid and how many small solids were removed, merged
+    /// and kept; kept faces keep their colours, ids and attributes. `tolerance` `None` is the
+    /// solid's effective tolerance. Refused for no threshold or a body whose every solid is
+    /// small.
+    pub fn heal_small_solids(&self, volume: Option<f64>, width: Option<f64>, mode: SmallSolidMode, tolerance: Option<f64>) -> Result<SmallSolidsHealed> {
+        let mut counts = [0u32; 3];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_solid_heal_small_solids)(
+                self.raw(),
+                volume.unwrap_or(f64::NAN),
+                width.unwrap_or(f64::NAN),
+                mode.code(),
+                tol_arg(tolerance),
+                counts.as_mut_ptr(),
+            )
+        };
+        let solid = self.next(raw, "heal_small_solids")?;
+        Ok(SmallSolidsHealed { solid, removed: counts[0], merged: counts[1], kept: counts[2] })
+    }
+
+    /// This solid rebuilt with the sub-shapes `r` names replaced or removed, every face that uses
+    /// one rebuilt with it so the shared topology stays one (OCCT's `BRepTools_ReShape`). A
+    /// removed face leaves its edges open on its neighbours; a replacing sheet's rim edges
+    /// running where the face's edges ran become them. A removed edge joins the two faces either
+    /// side of it into one -- only faces on one surface (a split put back); a replaced edge takes
+    /// its curve on every face, between its two vertices. A removed vertex joins the two edges at
+    /// it into one -- only edges on one curve; a moved vertex takes every edge ending at it with
+    /// it, refused off any of its faces. Vertices go first, then edges, then faces. A kept face
+    /// keeps its colour, id and attributes; a sheet's faces and a joined face take the face they
+    /// replace. `tolerance` `None` is the solid's effective tolerance. Refused for nothing asked,
+    /// an index out of range, a sub-shape named twice, an edge changed whose vertex changes too,
+    /// and each refusal above.
+    pub fn reshape(&self, r: &Reshape<'_>, tolerance: Option<f64>) -> Result<Solid> {
+        let (faces, sheets): (Vec<u32>, Vec<*const sys::CadaclysmBlacksmithSolid>) = r.replace_faces.iter().map(|&(f, s)| (f, s.raw())).unzip();
+        let (edges, curves): (Vec<u32>, Vec<*const sys::CadaclysmBlacksmithNurbsCurve>) = r.replace_edges.iter().map(|&(e, c)| (e, c.raw())).unzip();
+        let vertices: Vec<u32> = r.replace_vertices.iter().map(|&(v, _)| v).collect();
+        let points: Vec<f64> = r.replace_vertices.iter().flat_map(|&(_, p)| p).collect();
+        // C takes NULL with a zero count.
+        fn at<T>(xs: &[T]) -> *const T {
+            if xs.is_empty() { ptr::null() } else { xs.as_ptr() }
+        }
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_solid_reshape)(
+                self.raw(),
+                at(r.remove_faces),
+                r.remove_faces.len(),
+                at(&faces),
+                at(&sheets),
+                sheets.len(),
+                at(r.remove_edges),
+                r.remove_edges.len(),
+                at(&edges),
+                at(&curves),
+                curves.len(),
+                at(r.remove_vertices),
+                r.remove_vertices.len(),
+                at(&vertices),
+                at(&points),
+                vertices.len(),
+                tol_arg(tolerance),
+            )
+        };
+        self.next(raw, "reshape")
+    }
+
+    /// This solid with the faces at `faces` replaced by face `target_face` of `target` -- its
+    /// surface, trimmed to fit (Fusion's `ReplaceFaceFeatures`). The faces go; every face beside
+    /// them is grown or cut back on its own surface until it meets the target's surface -- the
+    /// edge it shared with them becomes the exact curve the two surfaces meet on, and each
+    /// straight edge running up to it is carried along its line -- and the target's surface,
+    /// trimmed by those new edges, closes the solid, facing the way the replaced faces faced. A
+    /// box's top replaced by a slanted plane is the box cut (or grown) to the plane; by a sphere,
+    /// a domed box. A NURBS face beside them too small to reach the target is grown past its side
+    /// first. The new face is the last face of the result and takes the first replaced face's
+    /// colour, id and attributes; the others keep theirs, in their order. `tolerance` `None` is
+    /// the bodies' effective tolerance. Refused for no faces or one this solid has not, a solid
+    /// that is not closed, a target face the target has not, an edge to carry that is not
+    /// straight, an edge the target cuts back past its far end, a target the faces beside never
+    /// reach or meet in no curve, a target cutting through any other edge of the solid, and a
+    /// result that does not close.
+    pub fn replace_faces(&self, faces: &[u32], target: &Solid, target_face: u32, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(
+            unsafe {
+                (self.api.cadaclysm_blacksmith_solid_replace_faces)(self.raw(), faces.as_ptr(), faces.len(), target.raw(), target_face, tol_arg(tolerance))
+            },
+            "replace_faces",
+        )
+    }
+
+    /// This body with `faces` taken away and the gap they leave dealt with as `mode` says: `Heal`
+    /// grows the faces round the gap on their own surfaces until they close it (a boss, a pocket,
+    /// a hole taken off, a round or a chamfer taken back), each new edge the exact curve the
+    /// faces meet on; `Patch` fills each ring of edges round the gap with a flat face of its own;
+    /// `Open` leaves the gap open, a sheet. The faces left keep their order, colour, id and
+    /// attributes; a patch comes after them with the first deleted face's. `tolerance` `None` is
+    /// the body's effective tolerance. Refused for no faces or one the body has not, every face,
+    /// a body that is not closed (to heal or patch), and a gap the faces round it cannot close.
+    pub fn delete_faces(&self, faces: &[u32], mode: DeleteMode, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_delete_faces)(self.raw(), faces.as_ptr(), faces.len(), mode.code(), tol_arg(tolerance)) },
+            "delete_faces",
+        )
+    }
+
+    /// This body with `faces` carried through the rigid map `t` (a rotation and a translation)
+    /// and the faces round them following -- each grown or cut back on its own surface, its edges
+    /// made again as the exact curves they now meet on: a hole moved across its face, a boss slid
+    /// or turned, a wall leaned. A free-form face moves with its control points. Every face keeps
+    /// its index, colour, id and attributes. `tolerance` `None` is the body's effective
+    /// tolerance. Refused for no faces or one the body has not, a map that is not rigid, faces
+    /// round them that do not meet the moved ones, and a move too large for the edges to follow.
+    pub fn move_faces(&self, faces: &[u32], t: &Transform, tolerance: Option<f64>) -> Result<Solid> {
+        let rows = t.rows();
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_move_faces)(self.raw(), faces.as_ptr(), faces.len(), rows.as_ptr(), tol_arg(tolerance)) },
+            "move_faces",
+        )
+    }
+
+    /// This body with each of `faces` moved `distance` out along its own normal (in where
+    /// negative) and the faces round them following: a plane slid, a cylinder's, cone's, sphere's
+    /// or torus's radius changed about the same axis, a free-form face offset within the
+    /// tolerance. Unlike [`offset`](Self::offset), only these faces move. Every face keeps its
+    /// index, colour, id and attributes. Refused for no faces or one the body has not, a distance
+    /// zero or not finite, a surface that cannot be offset that far, and as
+    /// [`move_faces`](Self::move_faces).
+    pub fn offset_faces(&self, faces: &[u32], distance: f64, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_offset_faces)(self.raw(), faces.as_ptr(), faces.len(), distance, tol_arg(tolerance)) },
+            "offset_faces",
+        )
+    }
+
+    /// This body with the round faces among `faces` (cylinders, cones, spheres, tori) given
+    /// `radius` about the same axis and the faces round them following. Every face keeps its
+    /// index, colour, id and attributes. Refused for no faces or one the body has not, a radius
+    /// not positive and finite, a face that is not round, and as [`move_faces`](Self::move_faces).
+    pub fn resize_faces(&self, faces: &[u32], radius: f64, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_resize_faces)(self.raw(), faces.as_ptr(), faces.len(), radius, tol_arg(tolerance)) },
+            "resize_faces",
+        )
+    }
+
+    /// The holes, rounds, chamfers, bosses and pockets of this body among `kinds` (empty for all)
+    /// no larger than `max_size` (0 for any size). A face belongs to one feature at most. Holes,
+    /// bosses and pockets come first, then rounds and chamfers by face. Refused for a size
+    /// negative or not finite.
+    pub fn detect_features(&self, kinds: &[FeatureKind], max_size: f64) -> Result<Vec<DetectedFeature>> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_face_count)(self.raw()) } as usize;
+        let mut per_face = vec![0u32; n.max(1)];
+        let mut kinds_out = vec![0u32; n.max(1)];
+        let mut sizes = vec![0.0f64; n.max(1)];
+        let count = unsafe {
+            (self.api.cadaclysm_blacksmith_solid_detect_features)(
+                self.raw(),
+                FeatureKind::mask(kinds),
+                max_size,
+                per_face.as_mut_ptr(),
+                kinds_out.as_mut_ptr(),
+                sizes.as_mut_ptr(),
+            )
+        };
+        if count < 0 {
+            return Err(fail(self.api, "detect_features"));
+        }
+        let mut found: Vec<DetectedFeature> = (0..count as usize)
+            .map(|k| {
+                Ok(DetectedFeature {
+                    kind: FeatureKind::from_bit(kinds_out[k]).ok_or_else(|| Error::new(format!("detect_features: unknown feature kind {}", kinds_out[k])))?,
+                    faces: Vec::new(),
+                    size: sizes[k],
+                })
+            })
+            .collect::<Result<_>>()?;
+        for (face, &k) in per_face[..n].iter().enumerate() {
+            if k != u32::MAX {
+                found[k as usize].faces.push(face as u32);
+            }
+        }
+        Ok(found)
+    }
+
+    /// This body with the features [`detect_features`](Self::detect_features)`(kinds, max_size)`
+    /// finds deleted and healed: all in one edit where they heal together, else one at a time,
+    /// each that does not heal left. A body with none comes back as it is. The faces left keep
+    /// their colour, id and attributes. Refused as `detect_features`.
+    pub fn remove_features(&self, kinds: &[FeatureKind], max_size: f64, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_remove_features)(self.raw(), FeatureKind::mask(kinds), max_size, tol_arg(tolerance)) },
+            "remove_features",
+        )
+    }
+
+    /// This body with the feature `faces` make -- a boss, a rib, a pocket, a hole: faces whose
+    /// border with the rest is one or more flat rings -- copied through each of `transforms`
+    /// (rotations, translations or reflections): closed by flat patches into a tool, each copy
+    /// joined on (a boss) or cut away (a pocket, a hole). The original stays. Refused for no
+    /// faces or one the body has not, faces that do not close into a feature, no transforms, a
+    /// map that stretches or shears, and the boolean's own refusals.
+    pub fn pattern_faces(&self, faces: &[u32], transforms: &[Transform], tolerance: Option<f64>) -> Result<Solid> {
+        let flat = flat_transforms(transforms);
+        self.next(
+            unsafe {
+                (self.api.cadaclysm_blacksmith_solid_pattern_faces)(self.raw(), faces.as_ptr(), faces.len(), flat.as_ptr(), transforms.len(), tol_arg(tolerance))
+            },
+            "pattern_faces",
+        )
+    }
+
+    /// This body with faces `face_a` and `face_b` extended -- or cut back -- until they meet
+    /// (Rhino's `Brep.ExtendBrepFacesToConnect`): on each, the free edge nearest the other face's
+    /// surface is moved onto that surface, the straight edges beside it carried along their lines
+    /// to it, the edge itself the exact curve the two surfaces meet on; where the two new edges
+    /// have the same ends the faces share one edge there, joined. Every face keeps its index,
+    /// colour, id and attributes. `tolerance` `None` is the body's effective tolerance. Refused
+    /// for a face the body has not, the same face twice, a face with no free edge, an edge beside
+    /// the moved one that another face shares or that is not straight, an edge cut back past its
+    /// far end, and surfaces that meet in no curve through the moved corners.
+    pub fn extend_faces_to_connect(&self, face_a: u32, face_b: u32, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_extend_faces_to_connect)(self.raw(), face_a, face_b, tol_arg(tolerance)) },
+            "extend_faces_to_connect",
+        )
+    }
+
+    /// This body with a dome `height` high on planar face `face` (SOLIDWORKS' `InsertDome`). The
+    /// face's outer loop gives a centre (its area centroid) and a reach (its furthest point from the
+    /// centre); [`DomeShape::Spherical`] is the sphere through that furthest point whose top stands
+    /// `height` above the centre, [`DomeShape::Elliptical`] the half ellipsoid of revolution with the
+    /// reach across and `height` up -- both exact. On a disc the cap's rim is the face's edge; on any
+    /// other face the cap is cut back to the face's prism, rising straight from its edges. `inward`
+    /// cuts the same cap into the body (a dish) instead of joining it. `tolerance` `None` is the
+    /// body's effective tolerance. Refused for a height not positive or a face that is not planar.
+    pub fn dome(&self, face: u32, height: f64, shape: DomeShape, inward: bool, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_dome)(self.raw(), face, height, shape.code(), inward, tol_arg(tolerance)) }, "dome")
+    }
+
+    /// `tool` (a closed solid) copied over planar face `face` on a grid, as many copies as fit, and
+    /// applied by `op` -- SOLIDWORKS' fill pattern -- and a [`FillReport`]. The grid
+    /// ([`FillOptions`]) lies in the face's plane through its origin, its first axis the face frame's
+    /// x turned by its angle about the outward normal; rows `spacing` apart. The tool as given is the
+    /// copy at the origin, the others it moved; a copy is kept when the circle round it seen along
+    /// the normal lies inside the face the margin clear of every edge. Refused for a face that is not
+    /// planar, a spacing not positive, or no copy that fits.
+    pub fn fill_pattern(&self, face: u32, tool: &Solid, op: FeatureOp, spacing: f64, options: &FillOptions) -> Result<(Solid, FillReport)> {
+        let mut counts = [0u32; 4];
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_fill_pattern)(
+                self.raw(),
+                face,
+                tool.raw(),
+                op.code(),
+                options.layout.code(),
+                spacing,
+                options.margin,
+                options.angle,
+                opt_ptr(&options.origin),
+                tol_arg(options.tolerance),
+                counts.as_mut_ptr(),
+            )
+        };
+        let solid = self.next(raw, "fill_pattern")?;
+        Ok((solid, FillReport { instances: counts[0], skipped: counts[1], booleans: counts[2], missed: counts[3] }))
+    }
+
+    /// The solid on `point`'s side of face `face`'s whole surface, for a boolean with `reach`
+    /// (OCCT's `BRepPrimAPI_MakeHalfSpace`). Bounded, not infinite: a finite solid covering `reach`
+    /// with room to spare, so cutting, joining or intersecting `reach` with it is what the infinite
+    /// half-space would give. A plane gives a box standing on it; a cylinder, sphere or torus their
+    /// inside, or a box round `reach` less it outside. Refused for a cone, a surface of revolution
+    /// or a NURBS face, or a point on the surface.
+    pub fn half_space(&self, face: u32, point: [f64; 3], reach: &Solid, tolerance: Option<f64>) -> Result<Solid> {
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_half_space)(self.raw(), face, point.as_ptr(), reach.raw(), tol_arg(tolerance)) }, "half_space")
+    }
+
+    /// This body's faces sampled as points (OCCT's `BRepLib_PointCloudShape`): `count` points, or
+    /// `density` points per unit area, spread evenly by area, each on its face's exact surface with
+    /// the face's outward unit normal. The same body, count, tolerance and `seed` give the same
+    /// points everywhere. Refused for neither or both of `count` and `density`, a count of 0, a
+    /// density not positive or more than 10 000 000 points.
+    pub fn point_cloud(&self, count: Option<u32>, density: Option<f64>, seed: u64, tolerance: Option<f64>) -> Result<Vec<CloudPoint>> {
+        let what = "point_cloud";
+        let (n, d) = match (count, density) {
+            (Some(0), None) => return Err(Error::new(format!("{what}: a count of 0 points"))),
+            (Some(n), None) => (n, f64::NAN),
+            (None, Some(d)) => (0, d),
+            _ => return Err(Error::new(format!("{what}: give a count or a density, not both or neither"))),
+        };
+        let size = unsafe { (self.api.cadaclysm_blacksmith_solid_point_cloud)(self.raw(), n, d, seed, tol_arg(tolerance), ptr::null_mut()) };
+        if size == 0 {
+            return Err(fail(self.api, what));
+        }
+        let mut flat = vec![0.0f64; 7 * size as usize];
+        if unsafe { (self.api.cadaclysm_blacksmith_solid_point_cloud)(self.raw(), n, d, seed, tol_arg(tolerance), flat.as_mut_ptr()) } != size {
+            return Err(fail(self.api, what));
+        }
+        Ok(flat
+            .chunks_exact(7)
+            .map(|p| CloudPoint { point: [p[0], p[1], p[2]], normal: [p[3], p[4], p[5]], face: p[6] as u32 })
+            .collect())
+    }
+
+    /// How far each edge's exact 3D curve strays from each face it bounds (OCCT's
+    /// `BRepLib_CheckCurveOnSurface`), one [`EdgeDeviation`] an edge and face: the lifted pcurve's
+    /// distance from the curve where the edge has a pcurve, else the curve's distance from the
+    /// face's surface; the worst, refined, and where along the curve it is.
+    pub fn edge_deviations(&self) -> Result<Vec<EdgeDeviation>> {
+        let what = "edge_deviations";
+        let n = unsafe { (self.api.cadaclysm_blacksmith_solid_edge_deviations)(self.raw(), ptr::null_mut()) };
+        if n == 0 {
+            return if failed(self.api) { Err(fail(self.api, what)) } else { Ok(Vec::new()) };
+        }
+        let mut flat = vec![0.0f64; 5 * n as usize];
+        if unsafe { (self.api.cadaclysm_blacksmith_solid_edge_deviations)(self.raw(), flat.as_mut_ptr()) } != n {
+            return Err(fail(self.api, what));
+        }
+        Ok(flat
+            .chunks_exact(5)
+            .map(|r| EdgeDeviation { edge: r[0] as u32, face: r[1] as u32, deviation: r[2], parameter: r[3], pcurve_parameter: r[4] })
+            .collect())
+    }
+
+    /// The mid-surface of this thin body (SOLIDWORKS' mid-surface): the sheet halfway between its
+    /// paired opposite faces, as a [`MidSurface`] with each patch's thickness. Two faces pair where
+    /// one is an offset of the other laid behind it across the material (parallel planes; coaxial
+    /// cylinders, cones, spheres and tori; free forms by sampling), each the other's nearest.
+    /// Paired faces are grouped by thickness and one side of each group offset half its thickness
+    /// inward as one sheet; a face with no partner is a side where it lies within a wall's
+    /// thickness of one, else it is reported in `unmatched`. `max_thickness` bounds how far apart
+    /// two paired faces may lie (`None`: a quarter of the body's diagonal). Refused
+    /// (`mid_surface: ...`) where no two faces pair.
+    pub fn mid_surface(&self, max_thickness: Option<f64>, tolerance: Option<f64>) -> Result<MidSurface> {
+        let mx = max_thickness.unwrap_or(f64::NAN);
+        let tol = tol_arg(tolerance);
+        let sheet = self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_mid_surface)(self.raw(), mx, tol) }, "mid_surface")?;
+        let what = "mid_surface_patches";
+        let n = unsafe { (self.api.cadaclysm_blacksmith_solid_mid_surface_patches)(self.raw(), mx, tol, ptr::null_mut()) };
+        if n == 0 {
+            return Err(fail(self.api, what));
+        }
+        let mut flat = vec![0.0f64; 5 * n as usize];
+        if unsafe { (self.api.cadaclysm_blacksmith_solid_mid_surface_patches)(self.raw(), mx, tol, flat.as_mut_ptr()) } != n {
+            return Err(fail(self.api, what));
+        }
+        let (mut patches, mut unmatched) = (Vec::new(), Vec::new());
+        for r in flat.chunks_exact(5) {
+            if r[0] >= 0.0 {
+                patches.push(MidPatch { face: r[0] as u32, source: r[1] as u32, partner: r[2] as u32, thickness: r[3], area: r[4] });
+            } else {
+                unmatched.push(r[1] as u32);
+            }
+        }
+        Ok(MidSurface { sheet, patches, unmatched })
+    }
+
+    /// The spine of this pipe-like body from planar face `start` to planar face `end` (OCCT's
+    /// `BRepOffsetAPI_MiddlePath`): a cubic B-spline through the centroids of sections cut square
+    /// to it, marched from the start face. A prism's is the straight line between its end faces'
+    /// centroids, a tube's its bore's centre line. The curve's
+    /// [`fit_error`](NurbsCurve::fit_error) is the largest distance from it to a section centroid
+    /// between the marched ones. Refused (`middle_path: ...`) for a face missing or not a plane,
+    /// one face given twice, or a march that does not reach the end face.
+    pub fn middle_path(&self, start: u32, end: u32, tolerance: Option<f64>) -> Result<NurbsCurve> {
+        let mut error = 0.0;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_solid_middle_path)(self.raw(), start, end, tol_arg(tolerance), &mut error) };
+        NurbsCurve::fitted(self.api, raw, error, "middle_path")
+    }
+
     /// This solid without the faces at `faces`: the rest keep their order, so an index
     /// into the result is this one's with the dropped ones closed up.
-    pub fn drop_faces(&self, faces: &[u32]) -> Result<Solid> {
+    pub fn drop_faces(&self, faces: impl Into<FaceIds>) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "drop_faces")?;
         self.next(unsafe { (self.api.cadaclysm_blacksmith_drop_faces)(self.raw(), faces.as_ptr(), faces.len()) }, "drop_faces")
     }
 
@@ -11705,8 +17460,9 @@ impl Solid {
         result
     }
 
-    /// Round `edges` (indices from [`Solid::edges`]) to `radius`.
-    pub fn fillet(&self, edges: &[u32], radius: f64, tolerance: f64) -> Result<Solid> {
+    /// Round `edges` (indices from [`Solid::edge_rows`]) to `radius`.
+    pub fn fillet(&self, edges: impl Into<EdgeIds>, radius: f64, tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "fillet")?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_fillet)(self.raw(), edges.as_ptr(), edges.len(), radius, tolerance, NO_PROGRESS, ptr::null_mut())
         };
@@ -11714,9 +17470,42 @@ impl Solid {
     }
 
     /// `fillet` with a flat bevel: each edge cut back `distance` along both its faces.
-    pub fn chamfer(&self, edges: &[u32], distance: f64, tolerance: f64) -> Result<Solid> {
+    pub fn chamfer(&self, edges: impl Into<EdgeIds>, distance: f64, tolerance: f64) -> Result<Solid> {
+        let edges = edges.into().resolve(self, "chamfer")?;
         let raw = unsafe { (self.api.cadaclysm_blacksmith_chamfer)(self.raw(), edges.as_ptr(), edges.len(), distance, tolerance) };
         self.next(raw, "chamfer")
+    }
+
+    /// [`chamfer`](Self::chamfer) with two set-backs: each edge cut back `distance` along face
+    /// `face` (which every edge must border) and `distance_other` along its other face, the cut
+    /// flat -- a cone round a circular edge. Straight and circular edges (a chain of tangent ones
+    /// goes together); two chamfers meet at a corner only with matching distances, three never.
+    /// Equal distances are `chamfer`. Refused (`chamfer: ...`) with the reason.
+    pub fn chamfer_two_distances(&self, edges: &[u32], face: u32, distance: f64, distance_other: f64, tolerance: f64) -> Result<Solid> {
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_chamfer_two_distances)(self.raw(), edges.as_ptr(), edges.len(), face, distance, distance_other, tolerance)
+        };
+        self.next(raw, "chamfer")
+    }
+
+    /// [`chamfer_two_distances`](Self::chamfer_two_distances) by a distance and an angle: each
+    /// edge cut back `distance` along face `face`, the bevel leaving that face at `angle` (radians,
+    /// in (0, pi), measured inside the material). Refused (`chamfer: ...`) where the bevel would
+    /// never meet the other face, and on a rim of a sphere or torus.
+    pub fn chamfer_angle(&self, edges: &[u32], face: u32, distance: f64, angle: f64, tolerance: f64) -> Result<Solid> {
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_chamfer_angle)(self.raw(), edges.as_ptr(), edges.len(), face, distance, angle, tolerance)
+        };
+        self.next(raw, "chamfer")
+    }
+
+    /// This body with faces `faces` (indices) turned the other side out -- every face when
+    /// `faces` is empty: a sheet's normal flipped, some faces of it, or a solid turned inside out
+    /// (which then measures as inverted). Each face's loops turn with it; flipping twice gives
+    /// back the same faces. Refused (`flip: ...`) for a face past the end or listed twice.
+    pub fn flip(&self, faces: &[u32]) -> Result<Solid> {
+        let at = if faces.is_empty() { ptr::null() } else { faces.as_ptr() };
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_flip_faces)(self.raw(), at, faces.len()) }, "flip")
     }
 
     /// Face `face` pushed out by `distance` along its outward normal (in, negative) and
@@ -11724,7 +17513,8 @@ impl Solid {
     /// a cone, a sphere or a torus moves out along its normal instead, the surface a step
     /// out -- a boss fatter, a bore or a countersink narrower, a dome fuller -- with the
     /// flat faces beside it carried along; any other curved face is refused.
-    pub fn push_pull(&self, face: u32, distance: f64, tolerance: f64) -> Result<Solid> {
+    pub fn push_pull(&self, face: impl Into<FaceId>, distance: f64, tolerance: f64) -> Result<Solid> {
+        let face = face.into().resolve(self, "push_pull")?;
         let raw = unsafe { (self.api.cadaclysm_blacksmith_push_pull)(self.raw(), face, distance, tolerance, NO_PROGRESS, ptr::null_mut()) };
         self.next(raw, "push_pull")
     }
@@ -11734,7 +17524,8 @@ impl Solid {
     /// found again after the pushes before it renumbered the faces. A box's top and a side
     /// pushed 5 is the box 5 taller and 5 wider; a face on the same curved surface as one
     /// before it, and joined to it, moved with that one and is not pushed twice.
-    pub fn push_pull_faces(&self, faces: &[u32], distance: f64, tolerance: f64) -> Result<Solid> {
+    pub fn push_pull_faces(&self, faces: impl Into<FaceIds>, distance: f64, tolerance: f64) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "push_pull_faces")?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_push_pull_faces)(self.raw(), faces.as_ptr(), faces.len(), distance, tolerance, NO_PROGRESS, ptr::null_mut())
         };
@@ -11827,11 +17618,48 @@ impl Solid {
 
     /// This solid hollowed to walls `thickness` thick, the faces at `open` removed so
     /// the hollow is reachable.
-    pub fn shell(&self, thickness: f64, open: &[u32], tolerance: f64) -> Result<Solid> {
+    pub fn shell(&self, thickness: f64, open: impl Into<FaceIds>, tolerance: f64) -> Result<Solid> {
+        let open = open.into().resolve(self, "shell")?;
         let raw = unsafe {
             (self.api.cadaclysm_blacksmith_shell)(self.raw(), thickness, open.as_ptr(), open.len(), tolerance, NO_PROGRESS, ptr::null_mut())
         };
         self.next(raw, "shell")
+    }
+
+    /// `shell` with walls of more than one thickness: face `faces[i]` gets a wall
+    /// `thicknesses[i]` thick, every other face `thickness`. Each goes the same way as
+    /// `thickness` (inward positive, outward negative) and names a face not open, once.
+    /// Neighbours of different thicknesses meet where their offsets meet; faces tangent
+    /// along an edge (a fillet and the walls it rounds) must share one thickness -- a
+    /// tangent chain given two is refused.
+    pub fn shell_varied(
+        &self,
+        thickness: f64,
+        open: impl Into<FaceIds>,
+        faces: impl Into<FaceIds>,
+        thicknesses: &[f64],
+        tolerance: f64,
+    ) -> Result<Solid> {
+        let open = open.into().resolve(self, "shell_varied")?;
+        let faces = faces.into().resolve(self, "shell_varied")?;
+        if faces.len() != thicknesses.len() {
+            return Err(Error::new(format!("shell_varied: {} faces but {} thicknesses", faces.len(), thicknesses.len())));
+        }
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_shell_varied)(
+                self.raw(),
+                thickness,
+                open.as_ptr(),
+                open.len(),
+                faces.as_ptr(),
+                thicknesses.as_ptr(),
+                faces.len(),
+                tolerance,
+                NO_PROGRESS,
+                ptr::null_mut(),
+            )
+        };
+        self.next(raw, "shell_varied")
     }
 
     /// This sheet made a solid `thickness` thick: its faces, their
@@ -11847,7 +17675,8 @@ impl Solid {
     /// This solid coloured `(r, g, b)` in 0..1, or from `"#rgb"`, `"#rrggbb"` or a CSS
     /// colour name (see [`rgb`]) -- or, with `face`, just that face, whose colour then
     /// wins over the solid's. What is made from a coloured solid inherits its colours.
-    pub fn coloured(&self, colour: impl Into<Colour>, face: Option<u32>) -> Result<Solid> {
+    pub fn coloured(&self, colour: impl Into<Colour>, face: Option<FaceId>) -> Result<Solid> {
+        let face = face.map(|f| f.resolve(self, "coloured")).transpose()?;
         let face = self.face_or_none(face, "coloured")?;
         let [r, g, b] = colour.into().rgb()?;
         self.next(unsafe { (self.api.cadaclysm_blacksmith_coloured)(self.raw(), face, r, g, b) }, "coloured")
@@ -11888,9 +17717,10 @@ impl Solid {
     /// `"#rrggbb"` or a CSS colour name (see [`rgb`]): every edge with `edges` `None`,
     /// else just those (by index, as [`Solid::fillet`] takes them), whose colour then
     /// wins over the all-edges one; `Some(&[])` colours none. Inherited as face colours are.
-    pub fn edges_coloured(&self, colour: impl Into<Colour>, edges: Option<&[u32]>) -> Result<Solid> {
+    pub fn edges_coloured(&self, colour: impl Into<Colour>, edges: Option<EdgeIds>) -> Result<Solid> {
         let [r, g, b] = colour.into().rgb()?;
-        let (ptr, count) = match edges {
+        let list = edges.map(|e| e.resolve(self, "edges_coloured")).transpose()?;
+        let (ptr, count) = match &list {
             None => (std::ptr::null(), 0),
             Some(list) => (list.as_ptr(), list.len()),
         };
@@ -11921,7 +17751,7 @@ impl Solid {
     // -- asking
 
     /// How many faces it has.
-    pub fn faces(&self) -> Result<u32> {
+    pub fn face_count(&self) -> Result<u32> {
         let count = unsafe { (self.api.cadaclysm_blacksmith_face_count)(self.raw()) };
         if count == 0 && failed(self.api) {
             return Err(fail(self.api, "face_count"));
@@ -11938,20 +17768,10 @@ impl Solid {
         Ok(unsafe { text(raw) })
     }
 
-    /// The face a selector picks.
-    pub fn select_face(&self, selector: &Selector) -> Result<u32> {
-        let (kind, v, index) = selector.raw();
-        let v_ptr = v.as_ref().map_or(ptr::null(), |v| v.as_ptr());
-        let face = unsafe { (self.api.cadaclysm_blacksmith_select_face)(self.raw(), kind, v_ptr, index) };
-        if face == NONE {
-            return Err(fail(self.api, "select_face"));
-        }
-        Ok(face)
-    }
-
-    /// The workplane on `face`: its centre, world X laid onto it and its outward
+    /// The frame on `face`: its centre, world X laid onto it and its outward
     /// normal, as [`Frame::at`] lays them.
-    pub fn face_frame(&self, face: u32) -> Result<Frame> {
+    pub fn face_frame(&self, face: impl Into<FaceId>) -> Result<Frame> {
+        let face = face.into().resolve(self, "face_frame")?;
         let mut out = [0.0; 12];
         if !unsafe { (self.api.cadaclysm_blacksmith_face_frame)(self.raw(), face, out.as_mut_ptr()) } {
             return Err(fail(self.api, "face_frame"));
@@ -11990,7 +17810,7 @@ impl Solid {
         }
     }
 
-    /// Edge `edge` (an index into [`Solid::edges`]) by what it is, fifteen doubles: its kind
+    /// Edge `edge` (an index into [`Solid::edge_rows`]) by what it is, fifteen doubles: its kind
     /// (line 0, circle 1, ellipse 2, B-spline 3, other 4), its midpoint (x y z), its unit
     /// tangent there (x y z), its length, the outward normals there of the two faces meeting
     /// on it (x y z each; an open sheet's rim gives the one face's twice), and its span --
@@ -12141,7 +17961,7 @@ impl Solid {
         )
     }
 
-    /// Edge `edge`'s id (an index into [`Solid::edges`]), as [`Solid::face_id`].
+    /// Edge `edge`'s id (an index into [`Solid::edge_rows`]), as [`Solid::face_id`].
     pub fn edge_id(&self, edge: u32) -> Result<Option<u64>> {
         self.id_of(unsafe { (self.api.cadaclysm_blacksmith_edge_id)(self.raw(), edge) }, "edge_id")
     }
@@ -12240,10 +18060,18 @@ impl Solid {
     }
 
     /// This solid with attribute `key` set to `value`, over any it had: a new solid, tracked
-    /// if this one was not. Keys and values are text (no NUL); an empty key is refused.
-    pub fn with_attribute(&self, key: &str, value: &str) -> Result<Solid> {
-        let (key, value) = (c_text("with_attribute: the key", key)?, c_text("with_attribute: the value", value)?);
-        self.next(unsafe { (self.api.cadaclysm_blacksmith_with_attribute)(self.raw(), key.as_ptr(), value.as_ptr()) }, "with_attribute")
+    /// if this one was not. Keys are text (no NUL); an empty key is refused. The value is text
+    /// (`&str`, `String`) or a typed [`AttributeValue`] (a number, a point, a vector), which
+    /// [`attribute`](Self::attribute) reads as its text form and
+    /// [`attribute_value`](Self::attribute_value) as it is.
+    pub fn with_attribute(&self, key: &str, value: impl Into<AttributeValue>) -> Result<Solid> {
+        match value.into() {
+            AttributeValue::Text(value) => {
+                let (key, value) = (c_text("with_attribute: the key", key)?, c_text("with_attribute: the value", &value)?);
+                self.next(unsafe { (self.api.cadaclysm_blacksmith_with_attribute)(self.raw(), key.as_ptr(), value.as_ptr()) }, "with_attribute")
+            }
+            typed => self.with_entity_attribute(HOLDER_SOLID, 0, key, &typed),
+        }
     }
 
     /// This solid with every attribute of `attributes` set, in key order (a key given twice:
@@ -12260,6 +18088,62 @@ impl Solid {
     pub fn without_attribute(&self, key: &str) -> Result<Solid> {
         let key = c_text("without_attribute: the key", key)?;
         self.next(unsafe { (self.api.cadaclysm_blacksmith_without_attribute)(self.raw(), key.as_ptr()) }, "without_attribute")
+    }
+
+    // -- part properties: typed part data (written to STEP and .3dm, read by a BOM)
+
+    /// This solid with part property `key` set to `value` (text, a number, or
+    /// [`PropertyValue::date`]), over any it had: a new solid. Properties are the part's
+    /// identity -- `part_number`, `name`, `description`, `revision`, `material`, `vendor` or any
+    /// key -- kept through every verb (a boolean takes its first operand's) and written to STEP
+    /// on the part's product and to `.3dm` as user text. `bom` (0 or `"false"`) leaves the part
+    /// out of a bill of materials, `mass` declares its mass there, `density` (or a known
+    /// `material`) is its density. An error (`with_property: ...`) for an empty key or a
+    /// malformed date.
+    pub fn with_property(&self, key: &str, value: impl Into<PropertyValue>) -> Result<Solid> {
+        self.with_property_json(key, &value.into().json())
+    }
+
+    /// [`with_property`](Self::with_property) with the value as its JSON text: a JSON string,
+    /// a number, or `{"date": "YYYY-MM-DD"}`.
+    pub fn with_property_json(&self, key: &str, value_json: &str) -> Result<Solid> {
+        let (key, value) = (c_text("with_property: the key", key)?, c_text("with_property: the value", value_json)?);
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_with_property)(self.raw(), key.as_ptr(), value.as_ptr()) }, "with_property")
+    }
+
+    /// This solid without part property `key`: a new solid, equal to this one where it had none.
+    pub fn without_property(&self, key: &str) -> Result<Solid> {
+        let key = c_text("without_property: the key", key)?;
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_solid_without_property)(self.raw(), key.as_ptr()) }, "without_property")
+    }
+
+    /// This solid's part properties, as the JSON text of one object, keys sorted (`{}` for
+    /// none): a text value a JSON string, a number a number, a date `{"date": "YYYY-MM-DD"}`.
+    pub fn properties(&self) -> Result<String> {
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_solid_properties)(self.raw()) }, "properties")
+    }
+
+    /// This solid with the part properties a file reader found on its node: `pairs` the
+    /// node's text attributes; those named `part:<key>` (with a `:number` or `:date` suffix)
+    /// become properties, the rest are ignored.
+    fn with_file_properties(&self, pairs: &[(String, String)]) -> Result<Solid> {
+        let mut json = String::from("[");
+        for (i, (name, text)) in pairs.iter().enumerate() {
+            if i > 0 {
+                json.push_str(", ");
+            }
+            json.push('[');
+            json_string(&mut json, name);
+            json.push_str(", ");
+            json_string(&mut json, text);
+            json.push(']');
+        }
+        json.push(']');
+        let json = c_text("with_file_properties", &json)?;
+        self.next(
+            unsafe { (self.api.cadaclysm_blacksmith_solid_with_file_properties)(self.raw(), json.as_ptr()) },
+            "with_file_properties",
+        )
     }
 
     /// Face `face`'s attributes, in key order. A face's attributes follow its id: kept
@@ -12289,10 +18173,16 @@ impl Solid {
     /// This solid with face `face`'s attribute `key` set to `value`: a new solid, tracked if
     /// this one was not. Refused as [`Solid::with_attribute`], and for a face the solid does
     /// not have.
-    pub fn with_face_attribute(&self, face: u32, key: &str, value: &str) -> Result<Solid> {
-        let (key, value) = (c_text("with_face_attribute: the key", key)?, c_text("with_face_attribute: the value", value)?);
-        let raw = unsafe { (self.api.cadaclysm_blacksmith_with_face_attribute)(self.raw(), face, key.as_ptr(), value.as_ptr()) };
-        self.next(raw, "with_face_attribute")
+    /// The value is text or a typed [`AttributeValue`], as [`Solid::with_attribute`]'s.
+    pub fn with_face_attribute(&self, face: u32, key: &str, value: impl Into<AttributeValue>) -> Result<Solid> {
+        match value.into() {
+            AttributeValue::Text(value) => {
+                let (key, value) = (c_text("with_face_attribute: the key", key)?, c_text("with_face_attribute: the value", &value)?);
+                let raw = unsafe { (self.api.cadaclysm_blacksmith_with_face_attribute)(self.raw(), face, key.as_ptr(), value.as_ptr()) };
+                self.next(raw, "with_face_attribute")
+            }
+            typed => self.with_entity_attribute(HOLDER_FACE, face, key, &typed),
+        }
     }
 
     /// This solid with every attribute of `attributes` set on face `face`, in key order, as
@@ -12313,10 +18203,299 @@ impl Solid {
         self.next(raw, "without_face_attribute")
     }
 
-    /// The solid's axis-aligned box `(min, max)`, at the same cost whatever its size: its
-    /// mesh at a thousandth of its own extent, in `f64`, so the box is inside the exact one
-    /// and short of it by at most that. Worked out once per solid, apart from the
-    /// tessellation `mesh` caches. `bounds_at` is the box of the mesh at a tolerance you name.
+    // -- PMI: datums, dimensions, tolerances and notes on faces and edges
+
+    /// This solid's PMI -- datums, dimensions, geometric tolerances and notes on its faces and
+    /// edges -- each the reader's [`crate::Pmi`], read as [`Scene::pmi`]'s are but for the
+    /// node: every target's `node` is 0, a face by its index on this solid, an edge by its index
+    /// in [`Solid::edge_rows`]; `polylines` is empty. Authored with [`Solid::with_datum`],
+    /// [`Solid::with_dimension`], [`Solid::with_tolerance`] and [`Solid::with_note`], or taken
+    /// from a file by [`Solid::from_node`]. Every verb that carries face and edge ids carries
+    /// the items: a target follows its face onto every output face lying on it, and an item
+    /// whose every target is gone is dropped. `unit_size`, `unit_second_size` and `unit_area`
+    /// are a per-unit tolerance's unit ([`Solid::with_pmi_unit`]), `None`, `None` and `""` for
+    /// a zone over the whole feature.
+    pub fn pmi(&self) -> Vec<crate::Pmi> {
+        let (api, h) = (self.api, self.raw());
+        let count = unsafe { (api.cadaclysm_blacksmith_pmi_count)(h) };
+        let number = |v: f64| (!v.is_nan()).then_some(v);
+        (0..count)
+            .map(|i| unsafe {
+                let modifiers = (0..(api.cadaclysm_blacksmith_pmi_modifier_count)(h, i))
+                    .map(|m| text((api.cadaclysm_blacksmith_pmi_modifier)(h, i, m)))
+                    .collect();
+                let datums = (0..(api.cadaclysm_blacksmith_pmi_datum_count)(h, i))
+                    .map(|d| {
+                        let joined = text((api.cadaclysm_blacksmith_pmi_datum_modifiers)(h, i, d));
+                        let modifiers = if joined.is_empty() { Vec::new() } else { joined.split(',').map(str::to_string).collect() };
+                        (text((api.cadaclysm_blacksmith_pmi_datum_label)(h, i, d)), modifiers)
+                    })
+                    .collect();
+                let targets = (0..(api.cadaclysm_blacksmith_pmi_target_count)(h, i))
+                    .filter_map(|k| {
+                        let (mut element, mut index, mut side) = (0u32, 0u32, 0u32);
+                        (api.cadaclysm_blacksmith_pmi_target)(h, i, k, &mut element, &mut index, &mut side).then_some(())?;
+                        let element = ["face", "edge", "body"].get(element as usize)?;
+                        Some(crate::PmiTarget { node: 0, element, index, side })
+                    })
+                    .collect();
+                crate::Pmi {
+                    index: i,
+                    kind: text((api.cadaclysm_blacksmith_pmi_kind_name)(h, i)),
+                    type_name: text((api.cadaclysm_blacksmith_pmi_type)(h, i)),
+                    name: text((api.cadaclysm_blacksmith_pmi_name)(h, i)),
+                    label: text((api.cadaclysm_blacksmith_pmi_label)(h, i)),
+                    text: text((api.cadaclysm_blacksmith_pmi_text)(h, i)),
+                    callout: text((api.cadaclysm_blacksmith_pmi_callout)(h, i)),
+                    value: number((api.cadaclysm_blacksmith_pmi_value)(h, i)),
+                    lower: number((api.cadaclysm_blacksmith_pmi_lower)(h, i)),
+                    upper: number((api.cadaclysm_blacksmith_pmi_upper)(h, i)),
+                    fit: text((api.cadaclysm_blacksmith_pmi_fit)(h, i)),
+                    modifiers,
+                    datums,
+                    targets,
+                    polylines: Vec::new(),
+                    unit_size: number((api.cadaclysm_blacksmith_pmi_unit_size)(h, i)),
+                    unit_second_size: number((api.cadaclysm_blacksmith_pmi_unit_second_size)(h, i)),
+                    unit_area: text((api.cadaclysm_blacksmith_pmi_unit_area)(h, i)),
+                }
+            })
+            .collect()
+    }
+
+    /// This solid with datum `label` (capital letters: `"A"`, `"AB"`) on face `face`: a new
+    /// solid, tracked if this one was not. Refused past the faces, for a label not capital
+    /// letters and for a letter the solid's datums already use.
+    pub fn with_datum(&self, face: u32, label: &str) -> Result<Solid> {
+        let label = c_text("with_datum: the label", label)?;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_with_datum)(self.raw(), face, label.as_ptr()) };
+        self.next(raw, "with_datum")
+    }
+
+    /// This solid with a dimension of class `type_name` -- a size (`"diameter"`, `"radius"`,
+    /// `"thickness"`, `"angular_size"`, ...) or a location (`"linear_distance"`,
+    /// `"angular_location"`, ...) -- on `faces` and `edges` (indices): nominal `value` and the
+    /// signed deviations `lower` and `upper` (`None`: no bound), lengths in the solid's units,
+    /// an angular class's in radians. A location's first `origin_count` targets (faces, then
+    /// edges) are its origin, the rest its other end. Refused for an unknown class, no target,
+    /// a face or edge past the solid's, an `origin_count` past the targets or given for a size,
+    /// a negative value, `lower` above `upper`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_dimension(&self, type_name: &str, faces: impl Into<FaceIds>, edges: impl Into<EdgeIds>, origin_count: usize, value: f64, lower: Option<f64>, upper: Option<f64>) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "with_dimension")?;
+        let edges = edges.into().resolve(self, "with_dimension")?;
+        let kind = c_text("with_dimension: the type", type_name)?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_with_dimension)(self.raw(), kind.as_ptr(), faces.as_ptr(), faces.len(), edges.as_ptr(), edges.len(),
+                origin_count, value, lower.unwrap_or(f64::NAN), upper.unwrap_or(f64::NAN))
+        };
+        self.next(raw, "with_dimension")
+    }
+
+    /// This solid with a geometric tolerance of class `type_name` (`"flatness"`, `"position"`,
+    /// `"perpendicularity"`, `"surface_profile"`, ...) on `faces` and `edges`: zone `value` in
+    /// the solid's units, its datum reference frame `datums` in compartment order (`"A"`; a
+    /// common datum `"A-B"`; a reference's modifiers in parentheses, `"A(M)"`) and its
+    /// `modifiers` (`"M"`, `"diameter_zone"`, ...). Refused for an unknown class, no target, a
+    /// face or edge past the solid's, a datum letter the solid has no datum for, a blank
+    /// modifier, a negative zone.
+    pub fn with_tolerance(&self, type_name: &str, faces: impl Into<FaceIds>, edges: impl Into<EdgeIds>, value: f64, datums: &[&str], modifiers: &[&str]) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "with_tolerance")?;
+        let edges = edges.into().resolve(self, "with_tolerance")?;
+        let kind = c_text("with_tolerance: the type", type_name)?;
+        let frame = c_text("with_tolerance: the datums", &datums.join(","))?;
+        let words = c_text("with_tolerance: the modifiers", &modifiers.join(","))?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_with_tolerance)(self.raw(), kind.as_ptr(), faces.as_ptr(), faces.len(), edges.as_ptr(), edges.len(),
+                value, frame.as_ptr(), words.as_ptr())
+        };
+        self.next(raw, "with_tolerance")
+    }
+
+    /// This solid with a note saying `text` on `faces` and `edges`, or, with neither, on the
+    /// solid as a whole. Refused for a blank text and a face or edge past the solid's.
+    pub fn with_note(&self, faces: impl Into<FaceIds>, edges: impl Into<EdgeIds>, text: &str) -> Result<Solid> {
+        let faces = faces.into().resolve(self, "with_note")?;
+        let edges = edges.into().resolve(self, "with_note")?;
+        let note = c_text("with_note: the text", text)?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_with_note)(self.raw(), faces.as_ptr(), faces.len(), edges.as_ptr(), edges.len(), note.as_ptr())
+        };
+        self.next(raw, "with_note")
+    }
+
+    /// This solid without PMI item `index` (its position in [`Solid::pmi`]). Refused past the
+    /// items, and for a datum a tolerance of the solid still names: remove the tolerance first.
+    pub fn without_pmi(&self, index: u32) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_without_pmi)(self.raw(), index) };
+        self.next(raw, "without_pmi")
+    }
+
+    /// This solid with tolerance `index`'s zone held per unit: per unit length where `area` is
+    /// `""`, else per unit area -- `"square"` (`size` its side), `"rectangular"` (`size` by
+    /// `second`) or `"circular"` (`size` its diameter) -- in the solid's units. `size` `None`
+    /// makes the zone the whole feature's again. The callout then writes the unit after the
+    /// zone (`"⏥ 0.05/25×25"`), and [`Solid::step`] writes it as AP242's per-unit tolerance.
+    /// Refused past the items, for an item not a tolerance, an unknown area, a size not finite
+    /// and positive, a `second` for anything but a rectangle or none for one.
+    pub fn with_pmi_unit(&self, index: u32, area: &str, size: Option<f64>, second: Option<f64>) -> Result<Solid> {
+        let area = c_text("with_pmi_unit: the area", area)?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_with_pmi_unit)(self.raw(), index, area.as_ptr(), size.unwrap_or(f64::NAN), second.unwrap_or(f64::NAN))
+        };
+        self.next(raw, "with_pmi_unit")
+    }
+
+    /// This solid's saved views -- each the reader's [`crate::PmiView`], read as
+    /// [`Scene::pmi_views`]'s are, in the solid's own frame and units, its `items` indices into
+    /// [`Solid::pmi`]. Authored with [`Solid::with_pmi_view`] or taken from a file by
+    /// [`Solid::from_node`]. A move moves them with the solid; every other verb keeps them, each
+    /// showing the items still on the solid, renumbered as [`Solid::pmi`] is.
+    pub fn pmi_views(&self) -> Vec<crate::PmiView> {
+        let (api, h) = (self.api, self.raw());
+        let count = unsafe { (api.cadaclysm_blacksmith_pmi_view_count)(h) };
+        let number = |v: f64| (!v.is_nan()).then_some(v);
+        (0..count)
+            .map(|v| unsafe {
+                let mut c = [f64::NAN; 14];
+                (api.cadaclysm_blacksmith_pmi_view_camera)(h, v, c.as_mut_ptr());
+                crate::PmiView {
+                    index: v,
+                    name: text((api.cadaclysm_blacksmith_pmi_view_name)(h, v)),
+                    eye: [c[0], c[1], c[2]],
+                    direction: [c[3], c[4], c[5]],
+                    up: [c[6], c[7], c[8]],
+                    perspective: (api.cadaclysm_blacksmith_pmi_view_perspective)(h, v) == 1,
+                    view_plane_distance: c[9],
+                    window_width: c[10],
+                    window_height: c[11],
+                    front_clip: number(c[12]),
+                    back_clip: number(c[13]),
+                    clip_planes: (0..(api.cadaclysm_blacksmith_pmi_view_clip_plane_count)(h, v))
+                        .map_while(|k| {
+                            let mut p = [f64::NAN; 6];
+                            (api.cadaclysm_blacksmith_pmi_view_clip_plane)(h, v, k, p.as_mut_ptr())
+                                .then_some(crate::PmiClipPlane { point: [p[0], p[1], p[2]], normal: [p[3], p[4], p[5]] })
+                        })
+                        .collect(),
+                    items: (0..(api.cadaclysm_blacksmith_pmi_view_item_count)(h, v))
+                        .map(|k| (api.cadaclysm_blacksmith_pmi_view_item)(h, v, k))
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// This solid with a saved view added after its others: a camera called `name` at `eye`
+    /// looking along `direction`, `up` up on the screen, in the solid's own frame and units;
+    /// `perspective` for a central projection; the view plane `view_plane_distance` from the
+    /// eye, the view window `window_width` by `window_height` on it; the clipping planes'
+    /// distances from the eye (`None` where it does not clip); `clip_planes`, section planes,
+    /// the model kept on the side each normal points away from; and the `items` it shows,
+    /// indices into [`Solid::pmi`]. [`Solid::step`] writes it as an AP242 saved view. Refused:
+    /// a number not finite, a zero direction, up or normal, up along the direction, a negative
+    /// distance or window side, an item past the solid's.
+    #[allow(clippy::too_many_arguments)]
+    pub fn with_pmi_view(
+        &self,
+        name: &str,
+        eye: [f64; 3],
+        direction: [f64; 3],
+        up: [f64; 3],
+        perspective: bool,
+        view_plane_distance: f64,
+        window_width: f64,
+        window_height: f64,
+        front_clip: Option<f64>,
+        back_clip: Option<f64>,
+        clip_planes: &[crate::PmiClipPlane],
+        items: &[u32],
+    ) -> Result<Solid> {
+        let name = c_text("with_pmi_view: the name", name)?;
+        let mut camera = Vec::with_capacity(14);
+        camera.extend(eye);
+        camera.extend(direction);
+        camera.extend(up);
+        camera.extend([view_plane_distance, window_width, window_height, front_clip.unwrap_or(f64::NAN), back_clip.unwrap_or(f64::NAN)]);
+        let planes: Vec<f64> = clip_planes.iter().flat_map(|p| p.point.into_iter().chain(p.normal)).collect();
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_with_pmi_view)(self.raw(), name.as_ptr(), camera.as_ptr(), perspective, planes.as_ptr(),
+                clip_planes.len(), items.as_ptr(), items.len())
+        };
+        self.next(raw, "with_pmi_view")
+    }
+
+    /// This solid without saved view `index` (its position in [`Solid::pmi_views`]). Refused
+    /// past the views.
+    pub fn without_pmi_view(&self, index: u32) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_without_pmi_view)(self.raw(), index) };
+        self.next(raw, "without_pmi_view")
+    }
+
+    /// This solid (node `node`'s body) with the file's PMI items that annotate that node and no
+    /// other, handed across one item at a time: the reader's fields and targets, its edge ids
+    /// taken to the edge table on the kernel's side. Then the file's saved views, moved into
+    /// the node's own frame by the inverse of its placement: each view showing any of the
+    /// items kept, showing those renumbered, and where `first` (the file's first body) each
+    /// view showing no item at all.
+    fn with_file_pmi(self, file: &FilePmi<'_>, node: u32, first: bool) -> Result<Solid> {
+        let items = file.items;
+        let mut solid = self;
+        let mut kept: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+        for (at, item) in items.iter().enumerate() {
+            if item.targets.is_empty() || item.targets.iter().any(|t| t.node != node) {
+                continue;
+            }
+            let flat: Vec<u32> = item
+                .targets
+                .iter()
+                .flat_map(|t| [["face", "edge", "body"].iter().position(|e| *e == t.element).unwrap_or(0) as u32, t.index, t.side])
+                .collect();
+            let datums: Vec<String> = item
+                .datums
+                .iter()
+                .map(|(label, mods)| if mods.is_empty() { label.clone() } else { format!("{label}({})", mods.join(",")) })
+                .collect();
+            let c = |what: &str, value: &str| c_text(&format!("with_pmi_item: the {what}"), value);
+            let (kind, type_name, name, label) = (c("kind", &item.kind)?, c("type", &item.type_name)?, c("name", &item.name)?, c("label", &item.label)?);
+            let (note, fit) = (c("text", &item.text)?, c("fit", &item.fit)?);
+            let (modifiers, frame) = (c("modifiers", &item.modifiers.join(","))?, c("datums", &datums.join(","))?);
+            let before = unsafe { (solid.api.cadaclysm_blacksmith_pmi_count)(solid.raw()) };
+            let raw = unsafe {
+                (solid.api.cadaclysm_blacksmith_with_pmi_item)(solid.raw(), kind.as_ptr(), type_name.as_ptr(), name.as_ptr(), label.as_ptr(),
+                    note.as_ptr(), item.value.unwrap_or(f64::NAN), item.lower.unwrap_or(f64::NAN), item.upper.unwrap_or(f64::NAN),
+                    fit.as_ptr(), modifiers.as_ptr(), frame.as_ptr(), flat.as_ptr(), item.targets.len())
+            };
+            solid = solid.next(raw, "with_pmi_item")?;
+            if unsafe { (solid.api.cadaclysm_blacksmith_pmi_count)(solid.raw()) } > before {
+                kept.insert(at as u32, before);
+            }
+            // A per-unit zone's unit crosses after the item, onto the item just added.
+            if item.unit_size.is_some() && unsafe { (solid.api.cadaclysm_blacksmith_pmi_count)(solid.raw()) } > before {
+                solid = solid.with_pmi_unit(before, &item.unit_area, item.unit_size, item.unit_second_size)?;
+            }
+        }
+        for view in file.views {
+            let mut shown: Vec<u32> = view.items.iter().filter_map(|i| kept.get(i).copied()).collect();
+            shown.sort_unstable();
+            shown.dedup();
+            let own = view.items.iter().all(|&i| items.get(i as usize).is_none_or(|it| it.targets.iter().all(|t| t.node == node)));
+            if shown.is_empty() && !(first && own) {
+                continue;
+            }
+            let (eye, direction, up, planes) = local_view(view, file.matrix.as_ref());
+            solid = solid.with_pmi_view(&view.name, eye, direction, up, view.perspective, view.view_plane_distance, view.window_width,
+                view.window_height, view.front_clip, view.back_clip, &planes, &shown)?;
+        }
+        Ok(solid)
+    }
+
+    /// The solid's exact axis-aligned box `(min, max)`, in `f64`, with no mesh: the extremes
+    /// of its edges and curved faces themselves -- tight, a cylinder of radius 3 boxes to
+    /// exactly ±3 (a body whose curved-face trims cannot be drawn falls back to its mesh at a
+    /// thousandth of its own extent, inside the exact box by at most that). Worked out once per
+    /// solid, apart from the tessellation `mesh` caches. `bounds_at` is the box of the mesh at
+    /// a tolerance you name.
     pub fn bounds(&self) -> Result<([f64; 3], [f64; 3])> {
         let (mut lo, mut hi) = ([0.0; 3], [0.0; 3]);
         if !unsafe { (self.api.cadaclysm_blacksmith_box)(self.raw(), lo.as_mut_ptr(), hi.as_mut_ptr()) } {
@@ -12541,6 +18720,26 @@ impl Solid {
         Ok(None)
     }
 
+    /// This body with every edge's and vertex's tolerance worked out from its geometry: an
+    /// edge's the worst of its [`edge_deviations`](Self::edge_deviations) rows, a vertex's the
+    /// largest of its edges' and of its gaps to their curve ends. An edge that meets its trims to
+    /// rounding noise (1e-9 of the extent) is exact and carries no tolerance. Read the result
+    /// with [`is_tolerant`](Self::is_tolerant).
+    pub fn reset_tolerances(&self) -> Result<Solid> {
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_reset_tolerances)(self.raw()) }, "reset_tolerances")
+    }
+
+    /// Whether edge `edge` (the index [`Solid::edges`] uses) carries a recorded tolerance above
+    /// `threshold` (0 or less: the body's effective tolerance) -- an edge with no record is
+    /// exact. Recorded tolerances come from readers and repairs; [`reset_tolerances`](Self::reset_tolerances)
+    /// works them out afresh. Refused (`edge_is_tolerant: ...`) for an edge past the end.
+    pub fn is_tolerant(&self, edge: u32, threshold: f64) -> Result<bool> {
+        match unsafe { (self.api.cadaclysm_blacksmith_edge_is_tolerant)(self.raw(), edge, threshold) } {
+            r if r < 0 => Err(fail(self.api, "edge_is_tolerant")),
+            r => Ok(r != 0),
+        }
+    }
+
     /// This solid with its free-form surfaces and edge curves given their analytic kind, and
     /// what was taken, as a new `Solid` and a [`RecognizeReport`] (the reader's type, shared);
     /// this one is left as it was. A NURBS (or revolved, extruded or swept) surface that is a
@@ -12648,12 +18847,76 @@ impl Solid {
         })
     }
 
-    /// The length of edge `edge` (the index [`Solid::edges`] and [`Solid::fillet`] use) to a
+    /// The box of least volume found holding this body, in any orientation (OCCT's optimal
+    /// `Bnd_OBB`, Rhino's `Box`, Fusion's minimum oriented box): axes largest extent first,
+    /// right-handed; volume `8 * hx * hy * hz`. Searched on the convex hull of a sample meshed at
+    /// a share `accuracy` of the diagonal (0 or less: 1e-4), and grown by that much. A numerical
+    /// optimum: exact when the minimal box has a face flush with a face of the hull (boxes,
+    /// prisms, cylinders, most machined parts), else a local optimum near the best such box;
+    /// never larger than the box on the hull's principal axes. Open bodies too, unlike
+    /// [`oriented_box`](Self::oriented_box). Refused (`minimal_box: ...`) for an `accuracy` that
+    /// is NaN, infinite or 1 or more.
+    pub fn minimal_box(&self, accuracy: f64) -> Result<OrientedBox> {
+        let mut raw = sys::CadaclysmBlacksmithOrientedBox::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_minimal_box)(self.raw(), accuracy, &mut raw) } {
+            return Err(fail(self.api, "minimal_box"));
+        }
+        let a = raw.axes;
+        Ok(OrientedBox {
+            centre: raw.centre,
+            axes: [[a[0], a[1], a[2]], [a[3], a[4], a[5]], [a[6], a[7], a[8]]],
+            half: raw.half,
+        })
+    }
+
+    /// The length of edge `edge` (the index [`Solid::edge_rows`] and [`Solid::fillet`] use) to a
     /// relative `accuracy` in (0, 1); 0 or less asks for the default.
     pub fn edge_length(&self, edge: u32, accuracy: f64) -> Result<Length> {
         let mut raw = sys::CadaclysmBlacksmithLength::default();
         if !unsafe { (self.api.cadaclysm_blacksmith_edge_length)(self.raw(), edge, accuracy, &mut raw) } {
             return Err(fail(self.api, "edge_length"));
+        }
+        Ok(raw.into())
+    }
+
+    /// Face `face`'s exact area to a relative `accuracy` (0 or less: the default, as
+    /// [`mass`](Self::mass) takes it) -- Onshape's `evArea`, Fusion's `BRepFace.area`: the face
+    /// taken out alone and measured as [`mass`](Self::mass) measures a body, so a body's face
+    /// areas add up to its area within their errors. Not [`face_size`](Self::face_size) and not
+    /// the display mesh's area. Refused (`face_area: ...`) for a face past the end and an
+    /// accuracy that is a NaN or infinite.
+    pub fn face_area(&self, face: u32, accuracy: f64) -> Result<FaceArea> {
+        let mut raw = sys::CadaclysmBlacksmithFaceArea::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_face_area)(self.raw(), face, accuracy, &mut raw) } {
+            return Err(fail(self.api, "face_area"));
+        }
+        Ok(raw.into())
+    }
+
+    /// The faces `faces` (the indices [`face_area`](Self::face_area) takes) as one thin shell of
+    /// unit areal density, to a relative `accuracy` (0 or less: the default) -- NX's
+    /// `CreateMeasureFaceBuilder`, SOLIDWORKS's mass properties of selected faces: area,
+    /// centroid, inertia, principal moments, axes and radii of gyration. The faces are taken out
+    /// as one sheet and measured as [`mass`](Self::mass) measures a body, so their senses do not
+    /// matter and they need not close. Refused (`faces_mass: ...`) for no faces, a face past the
+    /// end or named twice, an accuracy that is a NaN or infinite, and a merge's body.
+    pub fn faces_mass(&self, faces: &[u32], accuracy: f64) -> Result<AreaMass> {
+        let mut raw = sys::CadaclysmBlacksmithAreaMass::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_faces_mass)(self.raw(), faces.as_ptr(), faces.len(), accuracy, &mut raw) } {
+            return Err(fail(self.api, "faces_mass"));
+        }
+        Ok(raw.into())
+    }
+
+    /// The edges `edges` (the indices [`edge_length`](Self::edge_length) and
+    /// [`fillet`](Self::fillet) take) as one wire of unit length density, each over its whole
+    /// curve range, to a relative `accuracy` (0 or less: the default): the figures [`NurbsCurve::mass`] gives a curve, for a set of edges. Refused
+    /// (`edges_mass: ...`) for no edges, an edge past the end or named twice, an edge with no
+    /// exact curve, and an accuracy that is a NaN or infinite.
+    pub fn edges_mass(&self, edges: &[u32], accuracy: f64) -> Result<LengthMass> {
+        let mut raw = sys::CadaclysmBlacksmithLengthMass::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_edges_mass)(self.raw(), edges.as_ptr(), edges.len(), accuracy, &mut raw) } {
+            return Err(fail(self.api, "edges_mass"));
         }
         Ok(raw.into())
     }
@@ -12851,7 +19114,7 @@ impl Solid {
         Ok(PointFoot::of(&raw))
     }
 
-    /// The nearest point to `p` of edge `edge` (an index into [`Solid::edges`], a [`PointFoot`]'s
+    /// The nearest point to `p` of edge `edge` (an index into [`Solid::edge_rows`], a [`PointFoot`]'s
     /// `edge`) on its own curve over its range: `(t, point, distance)`, `t` the curve's parameter
     /// as [`Solid::edge_point_at_length`] gives it. Exact.
     pub fn edge_closest_point(&self, edge: u32, p: [f64; 3]) -> Result<(f64, [f64; 3], f64)> {
@@ -12862,8 +19125,8 @@ impl Solid {
         Ok((out[0], [out[1], out[2], out[3]], out[4]))
     }
 
-    /// The edges a fillet indexes, copied out.
-    pub fn edges(&self) -> Result<Vec<Edge>> {
+    /// The edges a fillet indexes, copied out: one row each, in the order of the edge table.
+    pub fn edge_rows(&self) -> Result<Vec<Edge>> {
         let count = unsafe { (self.api.cadaclysm_blacksmith_edge_count)(self.raw()) };
         if count == 0 && failed(self.api) {
             return Err(fail(self.api, "edge_count"));
@@ -13205,12 +19468,13 @@ pub const JOB_DEFAULT_NAME: &str = "job";
 pub const JOB_DEFAULT_SPINDLE_DWELL: f64 = 2.0;
 /// The library's own default for [`Job::new`]'s `resolution`, in mm.
 pub const JOB_DEFAULT_RESOLUTION: f64 = 0.1;
-/// The library's own default ramp angle for [`Tool::flat`] and [`Tool::ball`], in degrees.
-pub const TOOL_DEFAULT_RAMP_ANGLE: f64 = 3.0;
+/// The library's own default ramp angle for [`Tool::flat`] and [`Tool::ball`]: 3 degrees, in
+/// radians.
+pub const TOOL_DEFAULT_RAMP_ANGLE: f64 = 0.05235987755982988;
 
 /// A cutter: Grbl tool `number` (1 to 255, the `T` word), `diameter` and `flute_length` in
 /// mm, `feed` and `plunge` in mm/min, `rpm` its spindle speed, ramping into its cuts at
-/// `ramp_angle` degrees. Immutable; a job keeps its own copy, so dropping a tool a job has
+/// `ramp_angle` radians. Immutable; a job keeps its own copy, so dropping a tool a job has
 /// used changes nothing there. Dropping it frees it.
 pub struct Tool {
     handle: NonNull<sys::CadaclysmBlacksmithTool>,
@@ -13242,9 +19506,9 @@ impl Tool {
 
     /// A flat end mill: Grbl tool `number` (at least 1), `diameter` and `flute_length` in mm,
     /// `feed` and `plunge` in mm/min, `rpm` its spindle speed. It ramps into its cuts at
-    /// `ramp_angle` degrees ([`TOOL_DEFAULT_RAMP_ANGLE`] is the library's own). Fails for a
+    /// `ramp_angle` radians ([`TOOL_DEFAULT_RAMP_ANGLE`] is the library's own). Fails for a
     /// `number` of 0 or above 255, a size, feed or speed not positive and finite, or a
-    /// `ramp_angle` outside (0, 90].
+    /// `ramp_angle` outside (0, π/2].
     pub fn flat(number: u32, diameter: f64, flute_length: f64, feed: f64, plunge: f64, rpm: f64, ramp_angle: f64) -> Result<Tool> {
         let api = api()?;
         let made = unsafe { (api.cadaclysm_blacksmith_tool_flat)(number, diameter, flute_length, feed, plunge, rpm) };
@@ -13266,10 +19530,10 @@ impl Tool {
         Tool::wrap(api, unsafe { (api.cadaclysm_blacksmith_tool_drill)(number, diameter, flute_length, feed, rpm) }, "tool_drill")
     }
 
-    /// A new tool: this one, ramping into its cuts at `degrees` from the horizontal instead.
-    /// Fails for an angle outside (0, 90].
-    pub fn with_ramp_angle(&self, degrees: f64) -> Result<Tool> {
-        Tool::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_tool_with_ramp_angle)(self.raw(), degrees) }, "tool_with_ramp_angle")
+    /// A new tool: this one, ramping into its cuts at `angle` radians from the horizontal
+    /// instead. Fails for an angle outside (0, π/2].
+    pub fn with_ramp_angle(&self, angle: f64) -> Result<Tool> {
+        Tool::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_tool_with_ramp_angle)(self.raw(), angle) }, "tool_with_ramp_angle")
     }
 }
 
@@ -14165,7 +20429,7 @@ impl Drop for ClashesHandle {
 /// the clearance) or `"refused"` (the pair could not be decided; `text` says why).
 ///
 /// The feature fields are [`Closest`]'s, flat: what each point lies on (`"face"`, `"edge"` or
-/// `"vertex"`), the kernel's id, and the [`Solid::edges`] index (`None` for a face, a vertex or
+/// `"vertex"`), the kernel's id, and the [`Solid::edge_rows`] index (`None` for a face, a vertex or
 /// an edge the fillet table does not hold). For a penetrating or refused pair there is no
 /// closest point: `kind_a` and `kind_b` are `"none"` and `index_*` and `edge_*` are `None`.
 ///
@@ -14192,7 +20456,7 @@ pub struct Clash {
     pub kind_a: String,
     /// The kernel's id for part `a`'s feature; `None` for a penetrating or refused pair.
     pub index_a: Option<u32>,
-    /// Part `a`'s edge as the index [`Solid::edges`] uses, as [`Closest::edge_a`]; `None` for a
+    /// Part `a`'s edge as the index [`Solid::edge_rows`] uses, as [`Closest::edge_a`]; `None` for a
     /// face, a vertex, an edge the fillet table does not hold, and a penetrating or refused pair.
     pub edge_a: Option<u32>,
     /// What `on_b` lies on, as `kind_a`.
@@ -15362,14 +21626,242 @@ impl Interpolator {
 
 // ---- kernel animation tracks -------------------------------------------------------
 
+/// A mesh a [`Morph`] moved: its positions and its triangles (three vertex indices each).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MorphedMesh {
+    /// The vertices, the input's then (unless quick preview) the new edge midpoints.
+    pub positions: Vec<[f64; 3]>,
+    /// The triangles, three indices into `positions` each.
+    pub triangles: Vec<[u32; 3]>,
+}
+
+/// A space morph, as Rhino's `Rhino.Geometry.Morphs`: a map of space applied to points, a
+/// triangle mesh, a [`NurbsCurve`], a [`NurbsSurface`] or a [`Solid`]. Made by
+/// [`twist`](Self::twist), [`bend`](Self::bend), [`taper`](Self::taper),
+/// [`stretch`](Self::stretch), [`flow`](Self::flow), [`splop`](Self::splop),
+/// [`sporph`](Self::sporph) or [`maelstrom`](Self::maelstrom);
+/// [`with_options`](Self::with_options) gives a copy with Rhino's `Tolerance`, `QuickPreview`
+/// and `PreserveStructure`.
+///
+/// Points and mesh vertices map exactly. A curve, a surface and a solid's faces are refitted as
+/// cubic NURBS over their own parameters within the tolerance, and the result's `fit_error` is
+/// the deviation reached -- 0 where the morph is affine over the object and the result is the
+/// mapped geometry itself. It never changes once made, so it may be shared between threads.
+/// Dropping it frees the handle. Python's `Morph`.
+pub struct Morph {
+    handle: NonNull<sys::CadaclysmBlacksmithMorph>,
+    api: &'static Api,
+}
+
+// SAFETY: a morph is made once and never written after it -- every other call takes it `const`
+// and only reads it -- with no thread-bound state, so it may be freed from whichever thread holds
+// it and read from several at once.
+unsafe impl Send for Morph {}
+unsafe impl Sync for Morph {}
+
+impl Drop for Morph {
+    fn drop(&mut self) {
+        unsafe { (self.api.cadaclysm_blacksmith_morph_free)(self.handle.as_ptr()) }
+    }
+}
+
+impl fmt::Debug for Morph {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Morph({})", self.kind().unwrap_or_else(|_| "?".to_string()))
+    }
+}
+
+impl Morph {
+    fn adopt(api: &'static Api, raw: *mut sys::CadaclysmBlacksmithMorph, what: &str) -> Result<Morph> {
+        NonNull::new(raw).map(|handle| Morph { handle, api }).ok_or_else(|| fail(api, what))
+    }
+
+    fn raw(&self) -> *const sys::CadaclysmBlacksmithMorph {
+        self.handle.as_ptr()
+    }
+
+    /// Space turned about the axis `start -> end` by 0 at `start` and `angle` radians at `end`
+    /// (right-handed), in proportion between. `infinite` keeps turning past both ends; otherwise
+    /// space before `start` stays and space past `end` turns by the whole angle.
+    pub fn twist(start: [f64; 3], end: [f64; 3], angle: f64, infinite: bool) -> Result<Morph> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_twist)(start.as_ptr(), end.as_ptr(), angle, infinite) };
+        Morph::adopt(api, raw, "morph_twist")
+    }
+
+    /// The spine `start -> end` laid on a circle tangent to it at `start`, keeping its length:
+    /// through `point` (`angle` 0), or toward it by `angle` radians over the spine. `straight`
+    /// runs space past the spine's end on straight along the bent end's tangent (otherwise it
+    /// keeps bending round the circle); `symmetric` bends space behind `start` the mirror way.
+    pub fn bend(start: [f64; 3], end: [f64; 3], point: [f64; 3], angle: f64, straight: bool, symmetric: bool) -> Result<Morph> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_bend)(start.as_ptr(), end.as_ptr(), point.as_ptr(), angle, straight, symmetric) };
+        Morph::adopt(api, raw, "morph_bend")
+    }
+
+    /// Space across the axis `start -> end` scaled from 1 at `start` to
+    /// `end_radius / start_radius` at `end`, linearly between. `flat` (a direction across the
+    /// axis) scales that direction only; `None` tapers round. `infinite` keeps tapering past both
+    /// ends; otherwise space before `start` stays and space past `end` takes the end's factor.
+    pub fn taper(start: [f64; 3], end: [f64; 3], start_radius: f64, end_radius: f64, flat: Option<[f64; 3]>, infinite: bool) -> Result<Morph> {
+        let api = api()?;
+        let flat = flat.unwrap_or([0.0; 3]);
+        let raw = unsafe {
+            (api.cadaclysm_blacksmith_morph_taper)(start.as_ptr(), end.as_ptr(), start_radius, end_radius, flat.as_ptr(), infinite)
+        };
+        Morph::adopt(api, raw, "morph_taper")
+    }
+
+    /// The span `start -> end` stretched (or squeezed) along it to `new_length`; space before
+    /// `start` stays, space past `end` moves with it.
+    pub fn stretch(start: [f64; 3], end: [f64; 3], new_length: f64) -> Result<Morph> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_stretch)(start.as_ptr(), end.as_ptr(), new_length) };
+        Morph::adopt(api, raw, "morph_stretch")
+    }
+
+    /// Space along `source` carried to `target`: a point's nearest point on `source` and its
+    /// offset there, in `source`'s rotation-minimising frame, are laid at the matching place on
+    /// `target` -- by the fraction of length, or with `prevent_stretching` by length itself.
+    pub fn flow(source: &NurbsCurve, target: &NurbsCurve, prevent_stretching: bool) -> Result<Morph> {
+        let api = source.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_flow)(source.handle.as_ptr(), target.handle.as_ptr(), prevent_stretching) };
+        Morph::adopt(api, raw, "morph_flow")
+    }
+
+    /// The neighbourhood of `plane` laid on `surface` at its parameters `(u, v)`, turned by
+    /// `angle` radians about the plane's normal and scaled by `scale`.
+    pub fn splop(plane: &Frame, surface: &NurbsSurface, u: f64, v: f64, scale: f64, angle: f64) -> Result<Morph> {
+        let api = surface.api;
+        let p = plane.raw();
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_splop)(p.as_ptr(), surface.handle.as_ptr(), u, v, scale, angle) };
+        Morph::adopt(api, raw, "morph_splop")
+    }
+
+    /// Space near `source` carried to `target`: a point's nearest point on `source` and its
+    /// height along the normal there are laid at the same normalised parameters on `target`.
+    pub fn sporph(source: &NurbsSurface, target: &NurbsSurface) -> Result<Morph> {
+        let api = source.api;
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_sporph)(source.handle.as_ptr(), target.handle.as_ptr()) };
+        Morph::adopt(api, raw, "morph_sporph")
+    }
+
+    /// Space turned about `plane`'s normal through its origin by `angle` radians within
+    /// `radius0` of that axis, fading linearly to none at `radius1`.
+    pub fn maelstrom(plane: &Frame, radius0: f64, radius1: f64, angle: f64) -> Result<Morph> {
+        let api = api()?;
+        let p = plane.raw();
+        let raw = unsafe { (api.cadaclysm_blacksmith_morph_maelstrom)(p.as_ptr(), radius0, radius1, angle) };
+        Morph::adopt(api, raw, "morph_maelstrom")
+    }
+
+    /// A copy with Rhino's options: `tolerance` how far a refit or a mesh's chord may stray from
+    /// the true morph (`None` or 0: a share of each object's size); `quick_preview` moves a
+    /// mesh's vertices without splitting edges, and curves, surfaces and solids by their control
+    /// points; `preserve_structure` moves NURBS control points only, degrees and knots kept.
+    pub fn with_options(&self, tolerance: Option<f64>, quick_preview: bool, preserve_structure: bool) -> Result<Morph> {
+        let raw =
+            unsafe { (self.api.cadaclysm_blacksmith_morph_with_options)(self.raw(), tol_arg(tolerance), quick_preview, preserve_structure) };
+        Morph::adopt(self.api, raw, "morph_with_options")
+    }
+
+    /// `"twist"`, `"bend"`, `"taper"`, `"stretch"`, `"flow"`, `"splop"`, `"sporph"` or
+    /// `"maelstrom"`.
+    pub fn kind(&self) -> Result<String> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_morph_kind)(self.raw()) };
+        if raw.is_null() {
+            return Err(fail(self.api, "morph_kind"));
+        }
+        Ok(unsafe { CStr::from_ptr(raw) }.to_string_lossy().into_owned())
+    }
+
+    /// `p` morphed, exactly.
+    pub fn point(&self, p: [f64; 3]) -> Result<[f64; 3]> {
+        Ok(self.points(&[p])?[0])
+    }
+
+    /// `points` morphed, exactly.
+    pub fn points(&self, points: &[[f64; 3]]) -> Result<Vec<[f64; 3]>> {
+        let mut out = vec![[0.0; 3]; points.len()];
+        let (at, to) = if points.is_empty() { (ptr::null(), ptr::null_mut()) } else { (points.as_ptr().cast::<f64>(), out.as_mut_ptr().cast::<f64>()) };
+        if !unsafe { (self.api.cadaclysm_blacksmith_morph_points)(self.raw(), at, points.len(), to) } {
+            return Err(fail(self.api, "morph_points"));
+        }
+        Ok(out)
+    }
+
+    /// A triangle mesh morphed: its positions and triangles. Without quick preview, every edge
+    /// whose morphed midpoint strays from its morphed chord by more than the tolerance is split
+    /// first (its two triangles with it), so the vertices are the input's then the new
+    /// midpoints; with it, the vertices move and nothing is split.
+    pub fn mesh(&self, positions: &[[f64; 3]], triangles: &[[u32; 3]]) -> Result<MorphedMesh> {
+        let pos: *const f64 = if positions.is_empty() { ptr::null() } else { positions.as_ptr().cast() };
+        let idx: *const u32 = if triangles.is_empty() { ptr::null() } else { triangles.as_ptr().cast() };
+        let (np, ni) = (3 * positions.len(), 3 * triangles.len());
+        let n = unsafe { (self.api.cadaclysm_blacksmith_morph_mesh)(self.raw(), pos, np, idx, ni, ptr::null_mut()) } as usize;
+        if n == 0 && np > 0 {
+            return Err(fail(self.api, "morph_mesh"));
+        }
+        let mut out = vec![[0.0; 3]; n];
+        if n > 0 {
+            unsafe { (self.api.cadaclysm_blacksmith_morph_mesh)(self.raw(), pos, np, idx, ni, out.as_mut_ptr().cast()) };
+        }
+        let t = unsafe { (self.api.cadaclysm_blacksmith_morph_mesh_indices)(self.raw(), pos, np, idx, ni, ptr::null_mut()) } as usize;
+        if t == 0 && ni > 0 {
+            return Err(fail(self.api, "morph_mesh_indices"));
+        }
+        let mut tri = vec![[0u32; 3]; t];
+        if t > 0 {
+            unsafe { (self.api.cadaclysm_blacksmith_morph_mesh_indices)(self.raw(), pos, np, idx, ni, tri.as_mut_ptr().cast()) };
+        }
+        Ok(MorphedMesh { positions: out, triangles: tri })
+    }
+
+    /// `curve` morphed; its [`fit_error`](NurbsCurve::fit_error) is the deviation from the true
+    /// morph (0 where exact).
+    pub fn curve(&self, curve: &NurbsCurve) -> Result<NurbsCurve> {
+        let mut error = 0.0;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_morph_curve)(self.raw(), curve.handle.as_ptr(), &mut error) };
+        let mut out = NurbsCurve::wrap(self.api, raw, "morph_curve")?;
+        out.fit_error = Some(error);
+        Ok(out)
+    }
+
+    /// `surface` morphed over its own domain; its [`fit_error`](NurbsSurface::fit_error) is the
+    /// deviation (0 where exact).
+    pub fn surface(&self, surface: &NurbsSurface) -> Result<NurbsSurface> {
+        let mut error = 0.0;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_morph_surface)(self.raw(), surface.handle.as_ptr(), &mut error) };
+        let mut out = NurbsSurface::adopt(self.api, raw, "morph_surface")?;
+        out.fit_error = Some(error);
+        Ok(out)
+    }
+
+    /// `solid` morphed, colours and name kept; its [`fit_error`](Solid::fit_error) is the
+    /// deviation (0 where the morph moved the whole body affinely and the result is exact).
+    pub fn solid(&self, solid: &Solid) -> Result<Solid> {
+        let mut error = 0.0;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_morph_solid)(self.raw(), solid.raw(), &mut error) };
+        let mut out = Solid::wrap(self.api, raw, "morph_solid")?;
+        out.fit_error = Some(error);
+        Ok(out)
+    }
+
+    /// The morph's C handle, for code that calls the C ABI directly. Valid until this `Morph`
+    /// is dropped; the pointee is opaque.
+    pub fn as_ptr(&self) -> *const std::ffi::c_void {
+        self.raw().cast()
+    }
+}
+
 /// What an [`Animation`] track drives. Valued as the C constants `CADACLYSM_BLACKSMITH_CHANNEL_*`
-/// (0..6, in [`AnimationChannel::ALL`]'s order). Python's channel names ([`AnimationChannel::name`]).
+/// (0..8, in [`AnimationChannel::ALL`]'s order). Python's channel names ([`AnimationChannel::name`]).
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AnimationChannel {
     /// An offset, 3 numbers a key; composed last into its target's placement.
     Translate = sys::CADACLYSM_BLACKSMITH_CHANNEL_TRANSLATE,
-    /// Degrees about the track's axis through its pivot (right-handed), 1 number a key.
+    /// Radians about the track's axis through its pivot (right-handed), 1 number a key.
     Rotate = sys::CADACLYSM_BLACKSMITH_CHANNEL_ROTATE,
     /// Factors along x, y, z about the track's pivot, 3 numbers a key; composed first.
     Scale = sys::CADACLYSM_BLACKSMITH_CHANNEL_SCALE,
@@ -15381,11 +21873,15 @@ pub enum AnimationChannel {
     Ghost = sys::CADACLYSM_BLACKSMITH_CHANNEL_GHOST,
     /// A number or vector the host reads as it likes: any dimension of at least 1.
     Value = sys::CADACLYSM_BLACKSMITH_CHANNEL_VALUE,
+    /// Where a camera stands, 3 numbers a key; with a look track on the same target, a camera.
+    Eye = sys::CADACLYSM_BLACKSMITH_CHANNEL_EYE,
+    /// The point a camera looks at, 3 numbers a key.
+    Look = sys::CADACLYSM_BLACKSMITH_CHANNEL_LOOK,
 }
 
 impl AnimationChannel {
-    /// The seven, in the order of their codes.
-    pub const ALL: [AnimationChannel; 7] = [
+    /// The nine, in the order of their codes.
+    pub const ALL: [AnimationChannel; 9] = [
         AnimationChannel::Translate,
         AnimationChannel::Rotate,
         AnimationChannel::Scale,
@@ -15393,17 +21889,19 @@ impl AnimationChannel {
         AnimationChannel::Colour,
         AnimationChannel::Ghost,
         AnimationChannel::Value,
+        AnimationChannel::Eye,
+        AnimationChannel::Look,
     ];
 
-    /// The channel with C code `code`, `None` past 6.
+    /// The channel with C code `code`, `None` past 8.
     pub fn from_code(code: u32) -> Option<AnimationChannel> {
         AnimationChannel::ALL.get(code as usize).copied()
     }
 
     /// Python's name for it: `"translate"`, `"rotate"`, `"scale"`, `"visible"`, `"colour"`,
-    /// `"ghost"` or `"value"`.
+    /// `"ghost"`, `"value"`, `"eye"` or `"look"`.
     pub fn name(self) -> &'static str {
-        ["translate", "rotate", "scale", "visible", "colour", "ghost", "value"][self as usize]
+        ["translate", "rotate", "scale", "visible", "colour", "ghost", "value", "eye", "look"][self as usize]
     }
 }
 
@@ -15528,7 +22026,7 @@ impl Animation {
     /// length`), a target with a NUL byte too; then the kernel refuses an empty target, no keys,
     /// more than 1,000,000 keys, a time NaN, infinite, negative or not after the one before, a
     /// value NaN or infinite, and a dimension other than the channel's (3 for translate, scale
-    /// and colour, 1 for rotate, visible and ghost, at least 1 for value). A refusal leaves the
+    /// colour, eye and look, 1 for rotate, visible and ghost, at least 1 for value). A refusal leaves the
     /// animation as it was.
     pub fn add_track<V: AsRef<[f64]>>(&mut self, target: &str, channel: AnimationChannel, keys: &[(f64, V)], mode: InterpolatorMode) -> Result<usize> {
         let what = "animation_add_track";
@@ -15555,7 +22053,7 @@ impl Animation {
         self.add_track(target, AnimationChannel::Translate, keys, mode)
     }
 
-    /// A rotate track: degrees a key, about `axis` (normalised when read) through `pivot`; the
+    /// A rotate track: radians a key, about `axis` (normalised when read) through `pivot`; the
     /// usual turntable is `pivot` the origin and `axis` +Z. A pivot or axis not finite, or an axis
     /// shorter than 1e-12, is refused before the track is added.
     pub fn rotate(&mut self, target: &str, keys: &[(f64, f64)], pivot: [f64; 3], axis: [f64; 3], mode: InterpolatorMode) -> Result<usize> {
@@ -15595,6 +22093,56 @@ impl Animation {
     /// A value track: any count of numbers a key, the same for every key (`[f64; 1]` for one).
     pub fn value<V: AsRef<[f64]>>(&mut self, target: &str, keys: &[(f64, V)], mode: InterpolatorMode) -> Result<usize> {
         self.add_track(target, AnimationChannel::Value, keys, mode)
+    }
+
+    /// An eye track: where a camera stands, `[x, y, z]` a key. With a look track on the same
+    /// target, a camera ([`Animation::camera_at`]).
+    pub fn eye(&mut self, target: &str, keys: &[(f64, [f64; 3])], mode: InterpolatorMode) -> Result<usize> {
+        self.add_track(target, AnimationChannel::Eye, keys, mode)
+    }
+
+    /// A look track: the point a camera looks at, `[x, y, z]` a key (one key holds it there).
+    pub fn look(&mut self, target: &str, keys: &[(f64, [f64; 3])], mode: InterpolatorMode) -> Result<usize> {
+        self.add_track(target, AnimationChannel::Look, keys, mode)
+    }
+
+    /// The camera at `t` seconds: `Some((eye, look))`, or `None` when no target keys both an eye
+    /// and a look track. The camera is the first target, in order of appearance, keying both,
+    /// each channel read from its last track on that target. A `t` NaN or infinite is refused
+    /// (`animation_camera_at: t NaN is not finite`).
+    pub fn camera_at(&self, t: f64) -> Result<Option<([f64; 3], [f64; 3])>> {
+        let mut out = [0.0; 6];
+        if unsafe { (self.api.cadaclysm_blacksmith_animation_camera_at)(self.raw(), t, out.as_mut_ptr()) } {
+            return Ok(Some(([out[0], out[1], out[2]], [out[3], out[4], out[5]])));
+        }
+        // `false` with an empty `last_error` is no camera; a refusal always says why.
+        if failed(self.api) {
+            return Err(fail(self.api, "animation_camera_at"));
+        }
+        Ok(None)
+    }
+
+    /// Keys a camera along `curve` from `start` to `end` seconds on `target`: an eye track of
+    /// `count` keys at even fractions of the curve's length, read by `mode`, so the camera moves at
+    /// a constant speed. With a `look_ahead` above 0 (a fraction of the length, at most 1) a look
+    /// track too, keyed at the same times at the point that much further along: around again on a
+    /// closed curve, on along the end tangent past an open curve's end. With 0, only the eye (key
+    /// the look with [`Animation::look`]). Answers the eye track's index; the look track, when
+    /// added, is the next.
+    ///
+    /// A target with a NUL byte is refused before the call; then the kernel refuses an empty
+    /// target, fewer than 2 keys or more than 1,000,000, a start NaN, infinite or negative, an end
+    /// not after the start (`animation_add_camera_path: the end 1 is not after the start 2`), a
+    /// look-ahead outside `[0, 1]` and a curve with no length. A refusal leaves the animation as it was.
+    pub fn camera_path(&mut self, target: &str, curve: &NurbsCurve, start: f64, end: f64, count: usize, look_ahead: f64, mode: InterpolatorMode) -> Result<usize> {
+        let what = "animation_add_camera_path";
+        let name = c_text("animation_add_camera_path: the target", target)?;
+        let keys = interpolator_count(count, what, "keys")?;
+        let k = unsafe { (self.api.cadaclysm_blacksmith_animation_add_camera_path)(self.handle.as_ptr(), name.as_ptr(), curve.handle.as_ptr(), start, end, keys, look_ahead, mode as u32) };
+        if k < 0 {
+            return Err(fail(self.api, what));
+        }
+        Ok(k as usize)
     }
 
     /// Sets the point rotate or scale track `track` works about and a rotate's axis (normalised
@@ -15848,8 +22396,10 @@ pub struct SubdMesh {
 /// net and `refined` ones from a refined neighbourhood; the Catmull-Clark `steps` taken first
 /// (1 or 2); `levels`, the deepest local refinement a patch took (0 when none was refined);
 /// the largest `deviation` from the limit surface, as a fraction of the cage's bounding-box
-/// diagonal; the largest tangent break `g1_angle_deg` across a side that is not creased, in
-/// degrees; and the world points they were measured at, `deviation_at` and `g1_at`.
+/// diagonal; the largest tangent break `g1_angle` across a side that is not creased, in
+/// radians; the world points they were measured at, `deviation_at` and `g1_at`; the solid's
+/// `faces`; and `packed_faces`, how many of them hold more than one patch merged into one
+/// surface (0 with packing off).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubdReport {
     pub regular: u32,
@@ -15857,41 +22407,49 @@ pub struct SubdReport {
     pub steps: u32,
     pub levels: u32,
     pub deviation: f64,
-    pub g1_angle_deg: f64,
+    pub g1_angle: f64,
     pub deviation_at: [f64; 3],
     pub g1_at: [f64; 3],
+    pub faces: u32,
+    pub packed_faces: u32,
 }
 
-impl From<sys::CadaclysmBlacksmithSubdReport> for SubdReport {
-    fn from(r: sys::CadaclysmBlacksmithSubdReport) -> SubdReport {
+impl From<(sys::CadaclysmBlacksmithSubdReport, sys::CadaclysmBlacksmithSubdPacking)> for SubdReport {
+    fn from((r, p): (sys::CadaclysmBlacksmithSubdReport, sys::CadaclysmBlacksmithSubdPacking)) -> SubdReport {
         SubdReport {
             regular: r.regular,
             refined: r.refined,
             steps: r.steps,
             levels: r.levels,
             deviation: r.deviation,
-            g1_angle_deg: r.g1_angle_deg,
+            g1_angle: r.g1_angle,
             deviation_at: r.deviation_at,
             g1_at: r.g1_at,
+            faces: p.faces,
+            packed_faces: p.packed_faces,
         }
     }
 }
 
 /// [`Subd::to_solid`]'s limits. A `tolerance` or `g1_angle` of 0 or less, or a `max_levels` of
-/// 0, takes the default, which is also what `Default` holds: 1e-4, 0.1, 6.
+/// 0, takes the default; any other `max_levels` outside 2 to 7 is refused. `Default` holds
+/// 1e-4, 0.1 degrees (0.0017453292519943296 radians), 7 and `pack` true.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SubdSolidOptions {
     /// The largest deviation from the limit surface, as a fraction of the cage's diagonal.
     pub tolerance: f64,
-    /// The largest tangent break across an uncreased side, in degrees.
+    /// The largest tangent break across an uncreased side, in radians.
     pub g1_angle: f64,
-    /// The deepest local refinement (2 to 6).
+    /// The deepest local refinement (2 to 7).
     pub max_levels: u32,
+    /// Merge each regular, uncreased stretch of patches into one face (a box cage is six
+    /// faces); false keeps one face per patch.
+    pub pack: bool,
 }
 
 impl Default for SubdSolidOptions {
     fn default() -> SubdSolidOptions {
-        SubdSolidOptions { tolerance: 1e-4, g1_angle: 0.1, max_levels: 6 }
+        SubdSolidOptions { tolerance: 1e-4, g1_angle: 0.1f64.to_radians(), max_levels: 7, pack: true }
     }
 }
 
@@ -15942,7 +22500,7 @@ impl Subd {
     /// A cylinder along +Z: one n-gon cap per end with `sides` sides and `rings` bands of
     /// quads between them; with `creased_rims` the two rim loops are creased, so the caps
     /// stay flat. **The other wrappers default `creased_rims` to `true`**, which is what
-    /// converts: an uncreased cylinder of 7 or more sides is refused by
+    /// converts: an uncreased cylinder of 9 or more sides is refused by
     /// [`to_solid`](Subd::to_solid) at the default limits.
     pub fn cylinder(radius: f64, height: f64, sides: u32, rings: u32, creased_rims: bool) -> Result<Subd> {
         let api = api()?;
@@ -16216,21 +22774,47 @@ impl Subd {
 
     /// The cage as an exact solid, one NURBS face per patch, that every solid call takes,
     /// and a [`SubdReport`] of what the conversion did. A cage that cannot be held within
-    /// `options` is refused with the figures it measured.
+    /// `options` is refused with the figures it measured. With `options.pack` (the default) a
+    /// regular, uncreased stretch of patches becomes one face; without, each patch is a face.
     pub fn to_solid(&self, options: SubdSolidOptions) -> Result<(Solid, SubdReport)> {
         let mut report = sys::CadaclysmBlacksmithSubdReport::default();
+        let mut packing = sys::CadaclysmBlacksmithSubdPacking::default();
         let raw = unsafe {
-            (self.api.cadaclysm_blacksmith_subd_to_solid)(self.raw(), options.tolerance, options.g1_angle, options.max_levels, &mut report)
+            (self.api.cadaclysm_blacksmith_subd_to_solid_with)(
+                self.raw(),
+                options.tolerance,
+                options.g1_angle,
+                options.max_levels,
+                options.pack,
+                &mut report,
+                &mut packing,
+            )
         };
-        Ok((Solid::wrap(self.api, raw, "subd_to_solid")?, report.into()))
+        Ok((Solid::wrap(self.api, raw, "subd_to_solid_with")?, (report, packing).into()))
     }
 }
 
 // ---- the 2D constraint sketcher ---------------------------------------------------
 
 // The C ABI's codes, by position; Rust speaks the names, as Python does.
-const SKETCH_ENTITY_KINDS: [&str; 5] = ["point", "line", "circle", "arc", "free_curve"];
-const SKETCH_CONSTRAINT_KINDS: [&str; 30] = [
+const SKETCH_ENTITY_KINDS: [&str; 15] = [
+    "point",
+    "line",
+    "circle",
+    "arc",
+    "free_curve",
+    "ellipse",
+    "elliptical_arc",
+    "fitted_spline",
+    "text",
+    "equation_curve",
+    "parabola",
+    "surface",
+    "text_box",
+    "text_path",
+    "image",
+];
+const SKETCH_CONSTRAINT_KINDS: [&str; 41] = [
     "coincident",
     "point_on_line",
     "point_on_circle",
@@ -16261,11 +22845,35 @@ const SKETCH_CONSTRAINT_KINDS: [&str; 30] = [
     "smooth",
     "translated",
     "rotated",
+    "concentric_distance",
+    "major_radius",
+    "minor_radius",
+    "on_surface",
+    "parallel_to_surface",
+    "perpendicular_to_surface",
+    "surface_distance",
+    "centreline_distance",
+    "rho",
+    "tangent_distance",
+    "placed",
 ];
 const SKETCH_SENSES: [&str; 3] = ["auto", "positive", "negative"];
 const SKETCH_ENDS: [&str; 2] = ["start", "end"];
+// `add_text_box`'s alignments across and up.
+const SKETCH_HALIGNS: [&str; 3] = ["left", "centre", "right"];
+const SKETCH_VALIGNS: [&str; 3] = ["top", "middle", "bottom"];
 const SKETCH_STATUSES: [&str; 3] = ["converged", "conflicting", "diverged"];
 const SKETCH_STATES: [&str; 3] = ["under", "full", "over"];
+const SKETCH_FEATURES: [&str; 3] = ["circular", "rectangular", "polygon"];
+
+/// The C ABI's "no entity" (`CADACLYSM_BLACKSMITH_SKETCH_NO_ENTITY`): a fitted spline's
+/// absent handle. Rust speaks `None`.
+const SKETCH_NO_ENTITY: u32 = u32::MAX;
+
+/// A fitted spline's handle as the library gives it: `NO_ENTITY` is `None`.
+fn sketch_handle(id: u32) -> Option<u32> {
+    (id != SKETCH_NO_ENTITY).then_some(id)
+}
 
 // `sketch_dof_list`'s and `sketch_dof_part_list`'s `which`.
 const SKETCH_DOF_REDUNDANT: u32 = 0;
@@ -16364,9 +22972,10 @@ pub struct Dof {
     pub parts: Vec<PartDof>,
 }
 
-/// A regular polygon ([`Sketch::add_polygon`]): the centre point, the construction
+/// A regular polygon ([`Sketch::add_polygon_at`]): the centre point, the construction
 /// circumcircle and incircle about it, the corner points and the side lines (side `k` runs
-/// corner `k` to corner `k + 1`).
+/// corner `k` to corner `k + 1`), and its `feature` id ([`Sketch::feature`],
+/// [`Sketch::set_count`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SketchPolygon {
     pub centre: u32,
@@ -16374,6 +22983,7 @@ pub struct SketchPolygon {
     pub incircle: u32,
     pub corners: Vec<u32>,
     pub sides: Vec<u32>,
+    pub feature: u32,
 }
 
 /// A chamfer ([`Sketch::chamfer`], [`Sketch::chamfer_angle`]): the new line, its end points
@@ -16387,15 +22997,87 @@ pub struct SketchChamfer {
     pub dimensions: [u32; 2],
 }
 
+/// A sketch fillet ([`Sketch::fillet`]): the new `arc`, its two tangent `points` (on `a` and
+/// on `b`), its `centre`, the old `corner` point (the virtual sharp), the two `tangents`
+/// holding the arc at its joints and the driving `radius` dimension.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SketchFillet {
+    pub arc: u32,
+    pub points: [u32; 2],
+    pub centre: u32,
+    pub corner: u32,
+    pub tangents: [u32; 2],
+    pub radius: u32,
+}
+
 /// A pattern ([`Sketch::pattern_rectangular`], [`Sketch::pattern_circular`]): `copies[j]`
 /// the entities of copy `j` (the source excluded), in the order of the source list; the
 /// construction `steps` (two lines for a circular pattern, none for a rectangular one) and
-/// the driving `dimensions`.
+/// the driving `dimensions`, and its `feature` id ([`Sketch::feature`],
+/// [`Sketch::set_count`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SketchPattern {
     pub copies: Vec<Vec<u32>>,
     pub steps: Vec<u32>,
     pub dimensions: Vec<u32>,
+    pub feature: u32,
+}
+
+/// A feature as it is now ([`Sketch::feature`]): a pattern or a polygon.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SketchFeature {
+    Pattern(SketchPattern),
+    Polygon(SketchPolygon),
+}
+
+/// A feature count: a number, or an `"=expression"` (the `=` optional) that reads sketch
+/// parameters and named dimensions and is evaluated again before every solve. `6` and
+/// `"=holes"` both convert, so every count verb takes either.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SketchCount {
+    Number(i64),
+    Expression(String),
+}
+
+impl From<u32> for SketchCount {
+    fn from(v: u32) -> SketchCount {
+        SketchCount::Number(v as i64)
+    }
+}
+
+impl From<i32> for SketchCount {
+    fn from(v: i32) -> SketchCount {
+        SketchCount::Number(v as i64)
+    }
+}
+
+impl From<&str> for SketchCount {
+    fn from(s: &str) -> SketchCount {
+        SketchCount::Expression(s.to_string())
+    }
+}
+
+impl From<String> for SketchCount {
+    fn from(s: String) -> SketchCount {
+        SketchCount::Expression(s)
+    }
+}
+
+impl SketchCount {
+    /// The number and the text as C takes them (0 and the text for an expression).
+    fn c_args(&self, what: &str) -> Result<(u32, Option<CString>)> {
+        match self {
+            SketchCount::Number(v) => match u32::try_from(*v) {
+                Ok(n) => Ok((n, None)),
+                Err(_) => Err(Error::new(format!("{what}: a count must be a whole number from 0, not {v}"))),
+            },
+            SketchCount::Expression(t) => Ok((0, Some(c_text(&format!("{what}: expression"), t)?))),
+        }
+    }
+}
+
+fn c_opt(text: &Option<CString>) -> *const c_char {
+    text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr())
 }
 
 /// A sketch mirror ([`Sketch::mirror`]): the `copies` (one entity id per source entity, in
@@ -16407,9 +23089,89 @@ pub struct SketchMirror {
     pub constraints: Vec<u32>,
 }
 
+/// A straight slot ([`Sketch::add_slot_at`], [`Sketch::add_slot_centre_at`],
+/// [`Sketch::add_slot_overall_at`]): its two arc `centres`, the construction `centreline`
+/// between them, the two cap `arcs` (about centre 0, then centre 1), the two `sides`, and its
+/// other `points` (none for [`add_slot_at`](Sketch::add_slot_at)'s; a centre slot's centre
+/// point; an overall slot's two tips).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SketchSlot {
+    pub centres: [u32; 2],
+    pub centreline: u32,
+    pub arcs: [u32; 2],
+    pub sides: [u32; 2],
+    pub points: Vec<u32>,
+}
+
+/// An arc slot ([`Sketch::add_arc_slot_at`], [`Sketch::add_arc_slot_through_at`]): its
+/// `centre`, the construction `centreline` arc and its `ends` (start, end points), the
+/// `outer` and `inner` arcs, and the two `caps` (at the start, then the end).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SketchArcSlot {
+    pub centre: u32,
+    pub ends: [u32; 2],
+    pub centreline: u32,
+    pub outer: u32,
+    pub inner: u32,
+    pub caps: [u32; 2],
+}
+
+/// A circle tangent to curves ([`Sketch::add_circle_two_tangents`],
+/// [`Sketch::add_circle_three_tangents`]): its `centre` point, the `circle`, the `tangents`
+/// holding it (one per curve, in order) and, for two tangents, the driving `radius`
+/// dimension (else `None`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SketchTangentCircle {
+    pub centre: u32,
+    pub circle: u32,
+    pub tangents: Vec<u32>,
+    pub radius: Option<u32>,
+}
+
+/// An offset ([`Sketch::offset`]): `copies[k][i]` is side `k`'s copy of curve `i` (one side,
+/// or two for a two-sided offset, the positive first), the construction `connectors` holding
+/// an open chain's copied ends square, and the offset `dimensions` -- the first named
+/// `offsetN` and driving, the others reading it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SketchOffset {
+    pub copies: Vec<Vec<u32>>,
+    pub connectors: Vec<u32>,
+    pub dimensions: Vec<u32>,
+}
+
+/// A dimension's value: a number in the kernel's own units (an angle in radians), or an
+/// `"=expression"` in the sketch's units (an angle in radians) that reads sketch parameters
+/// and named dimensions and is evaluated again before every solve. `5.0` and `"=2 * d1"`
+/// both convert, so every dimension verb takes either.
+#[derive(Clone, Debug, PartialEq)]
+pub enum DimValue {
+    Number(f64),
+    Expression(String),
+}
+
+impl From<f64> for DimValue {
+    fn from(v: f64) -> DimValue {
+        DimValue::Number(v)
+    }
+}
+
+impl From<&str> for DimValue {
+    fn from(s: &str) -> DimValue {
+        DimValue::Expression(s.to_string())
+    }
+}
+
+impl From<String> for DimValue {
+    fn from(s: String) -> DimValue {
+        DimValue::Expression(s)
+    }
+}
+
 /// A 2D sketch of points, lines, circles, arcs and free curves held by geometric
 /// constraints and dimensions, solved on request. Entities and constraints are named by
-/// `u32` ids. Entity kinds are `"point"`, `"line"`, `"circle"`, `"arc"` and `"free_curve"`;
+/// `u32` ids. Entity kinds are `"point"`, `"line"`, `"circle"`, `"arc"`, `"free_curve"`,
+/// `"ellipse"`, `"elliptical_arc"`, `"fitted_spline"`, `"text"`, `"equation_curve"`,
+/// `"parabola"`, `"surface"`, `"text_box"`, `"text_path"` and `"image"`;
 /// a constraint's kind is the name of the method that added it (`"point_line_distance"`,
 /// ...), but for [`radius_of`](Sketch::radius_of), whose kind is `"radius"`. Senses are
 /// `"auto"`, `"positive"` or `"negative"`; ends `"start"` or `"end"`. Rust has no default
@@ -16602,17 +23364,454 @@ impl Sketch {
 
     /// The rectangle with opposite corners `a` and `b`: its four corner points,
     /// counter-clockwise from `a`, and its four sides (side `i` from corner `i`).
-    pub fn add_rect(&self, a: [f64; 2], b: [f64; 2]) -> Result<([u32; 4], [u32; 4])> {
-        let ids = self.list("sketch_add_rect", |n| unsafe {
-            (self.api.cadaclysm_blacksmith_sketch_add_rect)(self.raw(), a[0], a[1], b[0], b[1], n)
+    pub fn add_rect_at(&self, a: [f64; 2], b: [f64; 2]) -> Result<([u32; 4], [u32; 4])> {
+        let ids = self.list("sketch_add_rect_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_rect_at)(self.raw(), a[0], a[1], b[0], b[1], n)
         })?;
         match <[u32; 8]>::try_from(ids.as_slice()) {
             Ok(all) => Ok(([all[0], all[1], all[2], all[3]], [all[4], all[5], all[6], all[7]])),
-            Err(_) => Err(Error::new(format!("sketch_add_rect: the library answered {} ids, not 8", ids.len()))),
+            Err(_) => Err(Error::new(format!("sketch_add_rect_at: the library answered {} ids, not 8", ids.len()))),
         }
     }
 
-    /// The kind of entity `id`: `"point"`, `"line"`, `"circle"`, `"arc"` or `"free_curve"`.
+    /// A circle of radius `r` about a new point at `centre`: `(centre point, circle)`.
+    pub fn add_circle_at(&self, centre: [f64; 2], r: f64) -> Result<(u32, u32)> {
+        let ids = self.list("sketch_add_circle_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_circle_at)(self.raw(), centre[0], centre[1], r, n)
+        })?;
+        match ids.as_slice() {
+            &[c, circle] => Ok((c, circle)),
+            _ => Err(Error::new(format!("sketch_add_circle_at: the library answered {} ids, not 2", ids.len()))),
+        }
+    }
+
+    /// A counter-clockwise arc about a new point at `centre` from a new point at `start` to
+    /// a new point at `end`: `(centre, start, end, arc)`.
+    pub fn add_arc_at(&self, centre: [f64; 2], start: [f64; 2], end: [f64; 2]) -> Result<(u32, u32, u32, u32)> {
+        let ids = self.list("sketch_add_arc_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_arc_at)(self.raw(), centre[0], centre[1], start[0], start[1], end[0], end[1], n)
+        })?;
+        match ids.as_slice() {
+            &[c, a, b, arc] => Ok((c, a, b, arc)),
+            _ => Err(Error::new(format!("sketch_add_arc_at: the library answered {} ids, not 4", ids.len()))),
+        }
+    }
+
+    /// Exactly `N` ids from a list call, or an error naming it.
+    fn exact<const N: usize>(&self, what: &str, call: impl FnOnce(&mut usize) -> *const u32) -> Result<[u32; N]> {
+        let ids = self.list(what, call)?;
+        <[u32; N]>::try_from(ids.as_slice()).map_err(|_| Error::new(format!("{what}: the library answered {} ids, not {N}", ids.len())))
+    }
+
+    /// An ellipse about the point `centre`: the point `major` ends its major radius, the
+    /// point `minor` its minor radius (held square to the major).
+    pub fn add_ellipse(&self, centre: u32, major: u32, minor: u32) -> Result<u32> {
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_ellipse)(self.raw(), centre, major, minor) };
+        self.id(got, "sketch_add_ellipse")
+    }
+
+    /// An elliptical arc on the ellipse of `centre`, `major` and `minor` (as
+    /// [`add_ellipse`](Sketch::add_ellipse)), counter-clockwise from the point `start` to the
+    /// point `end`, both held on it.
+    pub fn add_elliptical_arc(&self, centre: u32, major: u32, minor: u32, start: u32, end: u32) -> Result<u32> {
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_elliptical_arc)(self.raw(), centre, major, minor, start, end) };
+        self.id(got, "sketch_add_elliptical_arc")
+    }
+
+    /// A fitted spline: a cubic through the points `points` (at least 2) in order, with a
+    /// tangent handle point at either end (`None`: a natural end).
+    pub fn add_fitted_spline(&self, points: &[u32], start_handle: Option<u32>, end_handle: Option<u32>) -> Result<u32> {
+        let got = unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_fitted_spline)(
+                self.raw(),
+                points.as_ptr(),
+                points.len(),
+                start_handle.unwrap_or(SKETCH_NO_ENTITY),
+                end_handle.unwrap_or(SKETCH_NO_ENTITY),
+            )
+        };
+        self.id(got, "sketch_add_fitted_spline")
+    }
+
+    /// A line of text from the point `anchor` (its baseline's start) with the point `top`
+    /// above it (their distance the text's height); `font` `None` for the built-in one. Its
+    /// glyphs join the sketch's profiles.
+    pub fn add_text(&self, anchor: u32, top: u32, text: &str, font: Option<&str>) -> Result<u32> {
+        let t = c_text("sketch_add_text: text", text)?;
+        let f = font.filter(|f| !f.is_empty()).map(|f| c_text("sketch_add_text: font", f)).transpose()?;
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_text)(self.raw(), anchor, top, t.as_ptr(), c_opt(&f)) };
+        self.id(got, "sketch_add_text")
+    }
+
+    /// A piece of the parabola with vertex `vertex` and focus `focus` from `start` to `end`:
+    /// four different existing points; the solver puts the ends on it.
+    pub fn add_parabola(&self, vertex: u32, focus: u32, start: u32, end: u32) -> Result<u32> {
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_parabola)(self.raw(), vertex, focus, start, end) };
+        self.id(got, "sketch_add_parabola")
+    }
+
+    /// `text` in lines inside the box with corners at the points `corner` and `opposite`, set
+    /// in `font` (`None`: the built-in one) at capital height `height`: each newline starts a
+    /// paragraph, words wrap to the box's width, the lines aligned by `halign` (`"left"`,
+    /// `"centre"`, `"right"`) and `valign` (`"top"`, `"middle"`, `"bottom"`). Its glyphs join
+    /// the sketch's profiles.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_text_box(&self, corner: u32, opposite: u32, text: &str, font: Option<&str>, height: f64, halign: &str, valign: &str) -> Result<u32> {
+        const WHAT: &str = "sketch_add_text_box";
+        let h = sketch_code(&SKETCH_HALIGNS, halign, WHAT, "halign")?;
+        let v = sketch_code(&SKETCH_VALIGNS, valign, WHAT, "valign")?;
+        let t = c_text("sketch_add_text_box: text", text)?;
+        let f = font.filter(|f| !f.is_empty()).map(|f| c_text("sketch_add_text_box: font", f)).transpose()?;
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_text_box)(self.raw(), corner, opposite, t.as_ptr(), c_opt(&f), height, h, v) };
+        self.id(got, WHAT)
+    }
+
+    /// `text` in `font` (`None`: the built-in one) at capital height `height` along the
+    /// sketch curve `curve`, on its left: from its start at the font's spacing, or spread over
+    /// the whole curve where `fit`. It follows the curve as it moves.
+    pub fn add_text_path(&self, curve: u32, text: &str, font: Option<&str>, height: f64, fit: bool) -> Result<u32> {
+        let t = c_text("sketch_add_text_path: text", text)?;
+        let f = font.filter(|f| !f.is_empty()).map(|f| c_text("sketch_add_text_path: font", f)).transpose()?;
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_text_path)(self.raw(), curve, t.as_ptr(), c_opt(&f), height, fit) };
+        self.id(got, "sketch_add_text_path")
+    }
+
+    /// A reference image `width` x `height` pixels (`rgba`: four bytes a pixel, rows top
+    /// first) with its bottom edge from the point `origin` to the point `along`, its height in
+    /// proportion: never in a profile, saved in the sketch's JSON. `rgba` of any other length
+    /// is refused before the library sees it.
+    pub fn add_image(&self, origin: u32, along: u32, rgba: &[u8], width: u32, height: u32) -> Result<u32> {
+        let want = (width as usize).checked_mul(height as usize).and_then(|n| n.checked_mul(4));
+        if want != Some(rgba.len()) {
+            return Err(Error::new(format!("sketch_add_image: rgba holds {} bytes, not width * height * 4 for {width} x {height}", rgba.len())));
+        }
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_add_image)(self.raw(), origin, along, rgba.as_ptr(), width, height) };
+        self.id(got, "sketch_add_image")
+    }
+
+    /// The image `id`'s size in pixels, `(width, height)`.
+    pub fn image_size(&self, id: u32) -> Result<(u32, u32)> {
+        let mut out = [0u32; 2];
+        if !unsafe { (self.api.cadaclysm_blacksmith_sketch_image_size)(self.raw(), id, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "sketch_image_size"));
+        }
+        Ok((out[0], out[1]))
+    }
+
+    /// The image `id`'s pixels, `width * height * 4` bytes, rows top first.
+    pub fn image_rgba(&self, id: u32) -> Result<Vec<u8>> {
+        let mut len = 0usize;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_image_rgba)(self.raw(), id, &mut len) };
+        taken_bytes(self.api, raw, len, "sketch_image_rgba")
+    }
+
+    /// The image `id`'s four corners in space on the plane of `frame` -- bottom-left,
+    /// bottom-right, top-right, top-left -- as the View's `show_image` places it.
+    pub fn image_corners(&self, id: u32, frame: &Frame) -> Result<[[f64; 3]; 4]> {
+        let mut out = [0.0f64; 12];
+        if !unsafe { (self.api.cadaclysm_blacksmith_sketch_image_corners)(self.raw(), id, frame.v.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "sketch_image_corners"));
+        }
+        Ok([[out[0], out[1], out[2]], [out[3], out[4], out[5]], [out[6], out[7], out[8]], [out[9], out[10], out[11]]])
+    }
+
+    /// An ellipse about a new point at `centre` whose major radius runs to a new point at
+    /// `major`, its minor radius `minor` square to it on its left:
+    /// `(centre, major, minor, ellipse)`, the three points and the ellipse.
+    pub fn add_ellipse_at(&self, centre: [f64; 2], major: [f64; 2], minor: f64) -> Result<(u32, u32, u32, u32)> {
+        let [c, a, b, e] = self.exact("sketch_add_ellipse_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_ellipse_at)(self.raw(), centre[0], centre[1], major[0], major[1], minor, n)
+        })?;
+        Ok((c, a, b, e))
+    }
+
+    /// An elliptical arc on [`add_ellipse_at`](Sketch::add_ellipse_at)'s ellipse,
+    /// counter-clockwise from `start` to `end` (each projected onto it):
+    /// `(centre, major, minor, start, end, arc)`, the five points and the arc.
+    pub fn add_elliptical_arc_at(
+        &self,
+        centre: [f64; 2],
+        major: [f64; 2],
+        minor: f64,
+        start: [f64; 2],
+        end: [f64; 2],
+    ) -> Result<(u32, u32, u32, u32, u32, u32)> {
+        let [c, a, b, s, e, arc] = self.exact("sketch_add_elliptical_arc_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_elliptical_arc_at)(
+                self.raw(),
+                centre[0],
+                centre[1],
+                major[0],
+                major[1],
+                minor,
+                start[0],
+                start[1],
+                end[0],
+                end[1],
+                n,
+            )
+        })?;
+        Ok((c, a, b, s, e, arc))
+    }
+
+    /// A fitted spline through new points at `points` (at least 2), with tangent handles at
+    /// new points `start_handle` / `end_handle` (`None`: a natural end):
+    /// `(spline, start handle, end handle, through points)`, a handle `None` where absent.
+    pub fn add_fitted_spline_at(
+        &self,
+        points: &[[f64; 2]],
+        start_handle: Option<[f64; 2]>,
+        end_handle: Option<[f64; 2]>,
+    ) -> Result<(u32, Option<u32>, Option<u32>, Vec<u32>)> {
+        let what = "sketch_add_fitted_spline_at";
+        let [shx, shy] = start_handle.unwrap_or([f64::NAN; 2]);
+        let [ehx, ehy] = end_handle.unwrap_or([f64::NAN; 2]);
+        let mut ids = self.list(what, |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_fitted_spline_at)(self.raw(), points.as_ptr().cast(), points.len(), shx, shy, ehx, ehy, n)
+        })?;
+        if ids.len() < 3 {
+            return Err(Error::new(format!("{what}: the library answered {} ids, fewer than 3", ids.len())));
+        }
+        let through = ids.split_off(3);
+        Ok((ids[0], sketch_handle(ids[1]), sketch_handle(ids[2]), through))
+    }
+
+    /// A line of text at a new anchor point `anchor`, `size` tall (a capital's height), its
+    /// baseline turned `angle` radians counter-clockwise from x (Python's default is 0),
+    /// `font` `None` for the built-in one: `(anchor, top, text)`, the two points and the text.
+    pub fn add_text_at(&self, anchor: [f64; 2], size: f64, text: &str, angle: f64, font: Option<&str>) -> Result<(u32, u32, u32)> {
+        let t = c_text("sketch_add_text_at: text", text)?;
+        let f = font.filter(|f| !f.is_empty()).map(|f| c_text("sketch_add_text_at: font", f)).transpose()?;
+        let [a, top, e] = self.exact("sketch_add_text_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_text_at)(self.raw(), anchor[0], anchor[1], size, angle, t.as_ptr(), c_opt(&f), n)
+        })?;
+        Ok((a, top, e))
+    }
+
+    /// A rigid curve from the formulas `x`, `y` (text in the document's expression language;
+    /// angles in radians, so `cos(2 * pi * t)` is one turn over `t` in 0..1) over `t`, fitted
+    /// within `tolerance` (Python's default is 1e-4). `params` names the other values the
+    /// formulas read: [`EquationParam::Number`]s, or `"=expression"` text over the sketch's
+    /// parameters, re-read before each solve; `var` is the sampling variable's name (`"t"`).
+    /// Constraints move and turn the curve, never bend it: `(start, end, curve)`, its two end
+    /// points and the curve.
+    pub fn add_equation_curve_at(
+        &self,
+        x: &str,
+        y: &str,
+        t: (f64, f64),
+        params: &[(&str, EquationParam)],
+        var: &str,
+        tolerance: f64,
+    ) -> Result<(u32, u32, u32)> {
+        let what = "sketch_add_equation_curve_at";
+        let (cx, cy) = (c_text(&format!("{what}: x"), x)?, c_text(&format!("{what}: y"), y)?);
+        let v = c_text(&format!("{what}: var"), var)?;
+        let params = equation_params(what, params)?;
+        let [s, e, c] = self.exact(what, |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_equation_curve_at)(self.raw(), cx.as_ptr(), cy.as_ptr(), v.as_ptr(), t.0, t.1, c_opt(&params), tolerance, n)
+        })?;
+        Ok((s, e, c))
+    }
+
+    /// The fitted spline `id`'s tangent handle points, `(start, end)` (`None` where it has
+    /// none).
+    pub fn spline_handles(&self, id: u32) -> Result<(Option<u32>, Option<u32>)> {
+        let mut n = 0usize;
+        let p = unsafe { (self.api.cadaclysm_blacksmith_sketch_spline_handles)(self.raw(), id, &mut n) };
+        if p.is_null() {
+            return Err(self.refused("sketch_spline_handles"));
+        }
+        match self.lent("sketch_spline_handles", p, n)?.as_slice() {
+            &[s, e] => Ok((sketch_handle(s), sketch_handle(e))),
+            other => Err(Error::new(format!("sketch_spline_handles: the library answered {} ids, not 2", other.len()))),
+        }
+    }
+
+    /// The text entity `id`'s string.
+    pub fn text(&self, id: u32) -> Result<String> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_text)(self.raw(), id) };
+        owned_text(self.api, raw, "sketch_text")
+    }
+
+    /// The text entity `id`'s font, as given (`""` for the built-in one).
+    pub fn text_font(&self, id: u32) -> Result<String> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_text_font)(self.raw(), id) };
+        owned_text(self.api, raw, "sketch_text_font")
+    }
+
+    /// Replaces the text entity `id`'s string.
+    pub fn set_text(&self, id: u32, text: &str) -> Result<()> {
+        let t = c_text("sketch_set_text: text", text)?;
+        if unsafe { (self.api.cadaclysm_blacksmith_sketch_set_text)(self.raw(), id, t.as_ptr()) } {
+            Ok(())
+        } else {
+            Err(fail(self.api, "sketch_set_text"))
+        }
+    }
+
+    /// A slot from `[centre_0, centre_1, centreline, arc_0, arc_1, side_0, side_1, points...]`.
+    fn slot(&self, what: &str, call: impl FnOnce(&mut usize) -> *const u32) -> Result<SketchSlot> {
+        let ids = self.list(what, call)?;
+        if ids.len() < 7 {
+            return Err(Error::new(format!("{what}: the library answered {} ids, fewer than 7", ids.len())));
+        }
+        Ok(SketchSlot {
+            centres: [ids[0], ids[1]],
+            centreline: ids[2],
+            arcs: [ids[3], ids[4]],
+            sides: [ids[5], ids[6]],
+            points: ids[7..].to_vec(),
+        })
+    }
+
+    /// A straight slot `width` wide between arc centres at new points `a` and `b`: two
+    /// half-circle caps joined tangent to two sides, the caps' radii held equal.
+    pub fn add_slot_at(&self, a: [f64; 2], b: [f64; 2], width: f64) -> Result<SketchSlot> {
+        self.slot("sketch_add_slot_at", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_add_slot_at)(self.raw(), a[0], a[1], b[0], b[1], width, n) })
+    }
+
+    /// [`add_slot_at`](Sketch::add_slot_at)'s slot centred on a new point at `centre` (held at
+    /// the centreline's midpoint, among `points`) with one arc centre at `end`.
+    pub fn add_slot_centre_at(&self, centre: [f64; 2], end: [f64; 2], width: f64) -> Result<SketchSlot> {
+        self.slot("sketch_add_slot_centre_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_slot_centre_at)(self.raw(), centre[0], centre[1], end[0], end[1], width, n)
+        })
+    }
+
+    /// [`add_slot_at`](Sketch::add_slot_at)'s slot whose caps' tips are new points at `a` and
+    /// `b` (among `points`), held on the centreline and the caps, so the overall length can be
+    /// dimensioned.
+    pub fn add_slot_overall_at(&self, a: [f64; 2], b: [f64; 2], width: f64) -> Result<SketchSlot> {
+        self.slot("sketch_add_slot_overall_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_slot_overall_at)(self.raw(), a[0], a[1], b[0], b[1], width, n)
+        })
+    }
+
+    /// An arc slot from `[centre, start, end, centreline, outer, inner, cap_start, cap_end]`.
+    fn arc_slot(&self, what: &str, call: impl FnOnce(&mut usize) -> *const u32) -> Result<SketchArcSlot> {
+        let [centre, s, e, centreline, outer, inner, c0, c1] = self.exact(what, call)?;
+        Ok(SketchArcSlot { centre, ends: [s, e], centreline, outer, inner, caps: [c0, c1] })
+    }
+
+    /// An arc slot `width` wide whose centreline is the counter-clockwise arc about a new
+    /// point at `centre` from `start` to `end`: outer and inner arcs joined by half-circle
+    /// caps.
+    pub fn add_arc_slot_at(&self, centre: [f64; 2], start: [f64; 2], end: [f64; 2], width: f64) -> Result<SketchArcSlot> {
+        self.arc_slot("sketch_add_arc_slot_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_arc_slot_at)(self.raw(), centre[0], centre[1], start[0], start[1], end[0], end[1], width, n)
+        })
+    }
+
+    /// [`add_arc_slot_at`](Sketch::add_arc_slot_at)'s slot with its centreline the arc from
+    /// `start` through `through` to `end`.
+    pub fn add_arc_slot_through_at(&self, start: [f64; 2], through: [f64; 2], end: [f64; 2], width: f64) -> Result<SketchArcSlot> {
+        self.arc_slot("sketch_add_arc_slot_through_at", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_arc_slot_through_at)(
+                self.raw(),
+                start[0],
+                start[1],
+                through[0],
+                through[1],
+                end[0],
+                end[1],
+                width,
+                n,
+            )
+        })
+    }
+
+    /// A circle of radius `r` tangent to the curves `a` and `b` (lines, circles or arcs) on
+    /// the sides of them `hint` is on (left or right of a line, inside or outside a circle);
+    /// held by two tangents and a driving radius dimension.
+    pub fn add_circle_two_tangents(&self, a: u32, b: u32, r: f64, hint: [f64; 2]) -> Result<SketchTangentCircle> {
+        let [centre, circle, ta, tb, radius] = self.exact("sketch_add_circle_two_tangents", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_circle_two_tangents)(self.raw(), a, b, r, hint[0], hint[1], n)
+        })?;
+        Ok(SketchTangentCircle { centre, circle, tangents: vec![ta, tb], radius: Some(radius) })
+    }
+
+    /// The circle tangent to the curves `a`, `b` and `c` (lines, circles or arcs) on the
+    /// sides of them `hint` is on; held by three tangents (`radius` `None`).
+    pub fn add_circle_three_tangents(&self, a: u32, b: u32, c: u32, hint: [f64; 2]) -> Result<SketchTangentCircle> {
+        let [centre, circle, ta, tb, tc] = self.exact("sketch_add_circle_three_tangents", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_circle_three_tangents)(self.raw(), a, b, c, hint[0], hint[1], n)
+        })?;
+        Ok(SketchTangentCircle { centre, circle, tangents: vec![ta, tb, tc], radius: None })
+    }
+
+    /// Cuts the line, arc or elliptical arc `curve` in two at the point on it nearest `at`:
+    /// the curve keeps its start, a new piece runs on to its end. `(joint point, new piece)`.
+    pub fn split(&self, curve: u32, at: [f64; 2]) -> Result<(u32, u32)> {
+        let [point, second] =
+            self.exact("sketch_split", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_split)(self.raw(), curve, at[0], at[1], n) })?;
+        Ok((point, second))
+    }
+
+    /// Breaks the line, arc or circle `curve` where the curves crossing it either side of
+    /// the point picked at `near` cross it, each cut held on its cutter: the pieces, in order
+    /// along it (C's `sketch_break`; `break` is a Rust keyword).
+    pub fn break_curve(&self, curve: u32, near: [f64; 2]) -> Result<Vec<u32>> {
+        let mut n = 0usize;
+        let p = unsafe { (self.api.cadaclysm_blacksmith_sketch_break)(self.raw(), curve, near[0], near[1], &mut n) };
+        if p.is_null() {
+            return Err(self.refused("sketch_break"));
+        }
+        self.lent("sketch_break", p, n)
+    }
+
+    /// Takes away the stretch of the line, arc or circle `curve` picked at `near`, between
+    /// the crossings either side (or its ends); a curve nothing crosses goes whole. The
+    /// pieces left, in order along it (empty when it went whole).
+    pub fn trim(&self, curve: u32, near: [f64; 2]) -> Result<Vec<u32>> {
+        let mut n = 0usize;
+        let p = unsafe { (self.api.cadaclysm_blacksmith_sketch_trim)(self.raw(), curve, near[0], near[1], &mut n) };
+        if p.is_null() {
+            return Err(self.refused("sketch_trim"));
+        }
+        self.lent("sketch_trim", p, n)
+    }
+
+    /// Runs the line or arc `curve` on from its `end` (`"start"` or `"end"`; Python's default
+    /// is `"end"`) to the nearest curve ahead, the end held there: `(moved end point, curve it
+    /// reached, constraint holding it)`.
+    pub fn extend(&self, curve: u32, end: &str) -> Result<(u32, u32, u32)> {
+        let code = sketch_code(&SKETCH_ENDS, end, "sketch_extend", "end")?;
+        let [p, t, k] = self.exact("sketch_extend", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_extend)(self.raw(), curve, code, n) })?;
+        Ok((p, t, k))
+    }
+
+    /// Copies the chain `curves` (lines and arcs joined end to end, in order, or one circle)
+    /// `distance` to the left of its travel (negative: its right; a circle runs
+    /// counter-clockwise), or to both sides with `two_sided`; the copies are held parallel or
+    /// concentric and meet where the chain does, and one dimension named `offsetN` holds the
+    /// distance -- the others read it, so changing it moves every copy.
+    pub fn offset(&self, curves: &[u32], distance: f64, two_sided: bool) -> Result<SketchOffset> {
+        let what = "sketch_offset";
+        let v = self.list(what, |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_offset)(self.raw(), curves.as_ptr(), curves.len(), distance, two_sided, n)
+        })?;
+        let short = || Error::new(format!("{what}: the library answered a short list of {} ids", v.len()));
+        // [k, m, copies (k * m)..., c, connectors (c)..., d, dimensions (d)...]
+        let (&k, &m) = (v.first().ok_or_else(short)?, v.get(1).ok_or_else(short)?);
+        let (k, m) = (k as usize, m as usize);
+        let mut at = 2usize;
+        let mut copies = Vec::with_capacity(k);
+        for _ in 0..k {
+            copies.push(v.get(at..at + m).ok_or_else(short)?.to_vec());
+            at += m;
+        }
+        let c = *v.get(at).ok_or_else(short)? as usize;
+        let connectors = v.get(at + 1..at + 1 + c).ok_or_else(short)?.to_vec();
+        at += 1 + c;
+        let d = *v.get(at).ok_or_else(short)? as usize;
+        let dimensions = v.get(at + 1..at + 1 + d).ok_or_else(short)?.to_vec();
+        Ok(SketchOffset { copies, connectors, dimensions })
+    }
+
+    /// The kind of entity `id`: `"point"`, `"line"`, `"circle"`, `"arc"`, `"free_curve"`,
+    /// `"ellipse"`, `"elliptical_arc"`, `"fitted_spline"`, `"text"`, `"equation_curve"`,
+    /// `"parabola"`, `"surface"`, `"text_box"`, `"text_path"` or `"image"`.
     pub fn kind(&self, id: u32) -> Result<&'static str> {
         let code = unsafe { (self.api.cadaclysm_blacksmith_sketch_kind)(self.raw(), id) };
         sketch_named(self.api, &SKETCH_ENTITY_KINDS, code, "sketch_kind")
@@ -16720,6 +23919,132 @@ impl Sketch {
         let mut report = [0.0f64; 3];
         let done = unsafe { (self.api.cadaclysm_blacksmith_sketch_update_reference)(self.raw(), id, other.raw(), report.as_mut_ptr()) };
         self.solved(done, &report, "sketch_update_reference")
+    }
+
+    /// `solid`'s `edges` (indices from [`Solid::edges`]) projected onto the plane of `frame` --
+    /// this sketch's plane in space (origin, x, y; the normal is x × y) -- as fixed geometry
+    /// (SOLIDWORKS' convert entities, Fusion's `Sketch.project`): one entity id an edge, in order.
+    /// A line stays a line (a point where it runs along the normal); a circle or an ellipse is a
+    /// circle or an arc where it lies parallel to the sketch, a line where it stands square to
+    /// it, else an ellipse or an elliptical arc; a NURBS a NURBS on its projected control points
+    /// -- all exact. Fixed entities stay where they are and are constrained and dimensioned
+    /// against like references ([`is_reference`](Self::is_reference) is true); they bound
+    /// profiles unless `construction`. All or nothing: an error (`sketch_project_edges: ...`) for
+    /// an edge past the end or with no exact curve, or a frame with x and y parallel.
+    pub fn project_edges(&self, solid: &Solid, edges: &[u32], frame: &Frame, construction: bool) -> Result<Vec<u32>> {
+        self.list("sketch_project_edges", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_project_edges)(
+                self.raw(), solid.raw(), edges.as_ptr(), edges.len(), frame.v.as_ptr(), construction, n,
+            )
+        })
+    }
+
+    /// Every boundary edge of `solid`'s `faces` -- an edge two of them share once, in the edge
+    /// table's order -- projected as [`project_edges`](Self::project_edges) projects them.
+    pub fn project_faces(&self, solid: &Solid, faces: &[u32], frame: &Frame, construction: bool) -> Result<Vec<u32>> {
+        self.list("sketch_project_faces", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_project_faces)(
+                self.raw(), solid.raw(), faces.as_ptr(), faces.len(), frame.v.as_ptr(), construction, n,
+            )
+        })
+    }
+
+    /// Where the plane of `frame` cuts `solid` (Fusion's `intersectWithSketchPlane`,
+    /// SOLIDWORKS' intersection curves), as fixed geometry: each section curve split at its
+    /// corners, each piece a line where it is straight, a circle or an arc where it lies on one,
+    /// else a NURBS. `None` asks for the solid's own tolerance. A plane missing the solid adds
+    /// nothing (an empty list).
+    pub fn intersect_plane(&self, solid: &Solid, frame: &Frame, construction: bool, tolerance: Option<f64>) -> Result<Vec<u32>> {
+        self.list("sketch_intersect_plane", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_intersect_plane)(
+                self.raw(), solid.raw(), frame.v.as_ptr(), construction, tol_arg(tolerance), n,
+            )
+        })
+    }
+
+    /// Face `face` of `solid` (an index from [`Solid::faces`]) as a fixed surface entity
+    /// (kind `"surface"`) seen in the plane of `frame`, for [`on_surface`](Self::on_surface),
+    /// [`parallel_to_surface`](Self::parallel_to_surface),
+    /// [`perpendicular_to_surface`](Self::perpendicular_to_surface) and
+    /// [`surface_distance`](Self::surface_distance): a planar, cylindrical, conical, spherical
+    /// or toroidal face. Refused for another kind of face or one past the end.
+    pub fn reference_face(&self, solid: &Solid, face: u32, frame: &Frame) -> Result<u32> {
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_reference_face)(self.raw(), solid.raw(), face, frame.v.as_ptr()) };
+        self.id(got, "sketch_reference_face")
+    }
+
+    /// The outline of `solid`'s `faces` (`None`: every face) seen along the normal of `frame`
+    /// -- where each face turns away from the eye -- projected onto its plane as fixed
+    /// geometry: lines and circles where the surface gives them exactly, else a polyline within
+    /// `tolerance` (`None`: the solid's own). A body of flat faces adds nothing (an empty list).
+    pub fn project_silhouette(&self, solid: &Solid, frame: &Frame, faces: Option<&[u32]>, construction: bool, tolerance: Option<f64>) -> Result<Vec<u32>> {
+        let faces = faces.unwrap_or(&[]);
+        self.list("sketch_project_silhouette", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_project_silhouette)(
+                self.raw(), solid.raw(), faces.as_ptr(), faces.len(), frame.v.as_ptr(), construction, tol_arg(tolerance), n,
+            )
+        })
+    }
+
+    /// Where each of `solid`'s `edges` passes through the plane of `frame`, as fixed points
+    /// (SOLIDWORKS' and FeatureScript's pierce): every crossing, in order along each edge; none
+    /// for an edge missing the plane or lying in it.
+    pub fn pierce_edges(&self, solid: &Solid, edges: &[u32], frame: &Frame) -> Result<Vec<u32>> {
+        self.list("sketch_pierce_edges", |n| unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_pierce_edges)(self.raw(), solid.raw(), edges.as_ptr(), edges.len(), frame.v.as_ptr(), n)
+        })
+    }
+
+    // -- blocks
+
+    /// A block named `name` of `entities`, placed about the point `base`: the entities stay
+    /// where they are, the definition every instance copies. Its id. Refused for an empty or
+    /// used name, or a surface, an image or a text on a curve among the entities.
+    pub fn define_block(&self, name: &str, entities: &[u32], base: u32) -> Result<u32> {
+        let n = c_text("sketch_define_block: name", name)?;
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_define_block)(self.raw(), n.as_ptr(), entities.as_ptr(), entities.len(), base) };
+        self.id(got, "sketch_define_block")
+    }
+
+    /// An instance of `block` with its base at (`x`, `y`), turned `angle` radians
+    /// counter-clockwise, solved: `[at, dir, copies...]` -- its insertion point, its direction
+    /// point and a copy of each of the definition's entities in order, each point held to its
+    /// original by a `"placed"` constraint (so edits to the definition flow to it).
+    pub fn insert_block(&self, block: u32, x: f64, y: f64, angle: f64) -> Result<Vec<u32>> {
+        let mut n = 0usize;
+        let p = unsafe { (self.api.cadaclysm_blacksmith_sketch_insert_block)(self.raw(), block, x, y, angle, &mut n) };
+        if p.is_null() {
+            return Err(self.refused("sketch_insert_block"));
+        }
+        self.lent("sketch_insert_block", p, n)
+    }
+
+    /// The live blocks' ids, in the order they were defined.
+    pub fn blocks(&self) -> Result<Vec<u32>> {
+        self.list("sketch_blocks", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_blocks)(self.raw(), n) })
+    }
+
+    /// The block `block`'s name.
+    pub fn block_name(&self, block: u32) -> Result<String> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_block_name)(self.raw(), block) };
+        owned_text(self.api, raw, "sketch_block_name")
+    }
+
+    /// The block `block`'s definition: `[base, entities...]`.
+    pub fn block_definition(&self, block: u32) -> Result<Vec<u32>> {
+        self.list("sketch_block_definition", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_block_definition)(self.raw(), block, n) })
+    }
+
+    /// How many instances `block` has.
+    pub fn block_instance_count(&self, block: u32) -> Result<u32> {
+        let got = unsafe { (self.api.cadaclysm_blacksmith_sketch_block_instance_count)(self.raw(), block) };
+        self.id(got, "sketch_block_instance_count")
+    }
+
+    /// The block `block`'s `index`th instance: `[at, dir, copies...]`, as
+    /// [`insert_block`](Self::insert_block) answered.
+    pub fn block_instance(&self, block: u32, index: u32) -> Result<Vec<u32>> {
+        self.list("sketch_block_instance", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_block_instance)(self.raw(), block, index, n) })
     }
 
     // -- constraints: each returns the new constraint's id
@@ -16839,18 +24164,62 @@ impl Sketch {
         self.constrain("rotated", &[a, b, centre, from, to], 0.0, true, "auto", "start")
     }
 
+    /// The point `entity` on the surface entity `surface` (from
+    /// [`reference_face`](Self::reference_face)), or a line's both ends on a planar one.
+    pub fn on_surface(&self, entity: u32, surface: u32) -> Result<u32> {
+        self.constrain("on_surface", &[entity, surface], 0.0, true, "auto", "start")
+    }
+
+    /// The line `line` parallel to the planar surface entity `surface`.
+    pub fn parallel_to_surface(&self, line: u32, surface: u32) -> Result<u32> {
+        self.constrain("parallel_to_surface", &[line, surface], 0.0, true, "auto", "start")
+    }
+
+    /// The line `line` along the planar surface entity `surface`'s normal as the sketch plane
+    /// sees it.
+    pub fn perpendicular_to_surface(&self, line: u32, surface: u32) -> Result<u32> {
+        self.constrain("perpendicular_to_surface", &[line, surface], 0.0, true, "auto", "start")
+    }
+
+    /// A block's hold: the point `b` at `at + R(a - base)`, `R` the turn of `at` -> `dir` (all
+    /// points), as [`insert_block`](Self::insert_block) places each copy.
+    pub fn placed(&self, a: u32, b: u32, base: u32, at: u32, dir: u32) -> Result<u32> {
+        self.constrain("placed", &[a, b, base, at, dir], 0.0, true, "auto", "start")
+    }
+
     /// A regular polygon of `sides` (3 to 1024) about `centre`, corner 0 at `vertex`, the
     /// sides kept equal and both construction circles about one centre point. Dimension
-    /// either circle to size it.
-    pub fn add_polygon(&self, centre: [f64; 2], vertex: [f64; 2], sides: u32) -> Result<SketchPolygon> {
-        let ids = self.list("sketch_add_polygon", |n| unsafe {
-            (self.api.cadaclysm_blacksmith_sketch_add_polygon)(self.raw(), centre[0], centre[1], vertex[0], vertex[1], sides, n)
-        })?;
-        let k = sides as usize;
-        if ids.len() != 3 + 2 * k {
-            return Err(Error::new(format!("sketch_add_polygon: the library answered {} ids, not {}", ids.len(), 3 + 2 * k)));
+    /// either circle to size it. `sides` may be an `"=expression"` (`"=n"`), evaluated again
+    /// before every solve: a change rebuilds the corners and sides (re-read them with
+    /// [`feature`](Sketch::feature)).
+    pub fn add_polygon_at(&self, centre: [f64; 2], vertex: [f64; 2], sides: impl Into<SketchCount>) -> Result<SketchPolygon> {
+        let what = "sketch_add_polygon_at_expr";
+        let (number, text) = sides.into().c_args(what)?;
+        let mut n = 0usize;
+        let p = unsafe {
+            (self.api.cadaclysm_blacksmith_sketch_add_polygon_at_expr)(self.raw(), centre[0], centre[1], vertex[0], vertex[1], number, c_opt(&text), &mut n)
+        };
+        if p.is_null() {
+            return Err(self.refused(what));
         }
-        Ok(SketchPolygon { centre: ids[0], circumcircle: ids[1], incircle: ids[2], corners: ids[3..3 + k].to_vec(), sides: ids[3 + k..].to_vec() })
+        let ids = self.lent(what, p, n)?;
+        Self::polygon_of(what, ids)
+    }
+
+    /// Splits a polygon list `[feature, centre, circumcircle, incircle, corners..., sides...]`.
+    fn polygon_of(what: &str, ids: Vec<u32>) -> Result<SketchPolygon> {
+        if ids.len() < 4 || (ids.len() - 4) % 2 != 0 {
+            return Err(Error::new(format!("{what}: the library answered a malformed list of {} ids", ids.len())));
+        }
+        let k = (ids.len() - 4) / 2;
+        Ok(SketchPolygon {
+            centre: ids[1],
+            circumcircle: ids[2],
+            incircle: ids[3],
+            corners: ids[4..4 + k].to_vec(),
+            sides: ids[4 + k..].to_vec(),
+            feature: ids[0],
+        })
     }
 
     fn chamfered(&self, what: &str, ids: Vec<u32>) -> Result<SketchChamfer> {
@@ -16885,61 +24254,173 @@ impl Sketch {
         self.chamfered("sketch_chamfer_angle", ids)
     }
 
-    /// Splits a pattern list `[k, m, s, d, copies..., steps..., dimensions...]`.
+    /// Rounds the corner where the lines `a` and `b` meet with an arc of `radius` tangent to
+    /// both: each line is trimmed back to its tangent point, tangents hold the arc at both
+    /// joints and a driving radius dimension sizes it; the old corner stays as the virtual
+    /// sharp. `radius` may be an `"=expression"`, evaluated again before every solve. A
+    /// refusal (a radius whose tangent points would not fall inside both lines, parallel
+    /// lines, ...) leaves the sketch unchanged.
+    pub fn fillet(&self, a: u32, b: u32, radius: impl Into<DimValue>) -> Result<SketchFillet> {
+        let what = "sketch_fillet";
+        let (number, text) = match radius.into() {
+            DimValue::Number(v) => (v, None),
+            DimValue::Expression(t) => (0.0, Some(c_text("sketch_fillet: radius", &t)?)),
+        };
+        let mut n = 0usize;
+        let p = unsafe { (self.api.cadaclysm_blacksmith_sketch_fillet)(self.raw(), a, b, number, c_opt(&text), &mut n) };
+        if p.is_null() {
+            return Err(self.refused(what));
+        }
+        let ids = self.lent(what, p, n)?;
+        match <[u32; 8]>::try_from(ids.as_slice()) {
+            Ok(i) => Ok(SketchFillet { arc: i[0], points: [i[1], i[2]], centre: i[3], corner: i[4], tangents: [i[5], i[6]], radius: i[7] }),
+            Err(_) => Err(Error::new(format!("{what}: the library answered {} ids, not 8", ids.len()))),
+        }
+    }
+
+    /// Splits a pattern list `[feature, k, m, s, d, copies..., steps..., dimensions...]`.
     fn pattern_of(what: &str, ids: Vec<u32>) -> Result<SketchPattern> {
         let bad = || Error::new(format!("{what}: the library answered a malformed list of {} ids", ids.len()));
-        if ids.len() < 4 {
+        if ids.len() < 5 {
             return Err(bad());
         }
-        let (k, m, s, d) = (ids[0] as usize, ids[1] as usize, ids[2] as usize, ids[3] as usize);
-        if ids.len() != 4 + k * m + s + d {
+        let (k, m, s, d) = (ids[1] as usize, ids[2] as usize, ids[3] as usize, ids[4] as usize);
+        if ids.len() != 5 + k * m + s + d {
             return Err(bad());
         }
-        let copies = (0..k).map(|j| ids[4 + j * m..4 + (j + 1) * m].to_vec()).collect();
-        let at = 4 + k * m;
-        Ok(SketchPattern { copies, steps: ids[at..at + s].to_vec(), dimensions: ids[at + s..].to_vec() })
+        let copies = (0..k).map(|j| ids[5 + j * m..5 + (j + 1) * m].to_vec()).collect();
+        let at = 5 + k * m;
+        Ok(SketchPattern { copies, steps: ids[at..at + s].to_vec(), dimensions: ids[at + s..].to_vec(), feature: ids[0] })
     }
 
     /// Copies `entities` into an `n1` by `n2` grid (both counts include the source) along
     /// `d1` and `d2`, held by `"translated"` constraints and driving distance dimensions on
-    /// the steps. Pass `[0.0, 0.0]` and `1` for a single row. Refused (sketch unchanged) on
-    /// an unusable list.
-    pub fn pattern_rectangular(&self, entities: &[u32], d1: [f64; 2], n1: u32, d2: [f64; 2], n2: u32) -> Result<SketchPattern> {
+    /// the steps. Pass `[0.0, 0.0]` and `1` for a single row. Each count may be an
+    /// `"=expression"`, evaluated again before every solve: a change rebuilds the copies
+    /// (re-read them with [`feature`](Sketch::feature)). Refused (sketch unchanged) on an
+    /// unusable list.
+    pub fn pattern_rectangular(
+        &self,
+        entities: &[u32],
+        d1: [f64; 2],
+        n1: impl Into<SketchCount>,
+        d2: [f64; 2],
+        n2: impl Into<SketchCount>,
+    ) -> Result<SketchPattern> {
+        let what = "sketch_pattern_rectangular_expr";
+        let (c1, t1) = n1.into().c_args(what)?;
+        let (c2, t2) = n2.into().c_args(what)?;
         let mut n = 0usize;
         let p = unsafe {
-            (self.api.cadaclysm_blacksmith_sketch_pattern_rectangular)(
+            (self.api.cadaclysm_blacksmith_sketch_pattern_rectangular_expr)(
                 self.raw(),
                 entities.as_ptr(),
                 entities.len(),
                 d1[0],
                 d1[1],
-                n1,
+                c1,
+                c_opt(&t1),
                 d2[0],
                 d2[1],
-                n2,
+                c2,
+                c_opt(&t2),
                 &mut n,
             )
         };
         if p.is_null() {
-            return Err(self.refused("sketch_pattern_rectangular"));
+            return Err(self.refused(what));
         }
-        let ids = self.lent("sketch_pattern_rectangular", p, n)?;
-        Self::pattern_of("sketch_pattern_rectangular", ids)
+        let ids = self.lent(what, p, n)?;
+        Self::pattern_of(what, ids)
     }
 
     /// Copies `entities` round the point `centre`: `count` instances (the source included),
     /// each turned `step` radians counter-clockwise from the last, held by `"rotated"`
-    /// constraints, two construction step lines and a driving angle dimension.
-    pub fn pattern_circular(&self, entities: &[u32], centre: u32, count: u32, step: f64) -> Result<SketchPattern> {
+    /// constraints, two construction step lines and a driving angle dimension. `count` may
+    /// be an `"=expression"` and `step` one in radians, both evaluated again before every
+    /// solve: `pattern_circular(&[hole], c, "=holes", "=deg(360) / holes")` keeps the copies
+    /// spread round the full circle as `holes` changes.
+    pub fn pattern_circular(&self, entities: &[u32], centre: u32, count: impl Into<SketchCount>, step: impl Into<DimValue>) -> Result<SketchPattern> {
+        let what = "sketch_pattern_circular_expr";
+        let (number, text) = count.into().c_args(what)?;
+        let (radians, step_text) = match step.into() {
+            DimValue::Number(v) => (v, None),
+            DimValue::Expression(t) => (0.0, Some(c_text("sketch_pattern_circular_expr: step", &t)?)),
+        };
         let mut n = 0usize;
         let p = unsafe {
-            (self.api.cadaclysm_blacksmith_sketch_pattern_circular)(self.raw(), entities.as_ptr(), entities.len(), centre, count, step, &mut n)
+            (self.api.cadaclysm_blacksmith_sketch_pattern_circular_expr)(
+                self.raw(),
+                entities.as_ptr(),
+                entities.len(),
+                centre,
+                number,
+                c_opt(&text),
+                radians,
+                c_opt(&step_text),
+                &mut n,
+            )
         };
         if p.is_null() {
-            return Err(self.refused("sketch_pattern_circular"));
+            return Err(self.refused(what));
         }
-        let ids = self.lent("sketch_pattern_circular", p, n)?;
-        Self::pattern_of("sketch_pattern_circular", ids)
+        let ids = self.lent(what, p, n)?;
+        Self::pattern_of(what, ids)
+    }
+
+    // -- features: the patterns and polygons, whose counts may be expressions
+
+    /// Every live feature's id (the patterns and polygons made here, but those dissolved by
+    /// removing one of their entities), in the order they were made.
+    pub fn features(&self) -> Result<Vec<u32>> {
+        self.list("sketch_features", |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_features)(self.raw(), n) })
+    }
+
+    /// A feature's kind: `"circular"`, `"rectangular"` or `"polygon"`.
+    pub fn feature_kind(&self, feature: u32) -> Result<&'static str> {
+        let code = unsafe { (self.api.cadaclysm_blacksmith_sketch_feature_kind)(self.raw(), feature) };
+        sketch_named(self.api, &SKETCH_FEATURES, code, "sketch_feature_kind")
+    }
+
+    /// A feature as it is now: its copies (or corners and sides) follow its counts.
+    pub fn feature(&self, feature: u32) -> Result<SketchFeature> {
+        let kind = self.feature_kind(feature)?;
+        let what = "sketch_feature_ids";
+        let ids = self.list(what, |n| unsafe { (self.api.cadaclysm_blacksmith_sketch_feature_ids)(self.raw(), feature, n) })?;
+        if kind == "polygon" {
+            Self::polygon_of(what, ids).map(SketchFeature::Polygon)
+        } else {
+            Self::pattern_of(what, ids).map(SketchFeature::Pattern)
+        }
+    }
+
+    /// A feature's count now: `which` 0 (a circular pattern's instances, a polygon's sides, a
+    /// rectangular pattern's `n1`) or 1 (a rectangular pattern's `n2`).
+    pub fn count(&self, feature: u32, which: u32) -> Result<u32> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_sketch_count)(self.raw(), feature, which) };
+        if n == NONE {
+            Err(fail(self.api, "sketch_count"))
+        } else {
+            Ok(n)
+        }
+    }
+
+    /// A count's expression without its `=`; `None` for a number.
+    pub fn count_expression(&self, feature: u32, which: u32) -> Result<Option<String>> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_count_expression)(self.raw(), feature, which) };
+        self.maybe_text(raw, "sketch_count_expression")
+    }
+
+    /// Sets a count (`which` as [`count`](Sketch::count)) to a number or an `"=expression"`
+    /// and re-solves. A change rebuilds the copies with new ids (re-read them with
+    /// [`feature`](Sketch::feature)). A count out of range or not whole, an unknown name, or a
+    /// copy point another entity uses is refused, changing nothing.
+    pub fn set_count(&self, feature: u32, which: u32, value: impl Into<SketchCount>) -> Result<SolveReport> {
+        let what = "sketch_set_count";
+        let (number, text) = value.into().c_args(what)?;
+        let mut report = [0.0f64; 3];
+        let done = unsafe { (self.api.cadaclysm_blacksmith_sketch_set_count)(self.raw(), feature, which, number, c_opt(&text), report.as_mut_ptr()) };
+        self.solved(done, &report, what)
     }
 
     /// Copies `entities` reflected across the line `line` (which must not be among them),
@@ -16969,62 +24450,126 @@ impl Sketch {
         })
     }
 
+    /// A dimension of `kind`: a number through `constrain`; an expression added driven at a
+    /// placeholder, made driving (at what it measures), then given its expression, the
+    /// constraint removed again when a later step is refused, so the call adds nothing. An
+    /// expression drives: `driving` false with one is refused before any call.
+    fn dimension(&self, kind: &str, refs: &[u32], value: DimValue, driving: bool, sense: &str) -> Result<u32> {
+        match value {
+            DimValue::Number(v) => self.constrain(kind, refs, v, driving, sense, "start"),
+            DimValue::Expression(text) => {
+                if !driving {
+                    return Err(Error::new("an expression drives: driving must be true"));
+                }
+                let id = self.constrain(kind, refs, 1.0, false, sense, "start")?;
+                let held = self.set_driving(id, true).and_then(|_| self.set_expression(id, Some(&text)));
+                if let Err(e) = held {
+                    unsafe { (self.api.cadaclysm_blacksmith_sketch_remove)(self.raw(), id) };
+                    return Err(e);
+                }
+                Ok(id)
+            }
+        }
+    }
+
     /// The distance between the points `a` and `b`, `value`; a non-`driving` dimension only
-    /// reports.
-    pub fn distance(&self, a: u32, b: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("distance", &[a, b], value, driving, "auto", "start")
+    /// reports. Every dimension's `value` is a number (`5.0`) or an `"=expression"` (see
+    /// [`DimValue`]); name one with [`set_dimension_name`](Sketch::set_dimension_name).
+    pub fn distance(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("distance", &[a, b], value.into(), driving, "auto")
     }
 
     /// The signed distance from the point `point` to the line `line`, `value`; `sense` is
     /// `"auto"`, `"positive"` (the left of the line) or `"negative"`.
-    pub fn point_line_distance(&self, point: u32, line: u32, value: f64, driving: bool, sense: &str) -> Result<u32> {
-        self.constrain("point_line_distance", &[point, line], value, driving, sense, "start")
+    pub fn point_line_distance(&self, point: u32, line: u32, value: impl Into<DimValue>, driving: bool, sense: &str) -> Result<u32> {
+        self.dimension("point_line_distance", &[point, line], value.into(), driving, sense)
     }
 
     /// The distance between the parallel lines `a` and `b`, `value`, on `sense`.
-    pub fn line_distance(&self, a: u32, b: u32, value: f64, driving: bool, sense: &str) -> Result<u32> {
-        self.constrain("line_distance", &[a, b], value, driving, sense, "start")
+    pub fn line_distance(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool, sense: &str) -> Result<u32> {
+        self.dimension("line_distance", &[a, b], value.into(), driving, sense)
     }
 
     /// The distance from the circle `circle` to the line `line`, `value`, on `sense`.
-    pub fn circle_line_distance(&self, circle: u32, line: u32, value: f64, driving: bool, sense: &str) -> Result<u32> {
-        self.constrain("circle_line_distance", &[circle, line], value, driving, sense, "start")
+    pub fn circle_line_distance(&self, circle: u32, line: u32, value: impl Into<DimValue>, driving: bool, sense: &str) -> Result<u32> {
+        self.dimension("circle_line_distance", &[circle, line], value.into(), driving, sense)
     }
 
     /// The distance between the circles `a` and `b`, `value`.
-    pub fn circle_distance(&self, a: u32, b: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("circle_distance", &[a, b], value, driving, "auto", "start")
+    pub fn circle_distance(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("circle_distance", &[a, b], value.into(), driving, "auto")
     }
 
     /// The x distance from the point `a` to the point `b`, `value`.
-    pub fn horizontal_distance(&self, a: u32, b: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("horizontal_distance", &[a, b], value, driving, "auto", "start")
+    pub fn horizontal_distance(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("horizontal_distance", &[a, b], value.into(), driving, "auto")
     }
 
     /// The y distance from the point `a` to the point `b`, `value`.
-    pub fn vertical_distance(&self, a: u32, b: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("vertical_distance", &[a, b], value, driving, "auto", "start")
+    pub fn vertical_distance(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("vertical_distance", &[a, b], value.into(), driving, "auto")
     }
 
     /// The length of the line `line`, `value`.
-    pub fn length(&self, line: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("length", &[line], value, driving, "auto", "start")
+    pub fn length(&self, line: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("length", &[line], value.into(), driving, "auto")
     }
 
-    /// The angle from the line `a` to the line `b`, `value` radians.
-    pub fn angle(&self, a: u32, b: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("angle", &[a, b], value, driving, "auto", "start")
+    /// The angle from the line `a` to the line `b`: `value` radians as a number, degrees as an
+    /// `"=expression"`.
+    pub fn angle(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("angle", &[a, b], value.into(), driving, "auto")
     }
 
     /// The radius of the circle or arc `circle`, `value`; the constraint's kind is
     /// `"radius"`.
-    pub fn radius_of(&self, circle: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("radius", &[circle], value, driving, "auto", "start")
+    pub fn radius_of(&self, circle: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("radius", &[circle], value.into(), driving, "auto")
     }
 
     /// The diameter of the circle or arc `circle`, `value`.
-    pub fn diameter(&self, circle: u32, value: f64, driving: bool) -> Result<u32> {
-        self.constrain("diameter", &[circle], value, driving, "auto", "start")
+    pub fn diameter(&self, circle: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("diameter", &[circle], value.into(), driving, "auto")
+    }
+
+    /// The circles or arcs `a` and `b` held concentric with `b`'s radius less `a`'s at
+    /// `value` (signed).
+    pub fn concentric_distance(&self, a: u32, b: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("concentric_distance", &[a, b], value.into(), driving, "auto")
+    }
+
+    /// The major radius of the ellipse or elliptical arc `ellipse`, `value`.
+    pub fn major_radius(&self, ellipse: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("major_radius", &[ellipse], value.into(), driving, "auto")
+    }
+
+    /// The minor radius of the ellipse or elliptical arc `ellipse`, `value`.
+    pub fn minor_radius(&self, ellipse: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("minor_radius", &[ellipse], value.into(), driving, "auto")
+    }
+
+    /// The distance from the point or line `entity` to the surface entity `surface` (a line's
+    /// to a planar one), `value`, on `sense`.
+    pub fn surface_distance(&self, entity: u32, surface: u32, value: impl Into<DimValue>, driving: bool, sense: &str) -> Result<u32> {
+        self.dimension("surface_distance", &[entity, surface], value.into(), driving, sense)
+    }
+
+    /// Twice the point `point`'s distance from the line `axis`, `value`: a revolve's diameter,
+    /// on `sense`.
+    pub fn centreline_distance(&self, point: u32, axis: u32, value: impl Into<DimValue>, driving: bool, sense: &str) -> Result<u32> {
+        self.dimension("centreline_distance", &[point, axis], value.into(), driving, sense)
+    }
+
+    /// The conic free curve `conic`'s rho, `w / (1 + w)` of its weight, `value` (between 0
+    /// and 1).
+    pub fn rho(&self, conic: u32, value: impl Into<DimValue>, driving: bool) -> Result<u32> {
+        self.dimension("rho", &[conic], value.into(), driving, "auto")
+    }
+
+    /// The distance from the point or line `entity` to the circle or arc `circle`'s near
+    /// (`sense` `"positive"`, Python's default) or far (`"negative"`) tangent, `value`.
+    pub fn tangent_distance(&self, entity: u32, circle: u32, value: impl Into<DimValue>, driving: bool, sense: &str) -> Result<u32> {
+        self.dimension("tangent_distance", &[entity, circle], value.into(), driving, sense)
     }
 
     // -- constraint readers
@@ -17118,6 +24663,112 @@ impl Sketch {
         } else {
             Ok(v)
         }
+    }
+
+    // -- names, expressions and sketch parameters
+
+    /// Owned text that may be absent: null with no `last_error` is `None`, null with one the
+    /// refusal.
+    fn maybe_text(&self, raw: *mut c_char, what: &str) -> Result<Option<String>> {
+        if raw.is_null() {
+            return if failed(self.api) { Err(fail(self.api, what)) } else { Ok(None) };
+        }
+        owned_text(self.api, raw, what).map(Some)
+    }
+
+    /// Names the dimension `id` so expressions can read it (`None` takes its name away). A
+    /// name is an identifier, not a unit or a function name, unique among the sketch's
+    /// dimensions and parameters; a name an expression reads changes through
+    /// [`rename`](Sketch::rename).
+    pub fn set_dimension_name(&self, id: u32, name: Option<&str>) -> Result<()> {
+        let name = name.map(|n| c_text("sketch_set_dimension_name: name", n)).transpose()?;
+        let p = name.as_ref().map_or(std::ptr::null(), |n| n.as_ptr());
+        if unsafe { (self.api.cadaclysm_blacksmith_sketch_set_dimension_name)(self.raw(), id, p) } {
+            Ok(())
+        } else {
+            Err(fail(self.api, "sketch_set_dimension_name"))
+        }
+    }
+
+    /// The name of the dimension `id`; `None` when it has none or is not a dimension.
+    pub fn dimension_name(&self, id: u32) -> Result<Option<String>> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_dimension_name)(self.raw(), id) };
+        self.maybe_text(raw, "sketch_dimension_name")
+    }
+
+    /// Gives the driving dimension `id` an expression (the leading `=` optional; `None`
+    /// clears it, keeping the value) and re-solves. It reads sketch parameters and named
+    /// dimensions, in the sketch's units (an angle in radians), and is evaluated again before
+    /// every solve.
+    pub fn set_expression(&self, id: u32, text: Option<&str>) -> Result<SolveReport> {
+        let text = text.map(|t| c_text("sketch_set_expression: text", t)).transpose()?;
+        let p = text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+        let mut report = [0.0f64; 3];
+        let done = unsafe { (self.api.cadaclysm_blacksmith_sketch_set_expression)(self.raw(), id, p, report.as_mut_ptr()) };
+        self.solved(done, &report, "sketch_set_expression")
+    }
+
+    /// The expression of the dimension `id`, without its `=`; `None` when it has none.
+    pub fn expression(&self, id: u32) -> Result<Option<String>> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_expression)(self.raw(), id) };
+        self.maybe_text(raw, "sketch_expression")
+    }
+
+    /// Sets the sketch parameter `name` to a number or an `"=expression"` and re-solves.
+    pub fn set_param(&self, name: &str, value: impl Into<DimValue>) -> Result<SolveReport> {
+        let c_name = c_text("sketch_param_set: name", name)?;
+        let (number, text) = match value.into() {
+            DimValue::Number(v) => (v, None),
+            DimValue::Expression(t) => (0.0, Some(c_text("sketch_param_set: expression", &t)?)),
+        };
+        let p = text.as_ref().map_or(std::ptr::null(), |t| t.as_ptr());
+        let mut report = [0.0f64; 3];
+        let done = unsafe { (self.api.cadaclysm_blacksmith_sketch_param_set)(self.raw(), c_name.as_ptr(), number, p, report.as_mut_ptr()) };
+        self.solved(done, &report, "sketch_param_set")
+    }
+
+    /// Takes the sketch parameter `name` away; refused while an expression reads it.
+    pub fn remove_param(&self, name: &str) -> Result<()> {
+        let c_name = c_text("sketch_param_remove: name", name)?;
+        if unsafe { (self.api.cadaclysm_blacksmith_sketch_param_remove)(self.raw(), c_name.as_ptr()) } {
+            Ok(())
+        } else {
+            Err(fail(self.api, "sketch_param_remove"))
+        }
+    }
+
+    /// The sketch parameters as JSON text, an object in name order: a number, or an
+    /// expression's text with its `=` (`{"r": 5, "s": "=r * 2"}`).
+    pub fn params(&self) -> Result<String> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_params)(self.raw()) };
+        owned_text(self.api, raw, "sketch_params")
+    }
+
+    /// Renames a dimension or a sketch parameter, and every expression that reads it.
+    /// Nothing is solved.
+    pub fn rename(&self, from: &str, to: &str) -> Result<()> {
+        let (f, t) = (c_text("sketch_rename: from", from)?, c_text("sketch_rename: to", to)?);
+        if unsafe { (self.api.cadaclysm_blacksmith_sketch_rename)(self.raw(), f.as_ptr(), t.as_ptr()) } {
+            Ok(())
+        } else {
+            Err(fail(self.api, "sketch_rename"))
+        }
+    }
+
+    /// The sketch as JSON text: entities, constraints (with their names and expressions) and
+    /// parameters.
+    pub fn save(&self) -> Result<String> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_sketch_to_json)(self.raw()) };
+        owned_text(self.api, raw, "sketch_to_json")
+    }
+
+    /// A sketch from [`save`](Sketch::save)'s text, solved. Ids follow the text's order: a
+    /// sketch saved after removals comes back with other ids (find its dimensions again by
+    /// name).
+    pub fn load(text: &str) -> Result<Sketch> {
+        let api = api()?;
+        let t = c_text("sketch_from_json: text", text)?;
+        Sketch::wrap(api, unsafe { (api.cadaclysm_blacksmith_sketch_from_json)(t.as_ptr()) }, "sketch_from_json")
     }
 
     // -- solving and diagnosis
@@ -17352,7 +25003,7 @@ impl Assembly {
 
     /// Gives joint `joint` its pair: `kind` (a name of the kind table -- `"revolute"`,
     /// `"prismatic"`, `"cylindrical"`, `"screw"`, `"spherical"`, `"spherical_with_pin"`,
-    /// `"planar"`, `"universal"`, `"homokinetic"`, `"fully_constrained"` or
+    /// `"planar"`, `"universal"`, `"homokinetic"`, `"pin_slot"`, `"fully_constrained"` or
     /// `"unconstrained"`), the contact frame at rest, and `options` -- see
     /// [`PairOptions`]. An unknown or already-paired joint, an unknown kind, a bad pitch,
     /// ranges given where none are allowed or of the wrong length, a non-finite or
@@ -17513,6 +25164,119 @@ impl Assembly {
             .collect()
     }
 
+    /// Sets this assembly's own part property `key` to `value` (text, a number, or
+    /// [`PropertyValue::date`]): the sub-assembly's part data, shared by every placement of
+    /// it, written on its STEP product and read by its bill of materials. An error
+    /// (`assembly_set_property: ...`) for an empty key or a malformed date.
+    pub fn set_property(&self, key: &str, value: impl Into<PropertyValue>) -> Result<()> {
+        let value = c_text("assembly_set_property: the value", &value.into().json())?;
+        self.write_property(key, value.as_ptr())
+    }
+
+    /// Removes this assembly's own part property `key` (none there: nothing changes).
+    pub fn remove_property(&self, key: &str) -> Result<()> {
+        self.write_property(key, ptr::null())
+    }
+
+    fn write_property(&self, key: &str, value: *const c_char) -> Result<()> {
+        let key = c_text("assembly_set_property: the key", key)?;
+        if unsafe { (self.api.cadaclysm_blacksmith_assembly_set_property)(self.raw(), key.as_ptr(), value) } {
+            Ok(())
+        } else {
+            Err(fail(self.api, "assembly_set_property"))
+        }
+    }
+
+    /// This assembly's own part properties, as the JSON text of one object, keys sorted.
+    pub fn properties(&self) -> Result<String> {
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_assembly_properties)(self.raw()) }, "assembly_properties")
+    }
+
+    /// This assembly's bill of materials, as JSON text: `{"mode", "columns", "rows": [{"item",
+    /// "level", "quantity", "kind" ("part" or "assembly"), "properties", "unit_mass",
+    /// "total_mass"}], "notes"}`. `mode` is `top` (this assembly's own placements, a
+    /// sub-assembly one row), `indented` (each sub-assembly's rows under it, items `1`, `1.1`,
+    /// `2`) or `parts` (every solid at any depth, quantities multiplied through). Rows group by
+    /// part identity, or by the value of property `group_by` when given; a part with property
+    /// `bom` 0 or `"false"` is left out with everything under it. A row's unit mass is its
+    /// `mass` property, else its volume by its `density` or its `material`'s table density (kg
+    /// for a model in millimetres), else `null` and a line in `notes`. `columns` (`None`:
+    /// `part_number`, `name`, `description`, `material`) lists the properties a CSV shows. An
+    /// error (`bom: ...`) for another mode or an empty `group_by` or column.
+    pub fn bom(&self, mode: &str, group_by: Option<&str>, columns: Option<&[&str]>) -> Result<String> {
+        self.bom_text(mode, group_by, columns, false)
+    }
+
+    /// [`bom`](Self::bom) as CSV (RFC 4180, lines ending CRLF): header
+    /// `item,quantity,<columns>,unit_mass,total_mass`, an unknown mass an empty cell.
+    pub fn bom_csv(&self, mode: &str, group_by: Option<&str>, columns: Option<&[&str]>) -> Result<String> {
+        self.bom_text(mode, group_by, columns, true)
+    }
+
+    fn bom_text(&self, mode: &str, group_by: Option<&str>, columns: Option<&[&str]>, csv: bool) -> Result<String> {
+        let mode = c_text("bom: the mode", mode)?;
+        let group_by = group_by.map(|g| c_text("bom: group_by", g)).transpose()?;
+        let columns = columns
+            .map(|cols| {
+                let mut json = String::from("[");
+                for (i, c) in cols.iter().enumerate() {
+                    if i > 0 {
+                        json.push_str(", ");
+                    }
+                    json_string(&mut json, c);
+                }
+                json.push(']');
+                c_text("bom: columns", &json)
+            })
+            .transpose()?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_assembly_bom)(
+                self.raw(),
+                mode.as_ptr(),
+                group_by.as_ref().map_or(ptr::null(), |g| g.as_ptr()),
+                columns.as_ref().map_or(ptr::null(), |c| c.as_ptr()),
+                csv,
+            )
+        };
+        owned_text(self.api, raw, "bom")
+    }
+
+    /// The assembly's mass properties at rest, as the JSON text of one object: every solid
+    /// under it (placed twice, counted twice) weighed by its density -- `densities`' by
+    /// placement path (as [`parts`](Self::parts) names them), by an ancestor placement's path,
+    /// or by the solid's name, else `density` -- and summed by the parallel-axis theorem; each
+    /// distinct body measured once to the relative `accuracy` (0: the default). A density of 0
+    /// lists a part and weighs nothing.
+    ///
+    /// `{"mass", "mass_error", "volume", "volume_error", "area", "area_error", "centroid":
+    /// [x, y, z], "centroid_error", "inertia" (about the centroid, three rows),
+    /// "inertia_error", "inertia_origin" (about the assembly's origin), "inertia_origin_error",
+    /// "principal_moments" (ascending), "principal_axes" (row `i` belongs to moment `i`),
+    /// "accuracy_met", "from_mesh", "parts": [{"path", "name" (null when the solid has none),
+    /// "density", "mass", "volume", "centroid"}]}`. An error (`assembly_mass: ...`) for an
+    /// empty assembly, a bad density or key, an open part, or a total mass of zero.
+    pub fn mass_properties(&self, density: f64, densities: &[(&str, f64)], accuracy: f64) -> Result<String> {
+        let keys = if densities.is_empty() {
+            None
+        } else {
+            let mut json = String::from("{");
+            for (i, (key, value)) in densities.iter().enumerate() {
+                if i > 0 {
+                    json.push_str(", ");
+                }
+                json_string(&mut json, key);
+                // a density that is not finite goes as a JSON null, which the kernel refuses
+                json.push_str(&if value.is_finite() { format!(": {value:?}") } else { ": null".to_string() });
+            }
+            json.push('}');
+            Some(c_text("assembly_mass: densities", &json)?)
+        };
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_assembly_mass_properties)(self.raw(), density, keys.as_ref().map_or(ptr::null(), |k| k.as_ptr()), accuracy)
+        };
+        owned_text(self.api, raw, "assembly_mass")
+    }
+
     /// Every pair of this assembly's solids (indexed as [`parts`](Self::parts) lists them)
     /// that penetrates, touches or comes within `clearance` of the other anywhere while this
     /// assembly's own mechanism moves through `keyframes`, as [`SweptClash`] rows. Each
@@ -17633,6 +25397,33 @@ impl Assembly {
         }
     }
 
+    /// Expand compound parts into assemblies (OCCT's `XCAFDoc_Editor::Expand`): a placed part
+    /// whose body is several bodies sharing no edge becomes a sub-assembly named as the
+    /// placement, one part a body placed `"<placement> 1"`, `"<placement> 2"`, ... at the
+    /// identity, so nothing moves; the placement keeps its name, frame and links. `placement`
+    /// names one placement of this assembly; `None` expands every compound part in the whole
+    /// tree. Returns how many placements were expanded (a part of one body counts nothing).
+    /// Refused for a placement this assembly does not have, or one that places an assembly.
+    pub fn expand(&self, placement: Option<&str>) -> Result<u32> {
+        let cname = placement.map(|n| c_text("placement", n)).transpose()?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_assembly_expand)(self.raw(), cname.as_ref().map_or(ptr::null(), |c| c.as_ptr())) };
+        u32::try_from(n).map_err(|_| fail(self.api, "assembly_expand"))
+    }
+
+    /// Every length in this assembly and every assembly placed under it times `factor`, about
+    /// the origin (OCCT's `XCAFDoc_Editor::RescaleGeometry`): the parts' bodies (a part placed
+    /// twice is still one part), the placements' positions, the pairs' contact frames, sliding
+    /// freedoms' ranges and state values, screw pitches, rack pinions, exploded views' distances and pivots, and gear radii. Angles are
+    /// kept. Refused for a factor that is not positive and finite; the assembly is then
+    /// unchanged.
+    pub fn rescale(&self, factor: f64) -> Result<()> {
+        if unsafe { (self.api.cadaclysm_blacksmith_assembly_rescale)(self.raw(), factor) } {
+            Ok(())
+        } else {
+            Err(fail(self.api, "assembly_rescale"))
+        }
+    }
+
     /// Declares this assembly's base link. `link` naming no link of this assembly, or a
     /// base already declared, is refused, naming the link already there.
     pub fn base(&self, link: &str) -> Result<()> {
@@ -17745,15 +25536,67 @@ fn no_brep(what: &str) -> String {
     )
 }
 
+/// A file's PMI as a solid taken from it keeps it: the scene's items and saved views, the
+/// placement the solid's node is moved by (the views are in the file's frame, the solid in the
+/// node's own), and the brep of the file's first body (the one the views showing no item
+/// come with), as a pointer.
+struct FilePmi<'a> {
+    items: &'a [crate::Pmi],
+    views: &'a [crate::PmiView],
+    matrix: Option<[[f64; 4]; 4]>,
+    first: Option<usize>,
+}
+
+/// The brep of `scene`'s first node drawing one, as a pointer: the body a file's saved views
+/// showing no item come with.
+fn first_body(scene: &crate::Scene) -> Option<usize> {
+    scene.nodes().iter().find_map(|n| n.brep().map(|b| b.pointer() as usize))
+}
+
+/// A reader's view (in the file's world frame) moved by the inverse of the rigid row-major
+/// placement `m` into the node's own frame: `(eye, direction, up, planes)`.
+fn local_view(view: &crate::PmiView, m: Option<&[[f64; 4]; 4]>) -> ([f64; 3], [f64; 3], [f64; 3], Vec<crate::PmiClipPlane>) {
+    let Some(m) = m.filter(|m| !is_identity(m)) else { return (view.eye, view.direction, view.up, view.clip_planes.clone()) };
+    let back = |d: [f64; 3]| -> [f64; 3] { std::array::from_fn(|c| (0..3).map(|r| m[r][c] * d[r]).sum()) };
+    let point = |p: [f64; 3]| back(std::array::from_fn(|k| p[k] - m[k][3]));
+    let planes = view.clip_planes.iter().map(|p| crate::PmiClipPlane { point: point(p.point), normal: back(p.normal) }).collect();
+    (point(view.eye), back(view.direction), back(view.up), planes)
+}
+
 /// The node's brep as a solid, shared -- the reader's reference handed across, the
-/// solid holding one of its own -- or `None` where the node has none.
-fn from_brep(node: &Node<'_>, what: &str) -> Result<Option<Solid>> {
+/// solid holding one of its own -- or `None` where the node has none; with the file's PMI
+/// items that annotate the node and its saved views (`file`).
+fn from_brep(node: &Node<'_>, what: &str, file: &FilePmi<'_>) -> Result<Option<Solid>> {
     let Some(brep) = node.brep() else { return Ok(None) };
     let api = api()?;
     let layout = c_text("layout id", &crate::Brep::layout_id()?)?;
     let raw = unsafe { (api.cadaclysm_blacksmith_from_brep)(brep.pointer().cast(), layout.as_ptr()) };
+    let first = file.first == Some(brep.pointer() as usize);
     drop(brep);
-    Solid::wrap(api, raw, what).map(Some)
+    let solid = Solid::wrap(api, raw, what)?;
+    let solid = if file.items.is_empty() && file.views.is_empty() { solid } else { solid.with_file_pmi(file, node.index(), first)? };
+    let pairs = file_part_pairs(node);
+    if pairs.is_empty() { Ok(Some(solid)) } else { solid.with_file_properties(&pairs).map(Some) }
+}
+
+/// The text attributes of `node`, or of its nearest ancestor carrying a part property
+/// (`part:<key>`, as the STEP and `.3dm` readers name them), as `(name, text)` pairs.
+fn file_part_pairs(node: &Node<'_>) -> Vec<(String, String)> {
+    let mut at = Some(*node);
+    while let Some(n) = at {
+        let attributes = n.attributes();
+        if attributes.iter().any(|a| a.name.starts_with("part:")) {
+            return attributes
+                .into_iter()
+                .filter_map(|a| match a.value {
+                    crate::Value::Text(t) if a.kind == crate::ValueKind::Text => Some((a.name, t)),
+                    _ => None,
+                })
+                .collect();
+        }
+        at = n.parent();
+    }
+    Vec::new()
 }
 
 fn is_identity(m: &[[f64; 4]; 4]) -> bool {
@@ -17807,7 +25650,7 @@ fn first_added(changed: &str) -> Option<String> {
 ///     let mut doc = Document::load(&text)?;
 ///     assert_eq!(doc.result_kind(&held)?, "solid");
 ///     let solid = doc.result_solid(&held)?; // an ordinary Solid, freed when dropped
-///     println!("{} faces, {:?}", solid.faces()?, solid.face_colour(0)?);
+///     println!("{} faces, {:?}", solid.face_count()?, solid.face_colour(0)?);
 ///     Ok(())
 /// }
 /// ```
@@ -17943,7 +25786,7 @@ impl Document {
 
     /// Applies one op, as JSON text (`{"op": "add", "node": {...}}`, `set`, `remove`,
     /// `rename`, `param`), and records it as one commit with `message`. The changed set,
-    /// `{"added": [ids], "changed": [ids], "removed": [ids], "params": [names], "variants": bool,
+    /// `{"added": [ids], "changed": [ids], "removed": [ids], "params": [names], "configurations": bool,
     /// "components": [names]}`.
     pub fn apply(&mut self, op: &str, message: Option<&str>) -> Result<String> {
         let op = c_text("op", op)?;
@@ -18145,7 +25988,7 @@ impl Document {
     // -- evaluating and reading back
 
     /// Evaluates the nodes that are stale (only the cheap kinds with `cheap_only`); the status
-    /// of every node as JSON, `[{"id", "state": "ok"|"error"|"blocked"|"pending", ...}]`.
+    /// of every node as JSON, `[{"id", "state": "ok"|"error"|"blocked"|"pending"|"rolled_back", ...}]`.
     pub fn evaluate(&mut self, cheap_only: bool) -> Result<String> {
         owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_evaluate)(self.raw(), cheap_only) }, "document_evaluate")
     }
@@ -18187,6 +26030,23 @@ impl Document {
         self.up_to_date()?;
         let key = Document::id(id)?;
         owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_value)(self.raw(), key.as_ptr()) }, "document_value")
+    }
+
+    /// `text` -- an expression, its `=` optional: `w / 2`, `=c.max.z`, `2.5` -- evaluated against
+    /// the document as it is, a batch's or preview's edits included; the value as JSON, as
+    /// [`Document::value`] returns a node's. Evaluates first, as `value` does. `params` is a JSON
+    /// object of overrides for this call only (name to a literal, an `"=expression"`, or null to
+    /// take one away). A node is read as that evaluation left it; with overrides, a node reading
+    /// an overridden parameter is refused. An error (`document_eval: ...`) for a text that does
+    /// not evaluate or an unknown name.
+    pub fn eval(&mut self, text: &str, params: Option<&str>) -> Result<String> {
+        self.up_to_date()?;
+        let text = c_text("text", text)?;
+        let params = params.map(|p| c_text("params", p)).transpose()?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_document_eval)(self.raw(), text.as_ptr(), params.as_ref().map_or(ptr::null(), |p| p.as_ptr()))
+        };
+        owned_text(self.api, raw, "document_eval")
     }
 
     /// What node `id` evaluated to: `"solid"`, `"sheet"`, `"profile"`, `"profiles"` (a list
@@ -18260,6 +26120,40 @@ impl Document {
     /// starts at 1. Key what you read on it.
     pub fn revision(&self) -> u64 {
         unsafe { (self.api.cadaclysm_blacksmith_document_revision)(self.raw()) }
+    }
+
+    /// The document's own physical materials, as the JSON text of one object by name (`{}`
+    /// for none), each a material object as [`material`] returns. Set by the
+    /// `{"op": "material", "name": ..., "material": {...} | null}` op (one undoable commit); a
+    /// `part.properties` node's `material` naming one of them (or a built-in) adds its density.
+    pub fn materials(&self) -> Result<String> {
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_materials)(self.raw()) }, "document_materials")
+    }
+
+    /// The rollback marker: the nodes before this position are evaluated, the rest are rolled
+    /// back (status `rolled_back`, their `suppressed` flags untouched, a live node reading one
+    /// fails). `None`: no marker. Move it with [`roll_to`](Self::roll_to), or the
+    /// `{"op": "rollback", "at": n}` op; an `add` without `at` lands at the marker.
+    pub fn rollback(&self) -> Option<u64> {
+        let m = unsafe { (self.api.cadaclysm_blacksmith_document_rollback)(self.raw()) };
+        u64::try_from(m).ok()
+    }
+
+    /// Moves the rollback marker to position `at`, or just after node `after`; with neither,
+    /// takes it away (a marker at the end is none). One undoable commit, as
+    /// [`apply`](Self::apply); the changed set.
+    pub fn roll_to(&mut self, at: Option<u64>, after: Option<&str>, message: Option<&str>) -> Result<String> {
+        let mut op = String::from(r#"{"op": "rollback", "#);
+        match (after, at) {
+            (Some(id), _) => {
+                op.push_str(r#""after": "#);
+                json_string(&mut op, id);
+            }
+            (None, Some(n)) => op.push_str(&format!(r#""at": {n}"#)),
+            (None, None) => op.push_str(r#""at": null"#),
+        }
+        op.push('}');
+        self.apply(&op, message)
     }
 
     /// The nodes as [`Document::save`] writes them, the JSON text of a list: all of them in
@@ -18343,6 +26237,126 @@ impl Document {
         }
         owned_text(self.api, raw, "document_meta").map(Some)
     }
+
+    // -- configurations
+
+    /// Every configuration (name, params overrides, the nodes it marks suppressed or
+    /// hidden, material, label, ...) as the JSON text of a list, in document order. Set them
+    /// with a `configurations` op ([`Document::apply`]); make one active with
+    /// `{"op": "configuration", "name": ...}` (null: none).
+    pub fn configurations(&self) -> Result<String> {
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_configurations)(self.raw()) }, "document_configurations")
+    }
+
+    /// The document as the active configuration makes it, as JSON text: `{"name", "params",
+    /// "suppressed", "hidden", "material", "label"}`. What evaluation computes.
+    pub fn configuration(&self) -> Result<String> {
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_configuration)(self.raw()) }, "document_configuration")
+    }
+
+    // -- feature introspection
+
+    /// What the feature `id` is and did, as JSON text: `{"id", "kind", "name"?, "health", "state",
+    /// "message"?, "by"?, "warnings", "entities": {"of"?, "faces", "edges"}, "parents", "children",
+    /// "bodies", "traced", "faces"?, "edges"?}`, `faces`/`edges` being `{"created": [i], "modified":
+    /// [i], "kept": n, "deleted": {opid: [i]}}`. Brings the evaluation cache up to date first; an
+    /// error for an unknown id.
+    pub fn feature(&mut self, id: &str) -> Result<String> {
+        let id = c_text("id", id)?;
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_feature)(self.raw(), id.as_ptr()) }, "document_feature")
+    }
+
+    /// Which feature made or changed each face and edge of `id`'s result, as JSON text:
+    /// `{"faces": [{"created", "modified"}], "edges": [...]}`. An error until the document has
+    /// been evaluated.
+    pub fn owners(&mut self, id: &str) -> Result<String> {
+        let id = c_text("id", id)?;
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_owners)(self.raw(), id.as_ptr()) }, "document_owners")
+    }
+
+    /// The node `id` as its arguments: `{"id", "kind", ..., "args": [{"name", "role", "type", ...,
+    /// "written", "value"}]}`, as JSON text.
+    pub fn definition(&self, id: &str) -> Result<String> {
+        let id = c_text("id", id)?;
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_definition)(self.raw(), id.as_ptr()) }, "document_definition")
+    }
+
+    /// Sets arguments of the node `id`, one commit with `message`: `args` is the JSON text of an
+    /// object `{name: value | null}`, of the definition's `args` list, or of the whole definition.
+    /// Returns the changed set as [`Document::apply`] does; an error (nothing changed) for an
+    /// argument the kind does not have.
+    pub fn set_definition(&mut self, id: &str, args: &str, message: Option<&str>) -> Result<String> {
+        let (id, args) = (c_text("id", id)?, c_text("args", args)?);
+        let message = message.filter(|m| !m.is_empty()).map(|m| c_text("message", m)).transpose()?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_document_set_definition)(self.raw(), id.as_ptr(), args.as_ptr(), message.as_ref().map_or(ptr::null(), |m| m.as_ptr()))
+        };
+        owned_text(self.api, raw, "document_set_definition")
+    }
+
+    // -- linked components
+
+    /// Every linked component and jig against its source file, in name order, as the JSON text of a
+    /// list: `{"name", "what", "path", "auto_update", "status", "hash", "source_hash"?, "message"?, "version"?, "source_version"?}`,
+    /// `status` one of `"up_to_date"`, `"changed"`, `"missing"`, `"unreadable"`. Link paths are
+    /// relative to `base_dir`, the folder the document is saved in (`None`: the current folder).
+    /// Nothing changes, and loading never reads a source. Link with `{"op": "link", "name": ...,
+    /// "path": ...}` (path null breaks it) or `{"op": "component", ..., "link": {"path": ...}}`
+    /// through [`Document::apply`].
+    pub fn check_links(&self, base_dir: Option<&FsPath>) -> Result<String> {
+        let base = base_dir.filter(|b| !b.as_os_str().is_empty()).map(crate::c_path).transpose()?;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_document_check_links)(self.raw(), base.as_ref().map_or(ptr::null(), |b| b.as_ptr())) };
+        owned_text(self.api, raw, "document_check_links")
+    }
+
+    /// Replaces linked copies from their source files (paths relative to `base_dir`, as
+    /// [`Document::check_links`]), one commit with `message` (`None`: "update links"; none when
+    /// nothing changed): `name`'s link only (an error, nothing changed, when its source is
+    /// missing or unreadable), or every changed link (`None`; the missing ones reported and
+    /// left). `auto_only` takes only links with `auto_update` set, what an app calls after
+    /// opening. JSON text: `{"links": [the check entries, each with "updated"], "changed":
+    /// {...}}`.
+    pub fn update_links(&mut self, base_dir: Option<&FsPath>, name: Option<&str>, auto_only: bool, message: Option<&str>) -> Result<String> {
+        let base = base_dir.filter(|b| !b.as_os_str().is_empty()).map(crate::c_path).transpose()?;
+        let name = name.map(|n| c_text("name", n)).transpose()?;
+        let message = message.filter(|m| !m.is_empty()).map(|m| c_text("message", m)).transpose()?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_document_update_links)(
+                self.raw(),
+                base.as_ref().map_or(ptr::null(), |b| b.as_ptr()),
+                name.as_ref().map_or(ptr::null(), |n| n.as_ptr()),
+                auto_only,
+                message.as_ref().map_or(ptr::null(), |m| m.as_ptr()),
+            )
+        };
+        owned_text(self.api, raw, "document_update_links")
+    }
+
+    /// [`Document::check_links`] with the sources handed in rather than read: `sources` is the
+    /// JSON text of an object `{path: text | null}`, keyed by the links' paths as written (null
+    /// or absent: missing). For files the caller holds (an archive, a download).
+    pub fn check_links_from(&self, sources: &str) -> Result<String> {
+        let sources = c_text("sources", sources)?;
+        owned_text(self.api, unsafe { (self.api.cadaclysm_blacksmith_document_check_links_from)(self.raw(), sources.as_ptr()) }, "document_check_links_from")
+    }
+
+    /// [`Document::update_links`] with the sources handed in, as [`Document::check_links_from`]
+    /// takes them.
+    pub fn update_links_from(&mut self, sources: &str, name: Option<&str>, auto_only: bool, message: Option<&str>) -> Result<String> {
+        let sources = c_text("sources", sources)?;
+        let name = name.map(|n| c_text("name", n)).transpose()?;
+        let message = message.filter(|m| !m.is_empty()).map(|m| c_text("message", m)).transpose()?;
+        let raw = unsafe {
+            (self.api.cadaclysm_blacksmith_document_update_links_from)(
+                self.raw(),
+                sources.as_ptr(),
+                name.as_ref().map_or(ptr::null(), |n| n.as_ptr()),
+                auto_only,
+                message.as_ref().map_or(ptr::null(), |m| m.as_ptr()),
+            )
+        };
+        owned_text(self.api, raw, "document_update_links_from")
+    }
 }
 
 /// `ids` as the JSON text of a list of strings.
@@ -18352,146 +26366,24 @@ fn json_ids(ids: &[&str]) -> String {
         if i > 0 {
             out.push_str(", ");
         }
-        out.push('"');
-        for c in id.chars() {
-            match c {
-                '"' => out.push_str("\\\""),
-                '\\' => out.push_str("\\\\"),
-                c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-                c => out.push(c),
-            }
-        }
-        out.push('"');
+        json_string(&mut out, id);
     }
     out.push(']');
     out
 }
 
-// ---- the chain --------------------------------------------------------------------
-
-enum Held<'a> {
-    Borrowed(&'a Solid),
-    Owned(Solid),
-}
-
-impl Held<'_> {
-    fn get(&self) -> &Solid {
-        match self {
-            Held::Borrowed(solid) => solid,
-            Held::Owned(solid) => solid,
+/// `text` as a JSON string, quoted and escaped, onto `out`.
+fn json_string(out: &mut String, text: &str) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
         }
     }
-}
-
-/// The fluent chain: a frame, the solid built so far, and the face last picked. A
-/// build call *replaces* the solid; combine solids explicitly with [`Solid::join`].
-/// Every step consumes the chain and returns it, failing at once.
-///
-/// [`Workplane::from_solid`] borrows the solid it starts from, so the solid is still
-/// the caller's to join with what the chain builds on it.
-pub struct Workplane<'a> {
-    frame: Frame,
-    solid: Option<Held<'a>>,
-    selected: Option<u32>,
-}
-
-impl<'a> Workplane<'a> {
-    pub fn xy() -> Workplane<'static> {
-        Workplane::on(Frame::XY)
-    }
-
-    pub fn xz() -> Workplane<'static> {
-        Workplane::on(Frame::XZ)
-    }
-
-    pub fn yz() -> Workplane<'static> {
-        Workplane::on(Frame::YZ)
-    }
-
-    pub fn on(frame: Frame) -> Workplane<'static> {
-        Workplane { frame, solid: None, selected: None }
-    }
-
-    /// A chain on the XY plane holding `solid`, borrowed.
-    pub fn from_solid(solid: &'a Solid) -> Workplane<'a> {
-        Workplane { frame: Frame::XY, solid: Some(Held::Borrowed(solid)), selected: None }
-    }
-
-    pub fn frame(&self) -> Frame {
-        self.frame
-    }
-
-    fn set(mut self, solid: Solid) -> Workplane<'a> {
-        self.solid = Some(Held::Owned(solid));
-        self.selected = None;
-        self
-    }
-
-    fn held(&self, what: &str) -> Result<&Solid> {
-        self.solid
-            .as_ref()
-            .map(Held::get)
-            .ok_or_else(|| Error::new(format!("{what}: the workplane holds no solid (BuildError::Empty)")))
-    }
-
-    pub fn cuboid(self, x: f64, y: f64, z: f64) -> Result<Workplane<'a>> {
-        let solid = Solid::cuboid(x, y, z)?.place(&self.frame)?;
-        Ok(self.set(solid))
-    }
-
-    pub fn cylinder(self, r: f64, h: f64) -> Result<Workplane<'a>> {
-        let solid = Solid::cylinder(r, h)?.place(&self.frame)?;
-        Ok(self.set(solid))
-    }
-
-    pub fn extrude(self, profile: &Profile, height: f64) -> Result<Workplane<'a>> {
-        let solid = Solid::extrude(profile, &self.frame, height)?;
-        Ok(self.set(solid))
-    }
-
-    /// The flat sheet `profile` bounds on this workplane's frame -- [`Solid::face`].
-    pub fn face(self, profile: &Profile) -> Result<Workplane<'a>> {
-        let solid = Solid::face(profile, &self.frame)?;
-        Ok(self.set(solid))
-    }
-
-    /// About this workplane's own y axis through its origin.
-    pub fn revolve(self, profile: &Profile, angle: f64) -> Result<Workplane<'a>> {
-        let solid = Solid::revolve(profile, &[self.frame.origin(), self.frame.y()], angle)?;
-        Ok(self.set(solid))
-    }
-
-    /// Slide the current solid, keeping the face selection: a translation carries every
-    /// face along at the same index.
-    pub fn translate(mut self, dx: f64, dy: f64, dz: f64) -> Result<Workplane<'a>> {
-        let moved = self.held("translate")?.translate(dx, dy, dz)?;
-        self.solid = Some(Held::Owned(moved));
-        Ok(self)
-    }
-
-    /// Pick a face of the current solid.
-    pub fn faces(mut self, selector: &Selector) -> Result<Workplane<'a>> {
-        self.selected = Some(self.held("faces")?.select_face(selector)?);
-        Ok(self)
-    }
-
-    /// Adopt the frame on the face last picked; a no-op if none is.
-    pub fn on_face(mut self) -> Result<Workplane<'a>> {
-        if let (Some(solid), Some(face)) = (&self.solid, self.selected) {
-            self.frame = solid.get().face_frame(face)?;
-        }
-        Ok(self)
-    }
-
-    /// The solid built. Where the chain built nothing on the solid it borrowed, a copy
-    /// of that solid, the borrowed one staying the caller's.
-    pub fn solid(self) -> Result<Solid> {
-        match self.solid {
-            Some(Held::Owned(solid)) => Ok(solid),
-            Some(Held::Borrowed(solid)) => solid.translate(0.0, 0.0, 0.0),
-            None => Err(Error::new("solid: nothing was built (BuildError::Empty)")),
-        }
-    }
+    out.push('"');
 }
 
 // ---- the FEM surface mesh ---------------------------------------------------------
@@ -18512,7 +26404,7 @@ pub struct FemEdge<'m> {
     /// densely renumbered subset of the solid's edges with every edge collapsed to a point
     /// left out, so a sphere -- whose two pole runs collapse -- reports its seam as edge 0
     /// with an id of 1. Everything else here that names an edge means the index. It is not
-    /// a row of [`Solid::edges`] either: that table is the solid's edges grouped by
+    /// a row of [`Solid::edge_rows`] either: that table is the solid's edges grouped by
     /// geometry, where this id names the topological edge the `.msh` entities and the
     /// censuses speak in.
     pub id: u32,
@@ -18682,13 +26574,13 @@ impl FemMesh {
 
     // -- the topology
 
-    /// The solid's faces -- the same faces [`Solid::faces`] counts.
+    /// The solid's faces -- the same faces [`Solid::face_count`] counts.
     pub fn face_count(&self) -> u32 {
         self.view.face_count
     }
 
     /// One [`FemEdge`] per B-rep edge, in the order a [`FemMesh::node_kind`] of `1` indexes
-    /// them. **Not [`Solid::edges`]' numbering**: these are the manifold analysis's,
+    /// them. **Not [`Solid::edge_rows`]' numbering**: these are the manifold analysis's,
     /// ascending by edge id.
     pub fn edges(&self) -> Result<Vec<FemEdge<'_>>> {
         (0..self.view.edge_count)
@@ -18802,7 +26694,7 @@ impl FemMesh {
         self.view.from_mesh
     }
 
-    /// The smallest interior angle of any triangle, in degrees. There is always one: a
+    /// The smallest interior angle of any triangle, in radians. There is always one: a
     /// solid that meshed to no triangles is a refusal, not a mesh.
     pub fn min_angle(&self) -> f64 {
         self.view.min_angle
@@ -19573,6 +27465,4385 @@ impl PolygonSet {
     pub fn to_profiles(&self) -> Result<Vec<Profile>> {
         profile_list(self.api, unsafe { (self.api.cadaclysm_blacksmith_polygon_set_profiles)(self.raw()) }, "polygon_set_profiles")
     }
+
+    /// [`to_profiles`](Self::to_profiles) with the arcs found again: each run of three or more
+    /// sides whose corners lie on one circle within `arc_tolerance` (a buffer's round ends and
+    /// joins, a ring sampled from a circle) becomes one exact arc through the run's ends, so an
+    /// extrusion has one cylinder face where it had a wall a side. A polygon whose arcs would make
+    /// its loops cross keeps its sides. 0 is straight sides; a tolerance negative or not finite is
+    /// an error (`polygon_set_profiles_arcs: ...`).
+    pub fn to_profiles_arcs(&self, arc_tolerance: f64) -> Result<Vec<Profile>> {
+        if arc_tolerance == 0.0 {
+            return self.to_profiles();
+        }
+        profile_list(self.api, unsafe { (self.api.cadaclysm_blacksmith_polygon_set_profiles_arcs)(self.raw(), arc_tolerance) }, "polygon_set_profiles_arcs")
+    }
+}
+
+// ---- Frames and weldments: the section table, structure members, cut lists ----
+
+/// A section's kind ([`Profile::section_custom`], [`Section::kind`]); `"square_tube"`,
+/// `"rect_tube"`, `"round_tube"`, `"angle"`, `"channel"` and `"i_beam"` parse to the six.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SectionKind {
+    /// A square hollow section (`h` = `b` outside, wall `t`, outer corner radius `r1`).
+    SquareTube,
+    /// A rectangular hollow section (`h` by `b`, wall `t`, outer corner radius `r1`).
+    RectTube,
+    /// A circular hollow section (outside diameter `h`, wall `t`).
+    RoundTube,
+    /// An angle (legs `h` and `b`, thickness `t`, root radius `r1`, toe radius `r2`).
+    Angle,
+    /// A parallel-flange channel (depth `h`, flange width `b`, web `t`, flanges `tf`, root radius `r1`).
+    Channel,
+    /// An I-beam (depth `h`, flange width `b`, web `t`, flanges `tf`, root radius `r1`).
+    IBeam,
+}
+
+impl SectionKind {
+    fn code(self) -> u32 {
+        match self {
+            SectionKind::SquareTube => sys::CADACLYSM_BLACKSMITH_SECTION_SQUARE_TUBE,
+            SectionKind::RectTube => sys::CADACLYSM_BLACKSMITH_SECTION_RECT_TUBE,
+            SectionKind::RoundTube => sys::CADACLYSM_BLACKSMITH_SECTION_ROUND_TUBE,
+            SectionKind::Angle => sys::CADACLYSM_BLACKSMITH_SECTION_ANGLE,
+            SectionKind::Channel => sys::CADACLYSM_BLACKSMITH_SECTION_CHANNEL,
+            SectionKind::IBeam => sys::CADACLYSM_BLACKSMITH_SECTION_I_BEAM,
+        }
+    }
+
+    fn from_code(code: u32) -> Result<SectionKind> {
+        Ok(match code {
+            sys::CADACLYSM_BLACKSMITH_SECTION_SQUARE_TUBE => SectionKind::SquareTube,
+            sys::CADACLYSM_BLACKSMITH_SECTION_RECT_TUBE => SectionKind::RectTube,
+            sys::CADACLYSM_BLACKSMITH_SECTION_ROUND_TUBE => SectionKind::RoundTube,
+            sys::CADACLYSM_BLACKSMITH_SECTION_ANGLE => SectionKind::Angle,
+            sys::CADACLYSM_BLACKSMITH_SECTION_CHANNEL => SectionKind::Channel,
+            sys::CADACLYSM_BLACKSMITH_SECTION_I_BEAM => SectionKind::IBeam,
+            other => return Err(Error::new(format!("section_dimensions: unknown section kind {other}"))),
+        })
+    }
+
+    /// Its name, as it parses.
+    pub fn name(self) -> &'static str {
+        match self {
+            SectionKind::SquareTube => "square_tube",
+            SectionKind::RectTube => "rect_tube",
+            SectionKind::RoundTube => "round_tube",
+            SectionKind::Angle => "angle",
+            SectionKind::Channel => "channel",
+            SectionKind::IBeam => "i_beam",
+        }
+    }
+}
+
+impl std::str::FromStr for SectionKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<SectionKind> {
+        match s {
+            "square_tube" => Ok(SectionKind::SquareTube),
+            "rect_tube" => Ok(SectionKind::RectTube),
+            "round_tube" => Ok(SectionKind::RoundTube),
+            "angle" => Ok(SectionKind::Angle),
+            "channel" => Ok(SectionKind::Channel),
+            "i_beam" => Ok(SectionKind::IBeam),
+            other => Err(Error::new(format!(
+                "section_custom: a kind is 'square_tube', 'rect_tube', 'round_tube', 'angle', 'channel' or 'i_beam', not '{other}'"
+            ))),
+        }
+    }
+}
+
+/// The point of a member's profile laid on its line ([`MemberOptions::anchor`]): the
+/// profile's own origin, the centroid of its area, or a point of its bounding box. The
+/// snake_case names (`"origin"`, `"centre"`, `"bottom_left"`, ... `"centroid"`) parse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WeldAnchor {
+    /// The profile's own origin.
+    Origin,
+    /// The centre of its bounding box.
+    #[default]
+    Centre,
+    /// The bounding box's bottom left corner.
+    BottomLeft,
+    /// The middle of its bottom side.
+    Bottom,
+    /// Its bottom right corner.
+    BottomRight,
+    /// The middle of its left side.
+    Left,
+    /// The middle of its right side.
+    Right,
+    /// Its top left corner.
+    TopLeft,
+    /// The middle of its top side.
+    Top,
+    /// Its top right corner.
+    TopRight,
+    /// The centroid of the profile's area.
+    Centroid,
+}
+
+impl WeldAnchor {
+    fn code(self) -> u32 {
+        match self {
+            WeldAnchor::Origin => sys::CADACLYSM_BLACKSMITH_ANCHOR_ORIGIN,
+            WeldAnchor::Centre => sys::CADACLYSM_BLACKSMITH_ANCHOR_CENTRE,
+            WeldAnchor::BottomLeft => sys::CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM_LEFT,
+            WeldAnchor::Bottom => sys::CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM,
+            WeldAnchor::BottomRight => sys::CADACLYSM_BLACKSMITH_ANCHOR_BOTTOM_RIGHT,
+            WeldAnchor::Left => sys::CADACLYSM_BLACKSMITH_ANCHOR_LEFT,
+            WeldAnchor::Right => sys::CADACLYSM_BLACKSMITH_ANCHOR_RIGHT,
+            WeldAnchor::TopLeft => sys::CADACLYSM_BLACKSMITH_ANCHOR_TOP_LEFT,
+            WeldAnchor::Top => sys::CADACLYSM_BLACKSMITH_ANCHOR_TOP,
+            WeldAnchor::TopRight => sys::CADACLYSM_BLACKSMITH_ANCHOR_TOP_RIGHT,
+            WeldAnchor::Centroid => sys::CADACLYSM_BLACKSMITH_ANCHOR_CENTROID,
+        }
+    }
+}
+
+impl std::str::FromStr for WeldAnchor {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<WeldAnchor> {
+        Ok(match s {
+            "origin" => WeldAnchor::Origin,
+            "centre" => WeldAnchor::Centre,
+            "bottom_left" => WeldAnchor::BottomLeft,
+            "bottom" => WeldAnchor::Bottom,
+            "bottom_right" => WeldAnchor::BottomRight,
+            "left" => WeldAnchor::Left,
+            "right" => WeldAnchor::Right,
+            "top_left" => WeldAnchor::TopLeft,
+            "top" => WeldAnchor::Top,
+            "top_right" => WeldAnchor::TopRight,
+            "centroid" => WeldAnchor::Centroid,
+            other => return Err(Error::new(format!("weldment_add: unknown anchor '{other}'"))),
+        })
+    }
+}
+
+/// How two members of one [`Weldment::add`] group meeting end to end are trimmed
+/// ([`MemberOptions::corner`]); `"miter"`, `"butt"` and `"square"` parse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WeldCorner {
+    /// Both mitred on the bisecting plane.
+    #[default]
+    Miter,
+    /// The earlier member runs on to the later's far face, the later stops on its near face.
+    Butt,
+    /// Both end square at the corner's point.
+    Square,
+}
+
+impl WeldCorner {
+    fn code(self) -> u32 {
+        match self {
+            WeldCorner::Miter => sys::CADACLYSM_BLACKSMITH_FRAME_MITER,
+            WeldCorner::Butt => sys::CADACLYSM_BLACKSMITH_FRAME_BUTT,
+            WeldCorner::Square => sys::CADACLYSM_BLACKSMITH_FRAME_SQUARE,
+        }
+    }
+}
+
+impl std::str::FromStr for WeldCorner {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<WeldCorner> {
+        match s {
+            "miter" => Ok(WeldCorner::Miter),
+            "butt" => Ok(WeldCorner::Butt),
+            "square" => Ok(WeldCorner::Square),
+            other => Err(Error::new(format!("weldment_add: a corner is 'miter', 'butt' or 'square', not '{other}'"))),
+        }
+    }
+}
+
+/// How the joint of two members is cut ([`Weldment::trim`]); `"miter"`, `"butt"`,
+/// `"trim_to_member"` and `"square"` parse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum WeldTrim {
+    /// Both members end on the bisecting plane.
+    Miter,
+    /// The first member runs on to the others' far faces, they stop on its near faces.
+    #[default]
+    Butt,
+    /// The others stop on the first member's near faces, the first ends square where it is.
+    TrimToMember,
+    /// Every member ends square at the joint's point.
+    Square,
+}
+
+impl WeldTrim {
+    fn code(self) -> u32 {
+        match self {
+            WeldTrim::Miter => sys::CADACLYSM_BLACKSMITH_JOINT_MITER,
+            WeldTrim::Butt => sys::CADACLYSM_BLACKSMITH_JOINT_BUTT,
+            WeldTrim::TrimToMember => sys::CADACLYSM_BLACKSMITH_JOINT_TRIM_TO_MEMBER,
+            WeldTrim::Square => sys::CADACLYSM_BLACKSMITH_JOINT_SQUARE,
+        }
+    }
+}
+
+impl std::str::FromStr for WeldTrim {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<WeldTrim> {
+        match s {
+            "miter" => Ok(WeldTrim::Miter),
+            "butt" => Ok(WeldTrim::Butt),
+            "trim_to_member" => Ok(WeldTrim::TrimToMember),
+            "square" => Ok(WeldTrim::Square),
+            other => Err(Error::new(format!("weldment_trim: a kind is 'miter', 'butt', 'trim_to_member' or 'square', not '{other}'"))),
+        }
+    }
+}
+
+/// One row of the section table ([`section`]): its kind, depth `h`, width `b`, wall or web
+/// `t`, flange `tf`, root radius `r1`, toe or outer radius `r2`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Section {
+    pub designation: String,
+    pub kind: SectionKind,
+    pub h: f64,
+    pub b: f64,
+    pub t: f64,
+    pub tf: f64,
+    pub r1: f64,
+    pub r2: f64,
+}
+
+/// The section table's designations, in table order: square and rectangular hollow sections
+/// (`SHS`, `RHS`), round tube (`CHS`), angles (`L`), channels (`UPE`) and I-beams (`IPE`).
+pub fn section_names() -> Result<Vec<String>> {
+    let api = api()?;
+    let all = owned_text(api, unsafe { (api.cadaclysm_blacksmith_section_names)() }, "section_names")?;
+    Ok(all.split('\n').filter(|n| !n.is_empty()).map(str::to_string).collect())
+}
+
+/// The table's section `designation` (matched ignoring case and spaces) as its dimensions.
+/// Refused (`section_dimensions: ...`) for a name not in the table.
+pub fn section(designation: &str) -> Result<Section> {
+    let api = api()?;
+    let d = c_text("section_dimensions: the designation", designation)?;
+    let mut kind = 0u32;
+    let mut out = [0.0f64; 6];
+    if !unsafe { (api.cadaclysm_blacksmith_section_dimensions)(d.as_ptr(), &mut kind, out.as_mut_ptr()) } {
+        return Err(fail(api, "section_dimensions"));
+    }
+    Ok(Section {
+        designation: designation.to_string(),
+        kind: SectionKind::from_code(kind)?,
+        h: out[0],
+        b: out[1],
+        t: out[2],
+        tf: out[3],
+        r1: out[4],
+        r2: out[5],
+    })
+}
+
+impl Profile {
+    /// The section table's `designation` (see [`section_names`]; matched ignoring case and
+    /// spaces, `"SHS 40x40x3"`, `"ipe 100"`) as an exact profile centred on its bounding box,
+    /// `h` along y. Tubes have their hole. Refused (`section_profile: ...`) for a name not in
+    /// the table.
+    pub fn section(designation: &str) -> Result<Profile> {
+        let api = api()?;
+        let d = c_text("section_profile: the designation", designation)?;
+        Profile::wrap(api, unsafe { (api.cadaclysm_blacksmith_section_profile)(d.as_ptr()) }, "section_profile")
+    }
+
+    /// A section of `kind` from its dimensions, as [`Profile::section`] draws the table's:
+    /// depth `h`, width `b`, wall or web `t`, flange `tf` (channels and I-beams), root radius
+    /// `r1` and toe or outer radius `r2` (0 where the kind has none). Refused
+    /// (`section_custom: ...`) for dimensions that draw no section.
+    #[allow(clippy::too_many_arguments)]
+    pub fn section_custom(kind: SectionKind, h: f64, b: f64, t: f64, tf: f64, r1: f64, r2: f64) -> Result<Profile> {
+        let api = api()?;
+        Profile::wrap(api, unsafe { (api.cadaclysm_blacksmith_section_custom)(kind.code(), h, b, t, tf, r1, r2) }, "section_custom")
+    }
+}
+
+/// How a group of members is laid ([`Weldment::add`]): the profile's `anchor` moved by
+/// `offset` on the line, turned `rotation` radians and mirrored about its y axis if
+/// `mirror`, its y towards `up` (`None`: +Z); two of the group's ends meeting take `corner`.
+/// `MemberOptions::default()` is the centre anchor, no offset, turn or mirror, +Z up, mitred
+/// corners.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MemberOptions {
+    pub anchor: WeldAnchor,
+    pub offset: [f64; 2],
+    pub rotation: f64,
+    pub mirror: bool,
+    pub up: Option<[f64; 3]>,
+    pub corner: WeldCorner,
+}
+
+/// One structure member ([`Weldment::info`]): its line, its `frame` (z along the member, y
+/// the profile's up), its stock `length` (long point to long point), its end cut `angles`
+/// (radians from square, start and end), its `group` and the member each end stops on
+/// (`rests_on`, `None` for a mitre or a free end).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Member {
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+    pub frame: Frame,
+    pub length: f64,
+    pub angles: (f64, f64),
+    pub group: u32,
+    pub rests_on: (Option<u32>, Option<u32>),
+}
+
+impl Member {
+    fn of(raw: &sys::CadaclysmBlacksmithMemberInfo) -> Result<Member> {
+        let rest = |v: i32| u32::try_from(v).ok();
+        Ok(Member {
+            start: raw.start,
+            end: raw.end,
+            frame: Frame::of(raw.frame)?,
+            length: raw.length,
+            angles: (raw.angle_start, raw.angle_end),
+            group: raw.group,
+            rests_on: (rest(raw.rests_start), rest(raw.rests_end)),
+        })
+    }
+}
+
+/// A frame of structure members: a profile swept along lines in groups ([`Weldment::add`]),
+/// their joints mitred, butted or trimmed ([`Weldment::trim`]), with end caps, gussets and
+/// joint welds. Freed when dropped.
+pub struct Weldment {
+    handle: NonNull<sys::CadaclysmBlacksmithWeldment>,
+    api: &'static Api,
+}
+
+// The weldment is owned outright, so it may move to another thread; it is not `Sync`.
+unsafe impl Send for Weldment {}
+
+impl Drop for Weldment {
+    fn drop(&mut self) {
+        unsafe { (self.api.cadaclysm_blacksmith_weldment_free)(self.handle.as_ptr()) }
+    }
+}
+
+impl fmt::Debug for Weldment {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Weldment({:p}, {} members)", self.handle, self.member_count())
+    }
+}
+
+impl Weldment {
+    /// An empty weldment; `tolerance` is how near two line ends must be to meet (`None`:
+    /// 1e-6 of the lines' extent).
+    pub fn new(tolerance: Option<f64>) -> Result<Weldment> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_weldment_new)(tol_arg(tolerance)) };
+        NonNull::new(raw).map(|handle| Weldment { handle, api }).ok_or_else(|| fail(api, "weldment_new"))
+    }
+
+    fn raw(&self) -> *const sys::CadaclysmBlacksmithWeldment {
+        self.handle.as_ptr()
+    }
+
+    /// A group of members: `profile` swept along each `(start, end)` line, laid as `options`
+    /// says. An end inside another member's line is trimmed to it; three or more ends meeting
+    /// butt on the earliest. Every joint is re-solved and every member rebuilt. Returns the
+    /// first new member's index. Refused (`weldment_add: ...`), the weldment unchanged.
+    pub fn add(&mut self, profile: &Profile, lines: &[([f64; 3], [f64; 3])], options: &MemberOptions) -> Result<u32> {
+        if lines.is_empty() {
+            return Err(Error::new("weldment_add: the lines are (start, end) pairs of points"));
+        }
+        let flat: Vec<f64> = lines.iter().flat_map(|(a, b)| a.iter().chain(b).copied()).collect();
+        let o = options;
+        let r = unsafe {
+            (self.api.cadaclysm_blacksmith_weldment_add)(
+                self.handle.as_ptr(),
+                profile.raw(),
+                flat.as_ptr(),
+                lines.len(),
+                o.anchor.code(),
+                o.offset[0],
+                o.offset[1],
+                o.rotation,
+                o.mirror,
+                opt_ptr(&o.up),
+                o.corner.code(),
+            )
+        };
+        if r < 0 {
+            return Err(fail(self.api, "weldment_add"));
+        }
+        Ok(r as u32)
+    }
+
+    /// The joint where members `a` and `b` meet, cut as `kind`: `Butt` runs `a` through and
+    /// stops `b` on it, `TrimToMember` stops `b` on `a` alone. Refused (`weldment_trim: ...`)
+    /// for members that do not meet, the weldment unchanged.
+    pub fn trim(&mut self, a: u32, b: u32, kind: WeldTrim) -> Result<()> {
+        if !unsafe { (self.api.cadaclysm_blacksmith_weldment_trim)(self.handle.as_ptr(), a, b, kind.code()) } {
+            return Err(fail(self.api, "weldment_trim"));
+        }
+        Ok(())
+    }
+
+    /// How many members it has.
+    pub fn member_count(&self) -> u32 {
+        unsafe { (self.api.cadaclysm_blacksmith_weldment_member_count)(self.raw()) }
+    }
+
+    /// Member `i`'s solid. Refused (`weldment_member: ...`) for `i` out of range.
+    pub fn member(&self, i: u32) -> Result<Solid> {
+        Solid::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_weldment_member)(self.raw(), i) }, "weldment_member")
+    }
+
+    /// Member `i`'s line, frame, length, end angles, group and rests.
+    pub fn info(&self, i: u32) -> Result<Member> {
+        let mut raw = sys::CadaclysmBlacksmithMemberInfo::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_weldment_member_info)(self.raw(), i, &mut raw) } {
+            return Err(fail(self.api, "weldment_member_info"));
+        }
+        Member::of(&raw)
+    }
+
+    /// Every member's [`info`](Self::info), in order.
+    pub fn members(&self) -> Result<Vec<Member>> {
+        (0..self.member_count()).map(|i| self.info(i)).collect()
+    }
+
+    /// Every member's solid, in order.
+    pub fn solids(&self) -> Result<Vec<Solid>> {
+        (0..self.member_count()).map(|i| self.member(i)).collect()
+    }
+
+    /// A plate `thickness` thick closing member `member`'s end `end` (0 start, 1 end): outside
+    /// (`inward` false) the member's outline less `offset` all round, standing on the end;
+    /// inside (`inward` true) its bore less `offset`, set flush into the end. Refused
+    /// (`weldment_end_cap: ...`) for an end that is not square.
+    pub fn end_cap(&self, member: u32, end: u32, thickness: f64, offset: f64, inward: bool) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_weldment_end_cap)(self.raw(), member, end, thickness, offset, inward) };
+        Solid::wrap(self.api, raw, "weldment_end_cap")
+    }
+
+    /// A triangular plate `thickness` thick in the corner of members `a` and `b`, legs `leg_a`
+    /// along `a` and `leg_b` along `b` from their faces, its inner corner chamfered `chamfer`,
+    /// moved `offset` off the members' common plane. Refused (`weldment_gusset: ...`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn gusset(&self, a: u32, b: u32, leg_a: f64, leg_b: f64, thickness: f64, chamfer: f64, offset: f64) -> Result<Solid> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_weldment_gusset)(self.raw(), a, b, leg_a, leg_b, thickness, chamfer, offset) };
+        Solid::wrap(self.api, raw, "weldment_gusset")
+    }
+
+    /// The fillet weld of leg `size` all round member `b`'s end where it stops on member `a`,
+    /// and its length. Refused (`weldment_weld: ...`) for `b` not resting on `a`.
+    pub fn weld(&self, a: u32, b: u32, size: f64) -> Result<(Solid, f64)> {
+        let mut length = 0.0f64;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_weldment_weld)(self.raw(), a, b, size, &mut length) };
+        Ok((Solid::wrap(self.api, raw, "weldment_weld")?, length))
+    }
+
+    /// Free it now rather than at the end of scope.
+    pub fn close(self) {}
+}
+
+impl Solid {
+    /// A cosmetic fillet weld along edge `edge`, a concave corner between two faces: a right
+    /// triangle of leg `size` on each face swept along the edge (a line or a circle). Returns
+    /// the bead and its length. Refused (`weld_bead: ...`) for an edge that is not a concave
+    /// corner of two faces, or a curve neither a line nor a circle.
+    pub fn weld_bead(&self, edge: u32, size: f64) -> Result<(Solid, f64)> {
+        let mut length = 0.0f64;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_solid_weld_bead)(self.raw(), edge, size, &mut length) };
+        Ok((Solid::wrap(self.api, raw, "weld_bead")?, length))
+    }
+
+    /// The rigid motion carrying this body onto `other` as a frame (where the world's origin
+    /// and axes go), or `None` when they are not the same body within `tolerance` (`None`:
+    /// 1e-6 of their size). A mirror image is not the same body.
+    pub fn coincidence_transform(&self, other: &Solid, tolerance: Option<f64>) -> Result<Option<Frame>> {
+        let mut out = [0.0f64; 12];
+        let r = unsafe {
+            (self.api.cadaclysm_blacksmith_solid_coincidence_transform)(self.raw(), other.raw(), tol_arg(tolerance), out.as_mut_ptr())
+        };
+        match r {
+            r if r < 0 => Err(fail(self.api, "coincidence_transform")),
+            0 => Ok(None),
+            _ => Frame::of(out).map(Some),
+        }
+    }
+}
+
+/// One line of a cut list ([`cut_list`]): the identical `bodies` (indices into the solids
+/// given), their `tag`, the stock `length` along the body's axis, the end cut `angles`
+/// (radians from square, smaller first; NaN for an end that is no plane) and one body's
+/// `volume`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutGroup {
+    pub bodies: Vec<u32>,
+    pub tag: String,
+    pub length: f64,
+    pub angles: (f64, f64),
+    pub volume: f64,
+}
+
+/// Bodies grouped where they are the same body up to a rigid motion ([`cut_list`]), and the
+/// list as CSV (`item,quantity,tag,length,angle1,angle2,volume,bodies`, angles in degrees).
+#[derive(Clone, Debug, PartialEq)]
+pub struct CutList {
+    pub groups: Vec<CutGroup>,
+    pub csv: String,
+}
+
+/// `solids` grouped into identical bodies (equal up to a rigid motion, mirror images apart),
+/// with each group's length, end angles and volume -- a weldment's cut list. `tags` one per
+/// solid (`None`: none); a group keeps its first body's. Refused (`cut_list: ...`).
+pub fn cut_list(solids: &[&Solid], tags: Option<&[&str]>, tolerance: Option<f64>) -> Result<CutList> {
+    let api = api()?;
+    if solids.is_empty() {
+        return Err(Error::new("cut_list: no solids"));
+    }
+    let names = match tags {
+        None => None,
+        Some(t) if t.len() != solids.len() => {
+            return Err(Error::new(format!("cut_list: {} tags for {} solids", t.len(), solids.len())));
+        }
+        Some(t) => Some(t.iter().map(|s| c_text("cut_list: a tag", s)).collect::<Result<Vec<CString>>>()?),
+    };
+    let name_ptrs: Option<Vec<*const c_char>> = names.as_ref().map(|n| n.iter().map(|s| s.as_ptr()).collect());
+    let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+    let tags_arg = name_ptrs.as_ref().map_or(ptr::null(), |p| p.as_ptr());
+    let list = unsafe { (api.cadaclysm_blacksmith_cut_list)(handles.as_ptr(), handles.len(), tags_arg, tol_arg(tolerance)) };
+    read_cut_list(api, list, "cut_list")
+}
+
+/// A cut list the library handed back (null: the last error, refused as `what`): its groups
+/// and CSV read out, the list freed on every path.
+fn read_cut_list(api: &'static Api, list: *mut sys::CadaclysmBlacksmithCutList, what: &str) -> Result<CutList> {
+    if list.is_null() {
+        return Err(fail(api, what));
+    }
+    let l = list as *const sys::CadaclysmBlacksmithCutList;
+    let read = || -> Result<CutList> {
+        let mut groups = Vec::new();
+        for g in 0..unsafe { (api.cadaclysm_blacksmith_cut_list_group_count)(l) } {
+            let mut raw = sys::CadaclysmBlacksmithCutGroup::default();
+            if !unsafe { (api.cadaclysm_blacksmith_cut_list_group)(l, g, &mut raw) } {
+                return Err(fail(api, "cut_list_group"));
+            }
+            let mut bodies = vec![0u32; raw.count.max(1) as usize];
+            if !unsafe { (api.cadaclysm_blacksmith_cut_list_group_bodies)(l, g, bodies.as_mut_ptr()) } {
+                return Err(fail(api, "cut_list_group_bodies"));
+            }
+            bodies.truncate(raw.count as usize);
+            let tag = owned_text(api, unsafe { (api.cadaclysm_blacksmith_cut_list_group_tag)(l, g) }, "cut_list_group_tag")?;
+            groups.push(CutGroup { bodies, tag, length: raw.length, angles: (raw.angle_low, raw.angle_high), volume: raw.volume });
+        }
+        let csv = owned_text(api, unsafe { (api.cadaclysm_blacksmith_cut_list_csv)(l) }, "cut_list_csv")?;
+        Ok(CutList { groups, csv })
+    };
+    let out = read();
+    unsafe { (api.cadaclysm_blacksmith_cut_list_free)(list) };
+    out
+}
+
+// ---- Structure systems, 2D nesting, mesh silhouettes ----
+
+/// A corner's trim rule in a [`StructureSystem`]'s corner table ([`StructureCorner::rule`],
+/// [`StructureSystem::set_corner`]); `"open"`, `"miter"`, `"butt"`, `"square"` and `"end_cap"`
+/// parse.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StructureRule {
+    /// A free end, left square.
+    Open,
+    /// Two member ends cut on the bisecting plane.
+    Miter,
+    /// The member on top runs on to the others' far faces; the others stop on its near face.
+    Butt,
+    /// Every member ends square at the corner's point.
+    Square,
+    /// A free end closed by a plate.
+    EndCap,
+}
+
+impl StructureRule {
+    fn code(self) -> u32 {
+        match self {
+            StructureRule::Open => sys::CADACLYSM_BLACKSMITH_STRUCTURE_OPEN,
+            StructureRule::Miter => sys::CADACLYSM_BLACKSMITH_STRUCTURE_MITER,
+            StructureRule::Butt => sys::CADACLYSM_BLACKSMITH_STRUCTURE_BUTT,
+            StructureRule::Square => sys::CADACLYSM_BLACKSMITH_STRUCTURE_SQUARE,
+            StructureRule::EndCap => sys::CADACLYSM_BLACKSMITH_STRUCTURE_END_CAP,
+        }
+    }
+
+    fn from_code(code: u32) -> Result<StructureRule> {
+        Ok(match code {
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_OPEN => StructureRule::Open,
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_MITER => StructureRule::Miter,
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_BUTT => StructureRule::Butt,
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_SQUARE => StructureRule::Square,
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_END_CAP => StructureRule::EndCap,
+            other => return Err(Error::new(format!("structure_corner: unknown rule {other}"))),
+        })
+    }
+
+    /// Its name, as it parses.
+    pub fn name(self) -> &'static str {
+        match self {
+            StructureRule::Open => "open",
+            StructureRule::Miter => "miter",
+            StructureRule::Butt => "butt",
+            StructureRule::Square => "square",
+            StructureRule::EndCap => "end_cap",
+        }
+    }
+}
+
+impl std::str::FromStr for StructureRule {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<StructureRule> {
+        match s {
+            "open" => Ok(StructureRule::Open),
+            "miter" => Ok(StructureRule::Miter),
+            "butt" => Ok(StructureRule::Butt),
+            "square" => Ok(StructureRule::Square),
+            "end_cap" => Ok(StructureRule::EndCap),
+            other => Err(Error::new(format!(
+                "structure_set_corner: a rule is 'open', 'miter', 'butt', 'square' or 'end_cap', not '{other}'"
+            ))),
+        }
+    }
+}
+
+/// Which part of a member stands at a corner ([`StructureCorner::members`]): its start, its
+/// end, or its middle (it passes through, another member's end standing on it).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StructurePlace {
+    Start,
+    End,
+    Through,
+}
+
+impl StructurePlace {
+    fn from_code(code: u32) -> Result<StructurePlace> {
+        Ok(match code {
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_START => StructurePlace::Start,
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_END => StructurePlace::End,
+            sys::CADACLYSM_BLACKSMITH_STRUCTURE_THROUGH => StructurePlace::Through,
+            other => return Err(Error::new(format!("structure_corner_members: unknown place {other}"))),
+        })
+    }
+
+    /// Its name: `"start"`, `"end"` or `"through"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            StructurePlace::Start => "start",
+            StructurePlace::End => "end",
+            StructurePlace::Through => "through",
+        }
+    }
+}
+
+/// How a structure member's path was given ([`StructureSystem::source`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StructureSource {
+    /// Two points ([`StructureSystem::add_points`]).
+    Points,
+    /// Two planes meeting, between two more ([`StructureSystem::add_planes`]).
+    Planes,
+    /// A solid's straight edge ([`StructureSystem::add_edge`]).
+    Edge,
+    /// A sketch line ([`StructureSystem::add_sketch_line`]).
+    SketchLine,
+}
+
+impl StructureSource {
+    fn from_code(code: u32) -> Result<StructureSource> {
+        Ok(match code {
+            0 => StructureSource::Points,
+            1 => StructureSource::Planes,
+            2 => StructureSource::Edge,
+            3 => StructureSource::SketchLine,
+            other => return Err(Error::new(format!("structure_member_tag: unknown source {other}"))),
+        })
+    }
+
+    /// Its name: `"points"`, `"planes"`, `"edge"` or `"sketch_line"`.
+    pub fn name(self) -> &'static str {
+        match self {
+            StructureSource::Points => "points",
+            StructureSource::Planes => "planes",
+            StructureSource::Edge => "edge",
+            StructureSource::SketchLine => "sketch_line",
+        }
+    }
+}
+
+/// How a structure member is laid ([`StructureSystem::add_points`] and the other adds): the
+/// profile's `anchor` moved by `offset`, turned `rotation` radians and mirrored about its y
+/// axis if `mirror`, its y towards `up` (`None`: +Z), tagged `tag` for the cut list (`None`:
+/// empty). `StructureOptions::default()` is the centre anchor, no offset, turn or mirror, +Z
+/// up, no tag.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct StructureOptions {
+    pub anchor: WeldAnchor,
+    pub offset: [f64; 2],
+    pub rotation: f64,
+    pub mirror: bool,
+    pub up: Option<[f64; 3]>,
+    pub tag: Option<String>,
+}
+
+impl StructureOptions {
+    /// These options tagged `tag`.
+    pub fn tagged(tag: &str) -> StructureOptions {
+        StructureOptions { tag: Some(tag.to_string()), ..StructureOptions::default() }
+    }
+
+    /// These options with the profile's y towards `up`.
+    pub fn up(mut self, up: [f64; 3]) -> StructureOptions {
+        self.up = Some(up);
+        self
+    }
+}
+
+/// One row of a structure system's corner table ([`StructureSystem::corners`]): its `point`,
+/// its `members` as `(member, place)` pairs in member order, its `rule`, the member on `top` of
+/// a butt (`None` otherwise) and an end cap's plate as `(thickness, offset, inward)` (`None`
+/// otherwise).
+#[derive(Clone, Debug, PartialEq)]
+pub struct StructureCorner {
+    pub point: [f64; 3],
+    pub members: Vec<(u32, StructurePlace)>,
+    pub rule: StructureRule,
+    pub top: Option<u32>,
+    pub cap: Option<(f64, f64, bool)>,
+}
+
+/// A structure system (SOLIDWORKS' structure system): straight members laid point to point
+/// ([`add_points`](Self::add_points)), where two planes meet between two more
+/// ([`add_planes`](Self::add_planes)), along a solid's straight edge
+/// ([`add_edge`](Self::add_edge)) or a sketch line ([`add_sketch_line`](Self::add_sketch_line)),
+/// and a corner table found from where their ends meet -- each corner's trim rule a record
+/// ([`corners`](Self::corners), [`set_corner`](Self::set_corner)). A free end starts open, two
+/// ends mitred, three or more butted on the earliest member and a T butted on the member passing
+/// through. Every change rebuilds every member. The bodies (members, then end caps) give the cut
+/// list ([`cut_list`](Self::cut_list)). Freed when dropped.
+pub struct StructureSystem {
+    handle: NonNull<sys::CadaclysmBlacksmithStructure>,
+    api: &'static Api,
+}
+
+// The system is owned outright, so it may move to another thread; it is not `Sync`.
+unsafe impl Send for StructureSystem {}
+
+impl Drop for StructureSystem {
+    fn drop(&mut self) {
+        unsafe { (self.api.cadaclysm_blacksmith_structure_free)(self.handle.as_ptr()) }
+    }
+}
+
+impl fmt::Debug for StructureSystem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "StructureSystem({:p}, {} members)", self.handle, self.member_count())
+    }
+}
+
+/// A structure member's laying as the C calls take it: the up pointer's storage and the tag.
+struct Laying {
+    up: Option<[f64; 3]>,
+    tag: Option<CString>,
+}
+
+impl Laying {
+    fn of(options: &StructureOptions, what: &str) -> Result<Laying> {
+        let tag = match &options.tag {
+            None => None,
+            Some(t) => Some(c_text(&format!("{what}: the tag"), t)?),
+        };
+        Ok(Laying { up: options.up, tag })
+    }
+
+    fn up(&self) -> *const f64 {
+        opt_ptr(&self.up)
+    }
+
+    fn tag(&self) -> *const c_char {
+        self.tag.as_ref().map_or(ptr::null(), |t| t.as_ptr())
+    }
+}
+
+impl StructureSystem {
+    /// An empty structure system; `tolerance` is how near member ends must be to meet (`None`:
+    /// 1e-6 of the members' extent).
+    pub fn new(tolerance: Option<f64>) -> Result<StructureSystem> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_structure_new)(tol_arg(tolerance)) };
+        NonNull::new(raw).map(|handle| StructureSystem { handle, api }).ok_or_else(|| fail(api, "structure_new"))
+    }
+
+    fn raw(&self) -> *const sys::CadaclysmBlacksmithStructure {
+        self.handle.as_ptr()
+    }
+
+    fn added(&self, r: i32, what: &str) -> Result<u32> {
+        if r < 0 {
+            return Err(fail(self.api, what));
+        }
+        Ok(r as u32)
+    }
+
+    /// A member from `start` to `end`: `profile` laid as `options` says (as
+    /// [`Weldment::add`] lays it). Returns its index. Refused (`structure_add_points: ...`),
+    /// the system unchanged, for a member shorter than the tolerance, a corner too sharp for the
+    /// profile or a profile that does not extrude.
+    pub fn add_points(&mut self, profile: &Profile, start: [f64; 3], end: [f64; 3], options: &StructureOptions) -> Result<u32> {
+        let what = "structure_add_points";
+        let l = Laying::of(options, what)?;
+        let o = options;
+        let line = [start[0], start[1], start[2], end[0], end[1], end[2]];
+        let r = unsafe {
+            (self.api.cadaclysm_blacksmith_structure_add_points)(
+                self.handle.as_ptr(),
+                profile.raw(),
+                line.as_ptr(),
+                o.anchor.code(),
+                o.offset[0],
+                o.offset[1],
+                o.rotation,
+                o.mirror,
+                l.up(),
+                l.tag(),
+            )
+        };
+        self.added(r, what)
+    }
+
+    /// A member along the line where planes `a` and `b` meet, from where it crosses plane
+    /// `start` to where it crosses plane `end`, each plane a `(point, normal)` pair; laid as
+    /// [`add_points`](Self::add_points). Refused (`structure_add_planes: ...`) as that, and for
+    /// two parallel planes, an end plane the line runs along and a zero normal.
+    pub fn add_planes(
+        &mut self,
+        profile: &Profile,
+        a: ([f64; 3], [f64; 3]),
+        b: ([f64; 3], [f64; 3]),
+        start: ([f64; 3], [f64; 3]),
+        end: ([f64; 3], [f64; 3]),
+        options: &StructureOptions,
+    ) -> Result<u32> {
+        let what = "structure_add_planes";
+        let l = Laying::of(options, what)?;
+        let o = options;
+        let flat: Vec<f64> = [a, b, start, end].iter().flat_map(|(p, n)| p.iter().chain(n).copied()).collect();
+        let r = unsafe {
+            (self.api.cadaclysm_blacksmith_structure_add_planes)(
+                self.handle.as_ptr(),
+                profile.raw(),
+                flat.as_ptr(),
+                o.anchor.code(),
+                o.offset[0],
+                o.offset[1],
+                o.rotation,
+                o.mirror,
+                l.up(),
+                l.tag(),
+            )
+        };
+        self.added(r, what)
+    }
+
+    /// A member along `solid`'s straight edge `edge` (an index into its edge table), start to
+    /// end; laid as [`add_points`](Self::add_points). Refused (`structure_add_edge: ...`) as
+    /// that, and for an edge past the count or not straight.
+    pub fn add_edge(&mut self, profile: &Profile, solid: &Solid, edge: u32, options: &StructureOptions) -> Result<u32> {
+        let what = "structure_add_edge";
+        let l = Laying::of(options, what)?;
+        let o = options;
+        let r = unsafe {
+            (self.api.cadaclysm_blacksmith_structure_add_edge)(
+                self.handle.as_ptr(),
+                profile.raw(),
+                solid.raw(),
+                edge,
+                o.anchor.code(),
+                o.offset[0],
+                o.offset[1],
+                o.rotation,
+                o.mirror,
+                l.up(),
+                l.tag(),
+            )
+        };
+        self.added(r, what)
+    }
+
+    /// A member along `sketch`'s line entity `line`, the sketch's plane laid in space by
+    /// `frame` (its point `(u, v)` at `origin + u x + v y`); laid as
+    /// [`add_points`](Self::add_points). Refused (`structure_add_sketch_line: ...`) as that, and
+    /// for an entity that is not a line.
+    pub fn add_sketch_line(&mut self, profile: &Profile, sketch: &Sketch, line: u32, frame: &Frame, options: &StructureOptions) -> Result<u32> {
+        let what = "structure_add_sketch_line";
+        let l = Laying::of(options, what)?;
+        let o = options;
+        let f = frame.raw();
+        let r = unsafe {
+            (self.api.cadaclysm_blacksmith_structure_add_sketch_line)(
+                self.handle.as_ptr(),
+                profile.raw(),
+                sketch.raw(),
+                line,
+                f.as_ptr(),
+                o.anchor.code(),
+                o.offset[0],
+                o.offset[1],
+                o.rotation,
+                o.mirror,
+                l.up(),
+                l.tag(),
+            )
+        };
+        self.added(r, what)
+    }
+
+    /// How many members it has.
+    pub fn member_count(&self) -> u32 {
+        unsafe { (self.api.cadaclysm_blacksmith_structure_member_count)(self.raw()) }
+    }
+
+    /// Member `i`'s solid. Refused (`structure_member: ...`) for `i` out of range.
+    pub fn member(&self, i: u32) -> Result<Solid> {
+        Solid::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_structure_member)(self.raw(), i) }, "structure_member")
+    }
+
+    /// Member `i`'s line, frame, length, end angles, group (its own index) and rests, as
+    /// [`Weldment::info`] reads a weldment's.
+    pub fn info(&self, i: u32) -> Result<Member> {
+        let mut raw = sys::CadaclysmBlacksmithMemberInfo::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_structure_member_info)(self.raw(), i, &mut raw) } {
+            return Err(fail(self.api, "structure_member_info"));
+        }
+        Member::of(&raw)
+    }
+
+    /// Every member's [`info`](Self::info), in order.
+    pub fn members(&self) -> Result<Vec<Member>> {
+        (0..self.member_count()).map(|i| self.info(i)).collect()
+    }
+
+    fn tag_and_source(&self, i: u32) -> Result<(String, u32)> {
+        let mut source = 0u32;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_structure_member_tag)(self.raw(), i, &mut source) };
+        Ok((owned_text(self.api, raw, "structure_member_tag")?, source))
+    }
+
+    /// Member `i`'s cut-list tag (empty for none).
+    pub fn tag(&self, i: u32) -> Result<String> {
+        Ok(self.tag_and_source(i)?.0)
+    }
+
+    /// How member `i`'s path was given.
+    pub fn source(&self, i: u32) -> Result<StructureSource> {
+        StructureSource::from_code(self.tag_and_source(i)?.1)
+    }
+
+    /// How many corners the table has.
+    pub fn corner_count(&self) -> u32 {
+        unsafe { (self.api.cadaclysm_blacksmith_structure_corner_count)(self.raw()) }
+    }
+
+    /// Corner `i`'s record. Corners are numbered in the order first met, member by member,
+    /// start then end. Refused (`structure_corner: ...`) for `i` out of range.
+    pub fn corner(&self, i: u32) -> Result<StructureCorner> {
+        let mut raw = sys::CadaclysmBlacksmithStructureCorner::default();
+        if !unsafe { (self.api.cadaclysm_blacksmith_structure_corner)(self.raw(), i, &mut raw) } {
+            return Err(fail(self.api, "structure_corner"));
+        }
+        let n = raw.member_count as usize;
+        let mut ids = vec![0u32; (2 * n).max(2)];
+        if !unsafe { (self.api.cadaclysm_blacksmith_structure_corner_members)(self.raw(), i, ids.as_mut_ptr()) } {
+            return Err(fail(self.api, "structure_corner_members"));
+        }
+        let members = (0..n).map(|k| Ok((ids[2 * k], StructurePlace::from_code(ids[2 * k + 1])?))).collect::<Result<Vec<_>>>()?;
+        let rule = StructureRule::from_code(raw.rule)?;
+        Ok(StructureCorner {
+            point: raw.point,
+            members,
+            rule,
+            top: if rule == StructureRule::Butt { u32::try_from(raw.top).ok() } else { None },
+            cap: if rule == StructureRule::EndCap { Some((raw.cap_thickness, raw.cap_offset, raw.cap_inward != 0)) } else { None },
+        })
+    }
+
+    /// The corner table: every corner's [`corner`](Self::corner) record, in order.
+    pub fn corners(&self) -> Result<Vec<StructureCorner>> {
+        (0..self.corner_count()).map(|i| self.corner(i)).collect()
+    }
+
+    /// Corner `i`'s `rule`: `top` the member on top of a butt (`None` otherwise);
+    /// `thickness`, `offset` and `inward` an end cap's plate (as [`Weldment::end_cap`]).
+    /// Rebuilds. Refused (`structure_set_corner: ...`), the system unchanged, for a rule that
+    /// does not fit the corner: open or an end cap on other than a free end, a miter on other
+    /// than two member ends, a butt whose top is not there (or not the member through a T), a
+    /// square or butt on a free end, a cap thickness not positive.
+    pub fn set_corner(&mut self, i: u32, rule: StructureRule, top: Option<u32>, thickness: f64, offset: f64, inward: bool) -> Result<()> {
+        let top = match top {
+            None => -1,
+            Some(t) => i32::try_from(t).map_err(|_| Error::new(format!("structure_set_corner: no member {t}")))?,
+        };
+        if !unsafe { (self.api.cadaclysm_blacksmith_structure_set_corner)(self.handle.as_ptr(), i, rule.code(), top, thickness, offset, inward) } {
+            return Err(fail(self.api, "structure_set_corner"));
+        }
+        Ok(())
+    }
+
+    /// Every body: the members in order, then the end caps in corner order.
+    pub fn bodies(&self) -> Result<Vec<Solid>> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_structure_body_count)(self.raw()) };
+        (0..n).map(|i| Solid::wrap(self.api, unsafe { (self.api.cadaclysm_blacksmith_structure_body)(self.raw(), i) }, "structure_body")).collect()
+    }
+
+    /// The bodies' cut list (as [`cut_list`] groups them), each member tagged with its tag and
+    /// each end cap `"end cap"`.
+    pub fn cut_list(&self, tolerance: Option<f64>) -> Result<CutList> {
+        let list = unsafe { (self.api.cadaclysm_blacksmith_structure_cut_list)(self.raw(), tol_arg(tolerance)) };
+        read_cut_list(self.api, list, "structure_cut_list")
+    }
+
+    /// Free it now rather than at the end of scope.
+    pub fn close(self) {}
+}
+
+/// One placed copy ([`nest`]): profile `part`'s copy `copy` on sheet `sheet`, turned `angle`
+/// radians (counter-clockwise), `transform` `[a, b, c, d, e, f]` taking the part's own point
+/// `(x, y)` to `(a x + b y + c, d x + e y + f)` on its sheet (the sheet's lower-left corner the
+/// origin).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NestPlacement {
+    pub part: u32,
+    pub copy: u32,
+    pub sheet: u32,
+    pub angle: f64,
+    pub transform: [f64; 6],
+}
+
+/// A nesting's answer ([`nest`]): the `placements` in placing order, the `unplaced` copies as
+/// `(part, copy)`, how many `sheets` were used, each sheet's utilisation (its parts' area over
+/// its own) and the overall `utilisation`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Nest {
+    pub placements: Vec<NestPlacement>,
+    pub unplaced: Vec<(u32, u32)>,
+    pub sheets: u32,
+    pub sheet_utilisation: Vec<f64>,
+    pub utilisation: f64,
+}
+
+/// How [`nest`] packs: `quantities` copies of each profile (`None`: one each), higher
+/// `priorities` first (`None`: 0 each), at most `max_sheets` sheets (0: as many as needed), at
+/// least `spacing` apart and `margin` inside the sheet's edges, turned in `rotations` equal
+/// steps (1 none, 4 every 90 degrees), on a grid of `resolution` (`None`: the larger sheet side
+/// / 400), curves chorded within `tolerance` (`None`: resolution / 10).
+/// `NestOptions::default()` is one of each, no priorities, no sheet limit, no spacing or margin,
+/// four rotations, the default grid and chords.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NestOptions {
+    pub quantities: Option<Vec<u32>>,
+    pub priorities: Option<Vec<i32>>,
+    pub max_sheets: u32,
+    pub spacing: f64,
+    pub margin: f64,
+    pub rotations: u32,
+    pub resolution: Option<f64>,
+    pub tolerance: Option<f64>,
+}
+
+impl Default for NestOptions {
+    fn default() -> NestOptions {
+        NestOptions {
+            quantities: None,
+            priorities: None,
+            max_sheets: 0,
+            spacing: 0.0,
+            margin: 0.0,
+            rotations: 4,
+            resolution: None,
+            tolerance: None,
+        }
+    }
+}
+
+/// 2D true-shape nesting (Fusion's arrange, 2D): closed `profiles` (holes kept, so small parts
+/// drop into them) packed onto sheets `sheet_width` x `sheet_height` as `options` says. A
+/// deterministic raster bottom-left fill: the same answer on every run. Refused (`nest: ...`)
+/// for no profiles, a size, spacing, margin or resolution negative, rotations 0, a margin
+/// leaving no room, a grid over 4000 cells a side, an open profile.
+pub fn nest(profiles: &[&Profile], sheet_width: f64, sheet_height: f64, options: &NestOptions) -> Result<Nest> {
+    let what = "nest";
+    let api = api()?;
+    if profiles.is_empty() {
+        return Err(Error::new("nest: no parts"));
+    }
+    let n = profiles.len();
+    if let Some(q) = &options.quantities {
+        if q.len() != n {
+            return Err(Error::new(format!("nest: {} quantities for {n} profiles", q.len())));
+        }
+    }
+    if let Some(p) = &options.priorities {
+        if p.len() != n {
+            return Err(Error::new(format!("nest: {} priorities for {n} profiles", p.len())));
+        }
+    }
+    let handles: Vec<*const sys::CadaclysmBlacksmithProfile> = profiles.iter().map(|p| p.raw()).collect();
+    let q = options.quantities.as_ref().map_or(ptr::null(), |q| q.as_ptr());
+    let p = options.priorities.as_ref().map_or(ptr::null(), |p| p.as_ptr());
+    let raw = unsafe {
+        (api.cadaclysm_blacksmith_nest)(
+            handles.as_ptr(),
+            n,
+            q,
+            p,
+            sheet_width,
+            sheet_height,
+            options.max_sheets,
+            options.spacing,
+            options.margin,
+            options.rotations,
+            tol_arg(options.resolution),
+            tol_arg(options.tolerance),
+        )
+    };
+    if raw.is_null() {
+        return Err(fail(api, what));
+    }
+    let h = raw as *const sys::CadaclysmBlacksmithNest;
+    let read = || -> Result<Nest> {
+        let mut placements = Vec::new();
+        for i in 0..unsafe { (api.cadaclysm_blacksmith_nest_placement_count)(h) } {
+            let mut r = sys::CadaclysmBlacksmithNestPlacement::default();
+            if !unsafe { (api.cadaclysm_blacksmith_nest_placement)(h, i, &mut r) } {
+                return Err(fail(api, "nest_placement"));
+            }
+            placements.push(NestPlacement { part: r.part, copy: r.copy, sheet: r.sheet, angle: r.angle, transform: r.transform });
+        }
+        let mut unplaced = Vec::new();
+        for i in 0..unsafe { (api.cadaclysm_blacksmith_nest_unplaced_count)(h) } {
+            let mut pair = [0u32; 2];
+            if !unsafe { (api.cadaclysm_blacksmith_nest_unplaced)(h, i, pair.as_mut_ptr()) } {
+                return Err(fail(api, "nest_unplaced"));
+            }
+            unplaced.push((pair[0], pair[1]));
+        }
+        let sheets = unsafe { (api.cadaclysm_blacksmith_nest_sheet_count)(h) };
+        let sheet_utilisation = (0..sheets).map(|s| unsafe { (api.cadaclysm_blacksmith_nest_sheet_utilisation)(h, s) }).collect();
+        let utilisation = unsafe { (api.cadaclysm_blacksmith_nest_utilisation)(h) };
+        Ok(Nest { placements, unplaced, sheets, sheet_utilisation, utilisation })
+    };
+    let out = read();
+    unsafe { (api.cadaclysm_blacksmith_nest_free)(raw) };
+    out
+}
+
+/// One chain of [`TriangleMesh::silhouette`]: the degree-1 `curve` through its `points`,
+/// `closed` where it comes back to its start (the first point repeated last).
+#[derive(Clone, Debug)]
+pub struct Silhouette {
+    pub curve: NurbsCurve,
+    pub points: Vec<[f64; 3]>,
+    pub closed: bool,
+}
+
+impl TriangleMesh {
+    /// This mesh's silhouette seen along `direction` (a parallel view; Fusion's
+    /// `MeshBody.silhouette`): every edge between a triangle facing the eye and one facing away
+    /// (edge-on and zero-area triangles face away) and, with `boundary`, every rim edge of an
+    /// open mesh, chained into polylines through each vertex where exactly two such edges meet.
+    /// Coincident vertices count as one. With `plane` (a point and a normal) every point is
+    /// projected onto it along the view. Refused (`mesh_silhouette: ...`) for a zero direction,
+    /// a zero plane normal, a view direction in the plane. No silhouette: an empty list.
+    pub fn silhouette(&self, direction: [f64; 3], boundary: bool, plane: Option<([f64; 3], [f64; 3])>) -> Result<Vec<Silhouette>> {
+        self.silhouette_of(false, direction, boundary, plane)
+    }
+
+    /// The silhouette seen from the point `eye` (a perspective view), as
+    /// [`silhouette`](Self::silhouette) reads it; with `plane` every point is projected onto it
+    /// from the eye. Refused (`mesh_silhouette: ...`) also for an eye on the plane and a point
+    /// whose ray runs parallel to or away from the plane.
+    pub fn silhouette_from(&self, eye: [f64; 3], boundary: bool, plane: Option<([f64; 3], [f64; 3])>) -> Result<Vec<Silhouette>> {
+        self.silhouette_of(true, eye, boundary, plane)
+    }
+
+    fn silhouette_of(&self, perspective: bool, v: [f64; 3], boundary: bool, plane: Option<([f64; 3], [f64; 3])>) -> Result<Vec<Silhouette>> {
+        let flat = plane.map(|(p, n)| [p[0], p[1], p[2], n[0], n[1], n[2]]);
+        let pl = flat.as_ref().map_or(ptr::null(), |f| f.as_ptr());
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_mesh_silhouette)(self.handle.as_ptr(), perspective, v.as_ptr(), boundary, pl) };
+        curve_list_of(self.api, raw, "mesh_silhouette")?
+            .into_iter()
+            .map(|c| Ok(Silhouette { points: c.curve.control_points()?, curve: c.curve, closed: c.closed }))
+            .collect()
+    }
+}
+
+// ---- Intersection and query pairs: curve/curve, curve/solid, rays, meshes --------------
+
+/// One place two curves meet ([`NurbsCurve::curve_hits`], Rhino's `Intersection.CurveCurve`): a
+/// point (`overlap` false; `a0 == a1`, `b0 == b1`) or an overlap, the stretch `a0..a1` of the curve
+/// asked lying along the other from `b0` to `b1` (`b1 < b0` where they run opposite ways). `touch`
+/// is a point where the tangents are parallel (within 1e-3 in sine). `point_a0`/`point_a1` are on
+/// the curve asked at `a0`/`a1`, `point_b0`/`point_b1` on the other at `b0`/`b1`; `distance` the
+/// least gap at the meeting (0 for a crossing).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveCurveHit {
+    pub overlap: bool,
+    pub touch: bool,
+    pub a0: f64,
+    pub a1: f64,
+    pub b0: f64,
+    pub b1: f64,
+    pub point_a0: [f64; 3],
+    pub point_a1: [f64; 3],
+    pub point_b0: [f64; 3],
+    pub point_b1: [f64; 3],
+    pub distance: f64,
+}
+
+/// How far apart two curves run ([`NurbsCurve::deviation`], Rhino's
+/// `Curve.GetDistancesBetweenCurves`): the largest distance from a point of either curve to the
+/// other, `max_distance`, between `max_a` (at `max_t_a` on the curve asked) and `max_b` (at
+/// `max_t_b` on the other), within the tolerance of the true one; and the smallest,
+/// `min_distance`, between `min_a` and `min_b` at `min_t_a`, `min_t_b`, exact.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveDeviation {
+    pub max_distance: f64,
+    pub max_t_a: f64,
+    pub max_t_b: f64,
+    pub max_a: [f64; 3],
+    pub max_b: [f64; 3],
+    pub min_distance: f64,
+    pub min_t_a: f64,
+    pub min_t_b: f64,
+    pub min_a: [f64; 3],
+    pub min_b: [f64; 3],
+}
+
+/// One place a curve or a ray meets a solid's face ([`Solid::curve_hits`], [`Solid::ray_hits`]):
+/// `kind` `"cross"`, `"touch"` or `"overlap"` (the curve running along the face from `t0` to `t1`;
+/// for a cross or a touch `t0 == t1`), the `face`, the curve's points `point0`/`point1` at
+/// `t0`/`t1`, the face's `uv0`/`uv1` there (`None` where the foot lies on the face's boundary), the
+/// least `distance`, and the face's unit outward `normal` at `point0`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FaceHit {
+    pub kind: &'static str,
+    pub face: u32,
+    pub t0: f64,
+    pub t1: f64,
+    pub point0: [f64; 3],
+    pub point1: [f64; 3],
+    pub uv0: Option<[f64; 2]>,
+    pub uv1: Option<[f64; 2]>,
+    pub distance: f64,
+    pub normal: [f64; 3],
+}
+
+/// One strike of [`ray_shoot`]: the `point`, the `body` (index into the solids given) and `face`
+/// struck, and the face's unit outward `normal` there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RayBounce {
+    pub point: [f64; 3],
+    pub body: u32,
+    pub face: u32,
+    pub normal: [f64; 3],
+}
+
+/// One place a line or a polyline passes through a triangle mesh ([`TriangleMesh::line_hits`],
+/// [`TriangleMesh::polyline_hits`]): the line's parameter `t` (a polyline's: the segment index
+/// plus the fraction along it), the `triangle`, the `barycentric` weights on its corners in index
+/// order, and the `point`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshHit {
+    pub t: f64,
+    pub triangle: u32,
+    pub barycentric: [f64; 3],
+    pub point: [f64; 3],
+}
+
+/// One polyline of [`TriangleMesh::plane_section`]: the degree-1 `curve` through its `points`,
+/// `closed` where it comes back to its start (the first point repeated last).
+#[derive(Clone, Debug)]
+pub struct MeshSection {
+    pub curve: NurbsCurve,
+    pub points: Vec<[f64; 3]>,
+    pub closed: bool,
+}
+
+fn xyz(r: &[f64]) -> [f64; 3] {
+    [r[0], r[1], r[2]]
+}
+
+/// A two-call rows query: `call(null)` counts (0 with `last_error` is a refusal), then
+/// `call(buf)` fills `width` doubles a row; the rows come back flat.
+fn two_call_rows(api: &Api, what: &str, width: usize, call: impl Fn(*mut f64) -> u32) -> Result<Vec<f64>> {
+    let n = call(ptr::null_mut());
+    if n == 0 {
+        return if failed(api) { Err(fail(api, what)) } else { Ok(Vec::new()) };
+    }
+    let mut flat = vec![0.0f64; width * n as usize];
+    if call(flat.as_mut_ptr()) != n {
+        return Err(fail(api, what));
+    }
+    Ok(flat)
+}
+
+/// Rows of 18 doubles (C's `solid_curve_hits`) as [`FaceHit`]s.
+fn face_hits_of(flat: &[f64]) -> Vec<FaceHit> {
+    let uv = |u: f64, v: f64| if u.is_nan() { None } else { Some([u, v]) };
+    flat.chunks_exact(18)
+        .map(|r| FaceHit {
+            kind: match r[0] as u32 {
+                0 => "cross",
+                1 => "touch",
+                _ => "overlap",
+            },
+            face: r[1] as u32,
+            t0: r[2],
+            t1: r[3],
+            point0: xyz(&r[4..7]),
+            point1: xyz(&r[7..10]),
+            uv0: uv(r[10], r[11]),
+            uv1: uv(r[12], r[13]),
+            distance: r[14],
+            normal: xyz(&r[15..18]),
+        })
+        .collect()
+}
+
+/// Rows of 8 doubles (C's `triangle_mesh_line_hits`) as [`MeshHit`]s.
+fn mesh_hits_of(flat: &[f64]) -> Vec<MeshHit> {
+    flat.chunks_exact(8).map(|r| MeshHit { t: r[0], triangle: r[1] as u32, barycentric: xyz(&r[2..5]), point: xyz(&r[5..8]) }).collect()
+}
+
+/// A ray shot from `origin` along `direction` through `solids`, reflected off each face it strikes
+/// about the face's outward normal (Rhino's `Intersection.RayShoot`): the strikes in order, at most
+/// `max_reflections` (Python's default is 10), ending early where the ray leaves every body.
+/// `tolerance` `None`: the bodies' effective tolerance. Refused (`ray_shoot: ...`) for no solids,
+/// a direction with no length or `max_reflections` 0.
+pub fn ray_shoot(solids: &[&Solid], origin: [f64; 3], direction: [f64; 3], max_reflections: u32, tolerance: Option<f64>) -> Result<Vec<RayBounce>> {
+    let what = "ray_shoot";
+    if solids.is_empty() {
+        return Err(Error::new(format!("{what}: no bodies were given")));
+    }
+    if max_reflections < 1 {
+        return Err(Error::new(format!("{what}: max_reflections must be at least 1")));
+    }
+    let api = api()?;
+    let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+    let tol = tol_arg(tolerance);
+    let flat = two_call_rows(api, what, 8, |out| unsafe {
+        (api.cadaclysm_blacksmith_ray_shoot)(handles.as_ptr(), handles.len(), origin.as_ptr(), direction.as_ptr(), max_reflections, tol, out)
+    })?;
+    Ok(flat
+        .chunks_exact(8)
+        .map(|r| RayBounce { point: xyz(&r[0..3]), body: r[3] as u32, face: r[4] as u32, normal: xyz(&r[5..8]) })
+        .collect())
+}
+
+/// What [`NurbsCurve::recognize`] found: `kind` (`"none"`, `"line"`, `"circle"`, `"arc"`,
+/// `"ellipse"`, `"elliptic_arc"`); the worst `deviation` (`None` for none); the `center` (a
+/// line's start); `x_axis` (a line's unit direction, a circle's towards the start, an ellipse's
+/// major axis); `normal` (the curve runs counter-clockwise about it; zero for a line); `radius`
+/// (a line's length, the radius, the major semi-axis) and `minor_radius` (the radius again for a
+/// circle, 0 for a line); `angles`, the `[a0, a1]` from `x_axis` the curve runs between; its
+/// `start` and `end`; and `plane`, `(point, unit normal)` of the plane it lies in within the
+/// tolerance, or `None`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CurveRecognition {
+    pub kind: &'static str,
+    pub deviation: Option<f64>,
+    pub center: [f64; 3],
+    pub x_axis: [f64; 3],
+    pub normal: [f64; 3],
+    pub radius: f64,
+    pub minor_radius: f64,
+    pub angles: [f64; 2],
+    pub start: [f64; 3],
+    pub end: [f64; 3],
+    pub plane: Option<([f64; 3], [f64; 3])>,
+}
+
+/// One hit of [`project_points_to_solids`] or [`project_points_to_meshes`]: `index` of the point
+/// projected, `target` (the body's or the mesh's index into those given), `element` (the face or
+/// the triangle), `t` (signed: the hit is `point + t direction`) and the hit `point`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProjectedPoint {
+    pub index: u32,
+    pub target: u32,
+    pub element: u32,
+    pub t: f64,
+    pub point: [f64; 3],
+}
+
+/// One point of [`TriangleMesh::sample_points`]: the `point` and the `triangle` it lies on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MeshSample {
+    pub point: [f64; 3],
+    pub triangle: u32,
+}
+
+/// Rows of 7 doubles (C's `project_points_to_solids` / `_meshes`) as [`ProjectedPoint`]s.
+fn projected_of(flat: &[f64]) -> Vec<ProjectedPoint> {
+    flat.chunks_exact(7)
+        .map(|r| ProjectedPoint { index: r[0] as u32, target: r[1] as u32, element: r[2] as u32, t: r[3], point: xyz(&r[4..7]) })
+        .collect()
+}
+
+/// Points projected onto bodies along `direction` (Rhino's `Intersection.ProjectPointsToBreps`):
+/// where the whole line through each point along `direction` -- ahead of it and behind -- meets
+/// the bodies' faces, by point then by `t`. A point on a face is one hit at `t` 0. `tolerance`
+/// `None`: the bodies' effective tolerance. Refused (`project_points_to_solids: ...`) for no
+/// solids or a direction with no length.
+pub fn project_points_to_solids(solids: &[&Solid], points: &[[f64; 3]], direction: [f64; 3], tolerance: Option<f64>) -> Result<Vec<ProjectedPoint>> {
+    let what = "project_points_to_solids";
+    if solids.is_empty() {
+        return Err(Error::new(format!("{what}: no bodies were given")));
+    }
+    let api = api()?;
+    let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+    let xyz = flat_points(points);
+    let pts = if xyz.is_empty() { ptr::null() } else { xyz.as_ptr() };
+    let tol = tol_arg(tolerance);
+    let flat = two_call_rows(api, what, 7, |out| unsafe {
+        (api.cadaclysm_blacksmith_project_points_to_solids)(handles.as_ptr(), handles.len(), pts, points.len(), direction.as_ptr(), tol, out)
+    })?;
+    Ok(projected_of(&flat))
+}
+
+/// Points projected onto triangle meshes along `direction` (Rhino's
+/// `Intersection.ProjectPointsToMeshes`): where the whole line through each point along
+/// `direction` passes through the meshes' triangles, by point then by `t`; `target` is the mesh's
+/// index, `element` the triangle. Refused (`project_points_to_meshes: ...`) for no meshes or a
+/// direction with no length.
+pub fn project_points_to_meshes(meshes: &[&TriangleMesh], points: &[[f64; 3]], direction: [f64; 3]) -> Result<Vec<ProjectedPoint>> {
+    let what = "project_points_to_meshes";
+    if meshes.is_empty() {
+        return Err(Error::new(format!("{what}: no meshes were given")));
+    }
+    let api = api()?;
+    let handles: Vec<*const sys::CadaclysmBlacksmithTriangleMesh> = meshes.iter().map(|m| m.handle.as_ptr() as *const _).collect();
+    let xyz = flat_points(points);
+    let pts = if xyz.is_empty() { ptr::null() } else { xyz.as_ptr() };
+    let flat = two_call_rows(api, what, 7, |out| unsafe {
+        (api.cadaclysm_blacksmith_project_points_to_meshes)(handles.as_ptr(), handles.len(), pts, points.len(), direction.as_ptr(), out)
+    })?;
+    Ok(projected_of(&flat))
+}
+
+/// The convex solid enclosing `solids`, its faces pushed out by `offset` (NX's wrap geometry):
+/// every body lies inside it, and each face plane stands between `offset` and `offset + tolerance`
+/// off the bodies' convex hull -- exactly `offset` where every body is planar; curved bodies are
+/// followed by their mesh at `tolerance` (`None`: the bodies' effective tolerance). `planes`, each
+/// `(origin, normal)`, at most 8, split the geometry first: each side is wrapped on its own and the
+/// wraps united, which follows a bent or L-shaped part more closely. Refused (`wrap: ...`) for no
+/// solids, a negative `offset`, a plane with a zero normal, more than 8 planes, or bodies that span
+/// no volume.
+pub fn wrap(solids: &[&Solid], offset: f64, tolerance: Option<f64>, planes: &[([f64; 3], [f64; 3])]) -> Result<Solid> {
+    let api = api()?;
+    let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = solids.iter().map(|s| s.raw()).collect();
+    let flat: Vec<f64> = planes.iter().flat_map(|(o, n)| [o[0], o[1], o[2], n[0], n[1], n[2]]).collect();
+    let planes_ptr = if flat.is_empty() { ptr::null() } else { flat.as_ptr() };
+    let handles_ptr = if handles.is_empty() { ptr::null() } else { handles.as_ptr() };
+    let raw = unsafe {
+        (api.cadaclysm_blacksmith_wrap)(handles_ptr, handles.len() as u32, offset, tol_arg(tolerance), planes_ptr, planes.len() as u32)
+    };
+    Solid::wrap(api, raw, "wrap")
+}
+
+impl Solid {
+    /// This body's wrap: [`wrap`] of this one solid.
+    pub fn wrapped(&self, offset: f64, tolerance: Option<f64>, planes: &[([f64; 3], [f64; 3])]) -> Result<Solid> {
+        wrap(&[self], offset, tolerance, planes)
+    }
+}
+
+/// One pair [`mesh_clash`] found: `a`, `b` the mesh indices (one set: `a < b`; two sets: `a`
+/// indexes the first, `b` the second); `kind` `"penetrating"`, `"touching"` or `"too_close"`;
+/// `distance` the gap (0 penetrating); `on_a`, `on_b` the closest pair -- penetrating, the deepest
+/// vertex inside the other mesh and its foot there, else the first crossing point twice;
+/// `triangle_a`, `triangle_b` the triangles those lie on (`None` where a vertex stands for its
+/// mesh); `depth` (penetrating) how deep the deepest vertex of either lies inside the other, 0
+/// where none does (two bars crossing like a plus); `crossings` how many triangle pairs cross.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshClash {
+    pub a: u32,
+    pub b: u32,
+    pub kind: &'static str,
+    pub distance: f64,
+    pub on_a: [f64; 3],
+    pub on_b: [f64; 3],
+    pub triangle_a: Option<u32>,
+    pub triangle_b: Option<u32>,
+    pub depth: f64,
+    pub crossings: u32,
+}
+
+/// Every pair of `meshes` -- or, with `others`, every mesh of `meshes` against every one of
+/// `others` -- that penetrates, touches or comes within `clearance` (Rhino's `MeshClash` and
+/// `MeshInterference`), as [`MeshClash`] rows in pair order. A pair penetrates where an edge of one
+/// passes through a triangle of the other with its ends more than `tolerance` either side, or where
+/// a vertex of one lies inside the other by more than `tolerance` (containment, closed meshes);
+/// else it touches within `tolerance` and is too close within `clearance`. `tolerance` `None`:
+/// rounding. `allowed` index pairs are never asked (designed contacts). Refused
+/// (`triangle_mesh_clash: ...`) for an empty set, an `allowed` pair out of range, a `clearance`
+/// negative or not finite.
+pub fn mesh_clash(
+    meshes: &[&TriangleMesh],
+    others: Option<&[&TriangleMesh]>,
+    clearance: f64,
+    tolerance: Option<f64>,
+    allowed: &[(u32, u32)],
+) -> Result<Vec<MeshClash>> {
+    let what = "triangle_mesh_clash";
+    // the wasm export reads an empty `b` as one set, and C refuses it: refused here for both
+    if others.is_some_and(|o| o.is_empty()) {
+        return Err(Error::new(format!("{what}: an empty set")));
+    }
+    let api = api()?;
+    let raw = |m: &&TriangleMesh| m.handle.as_ptr() as *const sys::CadaclysmBlacksmithTriangleMesh;
+    let first: Vec<*const sys::CadaclysmBlacksmithTriangleMesh> = meshes.iter().map(raw).collect();
+    let second: Option<Vec<*const sys::CadaclysmBlacksmithTriangleMesh>> = others.map(|o| o.iter().map(raw).collect());
+    let (second_ptr, second_count) = match &second {
+        Some(v) => (v.as_ptr(), v.len() as u32),
+        None => (ptr::null(), 0),
+    };
+    let allowed_flat: Vec<u32> = allowed.iter().flat_map(|&(a, b)| [a, b]).collect();
+    let allowed_ptr = if allowed_flat.is_empty() { ptr::null() } else { allowed_flat.as_ptr() };
+    let tol = tolerance.unwrap_or(0.0);
+    let flat = two_call_rows(api, what, 14, |out| unsafe {
+        (api.cadaclysm_blacksmith_triangle_mesh_clash)(
+            first.as_ptr(),
+            first.len() as u32,
+            second_ptr,
+            second_count,
+            clearance,
+            tol,
+            allowed_ptr,
+            allowed.len() as u32,
+            out,
+        )
+    })?;
+    let triangle = |v: f64| if v < 0.0 { None } else { Some(v as u32) };
+    Ok(flat
+        .chunks_exact(14)
+        .map(|r| MeshClash {
+            a: r[0] as u32,
+            b: r[1] as u32,
+            kind: match r[2] as u32 {
+                0 => "penetrating",
+                1 => "touching",
+                _ => "too_close",
+            },
+            distance: r[3],
+            on_a: xyz(&r[4..7]),
+            on_b: xyz(&r[7..10]),
+            triangle_a: triangle(r[10]),
+            triangle_b: triangle(r[11]),
+            depth: r[12],
+            crossings: r[13] as u32,
+        })
+        .collect())
+}
+
+impl NurbsCurve {
+    /// Where this curve and `other` meet within `tolerance` (Rhino's `Intersection.CurveCurve`, in
+    /// space): crossings, touches and overlaps, in order along this curve, with the parameters on
+    /// both, as [`CurveCurveHit`]s. Exact: a stretch of this curve is dropped only where its Bézier
+    /// hull proves it farther than `tolerance` from `other`; an overlap is a flat stretch within it
+    /// (a shallow crossing or a tangency is one point). Meetings closer than the tolerance merge.
+    /// `None`: the effective tolerance. Refused (`nurbs_curve_curve_hits: ...`) for an invalid curve.
+    pub fn curve_hits(&self, other: &NurbsCurve, tolerance: Option<f64>) -> Result<Vec<CurveCurveHit>> {
+        let tol = tol_arg(tolerance);
+        let flat = two_call_rows(self.api, "nurbs_curve_curve_hits", 19, |out| unsafe {
+            (self.api.cadaclysm_blacksmith_nurbs_curve_curve_hits)(self.raw(), other.raw(), tol, out)
+        })?;
+        Ok(flat
+            .chunks_exact(19)
+            .map(|r| CurveCurveHit {
+                overlap: r[0] != 0.0,
+                touch: r[1] != 0.0,
+                a0: r[2],
+                a1: r[3],
+                b0: r[4],
+                b1: r[5],
+                point_a0: xyz(&r[6..9]),
+                point_a1: xyz(&r[9..12]),
+                point_b0: xyz(&r[12..15]),
+                point_b1: xyz(&r[15..18]),
+                distance: r[18],
+            })
+            .collect())
+    }
+
+    /// How far apart this curve and `other` run (Rhino's `Curve.GetDistancesBetweenCurves`), as a
+    /// [`CurveDeviation`]: the largest distance from a point of either curve to the other, within
+    /// `tolerance` of the true one, and the smallest, exact. `None`: the effective tolerance.
+    /// Refused (`nurbs_curve_deviation: ...`) for an invalid curve.
+    pub fn deviation(&self, other: &NurbsCurve, tolerance: Option<f64>) -> Result<CurveDeviation> {
+        let mut v = [0.0f64; 18];
+        if !unsafe { (self.api.cadaclysm_blacksmith_nurbs_curve_deviation)(self.raw(), other.raw(), tol_arg(tolerance), v.as_mut_ptr()) } {
+            return Err(fail(self.api, "nurbs_curve_deviation"));
+        }
+        Ok(CurveDeviation {
+            max_distance: v[0],
+            max_t_a: v[1],
+            max_t_b: v[2],
+            max_a: xyz(&v[3..6]),
+            max_b: xyz(&v[6..9]),
+            min_distance: v[9],
+            min_t_a: v[10],
+            min_t_b: v[11],
+            min_a: xyz(&v[12..15]),
+            min_b: xyz(&v[15..18]),
+        })
+    }
+}
+
+impl Solid {
+    /// Where `curve` meets this solid's faces (Rhino's `Intersection.CurveBrep`; with `face` only
+    /// that face, `CurveBrepFace`) within `tolerance`, in order along the curve, as [`FaceHit`]s:
+    /// crossings, touches and overlaps. Each face is the exact distance to the trimmed face, no
+    /// mesh. A crossing through an edge two faces share is one hit, on the lower face. `None`: the
+    /// solid's effective tolerance; `face` `None`: every face. Refused (`solid_curve_hits: ...`)
+    /// for a face past the solid's or an invalid curve.
+    pub fn curve_hits(&self, curve: &NurbsCurve, tolerance: Option<f64>, face: Option<u32>) -> Result<Vec<FaceHit>> {
+        let what = "solid_curve_hits";
+        let f = match face {
+            None => -1,
+            Some(f) => i32::try_from(f).map_err(|_| Error::new(format!("{what}: face {f} is past any solid's")))?,
+        };
+        let tol = tol_arg(tolerance);
+        let flat = two_call_rows(self.api, what, 18, |out| unsafe {
+            (self.api.cadaclysm_blacksmith_solid_curve_hits)(self.raw(), curve.raw(), f, tol, out)
+        })?;
+        Ok(face_hits_of(&flat))
+    }
+
+    /// Where the ray from `origin` along `direction` meets this solid's faces, in order along it
+    /// (FeatureScript's `evRaycast`), as [`FaceHit`]s with `t` the ray's parameter in units of
+    /// `direction`'s length -- [`curve_hits`](Self::curve_hits) on the ray. Refused
+    /// (`solid_ray_hits: ...`) for a direction with no length.
+    pub fn ray_hits(&self, origin: [f64; 3], direction: [f64; 3], tolerance: Option<f64>) -> Result<Vec<FaceHit>> {
+        let tol = tol_arg(tolerance);
+        let flat = two_call_rows(self.api, "solid_ray_hits", 18, |out| unsafe {
+            (self.api.cadaclysm_blacksmith_solid_ray_hits)(self.raw(), origin.as_ptr(), direction.as_ptr(), tol, out)
+        })?;
+        Ok(face_hits_of(&flat))
+    }
+
+    /// A point strictly inside this closed solid (Rhino's `Brep.GetPointInside`): a ray shot inward
+    /// from a point inside one of its faces, the midpoint to its next hit, kept where the solid
+    /// classifies it inside at `tolerance` (`None`: the effective tolerance). Refused
+    /// (`solid_point_inside: ...`) where no face gives one (an open body).
+    pub fn point_inside(&self, tolerance: Option<f64>) -> Result<[f64; 3]> {
+        let mut out = [0.0f64; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_solid_point_inside)(self.raw(), tol_arg(tolerance), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "solid_point_inside"));
+        }
+        Ok(out)
+    }
+}
+
+impl NurbsSurface {
+    /// Where this untrimmed surface and `other` meet (Rhino's `Intersection.SurfaceSurface`): each
+    /// as its one-face sheet, intersected as [`Solid::intersect`] intersects two bodies, read into
+    /// the same [`Intersection`]; every chain's faces are `(0, 0)`. `tolerance` `None`: the
+    /// effective tolerance. Runs silent: no progress callback. Refused
+    /// (`nurbs_surface_intersect: ...`) for what the sheet or the intersection refuse.
+    pub fn intersect(&self, other: &NurbsSurface, tolerance: Option<f64>) -> Result<Intersection> {
+        let found = unsafe {
+            (self.api.cadaclysm_blacksmith_nurbs_surface_intersect)(
+                self.handle.as_ptr(),
+                other.handle.as_ptr(),
+                tol_arg(tolerance),
+                NO_PROGRESS,
+                ptr::null_mut(),
+            )
+        };
+        if found.is_null() {
+            return Err(fail(self.api, "nurbs_surface_intersect"));
+        }
+        // SAFETY: `found` is a fresh, live intersection, given up here.
+        unsafe { intersection_of(self.api, found) }
+    }
+}
+
+impl TriangleMesh {
+    /// Where the line `origin + t direction`, `t` in `[t0, t1]`, passes through this mesh's
+    /// triangles, in increasing `t`, as [`MeshHit`]s: `(0, inf)` is a ray (Rhino's
+    /// `Intersection.MeshRay`; Python's default), `(0, 1)` the segment to `origin + direction`
+    /// (`MeshLine`), `(-inf, inf)` a whole line. Exact per triangle; a line in a triangle's plane
+    /// does not hit it; one hit where triangles share an edge or a vertex, the lowest triangle's.
+    /// Refused (`triangle_mesh_line_hits: ...`) for a direction with no length or `t1 < t0`.
+    pub fn line_hits(&self, origin: [f64; 3], direction: [f64; 3], t0: f64, t1: f64) -> Result<Vec<MeshHit>> {
+        let flat = two_call_rows(self.api, "triangle_mesh_line_hits", 8, |out| unsafe {
+            (self.api.cadaclysm_blacksmith_triangle_mesh_line_hits)(self.handle.as_ptr(), origin.as_ptr(), direction.as_ptr(), t0, t1, out)
+        })?;
+        Ok(mesh_hits_of(&flat))
+    }
+
+    /// `count` points spread at random over the triangles, each getting its share by area
+    /// (Onshape's `evMeshPoints`), as [`MeshSample`]s; the same `seed` gives the same points on
+    /// every platform (Python's default seed is 0). Refused (`triangle_mesh_sample_points: ...`)
+    /// for a mesh with no area.
+    pub fn sample_points(&self, count: u32, seed: u32) -> Result<Vec<MeshSample>> {
+        let mut out = vec![0.0f64; 4 * count.max(1) as usize];
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_sample_points)(self.handle.as_ptr(), count, seed, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "triangle_mesh_sample_points"));
+        }
+        Ok(out.chunks_exact(4).take(count as usize).map(|r| MeshSample { point: xyz(&r[0..3]), triangle: r[3] as u32 }).collect())
+    }
+
+    /// Where the polyline through `points` passes through this mesh (Rhino's
+    /// `Intersection.MeshPolyline`), in order along it, as [`MeshHit`]s with `t` the segment index
+    /// plus the fraction along it. Refused (`triangle_mesh_polyline_hits: ...`) for fewer than two
+    /// points.
+    pub fn polyline_hits(&self, points: &[[f64; 3]]) -> Result<Vec<MeshHit>> {
+        let at = if points.is_empty() { ptr::null() } else { points.as_ptr().cast::<f64>() };
+        let flat = two_call_rows(self.api, "triangle_mesh_polyline_hits", 8, |out| unsafe {
+            (self.api.cadaclysm_blacksmith_triangle_mesh_polyline_hits)(self.handle.as_ptr(), at, points.len(), out)
+        })?;
+        Ok(mesh_hits_of(&flat))
+    }
+
+    /// This mesh cut by the plane through `origin` with `normal` (Rhino's `Intersection.MeshPlane`):
+    /// polylines as [`MeshSection`]s, `closed` where they come back to their start. A triangle lying
+    /// in the plane gives its region's outline, an edge touching the plane from one side nothing; a
+    /// plane missing the mesh gives none. Refused (`triangle_mesh_plane_section: ...`) for a normal
+    /// of zero length.
+    pub fn plane_section(&self, origin: [f64; 3], normal: [f64; 3]) -> Result<Vec<MeshSection>> {
+        let plane = [origin[0], origin[1], origin[2], normal[0], normal[1], normal[2]];
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_plane_section)(self.handle.as_ptr(), plane.as_ptr()) };
+        curve_list_of(self.api, raw, "triangle_mesh_plane_section")?
+            .into_iter()
+            .map(|c| Ok(MeshSection { points: c.curve.control_points()?, curve: c.curve, closed: c.closed }))
+            .collect()
+    }
+
+    /// Where `point` lies against this mesh (Rhino's `Mesh.IsPointInside`): `"on"` within
+    /// `tolerance` of a triangle (`None`: to rounding), else `"inside"` where the mesh's winding
+    /// number about it is more than one half (inside a closed outward mesh), else `"outside"`.
+    /// Refused (`triangle_mesh_contains: ...`) for a point not finite or a negative tolerance.
+    pub fn contains(&self, point: [f64; 3], tolerance: Option<f64>) -> Result<&'static str> {
+        let mut code = 0u32;
+        if !unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_contains)(self.handle.as_ptr(), point.as_ptr(), tol_arg(tolerance), &mut code) } {
+            return Err(fail(self.api, "triangle_mesh_contains"));
+        }
+        containment("triangle_mesh_contains", code)
+    }
+}
+
+// ---- face geometry, surface pairs, entity distance, reference geometry --------------
+
+/// The kinds [`Surface::kind`] reads, in the order of their C codes
+/// (`CADACLYSM_BLACKSMITH_SURFACE_*`): the words [`Solid::face_kind`] uses.
+pub const SURFACE_KINDS: [&str; 9] = ["plane", "cylinder", "cone", "sphere", "torus", "nurbs", "revolution", "extrusion", "other"];
+
+/// The kinds [`SurfaceHit::kind`] reads, in the order of their C codes
+/// (`CADACLYSM_BLACKSMITH_SURFACE_HIT_*`).
+pub const SURFACE_HIT_KINDS: [&str; 6] = ["line", "circle", "ellipse", "point", "coincident", "curve"];
+
+/// A surface as data, unbounded: what [`Solid::face_geometry`] reads off a face (Fusion's
+/// `BRepFace.geometry`, Revit's `CylindricalSurface`/`ConicalSurface`/`RevolvedSurface`), or an
+/// analytic one made here to intersect ([`Surface::plane`], [`cylinder`](Surface::cylinder),
+/// [`cone`](Surface::cone), [`sphere`](Surface::sphere), [`torus`](Surface::torus)).
+///
+/// `kind` is one of [`SURFACE_KINDS`]. `frame`: a plane's own frame (z its normal); a cylinder's,
+/// cone's or torus's z is its axis; a sphere's origin its centre; a revolution's origin is on its
+/// axis and its z along it; an extrusion's origin the profile's start and z its direction (`None`
+/// for a NURBS or another kind). A cylinder's and a sphere's `radius`; a cone's `radius` at the
+/// frame's origin and `half_angle` (radians: the radius grows by `tan(half_angle)` per unit along
+/// z); a torus's `major` and `minor`. A revolution's and an extrusion's `profile` (world
+/// coordinates), an extrusion's `direction` (the vector the profile slides along, its length
+/// included); a NURBS face's `nurbs`. `reversed`: the face's outward side is against the surface's
+/// own normal. Fields a kind does not use are `None`.
+#[derive(Debug)]
+pub struct Surface {
+    pub kind: &'static str,
+    pub frame: Option<Frame>,
+    pub radius: Option<f64>,
+    pub half_angle: Option<f64>,
+    pub major: Option<f64>,
+    pub minor: Option<f64>,
+    pub reversed: bool,
+    pub profile: Option<NurbsCurve>,
+    pub direction: Option<[f64; 3]>,
+    pub nurbs: Option<NurbsSurface>,
+    code: i32,
+    ab: [f64; 2],
+}
+
+impl Surface {
+    fn of(code: i32, frame: Option<Frame>, a: f64, b: f64, reversed: bool, profile: Option<NurbsCurve>, nurbs: Option<NurbsSurface>) -> Surface {
+        let kind = SURFACE_KINDS.get(code as usize).copied().unwrap_or("other");
+        let direction = match (kind, frame) {
+            ("extrusion", Some(f)) => {
+                let z = f.z();
+                Some([z[0] * a, z[1] * a, z[2] * a])
+            }
+            _ => None,
+        };
+        Surface {
+            kind,
+            frame,
+            radius: matches!(kind, "cylinder" | "cone" | "sphere").then_some(a),
+            half_angle: (kind == "cone").then_some(b),
+            major: (kind == "torus").then_some(a),
+            minor: (kind == "torus").then_some(b),
+            reversed,
+            profile,
+            direction,
+            nurbs,
+            code,
+            ab: [a, b],
+        }
+    }
+
+    /// The plane of `frame` (z its normal).
+    pub fn plane(frame: &Frame) -> Surface {
+        Surface::of(sys::CADACLYSM_BLACKSMITH_SURFACE_PLANE, Some(*frame), f64::NAN, f64::NAN, false, None, None)
+    }
+
+    /// The cylinder of `radius` about `frame`'s z.
+    pub fn cylinder(frame: &Frame, radius: f64) -> Surface {
+        Surface::of(sys::CADACLYSM_BLACKSMITH_SURFACE_CYLINDER, Some(*frame), radius, f64::NAN, false, None, None)
+    }
+
+    /// The cone of `radius` on the frame's x-y plane, widening by `tan(half_angle)` per unit
+    /// along its z.
+    pub fn cone(frame: &Frame, radius: f64, half_angle: f64) -> Surface {
+        Surface::of(sys::CADACLYSM_BLACKSMITH_SURFACE_CONE, Some(*frame), radius, half_angle, false, None, None)
+    }
+
+    /// The sphere of `radius` about `frame`'s origin.
+    pub fn sphere(frame: &Frame, radius: f64) -> Surface {
+        Surface::of(sys::CADACLYSM_BLACKSMITH_SURFACE_SPHERE, Some(*frame), radius, f64::NAN, false, None, None)
+    }
+
+    /// The torus of `major` and `minor` radii about `frame`'s z.
+    pub fn torus(frame: &Frame, major: f64, minor: f64) -> Surface {
+        Surface::of(sys::CADACLYSM_BLACKSMITH_SURFACE_TORUS, Some(*frame), major, minor, false, None, None)
+    }
+
+    /// A cylinder's, cone's, torus's or revolution's axis as a [`Ray`] (its frame's origin and
+    /// z), `None` for any other kind.
+    pub fn axis(&self) -> Option<Ray> {
+        let f = self.frame?;
+        matches!(self.kind, "cylinder" | "cone" | "torus" | "revolution").then(|| {
+            let (o, z) = (f.origin(), f.z());
+            Ray { v: [o[0], o[1], o[2], z[0], z[1], z[2]] }
+        })
+    }
+
+    /// The fourteen doubles the C ABI takes: the frame (NaN for none), `a`, `b`.
+    fn array(&self) -> [f64; 14] {
+        let mut v = [f64::NAN; 14];
+        if let Some(f) = self.frame {
+            v[..12].copy_from_slice(&f.raw());
+        }
+        v[12] = self.ab[0];
+        v[13] = self.ab[1];
+        v
+    }
+
+    /// Where this surface and `other` meet, both analytic (Rhino's exact pairs `PlanePlane`,
+    /// `PlaneSphere`, `SphereSphere`, OCCT's `IntAna`), as [`SurfaceHit`]s: lines, circles and
+    /// ellipses in closed form, contact points, a coincident pair, and the other branches (open
+    /// conics, quadric pairs) traced within `tolerance` (`None`: the effective tolerance). Empty:
+    /// they do not meet. Refused (`surface_intersect: ...`) for a NURBS, revolution or extrusion
+    /// side -- [`NurbsSurface::intersect`] takes those -- a radius not positive or a bad
+    /// half-angle.
+    pub fn intersect(&self, other: &Surface, tolerance: Option<f64>) -> Result<Vec<SurfaceHit>> {
+        let api = api()?;
+        let tol = tol_arg(tolerance);
+        let (a, b) = (self.array(), other.array());
+        let flat = two_call_rows(api, "surface_intersect", 16, |out| unsafe {
+            (api.cadaclysm_blacksmith_surface_intersect)(self.code, a.as_ptr(), other.code, b.as_ptr(), tol, out)
+        })?;
+        let mut hits = Vec::with_capacity(flat.len() / 16);
+        for (i, r) in flat.chunks_exact(16).enumerate() {
+            let kind = SURFACE_HIT_KINDS.get(r[0] as usize).copied().unwrap_or("curve");
+            let frame_at = |s: &[f64]| -> Result<Frame> {
+                let mut v = [0.0; 12];
+                v.copy_from_slice(&s[..12]);
+                Frame::of(v)
+            };
+            let mut hit = SurfaceHit {
+                kind,
+                tangent: r[1] != 0.0,
+                point: None,
+                direction: None,
+                frame: None,
+                radius: None,
+                r1: None,
+                r2: None,
+                separation: None,
+                curve: None,
+            };
+            match kind {
+                "line" => {
+                    hit.point = Some(xyz(&r[2..5]));
+                    hit.direction = Some(xyz(&r[5..8]));
+                }
+                "circle" => {
+                    hit.frame = Some(frame_at(&r[2..14])?);
+                    hit.radius = Some(r[14]);
+                }
+                "ellipse" => {
+                    hit.frame = Some(frame_at(&r[2..14])?);
+                    hit.r1 = Some(r[14]);
+                    hit.r2 = Some(r[15]);
+                }
+                "point" => hit.point = Some(xyz(&r[2..5])),
+                "coincident" => hit.separation = Some(r[2]),
+                _ => {}
+            }
+            if matches!(kind, "line" | "circle" | "ellipse" | "curve") {
+                let raw = unsafe { (api.cadaclysm_blacksmith_surface_intersect_curve)(self.code, a.as_ptr(), other.code, b.as_ptr(), tol, i as u32) };
+                hit.curve = Some(NurbsCurve::wrap(api, raw, "surface_intersect_curve")?);
+            }
+            hits.push(hit);
+        }
+        Ok(hits)
+    }
+}
+
+/// One meeting of two surfaces ([`Surface::intersect`]). `kind` is one of
+/// [`SURFACE_HIT_KINDS`]: `"line"` (`point` on it, nearest the first surface's origin, and its
+/// unit `direction`), `"circle"` (`frame`, `radius`), `"ellipse"` (`frame`, `r1` along its x,
+/// `r2` along its y), `"point"` (a contact no curve passes through), `"coincident"` (the two are
+/// one surface; `separation` a lower bound on the worst gap) or `"curve"` (an open conic or a
+/// traced branch). `tangent` is true where the normals agree along it. `curve` is the meeting as
+/// an exact [`NurbsCurve`] for every curve kind (a line over the reach the answer was taken at),
+/// `None` for a point or a coincident pair. Fields a kind does not use are `None`.
+#[derive(Debug)]
+pub struct SurfaceHit {
+    pub kind: &'static str,
+    pub tangent: bool,
+    pub point: Option<[f64; 3]>,
+    pub direction: Option<[f64; 3]>,
+    pub frame: Option<Frame>,
+    pub radius: Option<f64>,
+    pub r1: Option<f64>,
+    pub r2: Option<f64>,
+    pub separation: Option<f64>,
+    pub curve: Option<NurbsCurve>,
+}
+
+/// What [`Solid::entity_distance`] measures between (`CADACLYSM_BLACKSMITH_ENTITY_*`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EntityKind {
+    /// The whole body (its index is ignored).
+    Body,
+    Face,
+    Edge,
+    Vertex,
+}
+
+impl EntityKind {
+    fn code(self) -> u32 {
+        match self {
+            EntityKind::Body => sys::CADACLYSM_BLACKSMITH_ENTITY_BODY,
+            EntityKind::Face => sys::CADACLYSM_BLACKSMITH_ENTITY_FACE,
+            EntityKind::Edge => sys::CADACLYSM_BLACKSMITH_ENTITY_EDGE,
+            EntityKind::Vertex => sys::CADACLYSM_BLACKSMITH_ENTITY_VERTEX,
+        }
+    }
+
+    /// The kind its word names: `"body"`, `"face"`, `"edge"` or `"vertex"`.
+    pub fn from_word(word: &str) -> Result<EntityKind> {
+        match word {
+            "body" => Ok(EntityKind::Body),
+            "face" => Ok(EntityKind::Face),
+            "edge" => Ok(EntityKind::Edge),
+            "vertex" => Ok(EntityKind::Vertex),
+            _ => Err(Error::new(format!("entity_distance: unknown kind {word:?} (body, face, edge or vertex)"))),
+        }
+    }
+}
+
+/// The least distance between two chosen entities ([`Solid::entity_distance`]): `distance`, the
+/// point on each side, each side's two parameters (a face's `u v`, an edge's `t` -- the one
+/// [`Solid::edge_closest_point`] gives -- and NaN, NaN NaN for a vertex or a body), `error` -- how
+/// far `distance` may lie above the true least distance: 0 for the exact pairs, the tolerance
+/// where a mesh seeded the search -- and `refined`: false where that search fell back to the
+/// mesh's answer (then within `[d - 2/3 tolerance, d + tolerance]` of the true `d`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EntityDistance {
+    pub distance: f64,
+    pub point_a: [f64; 3],
+    pub point_b: [f64; 3],
+    pub parameters_a: [f64; 2],
+    pub parameters_b: [f64; 2],
+    pub error: f64,
+    pub refined: bool,
+}
+
+/// Six doubles from the C ABI as a [`Ray`] (a point on an axis and its unit direction).
+fn axis_ray(v: [f64; 6]) -> Ray {
+    Ray { v }
+}
+
+impl Frame {
+    /// The line the planes of `a` and `b` meet on, as a [`Ray`]: its point nearest the world
+    /// origin and its unit direction `a.z x b.z`. Refused (`axis_of_planes: ...`) for parallel
+    /// planes.
+    pub fn axis_of_planes(a: &Frame, b: &Frame) -> Result<Ray> {
+        let api = api()?;
+        let mut out = [0.0; 6];
+        if !unsafe { (api.cadaclysm_blacksmith_axis_of_planes)(a.v.as_ptr(), b.v.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(api, "axis_of_planes"));
+        }
+        Ok(axis_ray(out))
+    }
+
+    /// The point the planes of `a`, `b` and `c` share. Refused (`point_three_planes: ...`) for
+    /// planes that meet in no single point.
+    pub fn point_three_planes(a: &Frame, b: &Frame, c: &Frame) -> Result<[f64; 3]> {
+        let api = api()?;
+        let mut out = [0.0; 3];
+        if !unsafe { (api.cadaclysm_blacksmith_point_three_planes)(a.v.as_ptr(), b.v.as_ptr(), c.v.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(api, "point_three_planes"));
+        }
+        Ok(out)
+    }
+}
+
+impl Solid {
+    /// Face `face`'s surface as data (Fusion's `BRepFace.geometry`, FeatureScript's
+    /// `evSurfaceDefinition`), a [`Surface`]: a plane's frame; a cylinder's, cone's, sphere's or
+    /// torus's frame and radii (the half-angle of a cone); a revolution's axis and profile; an
+    /// extrusion's profile and direction; a NURBS face's [`NurbsSurface`]. Its trims are not part
+    /// of it. Refused (`face_geometry: ...`) for a face out of range or one with no surface.
+    pub fn face_geometry(&self, face: u32) -> Result<Surface> {
+        let mut v = [0.0f64; 16];
+        if !unsafe { (self.api.cadaclysm_blacksmith_face_geometry)(self.raw(), face, v.as_mut_ptr()) } {
+            return Err(fail(self.api, "face_geometry"));
+        }
+        let code = v[0] as i32;
+        let frame = if v[1].is_nan() {
+            None
+        } else {
+            let mut f = [0.0; 12];
+            f.copy_from_slice(&v[1..13]);
+            Some(Frame::of(f)?)
+        };
+        let kind = SURFACE_KINDS.get(code as usize).copied().unwrap_or("other");
+        let (mut profile, mut nurbs) = (None, None);
+        if matches!(kind, "revolution" | "extrusion") {
+            let raw = unsafe { (self.api.cadaclysm_blacksmith_face_geometry_profile)(self.raw(), face) };
+            profile = Some(NurbsCurve::wrap(self.api, raw, "face_geometry_profile")?);
+        } else if kind == "nurbs" {
+            nurbs = Some(self.face_surface(face)?);
+        }
+        Ok(Surface::of(code, frame, v[13], v[14], v[15] != 0.0, profile, nurbs))
+    }
+
+    /// The least distance between entity `kind_a`/`index_a` of this solid and `kind_b`/`index_b`
+    /// of `other` (this solid again for two of its own) -- Fusion's `measureMinimumDistance`,
+    /// FeatureScript's `evDistance`, SOLIDWORKS' `IMeasure.Distance` -- as an [`EntityDistance`].
+    /// An index is a face's row, an edge's ([`Solid::edges`]) or a vertex's; ignored for a body.
+    /// Exact for a vertex against anything but a body and for two edges; seeded on the meshes at
+    /// `tolerance` (`None`: the effective tolerance) for a face or a body, `error` saying how far
+    /// the distance may lie above the true one. Refused (`entity_distance: ...`).
+    pub fn entity_distance(&self, kind_a: EntityKind, index_a: u32, other: &Solid, kind_b: EntityKind, index_b: u32, tolerance: Option<f64>) -> Result<EntityDistance> {
+        let mut v = [0.0f64; 13];
+        let ok = unsafe {
+            (self.api.cadaclysm_blacksmith_entity_distance)(self.raw(), kind_a.code(), index_a, other.raw(), kind_b.code(), index_b, tol_arg(tolerance), v.as_mut_ptr())
+        };
+        if !ok {
+            return Err(fail(self.api, "entity_distance"));
+        }
+        Ok(EntityDistance {
+            distance: v[0],
+            point_a: [v[1], v[2], v[3]],
+            point_b: [v[4], v[5], v[6]],
+            parameters_a: [v[7], v[8]],
+            parameters_b: [v[9], v[10]],
+            error: v[11],
+            refined: v[12] != 0.0,
+        })
+    }
+
+    /// The plane through straight edge `edge` at `angle` radians to the plane of flat face `face`
+    /// (`None`: the first flat face meeting on the edge), turned about the edge by the right-hand
+    /// rule -- 0 is the face's own plane (Fusion's `ConstructionPlane` at an angle, SOLIDWORKS'
+    /// `InsertRefPlane` angle). Origin the edge's start, x along it. Refused
+    /// (`frame_at_angle: ...`) for a curved edge, a face that is not flat, or an edge off the
+    /// face's plane.
+    pub fn frame_at_angle(&self, edge: u32, angle: f64, face: Option<u32>) -> Result<Frame> {
+        let face = match face {
+            None => -1,
+            Some(f) => i32::try_from(f).map_err(|_| Error::new("frame_at_angle: face out of range"))?,
+        };
+        let mut out = [0.0; 12];
+        if !unsafe { (self.api.cadaclysm_blacksmith_frame_at_angle)(self.raw(), edge, angle, face, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "frame_at_angle"));
+        }
+        Frame::of(out)
+    }
+
+    /// The plane tangent to face `face` where it comes nearest `point`: origin there, z the face's
+    /// outward normal, x as [`Frame::at`] lays it. Refused (`frame_tangent: ...`).
+    pub fn frame_tangent(&self, face: u32, point: [f64; 3]) -> Result<Frame> {
+        let mut out = [0.0; 12];
+        if !unsafe { (self.api.cadaclysm_blacksmith_frame_tangent)(self.raw(), face, point.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "frame_tangent"));
+        }
+        Frame::of(out)
+    }
+
+    /// The plane through two straight edges that cross or run parallel; origin `edge_a`'s start,
+    /// x along it. Refused (`frame_through_edges: ...`) for a curved edge, two edges on one line,
+    /// or skew edges.
+    pub fn frame_through_edges(&self, edge_a: u32, edge_b: u32) -> Result<Frame> {
+        let mut out = [0.0; 12];
+        if !unsafe { (self.api.cadaclysm_blacksmith_frame_through_edges)(self.raw(), edge_a, edge_b, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "frame_through_edges"));
+        }
+        Frame::of(out)
+    }
+
+    /// The plane square to edge `edge` at arc length `length` along it from its start: origin
+    /// there, z the tangent. Refused (`frame_normal_to_edge: ...`).
+    pub fn frame_normal_to_edge(&self, edge: u32, length: f64) -> Result<Frame> {
+        let mut out = [0.0; 12];
+        if !unsafe { (self.api.cadaclysm_blacksmith_frame_normal_to_edge)(self.raw(), edge, length, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "frame_normal_to_edge"));
+        }
+        Frame::of(out)
+    }
+
+    /// The axis of a cylinder, cone, torus or revolution face, as a [`Ray`] (a point on it and its
+    /// unit direction) -- FeatureScript's `evAxis`. Refused (`axis_of_face: ...`) for any other
+    /// kind.
+    pub fn axis_of_face(&self, face: u32) -> Result<Ray> {
+        let mut out = [0.0; 6];
+        if !unsafe { (self.api.cadaclysm_blacksmith_axis_of_face)(self.raw(), face, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "axis_of_face"));
+        }
+        Ok(axis_ray(out))
+    }
+
+    /// A straight edge's line (its start and unit direction), or a circular or elliptical edge's
+    /// axis through its centre, as a [`Ray`]. Refused (`axis_of_edge: ...`).
+    pub fn axis_of_edge(&self, edge: u32) -> Result<Ray> {
+        let mut out = [0.0; 6];
+        if !unsafe { (self.api.cadaclysm_blacksmith_axis_of_edge)(self.raw(), edge, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "axis_of_edge"));
+        }
+        Ok(axis_ray(out))
+    }
+
+    /// The outward normal of face `face` where it comes nearest `point`, as a [`Ray`]. Refused
+    /// (`axis_normal: ...`).
+    pub fn axis_normal(&self, face: u32, point: [f64; 3]) -> Result<Ray> {
+        let mut out = [0.0; 6];
+        if !unsafe { (self.api.cadaclysm_blacksmith_axis_normal)(self.raw(), face, point.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "axis_normal"));
+        }
+        Ok(axis_ray(out))
+    }
+
+    /// Where two edges meet: two straight edges' infinite lines (within `tolerance` of each
+    /// other; `None`: the effective tolerance), any other pair where the edges themselves meet,
+    /// the first along `edge_a`. Refused (`point_edge_edge: ...`) for parallel lines and edges
+    /// that do not meet.
+    pub fn point_edge_edge(&self, edge_a: u32, edge_b: u32, tolerance: Option<f64>) -> Result<[f64; 3]> {
+        let mut out = [0.0; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_point_edge_edge)(self.raw(), edge_a, edge_b, tol_arg(tolerance), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "point_edge_edge"));
+        }
+        Ok(out)
+    }
+
+    /// Where edge `edge` crosses the plane of `frame`: a straight edge's infinite line, another
+    /// edge's first crossing along it. Refused (`point_edge_plane: ...`).
+    pub fn point_edge_plane(&self, edge: u32, frame: &Frame) -> Result<[f64; 3]> {
+        let mut out = [0.0; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_point_edge_plane)(self.raw(), edge, frame.v.as_ptr(), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "point_edge_plane"));
+        }
+        Ok(out)
+    }
+
+    /// The centre of a circular or elliptical edge. Refused (`point_centre: ...`).
+    pub fn point_centre(&self, edge: u32) -> Result<[f64; 3]> {
+        let mut out = [0.0; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_point_centre)(self.raw(), edge, out.as_mut_ptr()) } {
+            return Err(fail(self.api, "point_centre"));
+        }
+        Ok(out)
+    }
+}
+
+/// The words of a shell's `kind` (`cadaclysm_blacksmith_solid_shell`'s codes 0 to 2).
+pub const SHELL_KINDS: [&str; 3] = ["outer", "void", "open"];
+
+/// The words of a coedge's `trim_type` (`loop_coedges`' codes 0 to 4).
+pub const TRIM_TYPES: [&str; 5] = ["unknown", "boundary", "mated", "seam", "singular"];
+
+/// The words of a coedge's `iso` (`loop_coedges`' codes 0 to 6).
+pub const ISO_KINDS: [&str; 7] = ["none", "u_iso", "v_iso", "west", "south", "east", "north"];
+
+/// One shell of a solid ([`Solid::shells`]): a set of faces connected through shared edges.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shell {
+    pub index: u32,
+    /// `"outer"` (closed, enclosing positive volume), `"void"` (closed, enclosing negative
+    /// volume: a cavity) or `"open"` (with a naked edge).
+    pub kind: &'static str,
+    /// The shell's faces, ascending.
+    pub faces: Vec<u32>,
+}
+
+/// One coedge of a face's loop ([`Solid::face_loops`]): one side of an edge, as the loop walks it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Coedge {
+    pub face: u32,
+    pub loop_index: u32,
+    pub index: u32,
+    /// The edge-table row it lies on; `None` for no exact curve or a singular coedge.
+    pub edge: Option<u32>,
+    /// Whether it runs along its edge's curve direction.
+    pub sense: bool,
+    /// The vertex rows of its ends in its own direction.
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    /// Collapsed to a point in space (a cone's apex, a sphere's pole).
+    pub degenerate: bool,
+    /// `"unknown"`, `"boundary"`, `"mated"`, `"seam"` or `"singular"`.
+    pub trim_type: &'static str,
+    /// `"none"`, `"u_iso"`, `"v_iso"`, `"west"`, `"south"`, `"east"` or `"north"`.
+    pub iso: &'static str,
+}
+
+/// One loop of a face ([`Solid::face_loops`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Loop {
+    pub face: u32,
+    pub index: u32,
+    /// `"outer"` or `"inner"` (a hole).
+    pub kind: &'static str,
+    pub coedges: Vec<Coedge>,
+    /// The edges round the loop in its order, each once.
+    pub edges: Vec<u32>,
+}
+
+/// A face's flags ([`Solid::face_flags`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceFlags {
+    pub periodic_u: bool,
+    pub period_u: Option<f64>,
+    pub periodic_v: bool,
+    pub period_v: Option<f64>,
+    pub reversed: bool,
+    /// `None`, `Some("start")` or `Some("end")`.
+    pub cap: Option<&'static str>,
+    pub singular_u: bool,
+    pub singular_v: bool,
+}
+
+/// An edge's flags ([`Solid::edge_flags`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgeFlags {
+    pub closed: bool,
+    pub seam: bool,
+    /// How many faces it borders: 0 a wire edge, 1 naked, 2 mated, more non-manifold.
+    pub faces: u32,
+    pub degenerate: bool,
+}
+
+/// Loop lists as the builder entries take them: the curves flattened, and the size of each loop.
+fn loop_args(loops: &[&[&NurbsCurve]]) -> (Vec<*const sys::CadaclysmBlacksmithNurbsCurve>, Vec<u32>) {
+    let sizes = loops.iter().map(|l| l.len() as u32).collect();
+    let flat = loops.iter().flat_map(|l| l.iter().map(|c| c.raw())).collect();
+    (flat, sizes)
+}
+
+impl Solid {
+    /// The shells: sets of faces connected through shared edges, one [`Shell`] each, numbered by
+    /// their lowest face. Refused (`solid_shell_count: ...`) only for a dead solid.
+    pub fn shells(&self) -> Result<Vec<Shell>> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_solid_shell_count)(self.raw()) };
+        if n == u32::MAX {
+            return Err(fail(self.api, "solid_shell_count"));
+        }
+        let mut out = Vec::with_capacity(n as usize);
+        for i in 0..n {
+            let mut v = [0.0f64; 2];
+            if !unsafe { (self.api.cadaclysm_blacksmith_solid_shell)(self.raw(), i, v.as_mut_ptr()) } {
+                return Err(fail(self.api, "solid_shell"));
+            }
+            let flat = two_call_rows(self.api, "solid_shell_faces", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_solid_shell_faces)(self.raw(), i, p) })?;
+            out.push(Shell { index: i, kind: SHELL_KINDS.get(v[0] as usize).copied().unwrap_or("open"), faces: flat.iter().map(|f| *f as u32).collect() });
+        }
+        Ok(out)
+    }
+
+    /// The shell face `face` is on. Refused (`face_shell: ...`) for a face out of range.
+    pub fn face_shell(&self, face: u32) -> Result<u32> {
+        let s = unsafe { (self.api.cadaclysm_blacksmith_face_shell)(self.raw(), face) };
+        if s == u32::MAX {
+            return Err(fail(self.api, "face_shell"));
+        }
+        Ok(s)
+    }
+
+    /// The loops bounding face `face`, in the brep's order (the first is not always the outer),
+    /// each with its [`Coedge`]s and its edges. Refused (`face_loop_count: ...`) for a face out
+    /// of range.
+    pub fn face_loops(&self, face: u32) -> Result<Vec<Loop>> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_face_loop_count)(self.raw(), face) };
+        if n == u32::MAX {
+            return Err(fail(self.api, "face_loop_count"));
+        }
+        let id = |v: f64| if v < 0.0 { None } else { Some(v as u32) };
+        let mut out = Vec::with_capacity(n as usize);
+        for l in 0..n {
+            let mut v = [0.0f64; 2];
+            if !unsafe { (self.api.cadaclysm_blacksmith_face_loop)(self.raw(), face, l, v.as_mut_ptr()) } {
+                return Err(fail(self.api, "face_loop"));
+            }
+            let rows = two_call_rows(self.api, "loop_coedges", 7, |p| unsafe { (self.api.cadaclysm_blacksmith_loop_coedges)(self.raw(), face, l, p) })?;
+            let coedges = rows
+                .chunks_exact(7)
+                .enumerate()
+                .map(|(k, r)| Coedge {
+                    face,
+                    loop_index: l,
+                    index: k as u32,
+                    edge: id(r[0]),
+                    sense: r[1] != 0.0,
+                    start: id(r[2]),
+                    end: id(r[3]),
+                    degenerate: r[4] != 0.0,
+                    trim_type: TRIM_TYPES.get(r[5] as usize).copied().unwrap_or("unknown"),
+                    iso: ISO_KINDS.get(r[6] as usize).copied().unwrap_or("none"),
+                })
+                .collect();
+            let edges = two_call_rows(self.api, "loop_edges", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_loop_edges)(self.raw(), face, l, p) })?;
+            out.push(Loop { face, index: l, kind: if v[0] == 0.0 { "outer" } else { "inner" }, coedges, edges: edges.iter().map(|e| *e as u32).collect() });
+        }
+        Ok(out)
+    }
+
+    /// Coedge `coedge` of loop `loop_index` of face `face` as a curve in the face's surface
+    /// parameters (`(u, v)` as x and y, z = 0), in the coedge's direction. Refused
+    /// (`coedge_pcurve: ...`).
+    pub fn coedge_pcurve(&self, face: u32, loop_index: u32, coedge: u32) -> Result<NurbsCurve> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_coedge_pcurve)(self.raw(), face, loop_index, coedge) };
+        NurbsCurve::wrap(self.api, raw, "coedge_pcurve")
+    }
+
+    /// Coedge `coedge` of loop `loop_index` of face `face`'s piece of curve in space, in the
+    /// coedge's direction. Refused (`coedge_curve: ...`).
+    pub fn coedge_curve(&self, face: u32, loop_index: u32, coedge: u32) -> Result<NurbsCurve> {
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_coedge_curve)(self.raw(), face, loop_index, coedge) };
+        NurbsCurve::wrap(self.api, raw, "coedge_curve")
+    }
+
+    /// The vertices on edge `edge` in order along it (a closed edge's one vertex once). Refused
+    /// (`edge_vertices: ...`) for an edge out of range.
+    pub fn edge_vertices(&self, edge: u32) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "edge_vertices", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_edge_vertices)(self.raw(), edge, p) })?;
+        Ok(flat.iter().map(|v| *v as u32).collect())
+    }
+
+    /// The edges with vertex `vertex` on them, ascending. Refused (`vertex_edges: ...`) for a
+    /// vertex out of range.
+    pub fn vertex_edges(&self, vertex: u32) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "vertex_edges", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_vertex_edges)(self.raw(), vertex, p) })?;
+        Ok(flat.iter().map(|v| *v as u32).collect())
+    }
+
+    /// Face `face`'s [`FaceFlags`]. Refused (`face_flags: ...`) for a face out of range.
+    pub fn face_flags(&self, face: u32) -> Result<FaceFlags> {
+        let mut v = [0.0f64; 8];
+        if !unsafe { (self.api.cadaclysm_blacksmith_face_flags)(self.raw(), face, v.as_mut_ptr()) } {
+            return Err(fail(self.api, "face_flags"));
+        }
+        let period = |p: f64| if p.is_nan() { None } else { Some(p) };
+        Ok(FaceFlags {
+            periodic_u: v[0] != 0.0,
+            period_u: period(v[1]),
+            periodic_v: v[2] != 0.0,
+            period_v: period(v[3]),
+            reversed: v[4] != 0.0,
+            cap: match v[5] as u32 {
+                1 => Some("start"),
+                2 => Some("end"),
+                _ => None,
+            },
+            singular_u: v[6] != 0.0,
+            singular_v: v[7] != 0.0,
+        })
+    }
+
+    /// Edge `edge`'s [`EdgeFlags`]. Refused (`edge_flags: ...`) for an edge out of range.
+    pub fn edge_flags(&self, edge: u32) -> Result<EdgeFlags> {
+        let mut v = [0.0f64; 4];
+        if !unsafe { (self.api.cadaclysm_blacksmith_edge_flags)(self.raw(), edge, v.as_mut_ptr()) } {
+            return Err(fail(self.api, "edge_flags"));
+        }
+        Ok(EdgeFlags { closed: v[0] != 0.0, seam: v[1] != 0.0, faces: v[2] as u32, degenerate: v[3] != 0.0 })
+    }
+
+    /// A one-face sheet on the analytic surface `kind` (`CADACLYSM_BLACKSMITH_SURFACE_PLANE` 0 to
+    /// `_TORUS` 4) given as fourteen doubles -- a frame (origin, x, y, z), then `a` and `b`, as
+    /// [`Surface::intersect`] takes them -- bounded by `loops` (the outer loop first; each loop
+    /// closed, every curve on the surface within `tolerance`, `None`: the default). Refused
+    /// (`face_from: ...`, `face_from_surface: ...`).
+    pub fn face_from_surface(kind: i32, surface: &[f64; 14], loops: &[&[&NurbsCurve]], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let (flat, sizes) = loop_args(loops);
+        let raw = unsafe { (api.cadaclysm_blacksmith_face_from_surface)(kind, surface.as_ptr(), flat.as_ptr(), sizes.as_ptr(), sizes.len() as u32, tolerance.unwrap_or(0.0)) };
+        Solid::wrap(api, raw, "face_from_surface")
+    }
+
+    /// [`face_from_surface`](Self::face_from_surface) on the NURBS surface `surface`.
+    pub fn face_from_nurbs(surface: &NurbsSurface, loops: &[&[&NurbsCurve]], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let (flat, sizes) = loop_args(loops);
+        let raw = unsafe { (api.cadaclysm_blacksmith_face_from_nurbs)(surface.handle.as_ptr(), flat.as_ptr(), sizes.as_ptr(), sizes.len() as u32, tolerance.unwrap_or(0.0)) };
+        Solid::wrap(api, raw, "face_from_nurbs")
+    }
+
+    /// [`face_from_surface`](Self::face_from_surface) on the surface face `face` of `solid` lies
+    /// on, whatever its kind: the way to take a solid apart and rebuild it face by face.
+    pub fn face_from_face(solid: &Solid, face: u32, loops: &[&[&NurbsCurve]], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let (flat, sizes) = loop_args(loops);
+        let raw = unsafe { (api.cadaclysm_blacksmith_face_from_face)(solid.raw(), face, flat.as_ptr(), sizes.as_ptr(), sizes.len() as u32, tolerance.unwrap_or(0.0)) };
+        Solid::wrap(api, raw, "face_from_face")
+    }
+
+    /// [`face_from_surface`](Self::face_from_surface) or [`face_from_nurbs`](Self::face_from_nurbs)
+    /// on a [`Surface`] as [`Solid::face_geometry`] returns it: a NURBS surface goes to the second,
+    /// an analytic one to the first.
+    pub fn face_from(surface: &Surface, loops: &[&[&NurbsCurve]], tolerance: Option<f64>) -> Result<Solid> {
+        match &surface.nurbs {
+            Some(n) => Solid::face_from_nurbs(n, loops, tolerance),
+            None => Solid::face_from_surface(surface.code, &surface.array(), loops, tolerance),
+        }
+    }
+
+    /// A wire body of one edge: `curve` from parameter `t0` to `t1`. Its edge is edge row 0.
+    /// Refused (`edge_from: ...`).
+    pub fn edge_from(curve: &NurbsCurve, t0: f64, t1: f64) -> Result<Solid> {
+        let api = api()?;
+        let raw = unsafe { (api.cadaclysm_blacksmith_edge_from)(curve.raw(), t0, t1) };
+        Solid::wrap(api, raw, "edge_from")
+    }
+
+    /// A wire body of `curves`, one edge each; ends within `tolerance` (`None`: the default) are
+    /// welded into one vertex. Refused (`wire_from: ...`).
+    pub fn wire_from(curves: &[&NurbsCurve], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let handles = curve_handles(curves);
+        let raw = unsafe { (api.cadaclysm_blacksmith_wire_from)(handles.as_ptr(), handles.len() as u32, tolerance.unwrap_or(0.0)) };
+        Solid::wrap(api, raw, "wire_from")
+    }
+
+    /// The `sheets` sewn into one closed solid: each turned where its sense disagrees with its
+    /// neighbours, then joined at `tolerance`; the result must close. Refused (`solid_from_faces:
+    /// ...`) naming each unpaired edge for a result that does not close.
+    pub fn solid_from_faces(sheets: &[&Solid], tolerance: Option<f64>) -> Result<Solid> {
+        let api = api()?;
+        let handles: Vec<*const sys::CadaclysmBlacksmithSolid> = sheets.iter().map(|s| s.raw()).collect();
+        let raw = unsafe { (api.cadaclysm_blacksmith_solid_from_faces)(handles.as_ptr(), handles.len() as u32, tolerance.unwrap_or(0.0)) };
+        Solid::wrap(api, raw, "solid_from_faces")
+    }
+
+    /// [`join_sheets`](Self::join_sheets) for a shell: the sheets joined as they are, open or
+    /// closed, with the report dropped.
+    pub fn shell_from_faces(sheets: &[&Solid], tolerance: Option<f64>) -> Result<Solid> {
+        Ok(Solid::join_sheets(sheets, tolerance)?.0)
+    }
+}
+
+// -- typed attributes on every holder, topology walks and collections, concavity at a
+// parameter, face coincidence
+
+/// The attribute holders as the C entries code them.
+const HOLDER_SOLID: u32 = 0;
+const HOLDER_FACE: u32 = 1;
+const HOLDER_EDGE: u32 = 2;
+const HOLDER_VERTEX: u32 = 3;
+
+/// A kind of topological entity, as [`Solid::topology_collect`] takes it (the C codes 0 to 7).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TopoKind {
+    Solid = 0,
+    Lump = 1,
+    Shell = 2,
+    Face = 3,
+    Loop = 4,
+    Coedge = 5,
+    Edge = 6,
+    Vertex = 7,
+}
+
+impl TopoKind {
+    /// How many numbers an entity of this kind's address is: 2 for a loop (face, loop), 3 for
+    /// a coedge (face, loop, coedge), 1 for the rest.
+    pub fn width(self) -> usize {
+        match self {
+            TopoKind::Loop => 2,
+            TopoKind::Coedge => 3,
+            _ => 1,
+        }
+    }
+}
+
+fn ids_of(flat: &[f64]) -> Vec<u32> {
+    flat.iter().map(|x| *x as u32).collect()
+}
+
+impl Solid {
+    /// This solid with a holder's attribute `key` set to a typed value, through
+    /// `with_entity_attribute`.
+    fn with_entity_attribute(&self, kind: u32, index: u32, key: &str, value: &AttributeValue) -> Result<Solid> {
+        let key = c_text("with_entity_attribute: the key", key)?;
+        let text = match value {
+            AttributeValue::Text(t) => Some(c_text("with_entity_attribute: the value", t)?),
+            _ => None,
+        };
+        let (code, numbers) = value.code();
+        let text_ptr = text.as_ref().map_or(ptr::null(), |t| t.as_ptr());
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_with_entity_attribute)(self.raw(), kind, index, key.as_ptr(), code, text_ptr, numbers.as_ptr()) };
+        self.next(raw, "with_entity_attribute")
+    }
+
+    fn without_entity_attribute(&self, kind: u32, index: u32, key: &str) -> Result<Solid> {
+        let key = c_text("without_entity_attribute: the key", key)?;
+        self.next(unsafe { (self.api.cadaclysm_blacksmith_without_entity_attribute)(self.raw(), kind, index, key.as_ptr()) }, "without_entity_attribute")
+    }
+
+    /// A holder's attribute `key` as its typed value, `None` where it has none.
+    fn entity_attribute(&self, kind: u32, index: u32, key: &str) -> Result<Option<AttributeValue>> {
+        let ckey = c_text("entity_attribute: the key", key)?;
+        let mut ty = 0u32;
+        let mut n = [f64::NAN; 3];
+        if !unsafe { (self.api.cadaclysm_blacksmith_entity_attribute)(self.raw(), kind, index, ckey.as_ptr(), &mut ty, n.as_mut_ptr()) } {
+            return Err(fail(self.api, "entity_attribute"));
+        }
+        Ok(match ty {
+            0 => None,
+            1 => {
+                let raw = unsafe { (self.api.cadaclysm_blacksmith_entity_attribute_text)(self.raw(), kind, index, ckey.as_ptr()) };
+                self.optional_text(raw, "entity_attribute_text")?.map(AttributeValue::Text)
+            }
+            2 => Some(AttributeValue::Number(n[0])),
+            3 => Some(AttributeValue::Point(n)),
+            4 => Some(AttributeValue::Vector(n)),
+            other => return Err(Error::new(format!("entity_attribute: unknown value type {other}"))),
+        })
+    }
+
+    /// A holder's attributes, in key order, typed.
+    fn entity_attributes(&self, kind: u32, index: u32) -> Result<BTreeMap<String, AttributeValue>> {
+        let count = unsafe { (self.api.cadaclysm_blacksmith_entity_attribute_count)(self.raw(), kind, index) };
+        if count == NONE {
+            return Err(fail(self.api, "entity_attribute_count"));
+        }
+        let mut out = BTreeMap::new();
+        for i in 0..count {
+            let k = unsafe { (self.api.cadaclysm_blacksmith_entity_attribute_key_at)(self.raw(), kind, index, i) };
+            if k.is_null() {
+                return Err(fail(self.api, "entity_attribute_key_at"));
+            }
+            let key = unsafe { text(k) };
+            if let Some(v) = self.entity_attribute(kind, index, &key)? {
+                out.insert(key, v);
+            }
+        }
+        Ok(out)
+    }
+
+    /// Attribute `key` as its typed value ([`AttributeValue`]), `None` where this solid has
+    /// none. [`attribute`](Self::attribute) gives the same value's text form.
+    pub fn attribute_value(&self, key: &str) -> Result<Option<AttributeValue>> {
+        self.entity_attribute(HOLDER_SOLID, 0, key)
+    }
+
+    /// Face `face`'s attribute `key` as its typed value, `None` where it has none. Refused for
+    /// a face the solid does not have.
+    pub fn face_attribute_value(&self, face: u32, key: &str) -> Result<Option<AttributeValue>> {
+        self.entity_attribute(HOLDER_FACE, face, key)
+    }
+
+    /// This solid with edge `edge`'s attribute `key` set to `value` (text or a typed
+    /// [`AttributeValue`]): a new solid, tracked if this one was not. Edge attributes ride
+    /// through verbs as face attributes do: each piece of a split edge has its parent's, an
+    /// edge merged from several keeps the one its id came from. Refused
+    /// (`with_entity_attribute: ...`) for an edge the solid does not have, an empty key or a
+    /// number that is not finite.
+    pub fn with_edge_attribute(&self, edge: u32, key: &str, value: impl Into<AttributeValue>) -> Result<Solid> {
+        self.with_entity_attribute(HOLDER_EDGE, edge, key, &value.into())
+    }
+
+    /// This solid with vertex `vertex`'s attribute `key` set to `value`: a new solid. A
+    /// vertex's attributes go to the output vertex at its place through a verb and are dropped
+    /// where no vertex is there any more. Refused as [`with_edge_attribute`](Self::with_edge_attribute).
+    pub fn with_vertex_attribute(&self, vertex: u32, key: &str, value: impl Into<AttributeValue>) -> Result<Solid> {
+        self.with_entity_attribute(HOLDER_VERTEX, vertex, key, &value.into())
+    }
+
+    /// This solid without edge `edge`'s attribute `key`: a new solid, equal to this one where
+    /// the edge had none.
+    pub fn without_edge_attribute(&self, edge: u32, key: &str) -> Result<Solid> {
+        self.without_entity_attribute(HOLDER_EDGE, edge, key)
+    }
+
+    /// This solid without vertex `vertex`'s attribute `key`.
+    pub fn without_vertex_attribute(&self, vertex: u32, key: &str) -> Result<Solid> {
+        self.without_entity_attribute(HOLDER_VERTEX, vertex, key)
+    }
+
+    /// Edge `edge`'s attribute `key`, `None` where it has none. Refused for an edge the solid
+    /// does not have.
+    pub fn edge_attribute(&self, edge: u32, key: &str) -> Result<Option<AttributeValue>> {
+        self.entity_attribute(HOLDER_EDGE, edge, key)
+    }
+
+    /// Vertex `vertex`'s attribute `key`, `None` where it has none.
+    pub fn vertex_attribute(&self, vertex: u32, key: &str) -> Result<Option<AttributeValue>> {
+        self.entity_attribute(HOLDER_VERTEX, vertex, key)
+    }
+
+    /// Edge `edge`'s attributes, in key order. Refused (`entity_attribute_count: ...`) for an
+    /// edge the solid does not have.
+    pub fn edge_attributes(&self, edge: u32) -> Result<BTreeMap<String, AttributeValue>> {
+        self.entity_attributes(HOLDER_EDGE, edge)
+    }
+
+    /// Vertex `vertex`'s attributes, in key order.
+    pub fn vertex_attributes(&self, vertex: u32) -> Result<BTreeMap<String, AttributeValue>> {
+        self.entity_attributes(HOLDER_VERTEX, vertex)
+    }
+
+    /// The edges bounding face `face`, ascending (Rhino's `BrepFace.AdjacentEdges`). Refused
+    /// (`face_edges: ...`) for a face out of range.
+    pub fn face_edges(&self, face: u32) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "face_edges", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_face_edges)(self.raw(), face, p) })?;
+        Ok(ids_of(&flat))
+    }
+
+    /// The faces sharing an edge with face `face`, ascending, the face itself left out
+    /// (Rhino's `BrepFace.AdjacentFaces`). Refused (`face_adjacent_faces: ...`).
+    pub fn face_adjacent_faces(&self, face: u32) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "face_adjacent_faces", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_face_adjacent_faces)(self.raw(), face, p) })?;
+        Ok(ids_of(&flat))
+    }
+
+    /// The faces with vertex `vertex` on one of their edges, ascending. Refused
+    /// (`vertex_faces: ...`).
+    pub fn vertex_faces(&self, vertex: u32) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "vertex_faces", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_vertex_faces)(self.raw(), vertex, p) })?;
+        Ok(ids_of(&flat))
+    }
+
+    /// The coedges partnering coedge `coedge` of loop `loop_index` of face `face` -- the other
+    /// coedges on its edge -- as `(face, loop, coedge)`, in that order: a mated edge's coedge
+    /// has one partner running the other way, a naked edge's none, a non-manifold edge's
+    /// several. Refused (`coedge_partners: ...`).
+    pub fn coedge_partners(&self, face: u32, loop_index: u32, coedge: u32) -> Result<Vec<(u32, u32, u32)>> {
+        let flat = two_call_rows(self.api, "coedge_partners", 3, |p| unsafe { (self.api.cadaclysm_blacksmith_coedge_partners)(self.raw(), face, loop_index, coedge, p) })?;
+        Ok(flat.chunks_exact(3).map(|r| (r[0] as u32, r[1] as u32, r[2] as u32)).collect())
+    }
+
+    /// Every `what` under `under` numbered `index` (OCCT's `TopExp::MapShapes`): `under` the
+    /// solid (`index` ignored), a lump, a shell or a face, `what` below it. Each entity is its
+    /// address, [`TopoKind::width`] numbers: `[face, loop]` for a loop, `[face, loop, coedge]`
+    /// for a coedge, the one number for the rest; ascending, each once. Refused
+    /// (`topology_collect: ...`) for a `what` not below `under`, an `under` that is a loop,
+    /// coedge, edge or vertex, or an `index` out of range.
+    pub fn topology_collect(&self, what: TopoKind, under: TopoKind, index: u32) -> Result<Vec<Vec<u32>>> {
+        let w = what.width();
+        let flat = two_call_rows(self.api, "topology_collect", w, |p| unsafe { (self.api.cadaclysm_blacksmith_topology_collect)(self.raw(), what as u32, under as u32, index, p) })?;
+        Ok(flat.chunks_exact(w).map(ids_of).collect())
+    }
+
+    fn yes_no(&self, r: i32, what: &str) -> Result<bool> {
+        match r {
+            1 => Ok(true),
+            0 => Ok(false),
+            _ => Err(fail(self.api, what)),
+        }
+    }
+
+    /// Whether face `face` of this solid and face `other_face` of `other` lie on the same
+    /// surface (a plane either way round, a cylinder by its axis and radius), overlapping or
+    /// not. Refused (`faces_same_surface: ...`) for a face out of range.
+    pub fn faces_same_surface(&self, face: u32, other: &Solid, other_face: u32) -> Result<bool> {
+        self.yes_no(unsafe { (self.api.cadaclysm_blacksmith_faces_same_surface)(self.raw(), face, other.raw(), other_face) }, "faces_same_surface")
+    }
+
+    /// Whether face `face` of this solid and face `other_face` of `other` are coincident
+    /// (SOLIDWORKS' `IFace2.IsCoincident`): on the same surface and overlapping over some area.
+    /// Refused (`faces_coincident: ...`) for a face out of range.
+    pub fn faces_coincident(&self, face: u32, other: &Solid, other_face: u32) -> Result<bool> {
+        self.yes_no(unsafe { (self.api.cadaclysm_blacksmith_faces_coincident)(self.raw(), face, other.raw(), other_face) }, "faces_coincident")
+    }
+
+    /// How edge `edge`'s faces meet at parameter `t` of its curve's range (Rhino's
+    /// `BrepEdge.ConcavityAt`): the kind, as [`edge_convexity`](Self::edge_convexity)'s
+    /// (`"smooth"`, `"convex"`, `"concave"` or `"open"`), and the signed turn between the
+    /// faces' normals there in radians (positive convex). `angular_tolerance` `None`: the
+    /// solid's declared angle. Refused (`edge_convexity_at: ...`) for `t` outside the range.
+    pub fn edge_convexity_at(&self, edge: u32, t: f64, angular_tolerance: Option<f64>) -> Result<(String, f64)> {
+        let mut out = [0.0f64; 2];
+        if !unsafe { (self.api.cadaclysm_blacksmith_edge_convexity_at)(self.raw(), edge, t, tol_arg(angular_tolerance), out.as_mut_ptr()) } {
+            return Err(fail(self.api, "edge_convexity_at"));
+        }
+        Ok((word_of(&CONVEXITY, out[0] as u32), out[1]))
+    }
+
+    /// Whether edge `edge` is a smooth manifold edge (Rhino's `BrepEdge.IsSmoothManifoldEdge`):
+    /// between exactly two faces (or a face's own seam) and smooth all along. Refused
+    /// (`edge_is_smooth_manifold: ...`) for an edge out of range.
+    pub fn edge_is_smooth_manifold(&self, edge: u32, angular_tolerance: Option<f64>) -> Result<bool> {
+        self.yes_no(unsafe { (self.api.cadaclysm_blacksmith_edge_is_smooth_manifold)(self.raw(), edge, tol_arg(angular_tolerance)) }, "edge_is_smooth_manifold")
+    }
+}
+
+impl TriangleMesh {
+    /// The topological vertices (Rhino's `Mesh.TopologyVertices`): mesh vertices at exactly
+    /// one position are one. Worked out afresh on each call.
+    pub fn topology_vertices(&self) -> Result<Vec<[f64; 3]>> {
+        let flat = two_call_rows(self.api, "triangle_mesh_topology_vertices", 3, |p| unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_topology_vertices)(self.handle.as_ptr(), p) })?;
+        Ok(flat.chunks_exact(3).map(xyz).collect())
+    }
+
+    /// The topological vertex of each mesh vertex, in mesh-vertex order.
+    pub fn topology_vertex_of(&self) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "triangle_mesh_topology_vertex_of", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_topology_vertex_of)(self.handle.as_ptr(), p) })?;
+        Ok(ids_of(&flat))
+    }
+
+    /// The topological edges (Rhino's `Mesh.TopologyEdges`) in the order first met, each
+    /// `(a, b, triangles)`: its two topological vertices (lower first) and how many triangles
+    /// meet along it (1 naked, 2 manifold, more non-manifold).
+    pub fn topology_edges(&self) -> Result<Vec<(u32, u32, u32)>> {
+        let flat = two_call_rows(self.api, "triangle_mesh_topology_edges", 3, |p| unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_topology_edges)(self.handle.as_ptr(), p) })?;
+        Ok(flat.chunks_exact(3).map(|r| (r[0] as u32, r[1] as u32, r[2] as u32)).collect())
+    }
+
+    /// The triangles round topological edge `edge`, ascending. Refused
+    /// (`triangle_mesh_edge_triangles: ...`) for an edge out of range.
+    pub fn edge_triangles(&self, edge: u32) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "triangle_mesh_edge_triangles", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_edge_triangles)(self.handle.as_ptr(), edge, p) })?;
+        Ok(ids_of(&flat))
+    }
+
+    /// The naked topological edges (one triangle each), ascending; a closed mesh has none.
+    pub fn naked_edges(&self) -> Result<Vec<u32>> {
+        let flat = two_call_rows(self.api, "triangle_mesh_naked_edges", 1, |p| unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_naked_edges)(self.handle.as_ptr(), p) })?;
+        Ok(ids_of(&flat))
+    }
+
+    /// How many disjoint pieces the mesh is (`DisjointMeshCount`): its triangles grouped where
+    /// they share a topological vertex.
+    pub fn disjoint_count(&self) -> Result<u32> {
+        let n = unsafe { (self.api.cadaclysm_blacksmith_triangle_mesh_disjoint_count)(self.handle.as_ptr()) };
+        if n == NONE {
+            return Err(fail(self.api, "triangle_mesh_disjoint_count"));
+        }
+        Ok(n)
+    }
+}
+
+#[cfg(test)]
+mod topology_walk_tests {
+    use super::*;
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    #[test]
+    fn typed_attributes_on_every_holder() {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return;
+        }
+        let b = Solid::cuboid(1.0, 2.0, 3.0).unwrap();
+        let s1 = b.with_attribute("mass", 2.5).unwrap();
+        assert_eq!(s1.attribute("mass").unwrap().as_deref(), Some("2.5"), "the string reader reads the text form");
+        assert_eq!(s1.attribute_value("mass").unwrap(), Some(AttributeValue::Number(2.5)));
+        let s2 = s1.with_edge_attribute(11, "role", "datum").unwrap();
+        let s3 = s2.with_vertex_attribute(7, "at", AttributeValue::point([1.0, 2.0, 3.0])).unwrap();
+        let s4 = s3.with_face_attribute(2, "normal", AttributeValue::vector([0.0, 0.0, 1.0])).unwrap();
+        assert_eq!(s4.edge_attribute(11, "role").unwrap(), Some(AttributeValue::text("datum")));
+        assert_eq!(s4.vertex_attribute(7, "at").unwrap(), Some(AttributeValue::Point([1.0, 2.0, 3.0])));
+        assert_eq!(s4.vertex_attribute(7, "at").unwrap().unwrap().text_form(), "[1,2,3]");
+        assert_eq!(s4.face_attribute(2, "normal").unwrap().as_deref(), Some("[0,0,1]"));
+        assert_eq!(s4.face_attribute_value(2, "normal").unwrap(), Some(AttributeValue::Vector([0.0, 0.0, 1.0])));
+        assert_eq!(s4.edge_attribute(0, "role").unwrap(), None, "none is no error");
+        let on_edge = s4.edge_attributes(11).unwrap();
+        assert_eq!(on_edge.len(), 1);
+        assert_eq!(on_edge["role"], AttributeValue::text("datum"));
+        assert_eq!(s4.vertex_attributes(7).unwrap()["at"].kind(), "point");
+        // The queries read them.
+        assert_eq!(s4.edges().has_attribute("role").all().unwrap(), [11]);
+        assert_eq!(s4.edges().has_attribute_value("role", "datum").all().unwrap(), [11]);
+        assert_eq!(s4.vertices().has_attribute_value("at", AttributeValue::point([1.0, 2.0, 3.0])).all().unwrap(), [7]);
+        assert_eq!(s4.faces().has_attribute_matching("normal", "[0,0,*").all().unwrap(), [2]);
+        // Removed.
+        let s5 = s4.without_edge_attribute(11, "role").unwrap();
+        assert!(s5.edge_attributes(11).unwrap().is_empty());
+        let s6 = s4.without_vertex_attribute(7, "at").unwrap();
+        assert!(s6.vertex_attributes(7).unwrap().is_empty());
+        // Refusals by name.
+        assert_eq!(message(b.with_edge_attribute(12, "role", "datum")), "with_entity_attribute: edge 12 is not one of the solid's 12");
+        assert_eq!(message(b.with_attribute("m", f64::NAN)), "with_entity_attribute: the number NaN is not finite");
+        assert_eq!(message(b.vertex_attributes(8)), "entity_attribute_count: vertex 8 is not one of the solid's 8");
+    }
+
+    #[test]
+    fn walks_and_collections_round_a_box() {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return;
+        }
+        let b = Solid::cuboid(2.0, 3.0, 4.0).unwrap();
+        let top = b.faces().planar().max(Z).one().unwrap();
+        assert_eq!(b.face_adjacent_faces(top).unwrap().len(), 4);
+        assert_eq!(b.face_edges(top).unwrap().len(), 4);
+        assert_eq!(b.vertex_faces(0).unwrap().len(), 3);
+        let partners = b.coedge_partners(top, 0, 0).unwrap();
+        assert_eq!(partners.len(), 1);
+        assert_ne!(partners[0].0, top);
+        let (f, l, c) = partners[0];
+        assert_eq!(b.coedge_partners(f, l, c).unwrap(), [(top, 0, 0)]);
+        assert_eq!(b.topology_collect(TopoKind::Edge, TopoKind::Solid, 0).unwrap().len(), 12, "the solid's edges");
+        assert_eq!(b.topology_collect(TopoKind::Vertex, TopoKind::Face, top).unwrap().len(), 4, "the top's vertices");
+        let coedges = b.topology_collect(TopoKind::Coedge, TopoKind::Shell, 0).unwrap();
+        assert_eq!(coedges.len(), 24, "the shell's coedges");
+        assert!(coedges.iter().all(|a| a.len() == 3));
+        assert_eq!(b.topology_collect(TopoKind::Loop, TopoKind::Lump, 0).unwrap(), (0..6).map(|f| vec![f, 0]).collect::<Vec<_>>(), "the lump's loops");
+        assert_eq!(message(b.topology_collect(TopoKind::Face, TopoKind::Edge, 0)), "topology_collect: topology: an edge holds no faces");
+        assert_eq!(message(b.face_edges(6)), "face_edges: topology: no face 6 -- the solid has 6");
+        // Coincidence: the same box moved half along x shares its top's plane and overlaps it;
+        // moved past it, shares the plane only.
+        let half = b.translate(1.0, 0.0, 0.0).unwrap();
+        let far = b.translate(10.0, 0.0, 0.0).unwrap();
+        let up = b.translate(0.0, 0.0, 1.0).unwrap();
+        let top_of = |s: &Solid| s.faces().planar().max(Z).one().unwrap();
+        assert!(b.faces_coincident(top, &half, top_of(&half)).unwrap());
+        assert!(b.faces_same_surface(top, &far, top_of(&far)).unwrap());
+        assert!(!b.faces_coincident(top, &far, top_of(&far)).unwrap());
+        assert!(!b.faces_same_surface(top, &up, top_of(&up)).unwrap());
+        assert_eq!(message(b.faces_coincident(6, &half, 0)), "faces_coincident: the first face 6 is not one of the solid's 6");
+        // Concavity at a parameter: every box edge is convex, a right angle.
+        let curve = b.edge_curve(0).unwrap().unwrap();
+        let t = 0.5 * (curve.t0 + curve.t1);
+        let (kind, angle) = b.edge_convexity_at(0, t, None).unwrap();
+        assert_eq!(kind, "convex");
+        assert!((angle - std::f64::consts::FRAC_PI_2).abs() < 1e-6, "{angle}");
+        assert!(!b.edge_is_smooth_manifold(0, None).unwrap());
+        assert_eq!(message(b.edge_is_smooth_manifold(12, None)), "edge_is_smooth_manifold: edge 12 of 12");
+    }
+
+    #[test]
+    fn mesh_topology_of_an_unwelded_square_and_a_lone_triangle() {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return;
+        }
+        let p = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], [6.0, 0.0, 0.0], [5.0, 1.0, 0.0]];
+        let m = TriangleMesh::new(&p, &[[0, 1, 2], [3, 4, 5], [6, 7, 8]]).unwrap();
+        assert_eq!(m.topology_vertices().unwrap().len(), 7);
+        let of = m.topology_vertex_of().unwrap();
+        assert_eq!(of.len(), 9);
+        assert_eq!((of[2], of[5]), (of[3], of[0]));
+        let edges = m.topology_edges().unwrap();
+        assert_eq!(edges.len(), 8);
+        let diagonal = edges.iter().position(|e| e.2 == 2).unwrap() as u32;
+        assert_eq!(m.edge_triangles(diagonal).unwrap(), [0, 1]);
+        assert_eq!(m.naked_edges().unwrap().len(), 7);
+        assert_eq!(m.disjoint_count().unwrap(), 2);
+        assert_eq!(message(m.edge_triangles(8)), "triangle_mesh_edge_triangles: edge 8 of 8");
+    }
+}
+
+#[cfg(test)]
+mod topology_builder_tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> NurbsCurve {
+        NurbsCurve::new(&[a, b], 1, None, None).unwrap()
+    }
+
+    /// The full circle of radius `r` about the origin in the XY plane: the rational quadratic of nine points.
+    fn circle(r: f64) -> NurbsCurve {
+        let w = 0.5f64.sqrt();
+        let pts = [[r, 0.0, 0.0], [r, r, 0.0], [0.0, r, 0.0], [-r, r, 0.0], [-r, 0.0, 0.0], [-r, -r, 0.0], [0.0, -r, 0.0], [r, -r, 0.0], [r, 0.0, 0.0]];
+        let weights = [1.0, w, 1.0, w, 1.0, w, 1.0, w, 1.0];
+        let knots = [0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
+        NurbsCurve::new(&pts, 2, Some(&weights), Some(&knots)).unwrap()
+    }
+
+    fn edge_count(s: &Solid) -> usize {
+        s.edge_rows().unwrap().len()
+    }
+
+    #[test]
+    fn topology_builder() {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return;
+        }
+        // 1. A plate with a hole: shells, loops, flags, caps, coedges, incidence.
+        let rect = Profile::rect(10.0, 6.0).unwrap();
+        let holes = rect.difference(&Profile::circle(1.0).unwrap(), 1e-9).unwrap();
+        assert_eq!(holes.len(), 1);
+        let plate = Solid::extrude(&holes[0], &Frame::xy([0.0; 3]), 2.0).unwrap();
+        let shells = plate.shells().unwrap();
+        assert_eq!(shells.len(), 1);
+        assert_eq!(shells[0].kind, "outer");
+        assert_eq!(shells[0].faces, (0..plate.face_count().unwrap()).collect::<Vec<_>>());
+        let top = plate.faces().planar().max(Z).one().unwrap();
+        assert_eq!(plate.face_shell(top).unwrap(), 0);
+        let loops = plate.face_loops(top).unwrap();
+        assert_eq!(loops.len(), 2);
+        let mut kinds: Vec<&str> = loops.iter().map(|l| l.kind).collect();
+        kinds.sort();
+        assert_eq!(kinds, ["inner", "outer"]);
+        let inner = loops.iter().find(|l| l.kind == "inner").unwrap();
+        let outer = loops.iter().find(|l| l.kind == "outer").unwrap();
+        let mut inner_edges = inner.edges.clone();
+        inner_edges.sort();
+        let mut by_query = plate.edges().inner_loops(plate.faces().planar().max(Z)).all().unwrap();
+        by_query.sort();
+        assert_eq!(inner_edges, by_query);
+        assert!(!by_query.is_empty());
+        assert_eq!(plate.face_flags(top).unwrap().cap, Some("end"));
+        let bottom = plate.faces().planar().min(Z).one().unwrap();
+        assert_eq!(plate.face_flags(bottom).unwrap().cap, Some("start"));
+        assert_eq!(plate.faces().cap(CapPick::Any).all().unwrap().len(), 2);
+        assert_eq!(plate.faces().cap(CapPick::End).all().unwrap(), [top]);
+        assert_eq!(plate.vertices().shell(0u32).all().unwrap().len(), plate.vertices().all().unwrap().len());
+        let n = outer.coedges.len();
+        for (k, c) in outer.coedges.iter().enumerate() {
+            assert!(c.edge.is_some(), "coedge {k} has no edge");
+            assert_eq!(c.trim_type, "mated");
+            assert_eq!(c.end, outer.coedges[(k + 1) % n].start, "coedge {k} does not meet the next");
+        }
+        let e = outer.edges[0];
+        let verts = plate.edge_vertices(e).unwrap();
+        assert_eq!(verts.len(), 2);
+        for v in verts {
+            assert!(plate.vertex_edges(v).unwrap().contains(&e));
+        }
+        assert!(plate.coedge_curve(top, outer.index, 0).is_ok());
+        assert!(plate.coedge_pcurve(top, outer.index, 0).is_ok());
+        assert!(message(plate.face_shell(99)).starts_with("face_shell: "));
+
+        // 2. A cylinder's wall is periodic and has a seam.
+        let cyl = Solid::cylinder(1.0, 2.0).unwrap();
+        let wall = cyl.faces().cylindrical().one().unwrap();
+        let f = cyl.face_flags(wall).unwrap();
+        assert!(f.periodic_u && (f.period_u.unwrap() - 2.0 * PI).abs() < 1e-12);
+        assert!(!f.periodic_v && f.period_v.is_none());
+        let seam = cyl.face_loops(wall).unwrap().iter().any(|l| l.coedges.iter().any(|c| c.trim_type == "seam"));
+        assert!(seam);
+        let seam_edge = cyl.face_loops(wall).unwrap().iter().flat_map(|l| l.coedges.clone()).find(|c| c.trim_type == "seam").unwrap().edge.unwrap();
+        assert!(cyl.edge_flags(seam_edge).unwrap().seam);
+
+        // 3. A cone's apex is a singular, degenerate coedge with no edge.
+        let cone = Solid::cone(1.0, 2.0).unwrap();
+        let curved = cone.faces().conical().one().unwrap();
+        let apex = cone.face_loops(curved).unwrap().iter().flat_map(|l| l.coedges.clone()).any(|c| c.degenerate && c.trim_type == "singular" && c.edge.is_none());
+        assert!(apex);
+
+        // 4. A plane face with a rectangle outside and a circle hole.
+        let nan = f64::NAN;
+        let corners = [[-2.0, -1.0, 0.0], [2.0, -1.0, 0.0], [2.0, 1.0, 0.0], [-2.0, 1.0, 0.0]];
+        let sides: Vec<NurbsCurve> = (0..4).map(|i| line(corners[i], corners[(i + 1) % 4])).collect();
+        let side_refs: Vec<&NurbsCurve> = sides.iter().collect();
+        let ring = circle(0.5);
+        let ring_refs = [&ring];
+        let values = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, nan, nan];
+        let face = Solid::face_from_surface(0, &values, &[&side_refs, &ring_refs], None).unwrap();
+        assert_eq!(face.face_count().unwrap(), 1);
+        let area = face.face_area(0, 0.0).unwrap().area;
+        assert!((area - (8.0 - PI / 4.0)).abs() < 1e-9 * 8.0, "{area}");
+        let via = Solid::face_from(&face.face_geometry(0).unwrap(), &[&side_refs, &ring_refs], None).unwrap();
+        assert!((via.face_area(0, 0.0).unwrap().area - area).abs() < 1e-9);
+        assert!(message(Solid::face_from_surface(0, &values, &[], None)).starts_with("face_from: no loops"));
+
+        // 5. Take a cube apart and sew it together again.
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let mut sheets = Vec::new();
+        for f in 0..cube.face_count().unwrap() {
+            let loops: Vec<Vec<NurbsCurve>> = cube
+                .face_loops(f)
+                .unwrap()
+                .iter()
+                .map(|l| l.coedges.iter().map(|c| cube.coedge_curve(f, l.index, c.index).unwrap()).collect())
+                .collect();
+            let refs: Vec<Vec<&NurbsCurve>> = loops.iter().map(|l| l.iter().collect()).collect();
+            let slices: Vec<&[&NurbsCurve]> = refs.iter().map(|l| l.as_slice()).collect();
+            sheets.push(Solid::face_from_face(&cube, f, &slices, None).unwrap());
+        }
+        let sheet_refs: Vec<&Solid> = sheets.iter().collect();
+        let rebuilt = Solid::solid_from_faces(&sheet_refs, None).unwrap();
+        assert_eq!(rebuilt.face_count().unwrap(), 6);
+        assert_eq!(edge_count(&rebuilt), 12);
+        assert_eq!(rebuilt.vertex_count().unwrap(), 8);
+        let rs = rebuilt.shells().unwrap();
+        assert!(rs.len() == 1 && rs[0].kind == "outer");
+        let volume = rebuilt.mass(0.0).unwrap().volume;
+        assert!((volume - 8.0).abs() < 1e-9 * 8.0, "{volume}");
+        let shell = Solid::shell_from_faces(&sheet_refs, None).unwrap();
+        assert_eq!(shell.face_count().unwrap(), 6);
+
+        // 6. Five faces of six leave four edges unpaired.
+        let open = message(Solid::solid_from_faces(&sheet_refs[0..5], None));
+        assert!(open.starts_with("solid_from_faces: 4 edges are unpaired"), "{open}");
+
+        // 7. Wire bodies.
+        let (a, b, c) = (line([-1.0, 0.0, 0.0], [0.0, 0.0, 0.0]), line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]), line([0.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+        let wire = Solid::wire_from(&[&a, &b, &c], None).unwrap();
+        assert_eq!(edge_count(&wire), 3);
+        assert_eq!(wire.vertex_count().unwrap(), 4);
+        assert!(wire.shells().unwrap().is_empty());
+        assert_eq!(wire.edge_flags(0).unwrap().faces, 0);
+        let refused = message(wire.join(&cube, 1e-6));
+        assert!(refused.contains("a wire body (edges, no faces) cannot take part in a boolean"), "{refused}");
+        let piece = Solid::edge_from(&line([0.0; 3], [4.0, 0.0, 0.0]), 0.25, 0.75).unwrap();
+        assert_eq!(edge_count(&piece), 1);
+        assert_eq!(piece.vertex_count().unwrap(), 2);
+
+        // 8. The query steps write the kernel's JSON and read it back.
+        for (q, want) in [
+            (Query::edges().inner_loops(Query::faces().planar()), r#"{"edges":[{"inner_loops":{"faces":[{"kind":"plane"}]}}]}"#),
+            (Query::vertices().outer_loop(Query::faces().planar()), r#"{"vertices":[{"outer_loop":{"faces":[{"kind":"plane"}]}}]}"#),
+            (Query::faces().shell(ShellPick::Void), r#"{"faces":[{"shell":"void"}]}"#),
+            (Query::faces().shell(ShellPick::Outer), r#"{"faces":[{"shell":"outer"}]}"#),
+            (Query::faces().shell(ShellPick::Open), r#"{"faces":[{"shell":"open"}]}"#),
+            (Query::faces().cap(CapPick::End), r#"{"faces":[{"cap":"end"}]}"#),
+            (Query::faces().cap(CapPick::Start), r#"{"faces":[{"cap":"start"}]}"#),
+            (Query::faces().cap(CapPick::Any), r#"{"faces":[{"cap":"any"}]}"#),
+            (Query::vertices().shell(0u32), r#"{"vertices":[{"shell":0}]}"#),
+        ] {
+            assert_eq!(q.to_json().unwrap(), want);
+            assert_eq!(Query::from_json(want).unwrap(), q);
+        }
+    }
+}
+
+#[cfg(test)]
+mod face_geometry_references_tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    fn close(got: &[f64], want: &[f64], abs: f64) -> bool {
+        got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() <= abs)
+    }
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    /// The face whose outward normal (by `face_frame`) leans furthest along `direction`.
+    fn face_toward(s: &Solid, direction: [f64; 3]) -> u32 {
+        let lean = |f: u32| dot(s.face_frame(f).unwrap().z(), direction);
+        (0..s.face_count().unwrap()).max_by(|&a, &b| lean(a).total_cmp(&lean(b))).unwrap()
+    }
+
+    /// The straight edge whose `axis_of_edge` starts on the line through `position` (NaN: any)
+    /// and runs along `direction` (either way).
+    fn line_edge(s: &Solid, position: [f64; 3], direction: [f64; 3]) -> u32 {
+        for e in 0..s.edge_rows().unwrap().len() as u32 {
+            let Ok(ax) = s.axis_of_edge(e) else { continue };
+            let on = position.iter().zip(ax.position()).all(|(p, q)| p.is_nan() || (q - p).abs() < 1e-9);
+            if on && (dot(ax.direction(), direction).abs() - 1.0).abs() < 1e-9 {
+                return e;
+            }
+        }
+        panic!("no such edge");
+    }
+
+    #[test]
+    fn face_geometry_references() {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return;
+        }
+        let nan = f64::NAN;
+        // 1. A face's surface as data.
+        let cyl = Solid::cylinder(2.5, 4.0).unwrap();
+        let kinds: Vec<&str> = (0..cyl.face_count().unwrap()).map(|f| cyl.face_geometry(f).unwrap().kind).collect();
+        let mut sorted = kinds.clone();
+        sorted.sort();
+        assert_eq!(sorted, ["cylinder", "plane", "plane"]);
+        let wall = kinds.iter().position(|k| *k == "cylinder").unwrap() as u32;
+        let plane_face = kinds.iter().position(|k| *k == "plane").unwrap() as u32;
+        let g = cyl.face_geometry(wall).unwrap();
+        assert!((g.radius.unwrap() - 2.5).abs() < 1e-12 && (g.frame.unwrap().z()[2].abs() - 1.0).abs() < 1e-12 && g.half_angle.is_none());
+        let ax = cyl.axis_of_face(wall).unwrap();
+        assert!(close(&ax.position()[..2], &[0.0, 0.0], 1e-12) && (ax.direction()[2].abs() - 1.0).abs() < 1e-12);
+        assert!(g.axis().is_some() && cyl.face_geometry(plane_face).unwrap().axis().is_none());
+        assert!(message(cyl.face_geometry(99)).starts_with("face_geometry: "));
+        assert!(message(cyl.axis_of_face(plane_face)).starts_with("axis_of_face: "));
+
+        // 2. Exact surface pairs.
+        let xy = Frame::xy([0.0; 3]);
+        let c45 = (PI / 4.0).cos();
+        let hits = Surface::plane(&xy).intersect(&Surface::plane(&Frame::xz([0.0; 3])), Some(1e-9)).unwrap();
+        assert_eq!(hits.iter().map(|h| h.kind).collect::<Vec<_>>(), ["line"]);
+        assert!((hits[0].direction.unwrap()[0].abs() - 1.0).abs() < 1e-12 && close(&hits[0].point.unwrap(), &[0.0; 3], 1e-9));
+        assert!(hits[0].curve.is_some());
+        let tilted = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, c45, c45], [0.0, -c45, c45]).unwrap();
+        let hits = Surface::plane(&tilted).intersect(&Surface::cylinder(&xy, 2.0), Some(1e-9)).unwrap();
+        assert_eq!(hits.iter().map(|h| h.kind).collect::<Vec<_>>(), ["ellipse"]);
+        let (r1, r2) = (hits[0].r1.unwrap(), hits[0].r2.unwrap());
+        assert!((r1.max(r2) - 2.0 / c45).abs() < 1e-9 && (r1.min(r2) - 2.0).abs() < 1e-9);
+        let ball = Surface::sphere(&xy, 5.0);
+        let hits = Surface::plane(&Frame::xy([0.0, 0.0, 3.0])).intersect(&ball, Some(1e-9)).unwrap();
+        assert_eq!(hits.iter().map(|h| h.kind).collect::<Vec<_>>(), ["circle"]);
+        assert!((hits[0].radius.unwrap() - 4.0).abs() < 1e-9 && (hits[0].frame.unwrap().origin()[2] - 3.0).abs() < 1e-9);
+        let hits = Surface::plane(&Frame::xy([0.0, 0.0, 5.0])).intersect(&ball, Some(1e-9)).unwrap();
+        assert_eq!(hits.iter().map(|h| h.kind).collect::<Vec<_>>(), ["point"]);
+        assert!(close(&hits[0].point.unwrap(), &[0.0, 0.0, 5.0], 1e-6) && hits[0].tangent);
+        assert!(Surface::plane(&Frame::xy([0.0, 0.0, 6.0])).intersect(&ball, Some(1e-9)).unwrap().is_empty());
+        let hits = ball.intersect(&Surface::sphere(&Frame::xy([0.0, 0.0, 6.0]), 5.0), Some(1e-9)).unwrap();
+        assert_eq!(hits.iter().map(|h| h.kind).collect::<Vec<_>>(), ["circle"]);
+        assert!((hits[0].radius.unwrap() - 4.0).abs() < 1e-9);
+        let same = Surface::plane(&xy).intersect(&Surface::plane(&xy), Some(1e-9)).unwrap();
+        assert_eq!(same.iter().map(|h| h.kind).collect::<Vec<_>>(), ["coincident"]);
+        assert!(message(Surface::sphere(&xy, -1.0).intersect(&ball, Some(1e-9))).starts_with("surface_intersect: "));
+
+        // 3. Distance between chosen faces, edges and vertices.
+        let a = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let b = a.translate(5.0, 0.0, 0.0).unwrap();
+        let (fa, fb) = (face_toward(&a, [1.0, 0.0, 0.0]), face_toward(&b, [-1.0, 0.0, 0.0]));
+        let d = a.entity_distance(EntityKind::Face, fa, &b, EntityKind::Face, fb, Some(1e-6)).unwrap();
+        assert!((d.distance - 3.0).abs() < 1e-6 && (d.point_a[0] - 1.0).abs() < 1e-9 && (d.point_b[0] - 4.0).abs() < 1e-9);
+        assert!(!d.parameters_a[0].is_nan() && d.refined);
+        let back = face_toward(&a, [-1.0, 0.0, 0.0]);
+        assert!((a.entity_distance(EntityKind::Face, fa, &a, EntityKind::Face, back, Some(1e-6)).unwrap().distance - 2.0).abs() < 1e-6);
+        let side = line_edge(&a, [1.0, nan, nan], [0.0, 0.0, 1.0]);
+        let d = a.entity_distance(EntityKind::Edge, side, &b, EntityKind::Face, fb, Some(1e-6)).unwrap();
+        assert!((d.distance - 3.0).abs() < 1e-9 && !d.parameters_a[0].is_nan());
+        assert!((a.entity_distance(EntityKind::Body, 0, &b, EntityKind::Body, 0, Some(1e-6)).unwrap().distance - 3.0).abs() < 1e-6);
+        assert!(message(a.entity_distance(EntityKind::Face, 99, &b, EntityKind::Body, 0, None)).starts_with("entity_distance: "));
+        assert_eq!(EntityKind::from_word("edge").unwrap(), EntityKind::Edge);
+
+        // 4. Reference planes, axes and points off a cube.
+        let (cube, top) = (&a, face_toward(&a, [0.0, 0.0, 1.0]));
+        let e = line_edge(cube, [nan, 1.0, 1.0], [1.0, 0.0, 0.0]);
+        let f = cube.frame_at_angle(e, 0.0, Some(top)).unwrap();
+        assert!(close(&f.z(), &[0.0, 0.0, 1.0], 1e-12));
+        let f = cube.frame_at_angle(e, PI / 2.0, Some(top)).unwrap();
+        assert!((f.z()[1].abs() - 1.0).abs() < 1e-12 && (f.origin()[1] - 1.0).abs() < 1e-12);
+        let t = cube.frame_tangent(top, [0.3, 0.2, 5.0]).unwrap();
+        assert!((t.origin()[2] - 1.0).abs() < 1e-12 && close(&t.z(), &[0.0, 0.0, 1.0], 1e-12));
+        let other = line_edge(cube, [nan, -1.0, 1.0], [1.0, 0.0, 0.0]);
+        let f = cube.frame_through_edges(e, other).unwrap();
+        assert!((f.z()[2].abs() - 1.0).abs() < 1e-12 && (f.origin()[2] - 1.0).abs() < 1e-12);
+        assert!((cube.frame_normal_to_edge(e, 0.5).unwrap().z()[0].abs() - 1.0).abs() < 1e-12);
+        let ax = Frame::axis_of_planes(&Frame::xy([0.0, 0.0, 1.0]), &Frame::xz([0.0, 2.0, 0.0])).unwrap();
+        assert!(close(&ax.position()[1..], &[2.0, 1.0], 1e-12) && (ax.direction()[0].abs() - 1.0).abs() < 1e-12);
+        assert!(message(Frame::axis_of_planes(&xy, &Frame::xy([0.0, 0.0, 1.0]))).starts_with("axis_of_planes: "));
+        assert!((cube.axis_normal(top, [0.1, 0.1, 9.0]).unwrap().direction()[2] - 1.0).abs() < 1e-12);
+        let p = Frame::point_three_planes(&Frame::xy([0.0, 0.0, 1.0]), &Frame::yz([2.0, 0.0, 0.0]), &Frame::xz([0.0, 3.0, 0.0])).unwrap();
+        assert!(close(&p, &[2.0, 3.0, 1.0], 1e-12));
+        assert!(close(&cube.point_edge_plane(e, &Frame::yz([0.25, 0.0, 0.0])).unwrap(), &[0.25, 1.0, 1.0], 1e-12));
+        let across = line_edge(cube, [1.0, nan, 1.0], [0.0, 1.0, 0.0]);
+        assert!(close(&cube.point_edge_edge(e, across, Some(1e-9)).unwrap(), &[1.0, 1.0, 1.0], 1e-12));
+        assert!(message(cube.point_edge_edge(e, other, Some(1e-9))).contains("parallel"));
+        let tube = Solid::cylinder(2.0, 3.0).unwrap();
+        let circle = tube.edge_rows().unwrap().iter().position(|edge| edge.kind == "circle").unwrap() as u32;
+        assert!(close(&tube.point_centre(circle).unwrap()[..2], &[0.0, 0.0], 1e-12));
+        assert!((tube.axis_of_edge(circle).unwrap().direction()[2].abs() - 1.0).abs() < 1e-12);
+        let tw = (0..tube.face_count().unwrap()).find(|&i| tube.face_geometry(i).unwrap().kind == "cylinder").unwrap();
+        let t = tube.frame_tangent(tw, [5.0, 0.0, 1.0]).unwrap();
+        assert!((t.origin()[0] - 2.0).abs() < 1e-9 && close(&t.z(), &[1.0, 0.0, 0.0], 1e-9));
+    }
+}
+
+#[cfg(test)]
+mod intersection_queries_tests {
+    use super::*;
+
+    fn kernel_present() -> bool {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return false;
+        }
+        true
+    }
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    fn near(got: f64, want: f64, abs: f64, what: &str) {
+        assert!((got - want).abs() <= abs, "{what}: {got} != {want}");
+    }
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> NurbsCurve {
+        NurbsCurve::new(&[a, b], 1, None, None).unwrap()
+    }
+
+    fn polyline_length(points: &[[f64; 3]]) -> f64 {
+        points.windows(2).map(|w| ((w[1][0] - w[0][0]).powi(2) + (w[1][1] - w[0][1]).powi(2) + (w[1][2] - w[0][2]).powi(2)).sqrt()).sum()
+    }
+
+    /// Curve recognition and degree reduction, point projection, mesh sampling and hatch lines:
+    /// the figures `test_cadaclysm_blacksmith.py` pins.
+    #[test]
+    fn recognize_reduce_project_sample_hatch() {
+        if !kernel_present() {
+            return;
+        }
+        let h = 0.5f64.sqrt();
+        let arc = NurbsCurve::new(&[[2.0, 0.0, 0.0], [2.0, 2.0, 0.0], [0.0, 2.0, 0.0]], 2, Some(&[1.0, h, 1.0]), None).unwrap();
+        let r = arc.recognize(Some(1e-9)).unwrap();
+        assert_eq!(r.kind, "arc", "{r:?}");
+        near(r.radius, 2.0, 1e-9, "arc radius");
+        near(r.normal[2], 1.0, 1e-9, "arc normal");
+        near(r.angles[1] - r.angles[0], std::f64::consts::FRAC_PI_2, 1e-9, "arc sweep");
+        near(r.plane.expect("planar").1[2].abs(), 1.0, 1e-9, "plane normal");
+        let straight = NurbsCurve::new(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0], [3.0, 0.0, 0.0]], 3, None, None).unwrap();
+        let r = straight.recognize(Some(1e-9)).unwrap();
+        assert_eq!(r.kind, "line", "{r:?}");
+        near(r.radius, 3.0, 1e-9, "line length");
+        let free = NurbsCurve::new(&[[0.0, 0.0, 0.0], [1.0, 2.0, 0.0], [2.0, -1.0, 1.0], [3.0, 0.0, 0.0]], 3, None, None).unwrap();
+        let r = free.recognize(Some(1e-6)).unwrap();
+        assert!(r.kind == "none" && r.deviation.is_none() && r.plane.is_none(), "{r:?}");
+        let cubic =
+            NurbsCurve::new(&[[0.0, 0.0, 0.0], [2.0 / 3.0, 4.0 / 3.0, 0.0], [5.0 / 3.0, 4.0 / 3.0, 1.0 / 3.0], [3.0, 0.0, 1.0]], 3, None, None)
+                .unwrap();
+        let q = cubic.reduce_degree(2, Some(1e-9)).unwrap();
+        assert_eq!(q.degree(), 2);
+        assert!(q.fit_error().unwrap() < 1e-9, "{:?}", q.fit_error());
+        let m = message(cubic.reduce_degree(3, Some(1e-9)));
+        assert!(m.starts_with("nurbs_curve_reduce_degree: "), "{m}");
+
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let hits = project_points_to_solids(&[&cube], &[[0.0, 0.0, 10.0], [5.0, 5.0, 10.0]], [0.0, 0.0, -1.0], None).unwrap();
+        assert_eq!(hits.iter().map(|h| h.index).collect::<Vec<_>>(), [0, 0], "{hits:?}");
+        near(hits[0].t, 9.0, 1e-9, "t0");
+        near(hits[0].point[2], 1.0, 1e-9, "z0");
+        near(hits[1].t, 11.0, 1e-9, "t1");
+        near(hits[1].point[2], -1.0, 1e-9, "z1");
+        let m = message(project_points_to_solids(&[&cube], &[[0.0, 0.0, 10.0]], [0.0, 0.0, 0.0], None));
+        assert!(m.starts_with("project_points_to_solids: "), "{m}");
+        let square = TriangleMesh::new(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        let hits = project_points_to_meshes(&[&square], &[[0.25, 0.5, 5.0]], [0.0, 0.0, 1.0]).unwrap();
+        assert!(hits.len() == 1 && hits[0].target == 0, "{hits:?}");
+        near(hits[0].t, -5.0, 1e-9, "mesh t");
+
+        let pts = square.sample_points(50, 7).unwrap();
+        assert_eq!(pts.len(), 50);
+        assert_eq!(pts, square.sample_points(50, 7).unwrap());
+        assert!(pts.iter().all(|p| (0.0..=1.0).contains(&p.point[0]) && (0.0..=1.0).contains(&p.point[1]) && p.triangle <= 1), "{pts:?}");
+        let rect = Profile::rect(10.0, 10.0).unwrap();
+        assert!(rect.hatch_lines("ANSI31", 0.0, 1.0).unwrap().len() > 3);
+        let m = message(rect.hatch_lines("NOPE", 0.0, 1.0));
+        assert!(m.starts_with("profile_hatch_lines: "), "{m}");
+    }
+
+    /// The intersection and query pairs: the figures the Python test pins, and each refusal by name.
+    #[test]
+    fn intersection_queries() {
+        if !kernel_present() {
+            return;
+        }
+        const TOL: Option<f64> = Some(1e-6);
+
+        // Curves.
+        let a = line([0.0, 0.0, 0.0], [4.0, 0.0, 0.0]);
+        let hits = a.curve_hits(&line([1.0, 0.0, 0.0], [3.0, 0.0, 0.0]), TOL).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(hits[0].overlap);
+        near(hits[0].a0, 0.25, 1e-8, "a0");
+        near(hits[0].a1, 0.75, 1e-8, "a1");
+        near(hits[0].b0, 0.0, 1e-8, "b0");
+        near(hits[0].b1, 1.0, 1e-8, "b1");
+        let hits = a.curve_hits(&line([1.0, -1.0, 0.0], [1.0, 1.0, 0.0]), TOL).unwrap();
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!(!hits[0].overlap);
+        near(hits[0].a0, 0.25, 1e-9, "a0");
+        near(hits[0].b0, 0.5, 1e-9, "b0");
+        for (got, want) in hits[0].point_a0.iter().zip([1.0, 0.0, 0.0]) {
+            near(*got, want, 1e-9, "point_a0");
+        }
+        assert!(a.curve_hits(&line([1.0, -1.0, 1.0], [1.0, 1.0, 1.0]), TOL).unwrap().is_empty());
+        let refused = message(a.curve_hits(&line([1.0, -1.0, 0.0], [1.0, 1.0, 0.0]), Some(-1.0)));
+        assert!(refused.starts_with("nurbs_curve_curve_hits: "), "{refused}");
+        let d = line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]).deviation(&line([0.0, 1.0, 0.0], [1.0, 2.0, 0.0]), Some(1e-9)).unwrap();
+        near(d.max_distance, 2.0, 1e-9, "max_distance");
+        near(d.max_t_a, 1.0, 1e-6, "max_t_a");
+        near(d.max_t_b, 1.0, 1e-6, "max_t_b");
+        near(d.min_distance, 1.0, 1e-9, "min_distance");
+        near(d.min_t_a, 0.0, 1e-6, "min_t_a");
+        near(d.min_t_b, 0.0, 1e-6, "min_t_b");
+
+        // Solid.
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let through = line([-3.0, 0.3, 0.2], [3.0, 0.3, 0.2]);
+        let hits = cube.curve_hits(&through, TOL, None).unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        assert!(hits.iter().all(|h| h.kind == "cross"), "{hits:?}");
+        near(hits[0].t0, 1.0 / 3.0, 1e-9, "t0");
+        near(hits[1].t0, 2.0 / 3.0, 1e-9, "t0");
+        for (got, want) in hits[0].normal.iter().zip([-1.0, 0.0, 0.0]) {
+            near(*got, want, 1e-9, "normal");
+        }
+        assert_eq!(cube.curve_hits(&through, TOL, Some(hits[0].face)).unwrap().len(), 1);
+        let refused = message(cube.curve_hits(&through, TOL, Some(99)));
+        assert!(refused.starts_with("solid_curve_hits: "), "{refused}");
+        let down = cube.ray_hits([0.3, 0.2, 5.0], [0.0, 0.0, -1.0], TOL).unwrap();
+        assert_eq!(down.len(), 2, "{down:?}");
+        near(down[0].t0, 4.0, 1e-9, "ray t0");
+        near(down[1].t0, 6.0, 1e-9, "ray t0");
+        assert!(cube.ray_hits([0.3, 0.2, 5.0], [0.0, 0.0, 1.0], TOL).unwrap().is_empty());
+        let other = cube.translate(-10.0, 0.0, 0.0).unwrap();
+        let bounces = ray_shoot(&[&cube, &other], [-5.0, 0.0, 0.0], [1.0, 0.0, 0.0], 3, TOL).unwrap();
+        assert_eq!(bounces.len(), 3, "{bounces:?}");
+        for (b, (x, body)) in bounces.iter().zip([(-1.0, 0), (-9.0, 1), (-1.0, 0)]) {
+            near(b.point[0], x, 1e-8, "bounce x");
+            assert_eq!(b.body, body, "{bounces:?}");
+        }
+        let refused = message(ray_shoot(&[&cube, &other], [-5.0, 0.0, 0.0], [0.0, 0.0, 0.0], 3, TOL));
+        assert!(refused.starts_with("ray_shoot: "), "{refused}");
+        let p = cube.point_inside(None).unwrap();
+        assert_eq!(cube.contains(p, 1e-6).unwrap(), "inside");
+
+        // Surfaces.
+        let flat = NurbsSurface::new(&[[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [-1.0, 1.0, 0.0], [1.0, 1.0, 0.0]], (2, 2), 1, 1, None, None, None).unwrap();
+        let wall = NurbsSurface::new(&[[0.0, -1.0, -1.0], [0.0, 1.0, -1.0], [0.0, -1.0, 1.0], [0.0, 1.0, 1.0]], (2, 2), 1, 1, None, None, None).unwrap();
+        let x = flat.intersect(&wall, TOL).unwrap();
+        assert!(!x.chains.is_empty() && x.overlaps.is_empty(), "{x:?}");
+        near(x.chains.iter().map(|c| polyline_length(&c.points)).sum(), 2.0, 1e-6, "chain length");
+
+        // Mesh.
+        let positions = [
+            [0.0, 0.0, 0.0],
+            [1.0, 0.0, 0.0],
+            [1.0, 1.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 1.0],
+            [1.0, 1.0, 1.0],
+            [0.0, 1.0, 1.0],
+        ];
+        let triangles = [
+            [0, 2, 1],
+            [0, 3, 2],
+            [4, 5, 6],
+            [4, 6, 7],
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ];
+        let mesh = TriangleMesh::new(&positions, &triangles).unwrap();
+        let hits = mesh.line_hits([0.25, 0.6, 5.0], [0.0, 0.0, -1.0], 0.0, f64::INFINITY).unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        near(hits[0].t, 4.0, 1e-12, "line t");
+        near(hits[1].t, 5.0, 1e-12, "line t");
+        let hits = mesh.polyline_hits(&[[0.25, 0.6, 2.0], [0.25, 0.6, 0.5], [2.0, 0.6, 0.5]]).unwrap();
+        assert_eq!(hits.len(), 2, "{hits:?}");
+        near(hits[0].t, 1.0 / 1.5, 1e-12, "polyline t");
+        near(hits[1].t, 1.0 + 0.75 / 1.75, 1e-12, "polyline t");
+        let sections = mesh.plane_section([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(sections.len(), 1, "{sections:?}");
+        assert!(sections[0].closed);
+        near(polyline_length(&sections[0].points), 4.0, 1e-12, "section length");
+        assert!(mesh.plane_section([0.0, 0.0, 2.0], [0.0, 0.0, 1.0]).unwrap().is_empty());
+        let refused = message(mesh.plane_section([0.0, 0.0, 0.5], [0.0, 0.0, 0.0]));
+        assert!(refused.starts_with("triangle_mesh_plane_section: "), "{refused}");
+        assert_eq!(mesh.contains([0.5, 0.4, 0.3], None).unwrap(), "inside");
+        assert_eq!(mesh.contains([1.5, 0.4, 0.3], None).unwrap(), "outside");
+        assert_eq!(mesh.contains([1.0, 0.4, 0.3], Some(1e-9)).unwrap(), "on");
+    }
+}
+
+#[cfg(test)]
+mod wrap_mesh_clash_tests {
+    use super::*;
+
+    fn kernel_present() -> bool {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return false;
+        }
+        true
+    }
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    fn near(got: f64, want: f64, abs: f64, what: &str) {
+        assert!((got - want).abs() <= abs, "{what}: {got} != {want}");
+    }
+
+    fn volume(s: &Solid) -> f64 {
+        s.mass(0.0).unwrap().volume
+    }
+
+    /// The box `lo..hi` as 8 corners and 12 outward triangles.
+    fn mesh_box(lo: [f64; 3], hi: [f64; 3]) -> TriangleMesh {
+        let corners: Vec<[f64; 3]> = (0..8)
+            .map(|i| [if i & 1 != 0 { hi[0] } else { lo[0] }, if i & 2 != 0 { hi[1] } else { lo[1] }, if i & 4 != 0 { hi[2] } else { lo[2] }])
+            .collect();
+        let triangles: [[u32; 3]; 12] =
+            [[0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4], [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]];
+        TriangleMesh::new(&corners, &triangles).unwrap()
+    }
+
+    /// Wrap geometry and the mesh clash: the figures the Python test pins, and each refusal by name.
+    #[test]
+    fn wrap_mesh_clash() {
+        if !kernel_present() {
+            return;
+        }
+        // Two unit cubes 3 apart: the hull, pushed out by 0.5, and one cube's own wrap.
+        let a = Solid::cuboid(1.0, 1.0, 1.0).unwrap();
+        let b = a.translate(3.0, 0.0, 0.0).unwrap();
+        near(volume(&wrap(&[&a, &b], 0.0, None, &[]).unwrap()), 4.0, 1e-9, "wrap volume");
+        near(volume(&wrap(&[&a, &b], 0.5, None, &[]).unwrap()), 20.0, 1e-9, "wrap 0.5 volume");
+        near(volume(&a.wrapped(0.5, None, &[]).unwrap()), 8.0, 1e-9, "wrapped 0.5 volume");
+        // An L of two bars: the hull 7, split at y = 1 the wraps unite to 5.
+        let bar_x = Solid::cuboid(3.0, 1.0, 1.0).unwrap().translate(1.5, 0.5, 0.5).unwrap();
+        let bar_y = Solid::cuboid(1.0, 2.0, 1.0).unwrap().translate(0.5, 2.0, 0.5).unwrap();
+        near(volume(&wrap(&[&bar_x, &bar_y], 0.0, None, &[]).unwrap()), 7.0, 1e-9, "L wrap volume");
+        let split = wrap(&[&bar_x, &bar_y], 0.0, None, &[([0.0, 1.0, 0.0], [0.0, 1.0, 0.0])]).unwrap();
+        near(volume(&split), 5.0, 1e-9, "L split wrap volume");
+        let refused = message(wrap(&[], 0.0, None, &[]));
+        assert!(refused.starts_with("wrap: no bodies"), "{refused}");
+        let refused = message(wrap(&[&a], -1.0, None, &[]));
+        assert!(refused.starts_with("wrap: offset -1"), "{refused}");
+
+        // Triangle meshes.
+        let m0 = mesh_box([0.0; 3], [1.0; 3]);
+        let m1 = mesh_box([0.5; 3], [1.5; 3]);
+        let hit = mesh_clash(&[&m0, &m1], None, 0.0, None, &[]).unwrap();
+        assert_eq!(hit.len(), 1, "{hit:?}");
+        assert_eq!((hit[0].a, hit[0].b, hit[0].kind), (0, 1, "penetrating"));
+        near(hit[0].depth, 0.5, 1e-12, "penetration depth");
+        assert!(hit[0].crossings > 0);
+        let near_box = mesh_box([1.2, 0.0, 0.0], [2.2, 1.0, 1.0]);
+        let gap = mesh_clash(&[&m0], Some(&[&near_box]), 0.5, None, &[]).unwrap();
+        assert_eq!(gap.len(), 1, "{gap:?}");
+        assert_eq!((gap[0].a, gap[0].b, gap[0].kind), (0, 0, "too_close"));
+        near(gap[0].distance, 0.2, 1e-12, "gap");
+        near(gap[0].on_a[0], 1.0, 1e-12, "on a x");
+        near(gap[0].on_b[0], 1.2, 1e-12, "on b x");
+        assert!(gap[0].triangle_a.is_some());
+        assert!(mesh_clash(&[&m0], Some(&[&near_box]), 0.1, None, &[]).unwrap().is_empty());
+        assert!(mesh_clash(&[&m0, &m1], None, 0.0, None, &[(0, 1)]).unwrap().is_empty());
+        let (outer, inner) = (mesh_box([0.0; 3], [4.0; 3]), mesh_box([1.0; 3], [2.0; 3]));
+        let contained = mesh_clash(&[&outer, &inner], None, 0.0, None, &[]).unwrap();
+        assert_eq!(contained.len(), 1, "{contained:?}");
+        assert_eq!((contained[0].kind, contained[0].crossings), ("penetrating", 0));
+        near(contained[0].depth, 2.0, 1e-12, "contained depth");
+        let refused = message(mesh_clash(&[], None, 0.0, None, &[]));
+        assert!(refused.starts_with("triangle_mesh_clash: an empty set"), "{refused}");
+        let refused = message(mesh_clash(&[&m0, &m1], None, -1.0, None, &[]));
+        assert!(refused.starts_with("triangle_mesh_clash: clearance -1"), "{refused}");
+    }
+}
+
+#[cfg(test)]
+mod structure_nest_silhouette_tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_4, PI};
+
+    fn kernel_present() -> bool {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library to build a structure with");
+            return false;
+        }
+        true
+    }
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    fn near(got: f64, want: f64, abs: f64, what: &str) {
+        assert!((got - want).abs() <= abs, "{what}: {got} != {want}");
+    }
+
+    fn close_rel(got: f64, want: f64, rel: f64) -> bool {
+        (got - want).abs() <= rel * want.abs()
+    }
+
+    fn hollow(h: f64, b: f64, t: f64) -> f64 {
+        2.0 * t * (h + b - 2.0 * t) - (4.0 - PI) * ((2.0 * t).powi(2) - t * t)
+    }
+
+    /// A portal frame of SHS 40x40x3, each member given a different way: the left column by
+    /// two points, the beam by a sketch line laid in the XZ plane, the right column along a
+    /// block's vertical edge at (1500, 0).
+    fn portal() -> StructureSystem {
+        let shs = Profile::section("SHS 40x40x3").unwrap();
+        let mut s = StructureSystem::new(None).unwrap();
+        let column = StructureOptions::tagged("column").up([0.0, 1.0, 0.0]);
+        assert_eq!(s.add_points(&shs, [0.0; 3], [0.0, 0.0, 800.0], &column).unwrap(), 0);
+        let sk = Sketch::new().unwrap();
+        let line = sk.add_line(sk.add_point(0.0, 800.0).unwrap(), sk.add_point(1500.0, 800.0).unwrap()).unwrap();
+        // The sketch point (u, v) at (u, 0, v).
+        let xz = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0]).unwrap();
+        assert_eq!(s.add_sketch_line(&shs, &sk, line, &xz, &StructureOptions::tagged("beam")).unwrap(), 1);
+        let block = Solid::extrude(&Profile::rect(10.0, 10.0).unwrap(), &Frame::xy([1495.0, 5.0, 0.0]), 800.0).unwrap();
+        let on = |p: [f64; 3], q: [f64; 3]| p.iter().zip(q).all(|(a, b)| (a - b).abs() < 1e-9);
+        let edge = block
+            .edge_rows()
+            .unwrap()
+            .into_iter()
+            .find(|e| {
+                e.is_line() && {
+                    let [a, b] = e.segments[0];
+                    (on(a, [1500.0, 0.0, 0.0]) && on(b, [1500.0, 0.0, 800.0])) || (on(b, [1500.0, 0.0, 0.0]) && on(a, [1500.0, 0.0, 800.0]))
+                }
+            })
+            .expect("the block's edge at (1500, 0)")
+            .index;
+        assert_eq!(s.add_edge(&shs, &block, edge, &column).unwrap(), 2);
+        s
+    }
+
+    fn corner_at(s: &StructureSystem, point: [f64; 3]) -> u32 {
+        let corners = s.corners().unwrap();
+        let i = corners.iter().position(|c| c.point.iter().zip(point).all(|(a, b)| (a - b).abs() <= 1e-9));
+        i.unwrap_or_else(|| panic!("no corner at {point:?}: {corners:?}")) as u32
+    }
+
+    #[test]
+    fn structure_system_corner_table_matches_a_hand_calculation() {
+        if !kernel_present() {
+            return;
+        }
+        let s = portal();
+        assert_eq!(s.member_count(), 3);
+        let sources: Vec<StructureSource> = (0..3).map(|i| s.source(i).unwrap()).collect();
+        assert_eq!(sources, [StructureSource::Points, StructureSource::SketchLine, StructureSource::Edge]);
+        let tags: Vec<String> = (0..3).map(|i| s.tag(i).unwrap()).collect();
+        assert_eq!(tags, ["column", "beam", "column"]);
+        let corners = s.corners().unwrap();
+        // Two free feet (open) and two knees where two ends meet (mitred).
+        let mut rules: Vec<&str> = corners.iter().map(|c| c.rule.name()).collect();
+        rules.sort();
+        assert_eq!(rules, ["miter", "miter", "open", "open"]);
+        let knee = &corners[corner_at(&s, [0.0, 0.0, 800.0]) as usize];
+        let mut at_knee = knee.members.clone();
+        at_knee.sort_by_key(|m| m.0);
+        assert_eq!(at_knee, [(0, StructurePlace::End), (1, StructurePlace::Start)]);
+        assert_eq!((knee.top, knee.cap), (None, None));
+        let m = s.members().unwrap();
+        // Mitred knees: long point to long point, the span plus half the 40 width at each knee.
+        near(m[0].length, 820.0, 1e-9, "left column");
+        near(m[2].length, 820.0, 1e-9, "right column");
+        near(m[1].length, 1540.0, 1e-9, "beam");
+        near(m[1].angles.0, FRAC_PI_4, 1e-12, "beam start angle");
+        near(m[1].angles.1, FRAC_PI_4, 1e-12, "beam end angle");
+        // A mitred prism's volume is its section times its centre line.
+        let v = s.member(1).unwrap().mass(0.0).unwrap().volume;
+        assert!(close_rel(v, hollow(40.0, 40.0, 3.0) * 1500.0, 1e-7), "{v}");
+        let cl = s.cut_list(None).unwrap();
+        let mut groups: Vec<(Vec<u32>, String)> = cl
+            .groups
+            .iter()
+            .map(|g| {
+                let mut b = g.bodies.clone();
+                b.sort();
+                (b, g.tag.clone())
+            })
+            .collect();
+        groups.sort();
+        assert_eq!(groups, [(vec![0, 2], "column".to_string()), (vec![1], "beam".to_string())]);
+    }
+
+    #[test]
+    fn structure_system_butt_square_and_end_cap_rules() {
+        if !kernel_present() {
+            return;
+        }
+        let mut s = portal();
+        let (knee, foot, other) = (corner_at(&s, [0.0, 0.0, 800.0]), corner_at(&s, [0.0; 3]), corner_at(&s, [1500.0, 0.0, 800.0]));
+        // The beam on top: it runs on to the column's far face, the column stops under it.
+        s.set_corner(knee, StructureRule::Butt, Some(1), 0.0, 0.0, false).unwrap();
+        let m = s.members().unwrap();
+        near(m[0].length, 780.0, 1e-9, "butted column");
+        assert_eq!(m[0].rests_on.1, Some(1));
+        near(m[1].length, 1540.0, 1e-9, "beam over the butt");
+        near(m[1].angles.0, 0.0, 1e-12, "beam's square start");
+        let c = s.corner(knee).unwrap();
+        assert_eq!((c.rule, c.top), (StructureRule::Butt, Some(1)));
+        // Square at the other knee: both stop square on the corner point.
+        s.set_corner(other, StructureRule::Square, None, 0.0, 0.0, false).unwrap();
+        near(s.info(1).unwrap().length, 1520.0, 1e-9, "beam squared");
+        near(s.info(2).unwrap().length, 800.0, 1e-9, "right column squared");
+        // A 6-thick cap under the left foot: the section's outline (outer radius 6) times 6.
+        s.set_corner(foot, StructureRule::EndCap, None, 6.0, 0.0, false).unwrap();
+        assert_eq!(s.corner(foot).unwrap().cap, Some((6.0, 0.0, false)));
+        let bodies = s.bodies().unwrap();
+        assert_eq!(bodies.len(), 4);
+        let v = bodies[3].mass(0.0).unwrap().volume;
+        assert!(close_rel(v, 6.0 * (40.0 * 40.0 - (4.0 - PI) * 36.0), 1e-7), "{v}");
+        assert!(s.cut_list(None).unwrap().groups.iter().any(|g| g.tag == "end cap" && g.bodies == [3]));
+        // Refusals leave the system as it was.
+        let got = message(s.set_corner(foot, StructureRule::Miter, None, 0.0, 0.0, false));
+        assert!(got.starts_with("structure_set_corner: "), "{got}");
+        let got = message(s.set_corner(knee, StructureRule::EndCap, None, 6.0, 0.0, false));
+        assert!(got.starts_with("structure_set_corner: "), "{got}");
+        assert!("weld".parse::<StructureRule>().is_err() && "end_cap".parse::<StructureRule>().unwrap() == StructureRule::EndCap);
+        let shs = Profile::section("SHS 40x40x3").unwrap();
+        let got = message(s.add_points(&shs, [5.0; 3], [5.0; 3], &StructureOptions::default()));
+        assert!(got.starts_with("structure_add_points: "), "{got}");
+        let z = ([0.0; 3], [0.0, 0.0, 1.0]);
+        let got = message(s.add_planes(&shs, z, ([0.0, 0.0, 9.0], [0.0, 0.0, -1.0]), z, z, &StructureOptions::default()));
+        assert!(got.starts_with("structure_add_planes: "), "{got}");
+        assert_eq!((s.member_count(), s.bodies().unwrap().len()), (3, 4));
+        assert!(message(s.member(7)).starts_with("structure_member: "));
+    }
+
+    /// Each placed w x h rectangle (centred on its own origin) as its sheet box.
+    fn boxes(placements: &[NestPlacement], w: f64, h: f64) -> Vec<(u32, f64, f64, f64, f64)> {
+        placements
+            .iter()
+            .map(|p| {
+                let [a, b, c, d, e, f] = p.transform;
+                let corners = [(-w / 2.0, -h / 2.0), (w / 2.0, -h / 2.0), (-w / 2.0, h / 2.0), (w / 2.0, h / 2.0)];
+                let xs: Vec<f64> = corners.iter().map(|(x, y)| a * x + b * y + c).collect();
+                let ys: Vec<f64> = corners.iter().map(|(x, y)| d * x + e * y + f).collect();
+                let lo = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min);
+                let hi = |v: &[f64]| v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                (p.sheet, lo(&xs), lo(&ys), hi(&xs), hi(&ys))
+            })
+            .collect()
+    }
+
+    fn apart(a: (u32, f64, f64, f64, f64), b: (u32, f64, f64, f64, f64), gap: f64) -> bool {
+        a.0 != b.0 || a.3 <= b.1 - gap + 1e-9 || b.3 <= a.1 - gap + 1e-9 || a.4 <= b.2 - gap + 1e-9 || b.4 <= a.2 - gap + 1e-9
+    }
+
+    #[test]
+    fn nesting_packs_rectangles_by_hand_count() {
+        if !kernel_present() {
+            return;
+        }
+        let rect = Profile::rect(100.0, 50.0).unwrap();
+        // On a grid of 1, a 100 x 50 part takes 101 x 51 cells: four across 420, four up 220.
+        let one = NestOptions { quantities: Some(vec![20]), max_sheets: 1, rotations: 1, resolution: Some(1.0), ..NestOptions::default() };
+        let n = nest(&[&rect], 420.0, 220.0, &one).unwrap();
+        assert_eq!((n.placements.len(), n.sheets), (16, 1));
+        assert_eq!(n.unplaced, [(0, 16), (0, 17), (0, 18), (0, 19)]);
+        assert!(close_rel(n.utilisation, 16.0 * 5000.0 / (420.0 * 220.0), 1e-9), "{}", n.utilisation);
+        assert_eq!(n.sheet_utilisation.len(), 1);
+        assert!(close_rel(n.sheet_utilisation[0], n.utilisation, 1e-12));
+        let b = boxes(&n.placements, 100.0, 50.0);
+        for &(s, x0, y0, x1, y1) in &b {
+            assert!(s == 0 && x0 >= -1e-9 && y0 >= -1e-9 && x1 <= 420.0 + 1e-9 && y1 <= 220.0 + 1e-9, "{b:?}");
+        }
+        for i in 0..b.len() {
+            for j in 0..i {
+                assert!(apart(b[i], b[j], 0.0), "{i} overlaps {j}: {b:?}");
+            }
+        }
+        // The same answer every run.
+        assert_eq!(nest(&[&rect], 420.0, 220.0, &one).unwrap(), n);
+        // Spacing and margin: with 10 apart and 10 in, three fit across, three up.
+        let spaced = nest(&[&rect], 420.0, 220.0, &NestOptions { spacing: 10.0, margin: 10.0, ..one.clone() }).unwrap();
+        assert_eq!(spaced.placements.len(), 9);
+        let b = boxes(&spaced.placements, 100.0, 50.0);
+        for &(_, x0, y0, x1, y1) in &b {
+            assert!(x0 >= 10.0 - 1e-9 && y0 >= 10.0 - 1e-9 && x1 <= 410.0 + 1e-9 && y1 <= 210.0 + 1e-9, "{b:?}");
+        }
+        for i in 0..b.len() {
+            for j in 0..i {
+                assert!(apart(b[i], b[j], 10.0), "{i} too near {j}: {b:?}");
+            }
+        }
+        // No sheet limit: the rest open a second sheet.
+        let two = nest(&[&rect], 420.0, 220.0, &NestOptions { max_sheets: 0, ..one.clone() }).unwrap();
+        assert_eq!((two.sheets, two.unplaced.len(), two.placements.len()), (2, 0, 20));
+        let got = message(nest(&[&rect], 100.0, 100.0, &NestOptions { rotations: 0, ..NestOptions::default() }));
+        assert!(got.starts_with("nest: "), "{got}");
+        assert!(message(nest(&[&rect], 100.0, 100.0, &NestOptions { quantities: Some(vec![1, 2]), ..NestOptions::default() })).contains("quantities"));
+    }
+
+    #[test]
+    fn nesting_drops_a_small_part_into_a_hole_and_follows_priority() {
+        if !kernel_present() {
+            return;
+        }
+        let ring = Profile::rect(200.0, 200.0).unwrap().with_hole(&Profile::rect(150.0, 150.0).unwrap()).unwrap();
+        let square = Profile::rect(40.0, 40.0).unwrap();
+        let o = NestOptions { max_sheets: 1, rotations: 1, resolution: Some(1.0), ..NestOptions::default() };
+        // A 205 sheet holds the ring alone; the square fits only in its hole.
+        let n = nest(&[&square, &ring], 205.0, 205.0, &o).unwrap();
+        let mut parts: Vec<u32> = n.placements.iter().map(|p| p.part).collect();
+        parts.sort();
+        assert_eq!(parts, [0, 1]);
+        assert!(n.unplaced.is_empty());
+        assert_eq!(n.placements[0].part, 1, "larger area first");
+        let (r, q) = (n.placements[0].transform, n.placements[1].transform);
+        assert!((q[2] - r[2]).abs() <= 55.0 + 1e-9 && (q[5] - r[5]).abs() <= 55.0 + 1e-9, "{r:?} {q:?}");
+        // Priority before area: the square first, and the ring no longer fits.
+        let first = nest(&[&square, &ring], 205.0, 205.0, &NestOptions { priorities: Some(vec![1, 0]), ..o.clone() }).unwrap();
+        assert_eq!((first.placements[0].part, first.unplaced.clone()), (0, vec![(1, 0)]));
+        assert!(message(nest(&[&square], 100.0, 100.0, &NestOptions { margin: 60.0, ..NestOptions::default() })).starts_with("nest: "));
+    }
+
+    const CUBE_TRIANGLES: [[u32; 3]; 12] =
+        [[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]];
+
+    fn cube_corners() -> Vec<[f64; 3]> {
+        let mut out = Vec::new();
+        for x in [0.0, 1.0] {
+            for y in [0.0, 1.0] {
+                for z in [0.0, 1.0] {
+                    out.push([x, y, z]);
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn mesh_silhouette_outlines_a_cube_and_an_open_sheet() {
+        if !kernel_present() {
+            return;
+        }
+        let corners = cube_corners();
+        let cube = TriangleMesh::new(&corners, &CUBE_TRIANGLES).unwrap();
+        // Along the long diagonal: the hexagon through the six corners off the diagonal.
+        let rings = cube.silhouette([1.0, 1.0, 1.0], true, None).unwrap();
+        assert_eq!(rings.len(), 1);
+        assert!(rings[0].closed);
+        let pts = &rings[0].points;
+        assert_eq!(pts.len(), 7);
+        assert_eq!(pts[0], pts[6]);
+        let mut got: Vec<[f64; 3]> = pts[..6].to_vec();
+        let mut want: Vec<[f64; 3]> = corners.iter().copied().filter(|c| *c != [0.0; 3] && *c != [1.0; 3]).collect();
+        let key = |p: &[f64; 3]| (p[0] as i32, p[1] as i32, p[2] as i32);
+        got.sort_by_key(key);
+        want.sort_by_key(key);
+        assert_eq!(got, want);
+        assert_eq!(&rings[0].curve.control_points().unwrap(), pts);
+        // Projected onto the plane through the origin square to the view: a regular hexagon of
+        // circumradius sqrt(2/3).
+        let flat = cube.silhouette([1.0, 1.0, 1.0], true, Some(([0.0; 3], [1.0, 1.0, 1.0]))).unwrap();
+        for p in &flat[0].points {
+            near(p[0] + p[1] + p[2], 0.0, 1e-12, "on the plane");
+            near((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt(), (2.0f64 / 3.0).sqrt(), 1e-12, "circumradius");
+        }
+        // From an eye above the top face: the top square (the sides lean away).
+        let top = cube.silhouette_from([0.5, 0.5, 10.0], true, None).unwrap();
+        assert_eq!(top.len(), 1);
+        assert!(top[0].points.iter().all(|p| p[2] == 1.0));
+        // An open sheet (one square, two triangles) seen face on: its rim, or nothing without it.
+        let sheet = TriangleMesh::new(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], &[[0, 1, 2], [0, 2, 3]]).unwrap();
+        let rim = sheet.silhouette([0.0, 0.0, -1.0], true, None).unwrap();
+        assert_eq!(rim.len(), 1);
+        assert!(rim[0].closed && rim[0].points.len() == 5);
+        assert!(sheet.silhouette([0.0, 0.0, -1.0], false, None).unwrap().is_empty());
+        let got = message(cube.silhouette([0.0; 3], true, None));
+        assert!(got.starts_with("mesh_silhouette: "), "{got}");
+        let got = message(cube.silhouette([1.0, 0.0, 0.0], true, Some(([0.0; 3], [0.0, 0.0, 1.0]))));
+        assert!(got.starts_with("mesh_silhouette: "), "{got}");
+    }
+}
+
+#[cfg(test)]
+mod weldment_tests {
+    use super::*;
+    use std::f64::consts::{FRAC_PI_4, PI};
+
+    fn kernel_present() -> bool {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library to build a weldment with");
+            return false;
+        }
+        true
+    }
+
+    /// EN 10219's hollow section area: the wall round the outside less the rounded corners
+    /// (outer radius 2t, inner t).
+    fn hollow(h: f64, b: f64, t: f64) -> f64 {
+        2.0 * t * (h + b - 2.0 * t) - (4.0 - PI) * ((2.0 * t).powi(2) - t * t)
+    }
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    fn close_rel(got: f64, want: f64, rel: f64) -> bool {
+        (got - want).abs() <= rel * want.abs()
+    }
+
+    fn near(got: f64, want: f64, abs: f64, what: &str) {
+        assert!((got - want).abs() <= abs, "{what}: {got} != {want}");
+    }
+
+    fn volume(s: &Solid) -> f64 {
+        s.mass(0.0).unwrap().volume
+    }
+
+    /// An 800 x 500 table top: four mitred SHS 40x40x3 rails and an RHS 40x20x2 stretcher
+    /// across the middle.
+    fn top_frame() -> Weldment {
+        let mut w = Weldment::new(None).unwrap();
+        let o = MemberOptions::default();
+        let rails = [
+            ([0.0, 0.0, 0.0], [800.0, 0.0, 0.0]),
+            ([800.0, 0.0, 0.0], [800.0, 500.0, 0.0]),
+            ([800.0, 500.0, 0.0], [0.0, 500.0, 0.0]),
+            ([0.0, 500.0, 0.0], [0.0, 0.0, 0.0]),
+        ];
+        assert_eq!(w.add(&Profile::section("SHS 40x40x3").unwrap(), &rails, &o).unwrap(), 0);
+        let stretcher = [([400.0, 0.0, 0.0], [400.0, 500.0, 0.0])];
+        assert_eq!(w.add(&Profile::section("RHS 40x20x2").unwrap(), &stretcher, &o).unwrap(), 4);
+        w
+    }
+
+    #[test]
+    fn weldment_the_section_table_draws_its_sections() {
+        if !kernel_present() {
+            return;
+        }
+        let names = section_names().unwrap();
+        assert!(names.len() > 40 && names.iter().any(|n| n == "SHS 40x40x3"), "{names:?}");
+        let s = section("shs40x40x3").unwrap();
+        assert_eq!((s.kind, s.h, s.b, s.t, s.r1), (SectionKind::SquareTube, 40.0, 40.0, 3.0, 6.0));
+        let area = Profile::section("SHS 40x40x3").unwrap().area_properties(None).unwrap().area;
+        assert!(close_rel(area, hollow(40.0, 40.0, 3.0), 1e-9), "{area}");
+        let custom = Profile::section_custom(SectionKind::SquareTube, 40.0, 40.0, 3.0, 0.0, 6.0, 3.0).unwrap();
+        assert!(close_rel(custom.area_properties(None).unwrap().area, area, 1e-9));
+        let got = message(section("SHS 1x1x1"));
+        assert!(got.starts_with("section_dimensions: "), "{got}");
+        let got = message(Profile::section("nothing"));
+        assert!(got.starts_with("section_profile: "), "{got}");
+        assert!("tube".parse::<SectionKind>().is_err() && "i_beam".parse::<SectionKind>().unwrap() == SectionKind::IBeam);
+    }
+
+    #[test]
+    fn weldment_a_table_top_frame_matches_a_hand_calculation() {
+        if !kernel_present() {
+            return;
+        }
+        let w = top_frame();
+        let m = w.members().unwrap();
+        assert_eq!((w.member_count(), m.len()), (5, 5));
+        // Mitred corners: each rail runs long point to long point, the span plus 2 x 20.
+        for (i, span) in [800.0, 500.0, 800.0, 500.0].into_iter().enumerate() {
+            near(m[i].length, span + 40.0, 1e-9, "rail length");
+            near(m[i].angles.0, FRAC_PI_4, 1e-12, "rail start angle");
+            near(m[i].angles.1, FRAC_PI_4, 1e-12, "rail end angle");
+            assert_eq!((m[i].rests_on, m[i].group), ((None, None), 0), "{i}");
+            // A mitred prism's volume is its section times its centre line.
+            let v = volume(&w.member(i as u32).unwrap());
+            assert!(close_rel(v, hollow(40.0, 40.0, 3.0) * span, 1e-7), "{i}: {v}");
+        }
+        // The stretcher stops on the long rails' inner faces, 20 in from each line.
+        let s = &m[4];
+        near(s.length, 460.0, 1e-9, "stretcher length");
+        assert_eq!((s.angles, s.rests_on, s.group), ((0.0, 0.0), (Some(0), Some(2)), 1));
+        assert_eq!((s.start, s.end), ([400.0, 0.0, 0.0], [400.0, 500.0, 0.0]));
+        let f = s.frame.raw();
+        for (k, want) in [0.0, 1.0, 0.0].into_iter().enumerate() {
+            near(f[9 + k], want, 1e-12, "z along the member");
+        }
+        for (k, want) in [0.0, 0.0, 1.0].into_iter().enumerate() {
+            near(f[6 + k], want, 1e-12, "y up");
+        }
+        let v = volume(&w.member(4).unwrap());
+        assert!(close_rel(v, hollow(40.0, 20.0, 2.0) * 460.0, 1e-7), "{v}");
+
+        // The cut list: two long rails, two short ones, the stretcher.
+        let solids = w.solids().unwrap();
+        let refs: Vec<&Solid> = solids.iter().collect();
+        let tags = ["rail", "rail", "rail", "rail", "stretcher"];
+        let cl = cut_list(&refs, Some(&tags), None).unwrap();
+        assert_eq!(cl.groups.len(), 3, "{cl:?}");
+        let by = |bodies: &[u32]| cl.groups.iter().find(|g| g.bodies == bodies).unwrap_or_else(|| panic!("no group {bodies:?}: {cl:?}"));
+        near(by(&[0, 2]).length, 840.0, 1e-6, "long rails");
+        near(by(&[0, 2]).angles.0, FRAC_PI_4, 1e-9, "long rails' low angle");
+        near(by(&[0, 2]).angles.1, FRAC_PI_4, 1e-9, "long rails' high angle");
+        near(by(&[1, 3]).length, 540.0, 1e-6, "short rails");
+        near(by(&[4]).length, 460.0, 1e-6, "stretcher");
+        near(by(&[4]).angles.0, 0.0, 1e-9, "stretcher's angle");
+        assert_eq!((by(&[4]).tag.as_str(), by(&[1, 3]).tag.as_str()), ("stretcher", "rail"));
+        let lines: Vec<&str> = cl.csv.lines().collect();
+        assert_eq!(lines[0], "item,quantity,tag,length,angle1,angle2,volume,bodies");
+        assert_eq!(lines.len(), 4, "{}", cl.csv);
+        assert!(message(cut_list(&refs, Some(&["a"]), None)).contains("tags"));
+
+        // Body matching: the far long rail is the near one turned half round.
+        assert!(solids[0].coincidence_transform(&solids[2], None).unwrap().is_some());
+        assert!(solids[0].coincidence_transform(&solids[1], None).unwrap().is_none());
+    }
+
+    #[test]
+    fn weldment_joints_caps_gussets_and_welds() {
+        if !kernel_present() {
+            return;
+        }
+        let mut w = top_frame();
+        // The stretcher's end weld on rail 0: round the RHS 40x20x2 outline (corner radius 4).
+        let straight = 2.0 * (40.0 - 8.0) + 2.0 * (20.0 - 8.0);
+        let (bead, length) = w.weld(0, 4, 3.0).unwrap();
+        assert!(close_rel(length, straight + 2.0 * PI * 4.0, 1e-9), "{length}");
+        assert!(close_rel(volume(&bead), 4.5 * (straight + 2.0 * PI * 5.0), 1e-6));
+        let got = message(w.weld(1, 4, 3.0));
+        assert!(got.starts_with("weldment_weld: "), "{got}");
+        // A gusset in the corner of rail 0 and the stretcher.
+        let g = w.gusset(0, 4, 100.0, 100.0, 4.0, 10.0, 0.0).unwrap();
+        assert!(close_rel(volume(&g), (100.0 * 100.0 / 2.0 - 10.0 * 10.0 / 2.0) * 4.0, 1e-9));
+        // Butt the first corner: rail 0 runs through to rail 3's far face, rail 3 stops on it.
+        w.trim(0, 3, WeldTrim::Butt).unwrap();
+        let m = w.members().unwrap();
+        near(m[0].length, 840.0, 1e-9, "butted rail 0");
+        assert_eq!((m[0].angles.0, m[3].rests_on.1), (0.0, Some(0)));
+        near(m[3].length, 500.0, 1e-9, "butted rail 3");
+        // A square end takes an end cap; a mitred one does not.
+        w.trim(1, 2, WeldTrim::Square).unwrap();
+        let cap = w.end_cap(1, 1, 5.0, 0.0, false).unwrap();
+        assert!(close_rel(volume(&cap), 5.0 * (40.0 * 40.0 - (4.0 - PI) * 36.0), 1e-7));
+        assert!(message(w.end_cap(2, 1, 5.0, 0.0, false)).starts_with("weldment_end_cap: "));
+        assert!(message(w.trim(0, 0, WeldTrim::Butt)).starts_with("weldment_trim: "));
+        assert!("weld".parse::<WeldTrim>().is_err());
+        assert!(message(w.member(9)).starts_with("weldment_member: "));
+        let flat = [([0.0; 3], [0.0; 3])];
+        let got = message(w.add(&Profile::section("SHS 20x20x2").unwrap(), &flat, &MemberOptions::default()));
+        assert!(got.starts_with("weldment_add: "), "{got}");
+    }
+
+    #[test]
+    fn weldment_a_weld_bead_runs_along_a_concave_edge() {
+        if !kernel_present() {
+            return;
+        }
+        let plate = Solid::extrude(&Profile::rect(100.0, 100.0).unwrap(), &Frame::xy([0.0; 3]), 10.0).unwrap();
+        let top = Frame::xy([0.0, 0.0, 10.0]);
+        let block = Solid::extrude(&Profile::rect(20.0, 20.0).unwrap(), &top, 20.0).unwrap();
+        let body = plate.join(&block, DEFAULT_TOLERANCE).unwrap();
+        let edges = body.edges().concave().all().unwrap();
+        assert_eq!(edges.len(), 4, "{edges:?}");
+        let found = body.weld_bead(edges[0], 4.0).ok();
+        let (bead, length) = found.expect("a concave edge takes a bead");
+        assert!(close_rel(length, 20.0, 1e-9), "{length}");
+        assert!(close_rel(volume(&bead), 8.0 * 20.0, 1e-6));
+        assert!(message(Solid::cuboid(10.0, 10.0, 10.0).unwrap().weld_bead(0, 1.0)).starts_with("weld_bead: "));
+    }
+}
+
+// ---- Mechanisms plus: joint inference, exploded views ----
+
+/// An exploded view step's kind ([`Assembly::explode_step`]); `"translate"`, `"rotate"` and
+/// `"radial"` parse to the three.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ExplodeKind {
+    /// Move the components `amount` along the direction.
+    #[default]
+    Translate,
+    /// Turn the components `amount` radians about the direction through the pivot.
+    Rotate,
+    /// Move each part `amount` straight away from the axis (the direction through the pivot).
+    Radial,
+}
+
+impl ExplodeKind {
+    fn code(self) -> u32 {
+        match self {
+            ExplodeKind::Translate => sys::CADACLYSM_BLACKSMITH_EXPLODE_TRANSLATE,
+            ExplodeKind::Rotate => sys::CADACLYSM_BLACKSMITH_EXPLODE_ROTATE,
+            ExplodeKind::Radial => sys::CADACLYSM_BLACKSMITH_EXPLODE_RADIAL,
+        }
+    }
+
+    /// Its name, as it parses.
+    pub fn name(self) -> &'static str {
+        match self {
+            ExplodeKind::Translate => "translate",
+            ExplodeKind::Rotate => "rotate",
+            ExplodeKind::Radial => "radial",
+        }
+    }
+}
+
+impl std::str::FromStr for ExplodeKind {
+    type Err = Error;
+
+    fn from_str(s: &str) -> Result<ExplodeKind> {
+        match s {
+            "translate" => Ok(ExplodeKind::Translate),
+            "rotate" => Ok(ExplodeKind::Rotate),
+            "radial" => Ok(ExplodeKind::Radial),
+            other => Err(Error::new(format!("explode_step: '{other}' is not an explode kind (translate, rotate, radial)"))),
+        }
+    }
+}
+
+/// What [`infer_joints`] keeps candidates to on one solid: those resting on face `Face(i)`, or
+/// on edge-table edge `Edge(i)`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum JointPick {
+    /// A face index.
+    Face(u32),
+    /// An edge-table index.
+    Edge(u32),
+}
+
+/// A joint [`infer_joints`] proposes: its `kind` (a name [`Assembly::pair`] takes), the
+/// contact `frame` (in the coordinates the two frames placed the solids in; the pair's rest
+/// values zero), its `score` in (0, 1] (higher is likelier), a one-line `reason`, and the faces
+/// and edge-table edges of each solid it rests on (`None`: none). Apply one with
+/// [`Assembly::pair_candidate`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct JointCandidate {
+    pub kind: String,
+    pub frame: Frame,
+    pub score: f64,
+    pub reason: String,
+    pub face_a: Option<u32>,
+    pub face_b: Option<u32>,
+    pub edge_a: Option<u32>,
+    pub edge_b: Option<u32>,
+}
+
+/// A pick as the C ABI takes it: the index (-1 the whole body) and whether it is an edge.
+fn pick_arg(pick: Option<JointPick>, what: &str) -> Result<(i32, bool)> {
+    let (index, edge) = match pick {
+        None => return Ok((-1, false)),
+        Some(JointPick::Face(i)) => (i, false),
+        Some(JointPick::Edge(i)) => (i, true),
+    };
+    let index = i32::try_from(index).map_err(|_| Error::new(format!("infer_joints: {what} {index} is past the last")))?;
+    Ok((index, edge))
+}
+
+/// The joints `a` and `b` suggest, best first, each solid placed by its frame (`None`: where
+/// it is) -- concentric cylinders or circular edges that fit (radii within 10%) give
+/// `revolute` and `cylindrical` (revolute first when a shoulder stops the slide), a pin between
+/// two facing walls `pin_slot`, matching spheres `spherical`, coplanar faces facing each other
+/// `planar`. `pick_a` / `pick_b` keep those resting on one face or edge-table edge of that
+/// solid. An empty list where nothing fits. `tolerance` `None`: the inputs' effective
+/// tolerance. Refused (`infer_joints: ...`) for a pick past the last face or edge.
+pub fn infer_joints(
+    a: &Solid,
+    b: &Solid,
+    frame_a: Option<&Frame>,
+    frame_b: Option<&Frame>,
+    pick_a: Option<JointPick>,
+    pick_b: Option<JointPick>,
+    tolerance: Option<f64>,
+) -> Result<Vec<JointCandidate>> {
+    let api = api()?;
+    let (pa, ea) = pick_arg(pick_a, "pick_a")?;
+    let (pb, eb) = pick_arg(pick_b, "pick_b")?;
+    let fa = frame_a.map_or(ptr::null(), |f| f.v.as_ptr());
+    let fb = frame_b.map_or(ptr::null(), |f| f.v.as_ptr());
+    let list = unsafe { (api.cadaclysm_blacksmith_infer_joints)(a.raw(), fa, pa, ea, b.raw(), fb, pb, eb, tol_arg(tolerance)) };
+    if list.is_null() {
+        return Err(fail(api, "infer_joints"));
+    }
+    let l = list as *const sys::CadaclysmBlacksmithJointCandidates;
+    let read = || -> Result<Vec<JointCandidate>> {
+        let some = |v: i32| u32::try_from(v).ok();
+        (0..unsafe { (api.cadaclysm_blacksmith_joint_candidates_count)(l) })
+            .map(|i| {
+                let mut raw = sys::CadaclysmBlacksmithJointCandidate::default();
+                if !unsafe { (api.cadaclysm_blacksmith_joint_candidate)(l, i, &mut raw) } {
+                    return Err(fail(api, "joint_candidate"));
+                }
+                let kind = owned_text(api, unsafe { (api.cadaclysm_blacksmith_joint_candidate_kind)(l, i) }, "joint_candidate_kind")?;
+                let reason = owned_text(api, unsafe { (api.cadaclysm_blacksmith_joint_candidate_reason)(l, i) }, "joint_candidate_reason")?;
+                Ok(JointCandidate {
+                    kind,
+                    frame: Frame::of(raw.frame)?,
+                    score: raw.score,
+                    reason,
+                    face_a: some(raw.face_a),
+                    face_b: some(raw.face_b),
+                    edge_a: some(raw.edge_a),
+                    edge_b: some(raw.edge_b),
+                })
+            })
+            .collect()
+    };
+    let out = read();
+    unsafe { (api.cadaclysm_blacksmith_joint_candidates_free)(list) };
+    out
+}
+
+impl Assembly {
+    /// Gives joint `joint` the pair `candidate` (from [`infer_joints`]) proposes: its kind at
+    /// its frame, the parts where they stand; `ranges` as [`PairOptions::ranges`]. Every
+    /// refusal of [`pair`](Self::pair).
+    pub fn pair_candidate(&self, joint: &str, candidate: &JointCandidate, ranges: Option<&[(Option<f64>, Option<f64>)]>) -> Result<()> {
+        let options = PairOptions { ranges: ranges.map(<[_]>::to_vec), ..PairOptions::default() };
+        self.pair(joint, &candidate.kind, &candidate.frame, &options)
+    }
+
+    /// Appends a step to the exploded view `explode` (its first step makes it) and returns the
+    /// step's index. `components` are placement paths as [`parts`](Self::parts) spells them (a
+    /// part, or a sub-assembly's path for every part under it). `Translate` moves them `amount`
+    /// along `direction`; `Rotate` turns them `amount` radians about `direction` through
+    /// `pivot`; `Radial` moves each part `amount` straight away from the axis `direction`
+    /// through `pivot`. A rotate's pivot is in assembled coordinates and rides the part's
+    /// earlier moves. Refused (`explode_step: ...`), the assembly unchanged.
+    pub fn explode_step(&self, explode: &str, components: &[&str], kind: ExplodeKind, direction: [f64; 3], amount: f64, pivot: Option<[f64; 3]>) -> Result<u32> {
+        let name = c_text("explode_step: the explode", explode)?;
+        let owned: Vec<CString> = components.iter().map(|c| c_text("explode_step: a component", c)).collect::<Result<_>>()?;
+        let ptrs: Vec<*const c_char> = owned.iter().map(|s| s.as_ptr()).collect();
+        let step = unsafe {
+            (self.api.cadaclysm_blacksmith_assembly_explode_step)(
+                self.raw(),
+                name.as_ptr(),
+                if ptrs.is_empty() { ptr::null() } else { ptrs.as_ptr() },
+                ptrs.len(),
+                kind.code(),
+                direction.as_ptr(),
+                opt_ptr(&pivot),
+                amount,
+            )
+        };
+        if step < 0 {
+            return Err(fail(self.api, "assembly_explode_step"));
+        }
+        Ok(step as u32)
+    }
+
+    /// How many steps the exploded view `explode` has. Refused for an unknown one.
+    pub fn explode_step_count(&self, explode: &str) -> Result<u32> {
+        let name = c_text("explode_step_count: the explode", explode)?;
+        match unsafe { (self.api.cadaclysm_blacksmith_assembly_explode_step_count)(self.raw(), name.as_ptr()) } {
+            0 => Err(fail(self.api, "assembly_explode_step_count")),
+            n => Ok(n),
+        }
+    }
+
+    /// Every solid's world placement at `t` of the exploded view `explode`, one frame a part
+    /// in [`parts`](Self::parts) order: step `k` (from 0) runs over `[k, k+1]`, linearly in
+    /// distance and angle; 0 is assembled, [`explode_step_count`](Self::explode_step_count)
+    /// fully exploded. Refused for an unknown explode or a `t` outside `[0, steps]`.
+    pub fn exploded_placements(&self, explode: &str, t: f64) -> Result<Vec<Frame>> {
+        let name = c_text("exploded_placements: the explode", explode)?;
+        let count = unsafe { (self.api.cadaclysm_blacksmith_assembly_part_count)(self.raw()) } as usize;
+        let mut flat = vec![0.0f64; 12 * count];
+        if !unsafe { (self.api.cadaclysm_blacksmith_assembly_exploded_placements)(self.raw(), name.as_ptr(), t, flat.as_mut_ptr(), flat.len()) } {
+            return Err(fail(self.api, "assembly_exploded_placements"));
+        }
+        flat.chunks_exact(12).map(|c| Frame::of(c.try_into().expect("12 numbers a part"))).collect()
+    }
+
+    /// Solid `part`'s explode line ([`parts`](Self::parts) index): its reference point (the
+    /// centre of its placed bounds) from assembled to fully exploded, a point at each end of
+    /// every step that moves it, turns sampled every 5 degrees or finer; one point if nothing
+    /// moves it. Refused for an unknown explode or a part past the last.
+    pub fn explode_trail(&self, explode: &str, part: u32) -> Result<Vec<[f64; 3]>> {
+        let name = c_text("explode_trail: the explode", explode)?;
+        let n = unsafe { (self.api.cadaclysm_blacksmith_assembly_explode_trail)(self.raw(), name.as_ptr(), part, ptr::null_mut(), 0) };
+        if n == 0 {
+            return Err(fail(self.api, "assembly_explode_trail"));
+        }
+        let mut out = vec![0.0f64; 3 * n];
+        if unsafe { (self.api.cadaclysm_blacksmith_assembly_explode_trail)(self.raw(), name.as_ptr(), part, out.as_mut_ptr(), out.len()) } != n {
+            return Err(fail(self.api, "assembly_explode_trail"));
+        }
+        Ok(out.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect())
+    }
+
+    /// [`explode_trail`](Self::explode_trail) for every solid, in [`parts`](Self::parts) order.
+    pub fn explode_trails(&self, explode: &str) -> Result<Vec<Vec<[f64; 3]>>> {
+        let count = unsafe { (self.api.cadaclysm_blacksmith_assembly_part_count)(self.raw()) };
+        (0..count).map(|i| self.explode_trail(explode, i)).collect()
+    }
+
+    /// The exploded view `explode` as an [`Animation`]: one target per part a step moves,
+    /// named by its [`parts`](Self::parts) path; a linear translate track per moving step and a
+    /// linear rotate track per turning step, step `k` over `[k, k+1] * seconds_per_step`
+    /// (Python's default is 1). Played on a View with each target bound to its part, it
+    /// explodes; seeked back, it collapses. Refused for an unknown explode or a
+    /// `seconds_per_step` not positive and finite.
+    pub fn explode_animation(&self, explode: &str, seconds_per_step: f64) -> Result<Animation> {
+        let name = c_text("explode_animation: the explode", explode)?;
+        let raw = unsafe { (self.api.cadaclysm_blacksmith_assembly_explode_animation)(self.raw(), name.as_ptr(), seconds_per_step) };
+        Animation::wrap(self.api, raw, "assembly_explode_animation")
+    }
+}
+
+#[cfg(test)]
+mod mechanisms_plus_tests {
+    use super::*;
+    use std::f64::consts::FRAC_PI_2;
+
+    fn kernel_present() -> bool {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library to build an assembly with");
+            return false;
+        }
+        true
+    }
+
+    fn message<T: fmt::Debug>(r: Result<T>) -> String {
+        r.expect_err("expected a refusal").message().to_string()
+    }
+
+    fn at(x: f64, y: f64, z: f64) -> Frame {
+        Frame::xy([x, y, z])
+    }
+
+    fn near_all(got: &[f64], want: &[f64], abs: f64, what: &str) {
+        assert_eq!(got.len(), want.len(), "{what}: {got:?} != {want:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() <= abs, "{what}: {got:?} != {want:?}");
+        }
+    }
+
+    /// A pin-slot row is [slide, angle]: the moving cube slid 5 then turned 90 degrees poses;
+    /// a slide of 11 is outside its range.
+    #[test]
+    fn mechanisms_plus_a_pin_slot_pair_slides_along_x_then_turns_about_z() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(1.0, 1.0, 1.0).unwrap();
+        let a = Assembly::new("arm").unwrap();
+        a.place_solid(&cube, &at(0.0, 0.0, 0.0), Some("g")).unwrap();
+        a.place_solid(&cube, &at(2.0, 0.0, 0.0), Some("m")).unwrap();
+        a.link("ground", &["g"]).unwrap();
+        a.link("moving", &["m"]).unwrap();
+        a.joint("j", "ground", "moving").unwrap();
+        let options = PairOptions { ranges: Some(vec![(Some(-10.0), Some(10.0)), (None, None)]), ..PairOptions::default() };
+        a.pair("j", "pin_slot", &at(0.0, 0.0, 0.0), &options).unwrap();
+        a.pose(&[("j", &[5.0, FRAC_PI_2])], None, None).unwrap();
+        assert_eq!(message(a.pose(&[("j", &[11.0, 0.0])], None, None)), "posed: value 0 of joint 'j' is 11, outside its range");
+    }
+
+    /// A 5 mm shaft through a 5 mm hole in a 10 mm plate, the shaft placed 10 below: six
+    /// candidates, the best concentric cylinders at z 5, applied as given.
+    #[test]
+    fn mechanisms_plus_a_shaft_in_a_plate_infers_a_cylindrical_joint_and_applies_it() {
+        if !kernel_present() {
+            return;
+        }
+        let plate = Solid::cuboid(40.0, 40.0, 10.0).unwrap().translate(0.0, 0.0, 5.0).unwrap();
+        let holed = plate.cut(&Solid::cylinder(5.0, 30.0).unwrap().translate(0.0, 0.0, -10.0).unwrap(), DEFAULT_TOLERANCE).unwrap();
+        let shaft = Solid::cylinder(5.0, 30.0).unwrap();
+        let below = at(0.0, 0.0, -10.0);
+        let found = infer_joints(&shaft, &holed, Some(&below), None, None, None, None).unwrap();
+        let kinds: Vec<(&str, f64)> = found.iter().map(|c| (c.kind.as_str(), c.score)).collect();
+        assert_eq!(
+            kinds,
+            [("cylindrical", 0.9), ("revolute", 0.9), ("revolute", 0.9), ("revolute", 0.8), ("cylindrical", 0.7), ("cylindrical", 0.7)]
+        );
+        let zs: Vec<f64> = found.iter().map(|c| c.frame.raw()[2]).collect();
+        near_all(&zs, &[5.0, 0.0, 10.0, 5.0, 0.0, 10.0], 1e-9, "origin z");
+        for i in [1, 2, 4, 5] {
+            assert!(found[i].edge_b.is_some() && found[i].face_b.is_none(), "{i}: {:?}", found[i]);
+        }
+        assert!(found[3].reason.ends_with("held from sliding"), "{}", found[3].reason);
+        let best = &found[0];
+        assert!(best.reason.starts_with("concentric cylinders"), "{}", best.reason);
+        let f = best.frame.raw();
+        near_all(&f[..3], &[0.0, 0.0, 5.0], 1e-9, "best origin");
+        assert!((f[11].abs() - 1.0).abs() <= 1e-12, "{f:?}");
+        assert!(best.face_a.is_some() && best.face_b.is_some() && best.edge_a.is_none() && best.edge_b.is_none(), "{best:?}");
+        // Picked to the shaft's side, the same list; to the hole's wall, only the two cylinder ones.
+        let pick_a = Some(JointPick::Face(best.face_a.unwrap()));
+        assert_eq!(infer_joints(&shaft, &holed, Some(&below), None, pick_a, None, None).unwrap(), found);
+        let pick_b = Some(JointPick::Face(best.face_b.unwrap()));
+        let walls = infer_joints(&shaft, &holed, Some(&below), None, None, pick_b, None).unwrap();
+        assert_eq!(walls.iter().map(|c| c.kind.as_str()).collect::<Vec<_>>(), ["cylindrical", "revolute"]);
+        let rig = Assembly::new("rig").unwrap();
+        rig.place_solid(&holed, &at(0.0, 0.0, 0.0), Some("plate")).unwrap();
+        rig.place_solid(&shaft, &below, Some("shaft")).unwrap();
+        rig.link("ground", &["plate"]).unwrap();
+        rig.link("moving", &["shaft"]).unwrap();
+        rig.joint("j", "ground", "moving").unwrap();
+        rig.pair_candidate("j", best, None).unwrap();
+        rig.pose(&[("j", &[3.0, 0.0])], None, None).unwrap();
+        assert_eq!(
+            message(infer_joints(&shaft, &holed, None, None, Some(JointPick::Face(50)), None, None)),
+            "infer_joints: face 50 of 3 on a"
+        );
+    }
+
+    /// The lid lifted 10 then turned 90 degrees about z through (-1, 0, 3); a radial step
+    /// moves a part at x 6 four further out.
+    #[test]
+    fn mechanisms_plus_an_explode_lifts_then_turns_the_lid_and_plays_as_an_animation() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let a = Assembly::new("box").unwrap();
+        a.place_solid(&cube, &at(0.0, 0.0, 0.0), Some("base")).unwrap();
+        a.place_solid(&cube, &at(0.0, 0.0, 2.0), Some("lid")).unwrap();
+        assert_eq!(a.explode_step("e", &["lid"], ExplodeKind::Translate, [0.0, 0.0, 1.0], 10.0, None).unwrap(), 0);
+        assert_eq!(a.explode_step("e", &["lid"], ExplodeKind::Rotate, [0.0, 0.0, 1.0], FRAC_PI_2, Some([-1.0, 0.0, 3.0])).unwrap(), 1);
+        assert_eq!(a.explode_step_count("e").unwrap(), 2);
+        near_all(&a.exploded_placements("e", 0.5).unwrap()[1].raw()[..3], &[0.0, 0.0, 7.0], 1e-12, "half way");
+        let end = a.exploded_placements("e", 2.0).unwrap();
+        assert_eq!(end[0].raw(), at(0.0, 0.0, 0.0).raw());
+        near_all(&end[1].raw(), &[-1.0, 1.0, 12.0, 0.0, 1.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0], 1e-12, "exploded lid");
+        let trails = a.explode_trails("e").unwrap();
+        assert_eq!((trails[0].len(), trails[1].len()), (1, 20));
+        near_all(&trails[1][0], &[0.0, 0.0, 2.0], 1e-12, "trail start");
+        near_all(&trails[1][1], &[0.0, 0.0, 12.0], 1e-12, "trail lifted");
+        near_all(&trails[1][19], &[-1.0, 1.0, 12.0], 1e-12, "trail end");
+        let anim = a.explode_animation("e", 2.0).unwrap();
+        assert_eq!((anim.targets().unwrap(), anim.len()), (vec!["lid".to_string()], 2));
+        let m = anim.placement_at("lid", 4.0).unwrap();
+        let carried: Vec<f64> = (0..3).map(|i| m[8 + i] * 2.0 + m[12 + i]).collect();
+        near_all(&carried, &[-1.0, 1.0, 12.0], 1e-12, "animated lid");
+        a.place_solid(&cube, &at(6.0, 0.0, 0.0), Some("side")).unwrap();
+        a.explode_step("r", &["base", "side"], ExplodeKind::Radial, [0.0, 0.0, 1.0], 4.0, Some([0.0; 3])).unwrap();
+        let radial = a.exploded_placements("r", 1.0).unwrap();
+        near_all(&radial[0].raw()[..3], &[0.0, 0.0, 0.0], 1e-12, "base stays");
+        near_all(&radial[2].raw()[..3], &[10.0, 0.0, 0.0], 1e-12, "side moves out");
+        assert_eq!("radial".parse::<ExplodeKind>().unwrap(), ExplodeKind::Radial);
+        assert!("spin".parse::<ExplodeKind>().is_err());
+    }
+
+    #[test]
+    fn mechanisms_plus_explodes_refuse_in_their_own_words() {
+        if !kernel_present() {
+            return;
+        }
+        let a = Assembly::new("box").unwrap();
+        a.place_solid(&Solid::cuboid(2.0, 2.0, 2.0).unwrap(), &at(0.0, 0.0, 0.0), Some("lid")).unwrap();
+        assert_eq!(
+            message(a.explode_step("e", &["lid"], ExplodeKind::Radial, [0.0, 0.0, 1.0], 1.0, None)),
+            "explode_step: a radial step needs a pivot"
+        );
+        assert_eq!(message(a.explode_step_count("e")), "explode_step_count: assembly 'box' has no explode named 'e'");
+        a.explode_step("e", &["lid"], ExplodeKind::Translate, [0.0, 0.0, 1.0], 1.0, None).unwrap();
+        assert_eq!(message(a.exploded_placements("e", 1.5)), "exploded_placements: t is 1.5, outside [0, 1]");
+        assert_eq!(message(a.explode_animation("e", 0.0)), "explode_animation: seconds_per_step must be positive and finite");
+    }
 }
 
 #[cfg(test)]
@@ -19663,6 +31934,16 @@ mod polygon_set_tests {
         assert_eq!(back.len(), 1);
         assert!((PolygonSet::from_profile(&back[0], Some(1e-3)).unwrap().area().unwrap() - s.area().unwrap()).abs() < 1e-9);
         assert!(PolygonSet::new().unwrap().to_profiles().unwrap().is_empty());
+        // A stadium (a polyline buffered with round ends) has its arcs found again: one cylinder
+        // face per end instead of a wall a side. 0 is straight sides, a negative tolerance is refused.
+        let stadium = PolygonSet::buffer_polyline(&[[0.0, 0.0], [10.0, 0.0]], 0.5, 8, PolygonJoin::Round, 5.0, PolygonCap::Round).unwrap();
+        let xy = Frame::xy([0.0; 3]);
+        let faces = |profiles: Vec<Profile>| Solid::extrude(&profiles[0], &xy, 1.0).unwrap().face_count().unwrap();
+        let (straight, arcs) = (faces(stadium.to_profiles().unwrap()), faces(stadium.to_profiles_arcs(1e-6).unwrap()));
+        assert_eq!(arcs, 6);
+        assert!(arcs < straight, "{arcs} faces with arcs, {straight} straight");
+        assert_eq!(faces(stadium.to_profiles_arcs(0.0).unwrap()), straight);
+        assert!(stadium.to_profiles_arcs(-1.0).unwrap_err().to_string().contains("polygon_set_profiles_arcs: "));
         assert!(PolygonSet::from_profile(&washer, Some(-1.0)).unwrap_err().to_string().contains("profile_polygon_set: tolerance"));
     }
 
@@ -19691,8 +31972,411 @@ mod polygon_set_tests {
 }
 
 #[cfg(test)]
+mod surface_continuity_tests {
+    use super::*;
+    use std::f64::consts::PI;
+
+    fn present() -> bool {
+        if api().is_err() {
+            eprintln!("skipped: no kernel library");
+            return false;
+        }
+        true
+    }
+
+    fn face_of_kind(solid: &Solid, kind: &str) -> u32 {
+        (0..solid.face_count().unwrap()).find(|&f| solid.face_kind(f).unwrap() == kind).expect("a face of that kind")
+    }
+
+    fn line(a: [f64; 3], b: [f64; 3]) -> NurbsCurve {
+        NurbsCurve::new(&[a, b], 1, None, None).unwrap()
+    }
+
+    fn arc(r: f64, z: f64, sweep: f64) -> NurbsCurve {
+        let pts: Vec<[f64; 3]> = (0..25).map(|i| sweep * i as f64 / 24.0).map(|a| [r * a.cos(), r * a.sin(), z]).collect();
+        NurbsCurve::through(&pts, 3, false, None, None).unwrap()
+    }
+
+    #[test]
+    fn a_guided_patch_passes_through_a_point_and_a_curve() {
+        if !present() {
+            return;
+        }
+        let corners: Vec<[f64; 3]> =
+            (0..5).map(|k| 2.0 * PI * k as f64 / 5.0 + 0.1 * (3.0 * k as f64).sin()).map(|a| [a.cos(), a.sin(), 0.0]).collect();
+        let out = |p: [f64; 3]| [1.6 * p[0], 1.6 * p[1], 0.0];
+        let strips: Vec<Solid> = (0..5)
+            .map(|i| {
+                let (p, q) = (corners[i], corners[(i + 1) % 5]);
+                let (a, b) = (line(p, q), line(out(p), out(q)));
+                Solid::loft_curves(&[&a, &b], 1, false, false).unwrap()
+            })
+            .collect();
+        let boundaries: Vec<PatchBoundary<'_>> = strips.iter().map(|s| PatchBoundary::side(s, SheetSide::V0).level(1)).collect();
+        let top = [0.0, 0.0, 0.2];
+        let fill = Solid::n_sided_patch_guided(&boundaries, &[], &[top], 1.0, Some(1e-6)).unwrap();
+        let r = *fill.patch_report().unwrap();
+        assert_eq!(r.faces, 5);
+        assert!(r.guides < 1e-3 && r.boundary.angle < 0.1f64.to_radians(), "{r:?}");
+        let best = (0..5).map(|f| fill.points_deviation(f, &[top], Some(1e-3)).unwrap().max).fold(f64::INFINITY, f64::min);
+        assert!(best < 1e-3, "{best}");
+        let guide = NurbsCurve::through(&[[-0.5, -0.1, 0.05], [0.0, 0.0, 0.2], [0.5, 0.1, 0.05]], 2, false, None, None).unwrap();
+        let fill2 = Solid::n_sided_patch_guided(&boundaries, &[&guide], &[], 1.0, Some(1e-6)).unwrap();
+        assert!(fill2.patch_report().unwrap().guides < 1e-3, "{:?}", fill2.patch_report());
+        // No guides: the plain patch, its report's `guides` 0.
+        assert_eq!(Solid::n_sided_patch_guided(&boundaries, &[], &[], 1.0, Some(1e-6)).unwrap().patch_report().unwrap().guides, 0.0);
+        assert_eq!(Solid::n_sided_patch(&boundaries, 1.0, Some(1e-6)).unwrap().patch_report().unwrap().guides, 0.0);
+        let refused = Solid::n_sided_patch_guided(&boundaries, &[], &[[f64::NAN, 0.0, 0.0]], 1.0, Some(1e-6)).unwrap_err();
+        assert!(refused.message().starts_with("n_sided_patch_guided: "), "{}", refused.message());
+    }
+
+    #[test]
+    fn a_loft_matched_to_a_sphere_meets_it_at_g2() {
+        if !present() {
+            return;
+        }
+        let ball = Solid::sphere(50.0).unwrap();
+        let face = face_of_kind(&ball, "sphere");
+        let (lat, sweep) = (30f64.to_radians(), 120f64.to_radians());
+        let sections = [arc(50.0 * lat.cos(), 50.0 * lat.sin(), sweep), arc(28.0, 62.0, sweep), arc(16.0, 85.0, sweep)];
+        let refs: Vec<&NurbsCurve> = sections.iter().collect();
+        for level in [1, 2] {
+            let sheet = Solid::loft_matched(&refs, Some(FaceMatch::new(&ball, face).level(level)), None, 3).unwrap();
+            let report = sheet.match_report().unwrap();
+            let (start, end) = (report[0], report[1]);
+            assert!(start.gap < 0.01 && start.angle < 0.1f64.to_radians(), "{start:?}");
+            if level == 2 {
+                assert!(start.curvature < 0.1 / 50.0, "{start:?}");
+            }
+            assert!(end.samples == 0 && end.gap == 0.0, "{end:?}");
+        }
+        let free = Solid::loft_matched(&refs, None, None, 3).unwrap();
+        assert!(free.match_report().unwrap().iter().all(|c| c.samples == 0));
+        let refused = Solid::loft_matched(&refs, Some(FaceMatch::new(&ball, 99)), None, 3).unwrap_err();
+        assert!(refused.message().starts_with("loft_matched: "), "{}", refused.message());
+    }
+
+    #[test]
+    fn a_network_matched_to_a_cylinder_meets_it() {
+        if !present() {
+            return;
+        }
+        let r = 40.0f64;
+        let can = Solid::cylinder(r, 100.0).unwrap();
+        let face = face_of_kind(&can, "cylinder");
+        let x = |y: f64| (r * r - y * y).sqrt();
+        let heights = [10.0, 50.0, 90.0];
+        let v_curves: Vec<NurbsCurve> = heights
+            .iter()
+            .map(|&h| {
+                let pts: Vec<[f64; 3]> = (0..9).map(|i| 25.0 * i as f64 / 8.0).map(|y| [x(y), y, h]).collect();
+                NurbsCurve::through(&pts, 3, false, None, None).unwrap()
+            })
+            .collect();
+        let u_curves: Vec<NurbsCurve> = [0.0, 12.5, 25.0]
+            .iter()
+            .map(|&y| {
+                let pts: Vec<[f64; 3]> = heights.iter().map(|&h| [x(y), y, h]).collect();
+                NurbsCurve::through(&pts, 2, false, None, None).unwrap()
+            })
+            .collect();
+        let (u, v): (Vec<&NurbsCurve>, Vec<&NurbsCurve>) = (u_curves.iter().collect(), v_curves.iter().collect());
+        let sheet = Solid::network_surface_matched(&u, &v, &[Some(FaceMatch::new(&can, face).level(2))], Some(1e-6)).unwrap();
+        let report = sheet.match_report().unwrap();
+        assert_eq!(report.len(), 4);
+        let side = report[0];
+        assert!(side.gap < 0.01 && side.angle < 0.1f64.to_radians() && side.curvature < 0.1 / r, "{side:?}");
+        assert!(report[1..].iter().all(|c| c.samples == 0));
+        assert!(sheet.sheet_error().unwrap() < 0.01, "{:?}", sheet.sheet_error());
+        let five = [None, None, None, None, None];
+        assert!(Solid::network_surface_matched(&u, &v, &five, Some(1e-6)).unwrap_err().message().contains("at most four"));
+    }
+
+    #[test]
+    fn face_curvature_is_exact_on_a_torus_and_a_cylinder() {
+        if !present() {
+            return;
+        }
+        let (big, small) = (40.0, 10.0);
+        let ring = Solid::torus(big, small).unwrap();
+        let face = face_of_kind(&ring, "torus");
+        let outer = ring.face_curvature_at(face, [60.0, 0.0, 0.0]).unwrap();
+        assert!((outer.max - 1.0 / small).abs() < 1e-9 && (outer.min - 1.0 / (big + small)).abs() < 1e-9, "{outer:?}");
+        assert!((outer.gaussian - 1.0 / 500.0).abs() < 1e-12 && (outer.normal[0] - 1.0).abs() < 1e-9, "{outer:?}");
+        let m = ring.face_curvature_map(face, 48).unwrap();
+        assert!(m.samples > 1000, "{m:?}");
+        assert!((m.max.min - 1.0 / small).abs() < 1e-9 && (m.max.max - 1.0 / small).abs() < 1e-9 && (m.radius - small).abs() < 1e-9, "{m:?}");
+        assert!(m.gaussian.min < 0.0 && 0.0 < m.gaussian.max, "{m:?}");
+        assert!(ring.face_curvature_at(99, [0.0; 3]).unwrap_err().message().starts_with("face_curvature_at: "));
+
+        let can = Solid::cylinder(10.0, 30.0).unwrap();
+        let wall = face_of_kind(&can, "cylinder");
+        let k = can.face_curvature_at(wall, [20.0, 0.0, 12.0]).unwrap();
+        assert!((k.max - 0.1).abs() < 1e-9 && k.min.abs() < 1e-9 && (k.mean - 0.05).abs() < 1e-9 && (k.point[0] - 10.0).abs() < 1e-9, "{k:?}");
+        let m = can.face_curvature_map(wall, 0).unwrap();
+        assert!((m.max.min - 0.1).abs() < 1e-9 && (m.max.max - 0.1).abs() < 1e-9 && (m.radius - 10.0).abs() < 1e-9, "{m:?}");
+    }
+
+    #[test]
+    fn face_slope_deviation_and_tangent_plane_on_a_cylinder() {
+        if !present() {
+            return;
+        }
+        let r = 10.0;
+        let can = Solid::cylinder(r, 30.0).unwrap();
+        let wall = face_of_kind(&can, "cylinder");
+        let s = can.face_slope(wall, [0.0, 0.0, 1.0], 8).unwrap();
+        assert!((s.angle.min - PI / 2.0).abs() < 1e-9 && (s.angle.max - PI / 2.0).abs() < 1e-9 && s.samples > 0, "{s:?}");
+        let d = can.points_deviation(wall, &[[r + 0.5, 0.0, 5.0], [0.0, r - 0.5, 10.0]], Some(0.1)).unwrap();
+        assert!(d.count == 2 && d.within == 0 && (d.high - 0.5).abs() < 1e-9 && (d.low + 0.5).abs() < 1e-9, "{d:?}");
+        let wider = Solid::cylinder(r + 0.25, 30.0).unwrap();
+        let g = can.faces_deviation(wall, &wider, face_of_kind(&wider, "cylinder"), 8, None).unwrap();
+        assert!((g.max - 0.25).abs() < 1e-9 && (g.high + 0.25).abs() < 1e-9 && g.angle < 1e-9, "{g:?}");
+        let planes: Vec<EdgeTangentPlane> =
+            can.edge_rows().unwrap().iter().filter_map(|e| can.face_tangent_plane_at_edge(wall, e.index, 0.5).ok()).collect();
+        let p = planes.first().expect("a rim of the wall");
+        assert!(p.normal[2].abs() < 1e-9 && p.tangent[2].abs() < 1e-9 && (p.inward[2].abs() - 1.0).abs() < 1e-9, "{p:?}");
+        assert!(can.face_slope(wall, [0.0; 3], 0).unwrap_err().message().starts_with("face_slope: "));
+        assert!(can.points_deviation(wall, &[], None).unwrap_err().message().starts_with("points_deviation: "));
+    }
+
+    #[test]
+    fn the_curvature_rate_of_a_parabola_and_a_g3_blend() {
+        if !present() {
+            return;
+        }
+        // y = x^2 (x = 2t - 1): at t = 0.75, x = 0.5, dk/ds = -24x / (1 + 4x^2)^3 = -1.5.
+        let parabola = NurbsCurve::new(&[[-1.0, 1.0, 0.0], [0.0, -1.0, 0.0], [1.0, 1.0, 0.0]], 2, None, None).unwrap();
+        let rate = parabola.curvature_derivative(0.75).unwrap();
+        assert!((rate + 1.5).abs() < 1e-9, "{rate}");
+        let a = NurbsCurve::through(&[[0.0, 0.0, 0.0], [2.0, 0.5, 0.2], [4.0, 1.5, 1.0], [5.0, 3.0, 2.0]], 3, false, None, None).unwrap();
+        let b = NurbsCurve::through(&[[9.0, 6.0, 1.0], [9.5, 8.0, 0.0], [11.0, 9.0, -1.5], [13.0, 9.5, -1.0]], 3, false, None, None).unwrap();
+        let g = NurbsCurve::blend(&a, true, &b, false, 3, 1.0).unwrap();
+        let (da, dg) = (a.curvature_derivative(a.domain().unwrap().1).unwrap(), g.curvature_derivative(g.domain().unwrap().0).unwrap());
+        assert!((da - dg).abs() < 1e-9 * da.abs().max(1e-6), "{da} {dg}");
+        assert!(parabola.curvature_derivative(99.0).unwrap_err().message().starts_with("nurbs_curve_curvature_derivative: "));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    // ---- PMI on a solid -----------------------------------------------------------------
+
+    fn face_target(index: u32, side: u32) -> crate::PmiTarget {
+        crate::PmiTarget { node: 0, element: "face", index, side }
+    }
+
+    /// Python's test_pmi_rides_with_a_solid_through_a_cut: a cube, datum A on its bottom,
+    /// flatness 0.05 on its top, a pin cut through the middle -- both items still there, the
+    /// flatness on the bored top.
+    #[test]
+    fn pmi_rides_with_a_solid_through_a_cut() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let (top, bottom) = (cube.faces().max(Z).one().unwrap(), cube.faces().min(Z).one().unwrap());
+        let marked = cube.with_datum(bottom, "A").unwrap().with_tolerance("flatness", &[top], &[], 0.05, &[], &[]).unwrap();
+        let pin = Solid::cylinder(2.0, 20.0).unwrap().translate(0.0, 0.0, -10.0).unwrap();
+        let cut = marked.cut(&pin, 0.05).unwrap();
+        let items = cut.pmi();
+        assert_eq!(items.iter().map(|p| (p.kind.as_str(), p.label.as_str(), p.type_name.as_str())).collect::<Vec<_>>(),
+            [("datum", "A", ""), ("tolerance", "", "flatness")]);
+        assert_eq!(items[0].targets, [face_target(cut.faces().min(Z).one().unwrap(), 0)]);
+        assert_eq!(items[1].targets, [face_target(cut.faces().max(Z).one().unwrap(), 0)]);
+        assert_eq!((items[1].value, items[1].lower, items[1].callout.as_str()), (Some(0.05), None, "\u{23e5} 0.05"));
+        assert!(items[1].datums.is_empty() && items[1].polylines.is_empty() && cube.pmi().is_empty());
+        let ends = [cube.faces().min(X).one().unwrap(), cube.faces().max(X).one().unwrap()];
+        let noted = cube.with_dimension("linear_distance", &ends, &[], 1, 10.0, Some(-0.1), Some(0.1)).unwrap().with_note(&[], &[3], "deburr").unwrap();
+        assert_eq!(noted.pmi().iter().map(|p| p.callout.clone()).collect::<Vec<_>>(), ["10 \u{b1}0.1", "deburr"]);
+        assert_eq!(noted.pmi()[0].targets, [face_target(ends[0], 0), face_target(ends[1], 1)]);
+        assert_eq!(noted.pmi()[1].targets, [crate::PmiTarget { node: 0, element: "edge", index: 3, side: 0 }]);
+        assert_eq!(noted.without_pmi(0).unwrap().pmi()[0].kind, "note");
+        let framed = marked.with_tolerance("perpendicularity", &[ends[0]], &[], 0.1, &["A"], &[]).unwrap();
+        assert_eq!(framed.pmi()[2].datums, [("A".to_string(), Vec::<String>::new())]);
+        assert!(refused(framed.without_pmi(0)).contains("remove the tolerance first"));
+    }
+
+    #[test]
+    fn pmi_refusals_name_the_call() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        assert!(refused(cube.with_tolerance("wobbliness", &[0], &[], 0.05, &[], &[])).starts_with("with_tolerance: \"wobbliness\""));
+        assert!(refused(cube.with_dimension("wobbliness", &[0], &[], 0, 1.0, None, None)).starts_with("with_dimension: "));
+        assert!(refused(cube.with_datum(0, "A").unwrap().with_datum(1, "A")).contains("already defined"));
+        assert!(refused(cube.with_tolerance("flatness", &[0], &[], 0.05, &["B"], &[])).contains("not defined"));
+    }
+
+    /// Python's test_a_tolerance_held_per_unit.
+    #[test]
+    fn a_tolerance_held_per_unit() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let top = cube.faces().max(Z).one().unwrap();
+        let flat = cube.with_tolerance("flatness", &[top], &[], 0.05, &[], &[]).unwrap();
+        let square = flat.with_pmi_unit(0, "square", Some(2.5), None).unwrap();
+        let item = &square.pmi()[0];
+        assert_eq!((item.callout.as_str(), item.unit_area.as_str(), item.unit_size, item.unit_second_size),
+            ("\u{23e5} 0.05/2.5\u{d7}2.5", "square", Some(2.5), None));
+        let callout = |area: &str, size: f64, second: Option<f64>| flat.with_pmi_unit(0, area, Some(size), second).unwrap().pmi()[0].callout.clone();
+        assert_eq!(callout("rectangular", 2.0, Some(4.0)), "\u{23e5} 0.05/2\u{d7}4");
+        assert_eq!(callout("", 15.0, None), "\u{23e5} 0.05/15");
+        assert_eq!(callout("circular", 3.0, None), "\u{23e5} 0.05/\u{2300}3");
+        let cleared = &square.with_pmi_unit(0, "", None, None).unwrap().pmi()[0];
+        assert_eq!((cleared.callout.as_str(), cleared.unit_size, cleared.unit_area.as_str()), ("\u{23e5} 0.05", None, ""));
+        assert_eq!((flat.pmi()[0].unit_size, flat.pmi()[0].unit_area.as_str()), (None, ""));
+        assert!(refused(flat.with_pmi_unit(0, "rectangular", Some(2.0), None)).starts_with("with_pmi_unit: a rectangle takes a second size"));
+        assert!(refused(flat.with_pmi_unit(1, "square", Some(2.0), None)).starts_with("with_pmi_unit: item 1 is not one of"));
+    }
+
+    /// NIST FTC-10's per-unit straightness comes with `from_node`, its unit with it.
+    #[test]
+    fn from_node_keeps_a_per_unit_tolerance() {
+        if !kernel_present() {
+            return;
+        }
+        let Some(path) = crate::tests::nist_fixture("nist_ftc_10_asme1_ap242-e2.stp") else {
+            eprintln!("skipped: the NIST fixtures are not in this checkout");
+            return;
+        };
+        let Ok(scene) = crate::open(&path) else {
+            eprintln!("skipped: no reader library to open {}", path.display());
+            return;
+        };
+        let per = scene.pmi().into_iter().find(|p| p.unit_size.is_some()).unwrap();
+        assert_eq!(per.callout, "\u{23e4} 0.2/15");
+        let node = scene.node(per.targets[0].node).unwrap();
+        let carried: Vec<_> = Solid::from_node(&node, false).unwrap().pmi().into_iter().filter(|p| p.unit_size.is_some()).collect();
+        assert_eq!(carried.iter().map(|p| (p.callout.as_str(), p.unit_size, p.unit_area.as_str())).collect::<Vec<_>>(),
+            [("\u{23e4} 0.2/15", Some(15.0), "")]);
+    }
+
+    fn close3(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(x, y)| (x - y).abs() < 1e-9)
+    }
+
+    /// Python's test_a_saved_view_rides_with_a_solid.
+    #[test]
+    fn a_saved_view_rides_with_a_solid() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let (top, bottom) = (cube.faces().max(Z).one().unwrap(), cube.faces().min(Z).one().unwrap());
+        let marked = cube.with_datum(bottom, "A").unwrap().with_tolerance("flatness", &[top], &[], 0.05, &[], &[]).unwrap();
+        let plane = crate::PmiClipPlane { point: [0.0, 0.0, 0.0], normal: [2.0, 0.0, 0.0] };
+        let viewed = marked
+            .with_pmi_view("MBD_A", [0.0, 0.0, 50.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0], false, 40.0, 20.0, 15.0, None, Some(90.0), &[plane], &[1, 0])
+            .unwrap();
+        let views = viewed.pmi_views();
+        assert_eq!(views.len(), 1);
+        let view = &views[0];
+        assert_eq!((view.index, view.name.as_str(), view.eye, view.direction, view.up), (0, "MBD_A", [0.0, 0.0, 50.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]));
+        assert_eq!((view.perspective, view.view_plane_distance, view.window_width, view.window_height), (false, 40.0, 20.0, 15.0));
+        assert_eq!((view.front_clip, view.back_clip, view.items.clone()), (None, Some(90.0), vec![0, 1]));
+        assert_eq!(view.clip_planes, [crate::PmiClipPlane { point: [0.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0] }]);
+        assert!(marked.pmi_views().is_empty());
+        let moved = &viewed.translate(5.0, 0.0, 0.0).unwrap().pmi_views()[0];
+        assert!(close3(moved.eye, [5.0, 0.0, 50.0]) && close3(moved.clip_planes[0].point, [5.0, 0.0, 0.0]));
+        let pin = Solid::cylinder(2.0, 20.0).unwrap().translate(0.0, 0.0, -10.0).unwrap();
+        assert_eq!(viewed.cut(&pin, 0.05).unwrap().pmi_views()[0].items, [0, 1]);
+        assert_eq!(viewed.without_pmi(0).unwrap().pmi_views()[0].items, [0]);
+        assert!(viewed.without_pmi_view(0).unwrap().pmi_views().is_empty());
+        let view = |up: [f64; 3], items: &[u32]| marked.with_pmi_view("x", [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], up, false, 0.0, 0.0, 0.0, None, None, &[], items);
+        assert!(refused(view([0.0, 1.0, 0.0], &[2])).starts_with("with_pmi_view: item 2 is not one of the solid's 2"));
+        assert!(refused(view([0.0, 0.0, 2.0], &[])).starts_with("with_pmi_view: up lies along the direction"));
+        assert!(refused(marked.without_pmi_view(0)).starts_with("without_pmi_view:"));
+    }
+
+    /// Python's test_a_saved_view_is_written_to_step_and_read_back.
+    #[test]
+    fn a_saved_view_is_written_to_step_and_read_back() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let top = cube.faces().max(Z).one().unwrap();
+        let plane = crate::PmiClipPlane { point: [0.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0] };
+        let viewed = cube
+            .with_tolerance("flatness", &[top], &[], 0.05, &[], &[])
+            .unwrap()
+            .with_pmi_view("Section", [30.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0], true, 30.0, 12.0, 12.0, Some(1.0), None, &[plane], &[0])
+            .unwrap();
+        let path = std::env::temp_dir().join(format!("cadaclysm-sdk-viewed-{}.stp", std::process::id()));
+        viewed.step(&path, None, Unit::Millimetre).unwrap();
+        let Ok(scene) = crate::open(&path) else {
+            eprintln!("skipped: no reader library to open {}", path.display());
+            return;
+        };
+        let views = scene.pmi_views();
+        assert_eq!(views.len(), 1);
+        let view = &views[0];
+        assert_eq!((view.name.as_str(), view.perspective, view.front_clip, view.back_clip), ("Section", true, Some(1.0), None));
+        assert!(close3(view.eye, [30.0, 0.0, 0.0]) && close3(view.direction, [-1.0, 0.0, 0.0]) && close3(view.up, [0.0, 0.0, 1.0]));
+        let pmi = scene.pmi();
+        assert_eq!(view.items.iter().map(|&i| pmi[i as usize].callout.as_str()).collect::<Vec<_>>(), ["\u{23e5} 0.05"]);
+        assert_eq!(view.clip_planes.len(), 1);
+        assert!(close3(view.clip_planes[0].normal, [1.0, 0.0, 0.0]) && view.clip_planes[0].point[0].abs() < 1e-9);
+        let back = Solid::from_node(&scene.node(pmi[0].targets[0].node).unwrap(), true).unwrap();
+        let kept = back.pmi_views();
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].name.as_str(), kept[0].items.clone(), kept[0].perspective), ("Section", vec![0], true));
+        assert!(close3(kept[0].eye, [30.0, 0.0, 0.0]) && close3(kept[0].clip_planes[0].normal, [1.0, 0.0, 0.0]));
+        drop(scene);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    /// Python's test_from_node_keeps_the_files_views: NIST FTC-11's ten views on its one body,
+    /// MBD_B with its section plane.
+    #[test]
+    fn from_node_keeps_the_files_views() {
+        if !kernel_present() {
+            return;
+        }
+        let Some(path) = crate::tests::nist_fixture("nist_ftc_11_asme1_ap242-e2.stp") else {
+            eprintln!("skipped: the NIST fixtures are not in this checkout");
+            return;
+        };
+        let Ok(scene) = crate::open(&path) else {
+            eprintln!("skipped: no reader library to open {}", path.display());
+            return;
+        };
+        let theirs = scene.pmi_views();
+        let node = scene.node(scene.pmi()[0].targets[0].node).unwrap();
+        let ours = Solid::from_node(&node, false).unwrap().pmi_views();
+        assert_eq!(ours.iter().map(|v| v.name.clone()).collect::<Vec<_>>(), theirs.iter().map(|v| v.name.clone()).collect::<Vec<_>>());
+        let section = ours.iter().find(|v| v.name == "MBD_B").unwrap();
+        assert_eq!(section.clip_planes.len(), 1);
+        assert!(close3(section.clip_planes[0].normal, [1.0, 0.0, 0.0]));
+        assert!(ours.iter().map(|v| v.items.len()).sum::<usize>() > 0);
+    }
+
+    /// `samples/pmi-block.stp`'s three items come with `from_node`, on the reader's faces.
+    #[test]
+    fn from_node_keeps_the_files_pmi() {
+        if !kernel_present() {
+            return;
+        }
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../samples/pmi-block.stp");
+        let Ok(scene) = crate::open(&path) else {
+            eprintln!("skipped: no reader library to open {}", path.display());
+            return;
+        };
+        let theirs = scene.pmi();
+        let node = scene.node(theirs[0].targets[0].node).unwrap();
+        let ours = Solid::from_node(&node, false).unwrap().pmi();
+        assert_eq!(ours.iter().map(|p| p.callout.clone()).collect::<Vec<_>>(), ["A", "\u{23e5} 0.05", "20 \u{b1}0.1"]);
+        for (a, b) in ours.iter().zip(&theirs) {
+            let moved: Vec<_> = b.targets.iter().map(|t| crate::PmiTarget { node: 0, ..*t }).collect();
+            assert_eq!(a.targets, moved);
+        }
+    }
 
     // ---- the SubD cage (The Kiln, Plan 2b) ------------------------------------------
 
@@ -19705,9 +32389,9 @@ mod tests {
     }
 
     /// Whether a test that needs `entry_points` skips on a partial flavour of the single
-    /// library, saying why: a flavour with no kernel at all (the reader flavour's refusal),
-    /// or one that leaves one of them out (the writers, on the kernel and kernel-reader
-    /// flavours). Any other failure to load is the test's to report, so it does not skip.
+    /// library, saying why: a flavour with no kernel at all (the formats flavour's refusal),
+    /// or one that leaves one of them out (the writers, on the kernel
+    /// flavour). Any other failure to load is the test's to report, so it does not skip.
     fn flavour_lacks(entry_points: &[&str]) -> bool {
         let api = match api() {
             Ok(api) => api,
@@ -19739,16 +32423,16 @@ mod tests {
         }
         let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
         let vertical: Vec<u32> =
-            cube.edges().unwrap().iter().filter(|e| e.is_line() && e.direction().is_some_and(|d| d[2].abs() > 0.99)).map(|e| e.index).collect();
+            cube.edge_rows().unwrap().iter().filter(|e| e.is_line() && e.direction().is_some_and(|d| d[2].abs() > 0.99)).map(|e| e.index).collect();
         let rounded = cube.fillet(&vertical, 1.5, 1e-6).unwrap();
-        let radii: Vec<f64> = (0..rounded.faces().unwrap()).map(|f| rounded.face_round_radius(f).unwrap()).collect();
+        let radii: Vec<f64> = (0..rounded.face_count().unwrap()).map(|f| rounded.face_round_radius(f).unwrap()).collect();
         assert_eq!(radii.iter().filter(|r| **r != 0.0).count(), 4, "one round a vertical edge: {radii:?}");
         assert!(radii.iter().all(|r| *r == 0.0 || (r - 1.5).abs() < 1e-9), "{radii:?}");
-        assert!((0..rounded.faces().unwrap()).all(|f| rounded.face_chamfer_distance(f).unwrap() == 0.0));
+        assert!((0..rounded.face_count().unwrap()).all(|f| rounded.face_chamfer_distance(f).unwrap() == 0.0));
         let bevelled = cube.chamfer(&vertical, 2.0, 1e-6).unwrap();
-        let distances: Vec<f64> = (0..bevelled.faces().unwrap()).map(|f| bevelled.face_chamfer_distance(f).unwrap()).collect();
+        let distances: Vec<f64> = (0..bevelled.face_count().unwrap()).map(|f| bevelled.face_chamfer_distance(f).unwrap()).collect();
         assert_eq!(distances.iter().filter(|d| (**d - 2.0).abs() < 1e-9).count(), 4, "{distances:?}");
-        assert!((0..bevelled.faces().unwrap()).all(|f| bevelled.face_round_radius(f).unwrap() == 0.0));
+        assert!((0..bevelled.face_count().unwrap()).all(|f| bevelled.face_round_radius(f).unwrap() == 0.0));
         assert!(refused(cube.face_round_radius(6)).contains("face_round_radius: face 6 of 6"));
         assert!(refused(cube.face_chamfer_distance(6)).contains("face_chamfer_distance: face 6 of 6"));
     }
@@ -19769,6 +32453,22 @@ mod tests {
         assert!(cylinder.isocurve_beziers(6, None).unwrap().len() > rings.len(), "a denser grid draws more lines");
         assert!(cylinder.edge_beziers(None).unwrap().iter().skip(3).step_by(4).any(|w| *w < 0.99), "a circle's Beziers are exact conics");
         assert!(refused(cube.edge_beziers(Some(-1.0))).contains("tolerance must be positive and finite"));
+    }
+
+    #[test]
+    fn a_triangle_mesh_writes_to_a_file() {
+        if !kernel_present() || flavour_lacks(&["cadaclysm_blacksmith_triangle_mesh_file"]) {
+            return;
+        }
+        // A tetrahedron, wound outward.
+        let tet = TriangleMesh::new(&[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], &[[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]).unwrap();
+        let stl = tet.file("stl", None).unwrap();
+        assert_eq!(u32::from_le_bytes(stl[80..84].try_into().unwrap()), 4);
+        assert_eq!(stl.len(), 84 + 50 * 4);
+        assert!(String::from_utf8(tet.file("stl-ascii", Some("tet")).unwrap()).unwrap().starts_with("solid tet"));
+        assert!(String::from_utf8(tet.file("stl-ascii", None).unwrap()).unwrap().starts_with("solid Mesh"));
+        assert_eq!(&tet.file("3mf", Some("tet")).unwrap()[..2], b"PK");
+        assert!(tet.file("step", None).unwrap_err().to_string().starts_with("triangle_mesh_file: format \"step\""));
     }
 
     #[test]
@@ -19848,9 +32548,15 @@ mod tests {
         let on_front = line.beziers(Some(&front)).unwrap();
         curve_close(&on_front[0..3], &[1.0, -5.0, 2.0], 1e-9);
         curve_close(&on_front[12..15], &[4.0, -5.0, 6.0], 1e-9);
+        // Segment indices: a circle's arc is two or more Beziers on one segment, and a triangle's
+        // three sides are three.
+        let segments = circle.bezier_segments().unwrap();
+        assert_eq!(segments.len(), flat.len() / 16);
+        assert!(segments.windows(2).any(|w| w[0] == w[1]), "an arc split in Beziers repeats its index: {segments:?}");
+        assert_eq!(tri.bezier_segments().unwrap(), [0, 1, 2]);
         curve_close(&Profile::from_beziers(&flat, false).unwrap().beziers(None).unwrap(), &flat, 1e-9);
         let again = Solid::extrude(&Profile::from_beziers(&flat, true).unwrap(), &Frame::XY, 1.0).unwrap();
-        for i in 0..again.faces().unwrap() {
+        for i in 0..again.face_count().unwrap() {
             let kind = again.face_kind(i).unwrap();
             assert!(kind == "cylinder" || kind == "plane", "face {i} is a {kind}");
         }
@@ -19888,6 +32594,7 @@ mod tests {
         assert_eq!(std::mem::size_of::<sys::CadaclysmBlacksmithSubdParts>(), 112);
         assert_eq!(std::mem::size_of::<sys::CadaclysmBlacksmithSubdMesh>(), 48);
         assert_eq!(std::mem::size_of::<sys::CadaclysmBlacksmithSubdReport>(), 80);
+        assert_eq!(std::mem::size_of::<sys::CadaclysmBlacksmithSubdPacking>(), 8);
     }
 
     #[test]
@@ -20090,25 +32797,44 @@ mod tests {
         let (solid, report) = cube().to_solid(SubdSolidOptions::default()).unwrap();
         assert_eq!((report.regular, report.refined), (0, 24));
         assert!(report.levels >= 2 && report.steps >= 1, "{report:?}");
-        assert!(report.deviation <= 1e-4 && report.g1_angle_deg <= 0.1, "{report:?}");
+        assert!(report.deviation <= 1e-4 && report.g1_angle <= 0.1f64.to_radians(), "{report:?}");
         assert!(report.deviation_at.iter().chain(&report.g1_at).all(|c| c.is_finite()));
         assert!(solid.manifold().unwrap().is_closed);
         assert!(solid.mass(0.0).unwrap().volume > 0.0);
-        let explicit = SubdSolidOptions { tolerance: 1e-4, g1_angle: 0.1, max_levels: 6 };
+        // Packed: the cube's 24 patches are its six sides, four patches each.
+        assert_eq!((report.faces, report.packed_faces), (6, 6));
+        assert_eq!(solid.face_count().unwrap(), 6);
+        let explicit = SubdSolidOptions { tolerance: 1e-4, g1_angle: 0.1f64.to_radians(), max_levels: 7, pack: true };
         assert!(cube().to_solid(explicit).is_ok());
         assert_eq!(SubdSolidOptions::default(), explicit);
     }
 
     #[test]
-    fn an_uncreased_cylinder_is_refused_and_the_default_cylinder_converts() {
+    fn a_cuboid_cage_unpacked_is_one_face_per_patch() {
         if !kernel_present() {
             return;
         }
-        let message = refused(Subd::cylinder(1.0, 2.0, 8, 1, false).unwrap().to_solid(SubdSolidOptions::default()));
+        let (solid, report) = cube().to_solid(SubdSolidOptions { pack: false, ..SubdSolidOptions::default() }).unwrap();
+        assert_eq!((report.faces, report.packed_faces), (24, 0));
+        assert_eq!(solid.face_count().unwrap(), 24);
+        assert!(solid.manifold().unwrap().is_closed);
+        let (packed, again) = cube().to_solid(SubdSolidOptions::default()).unwrap();
+        // The same patches either way: the figures agree, and so does the volume.
+        assert_eq!(again.deviation, report.deviation);
+        assert!((packed.mass(0.0).unwrap().volume - solid.mass(0.0).unwrap().volume).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_too_tight_cube_is_refused_and_the_default_cylinder_converts() {
+        if !kernel_present() {
+            return;
+        }
+        let tight = SubdSolidOptions { tolerance: 1e-8, ..SubdSolidOptions::default() };
+        let message = refused(cube().to_solid(tight));
         assert!(message.contains("subd:") && message.contains("tangent break"), "{message}");
         // `creased_rims` true is what the other wrappers default to: it must convert.
         let (_, report) = Subd::cylinder(1.0, 2.0, 8, 1, true).unwrap().to_solid(SubdSolidOptions::default()).unwrap();
-        assert!(report.deviation <= 1e-4 && report.g1_angle_deg <= 0.1, "{report:?}");
+        assert!(report.deviation <= 1e-4 && report.g1_angle <= 0.1f64.to_radians(), "{report:?}");
     }
 
     #[test]
@@ -21263,7 +33989,7 @@ mod tests {
              "pair: joint 'shoulder' already has a pair"),
             (Box::new(|| arm.pair("back", "orbital", &xy0, &PairOptions::default())),
              "pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, \
-              spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)"),
+              spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)"),
             (Box::new(|| arm.pair("back", "screw", &xy0, &PairOptions::default())), "pair: a screw needs a non-zero pitch"),
             (
                 Box::new(|| {
@@ -21986,7 +34712,7 @@ mod tests {
         }
         let cylinder = Solid::cylinder(2.5, 4.0).unwrap();
         let mut circles = 0;
-        for edge in cylinder.edges().unwrap() {
+        for edge in cylinder.edge_rows().unwrap() {
             if edge.kind != "circle" {
                 continue;
             }
@@ -21998,7 +34724,7 @@ mod tests {
         }
         assert!(circles >= 1, "no circle edge found");
         let cube = Solid::cuboid(1.0, 1.0, 1.0).unwrap();
-        let past = cube.edges().unwrap().len() as u32;
+        let past = cube.edge_rows().unwrap().len() as u32;
         assert!(message(cube.edge_length(past, 0.0)).starts_with("edge_length: "));
     }
 
@@ -22029,7 +34755,7 @@ mod tests {
         let pi = std::f64::consts::PI;
         let cylinder = Solid::cylinder(2.5, 4.0).unwrap();
         let mut circles = 0;
-        for edge in cylinder.edges().unwrap() {
+        for edge in cylinder.edge_rows().unwrap() {
             if edge.kind != "circle" {
                 continue;
             }
@@ -22061,7 +34787,7 @@ mod tests {
         }
         let cuboid = Solid::cuboid(2.0, 3.0, 4.0).unwrap();
         let mut found = false;
-        for edge in cuboid.edges().unwrap() {
+        for edge in cuboid.edge_rows().unwrap() {
             if edge.kind != "line" || (cuboid.edge_length(edge.index, 1e-9).unwrap().length - 4.0).abs() > 1e-9 {
                 continue;
             }
@@ -22113,8 +34839,8 @@ mod tests {
             return;
         }
         let cylinder = Solid::cylinder(2.5, 4.0).unwrap();
-        let rim = cylinder.edges().unwrap().into_iter().find(|e| e.kind == "circle").unwrap().index;
-        let past = cylinder.edges().unwrap().len() as u32;
+        let rim = cylinder.edge_rows().unwrap().into_iter().find(|e| e.kind == "circle").unwrap().index;
+        let past = cylinder.edge_rows().unwrap().len() as u32;
         for s in [-1.0, 100.0] {
             assert!(message(cylinder.edge_point_at_length(rim, s, 0.0)).starts_with("edge_point_at_length: "));
         }
@@ -22313,6 +35039,8 @@ mod tests {
         assert!(sampled.iter().all(|t| t.degree() == 3));
         ends_blended(&a, &b, &sampled, 1e-9);
         assert_eq!(a.tween(&b, 1, TweenMethod::Matching, None, true, Some(0.0)).unwrap().len(), 1);
+        assert_eq!(a.tween(&b, 3, TweenMethod::Corresponded, Some(20), true, None).unwrap().len(), 3);
+        assert_eq!(a.tween(&b, 3, TweenMethod::Rigid, Some(20), true, None).unwrap().len(), 3);
         // A quadratic against the cubic: plain refuses in the library's words; matching makes one.
         let q = NurbsCurve::new(&[[0.0, 1.0, 5.0], [5.0, 4.0, 5.0], [10.0, 1.0, 5.0]], 2, None, None).unwrap();
         let refused = message(a.tween(&q, 2, TweenMethod::Plain, None, true, None));
@@ -22334,7 +35062,9 @@ mod tests {
         assert!(read.starts_with("nurbs_curve_tween: samples is read only by sampling"), "{read}");
         assert_eq!(TweenMethod::parse("plain").unwrap(), TweenMethod::Plain);
         let method = message(TweenMethod::parse("loft"));
-        assert_eq!(method, "nurbs_curve_tween: method must be one of plain, matching, sampling, not 'loft'");
+        assert_eq!(method, "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'");
+        assert_eq!(TweenMethod::parse("rigid").unwrap(), TweenMethod::Rigid);
+        assert!(message(a.tween(&b, 2, TweenMethod::Rigid, None, true, None)).contains("rigid needs samples"));
         let few = message(a.tween(&b, 2, TweenMethod::Sampling, Some(1), true, None));
         assert!(few.starts_with("nurbs_curve_tween: sampling needs at least"), "{few}");
     }
@@ -22365,7 +35095,7 @@ mod tests {
         }
         let cyl = Solid::cylinder(2.5, 4.0).unwrap();
         let rims: Vec<NurbsCurve> = cyl
-            .edges()
+            .edge_rows()
             .unwrap()
             .iter()
             .filter(|e| e.kind == "circle")
@@ -22463,6 +35193,93 @@ mod tests {
         let short = NurbsCurve::new(&[[3.0, 0.0, 1.0], [3.0, 0.0, 4.0]], 1, None, None).unwrap();
         let said = message(short.fit_to_face(&cyl, side, None, &[], None));
         assert!(said.contains("has to cross the face"), "{said}");
+    }
+
+    /// A chain of three lines given out of order and one reversed, walked as one curve.
+    #[test]
+    fn a_composite_curve_walks_a_chain_as_one_curve() {
+        if !kernel_present() {
+            return;
+        }
+        let line = |p: [f64; 3], q: [f64; 3]| NurbsCurve::new(&[p, q], 1, None, None).unwrap();
+        let a = line([0.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
+        let b = line([1.0, 0.0, 0.0], [1.0, 2.0, 0.0]);
+        let c = line([0.0, 2.0, 0.0], [1.0, 2.0, 0.0]); // runs into b's end: walked reversed
+        let chain = CompositeCurve::new(&[&b, &c, &a], Some(1e-9)).unwrap();
+        assert_eq!(chain.len(), 3);
+        assert_eq!(chain.domain().unwrap(), (0.0, 3.0));
+        assert_eq!(chain.piece_range(1).unwrap(), (1.0, 2.0));
+        assert!(dist(chain.point(0.0).unwrap(), [0.0, 0.0, 0.0]) < 1e-12);
+        assert!(dist(chain.point(1.5).unwrap(), [1.0, 1.0, 0.0]) < 1e-12);
+        assert!(dist(chain.point(3.0).unwrap(), [0.0, 2.0, 0.0]) < 1e-12);
+        assert!(!chain.is_closed());
+        assert!((chain.length(0.0).unwrap().length - 4.0).abs() < 1e-9);
+        let foot = chain.closest_point([1.5, 1.2, 3.0]).unwrap();
+        assert_eq!(foot.piece, 1, "{foot:?}");
+        assert!((foot.t - 1.6).abs() < 1e-9 && (foot.distance - 0.5f64.hypot(3.0)).abs() < 1e-9, "{foot:?}");
+        assert!(dist(chain.derivatives(2.5, 1).unwrap()[1], [-1.0, 0.0, 0.0]) < 1e-12);
+        let joined = chain.to_nurbs().unwrap();
+        assert!(dist(joined.point(joined.domain().unwrap().1).unwrap(), [0.0, 2.0, 0.0]) < 1e-12);
+        assert_eq!(chain.pieces().unwrap().iter().map(|p| p.degree()).collect::<Vec<_>>(), [1, 1, 1]);
+        let far = line([5.0, 5.0, 5.0], [6.0, 5.0, 5.0]);
+        let said = message(CompositeCurve::new(&[&a, &far], Some(1e-6)));
+        assert!(said.contains("composite_curve_new"), "{said}");
+    }
+
+    /// A cylinder's rim as a closed chain, piped round.
+    #[test]
+    fn a_composite_curve_from_a_rim_pipes_round_it() {
+        if !kernel_present() {
+            return;
+        }
+        let cyl = Solid::cylinder(3.0, 5.0).unwrap();
+        let rim = cyl.edge_rows().unwrap().into_iter().find(|e| e.kind == "circle").expect("a circular rim").index;
+        let ring = CompositeCurve::from_edges(&cyl, &[rim], None).unwrap();
+        assert!(ring.is_closed());
+        assert!((ring.length(0.0).unwrap().length - 6.0 * std::f64::consts::PI).abs() < 1e-9);
+        let path = SweepPath::along_composite(&ring, Some(1e-6)).unwrap();
+        let tube = Solid::pipe(&path, 0.5, 0.0).unwrap();
+        let volume = tube.mass(0.0).unwrap().volume;
+        let want = std::f64::consts::PI * 0.25 * 6.0 * std::f64::consts::PI;
+        assert!((volume - want).abs() < 1e-3 * volume, "{volume} vs {want}");
+    }
+
+    /// A line projected onto a cube along -z, along the faces' normals, and across a
+    /// cylinder's wall along +x.
+    #[test]
+    fn a_wire_projects_onto_a_solids_faces() {
+        if !kernel_present() {
+            return;
+        }
+        let line = |p: [f64; 3], q: [f64; 3]| CompositeCurve::new(&[&NurbsCurve::new(&[p, q], 1, None, None).unwrap()], None).unwrap();
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let wire = line([-10.0, -2.0, 20.0], [10.0, 2.0, 20.0]);
+        let down = wire.projected(&cube, None, Projection::Along([0.0, 0.0, -1.0]), Some(1e-6)).unwrap();
+        assert_eq!(down.len(), 2);
+        for r in &down {
+            assert!(r.exact && r.error == 0.0, "{r:?}");
+            let (lo, hi) = r.curve.domain().unwrap();
+            let (p, q) = (r.curve.point(lo).unwrap(), r.curve.point(hi).unwrap());
+            assert!((p[0] + 5.0).hypot(p[1] + 1.0) < 1e-9 && (q[0] - 5.0).hypot(q[1] - 1.0) < 1e-9, "{p:?} {q:?}");
+        }
+        let normal = wire.projected(&cube, None, Projection::Normal { max_distance: Some(16.0) }, Some(1e-6)).unwrap();
+        assert_eq!(normal.len(), 1);
+        assert!((normal[0].curve.point(normal[0].curve.domain().unwrap().0).unwrap()[2] - 5.0).abs() < 1e-9);
+        let cyl = Solid::cylinder(3.0, 5.0).unwrap();
+        let wall = (0..cyl.face_count().unwrap()).find(|&f| cyl.face_kind(f).unwrap() == "cylinder").expect("a cylinder wall");
+        let across = line([-10.0, 1.0, 1.0], [-10.0, -1.0, 4.0]);
+        let hits = across.projected(&cyl, Some(&[wall]), Projection::Along([1.0, 0.0, 0.0]), Some(1e-6)).unwrap();
+        assert_eq!(hits.len(), 2);
+        for r in &hits {
+            assert!(!r.exact && r.error <= 1e-6 && r.face == wall, "{r:?}");
+            let (lo, hi) = r.curve.domain().unwrap();
+            for k in 0..=10 {
+                let p = r.curve.point(lo + (hi - lo) * k as f64 / 10.0).unwrap();
+                assert!((p[0].hypot(p[1]) - 3.0).abs() < 2e-6, "{p:?}");
+            }
+        }
+        let said = message(wire.projected(&cube, Some(&[99]), Projection::Along([0.0, 0.0, -1.0]), None));
+        assert!(said.contains("composite_curve_projected"), "{said}");
     }
 
     /// Gear profiles (clockwork plan 1's check figures): I1, I5, C2 and the refusals in the
@@ -22597,6 +35414,57 @@ mod tests {
         assert!(message(contact_settle(&d, [5.0, 0.0], PI, &f, [0.0, 0.0], PI, 0, None, None)).starts_with("contact_settle: "));
     }
 
+    /// The full circle as nine rational quadratic points.
+    fn rational_circle(centre: [f64; 3], x: [f64; 3], y: [f64; 3], r: f64) -> NurbsCurve {
+        let h = 0.5f64.sqrt();
+        let rows = [(1.0, 0.0, 1.0), (1.0, 1.0, h), (0.0, 1.0, 1.0), (-1.0, 1.0, h), (-1.0, 0.0, 1.0), (-1.0, -1.0, h), (0.0, -1.0, 1.0), (1.0, -1.0, h), (1.0, 0.0, 1.0)];
+        let pts: Vec<[f64; 3]> = rows.iter().map(|&(a, b, _)| std::array::from_fn(|i| centre[i] + r * (a * x[i] + b * y[i]))).collect();
+        let weights: Vec<f64> = rows.iter().map(|row| row.2).collect();
+        let knots = [0.0, 0.0, 0.0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1.0, 1.0, 1.0];
+        NurbsCurve::new(&pts, 2, Some(&weights), Some(&knots)).unwrap()
+    }
+
+    #[test]
+    fn rail_revolve_scales_a_tube_round_an_elliptic_rail() {
+        if !kernel_present() {
+            return;
+        }
+        let tube = rational_circle([3.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], 1.0);
+        let rail = rational_circle([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 6.0);
+        let z = [[0.0; 3], [0.0, 0.0, 1.0]];
+        let surface = NurbsSurface::rail_revolve(&tube, &rail, &z, false).unwrap();
+        assert_eq!(surface.fit_error(), None);
+        let sheet = Solid::rail_revolve(&tube, &rail, &z, false, false).unwrap();
+        let body = Solid::rail_revolve(&tube, &rail, &z, false, true).unwrap();
+        // The torus 3 / 1 scaled 1.5 across the axis: 1.5^2 of 2 pi^2 R r^2.
+        let want = 2.0 * std::f64::consts::PI.powi(2) * 3.0 * 2.25;
+        let volume = body.mass(0.0).unwrap().volume;
+        assert!((volume - want).abs() <= 1e-6 * want, "{volume}");
+        assert_eq!(sheet.face_count().unwrap(), 1);
+        let open = NurbsCurve::new(&[[4.0, 0.0, -1.0], [4.0, 0.0, 1.0]], 1, None, None).unwrap();
+        let said = message(Solid::rail_revolve(&open, &rail, &z, false, true));
+        assert!(said.contains("rail_revolve: a solid wants a closed profile"), "{said}");
+        let said = message(NurbsSurface::rail_revolve(&tube, &rail, &[[0.0; 3], [0.0; 3]], false));
+        assert!(said.starts_with("nurbs_surface_rail_revolve: "), "{said}");
+    }
+
+    #[test]
+    fn a_box_spins_to_a_rectangle_exactly() {
+        if !kernel_present() {
+            return;
+        }
+        let box_ = Solid::cuboid(1.0, 1.0, 1.0).unwrap().translate(1.5, 0.0, 0.5).unwrap();
+        let z = [[0.0; 3], [0.0, 0.0, 1.0]];
+        let spun = spun_profile(&[&box_], &z, [1.0, 0.0, 0.0], None).unwrap();
+        assert_eq!((spun.profiles.len(), spun.fitted, spun.deviation), (1, 0, 0.0));
+        let area = spun.profiles[0].area_properties(None).unwrap().area;
+        assert!((area - (4.25f64.sqrt() - 1.0)).abs() <= 1e-10, "{area}");
+        let said = message(spun_profile(&[&box_], &z, [0.0, 0.0, 3.0], None));
+        assert!(said.contains("spun_profile: the direction runs along the axis"), "{said}");
+        let said = message(spun_profile(&[], &z, [1.0, 0.0, 0.0], None));
+        assert!(said.contains("spun_profile: no solids"), "{said}");
+    }
+
     /// Offsets (spec section 8): a line and an arc exactly, a wavy bicubic within its tolerance,
     /// an arc on a quarter wall along and across it, a cube and its top face.
     #[test]
@@ -22663,7 +35531,7 @@ mod tests {
         assert!((cube.offset(-1.0, Some(1e-6)).unwrap().mass(0.0).unwrap().volume - 512.0).abs() <= 1e-6);
         let top = cube.offset_face(1, 1.0, Some(1e-6)).unwrap();
         let (min, max) = top.bounds64().unwrap();
-        assert_eq!(top.faces().unwrap(), 1);
+        assert_eq!(top.face_count().unwrap(), 1);
         assert!((top.mass(0.0).unwrap().area - 100.0).abs() <= 1e-6);
         assert!((min[2] - 6.0).abs() <= 1e-9 && (max[2] - 6.0).abs() <= 1e-9, "{min:?} .. {max:?}");
         assert!(message(cube.offset(0.0, None)).starts_with("solid_offset: "));
@@ -22681,7 +35549,7 @@ mod tests {
         let across = NurbsCurve::new(&[[-8.0, -2.0, 5.0], [8.0, 3.0, 5.0]], 1, None, None).unwrap();
         for faces in [None, Some(&[Some(1)][..]), Some(&[None][..])] {
             let out = cube.split_faces(&[&across], faces, None).unwrap();
-            let n = out.faces().unwrap();
+            let n = out.face_count().unwrap();
             let m = out.mass(0.0).unwrap();
             assert_eq!(n, 7, "{faces:?}");
             assert!(m.closed && (m.volume - 1000.0).abs() <= 1e-6 && (m.area - 600.0).abs() <= 1e-6, "{faces:?}: {m:?}");
@@ -22693,7 +35561,7 @@ mod tests {
         let r = 5.0;
         let halves = Solid::sphere(r).unwrap().split_along_silhouette([0.0, 0.0, 1.0], None).unwrap();
         let m = halves.mass(0.0).unwrap();
-        assert_eq!(halves.faces().unwrap(), 2);
+        assert_eq!(halves.face_count().unwrap(), 2);
         assert!(m.closed && (m.area - 4.0 * std::f64::consts::PI * r * r).abs() <= 1e-6 * m.area, "{m:?}");
         assert!(message(cube.split_along_silhouette([0.0, 0.0, 1.0], None)).starts_with("split_along_silhouette: "));
     }
@@ -22710,12 +35578,12 @@ mod tests {
         let patch = |x0: f64, x1: f64, z: f64| {
             NurbsSurface::new(&[[x0, 0.0, z], [x0, 1.0, z], [x1, 0.0, z], [x1, 1.0, z]], (2, 2), 1, 1, None, None, None).unwrap()
         };
-        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap().coloured(BLUE, None).unwrap().coloured(RED, Some(1)).unwrap().track().unwrap();
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap().coloured(BLUE, None).unwrap().coloured(RED, Some(1.into())).unwrap().track().unwrap();
         let ids: Vec<Option<u64>> = (0..6).map(|f| cube.face_id(f).unwrap()).collect();
         for which in [Untrim::Holes, Untrim::Outer, Untrim::All] {
             let out = cube.untrim(1, which, None).unwrap();
             let m = out.mass(0.0).unwrap();
-            assert_eq!(out.faces().unwrap(), 6, "{which:?}");
+            assert_eq!(out.face_count().unwrap(), 6, "{which:?}");
             assert!(m.closed && (m.volume - 1000.0).abs() <= 1e-6, "{which:?}: {m:?}");
             assert_eq!(out.face_colour(1).unwrap(), Some(RED));
             assert_eq!((0..6).map(|f| out.face_id(f).unwrap()).collect::<Vec<_>>(), ids);
@@ -22725,17 +35593,17 @@ mod tests {
 
         let sheets = cube.unstitch(&[], false).unwrap();
         assert_eq!(sheets.len(), 6);
-        assert!(sheets.iter().all(|s| s.faces().unwrap() == 1 && (s.mass(0.0).unwrap().area - 100.0).abs() <= 1e-6));
+        assert!(sheets.iter().all(|s| s.face_count().unwrap() == 1 && (s.mass(0.0).unwrap().area - 100.0).abs() <= 1e-6));
         assert_eq!(sheets.iter().filter(|s| s.face_colour(0).unwrap() == Some(RED)).count(), 1);
         let alone = cube.unstitch(&[1], false).unwrap();
-        assert_eq!(alone.iter().map(|b| b.faces().unwrap()).collect::<Vec<_>>(), [1, 5]);
+        assert_eq!(alone.iter().map(|b| b.face_count().unwrap()).collect::<Vec<_>>(), [1, 5]);
         assert_eq!(alone[0].face_colour(0).unwrap(), Some(RED));
 
-        let edge = cube.edges().unwrap().into_iter().find(|e| e.faces.contains(&1)).unwrap();
+        let edge = cube.edge_rows().unwrap().into_iter().find(|e| e.faces.contains(&1)).unwrap();
         let mut colours = Vec::new();
         for alternate in [false, true] {
             let out = cube.ruled_from_edges(&[edge.index], Ruling::Normal, 2.0, 0.0, alternate, None).unwrap();
-            assert_eq!(out.faces().unwrap(), 1);
+            assert_eq!(out.face_count().unwrap(), 1);
             assert!((out.mass(0.0).unwrap().area - 20.0).abs() <= 1e-6);
             colours.push(out.face_colour(0).unwrap());
         }
@@ -22745,15 +35613,15 @@ mod tests {
 
         let (r, h) = (2.0, 5.0);
         let can = Solid::cylinder(r, h).unwrap();
-        let wall = (0..can.faces().unwrap())
+        let wall = (0..can.face_count().unwrap())
             .find(|&f| {
                 let p = can.face_inner_point(f).unwrap().point;
                 (p[0].hypot(p[1]) - r).abs() < 1e-9 && p[2] > 0.0 && p[2] < h
             })
             .unwrap();
-        let painted = can.coloured(RED, Some(wall)).unwrap();
+        let painted = can.coloured(RED, Some(wall.into())).unwrap();
         let moved = painted.change_seam(wall, 1.0, true, None).unwrap();
-        assert_eq!(moved.faces().unwrap(), can.faces().unwrap());
+        assert_eq!(moved.face_count().unwrap(), can.face_count().unwrap());
         assert!((moved.mass(0.0).unwrap().volume - std::f64::consts::PI * r * r * h).abs() <= 1e-9 * std::f64::consts::PI * r * r * h);
         assert_eq!(moved.face_colour(wall).unwrap(), Some(RED));
 
@@ -22764,7 +35632,7 @@ mod tests {
         let near = merged.point_at(u0, v0).unwrap();
         assert!((far[0] - 2.0).abs() < 1e-12 && (far[1] - 1.0).abs() < 1e-12 && near.iter().all(|c| c.abs() < 1e-12), "{far:?} {near:?}");
         let sheet = left.to_sheet().unwrap().coloured(RED, None).unwrap().merge_surfaces(&right.to_sheet().unwrap().coloured(BLUE, None).unwrap(), None).unwrap();
-        assert_eq!(sheet.faces().unwrap(), 1);
+        assert_eq!(sheet.face_count().unwrap(), 1);
         assert!((sheet.mass(0.0).unwrap().area - 2.0).abs() <= 1e-9);
         assert_eq!(sheet.face_colour(0).unwrap(), Some(RED));
         let tweens = left.tween(&patch(0.0, 1.0, 4.0), 3).unwrap();
@@ -22790,6 +35658,437 @@ mod tests {
         ] {
             assert!(refused.starts_with(name), "{name}: {refused}");
         }
+    }
+
+    /// Face divide, small solids and reshape: a cylinder's wall cut into pieces, a crumb beside a
+    /// box removed or kept, a box's top removed and put back from another box; every refusal
+    /// names its call.
+    #[test]
+    fn faces_divide_small_solids_heal_and_bodies_reshape() {
+        if !kernel_present() {
+            return;
+        }
+        const RED: [f64; 3] = [1.0, 0.0, 0.0];
+        let (r, h) = (2.0, 5.0);
+        let can = Solid::cylinder(r, h).unwrap();
+        let v = std::f64::consts::PI * r * r * h;
+        for (how, faces) in [(Divide::Closed(2), 4), (Divide::Closed(3), 5), (Divide::Angle(std::f64::consts::FRAC_PI_2), 6)] {
+            let out = can.divide_faces(how, None).unwrap();
+            let m = out.mass(0.0).unwrap();
+            assert_eq!(out.face_count().unwrap(), faces, "{how:?}");
+            assert!(m.closed && (m.volume - v).abs() <= 1e-9 * v, "{how:?}: {m:?}");
+        }
+        assert_eq!(Solid::cuboid(10.0, 4.0, 2.0).unwrap().divide_faces(Divide::Area(10.0), None).unwrap().face_count().unwrap(), 14);
+        assert_eq!(can.divide_faces(Divide::Continuity, None).unwrap().face_count().unwrap(), 3);
+
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let crumb = Solid::cuboid(0.1, 0.1, 0.1).unwrap().translate(20.0, 0.0, 0.0).unwrap();
+        let body = cube.join(&crumb, 1e-6).unwrap();
+        assert_eq!(body.lumps().unwrap().len(), 2);
+        let healed = body.heal_small_solids(Some(1.0), None, SmallSolidMode::default(), None).unwrap();
+        assert_eq!((healed.removed, healed.merged, healed.kept), (1, 0, 0));
+        assert_eq!(healed.solid.face_count().unwrap(), 6);
+        assert!((healed.solid.mass(0.0).unwrap().volume - 1000.0).abs() <= 1e-6);
+        let kept = body.heal_small_solids(Some(1.0), None, "merge".parse().unwrap(), None).unwrap();
+        assert_eq!((kept.removed, kept.merged, kept.kept), (0, 0, 1));
+        assert_eq!(kept.solid.face_count().unwrap(), 12);
+        let thin = body.heal_small_solids(None, Some(0.5), SmallSolidMode::Remove, None).unwrap();
+        assert_eq!((thin.removed, thin.merged, thin.kept), (1, 0, 0));
+        let none = body.heal_small_solids(Some(1e-6), None, SmallSolidMode::Remove, None).unwrap();
+        assert_eq!((none.removed, none.merged, none.kept, none.solid.face_count().unwrap()), (0, 0, 0, 12));
+        assert!("drop".parse::<SmallSolidMode>().is_err());
+
+        let top = (0..6).find(|&f| (cube.face_inner_point(f).unwrap().point[2] - 5.0).abs() < 1e-9).unwrap();
+        let painted = cube.coloured(RED, Some(top.into())).unwrap();
+        let open = painted.reshape(&Reshape { remove_faces: &[top], ..Reshape::default() }, None).unwrap();
+        assert_eq!(open.face_count().unwrap(), 5);
+        assert!(!open.mass(0.0).unwrap().closed);
+        let sheet = Solid::cuboid(10.0, 10.0, 10.0).unwrap().face_sheet(top).unwrap();
+        let back = painted.reshape(&Reshape { replace_faces: &[(top, &sheet)], ..Reshape::default() }, None).unwrap();
+        let m = back.mass(0.0).unwrap();
+        assert_eq!(back.face_count().unwrap(), 6);
+        assert!(m.closed && (m.volume - 1000.0).abs() <= 1e-6, "{m:?}");
+        assert_eq!((0..6).filter(|&f| back.face_colour(f).unwrap() == Some(RED)).count(), 1);
+
+        for (refused, name) in [
+            (message(can.divide_faces(Divide::Closed(1), None)), "divide_faces: "),
+            (message(can.divide_faces(Divide::Closed(65), None)), "divide_faces: "),
+            (message(cube.heal_small_solids(None, None, SmallSolidMode::Remove, None)), "heal_small_solids: "),
+            (message(crumb.heal_small_solids(Some(1.0), None, SmallSolidMode::Remove, None)), "heal_small_solids: "),
+            (message(cube.reshape(&Reshape::default(), None)), "reshape: "),
+            (message(cube.reshape(&Reshape { remove_faces: &[9], ..Reshape::default() }, None)), "reshape: "),
+            (message(cube.reshape(&Reshape { remove_faces: &[1, 1], ..Reshape::default() }, None)), "reshape: "),
+            (message(cube.reshape(&Reshape { remove_edges: &[0], ..Reshape::default() }, None)), "reshape: "),
+            (message(cube.reshape(&Reshape { replace_vertices: &[(0, [100.0, 100.0, 100.0])], ..Reshape::default() }, None)), "reshape: "),
+        ] {
+            assert!(refused.starts_with(name), "{name}: {refused}");
+        }
+    }
+
+    /// Replace faces: the 10-cube's top replaced by a 2-cube's top raised to z = 8 is a 10 x 10 x
+    /// 13 box, the new face last in the replaced face's paint; extend faces to connect and
+    /// replace faces name their refusals.
+    #[test]
+    fn replace_faces_raises_a_cube_top_and_names_its_refusals() {
+        if !kernel_present() {
+            return;
+        }
+        const RED: [f64; 3] = [1.0, 0.0, 0.0];
+        const BLUE: [f64; 3] = [0.0, 0.0, 1.0];
+        let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap().coloured(BLUE, None).unwrap().coloured(RED, Some(1.into())).unwrap();
+        let block = Solid::cuboid(2.0, 2.0, 2.0).unwrap().translate(0.0, 0.0, 7.0).unwrap();
+        let out = cube.replace_faces(&[1], &block, 1, None).unwrap();
+        let m = out.mass(0.0).unwrap();
+        assert_eq!(out.face_count().unwrap(), 6);
+        assert!(m.closed && (m.volume - 1300.0).abs() <= 1e-6 * 1300.0, "{m:?}");
+        assert_eq!(out.face_colour(5).unwrap(), Some(RED));
+        let plain = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        for (refused, name) in [
+            (message(plain.replace_faces(&[], &block, 1, None)), "replace_faces: "),
+            (message(plain.replace_faces(&[99], &block, 1, None)), "replace_faces: "),
+            (message(plain.replace_faces(&[1], &block, 99, None)), "replace_faces: "),
+            (message(plain.extend_faces_to_connect(0, 0, None)), "extend_faces_to_connect: "),
+            (message(plain.extend_faces_to_connect(0, 99, None)), "extend_faces_to_connect: "),
+        ] {
+            assert!(refused.starts_with(name), "{name}: {refused}");
+        }
+    }
+
+    /// Face edits on a 20 x 20 x 10 block with a r = 2 hole at (-4, 5): delete (heal, patch,
+    /// open), move, resize, offset, detect, remove and pattern the hole's faces -- the figures
+    /// the Python test pins -- and a refusal by name.
+    #[test]
+    fn face_edits_on_a_drilled_block() {
+        if !kernel_present() {
+            return;
+        }
+        let block = Solid::cuboid(20.0, 20.0, 10.0).unwrap();
+        let drill = Solid::cylinder(2.0, 20.0).unwrap().translate(-4.0, 5.0, -10.0).unwrap();
+        let body = block.cut(&drill, 0.0).unwrap();
+        let pi = std::f64::consts::PI;
+        let n = body.face_count().unwrap();
+        let hole: Vec<u32> = (0..n).filter(|&f| body.face_kind(f).unwrap() == "cylinder").collect();
+        assert!(!hole.is_empty());
+        let volume = |s: &Solid| s.mass(0.0).unwrap().volume;
+        let near = |got: f64, want: f64| assert!((got - want).abs() <= 1e-9 * want.abs().max(1.0), "{got} vs {want}");
+        near(volume(&body), 4000.0 - 40.0 * pi);
+
+        let healed = body.delete_faces(&hole, DeleteMode::Heal, None).unwrap();
+        assert_eq!(healed.face_count().unwrap(), 6);
+        near(volume(&healed), 4000.0);
+        near(volume(&body.delete_faces(&hole, DeleteMode::Patch, None).unwrap()), 4000.0);
+        assert!(!body.delete_faces(&hole, DeleteMode::Open, None).unwrap().mass(0.0).unwrap().closed);
+
+        let slid = body.move_faces(&hole, &Transform::translation([7.0, -3.0, 0.0]).unwrap(), None).unwrap();
+        near(volume(&slid), 4000.0 - 40.0 * pi);
+        near(volume(&body.resize_faces(&hole, 3.0, None).unwrap()), 4000.0 - 90.0 * pi);
+        near(volume(&body.offset_faces(&hole, 0.5, None).unwrap()), 4000.0 - 22.5 * pi);
+
+        let found = body.detect_features(&[], 0.0).unwrap();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].kind, FeatureKind::Hole);
+        assert!((found[0].size - 4.0).abs() < 1e-9);
+        assert_eq!(found[0].faces, hole);
+        assert!(body.detect_features(&[FeatureKind::Hole], 3.0).unwrap().is_empty());
+        near(volume(&body.remove_features(&[FeatureKind::Hole], 0.0, None).unwrap()), 4000.0);
+
+        let copies = [Transform::translation([8.0, 0.0, 0.0]).unwrap(), Transform::translation([8.0, -10.0, 0.0]).unwrap()];
+        near(volume(&body.pattern_faces(&hole, &copies, None).unwrap()), 4000.0 - 120.0 * pi);
+
+        let refused = message(block.delete_faces(&[1], DeleteMode::Heal, None));
+        assert!(refused.starts_with("delete_faces: "), "{refused}");
+        assert_eq!("patch".parse::<DeleteMode>().unwrap(), DeleteMode::Patch);
+        assert_eq!("pocket".parse::<FeatureKind>().unwrap(), FeatureKind::Pocket);
+        assert!("x".parse::<FeatureKind>().is_err());
+    }
+
+    /// Dome, fill pattern, hole series, half-space, point cloud and edge rows: the figures the
+    /// Python test pins, and each refusal by name.
+    #[test]
+    fn domes_fill_patterns_hole_series_half_spaces_clouds_and_edge_rows() {
+        if !kernel_present() {
+            return;
+        }
+        use std::f64::consts::PI;
+        let near = |got: f64, want: f64, rel: f64| assert!((got - want).abs() <= rel * want.abs(), "{got} vs {want}");
+        let top_of = |s: &Solid| s.faces().max(Z).one().unwrap();
+        let puck = Solid::cylinder(10.0, 5.0).unwrap();
+        let top = top_of(&puck);
+        let rho = (100.0 + 16.0) / 8.0;
+        let cap = PI * 16.0 * (3.0 * rho - 4.0) / 3.0;
+        near(puck.dome(top, 4.0, DomeShape::Spherical, false, Some(1e-3)).unwrap().mass(0.0).unwrap().volume, PI * 500.0 + cap, 1e-6);
+        let dish = puck.dome(top, 3.0, "elliptical".parse().unwrap(), true, Some(1e-3)).unwrap();
+        near(dish.mass(0.0).unwrap().volume, PI * 500.0 - 2.0 / 3.0 * PI * 300.0, 1e-6);
+        assert!(message("flat".parse::<DomeShape>()).starts_with("dome: shape 'flat' is not one of"));
+
+        let plate = Solid::cuboid(40.0, 20.0, 5.0).unwrap();
+        let peg = Solid::cylinder(2.0, 10.0).unwrap().translate(-15.0, -5.0, -5.0).unwrap();
+        let fill = FillOptions { margin: 1.0, origin: Some([-15.0, -5.0, 2.5]), tolerance: Some(1e-3), ..FillOptions::default() };
+        let (out, r) = plate.fill_pattern(top_of(&plate), &peg, FeatureOp::Cut, 10.0, &fill).unwrap();
+        assert_eq!(r, FillReport { instances: 8, skipped: 0, booleans: r.booleans, missed: 0 });
+        assert!(r.booleans >= 1, "{r:?}");
+        near(out.mass(0.0).unwrap().volume, 4000.0 - 8.0 * PI * 4.0 * 5.0, 1e-6);
+
+        let slab = |z: f64| Solid::cuboid(20.0, 20.0, 5.0).unwrap().translate(0.0, 0.0, z).unwrap();
+        let aside = Solid::cuboid(4.0, 4.0, 4.0).unwrap().translate(40.0, 0.0, 0.0).unwrap();
+        let (a, b, c) = (slab(2.5), slab(12.5), slab(7.5));
+        let blind = HoleSeriesOptions { end_depth: Some(3.0), tip_angle: PI, tolerance: Some(1e-3), ..HoleSeriesOptions::default() };
+        let res = hole_series(&[&a, &aside, &b, &c], [0.0, 0.0, 15.0], [0.0, 0.0, -1.0], 6.0, 6.0, 4.0, &blind).unwrap();
+        assert_eq!(res.roles, [SeriesRole::End, SeriesRole::Missed, SeriesRole::Start, SeriesRole::Middle]);
+        assert!(res.entries[1].is_nan() && (res.entries[0] - 10.0).abs() < 1e-9, "{:?}", res.entries);
+        near(res.bodies[0].mass(0.0).unwrap().volume, 2000.0 - PI * 4.0 * 3.0, 1e-6);
+        near(res.bodies[3].mass(0.0).unwrap().volume, 2000.0 - PI * 9.0 * 5.0, 1e-6);
+        let refused = message(hole_series(&[&a, &aside], [0.0, 0.0, 15.0], [0.0, 0.0, -1.0], 6.0, 6.0, 4.0, &HoleSeriesOptions::default()));
+        assert!(refused.contains("enters 1 of the 2 bodies"), "{refused}");
+
+        let reach = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let small = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let above = small.half_space(top_of(&small), [0.0, 0.0, 5.0], &reach, Some(1e-3)).unwrap();
+        near(reach.cut(&above, 1e-3).unwrap().mass(0.0).unwrap().volume, 600.0, 1e-9);
+        let refused = message(small.half_space(top_of(&small), [7.0, 7.0, 1.0], &reach, None));
+        assert!(refused.contains("names no side"), "{refused}");
+
+        let cloud = small.point_cloud(Some(600), None, 7, Some(1e-5)).unwrap();
+        assert_eq!(cloud.len(), 600);
+        assert_eq!(cloud, small.point_cloud(Some(600), None, 7, Some(1e-5)).unwrap());
+        let faces = small.face_count().unwrap();
+        for c in &cloud {
+            assert!((c.point.iter().fold(0.0f64, |m, v| m.max(v.abs())) - 1.0).abs() < 1e-12, "{c:?}");
+            let dot: f64 = c.point.iter().zip(c.normal).map(|(a, b)| a * b).sum();
+            assert!((dot - 1.0).abs() < 1e-12 && c.face < faces, "{c:?}");
+        }
+        assert_eq!(small.point_cloud(None, Some(10.0), 1, Some(1e-5)).unwrap().len(), 240);
+        assert!(message(small.point_cloud(Some(10), Some(1.0), 0, None)).starts_with("point_cloud: give a count or a density"));
+        assert!(message(small.point_cloud(None, None, 0, None)).starts_with("point_cloud: give a count or a density"));
+        assert!(message(small.point_cloud(Some(0), None, 0, None)).starts_with("point_cloud: a count of 0"));
+        let rows = small.edge_deviations().unwrap();
+        assert_eq!(rows.len(), 24);
+        assert!(rows.iter().all(|r| r.deviation < 1e-9), "{rows:?}");
+    }
+
+    /// Mid-surface, middle path and contiguous edges: the figures the Python test pins, and each
+    /// refusal by name.
+    #[test]
+    fn mid_surface() {
+        if !kernel_present() {
+            return;
+        }
+        let block = Solid::cuboid(100.0, 60.0, 40.0).unwrap();
+        let top = block.faces().max(Z).one().unwrap();
+        let tray = block.shell(2.0, &[top], 1e-3).unwrap();
+        let m = tray.mid_surface(None, Some(1e-3)).unwrap();
+        assert_eq!(m.patches.len(), 5, "{:?}", m.patches);
+        assert!(m.unmatched.is_empty(), "{:?}", m.unmatched);
+        assert!(m.patches.iter().all(|p| (p.thickness - 2.0).abs() < 1e-9), "{:?}", m.patches);
+        let area: f64 = m.patches.iter().map(|p| p.area).sum();
+        let want = 98.0 * 58.0 + 2.0 * (98.0 + 58.0) * 39.0;
+        assert!((area - want).abs() <= 1e-9 * want, "{area} vs {want}");
+        assert_eq!(m.sheet.face_count().unwrap(), 5);
+        assert!(message(Solid::cuboid(10.0, 10.0, 10.0).unwrap().mid_surface(Some(2.0), None)).starts_with("mid_surface: "));
+
+        let prism = Solid::cuboid(10.0, 6.0, 80.0).unwrap();
+        let (bottom, top) = (prism.faces().min(Z).one().unwrap(), prism.faces().max(Z).one().unwrap());
+        let c = prism.middle_path(bottom, top, Some(1e-3)).unwrap();
+        let (t0, t1) = c.domain().unwrap();
+        for (t, z) in [(t0, -40.0), (t1, 40.0)] {
+            let p = c.point(t).unwrap();
+            assert!(p.iter().zip([0.0, 0.0, z]).all(|(a, b)| (a - b).abs() < 1e-9), "{p:?}");
+        }
+        assert!(c.fit_error().unwrap() < 1e-9, "{:?}", c.fit_error());
+        assert!(message(prism.middle_path(bottom, bottom, None)).starts_with("middle_path: "));
+
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let faces = cube.unstitch(&[], false).unwrap();
+        assert_eq!(faces.len(), 6);
+        let refs: Vec<&Solid> = faces.iter().collect();
+        let pairs = contiguous_edges(&refs, Some(1e-6)).unwrap();
+        assert_eq!(pairs.len(), 12, "{pairs:?}");
+        assert!(pairs.iter().all(|p| p.full && p.gap < 1e-12 && (p.overlap - 2.0).abs() < 1e-9), "{pairs:?}");
+        assert!(contiguous_edges(&[&cube], Some(1e-6)).unwrap().is_empty());
+        assert!(message(contiguous_edges(&[], None)).starts_with("contiguous_edges: "));
+    }
+
+    /// The mesh toolbox: primitives, booleans, editing, evaluation and unwrap -- the figures the
+    /// Python test pins, and each refusal by name.
+    #[test]
+    fn mesh_toolbox() {
+        if !kernel_present() {
+            return;
+        }
+        fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+            [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+        }
+        fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+            [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        }
+        fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+            a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+        }
+        let corners = |m: &TriangleMesh| -> Vec<[[f64; 3]; 3]> {
+            let p = m.positions().unwrap();
+            m.indices().unwrap().iter().map(|t| [p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]]).collect()
+        };
+        let volume = |m: &TriangleMesh| corners(m).iter().map(|[a, b, c]| dot(*a, cross(*b, *c)) / 6.0).sum::<f64>();
+        let area = |m: &TriangleMesh| corners(m).iter().map(|[a, b, c]| dot(cross(sub(*b, *a), sub(*c, *a)), cross(sub(*b, *a), sub(*c, *a))).sqrt() / 2.0).sum::<f64>();
+        let near = |got: f64, want: f64, abs: f64, what: &str| assert!((got - want).abs() <= abs, "{what}: {got} != {want}");
+
+        let a = TriangleMesh::box_([0.0; 3], [1.0; 3], [1, 1, 1]).unwrap();
+        let b = TriangleMesh::box_([0.5; 3], [1.5; 3], [1, 1, 1]).unwrap();
+        near(volume(&a.union(&b).unwrap()), 1.875, 1e-9, "union");
+        near(volume(&a.difference(&b).unwrap()), 0.875, 1e-9, "difference");
+        near(volume(&a.intersection(&b).unwrap()), 0.125, 1e-9, "intersection");
+        let (outside, inside) = a.split(&b).unwrap();
+        near(volume(&outside.unwrap()), 0.875, 1e-9, "split outside");
+        near(volume(&inside.unwrap()), 0.125, 1e-9, "split inside");
+
+        let far = TriangleMesh::box_([5.0; 3], [6.0; 3], [1, 1, 1]).unwrap();
+        let (outside, inside) = a.split(&far).unwrap();
+        near(volume(&outside.unwrap()), 1.0, 1e-9, "split apart");
+        assert!(inside.is_none());
+        let m = message(a.intersection(&far));
+        assert!(m.starts_with("triangle_mesh_boolean: the result is empty"), "{m}");
+
+        assert_eq!(a.contains([0.5, 0.5, 0.5], None).unwrap(), "inside");
+        assert_eq!(a.contains([1.5, 0.5, 0.5], None).unwrap(), "outside");
+
+        assert_eq!(TriangleMesh::ico_sphere([0.0; 3], 1.0, 2).unwrap().triangle_count(), 320);
+        assert_eq!(TriangleMesh::quad_sphere([0.0; 3], 1.0, 3).unwrap().triangle_count(), 108);
+        let cyl = TriangleMesh::cylinder([0.0; 3], [0.0, 0.0, 2.0], 1.0, 8, true).unwrap();
+        near(volume(&cyl), 8.0 * 0.5f64.sqrt(), 1e-9, "cylinder");
+
+        let hole: &[[f64; 3]] = &[[0.25, 0.25, 0.0], [0.25, 0.75, 0.0], [0.75, 0.75, 0.0], [0.75, 0.25, 0.0]];
+        let region = TriangleMesh::from_polylines(&[[0.0; 3], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0]], &[hole]).unwrap();
+        assert_eq!((region.vertex_count(), region.triangle_count()), (8, 8));
+        near(area(&region), 0.75, 1e-12, "from_polylines area");
+
+        let line = NurbsCurve::new(&[[0.0; 3], [0.0, 0.0, 4.0]], 1, None, None).unwrap();
+        near(volume(&TriangleMesh::pipe(&line, 1.0, 8, None, true).unwrap()), 16.0 * 0.5f64.sqrt(), 1e-9, "pipe");
+
+        let cube = TriangleMesh::box_([0.0; 3], [2.0; 3], [1, 1, 1]).unwrap();
+        let fine = cube.subdivided(1, false).unwrap();
+        assert_eq!(fine.triangle_count(), 48);
+        near(volume(&fine), 8.0, 1e-9, "subdivided");
+        assert_eq!(cube.unwelded(0.0).unwrap().vertex_count(), 36);
+        assert_eq!(cube.collapsed_short_edges(0.1).unwrap().1, 0);
+        assert_eq!(cube.naked_edges_healed(0.1).unwrap().1, 0);
+        let first = cube.positions().unwrap()[cube.indices().unwrap()[0][0] as usize];
+        assert_eq!(cube.point_at(0, [1.0, 0.0, 0.0]).unwrap(), first);
+        let n = cube.normal_at(0, [1.0, 1.0, 1.0]).unwrap();
+        near(dot(n, n).sqrt(), 1.0, 1e-12, "normal length");
+        let u = cube.unwrapped(None).unwrap();
+        assert_eq!(u.chart_count, 6);
+        assert_eq!(u.charts.len(), 12);
+        assert!(u.charts.iter().all(|&c| c < 6), "{:?}", u.charts);
+        assert_eq!(u.uvs.len(), 12);
+        assert!(u.uvs.iter().flatten().flatten().all(|&x| (0.0..=1.0).contains(&x)), "{:?}", u.uvs);
+
+        let m = message(cube.offset(0.0));
+        assert!(m.starts_with("triangle_mesh_offset: "), "{m}");
+    }
+
+    /// Feature extents: the figures the Python test pins, and the refusal by name.
+    #[test]
+    fn feature_extents() {
+        if !kernel_present() {
+            return;
+        }
+        let xy = Frame::XY;
+        let rect = Profile::rect(10.0, 10.0).unwrap();
+        let plate = Solid::cuboid(40.0, 40.0, 10.0).unwrap().translate(0.0, 0.0, 5.0).unwrap();
+        let down = Frame::new([0.0, 0.0, 10.0], [1.0, 0.0, 0.0], [0.0, -1.0, 0.0], [0.0, 0.0, -1.0]).unwrap();
+        let cut = FeatureSpec { operation: FeatureOperation::Cut, ..FeatureSpec::new(FeatureBound::to_next()) };
+        let v = Solid::extrude_feature(&rect, &down, &cut, Some(&plate), None, Some(1e-3)).unwrap().mass(0.0).unwrap().volume;
+        assert!((v - 15000.0).abs() <= 1e-9 * 15000.0, "to_next cut: {v}");
+
+        let thin = FeatureSpec { thin_inside: 1.0, thin_outside: 2.0, ..FeatureSpec::symmetric(6.0) };
+        let v = Solid::extrude_feature(&rect, &xy, &thin, None, None, None).unwrap().mass(0.0).unwrap().volume;
+        assert!((v - (196.0 - 64.0) * 6.0).abs() <= 1e-3, "thin symmetric: {v}");
+
+        let lid = Solid::cuboid(60.0, 60.0, 8.0).unwrap().translate(0.0, 0.0, 16.0).unwrap();
+        let mut under = 0;
+        let mut low = f64::INFINITY;
+        for f in 0..lid.face_count().unwrap() {
+            let z = lid.face_inner_point(f).unwrap().point[2];
+            if z < low {
+                (under, low) = (f, z);
+            }
+        }
+        let spec = FeatureSpec::new(FeatureBound::to_face(under, -2.0));
+        let v = Solid::extrude_feature(&rect, &xy, &spec, None, Some(&lid), Some(1e-3)).unwrap().mass(0.0).unwrap().volume;
+        assert!((v - 1000.0).abs() <= 1e-3, "to_face: {v}");
+
+        let square = Profile::rect(2.0, 2.0).unwrap();
+        let spec = FeatureSpec::new(FeatureBound::to_point([-6.0, 5.0, -3.0], 0.0));
+        let v = Solid::revolve_feature(&square, &xy, [-6.0, 0.0], [-6.0, 1.0], &spec, None, None, None).unwrap().mass(0.0).unwrap().volume;
+        let want = 12.0 * std::f64::consts::PI;
+        assert!((v - want).abs() <= 1e-6 * want, "revolve to_point: {v}");
+
+        let path = SweepPath::at([0.0, 0.0, 0.0]).unwrap().line_to([0.0, 0.0, 20.0]).unwrap();
+        let spec = FeatureSpec::new(FeatureBound::to_plane([0.0, 0.0, 7.0], [0.0, 0.0, 1.0], 0.0));
+        let v = Solid::sweep_feature(&square, &xy, &path, &spec, None, None, None).unwrap().mass(0.0).unwrap().volume;
+        assert!((v - 28.0).abs() <= 1e-3, "sweep to_plane: {v}");
+
+        let join = FeatureSpec { operation: FeatureOperation::Join, ..FeatureSpec::new(FeatureBound::distance(1.0)) };
+        let m = message(Solid::extrude_feature(&rect, &xy, &join, None, None, None));
+        assert!(m.starts_with("extrude_feature: a join, cut or intersect needs a target body"), "{m}");
+    }
+
+    /// Through and fit splines, the medial axis, draft sheets and evolved solids: the figures the
+    /// Python test pins, and each refusal by name.
+    #[test]
+    fn planar_constructions() {
+        if !kernel_present() {
+            return;
+        }
+        use std::f64::consts::PI;
+        let near = |got: f64, want: f64, rel: f64| assert!((got - want).abs() <= rel * want.abs(), "{got} vs {want}");
+        let xy = Frame::xy([0.0; 3]);
+        // 1. through and fit
+        let p = Profile::through(&[[0.0, 0.0], [1.0, 2.0], [3.0, 3.0], [5.0, 1.0], [6.0, 4.0]], 3, false, Some([1.0, 0.0]), Some([0.0, 1.0])).unwrap();
+        let start = p.polylines(1e-5).unwrap()[0][0];
+        assert!(start[0].abs() <= 1e-12 && start[1].abs() <= 1e-12, "{start:?}");
+        let ring = Profile::through(&[[0.0, 0.0], [4.0, 0.0], [4.0, 3.0], [0.0, 3.0]], 3, true, None, None).unwrap();
+        assert!(ring.area_properties(None).unwrap().area > 10.0);
+        assert!(message(Profile::through(&[[0.0, 0.0], [4.0, 0.0], [4.0, 3.0]], 3, true, Some([1.0, 0.0]), None)).starts_with("profile_through: "));
+        let wave: Vec<[f64; 2]> = (0..61).map(|i| [i as f64 * 0.1, (i as f64 * 0.1).sin() + 0.002 * (1.7 * i as f64).sin()]).collect();
+        let (_, error) = Profile::fit(&wave, 3, 0.01).unwrap();
+        assert!(error > 0.0 && error <= 0.01, "{error}");
+        assert!(message(Profile::fit(&wave, 3, 0.0)).starts_with("profile_fit: "));
+        // 2. the medial axis
+        let axis = Profile::rect(10.0, 4.0).unwrap().medial_axis(Some(1e-4)).unwrap();
+        assert_eq!(axis.len(), 5);
+        let ends: Vec<([f64; 2], f64)> = axis.iter().flat_map(|b| [(b.points[0], b.radii[0]), (*b.points.last().unwrap(), *b.radii.last().unwrap())]).collect();
+        let has = |at: [f64; 2], r: f64| ends.iter().any(|(q, rr)| (q[0] - at[0]).hypot(q[1] - at[1]) < 1e-9 && (rr - r).abs() < 1e-9);
+        assert!(has([-3.0, 0.0], 2.0) && has([3.0, 0.0], 2.0), "{ends:?}");
+        for corner in [[-5.0, -2.0], [5.0, -2.0], [5.0, 2.0], [-5.0, 2.0]] {
+            assert!(has(corner, 0.0), "{corner:?}");
+        }
+        assert!(axis.iter().all(|b| b.error <= 1e-4 && !b.closed && b.points.len() == b.radii.len()));
+        let ring = Profile::from_loops(&[&Profile::circle(10.0).unwrap(), &Profile::circle(4.0).unwrap()]).unwrap().medial_axis(Some(1e-4)).unwrap();
+        assert_eq!(ring.len(), 1);
+        assert!(ring[0].closed);
+        assert!(ring[0].points.iter().all(|q| (q[0].hypot(q[1]) - 7.0).abs() < 1e-9));
+        assert!(ring[0].radii.iter().all(|r| (r - 3.0).abs() < 1e-9));
+        assert!(message(Profile::rect(1.0, 1.0).unwrap().medial_axis(Some(-1.0))).starts_with("profile_medial_axis: "));
+        // 3. draft sheets
+        let sq = Profile::rect(10.0, 10.0).unwrap();
+        let a = 10f64.to_radians();
+        let top = 10.0 + 10.0 * a.tan();
+        near(Solid::draft_sheet(&sq, &xy, a, 5.0, None, None).unwrap().mass(0.0).unwrap().area, 4.0 * 0.5 * (10.0 + top) * 5.0 / a.cos(), 1e-6);
+        let slab = Solid::cuboid(100.0, 100.0, 1.0).unwrap().translate(0.0, 0.0, 3.5).unwrap();
+        let stopped = Solid::draft_sheet(&sq, &xy, a, 1.0, Some(&slab), None).unwrap();
+        near(stopped.mass(0.0).unwrap().area, 4.0 * 0.5 * (10.0 + 10.0 + 6.0 * a.tan()) * 3.0 / a.cos(), 1e-4);
+        assert!(message(Solid::draft_sheet(&sq, &xy, a, 0.0, None, None)).starts_with("draft_sheet: "));
+        // 4. evolved solids
+        let chamfer = Profile::polyline(&[[0.0, 0.0], [1.0, 0.0], [0.0, 1.0]], true).unwrap();
+        let frame = Profile::polyline(&[[0.0, 0.0], [1.0, 0.0], [1.0, 2.0], [0.0, 2.0]], true).unwrap();
+        near(Solid::evolved(&sq, &xy, &frame, true, EvolvedJoin::Sharp, None).unwrap().mass(0.0).unwrap().volume, 88.0, 1e-6);
+        near(Solid::evolved(&sq, &xy, &chamfer, true, EvolvedJoin::default(), None).unwrap().mass(0.0).unwrap().volume, 20.0 + 4.0 / 3.0, 1e-6);
+        let band = Profile::polyline(&[[1.0, 0.0], [2.0, 0.0], [2.0, 3.0], [1.0, 3.0]], true).unwrap();
+        let rounded = Solid::evolved(&sq, &xy, &band, true, "round".parse().unwrap(), None).unwrap();
+        near(rounded.mass(0.0).unwrap().volume, (40.0 + 3.0 * PI) * 3.0, 1e-4);
+        assert!(message("mitre".parse::<EvolvedJoin>()).starts_with("evolved: unknown join 'mitre' (sharp or round)"));
+        assert!(message(Solid::evolved(&sq, &xy, &chamfer, true, EvolvedJoin::Round, None)).starts_with("evolved: round joins"));
     }
 
     #[test]
@@ -22873,6 +36172,23 @@ mod tests {
     }
 
     #[test]
+    fn nurbs_curve_from_two_views_crosses_the_sheets() {
+        if !kernel_present() {
+            return;
+        }
+        let knots = [0.0, 0.0, 1.0, 1.0];
+        let a = NurbsCurve::new(&[[0.0; 3], [10.0, 10.0, 0.0]], 1, None, Some(&knots)).unwrap();
+        let b = NurbsCurve::new(&[[0.0; 3], [10.0, 0.0, 20.0]], 1, None, Some(&knots)).unwrap();
+        let got = NurbsCurve::from_two_views(&a, [0.0, 0.0, 1.0], &b, [0.0, 1.0, 0.0], Some(1e-6)).unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(!got[0].exact && got[0].error < 1e-6, "{:?}", got[0]);
+        let end = got[0].curve.point(got[0].curve.domain().unwrap().1).unwrap();
+        assert!((0..3).all(|i| (end[i] - [10.0, 10.0, 20.0][i]).abs() <= 1e-6), "{end:?}");
+        let parallel = message(NurbsCurve::from_two_views(&a, [0.0, 0.0, 1.0], &b, [0.0, 0.0, 2.0], Some(1e-6)));
+        assert!(parallel.contains("nurbs_curve_from_two_views"), "{parallel}");
+    }
+
+    #[test]
     fn nurbs_curve_refusals_name_the_call() {
         if !kernel_present() {
             return;
@@ -22949,7 +36265,7 @@ mod tests {
         }
         let rim = {
             let cyl = Solid::cylinder(2.5, 4.0).unwrap();
-            let edge = cyl.edges().unwrap().into_iter().find(|e| e.kind == "circle").unwrap();
+            let edge = cyl.edge_rows().unwrap().into_iter().find(|e| e.kind == "circle").unwrap();
             NurbsCurve::from_edge(&cyl, edge.index).unwrap()
         };
         let (lo, hi) = rim.domain().unwrap();
@@ -23000,11 +36316,11 @@ mod tests {
         let c = [[-1.0, -1.0, 1.0], [1.0, -1.0, -1.0], [1.0, 1.0, 1.0], [-1.0, 1.0, -1.0]];
         let sides = [seg(c[0], c[1]), seg(c[1], c[2]), seg(c[2], c[3]), seg(c[3], c[0])];
         let coons = Solid::edge_surface(&[&sides[0], &sides[1], &sides[2], &sides[3]], Some(1e-9)).unwrap();
-        assert_eq!(coons.faces().unwrap(), 1);
+        assert_eq!(coons.face_count().unwrap(), 1);
         assert_eq!(coons.sheet_error(), Some(0.0));
         let (l0, l1) = (seg([0.0; 3], [2.0, 0.0, 0.0]), seg([0.0, 1.0, 1.0], [2.0, 1.0, -1.0]));
         let loft = Solid::loft_curves(&[&l0, &l1], 3, false, false).unwrap();
-        assert_eq!(loft.faces().unwrap(), 1);
+        assert_eq!(loft.face_count().unwrap(), 1);
         assert_eq!(loft.sheet_error(), None);
         assert!(loft.patch_report().is_none());
         let plain = Solid::cuboid(1.0, 1.0, 1.0).unwrap();
@@ -23016,21 +36332,21 @@ mod tests {
         let circle = NurbsCurve::through(&ring, 3, true, None, None).unwrap();
         let rail = seg([0.0; 3], [0.0, 0.0, 4.0]);
         let tube = Solid::sweep_rail(&rail, &[&circle], SweepFrame::Rmf, None, Some(1e-5)).unwrap();
-        assert_eq!(tube.faces().unwrap(), 1);
+        assert_eq!(tube.face_count().unwrap(), 1);
         let e = tube.sheet_error().expect("a swept sheet reports its fit");
         assert!((0.0..=1e-5).contains(&e), "{e}");
         let upright = Solid::sweep_rail(&rail, &[&circle], SweepFrame::Fixed, Some([0.0, 1.0, 0.0]), Some(1e-5)).unwrap();
-        assert_eq!(upright.faces().unwrap(), 1);
+        assert_eq!(upright.face_count().unwrap(), 1);
         assert!(upright.sheet_error().is_some());
         let (ra, rb) = (seg([-1.0, 0.0, 0.0], [-1.0, 5.0, 0.0]), seg([1.0, 0.0, 0.0], [1.0, 5.0, 0.0]));
         let across = seg([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0]);
         let band = Solid::sweep_two_rails(&ra, &rb, &[&across], Some(1e-6)).unwrap();
-        assert_eq!(band.faces().unwrap(), 1);
+        assert_eq!(band.face_count().unwrap(), 1);
         assert!(band.sheet_error().is_some());
         let us: Vec<NurbsCurve> = [-1.0, 0.2, 1.0].iter().map(|&y| seg([-1.0, y, -y], [1.0, y, y])).collect();
         let vs: Vec<NurbsCurve> = [-1.0, 0.3, 1.0].iter().map(|&x| seg([x, -1.0, -x], [x, 1.0, x])).collect();
         let net = Solid::network_surface(&[&us[0], &us[1], &us[2]], &[&vs[0], &vs[1], &vs[2]], Some(1e-9)).unwrap();
-        assert_eq!(net.faces().unwrap(), 1);
+        assert_eq!(net.face_count().unwrap(), 1);
         assert!(net.sheet_error().unwrap() <= 1e-9);
         let one = seg([0.0; 3], [1.0, 0.0, 0.0]);
         let other = seg([0.0; 3], [0.0, 1.0, 0.0]);
@@ -23054,6 +36370,73 @@ mod tests {
     }
 
     #[test]
+    fn sweep_along() {
+        if !kernel_present() {
+            return;
+        }
+        let rail = seg([0.0; 3], [0.0, 0.0, 10.0]);
+        let square = NurbsCurve::new(
+            &[[1.0, 1.0, 0.0], [-1.0, 1.0, 0.0], [-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [1.0, 1.0, 0.0]],
+            1,
+            None,
+            Some(&[0.0, 0.0, 0.25, 0.5, 0.75, 1.0, 1.0]),
+        )
+        .unwrap();
+        let mass = |s: &Solid| s.mass(1e-6).unwrap().volume;
+        let twisted = Solid::sweep_along(&rail, &[&square], None, Some(r#"{"twist": 1.5707963267948966}"#), None).unwrap();
+        assert_eq!(twisted.face_count().unwrap(), 3);
+        near_rel(mass(&twisted), 40.0, 1e-6, "twisted volume");
+        let flared = Solid::sweep_along(&rail, &[&square], None, Some(r#"{"scale": 2}"#), Some(1e-6)).unwrap();
+        near_rel(mass(&flared), 280.0 / 3.0, 1e-6, "scaled volume");
+        assert!(flared.sheet_error().is_some());
+        let sheet = Solid::sweep_along(&rail, &[&square], None, Some(r#"{"solid": false}"#), None).unwrap();
+        assert_eq!(sheet.face_count().unwrap(), 1);
+        let pipe = Solid::pipe_along(&rail, 1.0, 0.25, Some(r#"{"section": "square"}"#), None).unwrap();
+        assert_eq!(pipe.face_count().unwrap(), 4);
+        near_rel(mass(&pipe), 17.5, 1e-6, "pipe volume");
+        let spire =
+            Solid::loft_along(&[&square], &[], None, Some(r#"{"degree": 1, "end": {"condition": "point", "point": [0, 0, 3]}}"#), None).unwrap();
+        assert_eq!(spire.face_count().unwrap(), 2);
+        assert_eq!(spire.sheet_error(), Some(0.0));
+        near_rel(mass(&spire), 4.0, 1e-6, "pyramid volume");
+        for (name, got) in [
+            ("sweep_along", message(Solid::sweep_along(&rail, &[&square], None, Some(r#"{"frame": "frenet"}"#), None))),
+            ("pipe_along", message(Solid::pipe_along(&rail, 1.0, 1.0, None, None))),
+            ("loft_along", message(Solid::loft_along(&[&square], &[], None, Some(r#"{"closed": true, "end": "normal"}"#), None))),
+        ] {
+            assert!(got.starts_with(&format!("{name}: ")), "{name}: {got}");
+        }
+    }
+
+    #[test]
+    fn varsweep() {
+        if !kernel_present() {
+            return;
+        }
+        fn rect(width: &str, h: u32) -> String {
+            format!(
+                r#"{{"entities": [{{"id": "p0", "point": [0, 0]}}, {{"id": "p1", "point": [2, 0]}}, {{"id": "p2", "point": [2, 1]}}, {{"id": "p3", "point": [0, 1]}},
+  {{"id": "l4", "line": ["p0", "p1"]}}, {{"id": "l5", "line": ["p1", "p2"]}}, {{"id": "l6", "line": ["p2", "p3"]}}, {{"id": "l7", "line": ["p3", "p0"]}}],
+ "constraints": [{{"kind": "fix", "entity": "p0"}}, {{"kind": "horizontal", "a": "p0", "b": "p1"}}, {{"kind": "horizontal", "a": "p3", "b": "p2"}},
+  {{"kind": "vertical", "a": "p1", "b": "p2"}}, {{"kind": "vertical", "a": "p0", "b": "p3"}}, {width}{{"kind": "vertical_distance", "a": "p1", "b": "p2", "value": {h}}}]}}"#
+            )
+        }
+        let path = seg([0.0; 3], [0.0, 0.0, 10.0]);
+        let mass = |s: &Solid| s.mass(1e-6).unwrap().volume;
+        let widening = rect(r#"{"kind": "horizontal_distance", "a": "p0", "b": "p1", "value": "=2 + 2 * s"}, "#, 2);
+        let grown = Solid::varsweep(&path, &widening, &[], None, Some(1e-6)).unwrap();
+        assert_eq!(grown.face_count().unwrap(), 3);
+        near_rel(mass(&grown), 60.0, 1e-6, "varsweep volume");
+        assert!(grown.sheet_error().is_some());
+        let guide = seg([2.0, 0.0, 0.0], [4.0, 0.0, 10.0]);
+        let guided = Solid::varsweep(&path, &rect("", 1), &[&guide], Some(r#"{"guide_points": ["p1"]}"#), Some(1e-6)).unwrap();
+        near_rel(mass(&guided), 30.0, 1e-6, "guided varsweep volume");
+        let bad = r#"{"entities": [{"id": "p0", "point": [0, 0]}, {"id": "c1", "circle": ["p0", 1]}], "constraints": [{"kind": "fix", "entity": "p0"}, {"kind": "radius", "circle": "c1", "value": "=1 - 2 * s"}]}"#;
+        let got = message(Solid::varsweep(&path, bad, &[], None, None));
+        assert!(got.starts_with("varsweep: at s = "), "{got}");
+    }
+
+    #[test]
     fn a_curve_trims_a_hole_and_an_island_and_they_join_back() {
         if !kernel_present() {
             return;
@@ -23066,10 +36449,10 @@ mod tests {
         near(area_of(&island), 25.0 * pi, 1e-6, "island area");
         near(area_of(&holed), 400.0 - 25.0 * pi, 1e-6, "holed area");
         let split = sheet.split_by_curve(&ring, None, Some(0.01)).unwrap();
-        assert_eq!(split.faces().unwrap(), 2);
+        assert_eq!(split.face_count().unwrap(), 2);
         let (back, report) = Solid::join_sheets(&[&holed, &island], None).unwrap();
         assert!(report.sewn >= 1 && report.naked_after == report.naked_before - 2 * report.sewn && !report.closed, "{report:?}");
-        assert_eq!(back.faces().unwrap(), 2);
+        assert_eq!(back.face_count().unwrap(), 2);
         assert!(back.sheet_error().is_none() && back.patch_report().is_none());
     }
 
@@ -23141,7 +36524,7 @@ mod tests {
         assert_eq!(exact.sewn, 1);
         let (shell, report) = Solid::join_sheets(&[&big, &a, &b], Some(1e-3)).unwrap();
         assert_eq!((report.sewn, report.naked_before, report.naked_after, report.closed), (3, 13, 7, false), "{report:?}");
-        assert_eq!(shell.faces().unwrap(), 3);
+        assert_eq!(shell.face_count().unwrap(), 3);
     }
 
     #[test]
@@ -23154,7 +36537,7 @@ mod tests {
         let square = NurbsCurve::through(&corners, 1, false, None, None).unwrap();
         let (window, faces) = sheet.recess(&square, 3.0, 0.0, 0.0, true, Some(0.01)).unwrap();
         assert_eq!(faces, (1, 0, 4, 1));
-        assert_eq!(window.faces().unwrap(), 6);
+        assert_eq!(window.face_count().unwrap(), 6);
     }
 
     #[test]
@@ -23177,10 +36560,10 @@ mod tests {
         let half = Solid::loft_curves(&sections.iter().collect::<Vec<_>>(), 3, false, false).unwrap();
         let plane = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 0.0, -1.0], [0.0, 1.0, 0.0]).unwrap();
         let (creased, r) = half.mirror_join(&plane, 0.0, Some(0.01)).unwrap();
-        assert_eq!((creased.faces().unwrap(), r.seams, r.squared, r.moved), (2, 1, 0, 0.0), "{r:?}");
+        assert_eq!((creased.face_count().unwrap(), r.seams, r.squared, r.moved), (2, 1, 0, 0.0), "{r:?}");
         assert!(r.gap < 1e-9 && r.angle > 5f64.to_radians() && r.curvature > 1e-4, "{r:?}");
         let (smooth, r) = half.mirror_join(&plane, 0.5, Some(0.01)).unwrap();
-        assert_eq!((smooth.faces().unwrap(), r.seams, r.squared, r.naked), (2, 1, 1, 6), "{r:?}");
+        assert_eq!((smooth.face_count().unwrap(), r.seams, r.squared, r.naked), (2, 1, 1, 6), "{r:?}");
         assert!(r.moved > 0.0 && r.gap < 1e-9 && r.angle < 1e-9 && r.curvature < 1e-9, "{r:?}");
         // Only the first two rows moved: the body is near twice the half.
         let (body, one) = (smooth.mass(0.0).unwrap().area, half.mass(0.0).unwrap().area);
@@ -23205,7 +36588,7 @@ mod tests {
         let blk = Solid::cuboid(40.0, 30.0, 20.0).unwrap().translate(20.0, 15.0, 10.0).unwrap();
         let (drilled, r) = blk.hole(&[[10.0, 15.0, 20.0]], 4.0, &HoleOptions::default()).unwrap();
         near_rel(volume_of(&drilled), 24000.0 - 80.0 * std::f64::consts::PI, 1e-6, "volume");
-        assert_eq!(drilled.faces().unwrap(), 7);
+        assert_eq!(drilled.face_count().unwrap(), 7);
         assert_eq!((r.holes, r.faces_added, r.bottoms.len()), (1, 1, 1), "{r:?}");
         near(r.bottoms[0], 20.0, 1e-9, "bottom");
         let tool = blk.hole_tool(&[[10.0, 15.0, 20.0]], 4.0, &HoleOptions::default()).unwrap();
@@ -23215,7 +36598,7 @@ mod tests {
     }
 
     fn cylinder_face(s: &Solid) -> u32 {
-        (0..s.faces().unwrap()).find(|&f| s.face_kind(f).unwrap() == "cylinder").unwrap()
+        (0..s.face_count().unwrap()).find(|&f| s.face_kind(f).unwrap() == "cylinder").unwrap()
     }
 
     #[test]
@@ -23224,10 +36607,13 @@ mod tests {
             return;
         }
         let sizes = thread_sizes().unwrap();
-        assert_eq!(sizes.len(), 108);
+        assert_eq!(sizes.len(), 128);
+        let unf = &sizes[107];
+        assert_eq!((sizes[0].designation.as_str(), unf.designation.as_str(), unf.size.as_str()), ("M1", "1-1/2-12 UNF", "1-1/2"));
+        assert!(unf.family == ThreadFamily::Unf, "{unf:?}");
+        near(unf.clearance["medium"], 1.5312 * 25.4, 1e-9, "UNF medium clearance");
         let last = sizes.last().unwrap();
-        assert_eq!((sizes[0].designation.as_str(), last.designation.as_str(), last.size.as_str()), ("M1", "1-1/2-12 UNF", "1-1/2"));
-        assert!(last.family == ThreadFamily::Unf && last.clearance.is_empty(), "{last:?}");
+        assert!(last.designation == "R2" && last.family == ThreadFamily::Bspt && last.clearance.is_empty(), "{last:?}");
         let m10 = thread_size("M10").unwrap();
         assert_eq!((m10.family, m10.designation.as_str(), m10.size.as_str(), m10.major, m10.pitch, m10.tap_drill), (ThreadFamily::IsoMetricCoarse, "M10", "M10", 10.0, 1.5, 8.5));
         near(m10.minor, 10.0 - 1.25 * 3f64.sqrt() / 2.0 * 1.5, 1e-12, "minor");
@@ -23281,11 +36667,22 @@ mod tests {
         let f = cylinder_face(&rod);
         let o = ThreadOptions { length: Some(8.0), offset: 1.0, reverse: true, left_handed: true, ..ThreadOptions::default() };
         let marked = rod.cosmetic_thread(f, Some("m10"), &o).unwrap();
-        assert_eq!(marked.faces().unwrap(), rod.faces().unwrap());
+        assert_eq!(marked.face_count().unwrap(), rod.face_count().unwrap());
         let rec = marked.thread_record(f).unwrap().unwrap();
         assert_eq!(
             rec,
-            ThreadRecord { designation: "M10".into(), major: 10.0, pitch: 1.5, length: 8.0, offset: 1.0, internal: false, left_handed: true, reverse: true }
+            ThreadRecord {
+                designation: "M10".into(),
+                major: 10.0,
+                pitch: 1.5,
+                length: 8.0,
+                offset: 1.0,
+                internal: false,
+                left_handed: true,
+                reverse: true,
+                starts: 1,
+                taper: 0.0
+            }
         );
         assert_eq!(marked.thread_records().unwrap(), vec![(f, rec)]);
         assert_eq!(rod.thread_record(f).unwrap(), None);
@@ -23401,9 +36798,9 @@ mod tests {
         let inner = ring.offset_on_sheet(&sq, 2.0, Some(1e-3)).unwrap();
         let p0 = inner.point(inner.domain().unwrap().0).unwrap();
         assert!(inner.fit_error().unwrap() <= 1e-3 && (p0[0].hypot(p0[1]) - 6.0).abs() < 1e-3, "{p0:?}");
-        assert_eq!(sq.split_along_curve(&ring, Some(1e-3)).unwrap().faces().unwrap(), 2);
+        assert_eq!(sq.split_along_curve(&ring, Some(1e-3)).unwrap().face_count().unwrap(), 2);
         let (island, rest) = sq.panel_gap(&ring, 4.0, -10.0, Some(1e-3)).unwrap();
-        assert_eq!((island.faces().unwrap(), rest.faces().unwrap()), (3, 3));
+        assert_eq!((island.face_count().unwrap(), rest.face_count().unwrap()), (3, 3));
     }
 
     #[test]
@@ -23428,7 +36825,7 @@ mod tests {
         let sheet = rect_sheet([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 20.0, 20.0);
         let holed = sheet.trim_by_curve(&exact_circle([1.0, -2.0, 0.0], 5.0), TrimKeep::Outside, Some([0.0, 0.0, -1.0]), Some(0.01)).unwrap();
         let rim: Vec<u32> = holed
-            .edges()
+            .edge_rows()
             .unwrap()
             .iter()
             .filter(|e| e.faces.len() == 1 && e.segments.iter().all(|[a, _]| ((a[0] - 1.0).hypot(a[1] + 2.0) - 5.0).abs() < 1e-6))
@@ -23448,7 +36845,7 @@ mod tests {
         let under = seg([0.0; 3], [0.0, -3.0, 0.0]);
         // Turned under 3 along the face's normal (+z): the hole's own cylinder, 3 deep, below the sheet.
         let wall = holed.flange(&rim, &under, Some(1e-3), false).unwrap();
-        assert_eq!(wall.faces().unwrap() as usize, rim.len());
+        assert_eq!(wall.face_count().unwrap() as usize, rim.len());
         assert!(wall.sheet_error().unwrap() <= 1e-3, "{:?}", wall.sheet_error());
         near(area_of(&wall), 2.0 * pi * 5.0 * 3.0, 0.05, "flange area");
         let (lo, hi) = wall.bounds().unwrap();
@@ -23461,11 +36858,11 @@ mod tests {
         near(area_of(&ring), pi * (25.0 - 9.0), 0.05, "annulus area");
         // Joined, the sheet's faces come first and the flange is sewn on.
         let joined = holed.flange(&rim, &under, Some(1e-3), true).unwrap();
-        assert_eq!(joined.faces().unwrap() as usize, holed.faces().unwrap() as usize + rim.len());
+        assert_eq!(joined.face_count().unwrap() as usize, holed.face_count().unwrap() as usize + rim.len());
         near(area_of(&joined), area_of(&holed) + 2.0 * pi * 5.0 * 3.0, 0.05, "joined area");
         // The rim is sewn all the way round: every edge on the hole's circle borders the sheet and the flange.
         let on_rim: Vec<Edge> = joined
-            .edges()
+            .edge_rows()
             .unwrap()
             .into_iter()
             .filter(|e| e.segments.iter().all(|[a, _]| ((a[0] - 1.0).hypot(a[1] + 2.0) - 5.0).abs() < 1e-3 && a[2].abs() < 1e-6))
@@ -23497,14 +36894,14 @@ mod tests {
         ];
         let floor = Solid::edge_surface(&[&sides[0], &sides[1], &sides[2], &sides[3]], None).unwrap();
         let wall = holed.extrude_to(&rim, [0.0, 0.0, -1.0], &floor, Some(1e-3), false).unwrap();
-        assert_eq!(wall.faces().unwrap() as usize, rim.len());
+        assert_eq!(wall.face_count().unwrap() as usize, rim.len());
         assert!(wall.sheet_error().unwrap() <= 1e-3, "{:?}", wall.sheet_error());
         near(area_of(&wall), 2.0 * std::f64::consts::PI * 5.0 * 6.9, 0.05, "liner area");
         let (lo, hi) = wall.bounds().unwrap();
         near(lo[2], -7.0 + 0.1 * (1.0 - 5.0), 1e-2, "liner bottom");
         near(hi[2], 0.0, 1e-6, "liner top");
         let joined = holed.extrude_to(&rim, [0.0, 0.0, -1.0], &floor, Some(1e-3), true).unwrap();
-        assert_eq!(joined.faces().unwrap() as usize, holed.faces().unwrap() as usize + rim.len());
+        assert_eq!(joined.face_count().unwrap() as usize, holed.face_count().unwrap() as usize + rim.len());
         assert!(joined.step_text(None, Unit::Millimetre).unwrap().contains("SURFACE_OF_LINEAR_EXTRUSION"));
     }
 
@@ -23629,7 +37026,7 @@ mod tests {
         // The fillet's two tangent seams, its curvature a quarter where the flat faces' is zero
         // (an edge of one face is refused and skipped).
         let seams: Vec<Continuity> = rounded
-            .edges()
+            .edge_rows()
             .unwrap()
             .iter()
             .filter_map(|e| rounded.edge_continuity(e.index, 64).ok())
@@ -23678,9 +37075,198 @@ mod tests {
         assert!(none.starts_with("curvature_turns: "), "{none}");
     }
 
+    #[test]
+    fn parting_face_area_matches_the_closed_forms() {
+        if !kernel_present() {
+            return;
+        }
+        let block = Solid::cuboid(40.0, 30.0, 20.0).unwrap();
+        let mut areas = Vec::new();
+        for f in 0..block.face_count().unwrap() {
+            let a = block.face_area(f, 0.0).unwrap();
+            assert!(a.accuracy_met && !a.from_mesh, "{f}: {a:?}");
+            areas.push(a.area);
+        }
+        areas.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for (got, want) in areas.iter().zip([600.0, 600.0, 800.0, 800.0, 1200.0, 1200.0]) {
+            assert!((got - want).abs() <= 1e-9, "{areas:?}");
+        }
+        assert_eq!(areas.len(), 6);
+        let can = Solid::cylinder(5.0, 8.0).unwrap();
+        let mut areas: Vec<f64> = (0..can.face_count().unwrap()).map(|f| can.face_area(f, 1e-12).unwrap().area).collect();
+        areas.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let pi = std::f64::consts::PI;
+        assert_eq!(areas.len(), 3);
+        for (got, want) in areas.iter().zip([25.0 * pi, 25.0 * pi, 80.0 * pi]) {
+            assert!((got - want).abs() <= 1e-10 * want, "{areas:?}");
+        }
+        let past = message(block.face_area(6, 0.0));
+        assert!(past.starts_with("face_area: "), "{past}");
+    }
+
+    #[test]
+    fn faces_mass_and_edges_mass_match_the_closed_forms() {
+        if !kernel_present() {
+            return;
+        }
+        let pi = std::f64::consts::PI;
+        let rel = |got: f64, want: f64, tol: f64, what: &str| assert!((got - want).abs() <= tol * want.abs(), "{what}: {got} vs {want}");
+        let can = Solid::cylinder(5.0, 8.0).unwrap();
+        let wall = (0..can.face_count().unwrap()).find(|&f| (can.face_area(f, 1e-12).unwrap().area - 80.0 * pi).abs() <= 1e-6).expect("the wall");
+        let m = can.faces_mass(&[wall], 1e-9).unwrap();
+        assert!(m.accuracy_met, "{m:?}");
+        rel(m.area, 80.0 * pi, 1e-9, "wall area");
+        let side = 80.0 * pi * (12.5 + 64.0 / 12.0);
+        for (i, want) in [side, side, 80.0 * pi * 25.0].into_iter().enumerate() {
+            rel(m.principal_moments[i], want, 1e-8, "wall moment");
+        }
+        rel(m.radii[2], 5.0, 1e-8, "wall radius");
+        let n = can.edge_rows().unwrap().len() as u32;
+        let rims: Vec<u32> = (0..n).filter(|&e| (can.edge_length(e, 1e-12).unwrap().length - 10.0 * pi).abs() <= 1e-6).collect();
+        assert_eq!(rims.len(), 2, "{rims:?}");
+        let l = can.edges_mass(&rims, 1e-9).unwrap();
+        rel(l.length, 20.0 * pi, 1e-9, "rim length");
+        for (i, want) in [20.0 * pi * 25.0, 20.0 * pi * 28.5, 20.0 * pi * 28.5].into_iter().enumerate() {
+            rel(l.principal_moments[i], want, 1e-9, "rim moment");
+        }
+        let none = message(can.faces_mass(&[], 0.0));
+        assert!(none.starts_with("faces_mass: no faces to measure"), "{none}");
+        let twice = message(can.faces_mass(&[0, 0], 0.0));
+        assert!(twice.starts_with("faces_mass: face 0 named twice"), "{twice}");
+        let past = message(can.edges_mass(&[99], 0.0));
+        assert!(past.starts_with("edges_mass: edge 99 of "), "{past}");
+    }
+
+    #[test]
+    fn parting_third_derivatives_and_curvature_rates_match_finite_differences() {
+        if !kernel_present() {
+            return;
+        }
+        let s = Solid::torus(10.0, 3.0).unwrap().face_surface(0).unwrap();
+        let ((u0, u1), (v0, v1)) = s.domain().unwrap();
+        let (u, v) = (u0 + 0.37 * (u1 - u0), v0 + 0.21 * (v1 - v0));
+        let d3 = s.third_derivatives(u, v).unwrap();
+        let (p, su, sv, suu, suv, svv) = s.second_derivatives(u, v).unwrap();
+        for (i, want) in [p, su, sv, suu, suv, svv].iter().enumerate() {
+            near3(d3[i], *want, 1e-9, "third_derivatives against second_derivatives");
+        }
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let mut largest: f64 = 0.0;
+        for along_u in [true, false] {
+            let t = if along_u { d3[1] } else { d3[2] };
+            let h = 1e-5 * if along_u { u1 - u0 } else { v1 - v0 };
+            let len = dot(t, t).sqrt();
+            let c = s.curvature_derivative(u, v, t).unwrap();
+            assert!(!c.umbilic, "{c:?}");
+            near3(c.direction, [t[0] / len, t[1] / len, t[2] / len], 1e-12, "direction");
+            let (plus, minus) = if along_u {
+                (s.curvature(u + h, v).unwrap(), s.curvature(u - h, v).unwrap())
+            } else {
+                (s.curvature(u, v + h).unwrap(), s.curvature(u, v - h).unwrap())
+            };
+            let fd_g = (plus.gaussian - minus.gaussian) / (2.0 * h * len);
+            let fd_m = (plus.mean - minus.mean) / (2.0 * h * len);
+            assert!((c.d_gaussian - fd_g).abs() <= 1e-5 * (1e-3 + fd_g.abs()), "d_gaussian {} vs {fd_g}", c.d_gaussian);
+            assert!((c.d_mean - fd_m).abs() <= 1e-5 * (1e-3 + fd_m.abs()), "d_mean {} vs {fd_m}", c.d_mean);
+            let gg = dot(c.grad_gaussian, c.direction);
+            let gm = dot(c.grad_mean, c.direction);
+            assert!((gg - c.d_gaussian).abs() <= 1e-9 * (1.0 + c.d_gaussian.abs()), "grad_gaussian {gg} vs {}", c.d_gaussian);
+            assert!((gm - c.d_mean).abs() <= 1e-9 * (1.0 + c.d_mean.abs()), "grad_mean {gm} vs {}", c.d_mean);
+            largest = largest.max(c.d_gaussian.abs());
+        }
+        assert!(largest > 1e-4, "{largest}");
+        let along_normal = message(s.curvature_derivative(u, v, s.normal_at(u, v).unwrap()));
+        assert!(along_normal.starts_with("nurbs_surface_curvature_derivative: "), "{along_normal}");
+
+        let ball = Solid::sphere(4.0).unwrap().face_surface(0).unwrap();
+        let ((bu0, bu1), (bv0, bv1)) = ball.domain().unwrap();
+        let c = ball.curvature_derivative(0.5 * (bu0 + bu1), bv0 + 0.3 * (bv1 - bv0), [1.0, 1.0, 1.0]).unwrap();
+        assert!(c.umbilic && (c.k1.abs() - 0.25).abs() <= 1e-9 && (c.k1 - c.k2).abs() <= 1e-9, "{c:?}");
+        for r in [c.d_k1, c.d_k2, c.d_gaussian, c.d_mean] {
+            assert!(r.abs() < 1e-9, "{c:?}");
+        }
+    }
+
+    #[test]
+    fn parting_split_edge_cuts_one_edge_into_pieces() {
+        if !kernel_present() {
+            return;
+        }
+        let block = Solid::cuboid(40.0, 30.0, 20.0).unwrap();
+        let n = block.edge_rows().unwrap().len() as u32;
+        assert_eq!(n, 12);
+        let long = (0..n).find(|&e| (block.edge_length(e, 0.0).unwrap().length - 40.0).abs() <= 1e-9).expect("an edge of length 40");
+        let cut = block.split_edge(long, &[0.75, 0.25], None).unwrap();
+        let m = cut.edge_rows().unwrap().len() as u32;
+        assert_eq!((m, cut.face_count().unwrap()), (14, 6));
+        let vol = cut.mass(0.0).unwrap().volume;
+        assert!((vol - 24000.0).abs() <= 1e-9 * 24000.0, "{vol}");
+        let tens = (0..m).filter(|&e| (cut.edge_length(e, 0.0).unwrap().length - 10.0).abs() <= 1e-9).count();
+        assert_eq!(tens, 2);
+        assert_eq!(block.split_edge(long, &[0.5], Some(0.0)).unwrap().edge_rows().unwrap().len(), 13);
+        let past = message(block.split_edge(12, &[0.5], None));
+        assert!(past.starts_with("split_edge: edge 12 of 12"), "{past}");
+        let twice = message(block.split_edge(long, &[0.5, 0.5], None));
+        assert!(twice.starts_with("split_edge: the fraction 0.5 is given twice"), "{twice}");
+    }
+
+    #[test]
+    fn parting_isoclines_on_a_ball_are_exact_circles() {
+        if !kernel_present() {
+            return;
+        }
+        let ball = Solid::sphere(10.0).unwrap();
+        let a = std::f64::consts::FRAC_PI_6;
+        let curves = ball.isoclines([0.0, 0.0, 1.0], a, None).unwrap();
+        assert!(!curves.is_empty());
+        let faces = ball.face_count().unwrap();
+        for c in &curves {
+            assert!(c.exact && c.error == 0.0 && c.face < faces, "{c:?}");
+            let (lo, hi) = c.curve.domain().unwrap();
+            for k in 0..9 {
+                let p = c.curve.point(lo + (hi - lo) * k as f64 / 8.0).unwrap();
+                let r = (p[0] * p[0] + p[1] * p[1] + p[2] * p[2]).sqrt();
+                assert!((r - 10.0).abs() <= 1e-9 && (p[2] - 5.0).abs() <= 1e-9, "{p:?}");
+            }
+        }
+        let split = ball.split_along_isocline([0.0, 0.0, 1.0], a, None).unwrap();
+        assert!(split.face_count().unwrap() > faces);
+        let (v0, v1) = (ball.mass(0.0).unwrap().volume, split.mass(0.0).unwrap().volume);
+        assert!((v1 - v0).abs() <= 1e-8 * v0, "{v1} vs {v0}");
+        let still = message(ball.isoclines([0.0; 3], a, None));
+        assert!(still.starts_with("isoclines: "), "{still}");
+        let steep = message(ball.isoclines([0.0, 0.0, 1.0], std::f64::consts::FRAC_PI_2, None));
+        assert!(steep.starts_with("isoclines: "), "{steep}");
+    }
+
+    #[test]
+    fn parting_body_draft_a_box_from_its_bottom() {
+        if !kernel_present() {
+            return;
+        }
+        let block = Solid::cuboid(40.0, 30.0, 20.0).unwrap();
+        let edges = block.edge_rows().unwrap();
+        let at_z = |z: f64| -> Vec<u32> {
+            edges.iter().filter(|e| e.segments.iter().all(|s| s.iter().all(|p| (p[2] - z).abs() <= 1e-9))).map(|e| e.index).collect()
+        };
+        let (bottom, top) = (at_z(-10.0), at_z(10.0));
+        assert_eq!((bottom.len(), top.len()), (4, 4));
+        let a = 5f64.to_radians();
+        let out = block.body_draft(&bottom, [0.0, 0.0, 1.0], a, a, None).unwrap();
+        assert_eq!(out.face_count().unwrap(), 6);
+        let t = 20.0 * a.tan();
+        let want = 20.0 / 6.0 * (40.0 * 30.0 + 4.0 * (40.0 - t) * (30.0 - t) + (40.0 - 2.0 * t) * (30.0 - 2.0 * t));
+        let got = out.mass(0.0).unwrap().volume;
+        assert!((got - want).abs() <= 1e-8 * want, "{got} vs {want}");
+        let none = message(block.body_draft(&[], [0.0, 0.0, 1.0], a, a, None));
+        assert!(none.starts_with("body_draft: no parting edges"), "{none}");
+        let stepped = message(block.body_draft(&[bottom[0], top[0]], [0.0, 0.0, 1.0], a, a, None));
+        assert!(stepped.starts_with("body_draft: the parting edges do not lie in one plane"), "{stepped}");
+    }
+
     /// The face of `s` whose outward normal is `n` (the draft tests).
     fn draft_facing(s: &Solid, n: [f64; 3]) -> u32 {
-        (0..s.faces().unwrap()).find(|&f| (0..3).all(|i| (s.face_frame(f).unwrap().z()[i] - n[i]).abs() < 1e-9)).expect("a face facing n")
+        (0..s.face_count().unwrap()).find(|&f| (0..3).all(|i| (s.face_frame(f).unwrap().z()[i] - n[i]).abs() < 1e-9)).expect("a face facing n")
     }
 
     #[test]
@@ -23693,7 +37279,7 @@ mod tests {
         let block = Solid::cuboid(2.0, 3.0, 4.0).unwrap();
         let side = draft_facing(&block, [1.0, 0.0, 0.0]);
         let out = block.draft(&[side], &Frame::xy([0.0, 0.0, -2.0]), a, None).unwrap();
-        assert_eq!(out.faces().unwrap(), 6);
+        assert_eq!(out.face_count().unwrap(), 6);
         let want = 24.0 - 16.0 * 3.0 * a.tan() / 2.0;
         let got = out.mass(0.0).unwrap().volume;
         assert!((got - want).abs() <= 1e-9 * want, "{got} vs {want}");
@@ -23755,7 +37341,7 @@ mod tests {
 
     /// The face of `s` whose outward normal is `n` and whose frame origin has z `z`.
     fn sheet_face_at(s: &Solid, n: [f64; 3], z: f64) -> u32 {
-        (0..s.faces().unwrap())
+        (0..s.face_count().unwrap())
             .find(|&f| {
                 let fr = s.face_frame(f).unwrap();
                 (0..3).all(|i| (fr.z()[i] - n[i]).abs() < 1e-9) && (fr.origin()[2] - z).abs() < 1e-9
@@ -23768,7 +37354,7 @@ mod tests {
         let rule = SheetRule::new(1.0);
         let plate = Solid::sheet_base(&Profile::rect(60.0, 40.0).unwrap(), &rule, None, None).unwrap();
         let top = sheet_face_at(&plate, [0.0, 0.0, 1.0], 0.0);
-        let edges: Vec<u32> = plate.edges().unwrap().into_iter().filter(|e| e.faces.contains(&top)).map(|e| e.index).collect();
+        let edges: Vec<u32> = plate.edge_rows().unwrap().into_iter().filter(|e| e.faces.contains(&top)).map(|e| e.index).collect();
         assert_eq!(edges.len(), 4);
         let tray = plate.sheet_flange(&edges, std::f64::consts::FRAC_PI_2, 15.0, &rule, None, None).unwrap();
         (rule, plate, tray)
@@ -23836,7 +37422,7 @@ mod tests {
         let rule = SheetRule::new(1.0);
         let plate = Solid::sheet_base(&Profile::rect(60.0, 40.0).unwrap(), &rule, None, None).unwrap();
         let top = sheet_face_at(&plate, [0.0, 0.0, 1.0], 0.0);
-        let edge = plate.edges().unwrap().into_iter().find(|e| e.faces.contains(&top)).unwrap().index;
+        let edge = plate.edge_rows().unwrap().into_iter().find(|e| e.faces.contains(&top)).unwrap().index;
         let hemmed = plate.sheet_hem(&[edge], "open".parse().unwrap(), 8.0, &rule, 0.0, 0.0, None).unwrap();
         assert!(hemmed.is_sheet_metal(None) && hemmed.sheet_info(None, None).unwrap().bends.len() == 1);
         let folded = plate.sheet_fold(top, [[0.0, -30.0, 0.0], [0.0, 30.0, 0.0]], std::f64::consts::FRAC_PI_2, &rule, None).unwrap();
@@ -23848,6 +37434,160 @@ mod tests {
         let double = plate.sheet_hem(&[edge], HemKind::Double, 8.0, &rule, 0.0, 0.0, None).unwrap();
         assert_eq!(double.sheet_info(None, None).unwrap().bends.len(), 2);
         assert!("folded".parse::<HemKind>().is_err() && "wavy".parse::<Relief>().is_err() && "wavy".parse::<CornerRelief>().is_err());
+    }
+
+    #[test]
+    fn drawing_views() {
+        if !kernel_present() {
+            return;
+        }
+        let mut block = Solid::cuboid(40.0, 20.0, 10.0).unwrap();
+        for x in [-10.0, 10.0] {
+            let hole = Solid::cylinder(3.0, 20.0).unwrap().translate(x, 0.0, -10.0).unwrap();
+            block = block.cut(&hole, 1e-3).unwrap();
+        }
+        // The first number after `"key":` at or past `from` in `text`.
+        fn number_after(text: &str, key: &str, from: usize) -> f64 {
+            let at = from + text[from..].find(&format!("\"{key}\":")).unwrap() + key.len() + 3;
+            let tail = text[at..].trim_start();
+            let end = tail.find(|c: char| !(c.is_ascii_digit() || "+-.eE".contains(c))).unwrap_or(tail.len());
+            tail[..end].parse().unwrap()
+        }
+        let mut page = Page::new(PageUnits::Millimetres).unwrap();
+        let top = page.add_model_view(&[&block], Some(r#"{"view":"top","at":[100,150],"tolerance":1e-4}"#)).unwrap();
+        assert_eq!(top, 0);
+        let a = page.add_derived_view(top, "section", Some(r#"{"line":[[-30,0],[30,0]],"letter":"A"}"#)).unwrap();
+        let info = page.info().unwrap();
+        let entry = info.find("SECTION A-A").expect("the section's label");
+        let hatch = number_after(&info, "hatch_area", entry);
+        assert!((hatch - 280.0).abs() <= 280.0 * 1e-6, "hatch area {hatch}");
+        let front = page.add_model_view(&[&block], Some(r#"{"at":[300,100],"tolerance":1e-4}"#)).unwrap();
+        let above = page.add_derived_view(front, "projected", Some(r#"{"side":"above"}"#)).unwrap();
+        page.add_derived_view(above, "detail", Some(r#"{"centre":[-10,0],"radius":4,"letter":"B"}"#)).unwrap();
+        assert_eq!((a, front, above), (1, 2, 3));
+        assert_eq!(page.add_view_break(front, -10.0, 10.0, "x", 6.0).unwrap(), 0);
+        let info = page.info().unwrap();
+        assert!(info.contains("DETAIL B SCALE 2:1"), "{info}");
+        // The front view's paper box [x0, y0, x1, y1] is 40 - 20 + 6 = 26 wide.
+        let mut at = info.find("\"views\"").unwrap();
+        for _ in 0..=front {
+            at += info[at + 1..].find("\"paper\":").unwrap() + 1;
+        }
+        let tail = &info[at + "\"paper\":".len()..];
+        let nums: Vec<f64> = tail[tail.find('[').unwrap() + 1..tail.find(']').unwrap()].split(',').map(|n| n.trim().parse().unwrap()).collect();
+        assert!((nums[2] - nums[0] - 26.0).abs() < 1e-6, "{nums:?}");
+        assert!(page.svg().unwrap().contains("SECTION A-A") && page.dxf().unwrap().contains("SECTION A-A"));
+        let again = message(page.add_derived_view(top, "section", Some(r#"{"line":[[-30,0],[30,0]],"letter":"A"}"#)));
+        assert!(again.contains("already used"), "{again}");
+        let typo = message(page.add_derived_view(top, "projected", Some(r#"{"sid":"above"}"#)));
+        assert!(typo.contains("unknown option"), "{typo}");
+
+        let mut page = Page::new(PageUnits::Millimetres).unwrap();
+        let front = page.add_model_view(&[&block], Some(r#"{"at":[100,100],"tolerance":1e-4}"#)).unwrap();
+        let top = page.add_derived_view(front, "projected", Some(r#"{"side":"above"}"#)).unwrap();
+        assert_eq!(page.add_dimension(front, "horizontal", Some(r#"{"a":[-20,-10,-5],"b":{"point":[20,-10,-5]}}"#)).unwrap(), 1);
+        assert_eq!(page.add_dimension(front, "angular", Some(r#"{"vertex":[-20,-10,-5],"a":[20,-10,-5],"b":[-20,-10,5]}"#)).unwrap(), 1);
+        let info = page.info().unwrap();
+        let (forty, right) = (info.find(r#""text":"40""#), info.find("\"text\":\"90\u{b0}\""));
+        assert!(forty.is_some() && right.is_some() && forty < right, "{info}");
+        assert_eq!(page.add_dimension(top, "auto", None).unwrap(), 7);
+        assert_eq!(page.add_hole_table(top, None).unwrap(), 2);
+        let info = page.info().unwrap();
+        assert!(info.contains("\"A1\",\"10\",\"10\",\"\u{d8}6 THRU\""), "{info}");
+        assert!(info.contains("\"A2\",\"30\",\"10\",\"\u{d8}6 THRU\""), "{info}");
+        let none = message(page.add_dimension(front, "horizontal", Some(r#"{"a":[-20,-10,-5],"b":[-20,-10,5]}"#)));
+        assert!(none.contains("measures nothing"), "{none}");
+
+        let s = Sketch::new().unwrap();
+        let (p0, p1, p2) = (s.add_point(-20.0, -10.0).unwrap(), s.add_point(20.0, -10.0).unwrap(), s.add_point(20.0, 10.0).unwrap());
+        let line = s.add_line(p0, p1).unwrap();
+        s.length(line, 40.0, true).unwrap();
+        s.vertical_distance(p1, p2, 20.0, true).unwrap();
+        s.distance(p0, p2, 44.72135955, false).unwrap();
+        let mut sk = Page::new(PageUnits::Millimetres).unwrap();
+        let view = sk.add_model_view(&[&block], Some(r#"{"view":"top","tolerance":1e-4}"#)).unwrap();
+        assert_eq!(sk.add_sketch_dimensions(view, &s, None).unwrap(), 2);
+        assert_eq!(sk.add_sketch_dimensions(view, &s, Some(r#"{"driven":true}"#)).unwrap(), 3);
+    }
+
+    #[test]
+    fn drawing_completion() {
+        if !kernel_present() {
+            return;
+        }
+        let mut block = Solid::cuboid(40.0, 20.0, 10.0).unwrap();
+        for x in [-10.0, 10.0] {
+            let hole = Solid::cylinder(3.0, 20.0).unwrap().translate(x, 0.0, -10.0).unwrap();
+            block = block.cut(&hole, 1e-3).unwrap();
+        }
+        let block = block.with_property("name", "Bracket").unwrap().with_property("part_number", "BR-7").unwrap();
+        // The balanced `[...]` after `"key":` in `text` (strings skipped).
+        fn array_of<'t>(text: &'t str, key: &str) -> &'t str {
+            let start = text.find(&format!("\"{key}\":[")).unwrap_or_else(|| panic!("no {key} in {text}")) + key.len() + 3;
+            let (mut depth, mut quoted, mut escaped) = (0, false, false);
+            for (i, c) in text[start..].char_indices() {
+                match c {
+                    _ if escaped => escaped = false,
+                    '\\' if quoted => escaped = true,
+                    '"' => quoted = !quoted,
+                    '[' if !quoted => depth += 1,
+                    ']' if !quoted => {
+                        depth -= 1;
+                        if depth == 0 {
+                            return &text[start..start + i + 1];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            panic!("{key} unclosed");
+        }
+
+        let mut page = Page::new(PageUnits::Millimetres).unwrap();
+        page.set_paper(Some(r#"{"size":"iso-a4","title_block":{"fields":{"revision":"B"}}}"#)).unwrap();
+        page.set_layer("visible", Some(r#"{"colour":[0,0,1],"weight":0.35}"#)).unwrap();
+        let v = page.add_model_view(&[&block], Some(r#"{"view":"top","at":[120,140],"scale":2,"tolerance":1e-4,"centre_marks":true}"#)).unwrap();
+        assert_eq!(v, 0);
+        assert_eq!(page.add_annotation(v, "note", Some(r#"{"text":"2 HOLES THRU","leader":{"point":[10,3,5]}}"#)).unwrap(), 1);
+        let gdt = r#"{"characteristic":"position","tolerance":0.1,"diameter":true,"datums":["A"],"leader":{"point":[-10,3,5]}}"#;
+        assert_eq!(page.add_annotation(v, "gdt", Some(gdt)).unwrap(), 1);
+        let rows = r#"{"rows":[{"rev":"B","description":"Holes moved","date":"2026-11-30","by":"RD"}]}"#;
+        assert_eq!(page.add_table("revision", Some(rows)).unwrap(), 1);
+        let info = page.info().unwrap();
+        for field in [r#""title":"Bracket""#, r#""number":"BR-7""#, r#""revision":"B""#, r#""scale":"2:1""#] {
+            assert!(info.contains(field), "{field} in {info}");
+        }
+        let annotations = array_of(&info, "annotations");
+        let kinds: Vec<&str> = annotations.split("\"kind\":\"").skip(1).map(|t| &t[..t.find('"').unwrap()]).collect();
+        assert_eq!(kinds, ["centre_mark", "centre_mark", "note", "gdt"]);
+        assert!(array_of(&info, "layers").contains("\"weight\":0.35"), "{info}");
+
+        let asm = Assembly::new("top").unwrap();
+        let identity = Frame::new([0.0; 3], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]).unwrap();
+        asm.place_solid(&block, &identity, None).unwrap();
+        assert_eq!(page.add_parts_list(&asm, Some(r#"{"balloons":0,"columns":["part_number","name"]}"#)).unwrap(), 1);
+        let info = page.info().unwrap();
+        assert!(array_of(&info, "balloons").starts_with(r#"[{"item":"1""#), "{info}");
+        assert!(array_of(&info, "tables").contains(r#"["1","1","BR-7","Bracket"]"#), "{info}");
+        let svg = page.svg().unwrap();
+        assert!(svg.contains(r#"viewBox="0 0 297 210""#) && svg.contains("2 HOLES THRU"));
+
+        fn has(bytes: &[u8], what: &str) -> bool {
+            bytes.windows(what.len()).any(|w| w == what.as_bytes())
+        }
+        let one = page.pdf().unwrap();
+        assert!(one.starts_with(b"%PDF-1.7") && has(&one, "/MediaBox [0 0 841.8898 595.2756]"));
+        let mut second = Page::new(PageUnits::Millimetres).unwrap();
+        second.set_paper(Some(r#"{"size":"ansi-b"}"#)).unwrap();
+        let two = pages_pdf(&[&page, &second]).unwrap();
+        assert!(has(&two, "/Count 2") && has(&two, "/MediaBox [0 0 1224 792]"));
+
+        let size = message(page.set_paper(Some(r#"{"size":"A9"}"#)));
+        assert!(size.starts_with("page_set_paper: size"), "{size}");
+        let view = message(page.add_annotation(5, "note", Some(r#"{"text":"x"}"#)));
+        assert!(view.contains("no view 5"), "{view}");
+        let none = message(pages_pdf(&[]));
+        assert!(none.contains("no pages"), "{none}");
     }
 
     #[test]
@@ -23906,7 +37646,7 @@ mod tests {
         let face = message(Solid::cuboid(10.0, 10.0, 10.0).unwrap().sheet_rip_face(0, None));
         assert!(face.starts_with("sheet_rip_face: "), "{face}");
         let corners: Vec<u32> = plate
-            .edges()
+            .edge_rows()
             .unwrap()
             .into_iter()
             .filter(|e| !e.faces.contains(&top) && !e.faces.contains(&bottom))
@@ -23922,6 +37662,185 @@ mod tests {
         let e = corners[0];
         let join = message(plate.sheet_join(e, e, &rule, None));
         assert!(join.starts_with("sheet_join: "), "{join}");
+    }
+
+    #[test]
+    fn sheet_metal_gussets_punches_and_standing_forms() {
+        if !kernel_present() {
+            return;
+        }
+        let rule = SheetRule::new(1.0);
+        let plate = Solid::sheet_base(&Profile::rect(60.0, 40.0).unwrap(), &rule, None, None).unwrap();
+        let top = sheet_face_at(&plate, [0.0, 0.0, 1.0], 0.0);
+        let edge = plate.edge_rows().unwrap().into_iter().find(|e| e.faces.contains(&top)).unwrap().index;
+        let bracket = plate.sheet_flange(&[edge], std::f64::consts::FRAC_PI_2, 20.0, &rule, None, None).unwrap();
+        let bend = bracket.sheet_info(None, None).unwrap().bends[0].clone();
+        let [a, b] = bend.line;
+        let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt();
+        let volume = |s: &Solid| s.mass(0.0).unwrap().volume;
+        // Two gussets 6 wide and 3 deep, 10 apart: the blank stays the plain bracket's, the flat
+        // outlines both, and a gusset cannot stand on the flat.
+        let g = bracket.sheet_gusset(bend.a_face, len / 2.0 - 5.0, &rule, 6.0, 3.0, 0.0, false, 2, 10.0, None).unwrap();
+        assert!(g.is_sheet_metal(None) && volume(&g) > volume(&bracket));
+        let flat = g.flat_pattern(sheet_face_at(&g, [0.0, 0.0, 1.0], 0.0), &rule, None).unwrap();
+        let plain = bracket.flat_pattern(sheet_face_at(&bracket, [0.0, 0.0, 1.0], 0.0), &rule, None).unwrap();
+        let (got, want) = (volume(&flat.body().unwrap()), volume(&plain.body().unwrap()));
+        assert!(close_rel(got, want, 1e-9), "{got} vs {want}");
+        let kinds: Vec<FormKind> = flat.forms().iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FormKind::Gusset, FormKind::Gusset]);
+        let standing = message(flat.formed_body(&[0], None));
+        assert!(standing.starts_with("flat_pattern_formed_body: "), "{standing}");
+        let shallow = message(bracket.sheet_gusset(bend.a_face, len / 2.0, &rule, 6.0, 0.5, 0.0, false, 1, 0.0, None));
+        assert!(shallow.starts_with("sheet_gusset: "), "{shallow}");
+        // A frustum standing on the top (radius 8 to 5, 4 high) punches its form: the blank keeps
+        // the material, the flat lists a punch, and it stands on the flat when asked.
+        let tool = Solid::extrude_tapered(&Profile::circle(8.0).unwrap(), &Frame::XY, 4.0, -(0.75f64).atan()).unwrap();
+        let p = plate.sheet_punch(top, &tool, &rule, &[], None).unwrap();
+        assert!(p.is_sheet_metal(None) && volume(&p) > 2400.0);
+        let fp = p.flat_pattern(sheet_face_at(&p, [0.0, 0.0, 1.0], 0.0), &rule, None).unwrap();
+        let v = volume(&fp.body().unwrap());
+        assert!(close_rel(v, 2400.0, 1e-9), "{v}");
+        let kinds: Vec<FormKind> = fp.forms().iter().map(|f| f.kind).collect();
+        assert_eq!(kinds, [FormKind::Punch]);
+        for forms in [&[][..], &[0][..]] {
+            let (got, want) = (volume(&fp.formed_body(forms, None).unwrap()), volume(&p));
+            assert!(close_rel(got, want, 1e-6), "{forms:?}: {got} vs {want}");
+        }
+        let out = message(fp.formed_body(&[3], None));
+        assert!(out.starts_with("flat_pattern_formed_body: "), "{out}");
+        let removal = message(plate.sheet_punch(top, &tool, &rule, &[99], None));
+        assert!(removal.starts_with("sheet_punch: "), "{removal}");
+    }
+
+    #[test]
+    fn sheet_metal_bend_tables_overrides_and_gauges() {
+        if !kernel_present() {
+            return;
+        }
+        let half = std::f64::consts::FRAC_PI_2;
+        let (rule, _plate, tray) = sheet_tray();
+        let inside = sheet_face_at(&tray, [0.0, 0.0, 1.0], 0.0);
+        let k_allowance = half * 1.44;
+        let volume = |f: &FlatPattern| f.body().unwrap().mass(0.0).unwrap().volume;
+        let near = |got: f64, want: f64, abs: f64| assert!((got - want).abs() <= abs, "{got} vs {want}");
+        let v0 = volume(&tray.flat_pattern(inside, &rule, None).unwrap());
+        // A deduction of 1.9 at T 1, R 1, 90 degrees: every zone 4 - 1.9 = 2.1 wide.
+        let table = BendTable::new("# kind: deduction\nthickness,radius,angle_deg,deduction\n1,1,90,1.9\n").unwrap();
+        assert_eq!(table.kind(), BendKind::Deduction);
+        let [ba, bd, k] = table.lookup(1.0, 1.0, half).unwrap();
+        near(ba, 2.1, 1e-12);
+        near(bd, 1.9, 1e-12);
+        near(k, 2.1 / half - 1.0, 1e-12);
+        near(table.lookup(1.0, 1.0, half / 2.0).unwrap()[0], 1.05, 1e-12);
+        let tabled_rule = SheetRule { bend_table: Some(table.clone()), ..rule.clone() };
+        let tabled = tray.flat_pattern(inside, &tabled_rule, None).unwrap();
+        assert_eq!(tabled.bends().len(), 4);
+        for b in tabled.bends() {
+            near(b.deduction, 1.9, 1e-9);
+            near(b.allowance, 2.1, 1e-9);
+        }
+        let vt = volume(&tabled);
+        let want = v0 + 2.0 * (58.0 + 38.0) * (2.1 - k_allowance);
+        assert!(close_rel(vt, want, 1e-6), "{vt} vs {want}");
+        assert_eq!(volume(&tray.flat_pattern_with(inside, &rule, Some(&table), &[], None).unwrap()), vt);
+        let rows = BendTable::from_rows(BendKind::Allowance, &[[1.0, 1.0, half, 2.1]]).unwrap();
+        assert_eq!(rows.kind(), BendKind::Allowance);
+        let vr = volume(&tray.flat_pattern_with(inside, &rule, Some(&rows), &[], None).unwrap());
+        assert!(close_rel(vr, vt, 1e-12), "{vr} vs {vt}");
+        // One bend's own allowance wins; the other three keep the K-factor.
+        let bend = tray.sheet_info(Some(inside), None).unwrap().bends[0];
+        let over = tray.flat_pattern_with(inside, &rule, None, &[BendOverride::new(bend.a_face, BendKind::Allowance, 3.0)], None).unwrap();
+        let mut widths: Vec<f64> = over.bends().iter().map(|b| b.allowance).collect();
+        widths.sort_by(f64::total_cmp);
+        for (got, want) in widths.iter().zip([k_allowance, k_allowance, k_allowance, 3.0]) {
+            near(*got, want, 1e-9);
+        }
+        assert_eq!(widths.len(), 4);
+        // Refusals.
+        let bad = message(BendTable::new("thickness,radius,angle\n1,1,1\n"));
+        assert!(bad.starts_with("bend_table_kind: "), "{bad}");
+        let past = message(table.lookup(2.0, 1.0, half));
+        assert!(past.starts_with("bend_table_lookup: "), "{past}");
+        let thin = message(tray.flat_pattern_with(inside, &rule, None, &[BendOverride::new(bend.a_face, BendKind::Allowance, 0.5)], None));
+        assert!(thin.starts_with("flat_pattern_with: "), "{thin}");
+        assert!("sideways".parse::<BendKind>().is_err());
+        // Gauges: built in, and from CSV.
+        let steel = GaugeTable::new("steel").unwrap();
+        assert_eq!(steel.names().len(), 28);
+        assert_eq!(steel.names()[13], "16");
+        let sixteen = steel.rule("16ga").unwrap();
+        assert_eq!((sixteen.thickness, sixteen.bend_radius, sixteen.k_factor), (0.0598 * 25.4, Some(0.0598 * 25.4), 0.44));
+        let brass = GaugeTable::new("gauge,thickness,k_factor\nA,2,0.4\n").unwrap();
+        assert_eq!(brass.names(), ["A"]);
+        let a = brass.rule("A").unwrap();
+        assert_eq!((a.thickness, a.bend_radius, a.k_factor), (2.0, Some(2.0), 0.4));
+        let missing = message(steel.rule("99"));
+        assert!(missing.starts_with("gauge_rule: "), "{missing}");
+        let unknown = message(GaugeTable::new("unobtainium"));
+        assert!(unknown.starts_with("gauge_count: "), "{unknown}");
+        assert_eq!(SheetRule::gauge("aluminium", "10").unwrap().thickness, 0.1019 * 25.4);
+    }
+
+    #[test]
+    fn sheet_metal_jogs_closed_corners_trims_and_forms() {
+        if !kernel_present() {
+            return;
+        }
+        let pi = std::f64::consts::PI;
+        let (rule, plate, tray) = sheet_tray();
+        let top = sheet_face_at(&plate, [0.0, 0.0, 1.0], 0.0);
+        let line = [[10.0, -20.0, 0.0], [10.0, 20.0, 0.0]];
+        let flat_volume = |s: &Solid| {
+            let fixed = s.sheet_info(None, None).unwrap().fixed_face;
+            s.flat_pattern(fixed, &rule, None).unwrap().body().unwrap().mass(0.0).unwrap().volume
+        };
+        // A jog of 5 at right angles: two bends; the flat keeps its length, or grows by what the
+        // jog takes over its projected advance (2 allowances and a run of 2, against 3).
+        let jog = plate.sheet_jog(top, line, 5.0, &rule, 0.0, JogDimension::Faces, false, None).unwrap();
+        assert!(jog.is_sheet_metal(None) && jog.sheet_info(None, None).unwrap().bends.len() == 2);
+        let v = flat_volume(&jog);
+        assert!(close_rel(v, 2400.0, 1e-9), "{v}");
+        let kept = plate.sheet_jog(top, line, 5.0, &rule, 0.0, "faces".parse().unwrap(), true, None).unwrap();
+        let (v, want) = (flat_volume(&kept), 2400.0 + 40.0 * (pi * 1.44 + 2.0 - 3.0));
+        assert!(close_rel(v, want, 1e-9), "{v} vs {want}");
+        assert!("sideways".parse::<JogDimension>().is_err());
+        let short = message(plate.sheet_jog(top, line, 1.0, &rule, 0.0, JogDimension::Faces, false, None));
+        assert!(short.starts_with("sheet_jog: "), "{short}");
+        // Closed corners, butt: each wall runs on the set-back and R, less the gap (1.9), 13 high.
+        let open_flat = tray.flat_pattern(tray.sheet_info(None, None).unwrap().fixed_face, &rule, None).unwrap();
+        let open_v = open_flat.body().unwrap().mass(0.0).unwrap().volume;
+        let closed = tray.sheet_close_corners(&rule, Closure::Butt, &[], 0.0, None).unwrap();
+        let (got, want) = (flat_volume(&closed) - open_v, 4.0 * 2.0 * 1.9 * 13.0);
+        assert!(close_rel(got, want, 1e-6), "{got} vs {want}");
+        let none = message(plate.sheet_close_corners(&rule, Closure::Butt, &[], 0.0, None));
+        assert!(none.starts_with("sheet_close_corners: "), "{none}");
+        assert!("glued".parse::<Closure>().is_err());
+        // The blank trimmed: the eight flange tips chamfered 2, the bends kept.
+        let trimmed = open_flat.trim(CornerRelief::None, 0.0, "chamfer".parse().unwrap(), 2.0, None).unwrap();
+        let v = trimmed.body().unwrap().mass(0.0).unwrap().volume;
+        assert!(close_rel(v, open_v - 16.0, 1e-9), "{v} vs {}", open_v - 16.0);
+        assert_eq!(trimmed.bends().len(), 4);
+        assert_eq!(trimmed.bends(), open_flat.bends());
+        assert!("rounded".parse::<CornerBreak>().is_err());
+        // A dimple: the blank keeps the material, the flat lists the footprint.
+        let dimpled = plate.sheet_form(top, [-15.0, 0.0, 0.0], [1.0, 0.0, 0.0], FormKind::Dimple, &rule, 12.0, 3.0, 0.0, 0.0, None).unwrap();
+        assert!(dimpled.mass(0.0).unwrap().volume > 2400.0);
+        let fp = dimpled.flat_pattern(sheet_face_at(&dimpled, [0.0, 0.0, 1.0], 0.0), &rule, None).unwrap();
+        let v = fp.body().unwrap().mass(0.0).unwrap().volume;
+        assert!(close_rel(v, 2400.0, 1e-9), "{v}");
+        assert_eq!(fp.forms().len(), 1);
+        let g = &fp.forms()[0];
+        assert!(g.kind == FormKind::Dimple && !g.lanced, "{g:?}");
+        assert!((g.centre[0] + 15.0).abs() < 1e-6 && g.centre[1].abs() < 1e-6, "{g:?}");
+        assert!(!g.outline.is_empty());
+        for p in &g.outline {
+            assert!(((p[0] + 15.0).hypot(p[1]) - 6.0).abs() < 1e-6, "{p:?}");
+        }
+        let dxf = fp.dxf(PageUnits::Millimetres, true, true, true, false, false, false).unwrap();
+        assert!(dxf.contains("FORM") && dxf.contains("F1 DIMPLE"));
+        assert!("bead".parse::<FormKind>().is_err());
+        let off = message(plate.sheet_form(top, [29.0, 0.0, 0.0], [1.0, 0.0, 0.0], FormKind::Dimple, &rule, 12.0, 3.0, 0.0, 0.0, None));
+        assert!(off.starts_with("sheet_form: "), "{off}");
     }
 
     #[test]
@@ -23977,10 +37896,10 @@ mod tests {
             return;
         }
         let half = half_ball();
-        assert_eq!(half.faces().unwrap(), 2);
+        assert_eq!(half.face_count().unwrap(), 2);
         let q = half.squish(None, &[], &[], true, SquishDeformation::Free, true, None).unwrap();
         assert_eq!(q.faces.len(), 2);
-        assert_eq!(q.sheet.faces().unwrap(), 2);
+        assert_eq!(q.sheet.face_count().unwrap(), 2);
         assert_eq!(q.exact.len(), 1, "the disk alone is developable: {q:?}");
         let disk = q.faces.iter().position(|&f| f == q.exact[0]).unwrap();
         let dome = 1 - disk;
@@ -24028,8 +37947,8 @@ mod tests {
             FromMeshReport { closed: true, faces: 6, edges: 12, vertices: 8, planes: 6, ..Default::default() },
             "a CAD box's mesh is 6 faces and 12 edges, prismatic by default: no curved faces"
         );
-        assert_eq!(cube.faces().unwrap(), 6);
-        assert_eq!(cube.edges().unwrap().len(), 12);
+        assert_eq!(cube.face_count().unwrap(), 6);
+        assert_eq!(cube.edge_rows().unwrap().len(), 12);
         assert!((cube.mass(0.0).unwrap().volume - 1.0).abs() < 1e-9);
         let planes = FromMeshOptions { mode: FromMeshMode::Planes, ..Default::default() };
         let (_, r) = Solid::from_mesh(&CUBE_POSITIONS, &CUBE_TRIANGLES, &planes).unwrap();
@@ -24037,7 +37956,7 @@ mod tests {
         let faceted = FromMeshOptions { mode: FromMeshMode::Faceted, angle_tolerance: Some(f64::NAN), ..Default::default() };
         let (cube, r) = Solid::from_mesh(&CUBE_POSITIONS, &CUBE_TRIANGLES, &faceted).unwrap();
         assert_eq!((r.closed, r.faces, r.edges, r.vertices, r.planes), (true, 12, 18, 8, 0));
-        assert_eq!(cube.faces().unwrap(), 12);
+        assert_eq!(cube.face_count().unwrap(), 12);
         assert!((cube.mass(0.0).unwrap().volume - 1.0).abs() < 1e-9);
     }
 
@@ -24049,7 +37968,7 @@ mod tests {
         let (sheet, r) = Solid::from_mesh(&CUBE_POSITIONS, &CUBE_TRIANGLES[1..], &FromMeshOptions::default()).unwrap();
         assert!(!r.closed);
         assert_eq!((r.holes, r.boundary_edges, r.non_manifold_edges), (1, 3, 0));
-        assert_eq!(sheet.faces().unwrap(), 6, "the open bottom is still one plane's face, less a triangle");
+        assert_eq!(sheet.face_count().unwrap(), 6, "the open bottom is still one plane's face, less a triangle");
     }
 
     #[test]
@@ -24125,7 +38044,7 @@ mod tests {
         // Where the fillet's curvature meets a flat face's, the highlight lines break (an edge
         // of one face is refused and skipped).
         let worst = rounded
-            .edges()
+            .edge_rows()
             .unwrap()
             .iter()
             .filter_map(|e| rounded.highlight_kink(e.index, 64).ok())
@@ -24143,7 +38062,7 @@ mod tests {
 
     /// The face of `solid` whose inner point is highest.
     fn inspect_top_face(solid: &Solid) -> u32 {
-        (0..solid.faces().unwrap()).max_by(|&a, &b| {
+        (0..solid.face_count().unwrap()).max_by(|&a, &b| {
             let za = solid.face_inner_point(a).unwrap().point[2];
             za.total_cmp(&solid.face_inner_point(b).unwrap().point[2])
         }).unwrap()
@@ -24210,15 +38129,15 @@ mod tests {
         }
         let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
         assert_eq!(cube.edges_convexity(None).unwrap(), vec!["convex".to_string(); 12]);
-        assert_eq!(cube.convex_edges(None).unwrap(), (0..12).collect::<Vec<u32>>());
-        assert!(cube.concave_edges(None).unwrap().is_empty());
+        assert_eq!(cube.edges().convex().all().unwrap(), (0..12).collect::<Vec<u32>>());
+        assert!(cube.edges().concave().all().unwrap().is_empty());
         let c = cube.edge_convexity(3, Some(0.0), 16).unwrap();
         assert!(c.kind == "convex" && c.samples == 16, "{c:?}");
         assert!((c.angle_min - std::f64::consts::FRAC_PI_2).abs() < 1e-12 && (c.angle_max - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{c:?}");
         // A pocket's floor edges and its inside corners are concave: four and four.
         let block = Solid::cuboid(40.0, 30.0, 10.0).unwrap().translate(0.0, 0.0, 5.0).unwrap();
         let pocket = Solid::cuboid(20.0, 10.0, 8.0).unwrap().translate(0.0, 0.0, 6.0).unwrap();
-        assert_eq!(block.cut(&pocket, f64::NAN).unwrap().concave_edges(None).unwrap().len(), 8);
+        assert_eq!(block.cut(&pocket, f64::NAN).unwrap().edges().concave().all().unwrap().len(), 8);
         let bad = message(cube.edges_convexity(Some(-0.1)));
         assert!(bad.starts_with("edges_convexity: the angular tolerance -0.1 is not in [0, pi/2)"), "{bad}");
         assert!(message(cube.edge_convexity(12, None, 16)).starts_with("edge_convexity: edge 12 of 12"));
@@ -24235,7 +38154,7 @@ mod tests {
         assert_eq!(cube.tangent_edges(4, None).unwrap(), vec![4]);
         let all: Vec<u32> = (0..12).collect();
         let rounded = cube.fillet(&all, 0.3, FILLET_TOLERANCE).unwrap();
-        let n = rounded.faces().unwrap();
+        let n = rounded.face_count().unwrap();
         assert_eq!(rounded.tangent_face_groups(None).unwrap(), vec![(0..n).collect::<Vec<u32>>()]);
         let mut every = rounded.tangent_faces(0, None).unwrap();
         assert_eq!(every[0], 0);
@@ -24263,8 +38182,8 @@ mod tests {
         assert_eq!(cube.angle_to("edge", 0, &cube, "face", 0).unwrap().kind, "line_plane");
         // A cylinder's axis to its cap: square.
         let rod = Solid::cylinder(1.0, 3.0).unwrap();
-        let side = (0..rod.faces().unwrap()).find(|&f| rod.face_minimum_radius(f, 16).unwrap().radius < f64::INFINITY).unwrap();
-        let cap = (0..rod.faces().unwrap()).find(|&f| f != side).unwrap();
+        let side = (0..rod.face_count().unwrap()).find(|&f| rod.face_minimum_radius(f, 16).unwrap().radius < f64::INFINITY).unwrap();
+        let cap = (0..rod.face_count().unwrap()).find(|&f| f != side).unwrap();
         let a = rod.angle_to("face", side, &rod, "face", cap).unwrap();
         assert!(a.kind == "line_plane" && (a.angle - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{a:?}");
         assert!((angle([1.0, 0.0, 0.0], [0.0; 3], [0.0, 3.0, 0.0]).unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-15);
@@ -24282,7 +38201,7 @@ mod tests {
             return;
         }
         let bored = inspect_bored_cube();
-        let wall = (0..bored.faces().unwrap()).find(|&f| bored.face_minimum_radius(f, 16).unwrap().radius < f64::INFINITY).unwrap();
+        let wall = (0..bored.face_count().unwrap()).find(|&f| bored.face_minimum_radius(f, 16).unwrap().radius < f64::INFINITY).unwrap();
         let r = bored.face_minimum_radius(wall, 16).unwrap();
         assert!((r.radius - 0.5).abs() < 1e-9 && (r.curvature + 2.0).abs() < 1e-9, "{r:?}");
         let d = (0..3).map(|i| r.direction[i].powi(2)).sum::<f64>().sqrt();
@@ -24348,7 +38267,7 @@ mod tests {
         ];
         let fill = Solid::n_sided_patch(&boundaries, 1.0, Some(1e-6)).unwrap();
         let r = *fill.patch_report().expect("a patch reports how it meets");
-        assert!(fill.faces().unwrap() == 5 && r.faces == 5, "{r:?}");
+        assert!(fill.face_count().unwrap() == 5 && r.faces == 5, "{r:?}");
         assert!(r.boundary.gap <= 1e-9 && r.boundary.angle <= 1e-6 && r.internal.angle <= 1e-6 && r.corner_angle <= 1e-9, "{r:?}");
         assert!(r.boundary.samples > 0 && r.internal.samples > 0);
         assert!(fill.sheet_error().is_none());
@@ -24369,7 +38288,7 @@ mod tests {
         // Every boundary a sheet's side: the curve's place taken by strip 3, the same five faces.
         let whole: Vec<PatchBoundary> = strips.iter().map(|s| PatchBoundary::side(s, SheetSide::V0)).collect();
         let all = Solid::n_sided_patch(&whole, 1.0, Some(1e-6)).unwrap();
-        assert_eq!(all.faces().unwrap(), 5);
+        assert_eq!(all.face_count().unwrap(), 5);
         assert!(all.patch_report().unwrap().boundary.angle <= 1e-6);
     }
 
@@ -24390,7 +38309,7 @@ mod tests {
             }
         }
         let (sheet, ra, rb) = found.expect("one side of each sheet rolls the ball into the corner");
-        assert_eq!(sheet.faces().unwrap(), 1);
+        assert_eq!(sheet.face_count().unwrap(), 1);
         let e = sheet.sheet_error().expect("a fillet sheet reports its fit");
         assert!((0.0..=1e-4).contains(&e), "{e}");
         assert!(sheet.patch_report().is_none());
@@ -24433,12 +38352,12 @@ mod tests {
             return;
         }
         let shell = fender_and_door();
-        let crease: Vec<u32> = shell.edges().unwrap().into_iter().filter(|e| e.faces.len() == 2).map(|e| e.index).collect();
+        let crease: Vec<u32> = shell.edge_rows().unwrap().into_iter().filter(|e| e.faces.len() == 2).map(|e| e.index).collect();
         assert_eq!(crease.len(), 1);
-        assert_eq!(shell.edges().unwrap()[crease[0] as usize].kind, "nurbs");
+        assert_eq!(shell.edge_rows().unwrap()[crease[0] as usize].kind, "nurbs");
         let constant = shell.fillet(&crease, 12.0, 1e-3).unwrap();
         let varying = shell.fillet_varying(&crease, 8.0, Some(20.0), 1e-3).unwrap();
-        assert_eq!((constant.faces().unwrap(), varying.faces().unwrap()), (3, 3));
+        assert_eq!((constant.face_count().unwrap(), varying.face_count().unwrap()), (3, 3));
         // The fillet cuts the corner off: less area than the sharp shell, and more taken by the
         // larger ball on average (8 to 20 against 12 all along).
         assert!(area_of(&varying) < area_of(&constant) && area_of(&constant) < area_of(&shell));
@@ -24448,8 +38367,9 @@ mod tests {
             assert_eq!(area_of(&same), area_of(&constant));
         }
         let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
-        let refused = message(cube.fillet_varying(&[0], 1.0, Some(2.0), FILLET_TOLERANCE));
-        assert!(refused.contains("a varying radius rounds only spline edges"), "{refused}");
+        // A straight edge takes a varying radius too, on the general rolling ball.
+        let box_varying = cube.fillet_varying(&[0], 1.0, Some(2.0), FILLET_TOLERANCE).unwrap();
+        assert!(box_varying.mass(1e-6).unwrap().volume < 1000.0);
     }
 
     #[test]
@@ -24458,10 +38378,10 @@ mod tests {
             return;
         }
         let shell = fender_and_door();
-        let crease: Vec<u32> = shell.edges().unwrap().into_iter().filter(|e| e.faces.len() == 2).map(|e| e.index).collect();
+        let crease: Vec<u32> = shell.edge_rows().unwrap().into_iter().filter(|e| e.faces.len() == 2).map(|e| e.index).collect();
         let varying = shell.fillet_varying(&crease, 8.0, Some(20.0), 1e-3).unwrap();
         let lawed = shell.fillet_law(&crease, &[(0.0, 8.0), (1.0, 20.0)], 1e-3).unwrap();
-        assert_eq!(lawed.faces().unwrap(), 3);
+        assert_eq!(lawed.face_count().unwrap(), 3);
         assert!((area_of(&lawed) - area_of(&varying)).abs() < 1e-3, "{} against {}", area_of(&lawed), area_of(&varying));
         // A swell in the middle takes more than 8 all along and less than 20 all along.
         let swell = area_of(&shell.fillet_law(&crease, &[(0.0, 8.0), (0.5, 20.0), (1.0, 8.0)], 1e-3).unwrap());
@@ -24469,8 +38389,9 @@ mod tests {
         let none = message(shell.fillet_law(&crease, &[], 1e-3));
         assert!(none.contains("at least one station"), "{none}");
         let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
-        let refused = message(cube.fillet_law(&[0], &[(0.0, 1.0), (1.0, 2.0)], FILLET_TOLERANCE));
-        assert!(refused.contains("a radius law rounds only spline edges"), "{refused}");
+        // A straight edge takes a law on the general rolling ball.
+        let box_law = cube.fillet_law(&[0], &[(0.0, 1.0), (1.0, 2.0)], FILLET_TOLERANCE).unwrap();
+        assert!(box_law.mass(1e-6).unwrap().volume < 1000.0);
     }
 
     #[test]
@@ -24479,7 +38400,7 @@ mod tests {
             return;
         }
         let cube = Solid::cuboid(40.0, 30.0, 20.0).unwrap();
-        let edge = cube.edges().unwrap().into_iter().find(|e| e.kind == "line" && e.faces.len() == 2).expect("a line edge");
+        let edge = cube.edge_rows().unwrap().into_iter().find(|e| e.kind == "line" && e.faces.len() == 2).expect("a line edge");
         let length = cube.edge_length(edge.index, 1e-9).unwrap().length;
         let quarter = 1.0 - std::f64::consts::FRAC_PI_4;
         let r = 4.0 / std::f64::consts::SQRT_2;
@@ -24494,6 +38415,13 @@ mod tests {
         assert!(zero.contains("the chord must be positive"), "{zero}");
         let flat = message(cube.fillet_asymmetric(&[edge.index], edge.faces[0], 6.0, 0.0, FILLET_TOLERANCE));
         assert!(flat.contains("distances must be positive"), "{flat}");
+        // A conic of the quarter circle's rho is the round itself.
+        let round = volume(&cube.fillet(&[edge.index], 4.0, FILLET_TOLERANCE).unwrap());
+        let rho = 0.5f64.sqrt() / (1.0 + 0.5f64.sqrt());
+        let conic = volume(&cube.fillet_shaped(&[edge.index], 4.0, FilletShape::Conic, rho, 1e-5).unwrap());
+        assert!((conic - round).abs() <= 1e-6 * round, "{conic} against {round}");
+        let past = message(cube.fillet_shaped(&[edge.index], 4.0, FilletShape::Conic, 1.5, FILLET_TOLERANCE));
+        assert!(past.contains("rho"), "{past}");
     }
 
     #[test]
@@ -24502,18 +38430,18 @@ mod tests {
             return;
         }
         let rib = Solid::cuboid(40.0, 6.0, 12.0).unwrap();
-        let top = rib.select_face(&Selector::Normal([0.0, 0.0, 1.0])).unwrap();
-        let front = rib.select_face(&Selector::Normal([0.0, -1.0, 0.0])).unwrap();
-        let back = rib.select_face(&Selector::Normal([0.0, 1.0, 0.0])).unwrap();
+        let top = rib.faces().planar().facing([0.0, 0.0, 1.0]).one().unwrap();
+        let front = rib.faces().planar().facing([0.0, -1.0, 0.0]).one().unwrap();
+        let back = rib.faces().planar().facing([0.0, 1.0, 0.0]).one().unwrap();
         let rounded = rib.fillet_full_round(front, top, back, FILLET_TOLERANCE).unwrap().mass(1e-6).unwrap().volume;
         let want = 40.0 * 6.0 * 12.0 - 40.0 * 9.0 * (2.0 - std::f64::consts::FRAC_PI_2);
         assert!((rounded - want).abs() <= 1e-3 * want, "{rounded} against {want}");
-        let past = message(rib.fillet_full_round(front, rib.faces().unwrap() + 3, back, FILLET_TOLERANCE));
+        let past = message(rib.fillet_full_round(front, rib.face_count().unwrap() + 3, back, FILLET_TOLERANCE));
         assert!(past.contains("no such face"), "{past}");
         let plate = Solid::cuboid(40.0, 30.0, 5.0).unwrap();
         let boss = Solid::cylinder(6.0, 8.0).unwrap().translate(0.0, 0.0, 2.5).unwrap();
         let body = plate.join(&boss, 0.05).unwrap();
-        let faces: Vec<u32> = (0..body.faces().unwrap()).collect();
+        let faces: Vec<u32> = (0..body.face_count().unwrap()).collect();
         let before = body.mass(1e-6).unwrap().volume;
         let ridged = body.fillet_rule(&faces, 1.0, &[], EdgeRule::Convex, 0.05).unwrap().mass(1e-6).unwrap().volume;
         assert!(ridged < before, "{ridged} not below {before}");
@@ -24876,13 +38804,64 @@ mod tests {
                 sys::CADACLYSM_BLACKSMITH_CHANNEL_COLOUR,
                 sys::CADACLYSM_BLACKSMITH_CHANNEL_GHOST,
                 sys::CADACLYSM_BLACKSMITH_CHANNEL_VALUE,
+                sys::CADACLYSM_BLACKSMITH_CHANNEL_EYE,
+                sys::CADACLYSM_BLACKSMITH_CHANNEL_LOOK,
             ]
         );
-        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(codes, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
         let names: Vec<&str> = AnimationChannel::ALL.iter().map(|c| c.name()).collect();
-        assert_eq!(names, ["translate", "rotate", "scale", "visible", "colour", "ghost", "value"]);
+        assert_eq!(names, ["translate", "rotate", "scale", "visible", "colour", "ghost", "value", "eye", "look"]);
         assert_eq!(AnimationChannel::from_code(2), Some(AnimationChannel::Scale));
-        assert_eq!(AnimationChannel::from_code(7), None);
+        assert_eq!(AnimationChannel::from_code(8), Some(AnimationChannel::Look));
+        assert_eq!(AnimationChannel::from_code(9), None);
+    }
+
+    #[test]
+    fn animation_camera_from_eye_and_look_tracks() {
+        if !kernel_present() {
+            return;
+        }
+        let mut a = Animation::new().unwrap();
+        assert_eq!(a.camera_at(0.0).unwrap(), None, "no tracks, no camera");
+        a.eye("camera", &[(0.0, [0.0, -10.0, 2.0]), (2.0, [4.0, -10.0, 2.0])], InterpolatorMode::Linear).unwrap();
+        assert_eq!(a.camera_at(0.5).unwrap(), None, "an eye with no look is no camera");
+        let k = a.look("camera", &[(0.0, [0.0, 0.0, 1.0])], InterpolatorMode::Nearest).unwrap();
+        assert_eq!(k, 1);
+        let tr = a.track(1).unwrap();
+        assert_eq!((tr.channel, tr.dimension), (AnimationChannel::Look, 3));
+        assert_eq!(a.track(0).unwrap().channel, AnimationChannel::Eye);
+        assert_eq!(a.camera_at(0.5).unwrap(), Some(([1.0, -10.0, 2.0], [0.0, 0.0, 1.0])));
+        assert_eq!(a.camera_at(1.5).unwrap().unwrap().0[0], 3.0);
+        assert_eq!(message(a.camera_at(f64::NAN)), "animation_camera_at: t NaN is not finite");
+        // a refusal is not left behind as a stale reason: no camera reads None again
+        assert_eq!(Animation::new().unwrap().camera_at(0.0).unwrap(), None);
+    }
+
+    #[test]
+    fn animation_camera_path_along_a_line() {
+        if !kernel_present() {
+            return;
+        }
+        let line = NurbsCurve::new(&[[0.0, 0.0, 1.0], [10.0, 0.0, 1.0]], 1, None, Some(&[0.0, 0.0, 1.0, 1.0])).unwrap();
+        let mut a = Animation::new().unwrap();
+        assert_eq!(a.camera_path("camera", &line, 1.0, 5.0, 5, 0.2, InterpolatorMode::Linear).unwrap(), 0);
+        assert_eq!(a.len(), 2);
+        assert_eq!((a.track(0).unwrap().channel, a.track(1).unwrap().channel), (AnimationChannel::Eye, AnimationChannel::Look));
+        let (eye, look) = a.camera_at(2.0).unwrap().unwrap();
+        near3(eye, [2.5, 0.0, 1.0], 1e-9, "eye at t 2");
+        near3(look, [4.5, 0.0, 1.0], 1e-9, "look at t 2");
+        let (eye, look) = a.camera_at(5.0).unwrap().unwrap();
+        near3(eye, [10.0, 0.0, 1.0], 1e-9, "eye at the end");
+        near3(look, [12.0, 0.0, 1.0], 1e-9, "look past the end along the tangent");
+        // only the eye with no look-ahead
+        let mut b = Animation::new().unwrap();
+        assert_eq!(b.camera_path("cam", &line, 0.0, 1.0, 2, 0.0, InterpolatorMode::Linear).unwrap(), 0);
+        assert_eq!((b.len(), b.camera_at(0.0).unwrap()), (1, None));
+        // refusals leave the animation as it was
+        assert!(message(a.camera_path("camera", &line, 2.0, 1.0, 5, 0.0, InterpolatorMode::Linear)).contains("the end 1 is not after the start 2"));
+        assert_eq!(message(a.camera_path("camera", &line, 0.0, 1.0, 1, 0.0, InterpolatorMode::Linear)), "animation_add_camera_path: a camera path takes 2 to 1000000 keys, not 1");
+        assert_eq!(message(a.camera_path("bad name", &line, 0.0, 1.0, 2, 0.0, InterpolatorMode::Linear)), "animation_add_camera_path: the target contains a NUL byte");
+        assert_eq!(a.len(), 2);
     }
 
     #[test]
@@ -24893,7 +38872,7 @@ mod tests {
         let mut a = Animation::new().unwrap();
         assert_eq!((a.len(), a.is_empty(), a.duration(), a.targets().unwrap()), (0, true, 0.0, Vec::<String>::new()));
         assert!(a.values_at(1.0).unwrap().is_empty());
-        let k = a.rotate("nut", &[(0.0, 0.0), (4.0, 360.0)], [1.0, 2.0, 0.0], [0.0, 0.0, 1.0], InterpolatorMode::Linear).unwrap();
+        let k = a.rotate("nut", &[(0.0, 0.0), (4.0, std::f64::consts::TAU)], [1.0, 2.0, 0.0], [0.0, 0.0, 1.0], InterpolatorMode::Linear).unwrap();
         assert_eq!((k, a.len(), a.targets().unwrap(), a.duration()), (0, 1, vec!["nut".to_string()], 4.0));
         let m = a.placement_at("nut", 1.0).unwrap();
         near3(moved(&m, [2.0, 2.0, 0.0]), [1.0, 3.0, 0.0], 1e-12, "a quarter turn about (1, 2, 0)");
@@ -24904,7 +38883,7 @@ mod tests {
         }
         let quarter = a.value_at(0, 1.0).unwrap();
         assert_eq!(quarter.len(), 1);
-        near(quarter[0], 90.0, 1e-12, "degrees at t 1");
+        near(quarter[0], std::f64::consts::FRAC_PI_2, 1e-12, "radians at t 1");
         let tr = a.track(0).unwrap();
         assert_eq!((tr.channel, tr.mode, tr.pivot, tr.axis), (AnimationChannel::Rotate, InterpolatorMode::Linear, [1.0, 2.0, 0.0], [0.0, 0.0, 1.0]));
         // a target with no placement track answers the identity
@@ -25099,7 +39078,7 @@ mod tests {
             return;
         }
         let (_, m) = cube_and_corner();
-        let faces = m.faces().unwrap();
+        let faces = m.face_count().unwrap();
         assert_eq!(faces, 18);
         let regions = m.regions().unwrap();
         assert_eq!(regions.iter().map(|r| r.index).collect::<Vec<_>>(), [0, 1, 2, 3]);
@@ -25156,12 +39135,268 @@ mod tests {
         assert_eq!(message(m.region_solid(4)), "region_solid: region 4 is not below 4");
         assert!(message(a.merge(&a, -1.0)).starts_with("merge: tolerance must be positive and finite"));
         let cell = m.region_solid(1).unwrap();
-        assert!(cell.join(&a, MERGE_TOLERANCE).unwrap().faces().unwrap() > 0, "a cell is an ordinary solid again");
+        assert!(cell.join(&a, MERGE_TOLERANCE).unwrap().face_count().unwrap() > 0, "a cell is an ordinary solid again");
         let ordinary = a.regions().unwrap();
         assert_eq!(ordinary.len(), 2);
         assert!(ordinary[0].sides.iter().all(|s| s.sense == 1), "the outside is in front of every face");
         assert!(ordinary[1].sides.iter().all(|s| s.sense == -1), "the inside is behind them");
         assert_eq!(ordinary[0].sides.len(), 6);
+    }
+
+    #[test]
+    fn fill_cells_of_six_crossing_sheets_is_the_cube_they_bound() {
+        if !kernel_present() {
+            return;
+        }
+        let square = Profile::rect(4.0, 4.0).unwrap();
+        let mut sheets = Vec::new();
+        for s in [-1.0, 1.0] {
+            for frame in [Frame::yz([s, 0.0, 0.0]), Frame::xz([0.0, s, 0.0]), Frame::xy([0.0, 0.0, s])] {
+                sheets.push(Solid::face(&square, &frame).unwrap());
+            }
+        }
+        let refs: Vec<&Solid> = sheets.iter().collect();
+        let cube = Solid::fill_cells(&refs, &[], false, None).unwrap();
+        assert_eq!(cube.lumps().unwrap().len(), 1);
+        let v = cube.mass(0.0).unwrap().volume;
+        assert!((v - 8.0).abs() <= 8e-6, "volume {v}");
+        assert!(message(Solid::fill_cells(&[], &[], false, None)).starts_with("fill_cells: no bodies"));
+        assert!(message(Solid::fill_cells(&refs, &[[5.0, 0.0, 0.0]], false, None)).starts_with("fill_cells: "));
+    }
+
+    /// Python's test_a_curved_sheet_splits_trims_and_imprints: the open wall of a cylinder of
+    /// radius 1.2 about x = 1, z from -2 to 2, through the box [-1, 1]^3 by its faces y = +-1.
+    #[test]
+    fn a_curved_sheet_splits_trims_and_imprints() {
+        if !kernel_present() {
+            return;
+        }
+        let rel = |a: f64, b: f64, r: f64| (a - b).abs() <= r * b.abs();
+        let r = 1.2;
+        let pi = std::f64::consts::PI;
+        let tube = Solid::cylinder(r, 4.0).unwrap().translate(1.0, 0.0, -2.0).unwrap();
+        let wall = (0..tube.face_count().unwrap()).find(|&f| tube.face_frame(f).unwrap().z()[2].abs() < 0.5).unwrap();
+        let wall = tube.face_sheet(wall).unwrap();
+        let bx = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        // 1. split_by_sheet
+        let pieces = bx.split_by_sheet(&wall, false, None).unwrap();
+        assert_eq!(pieces.len(), 2);
+        let volumes: Vec<f64> = pieces.iter().map(|p| p.mass(0.0).unwrap().volume).collect();
+        let inside = 2.0 * (0.44f64.sqrt() + r * r * (1.0 / r).asin());
+        assert!(rel(volumes.iter().sum(), 8.0, 1e-6), "{volumes:?}");
+        assert!(volumes.iter().any(|&v| rel(v, inside, 1e-5)), "{volumes:?} vs {inside}");
+        let far = message(bx.split_by_sheet(&wall.translate(10.0, 0.0, 0.0).unwrap(), false, None));
+        assert!(far.starts_with("split_by_sheet: ") && far.contains("extend"), "{far}");
+        // 2. split_faces_by_sheet / _by_plane
+        let split = bx.split_faces_by_sheet(&wall, None).unwrap();
+        assert_eq!(split.lumps().unwrap().len(), 1);
+        assert!(split.face_count().unwrap() > 6);
+        assert!(rel(split.mass(0.0).unwrap().volume, 8.0, 1e-9));
+        assert_eq!(bx.split_faces_by_plane(&Frame::xy([0.0, 0.0, 0.25]), None).unwrap().face_count().unwrap(), 10);
+        // 3. imprint_bodies
+        let (a, b) = bx.imprint_bodies(&bx.translate(1.0, 0.5, 0.25).unwrap(), None).unwrap();
+        assert!(a.face_count().unwrap() > 6 && b.face_count().unwrap() > 6);
+        assert!(rel(a.mass(0.0).unwrap().volume, 8.0, 1e-9));
+        // 4. trim_by_sheet: a square 6 across at z = 0 -- the disc inside, or front + back
+        let square = Solid::face(&Profile::rect(6.0, 6.0).unwrap(), &Frame::xy([0.0; 3])).unwrap();
+        let area = |s: &Solid| s.mass(0.0).unwrap().area;
+        let disc = square.trim_by_sheet(&wall, SheetKeep::Front, Some([1.0, 0.0, 0.0]), false, None).unwrap();
+        assert!(rel(area(&disc), pi * r * r, 1e-5), "disc {}", area(&disc));
+        let front = square.trim_by_sheet(&wall, SheetKeep::Front, None, false, None).unwrap();
+        let back = square.trim_by_sheet(&wall, SheetKeep::Back, None, false, None).unwrap();
+        assert!(rel(area(&front) + area(&back), 36.0, 1e-6));
+        assert!(message("up".parse::<SheetKeep>()).starts_with("trim_by_sheet: keep"));
+        // 5. mutual_trim
+        let (ta, tb) = square
+            .mutual_trim(&wall, SheetKeep::Front, Some([1.0, 0.0, 0.0]), SheetKeep::Front, Some([1.0, 1.0, 1.5]), None)
+            .unwrap();
+        assert!(rel(area(&ta), pi * r * r, 1e-5), "ta {}", area(&ta));
+        assert!(rel(area(&tb), 4.0 * pi * r, 1e-5), "tb {}", area(&tb));
+    }
+
+    #[test]
+    fn curve_mesh_extras() {
+        if !kernel_present() {
+            return;
+        }
+        // ellipsoid
+        let e = Solid::ellipsoid(1.0, 2.0, 3.0).unwrap();
+        assert_eq!(e.face_count().unwrap(), 1);
+        let v = e.mass(0.0).unwrap().volume;
+        assert!((v - 8.0 * std::f64::consts::PI).abs() <= 1e-6, "volume {v}");
+        let m = message(Solid::ellipsoid(1.0, 0.0, 1.0));
+        assert!(m.starts_with("ellipsoid: "), "{m}");
+        // Hermite spline: the twisted cubic t, t^2, t^3
+        let c = NurbsCurve::hermite(&[[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], &[[1.0, 0.0, 0.0], [1.0, 2.0, 3.0]]).unwrap();
+        let p = c.point(0.5).unwrap();
+        for (a, b) in p.iter().zip([0.5, 0.25, 0.125]) {
+            assert!((a - b).abs() <= 1e-12, "point {p:?}");
+        }
+        let t0 = c.torsion(0.0).unwrap();
+        assert!((t0 - 3.0).abs() <= 1e-12, "torsion(0) {t0}");
+        let t1 = c.torsion(1.0).unwrap();
+        assert!((t1 - 3.0 / 19.0).abs() <= 1e-12, "torsion(1) {t1}");
+        let m = message(c.torsion(2.0));
+        assert!(m.starts_with("nurbs_curve_torsion: "), "{m}");
+        let m = message(NurbsCurve::hermite(&[[0.0, 0.0, 0.0]], &[[1.0, 0.0, 0.0]]));
+        assert!(m.starts_with("nurbs_curve_hermite: "), "{m}");
+        let m = message(NurbsCurve::hermite(&[[0.0, 0.0, 0.0], [1.0, 1.0, 1.0]], &[[1.0, 0.0, 0.0]]));
+        assert!(m.starts_with("nurbs_curve_hermite: "), "{m}");
+        // rotation-minimising frames
+        let frames = c.perpendicular_frames(&[0.0, 0.3, 0.9]).unwrap();
+        assert_eq!(frames.len(), 3);
+        let (o, q) = (frames[1].origin(), c.point(0.3).unwrap());
+        for k in 0..3 {
+            assert!((o[k] - q[k]).abs() <= 1e-12, "origin {o:?} vs {q:?}");
+        }
+        let (y, alone) = (frames[2].y(), c.perpendicular_frames(&[0.9]).unwrap()[0].y());
+        for k in 0..3 {
+            assert!((y[k] - alone[k]).abs() <= 1e-9, "y {y:?} vs {alone:?}");
+        }
+        let m = message(c.perpendicular_frames(&[1.5]));
+        assert!(m.starts_with("nurbs_curve_perpendicular_frames: "), "{m}");
+        assert!(c.perpendicular_frames(&[]).unwrap().is_empty());
+        // mesh measure: a unit cube from (10, 20, 30)
+        let vertices: Vec<[f64; 3]> =
+            (0..8u32).map(|k| [10.0 + (k & 1) as f64, 20.0 + ((k >> 1) & 1) as f64, 30.0 + ((k >> 2) & 1) as f64]).collect();
+        let quads: [[u32; 4]; 6] = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+        let tris: Vec<[u32; 3]> = quads.iter().flat_map(|&[a, b, c, d]| [[a, b, c], [a, c, d]]).collect();
+        let mm = TriangleMesh::new(&vertices, &tris).unwrap().measure().unwrap();
+        assert!((mm.area - 6.0).abs() <= 1e-12, "{mm:?}");
+        assert!((mm.volume - 1.0).abs() <= 1e-12, "{mm:?}");
+        for (a, b) in mm.centroid.iter().zip([10.5, 20.5, 30.5]) {
+            assert!((a - b).abs() <= 1e-12, "{mm:?}");
+        }
+        let one = TriangleMesh::new(&[[0.0, 0.0, 0.0], [3.0, 0.0, 0.0], [0.0, 3.0, 0.0]], &[[0, 1, 2]]).unwrap().measure().unwrap();
+        assert!((one.area - 4.5).abs() <= 1e-12, "{one:?}");
+        assert!(one.volume.abs() <= 1e-12, "{one:?}");
+        for (a, b) in one.centroid.iter().zip([1.0, 1.0, 0.0]) {
+            assert!((a - b).abs() <= 1e-12, "{one:?}");
+        }
+    }
+
+    #[test]
+    fn modelling_extras() {
+        if !kernel_present() {
+            return;
+        }
+        // flip
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        assert!(cube.flip(&[]).unwrap().mass(0.0).unwrap().inverted);
+        let back = cube.flip(&[]).unwrap().flip(&[]).unwrap().mass(0.0).unwrap();
+        assert!((back.volume - 8.0).abs() <= 1e-9, "volume {}", back.volume);
+        assert!(!back.inverted);
+        let m = message(cube.flip(&[9]));
+        assert!(m.starts_with("flip: face 9 of 6"), "{m}");
+        // chamfers
+        let c = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
+        let face = c.edge_rows().unwrap()[0].faces[0];
+        let two = c.chamfer_two_distances(&[0], face, 1.0, 2.0, 1e-6).unwrap();
+        assert_eq!(two.face_count().unwrap(), 7);
+        let v = two.mass(0.0).unwrap().volume;
+        assert!((v - 990.0).abs() <= 1e-6, "volume {v}");
+        let v = c.chamfer_two_distances(&[0], face, 2.0, 1.0, 1e-6).unwrap().mass(0.0).unwrap().volume;
+        assert!((v - 990.0).abs() <= 1e-6, "volume {v}");
+        let v = c.chamfer_angle(&[0], face, 1.0, 2f64.atan(), 1e-6).unwrap().mass(0.0).unwrap().volume;
+        assert!((v - 990.0).abs() <= 1e-6, "volume {v}");
+        let m = message(c.chamfer_angle(&[0], face, 1.0, 3.0, 1e-6));
+        assert!(m.starts_with("chamfer: "), "{m}");
+        // tolerances
+        assert!(!cube.is_tolerant(0, 0.0).unwrap());
+        assert!(!cube.reset_tolerances().unwrap().is_tolerant(0, 0.0).unwrap());
+        let m = message(cube.is_tolerant(99, 0.0));
+        assert!(m.starts_with("edge_is_tolerant: edge 99 of "), "{m}");
+        // booleans over lists
+        let plate = Solid::cuboid(10.0, 10.0, 1.0).unwrap();
+        let mut pegs = Vec::new();
+        for (x, y) in [(2.5, 2.5), (-2.5, 2.5), (2.5, -2.5), (-2.5, -2.5)] {
+            pegs.push(Solid::cylinder(1.0, 3.0).unwrap().translate(x, y, -1.5).unwrap());
+        }
+        let peg_refs: Vec<&Solid> = pegs.iter().collect();
+        let cut = Solid::boolean_many(&[&plate], &peg_refs, BooleanOp::Cut, Some(1e-5)).unwrap();
+        assert_eq!(cut.len(), 1);
+        let v = cut[0].mass(0.0).unwrap().volume;
+        assert!((v - (100.0 - 4.0 * std::f64::consts::PI)).abs() <= 1e-6, "volume {v}");
+        let cubes: Vec<Solid> = (0..4).map(|i| Solid::cuboid(1.0, 1.0, 1.0).unwrap().translate(i as f64, 0.0, 0.0).unwrap()).collect();
+        let cube_refs: Vec<&Solid> = cubes.iter().collect();
+        let joined = Solid::boolean_many(&cube_refs, &[], BooleanOp::Join, Some(1e-5)).unwrap();
+        assert_eq!(joined.len(), 1);
+        let v = joined[0].mass(0.0).unwrap().volume;
+        assert!((v - 4.0).abs() <= 1e-9, "volume {v}");
+        let far = Solid::cuboid(1.0, 1.0, 1.0).unwrap().translate(50.0, 50.0, 50.0).unwrap();
+        let m = message(Solid::boolean_many(&[&cubes[0], &far], &[&cubes[0]], BooleanOp::Common, Some(1e-5)));
+        assert!(m.starts_with("boolean_many: target 1: "), "{m}");
+        let m = message(Solid::boolean_many(&[], &cube_refs, BooleanOp::Cut, None));
+        assert!(m.starts_with("boolean_many: no targets"), "{m}");
+        assert!(message("fuse".parse::<BooleanOp>()).starts_with("boolean_many: op must be"));
+        // minimal box
+        let block = Solid::cuboid(6.0, 4.0, 2.0).unwrap().rotate(&[[0.0, 0.0, 0.0], [1.0, 2.0, 3.0]], 0.7).unwrap();
+        let b = block.minimal_box(1e-6).unwrap();
+        let [hx, hy, hz] = b.half;
+        let vol = 8.0 * hx * hy * hz;
+        assert!((vol - 48.0).abs() <= 48.0 * 1e-3, "box volume {vol}");
+        assert!(hx >= hy && hy >= hz, "{:?}", b.half);
+        let m = message(block.minimal_box(f64::NAN));
+        assert!(m.starts_with("minimal_box: "), "{m}");
+    }
+
+    /// Python's topology ops: glue and compsolid of two boxes sharing a face, curves against a
+    /// solid, a periodic cell repeated, a solid against a sheet, the fuzzy value.
+    #[test]
+    fn topology_ops() {
+        if !kernel_present() {
+            return;
+        }
+        let near = |got: f64, want: f64, abs: f64, what: &str| assert!((got - want).abs() <= abs, "{what}: {got} != {want}");
+        let span = |x0: f64, x1: f64| Solid::cuboid(x1 - x0, 1.0, 1.0).unwrap().translate((x0 + x1) / 2.0, 0.5, 0.5).unwrap();
+        // glue, compsolid, cells
+        let (a, b) = (span(0.0, 1.0), span(1.0, 3.0));
+        let glued = Solid::glue(&[&a, &b], Some(1e-7)).unwrap();
+        assert_eq!(glued.face_count().unwrap(), 10);
+        near(glued.mass(0.0).unwrap().volume, 3.0, 1e-9, "glued volume");
+        assert_eq!(glued.cell_count().unwrap(), 1);
+        let comp = Solid::compsolid(&[&a, &b], Some(1e-7)).unwrap();
+        assert_eq!(comp.face_count().unwrap(), 11);
+        assert_eq!(comp.cell_count().unwrap(), 2);
+        let mut volumes: Vec<f64> = comp.cells().unwrap().iter().map(|c| c.mass(0.0).unwrap().volume).collect();
+        volumes.sort_by(f64::total_cmp);
+        near(volumes[0], 1.0, 1e-9, "cell 0");
+        near(volumes[1], 2.0, 1e-9, "cell 1");
+        assert!(message(comp.cell(2)).starts_with("cell: "));
+        let apart = span(5.0, 6.0);
+        let why = message(Solid::glue(&[&a, &apart], None));
+        assert!(why.contains("share no whole face"), "{why}");
+        // curves against a solid
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let line = NurbsCurve::new(&[[-3.0, 0.0, 0.0], [3.0, 0.0, 0.0]], 1, None, None).unwrap();
+        let inside = cube.curves_boolean(&[&line], CurvesOp::Common, Some(1e-7)).unwrap();
+        assert_eq!(inside.len(), 1);
+        near(inside[0].length(0.0).unwrap().length, 2.0, 1e-6, "common length");
+        let outside = cube.curves_boolean(&[&line], "cut".parse().unwrap(), Some(1e-7)).unwrap();
+        near(outside.iter().map(|c| c.length(0.0).unwrap().length).sum(), 4.0, 1e-6, "cut length");
+        assert!("both".parse::<CurvesOp>().unwrap_err().message().starts_with("curves_boolean: op must be"));
+        // periodic
+        let bar = Solid::cuboid(6.0, 1.0, 1.0).unwrap();
+        let cell = bar.make_periodic([2.0, 0.0, 0.0], [0.0; 3], Some(1e-6)).unwrap();
+        near(cell.mass(0.0).unwrap().volume, 2.0, 1e-9, "periodic cell");
+        let row = cell.repeat([2.0, 0.0, 0.0], [3, 1, 1], Some(1e-6)).unwrap();
+        assert_eq!(row.face_count().unwrap(), 14);
+        near(row.mass(0.0).unwrap().volume, 6.0, 1e-9, "repeated");
+        assert!(message(bar.make_periodic([0.0; 3], [0.0; 3], None)).starts_with("make_periodic: "));
+        // a solid against a sheet (the existing booleans)
+        let sheet = Solid::face(&Profile::rect(4.0, 4.0).unwrap(), &Frame::xy([0.0; 3])).unwrap();
+        near(cube.common(&sheet, 1e-6).unwrap().mass(0.0).unwrap().area, 4.0, 1e-6, "common area");
+        let halves = cube.cut(&sheet, 1e-6).unwrap().lumps().unwrap();
+        assert_eq!(halves.len(), 2);
+        for half in &halves {
+            near(half.mass(0.0).unwrap().volume, 4.0, 1e-6, "half volume");
+        }
+        // the fuzzy value, reset before any assert can fail
+        set_option("boolean.fuzzy_value", 1e-3).unwrap();
+        let fuzzy = span(0.0, 1.0).join(&span(1.0 + 1e-4, 2.0), 1e-6).and_then(|j| j.lumps()).map(|l| l.len());
+        set_option("boolean.fuzzy_value", 0.0).unwrap();
+        assert_eq!(fuzzy.unwrap(), 1);
+        assert_eq!(span(0.0, 1.0).join(&span(1.0 + 1e-4, 2.0), 1e-6).unwrap().lumps().unwrap().len(), 2);
     }
 
     // ---- identity and attributes (identity plan C3): Python's TestIdentity, trimmed to the
@@ -25214,15 +39449,15 @@ mod tests {
             return;
         }
         let (block, pin) = block_and_pin();
-        let wall = (0..pin.faces().unwrap()).find(|&f| pin.face_kind(f).unwrap() == "cylinder").unwrap();
+        let wall = (0..pin.face_count().unwrap()).find(|&f| pin.face_kind(f).unwrap() == "cylinder").unwrap();
         let wall_id = pin.face_id(wall).unwrap().unwrap();
         let caps: Vec<Origin> =
-            (0..pin.faces().unwrap()).filter(|&f| f != wall).map(|f| (1, pin.face_id(f).unwrap().unwrap())).collect();
+            (0..pin.face_count().unwrap()).filter(|&f| f != wall).map(|f| (1, pin.face_id(f).unwrap().unwrap())).collect();
         let cut = block.cut(&pin, DEFAULT_TOLERANCE).unwrap();
-        let bore = (0..cut.faces().unwrap()).find(|&f| cut.face_kind(f).unwrap() == "cylinder").unwrap();
+        let bore = (0..cut.face_count().unwrap()).find(|&f| cut.face_kind(f).unwrap() == "cylinder").unwrap();
         assert_eq!(cut.face_origins(bore).unwrap(), vec![(1, wall_id)], "the bore came from the pin's wall");
         assert_eq!(cut.face_id(bore).unwrap(), Some(7), "renumbered: the wall's id is the box's");
-        for f in (0..cut.faces().unwrap()).filter(|&f| f != bore) {
+        for f in (0..cut.face_count().unwrap()).filter(|&f| f != bore) {
             assert_eq!(cut.face_origins(f).unwrap(), vec![(0, cut.face_id(f).unwrap().unwrap())], "the box's own");
         }
         let h = cut.history(&[&block, &pin]).unwrap();
@@ -25249,7 +39484,7 @@ mod tests {
         let a = Solid::cuboid(10.0, 10.0, 10.0).unwrap().track().unwrap();
         let b = Solid::cuboid(10.0, 10.0, 10.0).unwrap().translate(5.0, 5.0, 5.0).unwrap().track().unwrap();
         let joined = a.join(&b, DEFAULT_TOLERANCE).unwrap();
-        assert_eq!(joined.faces().unwrap(), 12);
+        assert_eq!(joined.face_count().unwrap(), 12);
         let (mut firsts, mut seconds) = (std::collections::BTreeSet::new(), Vec::new());
         for f in 0..12 {
             let (k, id) = joined.face_origins(f).unwrap()[0];
@@ -25280,7 +39515,7 @@ mod tests {
         let mut halves: BTreeMap<u64, Vec<u64>> = sides.iter().map(|&s| (s, Vec::new())).collect();
         let (mut cut_faces, mut caps) = (0, 0);
         for piece in &pieces {
-            for f in 0..piece.faces().unwrap() {
+            for f in 0..piece.face_count().unwrap() {
                 let (o, id) = (piece.face_origins(f).unwrap(), piece.face_id(f).unwrap().unwrap());
                 if o.is_empty() {
                     assert!(id > 6, "a cut face is generated, with a fresh id");
@@ -25311,7 +39546,7 @@ mod tests {
         }
         let block = Solid::cuboid(10.0, 10.0, 10.0).unwrap().track().unwrap();
         let rounded = block.fillet(&[0], 1.0, FILLET_TOLERANCE).unwrap();
-        assert_eq!(rounded.faces().unwrap(), 7);
+        assert_eq!(rounded.face_count().unwrap(), 7);
         let round = (0..7).find(|&f| rounded.face_kind(f).unwrap() != "plane").unwrap();
         assert_eq!(rounded.face_origins(round).unwrap(), vec![]);
         assert_eq!(rounded.face_id(round).unwrap(), Some(7));
@@ -25329,7 +39564,7 @@ mod tests {
         let b = Solid::cuboid(4.0, 10.0, 10.0).unwrap().translate(7.0, 0.0, 0.0).unwrap().track().unwrap();
         let joined = a.join(&b, DEFAULT_TOLERANCE).unwrap();
         let merged = joined.merge_flush().unwrap().origins_through(&joined).unwrap();
-        assert_eq!(merged.faces().unwrap(), 6);
+        assert_eq!(merged.face_count().unwrap(), 6);
         let mut two = 0;
         for f in 0..6 {
             let o = merged.face_origins(f).unwrap();
@@ -25355,10 +39590,10 @@ mod tests {
         let run = || {
             let (block, pin) = block_and_pin();
             let cut = block.cut(&pin, DEFAULT_TOLERANCE).unwrap();
-            let line = cut.edges().unwrap().into_iter().find(|e| e.is_line()).unwrap().index;
+            let line = cut.edge_rows().unwrap().into_iter().find(|e| e.is_line()).unwrap().index;
             let r = cut.fillet(&[line], 1.0, FILLET_TOLERANCE).unwrap();
-            let faces: Vec<_> = (0..r.faces().unwrap()).map(|f| r.face_id(f).unwrap()).collect();
-            let edges: Vec<_> = (0..r.edges().unwrap().len() as u32).map(|e| r.edge_id(e).unwrap()).collect();
+            let faces: Vec<_> = (0..r.face_count().unwrap()).map(|f| r.face_id(f).unwrap()).collect();
+            let edges: Vec<_> = (0..r.edge_rows().unwrap().len() as u32).map(|e| r.edge_id(e).unwrap()).collect();
             (faces, edges)
         };
         let first = run();
@@ -25417,7 +39652,7 @@ mod tests {
         let side_id = s.face_id(side).unwrap().unwrap();
         let mut found = Vec::new();
         for p in split_xy(&s) {
-            for f in 0..p.faces().unwrap() {
+            for f in 0..p.face_count().unwrap() {
                 if p.face_origins(f).unwrap().contains(&(0, side_id)) {
                     found.push(p.face_attribute(f, "finish").unwrap());
                 }
@@ -25446,7 +39681,7 @@ mod tests {
             return;
         }
         let (cube, long) = (Solid::cuboid(10.0, 10.0, 10.0).unwrap(), Solid::cuboid(11.0, 10.0, 10.0).unwrap());
-        let n = cube.edges().unwrap().len() as u32;
+        let n = cube.edge_rows().unwrap().len() as u32;
         let refs: Vec<[f64; 15]> = (0..n).map(|e| cube.edge_ref(e).unwrap()).collect();
         let found: Vec<u32> = refs.iter().map(|r| long.find_edge(r, 1e-3).unwrap().unwrap()).collect();
         let mut sorted = found.clone();
@@ -25643,7 +39878,7 @@ mod tests {
         assert_eq!(c.kind_b, "face");
         assert_eq!(c.edge_b, None);
         let rounded = cuboid.fillet(&[edge], 0.2, 1e-3).unwrap();
-        assert_eq!(rounded.faces().unwrap(), cuboid.faces().unwrap() + 1);
+        assert_eq!(rounded.face_count().unwrap(), cuboid.face_count().unwrap() + 1);
     }
 
     // ---- closest point from a point (closest-point P3): Python's figures, each a closed form ----
@@ -25759,7 +39994,7 @@ mod tests {
             return;
         }
         let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
-        let top = (0..cube.faces().unwrap()).find(|&f| cube.face_ref(f).unwrap()[6] > 0.5).expect("a top face");
+        let top = (0..cube.face_count().unwrap()).find(|&f| cube.face_ref(f).unwrap()[6] > 0.5).expect("a top face");
         let foot = cube.face_closest_point(top, [20.0, 0.0, 0.0]).unwrap();
         near3(foot.point, [5.0, 0.0, 5.0], 1e-9, "past the face's edge");
         near(foot.distance, 15.811388300841896, 1e-9, "past the face's edge, distance");
@@ -26014,6 +40249,73 @@ mod tests {
         assert_eq!(message(mesh.closest_point([f64::NAN, 0.0, 0.0], None)), "triangle_mesh_closest_point: not finite");
     }
 
+    // The unit cube missing its top, 8 vertices and 10 triangles: the mesh-repair fixture every
+    // wrapper checks.
+    const OPEN_CUBE: [[f64; 3]; 8] =
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0], [0.0, 1.0, 1.0]];
+    const OPEN_CUBE_TRIANGLES: [[u32; 3]; 10] =
+        [[0, 2, 1], [0, 3, 2], [0, 1, 5], [0, 5, 4], [3, 7, 6], [3, 6, 2], [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5]];
+
+    /// A closed mesh's signed volume, from its own positions and indices.
+    fn mesh_volume(m: &TriangleMesh) -> f64 {
+        let p = m.positions().unwrap();
+        m.indices()
+            .unwrap()
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (p[t[0] as usize], p[t[1] as usize], p[t[2] as usize]);
+                (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6.0
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_triangle_mesh_is_checked_repaired_filled_smoothed_shelled_and_crossed() {
+        if !kernel_present() {
+            return;
+        }
+        let open = TriangleMesh::new(&OPEN_CUBE, &OPEN_CUBE_TRIANGLES).unwrap();
+        assert_eq!(open.positions().unwrap(), OPEN_CUBE.to_vec());
+        assert_eq!(open.indices().unwrap(), OPEN_CUBE_TRIANGLES.to_vec());
+        assert_eq!(
+            open.check().unwrap(),
+            MeshCheck { vertices: 8, triangles: 10, boundary_edges: 4, boundary_loops: 1, components: 1, closed: false, oriented: true, ..MeshCheck::default() }
+        );
+        let (cube, filled) = open.holes_filled(None).unwrap();
+        assert_eq!(filled, 1);
+        assert!(cube.check().unwrap().closed);
+        near(mesh_volume(&cube), 1.0, 1e-9, "filled cube volume");
+        assert_eq!(open.holes_filled(Some(3)).unwrap().1, 0, "a 4-edge loop is beyond 3");
+        let (fixed, report) = cube.repaired(Some(0.0)).unwrap();
+        assert_eq!(report, MeshRepairReport::default());
+        assert_eq!(fixed.triangle_count(), 12);
+        let shell = cube.shelled(0.1, ShellDirection::Inside).unwrap();
+        let sc = shell.check().unwrap();
+        assert!(sc.closed && sc.components == 2, "{sc:?}");
+        near(mesh_volume(&shell), 1.0 - 0.8f64.powi(3), 1e-9, "shell volume");
+        assert!(shell.self_intersections().unwrap().is_empty());
+        for d in ["outside", "both"] {
+            assert!(cube.shelled(0.1, d.parse().unwrap()).unwrap().check().unwrap().closed, "{d}");
+        }
+        cube.smoothed(2, 0.5, SmoothMethod::Taubin, false).unwrap();
+        open.smoothed(1, 0.5, "laplacian".parse().unwrap(), true).unwrap();
+        let crossing = TriangleMesh::new(
+            &[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.5, 0.5, -1.0], [0.5, 0.5, 1.0], [1.5, 1.5, 0.0]],
+            &[[0, 1, 2], [3, 4, 5]],
+        )
+        .unwrap();
+        let rows = crossing.self_intersections().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].a == 0 && rows[0].b == 1 && !rows[0].overlap, "{rows:?}");
+        let (lo, hi) = if rows[0].p[0] < rows[0].q[0] { (rows[0].p, rows[0].q) } else { (rows[0].q, rows[0].p) };
+        near3(lo, [0.5, 0.5, 0.0], 1e-9, "crossing start");
+        near3(hi, [1.0, 1.0, 0.0], 1e-9, "crossing end");
+        assert_eq!(message(open.shelled(0.0, ShellDirection::Inside)), "triangle_mesh_shell: thickness is not positive and finite");
+        assert_eq!(message(open.repaired(Some(-1.0))), "triangle_mesh_repair: weld_tolerance is negative or infinite");
+        assert!(message(open.smoothed(1, 2.0, SmoothMethod::Laplacian, true)).starts_with("triangle_mesh_smooth: "));
+        assert!("gauss".parse::<SmoothMethod>().is_err() && "up".parse::<ShellDirection>().is_err());
+    }
+
     #[test]
     fn a_line_through_a_tetrahedron_crosses_its_floor_first() {
         if !kernel_present() {
@@ -26232,7 +40534,7 @@ mod tests {
             .unwrap();
         assert_eq!(wide.domain().unwrap(), ((5.0, 9.0), (-1.0, 1.0)));
         let sheet = wide.to_sheet().unwrap();
-        assert_eq!(sheet.faces().unwrap(), 1);
+        assert_eq!(sheet.face_count().unwrap(), 1);
         assert_eq!(sheet.face_surface(0).unwrap().domain().unwrap(), ((0.0, 1.0), (0.0, 1.0)), "the sheet is over [0, 1]^2");
     }
 
@@ -26631,14 +40933,14 @@ mod tests {
         near(r.distance, 0.1, 1e-3, "distance");
         near3(r.on_a, [1.0, 1.0, 0.0], 2e-3, "on_a");
         assert_eq!((r.kind_a.as_str(), r.kind_b.as_str()), ("edge", "edge"));
-        let edges_a = a.edges().unwrap();
+        let edges_a = a.edge_rows().unwrap();
         let edge_a = &edges_a[r.edge_a.expect("a's edge is in the table") as usize];
         for p in edge_a.segments.iter().flatten() {
             near(p[0], 1.0, 2e-3, "a's edge x");
             near(p[1], 1.0, 2e-3, "a's edge y");
         }
         let edge_b = r.edge_b.expect("b's edge is in the table");
-        assert!((edge_b as usize) < b.edges().unwrap().len());
+        assert!((edge_b as usize) < b.edge_rows().unwrap().len());
     }
 
     #[test]
@@ -26835,7 +41137,7 @@ mod tests {
 
     fn sk_rect() -> (Sketch, [u32; 4], [u32; 4]) {
         let s = Sketch::new().unwrap();
-        let (corners, sides) = s.add_rect([0.0, 0.0], [40.0, 30.0]).unwrap();
+        let (corners, sides) = s.add_rect_at([0.0, 0.0], [40.0, 30.0]).unwrap();
         (s, corners, sides)
     }
 
@@ -26869,6 +41171,592 @@ mod tests {
                 "{bad} was converted or refused in other words: {reason}"
             );
         }
+    }
+
+    #[test]
+    fn sketch_circle_at_and_arc_at_make_their_points() {
+        let s = Sketch::new().unwrap();
+        let (centre, circle) = s.add_circle_at([3.0, 4.0], 5.0).unwrap();
+        assert_eq!((s.kind(centre).unwrap(), s.kind(circle).unwrap()), ("point", "circle"));
+        assert_eq!(s.centre(circle).unwrap(), centre);
+        assert_eq!(s.radius(circle).unwrap(), 5.0);
+        assert_eq!(s.point(centre).unwrap(), [3.0, 4.0]);
+        let (c, a, b, arc) = s.add_arc_at([0.0, 0.0], [5.0, 0.0], [0.0, 5.0]).unwrap();
+        assert_eq!(s.kind(arc).unwrap(), "arc");
+        for p in [c, a, b] {
+            assert_eq!(s.kind(p).unwrap(), "point");
+        }
+        assert_eq!(s.ends(arc).unwrap(), [a, b]);
+        assert_eq!(s.entities().unwrap().len(), 6);
+        for r in [0.0, -1.0] {
+            let reason = sk_refusal(s.add_circle_at([0.0, 0.0], r));
+            assert!(reason.message().starts_with("sketch_add_circle_at: "), "r = {r} refused as {reason}");
+        }
+        let reason = sk_refusal(s.add_arc_at([0.0, 0.0], [0.0, 0.0], [0.0, 5.0]));
+        assert!(reason.message().starts_with("sketch_add_arc_at: "), "{reason}");
+        assert_eq!(s.entities().unwrap().len(), 6, "a refused shortcut changed the sketch");
+    }
+
+    fn sk_near_xy(p: [f64; 2], x: f64, y: f64) -> bool {
+        (p[0] - x).abs() <= 1e-6 && (p[1] - y).abs() <= 1e-6
+    }
+
+    #[test]
+    fn sketch_ellipse_at_and_elliptical_arc_at_with_a_major_radius() {
+        let s = Sketch::new().unwrap();
+        let (c, a, b, e) = s.add_ellipse_at([0.0, 0.0], [5.0, 0.0], 2.0).unwrap();
+        assert_eq!(s.kind(e).unwrap(), "ellipse");
+        assert_eq!(s.kind(c).unwrap(), "point");
+        assert!(sk_near_xy(s.point(b).unwrap(), 0.0, 2.0), "{:?}", s.point(b));
+        let d = s.major_radius(e, 7.0, true).unwrap();
+        assert_eq!(s.constraint_kind(d).unwrap(), "major_radius");
+        let ([ax, ay], [cx, cy]) = (s.point(a).unwrap(), s.point(c).unwrap());
+        assert!(((ax - cx).hypot(ay - cy) - 7.0).abs() <= 1e-6, "major point at {ax}, {ay}, centre at {cx}, {cy}");
+        let m = s.minor_radius(e, 3.0, true).unwrap();
+        assert_eq!(s.constraint_kind(m).unwrap(), "minor_radius");
+        let (_, _, _, _, _, arc) = s.add_elliptical_arc_at([20.0, 0.0], [25.0, 0.0], 2.0, [25.0, 0.0], [20.0, 2.0]).unwrap();
+        assert_eq!(s.kind(arc).unwrap(), "elliptical_arc");
+        let reason = sk_refusal(s.add_ellipse_at([0.0, 0.0], [0.0, 0.0], 1.0));
+        assert!(reason.message().starts_with("sketch_add_ellipse_at: "), "{reason}");
+        // the id-taking forms
+        let (p, q, r) = (s.add_point(40.0, 0.0).unwrap(), s.add_point(44.0, 0.0).unwrap(), s.add_point(40.0, 1.0).unwrap());
+        assert_eq!(s.kind(s.add_ellipse(p, q, r).unwrap()).unwrap(), "ellipse");
+    }
+
+    #[test]
+    fn sketch_fitted_spline_at_reads_its_handles_back() {
+        let s = Sketch::new().unwrap();
+        let (spline, start, end, points) = s.add_fitted_spline_at(&[[0.0, 10.0], [5.0, 14.0], [10.0, 10.0]], Some([0.0, 12.0]), None).unwrap();
+        assert_eq!(s.kind(spline).unwrap(), "fitted_spline");
+        assert!(start.is_some());
+        assert_eq!(end, None);
+        assert_eq!(points.len(), 3);
+        assert_eq!(s.spline_handles(spline).unwrap(), (start, None));
+        let plain = s.add_fitted_spline(&points, None, None).unwrap();
+        assert_eq!(s.kind(plain).unwrap(), "fitted_spline");
+        assert_eq!(s.spline_handles(plain).unwrap(), (None, None));
+    }
+
+    /// Python's equation-curve tests: a helix, a parabola, a circle in degrees, a framed
+    /// curve, a profile's ellipse, a sketch's half circle, and the refusals in the kernel's words.
+    #[test]
+    fn equation_curves() {
+        if !kernel_present() {
+            return;
+        }
+        let close = |a: [f64; 3], b: [f64; 3], tol: f64, what: &str| {
+            for i in 0..3 {
+                assert!((a[i] - b[i]).abs() <= tol, "{what}: {a:?} vs {b:?} (tolerance {tol})");
+            }
+        };
+        let opts = EquationOptions::default();
+        let helix = NurbsCurve::from_equation("r * cos(2 * pi * t)", "r * sin(2 * pi * t)", "pitch * t", (0.0, 2.0), &[("r", 5.0), ("pitch", 3.0)], &opts, None).unwrap();
+        assert!(helix.fit_error().unwrap() <= 1e-4, "{:?}", helix.fit_error());
+        assert!(helix.samples().unwrap() > 100, "{:?}", helix.samples());
+        assert_eq!(helix.domain().unwrap(), (0.0, 2.0));
+        close(helix.point(0.25).unwrap(), [0.0, 5.0, 0.75], 1e-4, "helix at 0.25");
+        let length = helix.length(1e-9).unwrap().length;
+        assert!((length / 63.11768183667508 - 1.0).abs() <= 1e-6, "helix length {length}");
+        let cloned = helix.clone();
+        assert_eq!((cloned.fit_error(), cloned.samples()), (helix.fit_error(), helix.samples()));
+        assert_eq!(NurbsCurve::fit(&[[0.0, 0.0, 0.0], [1.0, 1.0, 0.0], [2.0, 0.0, 0.0]], 2, None).unwrap().samples(), None);
+
+        let parabola = NurbsCurve::from_equation("t", "t^2", "0", (-1.0, 2.0), &[], &opts, None).unwrap();
+        assert!(parabola.fit_error().unwrap() < 1e-12, "{:?}", parabola.fit_error());
+        close(parabola.point(1.5).unwrap(), [1.5, 2.25, 0.0], 1e-12, "parabola at 1.5");
+
+        let circle = NurbsCurve::from_equation("4 * cos(deg(t))", "4 * sin(deg(t))", "0", (0.0, 360.0), &[], &opts, None).unwrap();
+        close(circle.point(90.0).unwrap(), [0.0, 4.0, 0.0], 1e-4, "circle at 90");
+        close(circle.point(0.0).unwrap(), circle.point(360.0).unwrap(), 1e-12, "circle's seam");
+
+        let frame = Frame::of([10.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]).unwrap();
+        let framed = NurbsCurve::from_equation("t", "t^2", "0", (0.0, 2.0), &[], &opts, Some(&frame)).unwrap();
+        close(framed.point(2.0).unwrap(), [10.0, 2.0, 4.0], 1e-12, "framed at 2");
+
+        let (ellipse, error) = Profile::equation("2 * cos(deg(t))", "sin(deg(t))", (0.0, 360.0), &[], &opts).unwrap();
+        assert!(error <= 1e-4, "{error}");
+        let area = ellipse.area_properties(None).unwrap().area;
+        assert!((area - 2.0 * std::f64::consts::PI).abs() <= 1e-3, "ellipse area {area}");
+
+        let s = Sketch::new().unwrap();
+        let (start, end, curve) = s.add_equation_curve_at("r * cos(pi * t)", "r * sin(pi * t)", (0.0, 1.0), &[("r", 5.0.into())], "t", 1e-4).unwrap();
+        assert!(start != end && end != curve && start != curve);
+        assert_eq!(s.kind(curve).unwrap(), "equation_curve");
+        s.solve().unwrap();
+        assert!(sk_near_xy(s.point(start).unwrap(), 5.0, 0.0), "{:?}", s.point(start));
+
+        assert_eq!(
+            message(NurbsCurve::from_equation("t", "sqrt(0.5 - t)", "0", (0.0, 1.0), &[], &opts, None)),
+            "nurbs_curve_from_equation: y at t = 0.5: sqrt of a negative number"
+        );
+        assert_eq!(
+            message(NurbsCurve::from_equation("30 deg", "t", "0", (0.0, 1.0), &[], &opts, None)),
+            "nurbs_curve_from_equation: x at t = 0: expected a length, got an angle"
+        );
+        let refused = message(Profile::equation("t", "sqrt(t - 1)", (0.0, 2.0), &[], &opts));
+        assert!(refused.starts_with("profile_equation: y at t = 0: "), "{refused}");
+    }
+
+    /// Python's equation-solid tests: a torus's and a sphere's closed forms, an open sheet's
+    /// refusal and its thickened plate, height fields, the refusals in the kernel's words.
+    #[test]
+    fn equation_solids() {
+        if !kernel_present() {
+            return;
+        }
+        use std::f64::consts::PI;
+        let torus = [("R", 10.0), ("r", 3.0)];
+        let (tx, ty, tz) = ("(R + r * cos(v)) * cos(u)", "(R + r * cos(v)) * sin(u)", "r * sin(v)");
+        let tight = EquationSurfaceOptions { tolerance: 1e-4, ..EquationSurfaceOptions::default() };
+        let (sheet, fit) = NurbsSurface::from_equation(tx, ty, tz, (0.0, 2.0 * PI), (0.0, 2.0 * PI), &torus, &tight, None).unwrap();
+        assert_eq!((fit.closed, fit.periodic), ((true, true), (true, true)), "{fit:?}");
+        assert!(fit.error <= 1e-4 && fit.samples > 100, "{fit:?}");
+        assert_eq!(sheet.fit_error(), Some(fit.error));
+        let (body, _) = Solid::from_equation(tx, ty, tz, (0.0, 2.0 * PI), (0.0, 2.0 * PI), &torus, &tight, None, 0.0).unwrap();
+        let volume = body.mass(0.0).unwrap().volume;
+        assert!((volume / (2.0 * PI * PI * 10.0 * 9.0) - 1.0).abs() <= 1e-4, "torus {volume}");
+
+        let defaults = EquationSurfaceOptions::default();
+        let (ball, poles) = Solid::from_equation("4 * sin(v) * cos(u)", "4 * sin(v) * sin(u)", "4 * cos(v)", (0.0, 2.0 * PI), (0.0, PI), &[], &defaults, None, 0.0).unwrap();
+        assert_eq!(poles.poles, [false, false, true, true]);
+        assert_eq!(ball.fit_error(), Some(poles.error));
+        let volume = ball.mass(0.0).unwrap().volume;
+        assert!((volume / (4.0 / 3.0 * PI * 64.0) - 1.0).abs() <= 1e-3, "sphere {volume}");
+
+        let open = message(Solid::from_equation("u", "v", "u * v / 4", (0.0, 4.0), (0.0, 3.0), &[], &defaults, None, 0.0));
+        assert!(open.starts_with("solid_from_equation: the surface is open along u and v: give a thickness"), "{open}");
+        let (plate, _) = Solid::from_equation("u", "v", "u * v / 4", (0.0, 4.0), (0.0, 3.0), &[], &defaults, None, 0.5).unwrap();
+        let mut area = 0.0;
+        for i in 0..400 {
+            for j in 0..400 {
+                area += (1.0 + ((i as f64 + 0.5) / 400.0).powi(2) + ((j as f64 + 0.5) * 0.75 / 400.0).powi(2)).sqrt();
+            }
+        }
+        area *= 12.0 / 160000.0;
+        let volume = plate.mass(0.0).unwrap().volume;
+        assert!((volume / (area * 0.5) - 1.0).abs() <= 0.02, "plate {volume} vs {}", area * 0.5);
+
+        let (_, field) = NurbsSurface::from_height("x^2 + x * y - y^3 / 4", (-1.0, 2.0), (0.0, 1.0), &[], &defaults).unwrap();
+        assert!(field.error < 1e-9 && field.closed == (false, false), "{field:?}");
+        let fine = EquationSurfaceOptions { tolerance: 1e-5, ..EquationSurfaceOptions::default() };
+        let (block, _) = Solid::from_height("3 + x * y / 10 + sin(x) * sin(y)", (0.0, PI), (0.0, PI), &[], &fine, 0.0).unwrap();
+        let want = 3.0 * PI * PI + (PI * PI / 2.0).powi(2) / 10.0 + 4.0;
+        let volume = block.mass(0.0).unwrap().volume;
+        assert!((volume - want).abs() <= 1e-3, "block {volume} vs {want}");
+        let reaches = message(Solid::from_height("sin(x)", (0.0, 6.0), (0.0, 1.0), &[], &defaults, 0.0));
+        assert!(reaches.starts_with("solid_from_height: the surface reaches the base z = 0"), "{reaches}");
+        let bad = message(NurbsSurface::from_equation("u", "sqrt(0.5 - v)", "0", (0.0, 1.0), (0.0, 1.0), &[], &defaults, None));
+        assert!(bad.starts_with("nurbs_surface_from_equation: "), "{bad}");
+    }
+
+    /// Python's implicit-field tests: a sphere meshed within 1%, a box cut as six planes, a
+    /// lattice infill of a cube as a mesh and as a solid, and the refusals.
+    #[test]
+    fn implicit_fields_and_lattice_infill() {
+        if !kernel_present() {
+            return;
+        }
+        use std::f64::consts::PI;
+        let (mesh, r) = TriangleMesh::from_implicit("sqrt(x^2 + y^2 + z^2) - r", &[("r", 10.0)], [-12.0, -12.0, -12.0, 12.0, 12.0, 12.0], 1.0, 0).unwrap();
+        assert!(r.closed && r.deviation < 0.1 && r.triangles > 1000 && r.samples > 1000, "{r:?}");
+        assert!((r.volume / (4.0 / 3.0 * PI * 1000.0) - 1.0).abs() <= 1e-2, "sphere {}", r.volume);
+        assert_eq!(mesh.triangle_count(), r.triangles);
+        let (cube, c) = Solid::from_implicit("-1", &[], [0.0, 0.0, 0.0, 8.0, 6.0, 4.0], 0.7, 0, FromMeshMode::Planes).unwrap();
+        assert_eq!(cube.face_count().unwrap(), 6);
+        assert!((c.volume - 192.0).abs() <= 1e-6, "cube {}", c.volume);
+        let over = message(TriangleMesh::from_implicit("-1", &[], [0.0, 0.0, 0.0, 100.0, 100.0, 100.0], 0.01, 1000));
+        assert!(over.starts_with("triangle_mesh_from_implicit: "), "{over}");
+
+        let box_ = Solid::cuboid(20.0, 20.0, 20.0).unwrap();
+        let (_, m) = box_.lattice_infill_mesh(1.5, 8.0, 1.0, 0.8, Lattice::default(), 0).unwrap();
+        assert!(m.closed && m.volume > 2000.0 && m.volume < 8000.0, "{m:?}");
+        let (solid, s) = box_.lattice_infill(1.5, 8.0, 1.0, 0.8, Lattice::Diamond, 0, FromMeshMode::Faceted).unwrap();
+        let volume = solid.mass(0.0).unwrap().volume;
+        assert!(s.closed && (volume / s.volume - 1.0).abs() <= 1e-6, "{volume} vs {s:?}");
+        assert_eq!([Lattice::Gyroid as u32, Lattice::SchwarzP as u32, Lattice::Diamond as u32], [0, 1, 2]);
+        let wall = message(box_.lattice_infill_mesh(0.0, 8.0, 1.0, 0.8, Lattice::Gyroid, 0));
+        assert!(wall.starts_with("triangle_mesh_lattice_infill: wall 0 is not a positive length"), "{wall}");
+    }
+
+    #[test]
+    fn sketch_text_at_round_trips_and_adds_profiles() {
+        let s = Sketch::new().unwrap();
+        let before = s.profiles(1e-6).unwrap().len();
+        let (anchor, top, text) = s.add_text_at([0.0, -20.0], 5.0, "HI", 0.0, None).unwrap();
+        assert_eq!((s.kind(anchor).unwrap(), s.kind(top).unwrap(), s.kind(text).unwrap()), ("point", "point", "text"));
+        assert_eq!(s.text(text).unwrap(), "HI");
+        assert_eq!(s.text_font(text).unwrap(), "");
+        s.set_text(text, "HIT").unwrap();
+        assert_eq!(s.text(text).unwrap(), "HIT");
+        assert!(s.profiles(1e-6).unwrap().len() > before, "the glyphs are closed loops");
+        let (a, t) = (s.add_point(0.0, 40.0).unwrap(), s.add_point(0.0, 45.0).unwrap());
+        assert_eq!(s.kind(s.add_text(a, t, "A", None).unwrap()).unwrap(), "text");
+        assert!(sk_refusal(s.text(a)).message().starts_with("sketch_text: "));
+    }
+
+    #[test]
+    fn sketch_slots_and_arc_slots() {
+        let s = Sketch::new().unwrap();
+        let slot = s.add_slot_at([0.0, 0.0], [10.0, 0.0], 4.0).unwrap();
+        assert_eq!(slot.centres.map(|i| s.kind(i).unwrap()), ["point", "point"]);
+        assert_eq!(slot.arcs.map(|i| s.kind(i).unwrap()), ["arc", "arc"]);
+        assert_eq!(slot.sides.map(|i| s.kind(i).unwrap()), ["line", "line"]);
+        assert_eq!(s.kind(s.add_slot_centre_at([0.0, 20.0], [5.0, 20.0], 2.0).unwrap().centreline).unwrap(), "line");
+        assert!(slot.points.is_empty(), "{slot:?}");
+        let overall = s.add_slot_overall_at([0.0, 30.0], [10.0, 30.0], 2.0).unwrap();
+        assert_eq!(overall.points.len(), 2, "the two tips: {overall:?}");
+        let arc = s.add_arc_slot_at([0.0, 50.0], [5.0, 50.0], [0.0, 55.0], 1.0).unwrap();
+        let mut all = vec![arc.centre, arc.ends[0], arc.ends[1], arc.centreline, arc.outer, arc.inner, arc.caps[0], arc.caps[1]];
+        all.sort_unstable();
+        all.dedup();
+        assert_eq!(all.len(), 8, "{arc:?}");
+        let through = s.add_arc_slot_through_at([20.0, 50.0], [25.0, 55.0], [30.0, 50.0], 1.0).unwrap();
+        assert_eq!(s.kind(through.outer).unwrap(), "arc");
+        let reason = sk_refusal(s.add_slot_at([0.0, 0.0], [10.0, 0.0], 0.0));
+        assert!(reason.message().starts_with("sketch_add_slot_at: "), "{reason}");
+    }
+
+    #[test]
+    fn sketch_circle_two_tangents_solves_into_the_corner() {
+        let s = Sketch::new().unwrap();
+        let o = s.add_point(0.0, 0.0).unwrap();
+        let x = s.add_line(o, s.add_point(10.0, 0.0).unwrap()).unwrap();
+        let y = s.add_line(o, s.add_point(0.0, 10.0).unwrap()).unwrap();
+        let k = s.add_circle_two_tangents(x, y, 2.0, [3.0, 3.0]).unwrap();
+        assert!(sk_near_xy(s.point(k.centre).unwrap(), 2.0, 2.0), "{:?}", s.point(k.centre));
+        assert_eq!(s.kind(k.circle).unwrap(), "circle");
+        assert_eq!(k.tangents.len(), 2);
+        assert!(k.radius.is_some());
+        let t = s.add_line(s.add_point(0.0, 6.0).unwrap(), s.add_point(6.0, 0.0).unwrap()).unwrap();
+        let three = s.add_circle_three_tangents(x, y, t, [1.0, 1.0]).unwrap();
+        assert_eq!((three.tangents.len(), three.radius), (3, None));
+    }
+
+    #[test]
+    fn sketch_split_break_trim_extend_and_offset() {
+        let s = Sketch::new().unwrap();
+        let o = s.add_point(0.0, 0.0).unwrap();
+        let x = s.add_line(o, s.add_point(10.0, 0.0).unwrap()).unwrap();
+        let y = s.add_line(o, s.add_point(0.0, 10.0).unwrap()).unwrap();
+        let (point, second) = s.split(x, [4.0, 0.0]).unwrap();
+        assert!(sk_near_xy(s.point(point).unwrap(), 4.0, 0.0), "{:?}", s.point(point));
+        assert_eq!(s.kind(second).unwrap(), "line");
+        let wall = s.add_line(s.add_point(-5.0, 20.0).unwrap(), s.add_point(5.0, 20.0).unwrap()).unwrap();
+        let (moved, target, _) = s.extend(y, "end").unwrap();
+        assert_eq!(target, wall);
+        assert!(sk_near_xy(s.point(moved).unwrap(), 0.0, 20.0), "{:?}", s.point(moved));
+        let cut = s.add_line(s.add_point(-5.0, 15.0).unwrap(), s.add_point(5.0, 15.0).unwrap()).unwrap();
+        let pieces = s.break_curve(cut, [3.0, 15.0]).unwrap();
+        assert_eq!(pieces.len(), 2);
+        assert_eq!(s.trim(pieces[0], [-3.0, 15.0]).unwrap(), Vec::<u32>::new());
+        assert!(sk_refusal(s.split(x, [40.0, 0.0])).message().starts_with("sketch_split: "));
+        assert!(sk_refusal(s.extend(y, "middle")).message().starts_with("sketch_extend: "));
+        let r = Sketch::new().unwrap();
+        let (_, sides) = r.add_rect_at([0.0, 0.0], [10.0, 6.0]).unwrap();
+        let off = r.offset(&sides, -1.0, false).unwrap();
+        assert_eq!((off.copies.len(), off.copies[0].len()), (1, 4));
+        assert!(off.connectors.is_empty());
+        assert_eq!(r.dimension_name(off.dimensions[0]).unwrap().as_deref(), Some("offset1"));
+        let two = r.offset(&sides[..2], 0.5, true).unwrap();
+        assert_eq!((two.copies.len(), two.connectors.len()), (2, 4));
+        let (_, inner) = r.add_circle_at([30.0, 0.0], 3.0).unwrap();
+        let outer = r.add_circle(r.add_point(31.0, 0.0).unwrap(), 4.0).unwrap();
+        let d = r.concentric_distance(inner, outer, 2.0, true).unwrap();
+        assert_eq!(r.constraint_kind(d).unwrap(), "concentric_distance");
+        assert!((r.radius(outer).unwrap() - r.radius(inner).unwrap() - 2.0).abs() <= 1e-6);
+    }
+
+    #[test]
+    fn sketch_projects_and_intersects_model_edges() {
+        if !kernel_present() {
+            return;
+        }
+        let block = Solid::cuboid(10.0, 6.0, 4.0).unwrap();
+        let top = block.faces().max(Z).one().unwrap();
+        let below = Frame::of([0.0, 0.0, -20.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+        let s = Sketch::new().unwrap();
+        let ids = s.project_faces(&block, &[top], &below, false).unwrap();
+        assert_eq!(ids.len(), 4);
+        for &id in &ids {
+            assert!(s.is_reference(id) && !s.is_construction(id), "{id}");
+            assert_eq!(s.kind(id).unwrap(), "line");
+        }
+        assert_eq!(s.profiles(1e-9).unwrap().len(), 1);
+
+        let every: Vec<u32> = (0..block.edge_rows().unwrap().len() as u32).collect();
+        let e = Sketch::new().unwrap();
+        let ids = e.project_edges(&block, &every, &below, true).unwrap();
+        assert_eq!(ids.len(), every.len());
+        assert_eq!(ids.iter().filter(|&&id| e.kind(id).unwrap() == "point").count(), 4);
+        assert!(e.profiles(1e-9).unwrap().is_empty());
+        assert!(sk_refusal(e.project_edges(&block, &[999], &below, false)).message().contains("sketch_project_edges"));
+
+        let (lo, hi) = block.bounds().unwrap();
+        let zmid = (lo[2] + hi[2]) / 2.0;
+        let mid = Frame::of([0.0, 0.0, zmid, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+        let c = Sketch::new().unwrap();
+        assert_eq!(c.intersect_plane(&block, &mid, false, None).unwrap().len(), 4);
+    }
+
+    #[test]
+    fn sketch_surfaces_parabolas_text_images_and_blocks() {
+        if !kernel_present() {
+            return;
+        }
+        let s = Sketch::new().unwrap();
+        let cyl = Solid::cylinder(3.0, 10.0).unwrap();
+        let xz = Frame::of([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0]).unwrap();
+        assert_eq!(s.project_silhouette(&cyl, &xz, None, true, None).unwrap().len(), 2);
+        let mut surf = None;
+        for f in 0..cyl.face_count().unwrap() {
+            let id = s.reference_face(&cyl, f, &xz).unwrap();
+            assert_eq!(s.kind(id).unwrap(), "surface");
+            surf = Some(id);
+        }
+        let p = s.add_point(1.0, 20.0).unwrap();
+        let on = s.on_surface(p, surf.unwrap()).unwrap();
+        assert_eq!(s.constraint_kind(on).unwrap(), "on_surface");
+        // a parabola
+        let pts: Vec<u32> = [(0.0, 0.0), (0.0, 1.0), (2.0, 1.0), (-2.0, 1.0)].iter().map(|&(x, y)| s.add_point(x, y).unwrap()).collect();
+        let par = s.add_parabola(pts[0], pts[1], pts[2], pts[3]).unwrap();
+        assert_eq!(s.kind(par).unwrap(), "parabola");
+        // a text box and a text on the parabola
+        let a = s.add_point(0.0, 30.0).unwrap();
+        let b = s.add_point(40.0, 50.0).unwrap();
+        let tb = s.add_text_box(a, b, "AB\nC", None, 5.0, "centre", "middle").unwrap();
+        assert_eq!(s.kind(tb).unwrap(), "text_box");
+        let bad = sk_refusal(s.add_text_box(a, b, "X", None, 5.0, "center", "top"));
+        assert!(bad.message().starts_with("sketch_add_text_box: halign must be one of"), "{bad}");
+        let tp = s.add_text_path(par, "P", None, 1.0, true).unwrap();
+        assert_eq!(s.kind(tp).unwrap(), "text_path");
+        // an image 2 x 1 pixels on a bottom edge 4 long
+        let px = [255u8; 8];
+        let o = s.add_point(100.0, 0.0).unwrap();
+        let e = s.add_point(104.0, 0.0).unwrap();
+        let img = s.add_image(o, e, &px, 2, 1).unwrap();
+        assert_eq!(s.kind(img).unwrap(), "image");
+        assert_eq!(s.image_size(img).unwrap(), (2, 1));
+        assert_eq!(s.image_rgba(img).unwrap(), px.to_vec());
+        let xy = Frame::of([0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+        assert_eq!(s.image_corners(img, &xy).unwrap(), [[100.0, 0.0, 0.0], [104.0, 0.0, 0.0], [104.0, 2.0, 0.0], [100.0, 2.0, 0.0]]);
+        assert!(sk_refusal(s.add_image(o, e, &px[..7], 2, 1)).message().starts_with("sketch_add_image: "));
+        // a block of the parabola, placed once
+        let blk = s.define_block("par", &[par], pts[0]).unwrap();
+        let inst = s.insert_block(blk, 50.0, 0.0, 0.0).unwrap();
+        assert_eq!(inst.len(), 3);
+        assert_eq!(s.kind(inst[2]).unwrap(), "parabola");
+        assert_eq!(s.block_instance_count(blk).unwrap(), 1);
+        assert_eq!(s.block_instance(blk, 0).unwrap(), inst);
+        assert_eq!(s.block_definition(blk).unwrap(), vec![pts[0], par]);
+        assert_eq!(s.blocks().unwrap(), vec![blk]);
+        assert_eq!(s.block_name(blk).unwrap(), "par");
+        // svg
+        assert_eq!(svg_profiles("<svg><circle r=\"2\"/></svg>", None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sketch_centreline_and_rho_dimensions() {
+        let s = Sketch::new().unwrap();
+        let axis = s.add_line(s.add_point(0.0, 0.0).unwrap(), s.add_point(10.0, 0.0).unwrap()).unwrap();
+        s.fix(axis).unwrap();
+        let p = s.add_point(3.0, 4.0).unwrap();
+        let d = s.centreline_distance(p, axis, 20.0, true, "auto").unwrap();
+        assert_eq!(s.constraint_kind(d).unwrap(), "centreline_distance");
+        assert!((s.point(p).unwrap()[1] - 10.0).abs() < 1e-9, "{:?}", s.point(p));
+        let a = s.add_point(0.0, 0.0).unwrap();
+        let conic = s.add_conic(a, [5.0, 5.0], [10.0, 0.0], 0.5).unwrap();
+        let r = s.rho(conic, 0.5, true).unwrap();
+        assert_eq!(s.constraint_kind(r).unwrap(), "rho");
+        assert!((s.measure(r).unwrap() - 0.5).abs() < 1e-12);
+    }
+
+    /// A sketch with `r = 5`, circles a and b, `"=r"` on a named d1, `"=2 * d1"` on b.
+    fn sk_two_circles() -> (Sketch, u32, u32, u32, u32) {
+        let s = Sketch::new().unwrap();
+        s.set_param("r", 5.0).unwrap();
+        let a = s.add_circle(s.add_point(0.0, 0.0).unwrap(), 5.0).unwrap();
+        let b = s.add_circle(s.add_point(40.0, 0.0).unwrap(), 10.0).unwrap();
+        let d1 = s.radius_of(a, "=r", true).unwrap();
+        s.set_dimension_name(d1, Some("d1")).unwrap();
+        let d2 = s.radius_of(b, "=2 * d1", true).unwrap();
+        (s, a, b, d1, d2)
+    }
+
+    #[test]
+    fn sketch_expressions_two_circles_follow_a_param() {
+        if !kernel_present() {
+            return;
+        }
+        let (s, a, b, _, _) = sk_two_circles();
+        s.set_param("r", 8.0).unwrap();
+        let (ra, rb) = (s.radius(a).unwrap(), s.radius(b).unwrap());
+        assert!((ra - 8.0).abs() < 1e-6 && (rb - 16.0).abs() < 1e-6, "{ra} {rb}");
+        s.set_param("s", "=r * 2").unwrap();
+        assert_eq!(s.params().unwrap(), r#"{"r": 8, "s": "=r * 2"}"#);
+    }
+
+    #[test]
+    fn sketch_expressions_a_cycle_is_refused() {
+        if !kernel_present() {
+            return;
+        }
+        let (s, a, _, d1, d2) = sk_two_circles();
+        s.set_dimension_name(d2, Some("d2")).unwrap();
+        let e = s.set_expression(d1, Some("=d2 / 2")).unwrap_err();
+        assert_eq!(e.message(), "sketch_set_expression: `d1` and `d2` read each other");
+        assert!(e.ids().is_empty());
+        assert!((s.radius(a).unwrap() - 5.0).abs() < 1e-6);
+        let before = s.constraints().unwrap().len();
+        assert!(s.radius_of(a, "=nope", true).is_err());
+        assert_eq!(s.constraints().unwrap().len(), before, "a refused text verb leaves no constraint");
+        assert_eq!(s.radius_of(a, "=r", false).unwrap_err().message(), "an expression drives: driving must be true");
+    }
+
+    #[test]
+    fn sketch_expressions_save_and_load() {
+        if !kernel_present() {
+            return;
+        }
+        let (s, a, b, _, _) = sk_two_circles();
+        let back = Sketch::load(&s.save().unwrap()).unwrap();
+        back.set_param("r", 3.0).unwrap();
+        let (ra, rb) = (back.radius(a).unwrap(), back.radius(b).unwrap());
+        assert!((ra - 3.0).abs() < 1e-6 && (rb - 6.0).abs() < 1e-6, "{ra} {rb}");
+        assert!(Sketch::load("{").err().unwrap().message().starts_with("sketch_from_json: "));
+    }
+
+    #[test]
+    fn sketch_expressions_names_and_rename() {
+        if !kernel_present() {
+            return;
+        }
+        let (s, a, _, d1, d2) = sk_two_circles();
+        let plain = s.diameter(a, 10.0, false).unwrap();
+        assert_eq!(s.dimension_name(d2).unwrap(), None);
+        assert_eq!(s.expression(plain).unwrap(), None);
+        assert_eq!(s.dimension_name(d1).unwrap().as_deref(), Some("d1"));
+        s.rename("d1", "small").unwrap();
+        assert_eq!(s.expression(d2).unwrap().as_deref(), Some("2 * small"));
+    }
+
+    /// Python's `_flange`: one sketch driven by `holes`, `radius` and `bore`.
+    fn sk_flange(holes: f64, radius: f64, bore: f64) -> (Sketch, u32, SketchPattern) {
+        let s = Sketch::new().unwrap();
+        s.set_param("holes", holes).unwrap();
+        s.set_param("radius", radius).unwrap();
+        s.set_param("bore", bore).unwrap();
+        let c = s.add_point(0.0, 0.0).unwrap();
+        s.fix(c).unwrap();
+        s.radius_of(s.add_circle(c, radius).unwrap(), "=radius", true).unwrap();
+        s.radius_of(s.add_circle(c, bore).unwrap(), "=bore", true).unwrap();
+        let p = s.add_point((radius + bore) / 2.0, 0.0).unwrap();
+        s.distance(c, p, "=(radius + bore) / 2", true).unwrap();
+        let hole = s.add_circle(p, (radius - bore) / 8.0).unwrap();
+        s.radius_of(hole, "=(radius - bore) / 8", true).unwrap();
+        let pattern = s.pattern_circular(&[hole], c, "=holes", "=deg(360) / holes").unwrap();
+        (s, hole, pattern)
+    }
+
+    fn sk_pattern(s: &Sketch, feature: u32) -> SketchPattern {
+        match s.feature(feature).unwrap() {
+            SketchFeature::Pattern(p) => p,
+            other => panic!("feature {feature} is not a pattern: {other:?}"),
+        }
+    }
+
+    fn sk_polygon(s: &Sketch, feature: u32) -> SketchPolygon {
+        match s.feature(feature).unwrap() {
+            SketchFeature::Polygon(p) => p,
+            other => panic!("feature {feature} is not a polygon: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn sketch_counts_flange_follows_its_three_parameters() {
+        if !kernel_present() {
+            return;
+        }
+        let (s, hole, pattern) = sk_flange(4.0, 55.0, 15.0);
+        let f = pattern.feature;
+        assert_eq!(s.features().unwrap(), vec![f]);
+        assert_eq!(s.feature_kind(f).unwrap(), "circular");
+        assert_eq!(s.count_expression(f, 0).unwrap().as_deref(), Some("holes"));
+        assert_eq!(s.expression(pattern.dimensions[0]).unwrap().as_deref(), Some("deg(360) / holes"));
+        let tau = 2.0 * std::f64::consts::PI;
+        for (holes, radius, bore) in [(4u32, 55.0, 15.0), (6, 70.0, 28.0), (8, 85.0, 40.0), (5, 62.0, 12.0), (10, 90.0, 52.0), (12, 80.0, 30.0)] {
+            s.set_param("holes", holes as f64).unwrap();
+            s.set_param("radius", radius).unwrap();
+            s.set_param("bore", bore).unwrap();
+            let now = sk_pattern(&s, f);
+            assert_eq!(now.copies.len(), holes as usize - 1, "{holes} holes");
+            assert_eq!(s.count(f, 0).unwrap(), holes);
+            let mut circles = vec![hole];
+            circles.extend(now.copies.iter().map(|copy| copy[0]));
+            let angles: Vec<f64> = circles
+                .iter()
+                .map(|&circle| {
+                    let [x, y] = s.point(s.centre(circle).unwrap()).unwrap();
+                    assert!((x.hypot(y) - (radius + bore) / 2.0).abs() < 1e-7, "{holes} holes: off the bolt circle");
+                    y.atan2(x)
+                })
+                .collect();
+            for pair in angles.windows(2) {
+                let turn = (pair[1] - pair[0]).rem_euclid(tau);
+                assert!((turn - tau / holes as f64).abs() < 1e-7, "{holes} holes: turn {turn}");
+            }
+        }
+        s.set_count(f, 0, 7).unwrap();
+        assert_eq!(s.count_expression(f, 0).unwrap(), None);
+        assert_eq!(sk_pattern(&s, f).copies.len(), 6);
+        for bad in [SketchCount::from("=1"), SketchCount::from(1)] {
+            let e = s.set_count(f, 0, bad.clone()).unwrap_err();
+            assert!(e.message().contains("circular pattern 0"), "{bad:?}: {e}");
+        }
+        assert_eq!(s.count(f, 0).unwrap(), 7);
+        let e = s.set_count(f, 0, -1).unwrap_err();
+        assert!(e.message().starts_with("sketch_set_count: a count must be a whole number"), "{e}");
+        s.set_count(f, 0, "=holes").unwrap();
+        let back = Sketch::load(&s.save().unwrap()).unwrap();
+        let features = back.features().unwrap();
+        assert_eq!(features.len(), 1);
+        assert_eq!(back.count_expression(features[0], 0).unwrap().as_deref(), Some("holes"));
+        back.set_param("holes", 7.0).unwrap();
+        assert_eq!(sk_pattern(&back, features[0]).copies.len(), 6);
+    }
+
+    #[test]
+    fn sketch_counts_polygon_rectangular_and_set_count() {
+        if !kernel_present() {
+            return;
+        }
+        let s = Sketch::new().unwrap();
+        s.set_param("n", 6.0).unwrap();
+        let hexagon = s.add_polygon_at([0.0, 0.0], [5.0, 0.0], "=n").unwrap();
+        assert_eq!(hexagon.sides.len(), 6);
+        assert_eq!(s.feature_kind(hexagon.feature).unwrap(), "polygon");
+        s.set_param("n", 8.0).unwrap();
+        let octagon = sk_polygon(&s, hexagon.feature);
+        assert_eq!(octagon.corners.len(), 8);
+        assert_eq!(octagon.sides[0], hexagon.sides[0]);
+        s.set_count(hexagon.feature, 0, 5).unwrap();
+        assert_eq!(s.count_expression(hexagon.feature, 0).unwrap(), None);
+        assert_eq!(sk_polygon(&s, hexagon.feature).sides.len(), 5);
+        let dot = s.add_circle(s.add_point(20.0, 0.0).unwrap(), 1.0).unwrap();
+        let grid = s.pattern_rectangular(&[dot], [4.0, 0.0], "=n - 3", [0.0, 4.0], 2).unwrap();
+        assert_eq!(grid.copies.len(), 2 * 5 - 1);
+        assert_eq!(s.count(grid.feature, 1).unwrap(), 2);
+        s.set_count(grid.feature, 1, "=n - 4").unwrap();
+        assert_eq!(sk_pattern(&s, grid.feature).copies.len(), 5 * 4 - 1);
+        let e = s.set_param("n", 3.5).unwrap_err();
+        assert!(e.message().contains("rectangular pattern 1"), "{e}");
+        let e = s.set_count(hexagon.feature, 0, 2).unwrap_err();
+        assert!(e.message().contains("polygon 0"), "{e}");
+        let e = s.count(hexagon.feature, 1).unwrap_err();
+        assert!(e.message().starts_with("sketch_count: "), "{e}");
+        let e = s.feature_kind(9).unwrap_err();
+        assert!(e.message().starts_with("sketch_feature_kind: no feature 9"), "{e}");
+        let plain = s.pattern_circular(&[dot], s.add_point(0.0, 0.0).unwrap(), 3, std::f64::consts::PI / 2.0).unwrap();
+        assert_eq!(plain.feature, 2);
     }
 
     #[test]
@@ -26920,7 +41808,7 @@ mod tests {
 
     fn sk_unit_rect() -> (Sketch, [u32; 4], [u32; 4]) {
         let s = Sketch::new().unwrap();
-        let (corners, sides) = s.add_rect([0.0, 0.0], [10.0, 10.0]).unwrap();
+        let (corners, sides) = s.add_rect_at([0.0, 0.0], [10.0, 10.0]).unwrap();
         (s, corners, sides)
     }
 
@@ -26972,7 +41860,7 @@ mod tests {
         assert!(sk_at(got, -1.0, 3.0), "{got:?}");
         // polygon
         let s = Sketch::new().unwrap();
-        let poly = s.add_polygon([0.0, 0.0], [5.0, 0.0], 6).unwrap();
+        let poly = s.add_polygon_at([0.0, 0.0], [5.0, 0.0], 6).unwrap();
         assert_eq!((poly.corners.len(), poly.sides.len()), (6, 6));
         for k in 0..6 {
             let a = s.point(poly.corners[k]).unwrap();
@@ -26997,6 +41885,41 @@ mod tests {
         let (s, _, sides) = sk_unit_rect();
         let refused = sk_refusal(s.chamfer(sides[0], sides[1], 20.0, 3.0));
         assert!(refused.message().contains("sketch_chamfer: "), "{refused}");
+        // fillet: all four corners of a 40 x 30 rect
+        let s = Sketch::new().unwrap();
+        let (corners, sides) = s.add_rect_at([0.0, 0.0], [40.0, 30.0]).unwrap();
+        let rounds: Vec<SketchFillet> = (0..4).map(|i| s.fillet(sides[i], sides[(i + 1) % 4], 5.0).unwrap()).collect();
+        let f = rounds[0];
+        assert_eq!(s.kind(f.arc).unwrap(), "arc");
+        assert_eq!(s.centre(f.arc).unwrap(), f.centre);
+        assert_eq!(f.corner, corners[1]);
+        let c = s.point(f.centre).unwrap();
+        assert!(sk_at(c, 35.0, 5.0), "{c:?}");
+        assert!((s.radius(f.arc).unwrap() - 5.0).abs() <= 1e-9);
+        assert!(s.solve().unwrap().converged());
+        let solid = Solid::extrude(&s.profiles(1e-9).unwrap()[0], &Frame::xy([0.0, 0.0, 0.0]), 10.0).unwrap();
+        let faces = solid.face_count().unwrap();
+        assert_eq!(faces, 10);
+        let cylinders = (0..faces).filter(|&i| solid.face_kind(i).unwrap() == "cylinder").count();
+        assert_eq!(cylinders, 4);
+        // the radius changed re-solves
+        s.fix(corners[0]).unwrap();
+        s.fix(corners[2]).unwrap();
+        s.set_value(f.radius, 8.0).unwrap();
+        assert!((s.radius(f.arc).unwrap() - 8.0).abs() <= 1e-6);
+        let c = s.point(f.centre).unwrap();
+        assert!((c[0] - 32.0).abs() <= 1e-6 && (c[1] - 8.0).abs() <= 1e-6, "{c:?}");
+        // an expression radius, then the refusal leaves the sketch unchanged
+        let s = Sketch::new().unwrap();
+        s.set_param("r", "=3").unwrap();
+        let (_, sides) = s.add_rect_at([0.0, 0.0], [40.0, 30.0]).unwrap();
+        let f = s.fillet(sides[0], sides[1], "=r * 2").unwrap();
+        assert!((s.radius(f.arc).unwrap() - 6.0).abs() <= 1e-9);
+        assert_eq!(s.expression(f.radius).unwrap().as_deref(), Some("r * 2"));
+        let before = (s.entities().unwrap(), s.constraints().unwrap());
+        let refused = sk_refusal(s.fillet(sides[1], sides[2], 31.0));
+        assert!(refused.message().starts_with("sketch_fillet: "), "{refused}");
+        assert_eq!((s.entities().unwrap(), s.constraints().unwrap()), before);
         // circular pattern
         let s = Sketch::new().unwrap();
         let circle = s.add_circle(s.add_point(10.0, 0.0).unwrap(), 1.0).unwrap();
@@ -27595,7 +42518,7 @@ mod tests {
         assert_eq!((report.nonmanifold_before, report.nonmanifold_after), (0, 0));
         assert!(rel(report.tolerance, cube.health(None, false).unwrap().tolerance, 1e-12));
         assert_eq!(report.moved, 0.0);
-        assert_eq!(healed.faces().unwrap(), 6);
+        assert_eq!(healed.face_count().unwrap(), 6);
         assert!(rel(healed.mass(0.0).unwrap().volume, 1000.0, 1e-9));
         assert_eq!(cube.heal(Some(0.5), HealKinds::default()).unwrap().1.tolerance, 0.5);
         let tolerances: Vec<_> = (0..12).map(|e| healed.edge_tolerance(e).unwrap()).collect();
@@ -27670,7 +42593,7 @@ mod tests {
 
     /// The face of body `body` whose reading at `p` lies at `p`.
     fn thickness_face_holding(gauge: &ThicknessGauge, solid: &Solid, body: u32, p: [f64; 3]) -> u32 {
-        for f in 0..solid.faces().unwrap() {
+        for f in 0..solid.face_count().unwrap() {
             if let Some(r) = gauge.thickness_at(body, f, p, 100.0, 0.5).unwrap() {
                 if r.point.iter().zip(p).all(|(a, b)| (a - b).abs() < 1e-9) {
                     return f;
@@ -27779,7 +42702,7 @@ mod tests {
         let m = gauge.mesh(0).unwrap();
         assert!(m.faces.len() == m.triangles.len() && m.triangles.len() >= 12);
         assert!(!m.positions.is_empty() && m.normals.len() == m.positions.len());
-        let faces = plate.faces().unwrap();
+        let faces = plate.face_count().unwrap();
         assert!(m.faces.iter().all(|&f| f < faces));
         assert!(m.triangles.iter().flatten().all(|&k| (k as usize) < m.positions.len()));
         for n in &m.normals {
@@ -28139,7 +43062,7 @@ mod tests {
             let sheared = Solid::cylinder(1.0, 2.0).unwrap().transform(&Transform::shear(&fxy, [1.0, 0.0, 0.0], 0.5).unwrap()).unwrap();
             let volume = sheared.mass(1e-7).unwrap().volume;
             assert!(((volume - 2.0 * PI) / (2.0 * PI)).abs() < 1e-6, "volume {volume}");
-            let kinds: Vec<String> = (0..sheared.faces().unwrap()).map(|i| sheared.face_kind(i).unwrap()).collect();
+            let kinds: Vec<String> = (0..sheared.face_count().unwrap()).map(|i| sheared.face_kind(i).unwrap()).collect();
             assert!(kinds.iter().any(|k| k == "nurbs"), "{kinds:?}");
             refusal(block.transform(&Transform::scale_xyz(&fxy, 1.0, 1.0, 0.0).unwrap()), "solid_transform: a singular map flattens the solid");
         }
@@ -28150,13 +43073,13 @@ mod tests {
                 return;
             }
             let can = Solid::cylinder(1.0, 2.0).unwrap().coloured("#808080", None).unwrap().named("can").unwrap();
-            let side = (0..can.faces().unwrap()).find(|&i| can.face_kind(i).unwrap() == "cylinder").unwrap();
-            let can = can.coloured([0.2, 0.4, 1.0], Some(side)).unwrap();
+            let side = (0..can.face_count().unwrap()).find(|&i| can.face_kind(i).unwrap() == "cylinder").unwrap();
+            let can = can.coloured([0.2, 0.4, 1.0], Some(side.into())).unwrap();
             let shear = Transform::shear(&fxy(), [1.0, 0.0, 0.0], 0.5).unwrap();
             for out in [can.transform(&shear).unwrap(), can.convert_to_nurbs(NurbsLevel::All).unwrap()] {
-                assert_eq!(out.faces().unwrap(), can.faces().unwrap());
+                assert_eq!(out.face_count().unwrap(), can.face_count().unwrap());
                 assert_eq!(out.face_colour(side).unwrap(), Some([0.2, 0.4, 1.0]));
-                for i in (0..out.faces().unwrap()).filter(|&i| i != side) {
+                for i in (0..out.face_count().unwrap()).filter(|&i| i != side) {
                     assert_eq!(out.face_colour(i).unwrap(), can.colour().unwrap(), "face {i}");
                 }
                 assert_eq!(out.name().as_deref(), Some("can"));
@@ -28170,7 +43093,7 @@ mod tests {
             }
             let can = Solid::cylinder(1.0, 2.0).unwrap();
             let every = can.convert_to_nurbs(NurbsLevel::default()).unwrap();
-            let kinds = |s: &Solid| -> Vec<String> { (0..s.faces().unwrap()).map(|i| s.face_kind(i).unwrap()).collect() };
+            let kinds = |s: &Solid| -> Vec<String> { (0..s.face_count().unwrap()).map(|i| s.face_kind(i).unwrap()).collect() };
             assert!(kinds(&every).iter().all(|k| k == "nurbs"), "{:?}", kinds(&every));
             assert_eq!(every.inexact_trims(), 0);
             let analytic = kinds(&can.convert_to_nurbs(NurbsLevel::Analytic).unwrap());
@@ -28589,22 +43512,22 @@ mod tests {
             }
             let value = |e: &Edge| e.curve.as_ref().expect("an exact curve").value().unwrap();
             let can = Solid::cylinder(5.0, 3.0).unwrap();
-            let rims: Vec<Edge> = can.edges().unwrap().into_iter().filter(|e| e.kind == "circle").collect();
+            let rims: Vec<Edge> = can.edge_rows().unwrap().into_iter().filter(|e| e.kind == "circle").collect();
             assert!(!rims.is_empty());
             for rim in &rims {
                 let Some(CurveValue::Circle(v)) = value(rim) else { panic!("{:?}", value(rim)) };
                 assert!((v.radius() - 5.0).abs() < 1e-9 && [0.0, 3.0].iter().any(|z| (v.frame().origin()[2] - z).abs() < 1e-9), "{v:?}");
             }
             let round9 = |p: [f64; 3]| p.map(|c| ((c * 1e9).round() / 1e9 + 0.0).to_bits());
-            for e in Solid::cuboid(2.0, 4.0, 6.0).unwrap().edges().unwrap() {
+            for e in Solid::cuboid(2.0, 4.0, 6.0).unwrap().edge_rows().unwrap() {
                 let Some(CurveValue::Line(v)) = value(&e) else { panic!("{:?}", value(&e)) };
                 let ends: HashSet<_> = e.segments.iter().flatten().map(|p| round9(*p)).collect();
                 assert!(ends.contains(&round9(v.start())) && ends.contains(&round9(v.end())), "{v:?} {:?}", e.segments);
             }
             let cube = Solid::cuboid(10.0, 10.0, 10.0).unwrap();
-            let upright: Vec<u32> = cube.edges().unwrap().iter().filter(|e| e.direction().is_some_and(|d| (d[2].abs() - 1.0).abs() < 1e-9)).map(|e| e.index).collect();
+            let upright: Vec<u32> = cube.edge_rows().unwrap().iter().filter(|e| e.direction().is_some_and(|d| (d[2].abs() - 1.0).abs() < 1e-9)).map(|e| e.index).collect();
             let rounded = cube.fillet(&upright[..1], 2.0, FILLET_TOLERANCE).unwrap();
-            let arcs: Vec<Edge> = rounded.edges().unwrap().into_iter().filter(|e| e.kind == "circle").collect();
+            let arcs: Vec<Edge> = rounded.edge_rows().unwrap().into_iter().filter(|e| e.kind == "circle").collect();
             assert_eq!(arcs.len(), 2);
             for e in &arcs {
                 let Some(CurveValue::Arc(v)) = value(e) else { panic!("{:?}", value(e)) };
@@ -28615,7 +43538,7 @@ mod tests {
             }
             let outline = Profile::spline(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 3, None, true).unwrap();
             let spline = Solid::extrude(&outline, &Frame::xy([0.0; 3]), 2.0).unwrap();
-            let nurbs: Vec<Edge> = spline.edges().unwrap().into_iter().filter(|e| e.kind == "nurbs").collect();
+            let nurbs: Vec<Edge> = spline.edge_rows().unwrap().into_iter().filter(|e| e.kind == "nurbs").collect();
             assert!(!nurbs.is_empty());
             assert!(nurbs.iter().all(|e| value(e).is_none()));
         }
@@ -28661,7 +43584,7 @@ mod tests {
             let stretch = Transform::scale_xyz(&Frame::xy([0.0; 3]), 1.0, 3.0, 1.0).unwrap();
             assert_eq!(refused(sphere.transform(&stretch)), "value_transform: a sphere takes only a similarity");
             assert_eq!(sphere.transform(&Transform::translation([1.0, 0.0, 0.0]).unwrap()).unwrap(), Sphere::new(&Frame::xy([1.0, 0.0, 0.0]), 2.0).unwrap());
-            assert_eq!(cyl.to_nurbs_sheet().unwrap().faces().unwrap(), 1);
+            assert_eq!(cyl.to_nurbs_sheet().unwrap().face_count().unwrap(), 1);
         }
 
         #[test]
@@ -28810,7 +43733,7 @@ mod tests {
             assert_eq!(scaled, Rectangle::new(&xy(), (2.0, 8.0), (0.0, 12.0)).unwrap());
             let sheet = r.to_sheet().unwrap();
             let area = sheet.mass(1e-9).unwrap().area;
-            assert!(sheet.faces().unwrap() == 1 && (area - 12.0).abs() <= 1e-9 * 12.0, "{area}");
+            assert!(sheet.face_count().unwrap() == 1 && (area - 12.0).abs() <= 1e-9 * 12.0, "{area}");
             let ring = r.to_nurbs().unwrap();
             assert!(ring.degree() == 1 && ring.is_closed() && !ring.is_rational() && ring.domain().unwrap() == (0.0, 4.0));
             let p = ring.point(2.25).unwrap();
@@ -28933,6 +43856,293 @@ mod tests {
                 let n = nums(&r, &format!("ray_at_{k}"), "point");
                 close(&ray.point_at(n[0]).unwrap(), &n[1..4], EXACT, &format!("ray_at_{k}"));
             }
+        }
+    }
+
+    // ---- space morphs: Python's test_morph_*, trimmed to the marshalling ----
+
+    #[test]
+    fn morph_twist_turns_points_by_the_closed_form() {
+        if !kernel_present() {
+            return;
+        }
+        let m = Morph::twist([0.0, 0.0, 0.0], [0.0, 0.0, 10.0], std::f64::consts::PI / 2.0, false).unwrap();
+        assert_eq!(m.kind().unwrap(), "twist");
+        let a = std::f64::consts::PI / 4.0;
+        near3(m.point([1.0, 0.0, 5.0]).unwrap(), [a.cos(), a.sin(), 5.0], 1e-14, "twist (1, 0, 5)");
+        near3(m.point([1.0, 1.0, 10.0]).unwrap(), [-1.0, 1.0, 10.0], 1e-14, "twist (1, 1, 10)");
+        assert_eq!(m.points(&[[2.0, 0.0, -1.0]]).unwrap(), vec![[2.0, 0.0, -1.0]]);
+        let endless = Morph::twist([0.0; 3], [0.0, 0.0, 1.0], 0.5, true).unwrap();
+        near3(endless.point([1.0, 0.0, 3.0]).unwrap(), [1.5f64.cos(), 1.5f64.sin(), 3.0], 1e-12, "infinite twist");
+        assert_eq!(format!("{m:?}"), "Morph(twist)");
+    }
+
+    #[test]
+    fn morph_kinds() {
+        if !kernel_present() {
+            return;
+        }
+        let line = NurbsCurve::new(&[[0.0; 3], [1.0, 0.0, 0.0]], 1, None, None).unwrap();
+        let other = NurbsCurve::new(&[[0.0; 3], [0.0, 2.0, 0.0]], 1, None, None).unwrap();
+        let s0 = NurbsSurface::new(&[[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0], [1.0, 1.0, 0.0]], (2, 2), 1, 1, None, None, None).unwrap();
+        let s1 = NurbsSurface::new(&[[0.0, 0.0, 1.0], [0.0, 1.0, 1.0], [1.0, 0.0, 1.0], [1.0, 1.0, 1.0]], (2, 2), 1, 1, None, None, None).unwrap();
+        let xy = Frame::xy([0.0; 3]);
+        let made = [
+            ("bend", Morph::bend([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], 0.5, true, false).unwrap()),
+            ("taper", Morph::taper([0.0; 3], [0.0, 0.0, 1.0], 1.0, 2.0, None, false).unwrap()),
+            ("stretch", Morph::stretch([0.0; 3], [0.0, 0.0, 1.0], 2.0).unwrap()),
+            ("flow", Morph::flow(&line, &other, false).unwrap()),
+            ("splop", Morph::splop(&xy, &s1, 0.5, 0.5, 1.0, 0.0).unwrap()),
+            ("sporph", Morph::sporph(&s0, &s1).unwrap()),
+            ("maelstrom", Morph::maelstrom(&xy, 1.0, 2.0, 1.0).unwrap()),
+        ];
+        for (kind, m) in &made {
+            assert_eq!(m.kind().unwrap(), *kind);
+            assert_eq!(m.with_options(Some(1e-3), true, false).unwrap().kind().unwrap(), *kind);
+        }
+        near3(made[5].1.point([0.25, 0.5, 0.1]).unwrap(), [0.25, 0.5, 1.1], 1e-9, "sporph");
+    }
+
+    #[test]
+    fn morph_bent_rod_keeps_its_length() {
+        if !kernel_present() {
+            return;
+        }
+        let bend = Morph::bend([0.0; 3], [10.0, 0.0, 0.0], [0.0, 1.0, 0.0], std::f64::consts::PI / 2.0, true, false).unwrap().with_options(Some(1e-6), false, false).unwrap();
+        let rod = bend.curve(&NurbsCurve::new(&[[0.0; 3], [10.0, 0.0, 0.0]], 1, None, None).unwrap()).unwrap();
+        let error = rod.fit_error().unwrap();
+        assert!(error > 0.0 && error <= 1e-6, "{error}");
+        let r = 10.0 / (std::f64::consts::PI / 2.0);
+        near3(rod.point(1.0).unwrap(), [r, r, 0.0], 1e-12, "the bent rod's end");
+    }
+
+    #[test]
+    fn morph_stretched_box_is_exact() {
+        if !kernel_present() {
+            return;
+        }
+        let morph = Morph::stretch([0.0, 0.0, -5.0], [0.0, 0.0, 5.0], 20.0).unwrap();
+        let box_ = morph.solid(&Solid::cuboid(2.0, 2.0, 2.0).unwrap()).unwrap();
+        assert_eq!(box_.fit_error(), Some(0.0));
+        near(box_.mass(0.0).unwrap().volume, 16.0, 1e-9, "the stretched box's volume");
+    }
+
+    #[test]
+    fn morph_mesh_is_refined_unless_quick() {
+        if !kernel_present() {
+            return;
+        }
+        let positions = [[-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.0, 0.0, 10.0], [-1.0, 0.0, 10.0]];
+        let triangles = [[0, 1, 2], [0, 2, 3]];
+        let twist = Morph::twist([0.0; 3], [0.0, 0.0, 10.0], std::f64::consts::PI, false).unwrap();
+        let quick = twist.with_options(Some(0.01), true, false).unwrap().mesh(&positions, &triangles).unwrap();
+        assert_eq!(quick.triangles, triangles.to_vec());
+        near3(quick.positions[2], [-1.0, 0.0, 10.0], 1e-12, "quick vertex 2");
+        let fine = twist.with_options(Some(0.01), false, false).unwrap().mesh(&positions, &triangles).unwrap();
+        assert!(fine.triangles.len() > 100, "{}", fine.triangles.len());
+        assert!(fine.triangles.iter().flatten().all(|&i| (i as usize) < fine.positions.len()));
+    }
+
+    #[test]
+    fn morph_refusals_name_the_call() {
+        if !kernel_present() {
+            return;
+        }
+        let words = |r: Result<Morph>, want: &str| {
+            let got = message(r);
+            assert!(got.contains(want), "{got:?} lacks {want:?}");
+        };
+        words(Morph::twist([0.0; 3], [0.0; 3], 1.0, false), "morph_twist: the axis start and end are the same point");
+        words(Morph::stretch([0.0; 3], [1.0, 0.0, 0.0], -1.0), "morph_stretch: the new length must be positive");
+        let m = Morph::twist([0.0; 3], [0.0, 0.0, 1.0], 1.0, false).unwrap();
+        words(m.with_options(Some(-1.0), false, false), "morph_with_options: the tolerance must be 0");
+        let got = message(m.mesh(&[[0.0; 3]], &[[0, 1, 2]]));
+        assert!(got.contains("morph_mesh: a triangle index is past"), "{got:?}");
+    }
+
+    /// The top-level objects of a JSON list, whitespace dropped: the process report's records.
+    fn report_records(text: &str) -> Vec<String> {
+        let flat: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+        let (mut out, mut depth, mut start, mut quoted) = (Vec::new(), 0, 0, false);
+        for (i, c) in flat.char_indices() {
+            match c {
+                '"' => quoted = !quoted,
+                '{' if !quoted => {
+                    if depth == 0 {
+                        start = i;
+                    }
+                    depth += 1;
+                }
+                '}' if !quoted => {
+                    depth -= 1;
+                    if depth == 0 {
+                        out.push(flat[start..=i].to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// `"key":value` of one flat record, the value's text up to the next `,` or `}`.
+    fn record_field(record: &str, key: &str) -> String {
+        let tag = format!("\"{key}\":");
+        let at = record.find(&tag).unwrap_or_else(|| panic!("no {key} in {record}")) + tag.len();
+        record[at..].split([',', '}']).next().unwrap().trim_matches('"').to_string()
+    }
+
+    fn close_box(got: ([f64; 3], [f64; 3]), lo: f64, hi: f64, abs: f64) -> bool {
+        got.0.iter().all(|v| (v - lo).abs() <= abs) && got.1.iter().all(|v| (v - hi).abs() <= abs)
+    }
+
+    /// ShapeCustom's B-spline restriction: a sphere as NURBS refitted to degree 3, C1, within
+    /// the asked tolerance; a second pass has nothing left to do; a degree cap not above the
+    /// continuity is refused. No mass on the refit: the integrator is slow on it.
+    #[test]
+    fn restrict_bsplines_refits_a_nurbs_sphere_to_c1() {
+        if !kernel_present() {
+            return;
+        }
+        let ball = Solid::sphere(3.0).unwrap().convert_to_nurbs(NurbsLevel::All).unwrap();
+        let (out, r) = ball.restrict_bsplines(Some(3), Some(64), 1, Some(1e-3)).unwrap();
+        assert!(r.surfaces >= 1 && r.refused == 0, "{r:?}");
+        assert!(r.max_deviation > 0.0 && r.max_deviation <= 1e-3 && r.tolerance == 1e-3, "{r:?}");
+        assert!(close_box(out.bounds().unwrap(), -3.0, 3.0, 2e-3), "{:?}", out.bounds());
+        let (_, again) = out.restrict_bsplines(Some(3), Some(64), 1, Some(1e-3)).unwrap();
+        assert_eq!((again.surfaces, again.curves, again.refused), (0, 0, 0), "{again:?}");
+        let refused = message(ball.restrict_bsplines(Some(2), None, 2, None));
+        assert!(refused.starts_with("restrict_bsplines: the degree cap must be higher"), "{refused}");
+    }
+
+    /// A cylinder spun as a surface of revolution keeps its volume, and the pipeline's recognize
+    /// step takes it back to a cylinder, its record named as asked.
+    #[test]
+    fn convert_to_revolution_and_process_recognize_back() {
+        if !kernel_present() {
+            return;
+        }
+        let c = Solid::cylinder(2.0, 5.0).unwrap();
+        let spun = c.convert_to_revolution().unwrap();
+        assert_eq!(spun.converted(), 1);
+        assert_eq!(c.converted(), 0);
+        assert!((volume_of(&spun) - volume_of(&c)).abs() <= 1e-6);
+        let (back, report) = spun.process(r#"[{"op": "recognize", "tolerance": 1e-4, "name": "elementary"}]"#).unwrap();
+        let records = report_records(&report);
+        assert_eq!(records.len(), 1, "{report}");
+        assert_eq!(
+            (record_field(&records[0], "op"), record_field(&records[0], "name"), record_field(&records[0], "changed")),
+            ("recognize".to_string(), "elementary".to_string(), "1".to_string()),
+            "{report}"
+        );
+        let kinds: Vec<String> = (0..back.face_count().unwrap()).map(|f| back.face_kind(f).unwrap()).collect();
+        assert_eq!(kinds.iter().filter(|k| *k == "cylinder").count(), 1, "{kinds:?}");
+    }
+
+    /// A named pipeline runs its steps in order, one record each; an unknown operator or
+    /// parameter is refused naming the step.
+    #[test]
+    fn process_runs_a_pipeline_in_order_and_refuses_by_step() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(2.0, 2.0, 2.0).unwrap();
+        let (out, report) = cube
+            .process(
+                r#"{"name": "export", "steps": [{"op": "heal"}, {"op": "convert_to_nurbs", "level": "all"}, {"op": "restrict_bsplines", "max_degree": 3, "continuity": 1}]}"#,
+            )
+            .unwrap();
+        let records = report_records(&report);
+        let ops: Vec<String> = records.iter().map(|r| record_field(r, "op")).collect();
+        assert_eq!(ops, ["heal", "convert_to_nurbs", "restrict_bsplines"], "{report}");
+        assert_eq!((record_field(&records[1], "changed"), record_field(&records[0], "changed")), ("6".to_string(), "0".to_string()), "{report}");
+        assert_eq!(out.face_count().unwrap(), 6);
+        assert!(close_box(out.bounds().unwrap(), -1.0, 1.0, 1e-6), "{:?}", out.bounds());
+        let melt = message(cube.process(r#"[{"op": "heal"}, {"op": "melt"}]"#));
+        assert!(melt.starts_with("process: step 1: no operator `melt`"), "{melt}");
+        let size = message(cube.process(r#"[{"op": "heal", "size": 1}]"#));
+        assert!(size.starts_with("process: step 0: `heal` has no parameter `size`"), "{size}");
+    }
+
+    /// A scale and mirror in a placement baked into the body, the proper rigid rest handed
+    /// back; a translation comes back as itself; a singular placement is refused.
+    #[test]
+    fn purge_placement_bakes_the_scale_and_hands_back_the_rigid_rest() {
+        if !kernel_present() {
+            return;
+        }
+        let cube = Solid::cuboid(1.0, 2.0, 3.0).unwrap();
+        let m = Transform::from_rows(&[2.0, 0.0, 0.0, 1.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+        let (baked, rigid) = cube.purge_placement(&m).unwrap();
+        assert_eq!(baked.inexact_trims(), 0);
+        let r = rigid.rows();
+        let det = r[0] * (r[5] * r[10] - r[6] * r[9]) - r[1] * (r[4] * r[10] - r[6] * r[8]) + r[2] * (r[4] * r[9] - r[5] * r[8]);
+        assert!((det - 1.0).abs() <= 1e-12, "{r:?}");
+        assert!((volume_of(&baked.transform(&rigid).unwrap()) - 12.0).abs() <= 1e-9);
+        let (_, rest) = cube.purge_placement(&Transform::translation([1.0, 2.0, 3.0]).unwrap()).unwrap();
+        let want = [1.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 2.0, 0.0, 0.0, 1.0, 3.0, 0.0, 0.0, 0.0, 1.0];
+        assert!(rest.rows().iter().zip(want).all(|(g, w)| (g - w).abs() <= 1e-12), "{:?}", rest.rows());
+        let singular = Transform::from_rows(&[1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0]).unwrap();
+        let refused = message(cube.purge_placement(&singular));
+        assert!(refused.starts_with("purge_placement: "), "{refused}");
+    }
+
+    /// The assembly editor: a compound part expanded into a sub-assembly of its bodies, once;
+    /// a placement it does not have and a factor that is not positive refused. The crate has no
+    /// part-placement read, so the rescaled origins are not checked here.
+    #[test]
+    fn assembly_expands_compounds_and_rescales() {
+        if !kernel_present() {
+            return;
+        }
+        let one = Solid::cuboid(1.0, 1.0, 1.0).unwrap();
+        let two = one.join(&one.translate(5.0, 0.0, 0.0).unwrap(), 1e-6).unwrap();
+        let top = Assembly::new("top").unwrap();
+        top.place_solid(&two, &at(10.0, 0.0, 0.0), Some("pair")).unwrap();
+        top.place_solid(&one, &at(0.0, 0.0, 0.0), Some("one")).unwrap();
+        assert_eq!(top.expand(Some("one")).unwrap(), 0);
+        assert_eq!(top.expand(None).unwrap(), 1);
+        assert_eq!(top.parts().unwrap(), ["pair/pair 1", "pair/pair 2", "one"]);
+        assert_eq!(top.expand(None).unwrap(), 0);
+        let nope = message(top.expand(Some("nope")));
+        assert!(nope.starts_with("expand: assembly 'top' has no placement named 'nope'"), "{nope}");
+        top.rescale(10.0).unwrap();
+        let zero = message(top.rescale(0.0));
+        assert!(zero.starts_with("rescale: the factor must be positive"), "{zero}");
+    }
+
+    /// Block instances placed scaled, rotated and mirrored in a .3dm come out baked, the same
+    /// bodies Rhino's own SAT export of them holds.
+    #[test]
+    fn a_scaled_placement_is_baked_into_the_geometry() {
+        if !kernel_present() {
+            return;
+        }
+        let dir = FsPath::new(env!("CARGO_MANIFEST_DIR")).join("../../../cadaclysm-acis/tests/fixtures/rhino");
+        let (dm, sat) = (dir.join("block-instances.3dm"), dir.join("block-instances.sat"));
+        if !dm.exists() || !sat.exists() {
+            eprintln!("skipped: block-instances.3dm/.sat are not to hand");
+            return;
+        }
+        if crate::open(&sat).is_err() {
+            eprintln!("skipped: no reader library to open {}", sat.display());
+            return;
+        }
+        let volumes = |path: &FsPath| {
+            let solids = Solid::open_all(path).unwrap();
+            let mut v: Vec<i64> = solids.iter().map(|s| (volume_of(s) * 1000.0).round() as i64).collect();
+            v.sort();
+            (solids, v)
+        };
+        let (solids, got) = volumes(&dm);
+        let (baked, want) = volumes(&sat);
+        assert_eq!(solids.len(), 4);
+        assert_eq!(got, want);
+        let boxes: Vec<_> = baked.iter().map(|s| s.bounds().unwrap()).collect();
+        for s in &solids {
+            let b = s.bounds().unwrap();
+            let near = |o: &([f64; 3], [f64; 3])| (0..3).all(|i| (b.0[i] - o.0[i]).abs() <= 1e-3 && (b.1[i] - o.1[i]).abs() <= 1e-3);
+            assert!(boxes.iter().any(near), "{b:?}");
         }
     }
 }

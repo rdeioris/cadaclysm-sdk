@@ -542,7 +542,56 @@ func main() {
 	if _, err := cubeScene.Pose(nil, nil); err == nil || !strings.Contains(err.Error(), "no mechanism") {
 		fail("pose([]) on a file without a mechanism was not refused right")
 	}
+	// PMI: the cube carries none.
+	if len(cubeScene.Pmi()) != 0 {
+		fail("pmi: the cube has PMI")
+	}
 	cubeScene.Close()
+	// PMI: pmi-block.stp, beside the cube, is a 20 mm block whose bottom is B-rep face 0 and
+	// top face 1: datum A on the bottom, flatness 0.05 on the top drawn as one five-point
+	// frame at z = 12, and the linear distance 20 +/-0.1 from the bottom (side 0) to the top
+	// (side 1).
+	blockScene, blockErr := cadaclysm.Open(filepath.Join(filepath.Dir(absPath), "pmi-block.stp"))
+	if blockErr != nil {
+		fail(blockErr.Error())
+	}
+	pmi := blockScene.Pmi()
+	if len(pmi) != 3 {
+		fail(fmt.Sprintf("pmi: pmi-block.stp has %d items, not 3", len(pmi)))
+	}
+	near := func(v *float64, want float64) bool { return v != nil && math.Abs(*v-want) < 1e-12 }
+	datum, flatness, distance := pmi[0], pmi[1], pmi[2]
+	if len(datum.Targets) != 1 {
+		fail(fmt.Sprintf("pmi: datum A's targets are %v", datum.Targets))
+	}
+	blockNode := datum.Targets[0].Node
+	face := func(index, side uint32) cadaclysm.PmiTarget {
+		return cadaclysm.PmiTarget{Node: blockNode, Element: "face", Index: index, Side: side}
+	}
+	if datum.Index != 0 || datum.Kind != "datum" || datum.Label != "A" || datum.Callout != "A" || datum.Type != "" ||
+		datum.Value != nil || len(datum.Polylines) != 0 || datum.Targets[0] != face(0, 0) {
+		fail(fmt.Sprintf("pmi: datum A reads %+v", datum))
+	}
+	if flatness.Kind != "tolerance" || flatness.Type != "flatness" || flatness.Name != "Flatness.1" ||
+		!near(flatness.Value, 0.05) || flatness.Callout != "⏥ 0.05" || len(flatness.Modifiers) != 0 ||
+		len(flatness.Datums) != 0 || flatness.Lower != nil || flatness.Fit != "" ||
+		len(flatness.Targets) != 1 || flatness.Targets[0] != face(1, 0) {
+		fail(fmt.Sprintf("pmi: the flatness reads %+v", flatness))
+	}
+	frame := [][3]float64{{-10, -10, 12}, {0, -10, 12}, {0, -5, 12}, {-10, -5, 12}, {-10, -10, 12}}
+	if len(flatness.Polylines) != 1 || fmt.Sprint(flatness.Polylines[0]) != fmt.Sprint(frame) {
+		fail(fmt.Sprintf("pmi: the flatness's frame is %v", flatness.Polylines))
+	}
+	if distance.Kind != "dimension" || distance.Type != "linear_distance" || !near(distance.Value, 20) ||
+		!near(distance.Lower, -0.1) || !near(distance.Upper, 0.1) || distance.Callout != "20 ±0.1" ||
+		len(distance.Targets) != 2 || distance.Targets[0] != face(0, 0) || distance.Targets[1] != face(1, 1) {
+		fail(fmt.Sprintf("pmi: the distance reads %+v", distance))
+	}
+	if int(blockNode) >= len(blockScene.Walk()) {
+		fail("pmi: the targets' node is no node of the scene")
+	}
+	blockScene.Close()
+	fmt.Println("pmi: datum A, flatness 0.05 with its frame, linear distance 20 +/-0.1")
 
 	scene.ForgetMeshes()
 	rebuiltTriangles := 0
@@ -936,9 +985,9 @@ func main() {
 		fail("node SVG text did not look like an SVG wireframe")
 	}
 	badFov := cadaclysm.NewSvgOptions()
-	badFov.Fov = 200
+	badFov.Fov = 3.5 // radians: past 179 degrees
 	if _, serr := scene.SvgText(&badFov); serr == nil {
-		fail("scene svg: fov=200 was accepted")
+		fail("scene svg: fov=3.5 was accepted")
 	}
 
 	// CSS colour names in SvgOptions: a stroke of "red" packs to #ff0000, the same as the
@@ -958,7 +1007,7 @@ func main() {
 		fail("scene svg: Stroke = \"notacolour\" was accepted")
 	}
 	fmt.Println("cadaclysm svg: Stroke by CSS colour name, bogus name refused")
-	fmt.Println("svg: scene and node text, file written, fov=200 refused")
+	fmt.Println("svg: scene and node text, file written, fov=3.5 refused")
 
 	kernel(license)
 	silhouette(path)
@@ -1012,7 +1061,10 @@ func kernel(license string) {
 	sketch()
 	solidHits()
 	nurbsCurves()
+	intersectionQueries()
+	compositeCurves()
 	curveSheets()
+	surfaceContinuity()
 	draft()
 	sheetMetal()
 	squish()
@@ -1021,16 +1073,32 @@ func kernel(license string) {
 	measure()
 	rtree()
 	interpolatorAndMerge()
+	curvedSheetTool()
+	topologyOps()
+	morphs()
 	animation()
 	rtreeRays()
 	polygonSets()
 	healthKernel()
-	plate, err := blacksmith.XY().Extrude(outline, 6).Solid()
+	plate, err := blacksmith.Extrude(outline, blacksmith.FrameXY([3]float64{}), 6)
 	if err != nil {
 		fail(err.Error())
 	}
 	defer plate.Close()
-	pin, err := blacksmith.FromSolid(plate).Faces(blacksmith.Max(blacksmith.AxisZ)).OnFace().Cylinder(5, 10).Solid()
+	plateTop, err := plate.Faces().Max(blacksmith.Z).One()
+	if err != nil {
+		fail(err.Error())
+	}
+	topFrame, err := plate.FaceFrame(plateTop)
+	if err != nil {
+		fail(err.Error())
+	}
+	cylinder, err := blacksmith.Cylinder(5, 10)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer cylinder.Close()
+	pin, err := cylinder.Place(topFrame)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -1042,7 +1110,7 @@ func kernel(license string) {
 	defer part.Close()
 
 	// The plate's own corners: vertical lines between planes.
-	edges, err := part.Edges()
+	edges, err := part.EdgeRows()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -1071,7 +1139,7 @@ func kernel(license string) {
 		fail(err.Error())
 	}
 	defer rounded.Close()
-	faces, err := rounded.Faces()
+	faces, err := rounded.FaceCount()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -1121,7 +1189,7 @@ func kernel(license string) {
 		fail(err.Error())
 	}
 	defer coloured.Close()
-	top, err := coloured.SelectFace(blacksmith.Max(blacksmith.AxisZ))
+	top, err := coloured.Faces().Max(blacksmith.Z).One()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -1268,9 +1336,9 @@ func kernel(license string) {
 		fail(err.Error())
 	}
 	defer pushed.Close()
-	sheetFaces, _ := sheet.Faces()
-	pushedFaces, _ := pushed.Faces()
-	plateFaces, _ := plate.Faces()
+	sheetFaces, _ := sheet.FaceCount()
+	pushedFaces, _ := pushed.FaceCount()
+	plateFaces, _ := plate.FaceCount()
 	pushedTight, _ := pushed.IsWatertight(blacksmith.DefaultTolerance)
 	fmt.Printf("face: %d face, pushed out %d faces\n", sheetFaces, pushedFaces)
 	if sheetFaces != 1 || pushedFaces != plateFaces || !pushedTight {
@@ -1443,7 +1511,7 @@ func kernel(license string) {
 	}
 	defer imported.Close()
 	back.Close()
-	importedFaces, err := imported.Faces()
+	importedFaces, err := imported.FaceCount()
 	if err != nil || importedFaces != faces {
 		fail(fmt.Sprintf("from_node gave %d faces, not %d (%v)", importedFaces, faces, err))
 	}
@@ -1452,7 +1520,7 @@ func kernel(license string) {
 		fail("open: " + err.Error())
 	}
 	defer opened.Close()
-	if n, _ := opened.Faces(); n != faces {
+	if n, _ := opened.FaceCount(); n != faces {
 		fail(fmt.Sprintf("Open gave %d faces, not %d", n, faces))
 	}
 	fmt.Printf("from_node: %d faces after the scene closed; Open: the same\n", importedFaces)
@@ -1498,11 +1566,11 @@ func kernel(license string) {
 		fail("Solid.Svg wrote an empty file")
 	}
 	badFov := blacksmith.NewSvgOptions()
-	badFov.Fov = 200
+	badFov.Fov = 3.5 // radians: past 179 degrees
 	if _, err := rounded.SvgText(&badFov); err == nil {
-		fail("blacksmith svg: fov=200 was accepted")
+		fail("blacksmith svg: fov=3.5 rad was accepted")
 	}
-	fmt.Println("blacksmith svg: solid text, file written, fov=200 refused")
+	fmt.Println("blacksmith svg: solid text, file written, fov=3.5 rad refused")
 
 	// A profile's own plane, top by default -- pinned against an explicit iso call, not
 	// just checked non-empty, so a silently-iso default would fail this.
@@ -1627,7 +1695,7 @@ func sheetMetal() {
 	check(full.BendRadius == 1 && full.ReliefWidth == 1 && full.ReliefDepth == 0.5 && full.CornerSize == 2 && full.Relief == "rectangular" && full.Corner == "round",
 		fmt.Sprintf("the library default rule %+v", full))
 	faceAt := func(s *blacksmith.Solid, n [3]float64, z float64) int {
-		count, err := s.Faces()
+		count, err := s.FaceCount()
 		must(err)
 		for f := 0; f < count; f++ {
 			fr, err := s.FaceFrame(f)
@@ -1651,7 +1719,7 @@ func sheetMetal() {
 	must(err)
 	check(math.Abs(volume(plate)-2400) <= 1e-12*2400, fmt.Sprintf("plate volume %v", volume(plate)))
 	top := faceAt(plate, [3]float64{0, 0, 1}, 0)
-	all, err := plate.Edges()
+	all, err := plate.EdgeRows()
 	must(err)
 	var edges []int
 	for _, e := range all {
@@ -1811,7 +1879,252 @@ func sheetMetal() {
 	check(near(volume(chamfered), 2400-4), fmt.Sprintf("chamfered volume %v, want 2396", volume(chamfered)))
 	_, err = plate.SheetJoin(corners[0], corners[0], rule, math.NaN())
 	check(err != nil && strings.HasPrefix(err.Error(), "sheet_join: "), fmt.Sprintf("an edge joined to itself: %v", err))
-	fmt.Printf("sheet metal: a tray of %d bends read, laid flat (%d entities), folded back; a plate ripped, rounded and chamfered; a cylinder unrolled; refusals; rope + double hems; a lofted hopper\n", len(info.Bends), plain)
+
+	// Python's test_sheet_metal_jogs_closed_corners_trims_and_forms. A jog of 5 at right
+	// angles: two bends; the flat keeps its length, or grows by what the jog takes.
+	tight := func(got, want float64) bool { return math.Abs(got-want) <= 1e-9*math.Abs(want) }
+	flatVolume := func(s *blacksmith.Solid, face int) float64 {
+		fp, err := s.FlatPattern(face, rule, math.NaN())
+		must(err)
+		defer fp.Close()
+		b, err := fp.Body()
+		must(err)
+		return volume(b)
+	}
+	fixedFace := func(s *blacksmith.Solid) (int, int) {
+		si, err := s.SheetInfo(nil, math.NaN())
+		must(err)
+		return si.FixedFace, len(si.Bends)
+	}
+	jogLine := [2][3]float64{{10, -20, 0}, {10, 20, 0}}
+	jog, err := plate.SheetJog(top, jogLine, 5, rule, 0, "", false, math.NaN())
+	must(err)
+	jogFixed, jogBends := fixedFace(jog)
+	check(jogBends == 2, fmt.Sprintf("the jog has %d bends, not 2", jogBends))
+	check(tight(flatVolume(jog, jogFixed), 2400), fmt.Sprintf("the jog's flat volume %v, want 2400", flatVolume(jog, jogFixed)))
+	kept, err := plate.SheetJog(top, jogLine, 5, rule, 0, "faces", true, math.NaN())
+	must(err)
+	keptFixed, _ := fixedFace(kept)
+	wantGrown := 2400 + 40*(math.Pi*1.44+2-3)
+	check(tight(flatVolume(kept, keptFixed), wantGrown), fmt.Sprintf("the fixed-length jog's flat volume %v, want %v", flatVolume(kept, keptFixed), wantGrown))
+	_, err = plate.SheetJog(top, jogLine, 5, rule, 0, "sideways", false, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_jog: "), fmt.Sprintf("a jog measured sideways: %v", err))
+	_, err = plate.SheetJog(top, jogLine, 1, rule, 0, "", false, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_jog: "), fmt.Sprintf("a jog of 1: %v", err))
+	// Closed corners, butt: each wall runs on the set-back and R, less the gap (1.9), 13 high.
+	openFlat, err := tray.FlatPattern(info.FixedFace, rule, math.NaN())
+	must(err)
+	defer openFlat.Close()
+	openBody, err := openFlat.Body()
+	must(err)
+	closed, err := tray.SheetCloseCorners(rule, "", nil, 0, math.NaN())
+	must(err)
+	closedFixed, _ := fixedFace(closed)
+	grew := flatVolume(closed, closedFixed) - volume(openBody)
+	check(near(grew, 4*2*1.9*13), fmt.Sprintf("closing the corners grew the flat %v, want %v", grew, 4*2*1.9*13))
+	_, err = plate.SheetCloseCorners(rule, "butt", nil, 0, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_close_corners: "), fmt.Sprintf("a plate's corners closed: %v", err))
+	_, err = tray.SheetCloseCorners(rule, "flush", nil, 0, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_close_corners: "), fmt.Sprintf("a flush closure: %v", err))
+	// The blank trimmed: the eight flange tips chamfered 2, the bends kept.
+	trimmed, err := openFlat.Trim("none", 0, "chamfer", 2, math.NaN())
+	must(err)
+	defer trimmed.Close()
+	trimmedBody, err := trimmed.Body()
+	must(err)
+	check(tight(volume(trimmedBody), volume(openBody)-16), fmt.Sprintf("the trimmed flat %v, want %v", volume(trimmedBody), volume(openBody)-16))
+	check(len(trimmed.Bends) == 4 && slices.Equal(trimmed.Bends, openFlat.Bends), fmt.Sprintf("the trimmed flat's bends %+v", trimmed.Bends))
+	_, err = openFlat.Trim("none", 0, "bevel", 2, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "flat_pattern_trim: "), fmt.Sprintf("a bevel break: %v", err))
+	// A dimple: the blank keeps the material, the flat lists the footprint.
+	dimpled, err := plate.SheetForm(top, [3]float64{-15, 0, 0}, [3]float64{1, 0, 0}, "dimple", rule, 12, 3, 0, 0, math.NaN())
+	must(err)
+	check(volume(dimpled) > 2400, fmt.Sprintf("the dimpled plate's volume %v", volume(dimpled)))
+	dimpledFlat, err := dimpled.FlatPattern(faceAt(dimpled, [3]float64{0, 0, 1}, 0), rule, math.NaN())
+	must(err)
+	defer dimpledFlat.Close()
+	dimpledBody, err := dimpledFlat.Body()
+	must(err)
+	check(tight(volume(dimpledBody), 2400), fmt.Sprintf("the dimpled flat's volume %v, want 2400", volume(dimpledBody)))
+	check(len(dimpledFlat.Forms) == 1, fmt.Sprintf("the dimpled flat has %d forms", len(dimpledFlat.Forms)))
+	dimple := dimpledFlat.Forms[0]
+	check(dimple.Kind == "dimple" && !dimple.Lanced && math.Abs(dimple.Centre[0]+15) <= 1e-6 && math.Abs(dimple.Centre[1]) <= 1e-6,
+		fmt.Sprintf("the dimple %+v", dimple))
+	check(len(dimple.Outline) > 2, fmt.Sprintf("the dimple's outline has %d points", len(dimple.Outline)))
+	for _, p := range dimple.Outline {
+		check(math.Abs(math.Hypot(p[0]+15, p[1])-6) <= 1e-6, fmt.Sprintf("a dimple outline point %v is not 6 from the centre", p))
+	}
+	formDXF, err := dimpledFlat.DXF("mm", true, true, true, false, false, false)
+	must(err)
+	check(strings.Contains(formDXF, "FORM") && strings.Contains(formDXF, "F1 DIMPLE"), "the dimpled flat's DXF lacks FORM / F1 DIMPLE")
+	_, err = plate.SheetForm(top, [3]float64{0, 0, 0}, [3]float64{1, 0, 0}, "bead", rule, 8, 2, 0, 0, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_form: "), fmt.Sprintf("a bead form: %v", err))
+	_, err = plate.SheetForm(top, [3]float64{29, 0, 0}, [3]float64{1, 0, 0}, "dimple", rule, 12, 3, 0, 0, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_form: "), fmt.Sprintf("a dimple over the edge: %v", err))
+
+	// Python's test_sheet_metal_gussets_punches_and_standing_forms. Two gussets 6 wide and 3
+	// deep, 10 apart, across a bracket's bend: the blank stays the plain bracket's, the flat
+	// outlines both.
+	formKinds := func(fp *blacksmith.FlatPattern) []string {
+		var out []string
+		for _, f := range fp.Forms {
+			out = append(out, f.Kind)
+		}
+		return out
+	}
+	bracket, err := plate.SheetFlange(edges[:1], math.Pi/2, 20, rule, nil, math.NaN())
+	must(err)
+	bracketInfo, err := bracket.SheetInfo(nil, math.NaN())
+	must(err)
+	bend := bracketInfo.Bends[0]
+	bendLength := math.Sqrt(math.Pow(bend.Line[1][0]-bend.Line[0][0], 2) + math.Pow(bend.Line[1][1]-bend.Line[0][1], 2) +
+		math.Pow(bend.Line[1][2]-bend.Line[0][2], 2))
+	gusseted, err := bracket.SheetGusset(bend.AFace, bendLength/2-5, rule, 6, 3, 0, false, 2, 10, math.NaN())
+	must(err)
+	check(volume(gusseted) > volume(bracket), fmt.Sprintf("the gusseted bracket's volume %v is not over %v", volume(gusseted), volume(bracket)))
+	gussetFlat, err := gusseted.FlatPattern(faceAt(gusseted, [3]float64{0, 0, 1}, 0), rule, math.NaN())
+	must(err)
+	defer gussetFlat.Close()
+	gussetBody, err := gussetFlat.Body()
+	must(err)
+	plainBracket := flatVolume(bracket, faceAt(bracket, [3]float64{0, 0, 1}, 0))
+	check(tight(volume(gussetBody), plainBracket), fmt.Sprintf("the gusseted flat's volume %v, want %v", volume(gussetBody), plainBracket))
+	check(slices.Equal(formKinds(gussetFlat), []string{"gusset", "gusset"}), fmt.Sprintf("the gusseted flat's forms %v", formKinds(gussetFlat)))
+	_, err = gussetFlat.FormedBody([]int{0}, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "flat_pattern_formed_body: "), fmt.Sprintf("a gusset left standing: %v", err))
+	_, err = bracket.SheetGusset(bend.AFace, bendLength/2, rule, 6, 0.5, 0, false, 1, 0, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_gusset: "), fmt.Sprintf("a gusset 0.5 deep: %v", err))
+	_, err = plate.SheetForm(top, [3]float64{0, 0, 0}, [3]float64{1, 0, 0}, "gusset", rule, 6, 3, 0, 0, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_form: "), fmt.Sprintf("a gusset through sheet_form: %v", err))
+	// A frustum standing on the top (radius 8 to 5, 4 high) punches its form: the blank keeps
+	// the material, the flat lists a punch, and it stands on the flat when asked.
+	circle, err := blacksmith.Circle(8)
+	must(err)
+	tool, err := blacksmith.ExtrudeTapered(circle, blacksmith.FrameXY([3]float64{}), 4, -math.Atan(0.75))
+	must(err)
+	punched, err := plate.SheetPunch(top, tool, rule, nil, math.NaN())
+	must(err)
+	check(volume(punched) > 2400, fmt.Sprintf("the punched plate's volume %v is not over 2400", volume(punched)))
+	punchFlat, err := punched.FlatPattern(faceAt(punched, [3]float64{0, 0, 1}, 0), rule, math.NaN())
+	must(err)
+	defer punchFlat.Close()
+	punchBody, err := punchFlat.Body()
+	must(err)
+	check(tight(volume(punchBody), 2400), fmt.Sprintf("the punched flat's volume %v, want 2400", volume(punchBody)))
+	check(slices.Equal(formKinds(punchFlat), []string{"punch"}), fmt.Sprintf("the punched flat's forms %v", formKinds(punchFlat)))
+	standing, err := punchFlat.FormedBody(nil, math.NaN())
+	must(err)
+	check(math.Abs(volume(standing)-volume(punched)) <= 1e-6*volume(punched), fmt.Sprintf("the formed body %v, want %v", volume(standing), volume(punched)))
+	standing0, err := punchFlat.FormedBody([]int{0}, math.NaN())
+	must(err)
+	check(math.Abs(volume(standing0)-volume(punched)) <= 1e-6*volume(punched), fmt.Sprintf("the formed body [0] %v, want %v", volume(standing0), volume(punched)))
+	_, err = punchFlat.FormedBody([]int{3}, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "flat_pattern_formed_body: "), fmt.Sprintf("form 3 of 1 left standing: %v", err))
+	_, err = plate.SheetPunch(top, tool, rule, []int{99}, math.NaN())
+	check(err != nil && strings.HasPrefix(err.Error(), "sheet_punch: "), fmt.Sprintf("a removal face 99: %v", err))
+
+	// Python's test_sheet_metal_bend_tables_overrides_and_gauges. A deduction of 1.9 at T 1,
+	// R 1, 90 degrees: every zone 4 - 1.9 = 2.1 wide.
+	sheetTables(tray, rule, faceAt(tray, [3]float64{0, 0, 1}, 0), volume, must, check)
+	fmt.Printf("sheet metal: a tray of %d bends read, laid flat (%d entities), folded back; a plate ripped, rounded and chamfered; a cylinder unrolled; refusals; rope + double hems; a lofted hopper; a jog, closed corners, a trimmed blank and a dimple; gussets and a punch; bend tables, overrides and gauges\n", len(info.Bends), plain)
+}
+
+// sheetTables is Python's test_sheet_metal_bend_tables_overrides_and_gauges on sheetMetal's
+// tray: a deduction table read, looked up and laid (on the rule and as an argument), the same
+// as allowance rows, one bend's own allowance, the refusals, and the gauge tables.
+func sheetTables(tray *blacksmith.Solid, rule blacksmith.SheetRule, inside int, volume func(*blacksmith.Solid) float64, must func(error),
+	check func(bool, string)) {
+	abs := func(got, want, tol float64) bool { return math.Abs(got-want) <= tol }
+	refused := func(err error, prefix, what string) {
+		check(err != nil && strings.HasPrefix(err.Error(), prefix), fmt.Sprintf("%s: %v", what, err))
+	}
+	flatVolume := func(fp *blacksmith.FlatPattern) float64 {
+		body, err := fp.Body()
+		must(err)
+		return volume(body)
+	}
+	kAllowance := math.Pi / 2 * 1.44
+	plainFlat, err := tray.FlatPattern(inside, rule, math.NaN())
+	must(err)
+	defer plainFlat.Close()
+	v0 := flatVolume(plainFlat)
+	table, err := blacksmith.NewBendTable("# kind: deduction\nthickness,radius,angle_deg,deduction\n1,1,90,1.9\n")
+	must(err)
+	check(table.Kind == "deduction", fmt.Sprintf("the table's kind %q", table.Kind))
+	got, err := table.Lookup(1, 1, math.Pi/2)
+	must(err)
+	check(abs(got[0], 2.1, 1e-12) && abs(got[1], 1.9, 1e-12) && abs(got[2], 2.1/(math.Pi/2)-1, 1e-12), fmt.Sprintf("lookup at 90 degrees %v", got))
+	half, err := table.Lookup(1, 1, math.Pi/4)
+	must(err)
+	check(abs(half[0], 1.05, 1e-12), fmt.Sprintf("lookup at 45 degrees %v", half))
+	tabledRule := rule
+	tabledRule.BendTable = table
+	tabled, err := tray.FlatPattern(inside, tabledRule, math.NaN())
+	must(err)
+	defer tabled.Close()
+	check(len(tabled.Bends) == 4, fmt.Sprintf("%d tabled bends", len(tabled.Bends)))
+	for _, b := range tabled.Bends {
+		check(abs(b.Deduction, 1.9, 1e-9) && abs(b.Allowance, 2.1, 1e-9), fmt.Sprintf("tabled bend %+v", b))
+	}
+	want := v0 + 2*(58+38)*(2.1-kAllowance)
+	vTabled := flatVolume(tabled)
+	check(math.Abs(vTabled-want) <= 1e-6*want, fmt.Sprintf("the tabled flat's volume %v, want %v", vTabled, want))
+	passed, err := tray.FlatPatternWith(inside, rule, math.NaN(), table, nil)
+	must(err)
+	defer passed.Close()
+	check(flatVolume(passed) == vTabled, fmt.Sprintf("the table passed: volume %v, want %v", flatVolume(passed), vTabled))
+	rows, err := blacksmith.BendTableFromRows("allowance", [][4]float64{{1, 1, math.Pi / 2, 2.1}})
+	must(err)
+	check(rows.Kind == "allowance", fmt.Sprintf("the rows' kind %q", rows.Kind))
+	byRows, err := tray.FlatPatternWith(inside, rule, math.NaN(), rows, nil)
+	must(err)
+	defer byRows.Close()
+	check(math.Abs(flatVolume(byRows)-vTabled) <= 1e-12*vTabled, fmt.Sprintf("the rows' volume %v, want %v", flatVolume(byRows), vTabled))
+	// One bend's own allowance wins; the other three keep the K-factor.
+	trayInfo, err := tray.SheetInfo(&inside, math.NaN())
+	must(err)
+	bend := trayInfo.Bends[0]
+	over, err := tray.FlatPatternWith(inside, rule, math.NaN(), nil, []blacksmith.BendOverride{{Face: bend.AFace, Kind: "allowance", Value: 3.0}})
+	must(err)
+	defer over.Close()
+	var widths []float64
+	for _, b := range over.Bends {
+		widths = append(widths, b.Allowance)
+	}
+	slices.Sort(widths)
+	check(len(widths) == 4 && abs(widths[0], kAllowance, 1e-9) && abs(widths[1], kAllowance, 1e-9) && abs(widths[2], kAllowance, 1e-9) &&
+		abs(widths[3], 3.0, 1e-9), fmt.Sprintf("the overridden allowances %v", widths))
+	// Refusals.
+	_, err = blacksmith.NewBendTable("thickness,radius,angle\n1,1,1\n")
+	refused(err, "bend_table_kind: ", "a table with no value column")
+	_, err = table.Lookup(2, 1, math.Pi/2)
+	refused(err, "bend_table_lookup: ", "a lookup past the table")
+	_, err = tray.FlatPatternWith(inside, rule, math.NaN(), nil, []blacksmith.BendOverride{{Face: bend.AFace, Kind: "allowance", Value: 0.5}})
+	refused(err, "flat_pattern_with: ", "an allowance of 0.5")
+	_, err = tray.FlatPatternWith(inside, rule, math.NaN(), nil, []blacksmith.BendOverride{{Face: bend.AFace, Kind: "sideways", Value: 1}})
+	refused(err, "flat_pattern_with: ", "an override kind sideways")
+	// Gauges: built in, and from CSV.
+	steel, err := blacksmith.NewGaugeTable("steel")
+	must(err)
+	check(len(steel.Names) == 28 && steel.Names[13] == "16", fmt.Sprintf("steel gauges %v", steel.Names))
+	sixteen, err := steel.Rule("16ga")
+	must(err)
+	// float64 products, as the kernel computes them (a Go constant product rounds once).
+	inch, g16, g10 := 25.4, 0.0598, 0.1019
+	check(sixteen.Thickness == g16*inch && sixteen.BendRadius == g16*inch && sixteen.KFactor == 0.44, fmt.Sprintf("16ga %+v", sixteen))
+	brass, err := blacksmith.NewGaugeTable("gauge,thickness,k_factor\nA,2,0.4\n")
+	must(err)
+	check(slices.Equal(brass.Names, []string{"A"}), fmt.Sprintf("brass gauges %v", brass.Names))
+	a, err := brass.Rule("A")
+	must(err)
+	check(a.Thickness == 2 && a.BendRadius == 2 && a.KFactor == 0.4, fmt.Sprintf("gauge A %+v", a))
+	_, err = steel.Rule("99")
+	refused(err, "gauge_rule: ", "gauge 99")
+	_, err = blacksmith.NewGaugeTable("unobtainium")
+	refused(err, "gauge_count: ", "an unknown material")
+	ten, err := blacksmith.GaugeSheetRule("aluminium", "10")
+	must(err)
+	check(ten.Thickness == g10*inch, fmt.Sprintf("aluminium 10 %+v", ten))
 }
 
 // curvesAsObjects is NurbsCurveSpiral, the lengths by fraction, the two divisions, Mass,
@@ -1991,14 +2304,14 @@ func squish() {
 	must(err)
 	half, err := ball.Cut(below, 0)
 	must(err)
-	n, err := half.Faces()
+	n, err := half.FaceCount()
 	must(err)
 	check(n == 2, fmt.Sprintf("the half ball has %d faces, not 2", n))
 	apart, err := half.Squish(nil, nil, nil, true, blacksmith.SquishFree, true, 0)
 	must(err)
 	check(len(apart.Faces) == 2 && len(apart.Distortion) == 2 && len(apart.Exact) == 1,
 		fmt.Sprintf("faces %v, exact %v, %d distortions", apart.Faces, apart.Exact, len(apart.Distortion)))
-	sheetFaces, err := apart.Sheet.Faces()
+	sheetFaces, err := apart.Sheet.FaceCount()
 	must(err)
 	check(sheetFaces == 2, fmt.Sprintf("the sheet has %d faces, not 2", sheetFaces))
 	disk := 1
@@ -2049,9 +2362,9 @@ func fromMesh() {
 	cube, r, err := blacksmith.FromMesh(positions, triangles, blacksmith.FromMeshOptions{})
 	must(err)
 	check(r == blacksmith.FromMeshReport{Closed: true, Faces: 6, Edges: 12, Vertices: 8, Planes: 6}, fmt.Sprintf("the cube gave %+v", r))
-	faces, err := cube.Faces()
+	faces, err := cube.FaceCount()
 	must(err)
-	edges, err := cube.Edges()
+	edges, err := cube.EdgeRows()
 	must(err)
 	mass, err := cube.Mass(0)
 	must(err)
@@ -2066,14 +2379,14 @@ func fromMesh() {
 
 	faceted, r, err := blacksmith.FromMesh(positions, triangles, blacksmith.FromMeshOptions{AngleTolerance: math.NaN(), Mode: blacksmith.FromMeshFaceted})
 	must(err)
-	faces, err = faceted.Faces()
+	faces, err = faceted.FaceCount()
 	must(err)
 	check(r.Closed && r.Faces == 12 && r.Edges == 18 && r.Vertices == 8 && r.Planes == 0 && faces == 12, fmt.Sprintf("faceted gave %+v", r))
 	faceted.Close()
 
 	sheet, r, err := blacksmith.FromMesh(positions, triangles[1:], blacksmith.FromMeshOptions{})
 	must(err)
-	faces, err = sheet.Faces()
+	faces, err = sheet.FaceCount()
 	must(err)
 	check(!r.Closed && r.Holes == 1 && r.BoundaryEdges == 3 && r.NonManifoldEdges == 0 && faces == 6, fmt.Sprintf("less a triangle gave %+v", r))
 	sheet.Close()
@@ -2175,7 +2488,7 @@ func draft() {
 	block, err := blacksmith.Cuboid(2, 3, 4)
 	must(err)
 	facing := func(s *blacksmith.Solid, n [3]float64) int {
-		count, err := s.Faces()
+		count, err := s.FaceCount()
 		must(err)
 		for f := 0; f < count; f++ {
 			fr, err := s.FaceFrame(f)
@@ -2191,7 +2504,7 @@ func draft() {
 	side := facing(block, [3]float64{1, 0, 0})
 	out, err := block.Draft([]int{side}, plane(-2), a, 0)
 	must(err)
-	faces, err := out.Faces()
+	faces, err := out.FaceCount()
 	must(err)
 	check(faces == 6, fmt.Sprintf("drafted box has %d faces, not 6", faces))
 	m, err := out.Mass(0)
@@ -3256,7 +3569,7 @@ func mechanism() {
 		}, "pair: joint 'shoulder' already has a pair"},
 		{func() error { return arm.Pair("back", "orbital", blacksmith.FrameXY([3]float64{}), blacksmith.PairOptions{}) },
 			"pair: 'orbital' is not a pair kind (revolute, prismatic, cylindrical, screw, gear, rack_and_pinion, spherical, " +
-				"spherical_with_pin, planar, universal, homokinetic, fully_constrained, unconstrained)"},
+				"spherical_with_pin, planar, universal, homokinetic, pin_slot, fully_constrained, unconstrained)"},
 		{func() error { return arm.Pair("back", "screw", blacksmith.FrameXY([3]float64{}), blacksmith.PairOptions{}) },
 			"pair: a screw needs a non-zero pitch"},
 		{func() error {
@@ -3867,7 +4180,7 @@ func femReader(node *cadaclysm.Node, path string) {
 			fail(fmt.Sprintf("fem: node %d lies on kind %d entity %d, of %d", k, kind, entity, limit))
 		}
 	}
-	if mesh.MinAngle <= 0 || mesh.MinAngle >= 90 || mesh.LongestEdge <= 0 ||
+	if mesh.MinAngle <= 0 || mesh.MinAngle >= math.Pi/2 || mesh.LongestEdge <= 0 ||
 		int(mesh.WorstTriangle) >= len(mesh.Triangles)/3 {
 		fail("fem: the quality figures read " + mesh.String())
 	}
@@ -4478,12 +4791,12 @@ func hits() {
 		fail(fmt.Sprintf("common: two circles share %d regions, not 1", len(lenses)))
 	}
 	defer lenses[0].Close()
-	lensSolid, err := blacksmith.XY().Extrude(lenses[0], 1).Solid()
+	lensSolid, err := blacksmith.Extrude(lenses[0], blacksmith.FrameXY([3]float64{}), 1)
 	if err != nil {
 		fail(err.Error())
 	}
 	defer lensSolid.Close()
-	lensFaces, _ := lensSolid.Faces()
+	lensFaces, _ := lensSolid.FaceCount()
 	if lensFaces != 6 {
 		fail(fmt.Sprintf("common: the lens extrudes to %d faces, not 6", lensFaces))
 	}
@@ -4504,7 +4817,7 @@ func hits() {
 // footprint is a profile's [x0, x1, y0, y1], read off the bounds of it extruded 1, at a
 // fine tolerance.
 func footprint(p *blacksmith.Profile) [4]float64 {
-	solid, err := blacksmith.XY().Extrude(p, 1).Solid()
+	solid, err := blacksmith.Extrude(p, blacksmith.FrameXY([3]float64{}), 1)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -4639,7 +4952,7 @@ func machining() {
 	// The pocketed block: a 6 mm end mill is too big for the pocket's four square corners.
 	block := pocketedBlock()
 	defer block.Close()
-	endMill, err := blacksmith.ToolFlat(1, 6, 20, 800, 200, 12000, 3.0)
+	endMill, err := blacksmith.ToolFlat(1, 6, 20, 800, 200, 12000, blacksmith.DefaultRampAngle)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -4737,7 +5050,7 @@ func machining() {
 			fail(fmt.Sprintf("machine: item top/bottom are %v/%v, not 10/2", item.Top, item.Bottom))
 		}
 	}
-	small, err := blacksmith.ToolFlat(2, 2.0, 20.0, 800.0, 200.0, 12000.0, 3.0)
+	small, err := blacksmith.ToolFlat(2, 2.0, 20.0, 800.0, 200.0, 12000.0, blacksmith.DefaultRampAngle)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -4869,7 +5182,7 @@ func machining() {
 		fail(err.Error())
 	}
 	defer plateOutline.Close()
-	platePart, err := blacksmith.XY().Extrude(plateOutline, 12).Solid()
+	platePart, err := blacksmith.Extrude(plateOutline, blacksmith.FrameXY([3]float64{}), 12)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5019,12 +5332,12 @@ func machining() {
 		fail(err.Error())
 	}
 	defer specOutline.Close()
-	specPart, err := blacksmith.XY().Extrude(specOutline, 20).Solid()
+	specPart, err := blacksmith.Extrude(specOutline, blacksmith.FrameXY([3]float64{}), 20)
 	if err != nil {
 		fail(err.Error())
 	}
 	defer specPart.Close()
-	end, err := blacksmith.ToolFlat(1, 6, 20, 800, 200, 12000, 3.0)
+	end, err := blacksmith.ToolFlat(1, 6, 20, 800, 200, 12000, blacksmith.DefaultRampAngle)
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5112,11 +5425,11 @@ func machining() {
 		call func() error
 	}{
 		{"tool: number must be at least 1", func() error {
-			_, err := blacksmith.ToolFlat(0, 6, 20, 800, 200, 12000, 3.0)
+			_, err := blacksmith.ToolFlat(0, 6, 20, 800, 200, 12000, blacksmith.DefaultRampAngle)
 			return err
 		}},
-		{"tool: ramp angle must be in (0, 90] degrees", func() error {
-			_, err := blacksmith.ToolBall(1, 6, 20, 800, 200, 12000, 91)
+		{"tool: ramp angle must be in (0, π/2] radians", func() error {
+			_, err := blacksmith.ToolBall(1, 6, 20, 800, 200, 12000, 1.6)
 			return err
 		}},
 		{"stock: min must be below max on every axis, all finite", func() error {
@@ -5213,7 +5526,7 @@ func edgeCurves() {
 		fail(err.Error())
 	}
 	defer cyl.Close()
-	edges, err := cyl.Edges()
+	edges, err := cyl.EdgeRows()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5244,7 +5557,7 @@ func edgeCurves() {
 		fail(err.Error())
 	}
 	defer box.Close()
-	boxEdges, err := box.Edges()
+	boxEdges, err := box.EdgeRows()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5270,12 +5583,12 @@ func edgeCurves() {
 		fail(err.Error())
 	}
 	defer square.Close()
-	loop, err := blacksmith.XY().Extrude(square, 2).Solid()
+	loop, err := blacksmith.Extrude(square, blacksmith.FrameXY([3]float64{}), 2)
 	if err != nil {
 		fail(err.Error())
 	}
 	defer loop.Close()
-	loopEdges, err := loop.Edges()
+	loopEdges, err := loop.EdgeRows()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5325,8 +5638,8 @@ func intersections() {
 	if len(found.Chains) < 2 || len(found.Overlaps) != 0 {
 		fail(fmt.Sprintf("intersect: the crossed pipes read %v", found))
 	}
-	facesA, _ := pipeA.Faces()
-	facesB, _ := pipeB.Faces()
+	facesA, _ := pipeA.FaceCount()
+	facesB, _ := pipeB.FaceCount()
 	ellipses := 0
 	for _, c := range found.Chains {
 		if c.FaceA < 0 || c.FaceA >= facesA || c.FaceB < 0 || c.FaceB >= facesB || len(c.Points) < 2 {
@@ -5427,7 +5740,7 @@ func selfIntersections() {
 		fail(err.Error())
 	}
 	defer tube.Close()
-	faces, err := tube.Faces()
+	faces, err := tube.FaceCount()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5794,7 +6107,7 @@ func collider() {
 		fail(err.Error())
 	}
 	defer overlapSolid.Close()
-	faces, err := overlapSolid.Faces()
+	faces, err := overlapSolid.FaceCount()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -5984,9 +6297,9 @@ func clash() {
 	check(math.Abs(e.Distance-0.1) <= 1e-3, fmt.Sprintf("edge row's distance %g", e.Distance))
 	check(nearV(e.OnA, [3]float64{1, 1, 0}, 2e-3), fmt.Sprintf("edge row's on_a %v", e.OnA))
 	check(e.KindA == "edge" && e.KindB == "edge", fmt.Sprintf("edge row's kinds %q, %q", e.KindA, e.KindB))
-	edgesA, err := boxA.Edges()
+	edgesA, err := boxA.EdgeRows()
 	must(err)
-	edgesB, err := boxB.Edges()
+	edgesB, err := boxB.EdgeRows()
 	must(err)
 	check(e.EdgeA != nil && int(*e.EdgeA) < len(edgesA), fmt.Sprintf("edge row's edge_a %v", e.EdgeA))
 	for _, seg := range edgesA[*e.EdgeA].Segments {
@@ -6449,7 +6762,7 @@ func wallThickness() {
 	}
 	// faceHolding is the face of body whose reading at p lies at p.
 	faceHolding := func(g *blacksmith.ThicknessGauge, s *blacksmith.Solid, body uint32, p [3]float64) uint32 {
-		faces, err := s.Faces()
+		faces, err := s.FaceCount()
 		must(err)
 		for f := 0; f < faces; f++ {
 			r, err := g.ThicknessAt(body, uint32(f), p, 100, 0.5)
@@ -6500,7 +6813,7 @@ func wallThickness() {
 	m := mesh
 	check(len(m.Faces) == len(m.Triangles) && len(m.Triangles) >= 12, fmt.Sprintf("mesh: %d faces, %d triangles", len(m.Faces), len(m.Triangles)))
 	check(len(m.Normals) == len(m.Positions) && len(m.Positions) > 0, fmt.Sprintf("mesh: %d normals, %d positions", len(m.Normals), len(m.Positions)))
-	plateFaces, err := plate.Faces()
+	plateFaces, err := plate.FaceCount()
 	must(err)
 	for _, f := range m.Faces {
 		check(int(f) < plateFaces, fmt.Sprintf("mesh face %d of %d", f, plateFaces))
@@ -7054,6 +7367,112 @@ func rtree() {
 // (interpolator / merge wrappers plan): every field read, every refusal's prefix, list length
 // and order, and the handle's lifetime. Join takes no progress callback here, so neither does
 // Merge, and the phases are not read.
+// morphs is Python's test_morph_*, trimmed to what proves the marshalling.
+func morphs() {
+	must := func(err error) {
+		if err != nil {
+			fail("morph: " + err.Error())
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			fail("morph: " + why)
+		}
+	}
+	refused := func(err error, prefix string) {
+		var be *blacksmith.BuildError
+		if err == nil || !errors.As(err, &be) || !strings.HasPrefix(err.Error(), prefix) {
+			fail(fmt.Sprintf("morph: expected a BuildError starting %q, got %v", prefix, err))
+		}
+	}
+	near := func(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+
+	// 1. a twist turns a point by the closed form
+	twist, err := blacksmith.MorphTwist([3]float64{0, 0, 0}, [3]float64{0, 0, 10}, math.Pi/2, false)
+	must(err)
+	defer twist.Close()
+	kind, err := twist.Kind()
+	must(err)
+	check(kind == "twist", "a twist's kind is "+kind)
+	p, err := twist.Point([3]float64{1, 0, 5})
+	must(err)
+	check(near(p[0], math.Cos(math.Pi/4), 1e-14) && near(p[1], math.Sin(math.Pi/4), 1e-14) && p[2] == 5, fmt.Sprintf("the twist moved (1, 0, 5) to %v", p))
+	before, err := twist.Point([3]float64{2, 0, -1})
+	must(err)
+	check(before == [3]float64{2, 0, -1}, fmt.Sprintf("the twist moved a point before its start to %v", before))
+
+	// 2. a quick mesh keeps its 2 triangles; a fine one refines
+	positions := []float64{-1, 0, 0, 1, 0, 0, 1, 0, 10, -1, 0, 10}
+	indices := []uint32{0, 1, 2, 0, 2, 3}
+	half, err := blacksmith.MorphTwist([3]float64{0, 0, 0}, [3]float64{0, 0, 10}, math.Pi, false)
+	must(err)
+	defer half.Close()
+	quickMorph, err := half.WithOptions(0.01, true, false)
+	must(err)
+	defer quickMorph.Close()
+	quick, err := quickMorph.Mesh(positions, indices)
+	must(err)
+	check(slices.Equal(quick.Indices, indices) && len(quick.Positions) == 12, fmt.Sprintf("the quick mesh is %v", quick.Indices))
+	fineMorph, err := half.WithOptions(0.01, false, false)
+	must(err)
+	defer fineMorph.Close()
+	fine, err := fineMorph.Mesh(positions, indices)
+	must(err)
+	check(len(fine.Indices)/3 > 100, fmt.Sprintf("the fine mesh has %d triangles", len(fine.Indices)/3))
+	for _, i := range fine.Indices {
+		check(int(i) < len(fine.Positions)/3, fmt.Sprintf("the fine mesh's index %d is past its vertices", i))
+	}
+
+	// 3. a bent rod ends on its circle
+	bend, err := blacksmith.MorphBend([3]float64{0, 0, 0}, [3]float64{10, 0, 0}, [3]float64{0, 1, 0}, math.Pi/2, true, false)
+	must(err)
+	defer bend.Close()
+	tight, err := bend.WithOptions(1e-6, false, false)
+	must(err)
+	defer tight.Close()
+	line, err := blacksmith.NewNurbsCurve([][3]float64{{0, 0, 0}, {10, 0, 0}}, 1, nil, nil)
+	must(err)
+	defer line.Close()
+	rod, err := tight.Curve(line)
+	must(err)
+	defer rod.Close()
+	check(rod.FitError != nil && *rod.FitError > 0 && *rod.FitError <= 1e-6, fmt.Sprintf("the bent rod's fit error is %v", rod.FitError))
+	r := 10 / (math.Pi / 2)
+	end, err := rod.Point(1)
+	must(err)
+	check(near(end[0], r, 1e-12) && near(end[1], r, 1e-12), fmt.Sprintf("the bent rod ends at %v", end))
+
+	// 4. a stretched box is exact
+	stretch, err := blacksmith.MorphStretch([3]float64{0, 0, -5}, [3]float64{0, 0, 5}, 20)
+	must(err)
+	defer stretch.Close()
+	cube, err := blacksmith.Cuboid(2, 2, 2)
+	must(err)
+	defer cube.Close()
+	box, err := stretch.Solid(cube)
+	must(err)
+	defer box.Close()
+	check(box.FitError() != nil && *box.FitError() == 0, fmt.Sprintf("the stretched box's fit error is %v", box.FitError()))
+	mass, err := box.Mass(0)
+	must(err)
+	check(near(mass.Volume, 16, 1e-9), fmt.Sprintf("the stretched box's volume is %v", mass.Volume))
+	check(cube.FitError() == nil, "a plain solid has a fit error")
+
+	// 5. refusals by their words, and lifetime
+	_, err = blacksmith.MorphTwist([3]float64{0, 0, 0}, [3]float64{0, 0, 0}, 1, false)
+	refused(err, "morph_twist: the axis start and end are the same point")
+	_, err = twist.Mesh([]float64{0, 0, 0}, []uint32{0, 1, 2})
+	refused(err, "morph_mesh: a triangle index is past")
+	gone, err := blacksmith.MorphStretch([3]float64{0, 0, 0}, [3]float64{0, 0, 1}, 2)
+	must(err)
+	gone.Close()
+	gone.Close()
+	_, err = gone.Kind()
+	check(err != nil && err.Error() == "morph: closed" && errors.Is(err, blacksmith.ErrClosed), fmt.Sprintf("a closed morph gave %v", err))
+	check(gone.String() == "Morph(closed)", gone.String())
+	fmt.Println("morph: twist closed form, bent rod, stretched box, meshes, refusals and lifetime all read back")
+}
+
 func interpolatorAndMerge() {
 	must := func(err error) {
 		if err != nil {
@@ -7247,7 +7666,7 @@ func interpolatorAndMerge() {
 	m, err := a.Merge(b, tol)
 	must(err)
 	defer m.Close()
-	faces, err := m.Faces()
+	faces, err := m.FaceCount()
 	must(err)
 	check(faces == 18, fmt.Sprintf("merge: %d faces", faces))
 	regions, err := m.Regions()
@@ -7358,7 +7777,7 @@ func interpolatorAndMerge() {
 	joined, err := cell.Join(a, tol)
 	must(err)
 	defer joined.Close()
-	jf, err := joined.Faces()
+	jf, err := joined.FaceCount()
 	must(err)
 	check(jf > 0, "merge: a cell joined to the cube has no faces")
 	plain, err := a.Regions()
@@ -7377,6 +7796,241 @@ func interpolatorAndMerge() {
 	_, err = a.Merge(closedSolid, tol)
 	check(err != nil && errors.Is(err, blacksmith.ErrClosed), fmt.Sprintf("merge: a nil other gave %v", err))
 	fmt.Printf("interpolator/merge: squares, helix, refusals; hexagon of %g; %d + %d regions, cells %v\n", length.Length, len(regions), len(bregions), sorted)
+
+	// 8. fill_cells: six crossing 4 x 4 sheets on x, y, z = +-1 bound the cube [-1, 1]^3
+	fillSquare, err := blacksmith.Rect(4, 4)
+	must(err)
+	defer fillSquare.Close()
+	var sheets []*blacksmith.Solid
+	for _, s := range []float64{-1, 1} {
+		for _, f := range []blacksmith.Frame{blacksmith.FrameYZ([3]float64{s, 0, 0}), blacksmith.FrameXZ([3]float64{0, s, 0}), blacksmith.FrameXY([3]float64{0, 0, s})} {
+			sheet, err := blacksmith.Face(fillSquare, f)
+			must(err)
+			defer sheet.Close()
+			sheets = append(sheets, sheet)
+		}
+	}
+	cube, err := blacksmith.FillCells(sheets, nil, false, 0)
+	must(err)
+	defer cube.Close()
+	pieces, err := cube.Lumps()
+	must(err)
+	check(len(pieces) == 1, fmt.Sprintf("fill_cells: %d cells, not 1", len(pieces)))
+	cm, err := cube.Mass(0)
+	must(err)
+	check(near(cm.Volume, 8, 8e-6), fmt.Sprintf("fill_cells: volume %g, not 8", cm.Volume))
+	_, err = blacksmith.FillCells(nil, nil, false, 0)
+	refused(err, "fill_cells: no bodies")
+	_, err = blacksmith.FillCells(sheets, [][3]float64{{5, 0, 0}}, false, 0)
+	refused(err, "fill_cells: ")
+	fmt.Printf("fill_cells: six sheets bound one cell of volume %g\n", cm.Volume)
+}
+
+// curvedSheetTool: a curved sheet as a split, trim, face-split and imprint tool -- Python's
+// test_a_curved_sheet_splits_trims_and_imprints: the open wall of a cylinder of radius 1.2 about
+// x = 1, z from -2 to 2, through the box [-1, 1]^3 by its faces y = -1 and y = 1.
+func curvedSheetTool() {
+	must := func(err error) {
+		if err != nil {
+			fail("curved sheet: " + err.Error())
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			fail("curved sheet: " + why)
+		}
+	}
+	rel := func(a, b, r float64) bool { return math.Abs(a-b) <= r*math.Abs(b) }
+	mass := func(s *blacksmith.Solid) blacksmith.Mass {
+		m, err := s.Mass(0)
+		must(err)
+		return m
+	}
+	faces := func(s *blacksmith.Solid) int {
+		n, err := s.FaceCount()
+		must(err)
+		return n
+	}
+	const r = 1.2
+	cyl, err := blacksmith.Cylinder(r, 4)
+	must(err)
+	defer cyl.Close()
+	tube, err := cyl.Translate(1, 0, -2)
+	must(err)
+	defer tube.Close()
+	wallFace := -1
+	for f := 0; f < faces(tube); f++ {
+		fr, err := tube.FaceFrame(f)
+		must(err)
+		if math.Abs(fr[11]) < 0.5 {
+			wallFace = f
+			break
+		}
+	}
+	check(wallFace >= 0, "no wall face on the tube")
+	wall, err := tube.FaceSheet(wallFace)
+	must(err)
+	defer wall.Close()
+	box, err := blacksmith.Cuboid(2, 2, 2)
+	must(err)
+	defer box.Close()
+
+	// 1. split_by_sheet: two pieces, the one inside the wall known exactly
+	pieces, err := box.SplitBySheet(wall, false, 0)
+	must(err)
+	check(len(pieces) == 2, fmt.Sprintf("split_by_sheet: %d pieces, not 2", len(pieces)))
+	inside := 2 * (math.Sqrt(0.44) + r*r*math.Asin(1/r))
+	sum, found := 0.0, false
+	for _, p := range pieces {
+		v := mass(p).Volume
+		sum += v
+		found = found || rel(v, inside, 1e-5)
+		p.Close()
+	}
+	check(rel(sum, 8, 1e-6), fmt.Sprintf("split_by_sheet: volumes sum %g, not 8", sum))
+	check(found, fmt.Sprintf("split_by_sheet: no piece of volume %g", inside))
+	far, err := wall.Translate(10, 0, 0)
+	must(err)
+	defer far.Close()
+	_, err = box.SplitBySheet(far, false, 0)
+	var be *blacksmith.BuildError
+	check(err != nil && errors.As(err, &be) && strings.HasPrefix(err.Error(), "split_by_sheet: ") && strings.Contains(err.Error(), "extend"),
+		fmt.Sprintf("split_by_sheet: a missing sheet gave %v", err))
+
+	// 2. split_faces_by_sheet / split_faces_by_plane: one body, more faces, the volume kept
+	split, err := box.SplitFacesBySheet(wall, 0)
+	must(err)
+	defer split.Close()
+	lumps, err := split.Lumps()
+	must(err)
+	check(len(lumps) == 1 && faces(split) > 6, fmt.Sprintf("split_faces_by_sheet: %d lumps, %d faces", len(lumps), faces(split)))
+	check(rel(mass(split).Volume, 8, 1e-9), fmt.Sprintf("split_faces_by_sheet: volume %g", mass(split).Volume))
+	byPlane, err := box.SplitFacesByPlane(blacksmith.FrameXY([3]float64{0, 0, 0.25}), 0)
+	must(err)
+	defer byPlane.Close()
+	check(faces(byPlane) == 10, fmt.Sprintf("split_faces_by_plane: %d faces, not 10", faces(byPlane)))
+
+	// 3. imprint_bodies: both imprinted, the volume kept
+	moved, err := box.Translate(1, 0.5, 0.25)
+	must(err)
+	defer moved.Close()
+	a, b, err := box.ImprintBodies(moved, 0)
+	must(err)
+	defer a.Close()
+	defer b.Close()
+	check(faces(a) > 6 && faces(b) > 6, fmt.Sprintf("imprint_bodies: %d and %d faces", faces(a), faces(b)))
+	check(rel(mass(a).Volume, 8, 1e-9), fmt.Sprintf("imprint_bodies: volume %g", mass(a).Volume))
+
+	// 4. trim_by_sheet: a square 6 across at z = 0 trimmed by the wall -- the disc inside, or the rest
+	rect, err := blacksmith.Rect(6, 6)
+	must(err)
+	defer rect.Close()
+	square, err := blacksmith.Face(rect, blacksmith.FrameXY([3]float64{0, 0, 0}))
+	must(err)
+	defer square.Close()
+	disc, err := square.TrimBySheet(wall, "front", &[3]float64{1, 0, 0}, false, 0)
+	must(err)
+	defer disc.Close()
+	check(rel(mass(disc).Area, math.Pi*r*r, 1e-5), fmt.Sprintf("trim_by_sheet: disc area %g", mass(disc).Area))
+	front, err := square.TrimBySheet(wall, "front", nil, false, 0)
+	must(err)
+	defer front.Close()
+	back, err := square.TrimBySheet(wall, "back", nil, false, 0)
+	must(err)
+	defer back.Close()
+	both := mass(front).Area + mass(back).Area
+	check(rel(both, 36, 1e-6), fmt.Sprintf("trim_by_sheet: front + back %g, not 36", both))
+	_, err = square.TrimBySheet(wall, "up", nil, false, 0)
+	check(err != nil && errors.As(err, &be) && strings.HasPrefix(err.Error(), "trim_by_sheet: keep"), fmt.Sprintf("trim_by_sheet: keep up gave %v", err))
+
+	// 5. mutual_trim: the disc, and the wall trimmed to its half above the square
+	ta, tb, err := square.MutualTrim(wall, "front", &[3]float64{1, 0, 0}, "front", &[3]float64{1, 1, 1.5}, 0)
+	must(err)
+	defer ta.Close()
+	defer tb.Close()
+	check(rel(mass(ta).Area, math.Pi*r*r, 1e-5), fmt.Sprintf("mutual_trim: this area %g", mass(ta).Area))
+	check(rel(mass(tb).Area, 4*math.Pi*r, 1e-5), fmt.Sprintf("mutual_trim: other area %g", mass(tb).Area))
+	fmt.Printf("curved sheet: split %g + %g, disc %g, wall half %g\n", inside, sum-inside, mass(ta).Area, mass(tb).Area)
+}
+
+// topologyOps: glue, a compsolid and its cells, a line against a box, a periodic cell repeated
+// -- the same figures as the blacksmith package's topology_ops_test.go.
+func topologyOps() {
+	must := func(err error) {
+		if err != nil {
+			fail("topology ops: " + err.Error())
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			fail("topology ops: " + why)
+		}
+	}
+	near := func(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+	volume := func(s *blacksmith.Solid) float64 {
+		m, err := s.Mass(0)
+		must(err)
+		return m.Volume
+	}
+	box := func(x0, x1 float64) *blacksmith.Solid {
+		c, err := blacksmith.Cuboid(x1-x0, 1, 1)
+		must(err)
+		defer c.Close()
+		out, err := c.Translate((x0+x1)/2, 0.5, 0.5)
+		must(err)
+		return out
+	}
+	a, b := box(0, 1), box(1, 3)
+	defer a.Close()
+	defer b.Close()
+	glued, err := blacksmith.Glue([]*blacksmith.Solid{a, b}, 1e-7)
+	must(err)
+	defer glued.Close()
+	faces, err := glued.FaceCount()
+	must(err)
+	check(faces == 10 && near(volume(glued), 3, 1e-9), fmt.Sprintf("glue: %d faces, volume %g", faces, volume(glued)))
+	comp, err := blacksmith.Compsolid([]*blacksmith.Solid{a, b}, 1e-7)
+	must(err)
+	defer comp.Close()
+	cells, err := comp.Cells()
+	must(err)
+	var vols []float64
+	for _, c := range cells {
+		vols = append(vols, volume(c))
+		c.Close()
+	}
+	sort.Float64s(vols)
+	check(len(vols) == 2 && near(vols[0], 1, 1e-9) && near(vols[1], 2, 1e-9), fmt.Sprintf("compsolid cells %v", vols))
+	_, err = comp.Cell(2)
+	check(err != nil && strings.HasPrefix(err.Error(), "cell: "), fmt.Sprintf("cell(2) gave %v", err))
+
+	cube, err := blacksmith.Cuboid(2, 2, 2)
+	must(err)
+	defer cube.Close()
+	line, err := blacksmith.NewNurbsCurve([][3]float64{{-3, 0, 0}, {3, 0, 0}}, 1, nil, nil)
+	must(err)
+	defer line.Close()
+	inside, err := cube.CurvesBoolean([]*blacksmith.NurbsCurve{line}, "common", 1e-7)
+	must(err)
+	check(len(inside) == 1, fmt.Sprintf("curves_boolean: %d curves inside", len(inside)))
+	l, err := inside[0].Length(0)
+	must(err)
+	inside[0].Close()
+	check(near(l.Length, 2, 1e-6), fmt.Sprintf("curves_boolean: inside length %g", l.Length))
+
+	bar, err := blacksmith.Cuboid(6, 1, 1)
+	must(err)
+	defer bar.Close()
+	cell, err := bar.MakePeriodic([3]float64{2, 0, 0}, [3]float64{}, 1e-6)
+	must(err)
+	defer cell.Close()
+	row, err := cell.Repeat([3]float64{2, 0, 0}, [3]int{3, 1, 1}, 1e-6)
+	must(err)
+	defer row.Close()
+	rowFaces, err := row.FaceCount()
+	must(err)
+	check(near(volume(cell), 2, 1e-9) && rowFaces == 14 && near(volume(row), 6, 1e-9), fmt.Sprintf("periodic: cell %g, row of %d faces, %g", volume(cell), rowFaces, volume(row)))
+	fmt.Printf("topology ops: glued %d faces, cells %v, a line inside of %g, a periodic row of %g\n", faces, vols, l.Length, volume(row))
 }
 
 // animation: Python's test_animation_*, trimmed to what proves the marshalling (kernel animation
@@ -7430,7 +8084,7 @@ func animation() {
 	empty, err := a.ValuesAt(1)
 	must(err)
 	check(n == 0 && d == 0 && len(names) == 0 && len(empty) == 0, "an empty one is not empty")
-	k, err := a.Rotate("nut", []blacksmith.AnimationKey{key(0, 0), key(4, 360)}, []float64{1, 2, 0}, nil, lin)
+	k, err := a.Rotate("nut", []blacksmith.AnimationKey{key(0, 0), key(4, 2*math.Pi)}, []float64{1, 2, 0}, nil, lin)
 	must(err)
 	n, _ = a.Len()
 	d, _ = a.Duration()
@@ -7447,7 +8101,7 @@ func animation() {
 	check(near(full, identity, 1e-12), "a full turn is not the identity")
 	quarter, err := a.ValueAt(0, 1)
 	must(err)
-	check(len(quarter) == 1 && math.Abs(quarter[0]-90) < 1e-9, fmt.Sprintf("the rotate value at 1 is %v, not [90]", quarter))
+	check(len(quarter) == 1 && math.Abs(quarter[0]-math.Pi/2) < 1e-9, fmt.Sprintf("the rotate value at 1 is %v, not [pi/2]", quarter))
 	tr, err := a.Track(0)
 	must(err)
 	check(tr.Channel == blacksmith.ChannelRotate && tr.Mode == lin && tr.Pivot == [3]float64{1, 2, 0} && tr.Axis == [3]float64{0, 0, 1}, "the rotate track's pivot or axis")
@@ -7561,7 +8215,7 @@ func animation() {
 	_, err = f.Value("x", []blacksmith.AnimationKey{key(0, 1, 2), key(1, 1, 2, 3)}, lin)
 	refused(err, "animation: key values differ in length")
 	_, err = f.AddTrack("x", blacksmith.AnimationChannel(9), []blacksmith.AnimationKey{key(0, 1)}, lin)
-	refused(err, "animation: channel 9 is not one of translate, rotate, scale, visible, colour, ghost, value")
+	refused(err, "animation: channel 9 is not one of translate, rotate, scale, visible, colour, ghost, value, eye, look")
 	_, err = f.Value("x", []blacksmith.AnimationKey{key(0, 1)}, blacksmith.InterpolatorMode(7))
 	refused(err, "animation: mode 7 is not one of nearest, linear, cosine, cubic, catmull_rom")
 	_, err = f.Rotate("r", []blacksmith.AnimationKey{key(0, 0)}, []float64{1, 2}, nil, lin)
@@ -7616,12 +8270,55 @@ func animation() {
 	_, closedCalls["Value"] = g.Value("x", []blacksmith.AnimationKey{key(0, 0)}, lin)
 	closedCalls["SetPivot"] = g.SetPivot(0, []float64{0, 0, 0}, nil)
 	_, closedCalls["Clone"] = g.Clone()
+	_, closedCalls["CameraAt"] = g.CameraAt(0)
 	var nilAnim *blacksmith.Animation
 	_, closedCalls["nil Len"] = nilAnim.Len()
 	for name, err := range closedCalls {
 		check(err != nil && err.Error() == "animation: closed" && errors.Is(err, blacksmith.ErrClosed), fmt.Sprintf("%s: a closed animation gave %v", name, err))
 	}
-	fmt.Println("animation: the turntable, read-back, valuesAt, holds, refusals, clones and lifetime all read back")
+	// 7. the camera: eye and look tracks, a path along a curve, its refusals
+	cam, err := blacksmith.NewAnimation()
+	must(err)
+	defer cam.Close()
+	_, err = cam.Eye("camera", []blacksmith.AnimationKey{key(0, 0, -10, 2), key(2, 4, -10, 2)}, lin)
+	must(err)
+	none, err := cam.CameraAt(0.5)
+	check(err == nil && none == nil, fmt.Sprintf("an eye alone is a camera: %v %v", none, err))
+	k, err = cam.Look("camera", []blacksmith.AnimationKey{key(0, 0, 0, 1)}, blacksmith.InterpolateNearest)
+	must(err)
+	look, _ := cam.Track(k)
+	check(k == 1 && look.Channel == blacksmith.ChannelLook && look.Dimension == 3, "the look track reads back wrong")
+	at, err := cam.CameraAt(0.5)
+	must(err)
+	check(at != nil && at.Eye == [3]float64{1, -10, 2} && at.Look == [3]float64{0, 0, 1}, fmt.Sprintf("the camera at 0.5 is %+v", at))
+	at, err = cam.CameraAt(1.5)
+	must(err)
+	check(at != nil && at.Eye[0] == 3, fmt.Sprintf("the camera at 1.5 is %+v", at))
+	_, err = cam.CameraAt(math.NaN())
+	refused(err, "animation_camera_at: t NaN is not finite")
+	line, err := blacksmith.NewNurbsCurve([][3]float64{{0, 0, 1}, {10, 0, 1}}, 1, nil, []float64{0, 0, 1, 1})
+	must(err)
+	defer line.Close()
+	path, err := blacksmith.NewAnimation()
+	must(err)
+	defer path.Close()
+	k, err = path.CameraPath("camera", line, 1, 5, 5, 0.2, lin)
+	must(err)
+	n, _ = path.Len()
+	eyeT, _ := path.Track(0)
+	lookT, _ := path.Track(1)
+	check(k == 0 && n == 2 && eyeT.Channel == blacksmith.ChannelEye && lookT.Channel == blacksmith.ChannelLook, "a camera path is not an eye and a look track")
+	at, err = path.CameraAt(2)
+	must(err)
+	check(at != nil && near(at.Eye[:], []float64{2.5, 0, 1}, 1e-9) && near(at.Look[:], []float64{4.5, 0, 1}, 1e-9), fmt.Sprintf("the path camera at 2 is %+v", at))
+	at, err = path.CameraAt(5)
+	must(err)
+	check(at != nil && near(at.Eye[:], []float64{10, 0, 1}, 1e-9) && near(at.Look[:], []float64{12, 0, 1}, 1e-9), fmt.Sprintf("the path camera at 5 is %+v", at))
+	_, err = path.CameraPath("camera", line, 2, 1, 5, 0, lin)
+	refused(err, "animation_add_camera_path: the end 1 is not after the start 2")
+	n, _ = path.Len()
+	check(n == 2, "a refused camera path left a track behind")
+	fmt.Println("animation: the turntable, read-back, valuesAt, holds, refusals, clones, lifetime and the camera all read back")
 }
 
 // rtreeRays: rays, triangle trees and a solid's face tree, Python's tests trimmed (rtree plan 6).
@@ -7816,7 +8513,7 @@ func measure() {
 	// Group 3: edge length.
 	can := solid(blacksmith.Cylinder(2.5, 4))
 	defer can.Close()
-	edges, err := can.Edges()
+	edges, err := can.EdgeRows()
 	must(err)
 	circles := 0
 	for _, e := range edges {
@@ -7832,7 +8529,7 @@ func measure() {
 	check(circles > 0, "the cylinder has no circle edge")
 	cube := solid(blacksmith.Cuboid(1, 1, 1))
 	defer cube.Close()
-	cubeEdges, err := cube.Edges()
+	cubeEdges, err := cube.EdgeRows()
 	must(err)
 	_, err = cube.EdgeLength(len(cubeEdges), 0)
 	refused(err, "edge_length: ")
@@ -7889,7 +8586,7 @@ func measure() {
 	// An open edge: a cuboid's line of length 4.
 	cub := solid(blacksmith.Cuboid(2, 3, 4))
 	defer cub.Close()
-	cubEdges, err := cub.Edges()
+	cubEdges, err := cub.EdgeRows()
 	must(err)
 	openAt := -1
 	for i, e := range cubEdges {
@@ -8071,9 +8768,9 @@ func measure() {
 	check(hit.KindA == "edge" && hit.EdgeA != nil && hit.KindB == "face" && hit.EdgeB == nil, fmt.Sprintf("box to sphere: %+v", hit))
 	rounded := solid(slab.Fillet([]int{int(*hit.EdgeA)}, 0.2, blacksmith.FilletTolerance))
 	defer rounded.Close()
-	before, err := slab.Faces()
+	before, err := slab.FaceCount()
 	must(err)
-	after, err := rounded.Faces()
+	after, err := rounded.FaceCount()
 	must(err)
 	check(after == before+1, fmt.Sprintf("filleting the named edge went from %d faces to %d", before, after))
 
@@ -8091,6 +8788,359 @@ func measure() {
 // Python's tests pin (test_a_nurbs_curve_reads_back_what_it_was_built_from and its
 // neighbours), the lifetime of a curve beside the solid or curves it came from, and every
 // refusal naming its call.
+// compositeCurves walks a chain of curves as one curve, pipes round a cylinder's rim and projects
+// a wire onto a solid's faces -- the figures Python's composite-curve tests pin.
+func compositeCurves() {
+	must := func(err error) {
+		if err != nil {
+			fail("composite curve: " + err.Error())
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			fail("composite curve: " + why)
+		}
+	}
+	dist := func(a, b [3]float64) float64 {
+		return math.Sqrt((a[0]-b[0])*(a[0]-b[0]) + (a[1]-b[1])*(a[1]-b[1]) + (a[2]-b[2])*(a[2]-b[2]))
+	}
+	line := func(p, q [3]float64) *blacksmith.NurbsCurve {
+		c, err := blacksmith.NewNurbsCurve([][3]float64{p, q}, 1, nil, nil)
+		must(err)
+		return c
+	}
+	ends := func(c *blacksmith.NurbsCurve) ([3]float64, [3]float64) {
+		lo, hi, err := c.Domain()
+		must(err)
+		a, err := c.Point(lo)
+		must(err)
+		b, err := c.Point(hi)
+		must(err)
+		return a, b
+	}
+
+	// 1: a chain walked as one curve; c runs into b's end, so it is walked reversed.
+	{
+		a := line([3]float64{0, 0, 0}, [3]float64{1, 0, 0})
+		defer a.Close()
+		b := line([3]float64{1, 0, 0}, [3]float64{1, 2, 0})
+		defer b.Close()
+		c := line([3]float64{0, 2, 0}, [3]float64{1, 2, 0})
+		defer c.Close()
+		chain, err := blacksmith.NewCompositeCurve([]*blacksmith.NurbsCurve{b, c, a}, 1e-9)
+		must(err)
+		defer chain.Close()
+		n, err := chain.Count()
+		must(err)
+		check(n == 3, fmt.Sprintf("%d pieces", n))
+		lo, hi, err := chain.Domain()
+		must(err)
+		check(lo == 0 && hi == 3, fmt.Sprintf("domain (%v, %v)", lo, hi))
+		r0, r1, err := chain.PieceRange(1)
+		must(err)
+		check(r0 == 1 && r1 == 2, fmt.Sprintf("piece_range(1) (%v, %v)", r0, r1))
+		for _, c := range []struct {
+			t    float64
+			want [3]float64
+		}{{0, [3]float64{0, 0, 0}}, {1.5, [3]float64{1, 1, 0}}, {3, [3]float64{0, 2, 0}}} {
+			p, err := chain.Point(c.t)
+			must(err)
+			check(dist(p, c.want) < 1e-12, fmt.Sprintf("point(%v) %v", c.t, p))
+		}
+		closed, err := chain.IsClosed()
+		must(err)
+		check(!closed, "the open chain reads closed")
+		l, err := chain.Length(0)
+		must(err)
+		check(math.Abs(l.Length-4) < 1e-9, fmt.Sprintf("length %v", l.Length))
+		foot, err := chain.ClosestPoint([3]float64{1.5, 1.2, 3})
+		must(err)
+		check(foot.Piece == 1 && math.Abs(foot.T-1.6) < 1e-9 && math.Abs(foot.Distance-math.Hypot(0.5, 3)) < 1e-9,
+			fmt.Sprintf("closest_point %+v", foot))
+		d, err := chain.Derivatives(2.5, 1)
+		must(err)
+		check(len(d) == 2 && dist(d[1], [3]float64{-1, 0, 0}) < 1e-12, fmt.Sprintf("derivatives %v", d))
+		joined, err := chain.ToNurbs()
+		must(err)
+		defer joined.Close()
+		_, end := ends(joined)
+		check(dist(end, [3]float64{0, 2, 0}) < 1e-12, fmt.Sprintf("to_nurbs ends at %v", end))
+		pieces, err := chain.Pieces()
+		must(err)
+		for _, p := range pieces {
+			deg, err := p.Degree()
+			must(err)
+			check(deg == 1, fmt.Sprintf("a piece of degree %d", deg))
+			p.Close()
+		}
+		check(len(pieces) == 3, fmt.Sprintf("%d pieces read", len(pieces)))
+		far := line([3]float64{5, 5, 5}, [3]float64{6, 5, 5})
+		defer far.Close()
+		_, err = blacksmith.NewCompositeCurve([]*blacksmith.NurbsCurve{a, far}, 1e-6)
+		check(err != nil && strings.Contains(err.Error(), "composite_curve_new"), fmt.Sprintf("a far curve refused as %v", err))
+	}
+
+	// 2: a cylinder's rim, closed, piped round.
+	{
+		cyl, err := blacksmith.Cylinder(3, 5)
+		must(err)
+		defer cyl.Close()
+		edges, err := cyl.EdgeRows()
+		must(err)
+		rim := -1
+		for _, e := range edges {
+			if e.Kind == "circle" {
+				rim = e.Index
+				break
+			}
+		}
+		check(rim >= 0, "the cylinder has no rim")
+		ring, err := blacksmith.CompositeCurveFromEdges(cyl, []int{rim}, 0)
+		must(err)
+		defer ring.Close()
+		closed, err := ring.IsClosed()
+		must(err)
+		check(closed, "the rim reads open")
+		l, err := ring.Length(0)
+		must(err)
+		check(math.Abs(l.Length-6*math.Pi) < 1e-9, fmt.Sprintf("rim length %v", l.Length))
+		path := blacksmith.SweepPathAlongComposite(ring, 1e-6)
+		defer path.Close()
+		must(path.Err())
+		tube, err := blacksmith.Pipe(path, 0.5, 0)
+		must(err)
+		defer tube.Close()
+		m, err := tube.Mass(0)
+		must(err)
+		want := math.Pi * 0.25 * 6 * math.Pi
+		check(math.Abs(m.Volume-want) < 1e-3*m.Volume, fmt.Sprintf("tube volume %v, want %v", m.Volume, want))
+	}
+
+	// 3: a wire projected onto a box's faces and a cylinder's wall.
+	{
+		box, err := blacksmith.Cuboid(10, 10, 10)
+		must(err)
+		defer box.Close()
+		wire := line([3]float64{-10, -2, 20}, [3]float64{10, 2, 20})
+		defer wire.Close()
+		chain, err := blacksmith.NewCompositeCurve([]*blacksmith.NurbsCurve{wire}, 0)
+		must(err)
+		defer chain.Close()
+		down, err := chain.Projected(box, nil, blacksmith.ProjectAlong, &[3]float64{0, 0, -1}, 0, 1e-6)
+		must(err)
+		check(len(down) == 2, fmt.Sprintf("%d curves down", len(down)))
+		for _, r := range down {
+			defer r.Curve.Close()
+			check(r.Exact && r.Error == 0, fmt.Sprintf("down: exact %v error %v", r.Exact, r.Error))
+			p, q := ends(r.Curve)
+			check(math.Hypot(p[0]+5, p[1]+1) < 1e-9 && math.Hypot(q[0]-5, q[1]-1) < 1e-9, fmt.Sprintf("down: runs %v to %v", p, q))
+		}
+		normal, err := chain.Projected(box, nil, blacksmith.ProjectNormal, nil, 16, 1e-6)
+		must(err)
+		check(len(normal) == 1, fmt.Sprintf("%d curves along the normals", len(normal)))
+		for _, r := range normal {
+			defer r.Curve.Close()
+			p, _ := ends(r.Curve)
+			check(math.Abs(p[2]-5) < 1e-9, fmt.Sprintf("normal: at z %v", p[2]))
+		}
+		cyl, err := blacksmith.Cylinder(3, 5)
+		must(err)
+		defer cyl.Close()
+		faces, err := cyl.FaceCount()
+		must(err)
+		wall := -1
+		for f := 0; f < faces; f++ {
+			if k, err := cyl.FaceKind(f); err == nil && k == "cylinder" {
+				wall = f
+				break
+			}
+		}
+		check(wall >= 0, "the cylinder has no wall")
+		slant := line([3]float64{-10, 1, 1}, [3]float64{-10, -1, 4})
+		defer slant.Close()
+		across, err := blacksmith.NewCompositeCurve([]*blacksmith.NurbsCurve{slant}, 0)
+		must(err)
+		defer across.Close()
+		hits, err := across.Projected(cyl, []int{wall}, blacksmith.ProjectAlong, &[3]float64{1, 0, 0}, 0, 1e-6)
+		must(err)
+		check(len(hits) == 2, fmt.Sprintf("%d curves on the wall", len(hits)))
+		for _, r := range hits {
+			defer r.Curve.Close()
+			check(!r.Exact && r.Error <= 1e-6 && r.Face == wall, fmt.Sprintf("wall: exact %v error %v face %d", r.Exact, r.Error, r.Face))
+			lo, hi, err := r.Curve.Domain()
+			must(err)
+			for k := 0; k <= 10; k++ {
+				p, err := r.Curve.Point(lo + (hi-lo)*float64(k)/10)
+				must(err)
+				check(math.Abs(math.Hypot(p[0], p[1])-3) < 2e-6, fmt.Sprintf("wall: %v off radius 3", p))
+			}
+		}
+		_, err = chain.Projected(box, []int{99}, blacksmith.ProjectAlong, &[3]float64{0, 0, -1}, 0, 0)
+		check(err != nil && strings.Contains(err.Error(), "composite_curve_projected") && strings.Contains(err.Error(), "face 99 of 6"),
+			fmt.Sprintf("face 99 refused as %v", err))
+	}
+	fmt.Println("composite curves: chain, rim pipe and wire projection ok")
+}
+
+// intersectionQueries is intersection_queries: curve-curve hits and deviation, curve and ray
+// hits on a solid, a ray shot, a point inside, two surfaces meeting, and a mesh's line,
+// polyline, plane section and containment.
+func intersectionQueries() {
+	const tol = 1e-6
+	must := func(err error) {
+		if err != nil {
+			fail("intersection_queries: " + err.Error())
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			fail("intersection_queries: " + why)
+		}
+	}
+	refused := func(err error, prefix string) {
+		var be *blacksmith.BuildError
+		if err == nil || !errors.As(err, &be) || !strings.HasPrefix(err.Error(), prefix) {
+			fail(fmt.Sprintf("intersection_queries: expected a *BuildError starting %q, got %v", prefix, err))
+		}
+	}
+	near := func(a, b, within float64) bool { return math.Abs(a-b) <= within }
+	nearP := func(a, b [3]float64, within float64) bool {
+		return near(a[0], b[0], within) && near(a[1], b[1], within) && near(a[2], b[2], within)
+	}
+	length := func(points [][3]float64) float64 {
+		total := 0.0
+		for i := 1; i < len(points); i++ {
+			p, q := points[i-1], points[i]
+			total += math.Sqrt((p[0]-q[0])*(p[0]-q[0]) + (p[1]-q[1])*(p[1]-q[1]) + (p[2]-q[2])*(p[2]-q[2]))
+		}
+		return total
+	}
+	line := func(a, b [3]float64) *blacksmith.NurbsCurve {
+		c, err := blacksmith.NewNurbsCurve([][3]float64{a, b}, 1, nil, nil)
+		must(err)
+		return c
+	}
+
+	// 1: curves.
+	a := line([3]float64{0, 0, 0}, [3]float64{4, 0, 0})
+	defer a.Close()
+	b := line([3]float64{1, 0, 0}, [3]float64{3, 0, 0})
+	defer b.Close()
+	over, err := a.CurveHits(b, tol)
+	must(err)
+	check(len(over) == 1 && over[0].Overlap && near(over[0].A0, 0.25, 1e-8) && near(over[0].A1, 0.75, 1e-8) &&
+		near(over[0].B0, 0, 1e-8) && near(over[0].B1, 1, 1e-8), fmt.Sprintf("curve_hits overlap %+v", over))
+	across := line([3]float64{1, -1, 0}, [3]float64{1, 1, 0})
+	defer across.Close()
+	cross, err := a.CurveHits(across, tol)
+	must(err)
+	check(len(cross) == 1 && !cross[0].Overlap && near(cross[0].A0, 0.25, 1e-9) && near(cross[0].B0, 0.5, 1e-9) &&
+		nearP(cross[0].PointA0, [3]float64{1, 0, 0}, 1e-9), fmt.Sprintf("curve_hits cross %+v", cross))
+	above := line([3]float64{1, -1, 1}, [3]float64{1, 1, 1})
+	defer above.Close()
+	missed, err := a.CurveHits(above, tol)
+	must(err)
+	check(len(missed) == 0, fmt.Sprintf("curve_hits above: %d hits", len(missed)))
+	_, err = a.CurveHits(a, -1)
+	refused(err, "nurbs_curve_curve_hits: ")
+	unit := line([3]float64{0, 0, 0}, [3]float64{1, 0, 0})
+	defer unit.Close()
+	slant := line([3]float64{0, 1, 0}, [3]float64{1, 2, 0})
+	defer slant.Close()
+	d, err := unit.Deviation(slant, 1e-9)
+	must(err)
+	check(near(d.MaxDistance, 2, 1e-9) && near(d.MaxTA, 1, 1e-6) && near(d.MaxTB, 1, 1e-6) &&
+		near(d.MinDistance, 1, 1e-12) && near(d.MinTA, 0, 1e-9) && near(d.MinTB, 0, 1e-9), fmt.Sprintf("deviation %+v", d))
+
+	// 2: a solid.
+	cube, err := blacksmith.Cuboid(2, 2, 2)
+	must(err)
+	defer cube.Close()
+	through := line([3]float64{-3, 0.3, 0.2}, [3]float64{3, 0.3, 0.2})
+	defer through.Close()
+	hits, err := cube.CurveHits(through, tol, -1)
+	must(err)
+	check(len(hits) == 2 && hits[0].Kind == "cross" && hits[1].Kind == "cross" && near(hits[0].T0, 1.0/3, 1e-9) &&
+		near(hits[1].T0, 2.0/3, 1e-9) && nearP(hits[0].Normal, [3]float64{-1, 0, 0}, 1e-12) && hits[0].UV0 != nil,
+		fmt.Sprintf("solid curve_hits %+v", hits))
+	one, err := cube.CurveHits(through, tol, hits[0].Face)
+	must(err)
+	check(len(one) == 1, fmt.Sprintf("curve_hits on face %d: %d hits", hits[0].Face, len(one)))
+	_, err = cube.CurveHits(through, tol, 99)
+	refused(err, "solid_curve_hits: ")
+	ray, err := cube.RayHits([3]float64{0.3, 0.2, 5}, [3]float64{0, 0, -1}, tol)
+	must(err)
+	check(len(ray) == 2 && near(ray[0].T0, 4, 1e-9) && near(ray[1].T0, 6, 1e-9), fmt.Sprintf("ray_hits %+v", ray))
+	away, err := cube.RayHits([3]float64{0.3, 0.2, 5}, [3]float64{0, 0, 1}, tol)
+	must(err)
+	check(len(away) == 0, fmt.Sprintf("ray_hits away: %d hits", len(away)))
+	far, err := cube.Translate(-10, 0, 0)
+	must(err)
+	defer far.Close()
+	bounces, err := blacksmith.RayShoot([]*blacksmith.Solid{cube, far}, [3]float64{-5, 0, 0}, [3]float64{1, 0, 0}, 3, tol)
+	must(err)
+	check(len(bounces) == 3 && near(bounces[0].Point[0], -1, 1e-8) && near(bounces[1].Point[0], -9, 1e-8) &&
+		near(bounces[2].Point[0], -1, 1e-8) && bounces[0].Body == 0 && bounces[1].Body == 1 && bounces[2].Body == 0,
+		fmt.Sprintf("ray_shoot %+v", bounces))
+	_, err = blacksmith.RayShoot([]*blacksmith.Solid{cube}, [3]float64{-5, 0, 0}, [3]float64{0, 0, 0}, 10, 0)
+	refused(err, "ray_shoot: ")
+	inside, err := cube.PointInside(tol)
+	must(err)
+	where, err := cube.Contains(inside, tol)
+	must(err)
+	check(where == "inside", fmt.Sprintf("point_inside %v is %s", inside, where))
+
+	// 3: surfaces.
+	flat, err := blacksmith.NewNurbsSurface([][3]float64{{-1, -1, 0}, {1, -1, 0}, {-1, 1, 0}, {1, 1, 0}}, [2]int{2, 2}, 1, 1, nil, nil, nil)
+	must(err)
+	defer flat.Close()
+	wall, err := blacksmith.NewNurbsSurface([][3]float64{{0, -1, -1}, {0, 1, -1}, {0, -1, 1}, {0, 1, 1}}, [2]int{2, 2}, 1, 1, nil, nil, nil)
+	must(err)
+	defer wall.Close()
+	meet, err := flat.Intersect(wall, tol)
+	must(err)
+	total := 0.0
+	for _, c := range meet.Chains {
+		total += length(c.Points)
+	}
+	check(len(meet.Chains) > 0 && len(meet.Overlaps) == 0 && near(total, 2, 1e-6), fmt.Sprintf("surface intersect %v, length %v", meet, total))
+
+	// 4: a mesh.
+	mesh, err := blacksmith.NewTriangleMesh(
+		[][3]float64{{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}},
+		[][3]uint32{{0, 2, 1}, {0, 3, 2}, {4, 5, 6}, {4, 6, 7}, {0, 1, 5}, {0, 5, 4}, {1, 2, 6}, {1, 6, 5}, {2, 3, 7}, {2, 7, 6}, {3, 0, 4}, {3, 4, 7}})
+	must(err)
+	defer mesh.Close()
+	lineHits, err := mesh.LineHits([3]float64{0.25, 0.6, 5}, [3]float64{0, 0, -1}, 0, math.Inf(1))
+	must(err)
+	check(len(lineHits) == 2 && near(lineHits[0].T, 4, 1e-12) && near(lineHits[1].T, 5, 1e-12), fmt.Sprintf("line_hits %+v", lineHits))
+	poly, err := mesh.PolylineHits([][3]float64{{0.25, 0.6, 2}, {0.25, 0.6, 0.5}, {2, 0.6, 0.5}})
+	must(err)
+	check(len(poly) == 2 && near(poly[0].T, 1/1.5, 1e-12) && near(poly[1].T, 1+0.75/1.75, 1e-12), fmt.Sprintf("polyline_hits %+v", poly))
+	cut, err := mesh.PlaneSection([3]float64{0, 0, 0.5}, [3]float64{0, 0, 1})
+	must(err)
+	check(len(cut) == 1 && cut[0].Closed && near(length(cut[0].Points), 4, 1e-12), fmt.Sprintf("plane_section %+v", cut))
+	for _, s := range cut {
+		s.Curve.Close()
+	}
+	none, err := mesh.PlaneSection([3]float64{0, 0, 2}, [3]float64{0, 0, 1})
+	must(err)
+	check(len(none) == 0, fmt.Sprintf("plane_section at z=2: %d", len(none)))
+	_, err = mesh.PlaneSection([3]float64{0, 0, 0}, [3]float64{0, 0, 0})
+	refused(err, "triangle_mesh_plane_section: ")
+	for _, c := range []struct {
+		p    [3]float64
+		tol  float64
+		want string
+	}{{[3]float64{0.5, 0.4, 0.3}, 0, "inside"}, {[3]float64{1.5, 0.4, 0.3}, 0, "outside"}, {[3]float64{1, 0.4, 0.3}, 1e-9, "on"}} {
+		got, err := mesh.Contains(c.p, c.tol)
+		must(err)
+		check(got == c.want, fmt.Sprintf("mesh contains %v: %s, not %s", c.p, got, c.want))
+	}
+	fmt.Printf("intersection_queries: %d curve hits, %d face hits, %d bounces, %d chains, %d mesh hits, %d section\n",
+		len(over)+len(cross), len(hits), len(bounces), len(meet.Chains), len(lineHits)+len(poly), len(cut))
+}
+
 func nurbsCurves() {
 	must := func(err error) {
 		if err != nil {
@@ -8331,6 +9381,11 @@ func nurbsCurves() {
 	exact, err := a.Tween(b, 1, "matching", nil, true, 0.0)
 	must(err)
 	check(len(exact) == 1, "tolerance 0 gave no tween")
+	for _, method := range []string{"corresponded", "rigid"} {
+		searched, err := a.Tween(b, 3, method, &twenty, true, 0)
+		must(err)
+		check(len(searched) == 3, fmt.Sprintf("%d %s tweens", len(searched), method))
+	}
 	quad := curve([][3]float64{{0, 1, 5}, {5, 4, 5}, {10, 1, 5}}, 2, nil, nil)
 	defer quad.Close()
 	_, err = a.Tween(quad, 2, "plain", nil, true, 0)
@@ -8350,7 +9405,7 @@ func nurbsCurves() {
 	_, err = a.Tween(b, 2, "matching", &ten, true, 0)
 	refused(err, "nurbs_curve_tween: samples is read only by sampling")
 	_, err = a.Tween(b, 2, "loft", nil, true, 0)
-	refused(err, "nurbs_curve_tween: method must be one of plain, matching, sampling, not 'loft'")
+	refused(err, "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'")
 	oneSample := 1
 	_, err = a.Tween(b, 2, "sampling", &oneSample, true, 0)
 	refused(err, "nurbs_curve_tween: sampling needs at least")
@@ -8376,7 +9431,7 @@ func nurbsCurves() {
 	cyl, err := blacksmith.Cylinder(2.5, 4)
 	must(err)
 	defer cyl.Close()
-	cylEdges, err := cyl.Edges()
+	cylEdges, err := cyl.EdgeRows()
 	must(err)
 	var rims []*blacksmith.NurbsCurve
 	for _, e := range cylEdges {
@@ -8608,7 +9663,7 @@ func nurbsCurves() {
 		top, err := cube.OffsetFace(1, 1, 1e-6)
 		must(err)
 		defer top.Close()
-		faces, err := top.Faces()
+		faces, err := top.FaceCount()
 		must(err)
 		m, err := top.Mass(0)
 		must(err)
@@ -8622,6 +9677,75 @@ func nurbsCurves() {
 		refused(err, "solid_offset_face: ")
 	}
 
+	// 5d2: rail_revolve scales a tube round an elliptic rail; a box spins to a rectangle exactly.
+	{
+		circle := func(c, x, y [3]float64, r float64) *blacksmith.NurbsCurve {
+			h := math.Sqrt(0.5)
+			rows := [9][3]float64{{1, 0, 1}, {1, 1, h}, {0, 1, 1}, {-1, 1, h}, {-1, 0, 1}, {-1, -1, h}, {0, -1, 1}, {1, -1, h}, {1, 0, 1}}
+			var points [][3]float64
+			var weights []float64
+			for _, row := range rows {
+				var p [3]float64
+				for k := 0; k < 3; k++ {
+					p[k] = c[k] + r*(row[0]*x[k]+row[1]*y[k])
+				}
+				points = append(points, p)
+				weights = append(weights, row[2])
+			}
+			return curve(points, 2, weights, []float64{0, 0, 0, 0.25, 0.25, 0.5, 0.5, 0.75, 0.75, 1, 1, 1})
+		}
+		zAxis := [6]float64{0, 0, 0, 0, 0, 1}
+		tube := circle([3]float64{3, 0, 0}, [3]float64{1, 0, 0}, [3]float64{0, 0, 1}, 1)
+		defer tube.Close()
+		rail := circle([3]float64{}, [3]float64{1, 0, 0}, [3]float64{0, 1, 0}, 6)
+		defer rail.Close()
+		surface, err := blacksmith.NurbsSurfaceRailRevolve(tube, rail, zAxis, false)
+		must(err)
+		check(surface.FitError == nil, "rail_revolve: an exact surface carries a fit error")
+		surface.Close()
+		sheet, err := blacksmith.RailRevolve(tube, rail, zAxis, false, false)
+		must(err)
+		defer sheet.Close()
+		body, err := blacksmith.RailRevolve(tube, rail, zAxis, false, true)
+		must(err)
+		defer body.Close()
+		// The torus 3 / 1 scaled 1.5 across the axis: 1.5^2 of 2 pi^2 R r^2.
+		want := 2 * math.Pi * math.Pi * 3 * 2.25
+		m, err := body.Mass(0)
+		must(err)
+		check(math.Abs(m.Volume-want) <= 1e-6*want, fmt.Sprintf("rail_revolve: the body's volume %v", m.Volume))
+		faces, err := sheet.FaceCount()
+		must(err)
+		check(faces == 1, fmt.Sprintf("rail_revolve: the sheet has %d faces", faces))
+		open := curve([][3]float64{{4, 0, -1}, {4, 0, 1}}, 1, nil, nil)
+		defer open.Close()
+		_, err = blacksmith.RailRevolve(open, rail, zAxis, false, true)
+		refused(err, "rail_revolve: a solid wants a closed profile")
+		_, err = blacksmith.NurbsSurfaceRailRevolve(tube, rail, [6]float64{}, false)
+		refused(err, "nurbs_surface_rail_revolve: ")
+
+		cube, err := blacksmith.Cuboid(1, 1, 1)
+		must(err)
+		defer cube.Close()
+		box, err := cube.Translate(1.5, 0, 0.5)
+		must(err)
+		defer box.Close()
+		spun, err := blacksmith.SpunProfileOf([]*blacksmith.Solid{box}, zAxis, [3]float64{1, 0, 0}, 0)
+		must(err)
+		check(len(spun.Profiles) == 1 && spun.Fitted == 0 && spun.Deviation == 0,
+			fmt.Sprintf("spun_profile: %d profiles, %d fitted, deviation %v", len(spun.Profiles), spun.Fitted, spun.Deviation))
+		props, err := spun.Profiles[0].AreaProperties(0)
+		must(err)
+		check(math.Abs(props.Area-(math.Sqrt(4.25)-1)) <= 1e-10, fmt.Sprintf("spun_profile: the rectangle's area %v", props.Area))
+		for _, p := range spun.Profiles {
+			p.Close()
+		}
+		_, err = blacksmith.SpunProfileOf([]*blacksmith.Solid{box}, zAxis, [3]float64{0, 0, 3}, 0)
+		refused(err, "spun_profile: the direction runs along the axis")
+		_, err = blacksmith.SpunProfileOf(nil, zAxis, [3]float64{1, 0, 0}, 0)
+		refused(err, "spun_profile: no solids")
+	}
+
 	// 5e: face split: a box's top split by a line across it, on its face and on every face it
 	// lies on; a sphere along its silhouette.
 	{
@@ -8633,7 +9757,7 @@ func nurbsCurves() {
 		for _, faces := range [][]int{nil, {1}, {-1}} {
 			split, err := cube.SplitFaces([]*blacksmith.NurbsCurve{across}, faces, 0)
 			must(err)
-			n, err := split.Faces()
+			n, err := split.FaceCount()
 			must(err)
 			m, err := split.Mass(0)
 			must(err)
@@ -8661,7 +9785,7 @@ func nurbsCurves() {
 		halves, err := ball.SplitAlongSilhouette([3]float64{0, 0, 1}, 0)
 		must(err)
 		defer halves.Close()
-		n, err := halves.Faces()
+		n, err := halves.FaceCount()
 		must(err)
 		m, err := halves.Mass(0)
 		must(err)
@@ -8681,7 +9805,7 @@ func nurbsCurves() {
 			return p
 		}
 		faces := func(s *blacksmith.Solid) int {
-			n, err := s.Faces()
+			n, err := s.FaceCount()
 			must(err)
 			return n
 		}
@@ -8768,7 +9892,7 @@ func nurbsCurves() {
 			s.Close()
 		}
 
-		edges, err := cube.Edges()
+		edges, err := cube.EdgeRows()
 		must(err)
 		edge := -1
 		for _, e := range edges {
@@ -8886,6 +10010,623 @@ func nurbsCurves() {
 		refused(err, "nurbs_surface_merge: ")
 		_, err = left.Tween(far, 0)
 		refused(err, "nurbs_surface_tween: ")
+	}
+
+	// 5g: shape healing: faces divided, small solids healed away, sub-shapes reshaped; paint
+	// follows the face each piece comes from.
+	{
+		red := [3]float64{1, 0, 0}
+		faces := func(s *blacksmith.Solid) int {
+			n, err := s.FaceCount()
+			must(err)
+			return n
+		}
+		mass := func(s *blacksmith.Solid) blacksmith.Mass {
+			m, err := s.Mass(0)
+			must(err)
+			return m
+		}
+		const r, ht = 2.0, 5.0
+		can, err := blacksmith.Cylinder(r, ht)
+		must(err)
+		defer can.Close()
+		wall := -1
+		for f := 0; f < faces(can); f++ {
+			p, err := can.FaceInnerPoint(f)
+			must(err)
+			if math.Abs(math.Hypot(p.Point[0], p.Point[1])-r) < 1e-9 && p.Point[2] > 0 && p.Point[2] < ht {
+				wall = f
+			}
+		}
+		painted, err := can.ColouredFace(wall, 1, 0, 0)
+		must(err)
+		defer painted.Close()
+		want := math.Pi * r * r * ht
+		quarters, err := painted.DivideFaces(blacksmith.DivideClosed, 4, 0)
+		must(err)
+		defer quarters.Close()
+		qm := mass(quarters)
+		check(faces(quarters) == faces(can)+3 && qm.Closed && math.Abs(qm.Volume-want) <= 1e-9*want,
+			fmt.Sprintf("divide_faces closed: %d faces, closed %v, volume %v", faces(quarters), qm.Closed, qm.Volume))
+		reds := 0
+		for f := 0; f < faces(quarters); f++ {
+			c, _, err := quarters.FaceColour(f)
+			must(err)
+			if c == red {
+				reds++
+			}
+		}
+		check(reds == 4, fmt.Sprintf("divide_faces closed: %d red pieces", reds))
+		halves, err := painted.DivideFaces(blacksmith.DivideClosed, 0, 0)
+		must(err)
+		defer halves.Close()
+		check(faces(halves) == faces(can)+1, fmt.Sprintf("divide_faces closed: %d faces, not halves", faces(halves)))
+		sixths, err := can.DivideFaces(blacksmith.DivideAngle, math.Pi/3, 0)
+		must(err)
+		defer sixths.Close()
+		check(faces(sixths) == faces(can)+5, fmt.Sprintf("divide_faces angle: %d faces, not sixths", faces(sixths)))
+		cube, err := blacksmith.Cuboid(10, 10, 10)
+		must(err)
+		defer cube.Close()
+		areas, err := cube.DivideFaces(blacksmith.DivideArea, 50, 0)
+		must(err)
+		defer areas.Close()
+		check(faces(areas) == 12 && math.Abs(mass(areas).Volume-1000) <= 1e-6, fmt.Sprintf("divide_faces area: %d faces", faces(areas)))
+		same, err := cube.DivideFaces(blacksmith.DivideContinuity, 0, 0)
+		must(err)
+		defer same.Close()
+		check(faces(same) == 6, fmt.Sprintf("divide_faces continuity: a box divided into %d faces", faces(same)))
+
+		unit, err := blacksmith.Cuboid(1, 1, 1)
+		must(err)
+		defer unit.Close()
+		crumb, err := unit.Translate(20, 0, 0)
+		must(err)
+		defer crumb.Close()
+		two, err := cube.Join(crumb, 0.05)
+		must(err)
+		defer two.Close()
+		lumps, err := two.Lumps()
+		must(err)
+		check(len(lumps) == 2, fmt.Sprintf("heal_small_solids: %d solids, not the box and the crumb", len(lumps)))
+		for _, l := range lumps {
+			l.Close()
+		}
+		gone, err := two.HealSmallSolids(2, 0, blacksmith.SmallSolidsRemove, 0)
+		must(err)
+		defer gone.Solid.Close()
+		check(gone.Removed == 1 && gone.Merged == 0 && gone.Kept == 0 && faces(gone.Solid) == 6 && math.Abs(mass(gone.Solid).Volume-1000) <= 1e-6,
+			fmt.Sprintf("heal_small_solids remove: counts %d %d %d, %d faces", gone.Removed, gone.Merged, gone.Kept, faces(gone.Solid)))
+		kept, err := two.HealSmallSolids(0, 0.5, blacksmith.SmallSolidsMerge, 0)
+		must(err)
+		defer kept.Solid.Close()
+		check(kept.Removed == 0 && kept.Merged == 0 && kept.Kept == 1 && faces(kept.Solid) == 12,
+			fmt.Sprintf("heal_small_solids merge: counts %d %d %d, %d faces", kept.Removed, kept.Merged, kept.Kept, faces(kept.Solid)))
+		either, err := two.HealSmallSolids(2, 0, blacksmith.SmallSolidsMergeElseRemove, 0)
+		must(err)
+		defer either.Solid.Close()
+		check(either.Removed == 1 && faces(either.Solid) == 6, fmt.Sprintf("heal_small_solids merge_else_remove: %d removed", either.Removed))
+
+		open, err := cube.Reshape(blacksmith.Reshape{RemoveFaces: []int{1}}, 0)
+		must(err)
+		defer open.Close()
+		check(faces(open) == 5 && !mass(open).Closed, fmt.Sprintf("reshape remove: %d faces", faces(open)))
+		other, err := blacksmith.Cuboid(10, 10, 10)
+		must(err)
+		defer other.Close()
+		redOther, err := other.Coloured(1, 0, 0)
+		must(err)
+		defer redOther.Close()
+		lid, err := redOther.FaceSheet(1)
+		must(err)
+		defer lid.Close()
+		closed, err := cube.Reshape(blacksmith.Reshape{ReplaceFaces: []blacksmith.ReshapeFace{{Face: 1, Sheet: lid}}}, 0)
+		must(err)
+		defer closed.Close()
+		cm := mass(closed)
+		check(faces(closed) == 6 && cm.Closed && math.Abs(cm.Volume-1000) <= 1e-6,
+			fmt.Sprintf("reshape replace: %d faces, closed %v, volume %v", faces(closed), cm.Closed, cm.Volume))
+
+		edgeLine := curve([][3]float64{{-5, -5, 5}, {5, -5, 5}}, 1, nil, nil)
+		defer edgeLine.Close()
+		_, err = cube.DivideFaces(blacksmith.DivideClosed, 1, 0)
+		refused(err, "divide_faces: ")
+		_, err = cube.DivideFaces(blacksmith.DivideClosed, 65, 0)
+		refused(err, "divide_faces: ")
+		_, err = cube.DivideFaces(blacksmith.DivideArea, -1, 0)
+		refused(err, "divide_faces: ")
+		_, err = cube.HealSmallSolids(0, 0, blacksmith.SmallSolidsRemove, 0)
+		refused(err, "heal_small_solids: ")
+		_, err = two.HealSmallSolids(1e6, 0, blacksmith.SmallSolidsRemove, 0)
+		refused(err, "heal_small_solids: ")
+		for _, edits := range []blacksmith.Reshape{
+			{},
+			{RemoveFaces: []int{1, 1}},
+			{RemoveFaces: []int{99}},
+			{RemoveEdges: []int{999}},
+			{ReplaceEdges: []blacksmith.ReshapeEdge{{Edge: 999, Curve: edgeLine}}},
+			{RemoveVertices: []int{999}},
+			{ReplaceVertices: []blacksmith.ReshapeVertex{{Vertex: 999, Point: [3]float64{0, 0, 0}}}},
+		} {
+			_, err = cube.Reshape(edits, 0)
+			refused(err, "reshape: ")
+		}
+	}
+
+	// 5g: replace faces: the 10-cube's top replaced by a 2-cube's top raised to z = 8 is a
+	// 10 x 10 x 13 box, the new face last in the replaced face's paint; extend faces to connect
+	// and replace faces name their refusals.
+	{
+		plain, err := blacksmith.Cuboid(10, 10, 10)
+		must(err)
+		defer plain.Close()
+		blue, err := plain.Coloured(0, 0, 1)
+		must(err)
+		defer blue.Close()
+		redTop, err := blue.ColouredFace(1, 1, 0, 0)
+		must(err)
+		defer redTop.Close()
+		small, err := blacksmith.Cuboid(2, 2, 2)
+		must(err)
+		defer small.Close()
+		block, err := small.Translate(0, 0, 7)
+		must(err)
+		defer block.Close()
+		raised, err := redTop.ReplaceFaces([]int{1}, block, 1, 0)
+		must(err)
+		defer raised.Close()
+		n, err := raised.FaceCount()
+		must(err)
+		m, err := raised.Mass(0)
+		must(err)
+		check(n == 6 && m.Closed && math.Abs(m.Volume-1300) <= 1e-6*1300,
+			fmt.Sprintf("replace_faces: %d faces, closed %v, volume %v", n, m.Closed, m.Volume))
+		c, _, err := raised.FaceColour(5)
+		must(err)
+		check(c == [3]float64{1, 0, 0}, fmt.Sprintf("replace_faces: the new face is %v, not red", c))
+		_, err = plain.ReplaceFaces(nil, block, 1, 0)
+		refused(err, "replace_faces: ")
+		_, err = plain.ReplaceFaces([]int{99}, block, 1, 0)
+		refused(err, "replace_faces: ")
+		_, err = plain.ReplaceFaces([]int{1}, block, 99, 0)
+		refused(err, "replace_faces: ")
+		_, err = plain.ExtendFacesToConnect(0, 0, 0)
+		refused(err, "extend_faces_to_connect: ")
+		_, err = plain.ExtendFacesToConnect(0, 99, 0)
+		refused(err, "extend_faces_to_connect: ")
+	}
+
+	// 5h: dome, fill pattern, hole series, half-space, point cloud and edge deviations.
+	{
+		mass := func(s *blacksmith.Solid) float64 {
+			m, err := s.Mass(0)
+			must(err)
+			return m.Volume
+		}
+		nearRel := func(got, want, rel float64, what string) {
+			check(math.Abs(got-want) <= rel*math.Abs(want), fmt.Sprintf("%s: %v, not %v", what, got, want))
+		}
+		top := func(s *blacksmith.Solid) int {
+			n, err := s.FaceCount()
+			must(err)
+			best, z := -1, math.Inf(-1)
+			for f := 0; f < n; f++ {
+				p, err := s.FaceInnerPoint(f)
+				must(err)
+				if p.Point[2] > z {
+					best, z = f, p.Point[2]
+				}
+			}
+			return best
+		}
+		puck, err := blacksmith.Cylinder(10, 5)
+		must(err)
+		defer puck.Close()
+		rho := (100.0 + 16) / 8
+		capVol := math.Pi * 16 * (3*rho - 4) / 3
+		domed, err := puck.Dome(top(puck), 4, blacksmith.DomeSpherical, false, 1e-3)
+		must(err)
+		defer domed.Close()
+		nearRel(mass(domed), math.Pi*500+capVol, 1e-6, "dome spherical")
+		dish, err := puck.Dome(top(puck), 3, blacksmith.DomeElliptical, true, 1e-3)
+		must(err)
+		defer dish.Close()
+		nearRel(mass(dish), math.Pi*500-2.0/3*math.Pi*300, 1e-6, "dome elliptical inward")
+		_, err = puck.Dome(top(puck), 4, blacksmith.DomeShape(7), false, 0)
+		refused(err, "dome: ")
+
+		plate, err := blacksmith.Cuboid(40, 20, 5)
+		must(err)
+		defer plate.Close()
+		rod, err := blacksmith.Cylinder(2, 10)
+		must(err)
+		defer rod.Close()
+		peg, err := rod.Translate(-15, -5, -5)
+		must(err)
+		defer peg.Close()
+		filled, r, err := plate.FillPattern(top(plate), peg, blacksmith.FeatureCut, 10,
+			blacksmith.FillOptions{Margin: 1, Origin: &[3]float64{-15, -5, 2.5}, Tolerance: 1e-3})
+		must(err)
+		defer filled.Close()
+		check(r.Instances == 8 && r.Skipped == 0 && r.Booleans >= 1 && r.Missed == 0, fmt.Sprintf("fill_pattern: report %+v", r))
+		nearRel(mass(filled), 4000-8*math.Pi*4*5, 1e-6, "fill_pattern")
+
+		slab := func(z float64) *blacksmith.Solid {
+			b, err := blacksmith.Cuboid(20, 20, 5)
+			must(err)
+			defer b.Close()
+			t, err := b.Translate(0, 0, z)
+			must(err)
+			return t
+		}
+		cube4, err := blacksmith.Cuboid(4, 4, 4)
+		must(err)
+		defer cube4.Close()
+		aside, err := cube4.Translate(40, 0, 0)
+		must(err)
+		defer aside.Close()
+		s1, s2, s3 := slab(2.5), slab(12.5), slab(7.5)
+		defer s1.Close()
+		defer s2.Close()
+		defer s3.Close()
+		depth, flat := 3.0, math.Pi
+		res, err := blacksmith.HoleSeries([]*blacksmith.Solid{s1, aside, s2, s3}, [3]float64{0, 0, 15}, [3]float64{0, 0, -1}, 6, 6, 4,
+			blacksmith.HoleSeriesOptions{EndDepth: &depth, TipAngle: &flat, Tolerance: 1e-3})
+		must(err)
+		for _, b := range res.Bodies {
+			defer b.Close()
+		}
+		want := []blacksmith.SeriesRole{blacksmith.SeriesEnd, blacksmith.SeriesMissed, blacksmith.SeriesStart, blacksmith.SeriesMiddle}
+		check(len(res.Roles) == 4 && fmt.Sprint(res.Roles) == fmt.Sprint(want), fmt.Sprintf("hole_series: roles %v", res.Roles))
+		check(math.IsNaN(res.Entries[1]) && math.Abs(res.Entries[0]-10) < 1e-9, fmt.Sprintf("hole_series: entries %v", res.Entries))
+		nearRel(mass(res.Bodies[0]), 2000-math.Pi*4*3, 1e-6, "hole_series end")
+		nearRel(mass(res.Bodies[3]), 2000-math.Pi*9*5, 1e-6, "hole_series middle")
+		_, err = blacksmith.HoleSeries([]*blacksmith.Solid{s1, aside}, [3]float64{0, 0, 15}, [3]float64{0, 0, -1}, 6, 6, 4,
+			blacksmith.HoleSeriesOptions{})
+		refused(err, "hole_series: ")
+		check(strings.Contains(err.Error(), "enters 1 of the 2 bodies"), err.Error())
+
+		reach, err := blacksmith.Cuboid(10, 10, 10)
+		must(err)
+		defer reach.Close()
+		small, err := blacksmith.Cuboid(2, 2, 2)
+		must(err)
+		defer small.Close()
+		above, err := small.HalfSpace(top(small), [3]float64{0, 0, 5}, reach, 1e-3)
+		must(err)
+		defer above.Close()
+		below, err := reach.Cut(above, 1e-3)
+		must(err)
+		defer below.Close()
+		nearRel(mass(below), 600, 1e-9, "half_space cut")
+		_, err = small.HalfSpace(top(small), [3]float64{7, 7, 1}, reach, 0)
+		refused(err, "half_space: ")
+		check(strings.Contains(err.Error(), "names no side"), err.Error())
+
+		cloud, err := small.PointCloud(600, 0, 7, 1e-5)
+		must(err)
+		again, err := small.PointCloud(600, 0, 7, 1e-5)
+		must(err)
+		check(len(cloud) == 600 && fmt.Sprint(cloud) == fmt.Sprint(again), fmt.Sprintf("point_cloud: %d points, not repeatable", len(cloud)))
+		faces, err := small.FaceCount()
+		must(err)
+		for _, c := range cloud {
+			m := math.Max(math.Abs(c.Point[0]), math.Max(math.Abs(c.Point[1]), math.Abs(c.Point[2])))
+			dot := c.Point[0]*c.Normal[0] + c.Point[1]*c.Normal[1] + c.Point[2]*c.Normal[2]
+			check(math.Abs(m-1) < 1e-12 && math.Abs(dot-1) < 1e-12 && c.Face >= 0 && c.Face < faces, fmt.Sprintf("point_cloud: %+v", c))
+		}
+		dense, err := small.PointCloud(0, 10, 1, 1e-5)
+		must(err)
+		check(len(dense) == 240, fmt.Sprintf("point_cloud density: %d points", len(dense)))
+		_, err = small.PointCloud(10, 1, 0, 0)
+		refused(err, "point_cloud: give a count or a density")
+		rows, err := small.EdgeDeviations()
+		must(err)
+		check(len(rows) == 24, fmt.Sprintf("edge_deviations: %d rows", len(rows)))
+		for _, row := range rows {
+			check(row.Deviation < 1e-9, fmt.Sprintf("edge_deviations: %+v", row))
+		}
+	}
+
+	// 5i: mid_surface: a tray's mid-surface, a prism's middle path, an unstitched cube's
+	// contiguous edges.
+	{
+		extreme := func(s *blacksmith.Solid, sign float64) int {
+			n, err := s.FaceCount()
+			must(err)
+			best, z := -1, math.Inf(-1)
+			for f := 0; f < n; f++ {
+				p, err := s.FaceInnerPoint(f)
+				must(err)
+				if sign*p.Point[2] > z {
+					best, z = f, sign*p.Point[2]
+				}
+			}
+			return best
+		}
+		block, err := blacksmith.Cuboid(100, 60, 40)
+		must(err)
+		defer block.Close()
+		tray, err := block.Shell(2, []int{extreme(block, 1)}, 1e-3)
+		must(err)
+		defer tray.Close()
+		m, err := tray.MidSurface(0, 1e-3)
+		must(err)
+		defer m.Sheet.Close()
+		check(len(m.Patches) == 5 && len(m.Unmatched) == 0, fmt.Sprintf("mid_surface: %d patches, unmatched %v", len(m.Patches), m.Unmatched))
+		area := 0.0
+		for _, p := range m.Patches {
+			check(math.Abs(p.Thickness-2) <= 1e-9, fmt.Sprintf("mid_surface: %+v", p))
+			area += p.Area
+		}
+		wantArea := 98.0*58 + 2*(98+58)*39
+		check(math.Abs(area-wantArea) <= 1e-9*wantArea, fmt.Sprintf("mid_surface: area %v, not %v", area, wantArea))
+		sheetFaces, err := m.Sheet.FaceCount()
+		must(err)
+		check(sheetFaces == 5, fmt.Sprintf("mid_surface: sheet has %d faces", sheetFaces))
+		cube10, err := blacksmith.Cuboid(10, 10, 10)
+		must(err)
+		defer cube10.Close()
+		_, err = cube10.MidSurface(2, 0)
+		refused(err, "mid_surface: ")
+
+		prism, err := blacksmith.Cuboid(10, 6, 80)
+		must(err)
+		defer prism.Close()
+		bottom, topFace := extreme(prism, -1), extreme(prism, 1)
+		spine, err := prism.MiddlePath(bottom, topFace, 1e-3)
+		must(err)
+		defer spine.Close()
+		lo, hi, err := spine.Domain()
+		must(err)
+		for _, end := range []struct {
+			t    float64
+			want [3]float64
+		}{{lo, [3]float64{0, 0, -40}}, {hi, [3]float64{0, 0, 40}}} {
+			p, err := spine.Point(end.t)
+			must(err)
+			for k := 0; k < 3; k++ {
+				check(math.Abs(p[k]-end.want[k]) <= 1e-9, fmt.Sprintf("middle_path: end %v, not %v", p, end.want))
+			}
+		}
+		check(spine.FitError != nil && *spine.FitError < 1e-9, fmt.Sprintf("middle_path: fit error %v", spine.FitError))
+		_, err = prism.MiddlePath(bottom, bottom, 0)
+		refused(err, "middle_path: ")
+
+		cube2, err := blacksmith.Cuboid(2, 2, 2)
+		must(err)
+		defer cube2.Close()
+		faces, err := cube2.Unstitch(nil, false)
+		must(err)
+		for _, f := range faces {
+			defer f.Close()
+		}
+		pairs, err := blacksmith.ContiguousEdges(faces, 1e-6)
+		must(err)
+		check(len(pairs) == 12, fmt.Sprintf("contiguous_edges: %d pairs", len(pairs)))
+		for _, p := range pairs {
+			check(p.Full && p.Gap < 1e-12 && math.Abs(p.Overlap-2) < 1e-9, fmt.Sprintf("contiguous_edges: %+v", p))
+		}
+		none, err := blacksmith.ContiguousEdges([]*blacksmith.Solid{cube2}, 1e-6)
+		must(err)
+		check(len(none) == 0, fmt.Sprintf("contiguous_edges: %d pairs on a closed cube", len(none)))
+	}
+
+	// 5i: planar constructions -- 2D spline through and fit, medial axis, draft sheet, evolved -- at
+	// parity with Python's test_profile_through_and_fit, test_profile_medial_axis and
+	// test_draft_sheet_and_evolved.
+	{
+		nearRel := func(got, want, rel float64, what string) {
+			check(math.Abs(got-want) <= rel*math.Abs(want), fmt.Sprintf("%s: %v, not %v", what, got, want))
+		}
+		massOf := func(s *blacksmith.Solid) blacksmith.Mass {
+			m, err := s.Mass(0)
+			must(err)
+			return m
+		}
+		through, err := blacksmith.Through([][2]float64{{0, 0}, {1, 2}, {3, 3}, {5, 1}, {6, 4}}, 3, false, &[2]float64{1, 0}, &[2]float64{0, 1})
+		must(err)
+		defer through.Close()
+		at, err := through.PointAtLength(0, 0)
+		must(err)
+		check(math.Abs(at.Point[0]) <= 1e-12 && math.Abs(at.Point[1]) <= 1e-12, fmt.Sprintf("profile_through: starts at %v", at.Point))
+		ringThrough, err := blacksmith.Through([][2]float64{{0, 0}, {4, 0}, {4, 3}, {0, 3}}, 3, true, nil, nil)
+		must(err)
+		defer ringThrough.Close()
+		ap, err := ringThrough.AreaProperties(0)
+		must(err)
+		check(ap.Area > 10, fmt.Sprintf("profile_through closed: area %v", ap.Area))
+		_, err = blacksmith.Through([][2]float64{{0, 0}, {4, 0}, {4, 3}}, 3, true, &[2]float64{1, 0}, nil)
+		refused(err, "profile_through: ")
+		wave := make([][2]float64, 61)
+		for i := range wave {
+			x := float64(i) * 0.1
+			wave[i] = [2]float64{x, math.Sin(x) + 0.002*math.Sin(float64(i)*1.7)}
+		}
+		fitted, fitError, err := blacksmith.Fit(wave, 3, 0.01)
+		must(err)
+		defer fitted.Close()
+		check(fitError > 0 && fitError <= 0.01, fmt.Sprintf("profile_fit: error %v", fitError))
+		_, _, err = blacksmith.Fit(wave, 3, 0)
+		refused(err, "profile_fit: ")
+
+		mrect, err := blacksmith.Rect(10, 4)
+		must(err)
+		defer mrect.Close()
+		axis, err := mrect.MedialAxis(1e-4)
+		must(err)
+		check(len(axis) == 5, fmt.Sprintf("medial_axis: %d branches", len(axis)))
+		type end struct {
+			at [2]float64
+			r  float64
+		}
+		var ends []end
+		for _, b := range axis {
+			defer b.Curve.Close()
+			last := len(b.Points) - 1
+			ends = append(ends, end{b.Points[0], b.Radii[0]}, end{b.Points[last], b.Radii[last]})
+			check(b.Error <= 1e-4 && !b.Closed, fmt.Sprintf("medial_axis: branch error %v, closed %v", b.Error, b.Closed))
+		}
+		hasEnd := func(at [2]float64, r float64) bool {
+			for _, e := range ends {
+				if math.Abs(e.at[0]-at[0]) < 1e-9 && math.Abs(e.at[1]-at[1]) < 1e-9 && math.Abs(e.r-r) < 1e-9 {
+					return true
+				}
+			}
+			return false
+		}
+		check(hasEnd([2]float64{-3, 0}, 2) && hasEnd([2]float64{3, 0}, 2), "medial_axis: no junction at (+-3, 0) of radius 2")
+		for _, corner := range [][2]float64{{-5, -2}, {5, -2}, {5, 2}, {-5, 2}} {
+			check(hasEnd(corner, 0), fmt.Sprintf("medial_axis: no end at corner %v", corner))
+		}
+		outer, err := blacksmith.Circle(10)
+		must(err)
+		defer outer.Close()
+		inner, err := blacksmith.Circle(4)
+		must(err)
+		defer inner.Close()
+		annulus, err := blacksmith.FromLoops([]*blacksmith.Profile{outer, inner})
+		must(err)
+		defer annulus.Close()
+		ringAxis, err := annulus.MedialAxis(1e-4)
+		must(err)
+		for _, b := range ringAxis {
+			defer b.Curve.Close()
+		}
+		check(len(ringAxis) == 1 && ringAxis[0].Closed, fmt.Sprintf("medial_axis ring: %d branches", len(ringAxis)))
+		for k, q := range ringAxis[0].Points {
+			check(math.Abs(math.Hypot(q[0], q[1])-7) < 1e-9 && math.Abs(ringAxis[0].Radii[k]-3) < 1e-9,
+				fmt.Sprintf("medial_axis ring: point %v radius %v", q, ringAxis[0].Radii[k]))
+		}
+
+		sq, err := blacksmith.Rect(10, 10)
+		must(err)
+		defer sq.Close()
+		a := 10 * math.Pi / 180
+		xy := blacksmith.FrameXY([3]float64{})
+		dsheet, err := blacksmith.DraftSheet(sq, xy, a, 5, nil, 0)
+		must(err)
+		defer dsheet.Close()
+		topW := 10 + 10*math.Tan(a)
+		nearRel(massOf(dsheet).Area, 4*0.5*(10+topW)*5/math.Cos(a), 1e-6, "draft_sheet: area")
+		slab0, err := blacksmith.Cuboid(100, 100, 1)
+		must(err)
+		defer slab0.Close()
+		slab, err := slab0.Translate(0, 0, 3.5)
+		must(err)
+		defer slab.Close()
+		stopped, err := blacksmith.DraftSheet(sq, xy, a, 1, slab, 0)
+		must(err)
+		defer stopped.Close()
+		nearRel(massOf(stopped).Area, 4*0.5*(10+10+6*math.Tan(a))*3/math.Cos(a), 1e-4, "draft_sheet stopped: area")
+		side := func(points [][2]float64) *blacksmith.Profile {
+			pr, err := blacksmith.Polyline(points, true)
+			must(err)
+			return pr
+		}
+		frameSide := side([][2]float64{{0, 0}, {1, 0}, {1, 2}, {0, 2}})
+		defer frameSide.Close()
+		chamferSide := side([][2]float64{{0, 0}, {1, 0}, {0, 1}})
+		defer chamferSide.Close()
+		roundSide := side([][2]float64{{1, 0}, {2, 0}, {2, 3}, {1, 3}})
+		defer roundSide.Close()
+		framed, err := blacksmith.Evolved(sq, xy, frameSide, true, blacksmith.EvolvedSharp, 0)
+		must(err)
+		defer framed.Close()
+		nearRel(massOf(framed).Volume, 88, 1e-6, "evolved: volume")
+		chamfered, err := blacksmith.Evolved(sq, xy, chamferSide, true, blacksmith.EvolvedSharp, 0)
+		must(err)
+		defer chamfered.Close()
+		nearRel(massOf(chamfered).Volume, 20+4.0/3, 1e-6, "evolved chamfer: volume")
+		evRounded, err := blacksmith.Evolved(sq, xy, roundSide, true, blacksmith.EvolvedRound, 0)
+		must(err)
+		defer evRounded.Close()
+		nearRel(massOf(evRounded).Volume, (40+3*math.Pi)*3, 1e-4, "evolved round: volume")
+		_, err = blacksmith.Evolved(sq, xy, chamferSide, true, blacksmith.EvolvedRound, 0)
+		refused(err, "evolved: round joins")
+		fmt.Printf("planar constructions: through, fit (error %.3g), medial axis (%d branches), draft sheet, evolved\n", fitError, len(axis))
+	}
+
+	// 5j: feature_extents -- extrude, revolve and sweep features ending up to next, on a face, at a
+	// vertex and on a plane, thin walls, a refusal -- at parity with Python's test_feature_extents.
+	{
+		nearRel := func(got, want, rel float64, what string) {
+			check(math.Abs(got-want) <= rel*math.Abs(want), fmt.Sprintf("%s: %v, not %v", what, got, want))
+		}
+		volume := func(s *blacksmith.Solid) float64 {
+			m, err := s.Mass(0)
+			must(err)
+			return m.Volume
+		}
+		xy := blacksmith.FrameXY([3]float64{})
+		rect, err := blacksmith.Rect(10, 10)
+		must(err)
+		defer rect.Close()
+		// A plate z in [0, 10]: a 10 x 10 pocket cut down from its top up to next goes through it.
+		slab, err := blacksmith.Cuboid(40, 40, 10)
+		must(err)
+		defer slab.Close()
+		plate, err := slab.Translate(0, 0, 5)
+		must(err)
+		defer plate.Close()
+		down := blacksmith.Frame{0, 0, 10, 1, 0, 0, 0, -1, 0, 0, 0, -1}
+		cut, err := blacksmith.ExtrudeFeature(rect, down,
+			blacksmith.FeatureSpec{Side1: blacksmith.FeatureBoundToNext(), Operation: blacksmith.FeatureCutBody}, plate, nil, 1e-3)
+		must(err)
+		defer cut.Close()
+		nearRel(volume(cut), 16000-1000, 1e-9, "feature_extents: cut up to next")
+		// Thin mid-plane walls, 1 in and 2 out, 3 each side of the sketch.
+		spec := blacksmith.FeatureSymmetric(6, blacksmith.FeatureNewBody)
+		spec.ThinInside, spec.ThinOutside = 1, 2
+		thin, err := blacksmith.ExtrudeFeature(rect, xy, spec, nil, nil, 0)
+		must(err)
+		defer thin.Close()
+		nearRel(volume(thin), (196-64)*6, 1e-9, "feature_extents: thin symmetric")
+		// Up to the underside of a lid z in [12, 20], 2 short of it.
+		lidBox, err := blacksmith.Cuboid(60, 60, 8)
+		must(err)
+		defer lidBox.Close()
+		lid, err := lidBox.Translate(0, 0, 16)
+		must(err)
+		defer lid.Close()
+		n, err := lid.FaceCount()
+		must(err)
+		under, low := -1, math.Inf(1)
+		for f := 0; f < n; f++ {
+			p, err := lid.FaceInnerPoint(f)
+			must(err)
+			if p.Point[2] < low {
+				under, low = f, p.Point[2]
+			}
+		}
+		boss, err := blacksmith.ExtrudeFeature(rect, xy,
+			blacksmith.FeatureSpec{Side1: blacksmith.FeatureBoundToFace(under, -2)}, nil, lid, 1e-3)
+		must(err)
+		defer boss.Close()
+		nearRel(volume(boss), 1000, 1e-9, "feature_extents: to face")
+		// A quarter revolution to a vertex: +x turns toward -z about +y.
+		square, err := blacksmith.Rect(2, 2)
+		must(err)
+		defer square.Close()
+		quarter, err := blacksmith.RevolveFeature(square, xy, [2]float64{-6, 0}, [2]float64{-6, 1},
+			blacksmith.FeatureSpec{Side1: blacksmith.FeatureBoundToPoint([3]float64{-6, 5, -3}, 0)}, nil, nil, 0)
+		must(err)
+		defer quarter.Close()
+		nearRel(volume(quarter), 12*math.Pi, 1e-6, "feature_extents: revolve to point")
+		// A sweep up a line to the plane z = 7.
+		path := blacksmith.NewSweepPath(0, 0, 0).LineTo([3]float64{0, 0, 20})
+		defer path.Close()
+		swept, err := blacksmith.SweepFeature(square, xy, path,
+			blacksmith.FeatureSpec{Side1: blacksmith.FeatureBoundToPlane([3]float64{0, 0, 7}, [3]float64{0, 0, 1}, 0)}, nil, nil, 0)
+		must(err)
+		defer swept.Close()
+		nearRel(volume(swept), 28, 1e-9, "feature_extents: sweep to plane")
+		_, err = blacksmith.ExtrudeFeature(rect, xy,
+			blacksmith.FeatureSpec{Side1: blacksmith.FeatureBoundDistance(1), Operation: blacksmith.FeatureJoinBody}, nil, nil, 0)
+		refused(err, "extrude_feature: a join, cut or intersect needs a target body")
+		_, err = blacksmith.ExtrudeFeature(rect, xy, blacksmith.FeatureSpec{Side1: blacksmith.FeatureBound{Kind: 99}}, nil, nil, 0)
+		refused(err, "feature: unknown bound")
+		fmt.Println("feature extents: up to next, thin, to face, revolve to point, sweep to plane")
 	}
 
 	// 6: refusals name the call.
@@ -9071,7 +10812,7 @@ func nurbsCurves() {
 	y.Close()
 	solo, err := blacksmith.Cuboid(1, 2, 3)
 	must(err)
-	soloEdges, err := solo.Edges()
+	soloEdges, err := solo.EdgeRows()
 	must(err)
 	edgeCurve, err := blacksmith.NurbsCurveFromEdge(solo, soloEdges[0].Index)
 	must(err)
@@ -9117,7 +10858,7 @@ func curveSheets() {
 	}
 	curves := func(cs ...*blacksmith.NurbsCurve) []*blacksmith.NurbsCurve { return cs }
 	faces := func(s *blacksmith.Solid) int {
-		n, err := s.Faces()
+		n, err := s.FaceCount()
 		must(err)
 		return n
 	}
@@ -9286,7 +11027,7 @@ func curveSheets() {
 	// 6a: a flange turns a hole under and carries it inward; a liner runs it down to a tilted
 	// floor (Python's _holed_sheet and the three tests after it).
 	rim := func(s *blacksmith.Solid, onPlane bool, tol float64) []blacksmith.Edge {
-		es, err := s.Edges()
+		es, err := s.EdgeRows()
 		must(err)
 		var out []blacksmith.Edge
 		for _, e := range es {
@@ -9441,6 +11182,58 @@ func curveSheets() {
 		check(near(volume(holed), 60000-1080*math.Pi, 1e-6), fmt.Sprintf("pattern_feature volume %g", volume(holed)))
 		check(pr == blacksmith.PatternReport{Instances: 12, Booleans: 1, Missed: 0}, fmt.Sprintf("pattern_feature report %+v", pr))
 
+		// face edits: delete, move, offset, resize, detect, remove and pattern faces.
+		{
+			slab := solid(blacksmith.Cuboid(20, 20, 10))
+			bore := solid(solid(blacksmith.Cylinder(2, 20)).Translate(-4, 5, -10))
+			part := solid(slab.Cut(bore, 0))
+			total := 4000 - 40*math.Pi
+			nFaces := faces(part)
+			var hole []int
+			for f := 0; f < nFaces; f++ {
+				k, err := part.FaceKind(f)
+				must(err)
+				if k == "cylinder" {
+					hole = append(hole, f)
+				}
+			}
+			check(len(hole) > 0 && near(volume(part), total, 1e-9), fmt.Sprintf("face edits: hole faces %v, volume %g", hole, volume(part)))
+			healed, err := part.DeleteFaces(hole, blacksmith.DeleteHeal, 0)
+			must(err)
+			check(faces(healed) == 6 && near(volume(healed), 4000, 1e-9), fmt.Sprintf("delete_faces heal: %d faces, volume %g", faces(healed), volume(healed)))
+			patched := solid(part.DeleteFaces(hole, blacksmith.DeletePatch, 0))
+			check(near(volume(patched), 4000, 1e-9), fmt.Sprintf("delete_faces patch volume %g", volume(patched)))
+			opened := solid(part.DeleteFaces(hole, blacksmith.DeleteOpen, 0))
+			om, err := opened.Mass(0)
+			must(err)
+			check(!om.Closed, "delete_faces open: the result is closed")
+			_, err = slab.DeleteFaces([]int{1}, blacksmith.DeleteHeal, 0)
+			refused(err, "delete_faces: ")
+			shift, err := blacksmith.TransformTranslation([3]float64{7, -3, 0})
+			must(err)
+			moved := solid(part.MoveFaces(hole, shift, 0))
+			check(near(volume(moved), total, 1e-9), fmt.Sprintf("move_faces volume %g", volume(moved)))
+			wide := solid(part.ResizeFaces(hole, 3, 0))
+			check(near(volume(wide), 4000-90*math.Pi, 1e-9), fmt.Sprintf("resize_faces volume %g", volume(wide)))
+			grown := solid(part.OffsetFaces(hole, 0.5, 0))
+			check(near(volume(grown), 4000-22.5*math.Pi, 1e-9), fmt.Sprintf("offset_faces volume %g", volume(grown)))
+			found, err := part.DetectFeatures(blacksmith.FeatureKindAll, 0)
+			must(err)
+			check(len(found) == 1 && found[0].Kind == "hole" && near(found[0].Size, 4, 1e-9) && len(found[0].Faces) == len(hole),
+				fmt.Sprintf("detect_features %+v", found))
+			none, err := part.DetectFeatures(blacksmith.FeatureKindHole, 3)
+			must(err)
+			check(len(none) == 0, fmt.Sprintf("detect_features max 3: %+v", none))
+			stripped := solid(part.RemoveFeatures(blacksmith.FeatureKindHole, 0, 0))
+			check(near(volume(stripped), 4000, 1e-9), fmt.Sprintf("remove_features volume %g", volume(stripped)))
+			t1, err := blacksmith.TransformTranslation([3]float64{8, 0, 0})
+			must(err)
+			t2, err := blacksmith.TransformTranslation([3]float64{8, -10, 0})
+			must(err)
+			three := solid(part.PatternFaces(hole, []blacksmith.Transform{t1, t2}, 0))
+			check(near(volume(three), 4000-120*math.Pi, 1e-9), fmt.Sprintf("pattern_faces volume %g", volume(three)))
+		}
+
 		row, err := blacksmith.PatternRectangular([3]float64{1, 0, 0}, 3, 10, nil, 1, 0, false, nil)
 		must(err)
 		check(len(row) == 3 && row[0].Rows() == [16]float64{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1} &&
@@ -9516,8 +11309,11 @@ func curveSheets() {
 		sizes, err := blacksmith.ThreadSizes()
 		must(err)
 		last := sizes[len(sizes)-1]
-		check(len(sizes) == 108 && sizes[0].Designation == "M1" && last.Designation == "1-1/2-12 UNF" && last.Size == "1-1/2" &&
-			last.Family == blacksmith.ThreadUnf && len(last.Clearance) == 0, fmt.Sprintf("thread_sizes: %d rows, %+v .. %+v", len(sizes), sizes[0], last))
+		check(len(sizes) == 128 && sizes[0].Designation == "M1" && last.Designation == "R2" && last.Size == "2" &&
+			last.Family == blacksmith.ThreadBspt && len(last.Clearance) == 0, fmt.Sprintf("thread_sizes: %d rows, %+v .. %+v", len(sizes), sizes[0], last))
+		unf := sizes[107]
+		check(unf.Designation == "1-1/2-12 UNF" && unf.Size == "1-1/2" && unf.Family == blacksmith.ThreadUnf &&
+			math.Abs(unf.Clearance["medium"]-1.5312*25.4) < 1e-9, fmt.Sprintf("thread_sizes[107]: %+v", unf))
 		m10, err := blacksmith.LookupThreadSize("M10")
 		must(err)
 		check(m10.Family == blacksmith.ThreadIsoMetricCoarse && m10.Designation == "M10" && m10.Size == "M10" && m10.Major == 10 && m10.Pitch == 1.5 &&
@@ -9568,7 +11364,8 @@ func curveSheets() {
 		marked := solid(rod.CosmeticThread(cyl, "m10", blacksmith.ThreadOptions{Length: &eight, Offset: 1, Reverse: true, LeftHanded: true}))
 		rec, err := marked.ThreadRecord(cyl)
 		must(err)
-		check(rec != nil && *rec == blacksmith.ThreadRecord{Designation: "M10", Major: 10, Pitch: 1.5, Length: 8, Offset: 1, Internal: false, LeftHanded: true, Reverse: true},
+		check(rec != nil && *rec == blacksmith.ThreadRecord{Designation: "M10", Major: 10, Pitch: 1.5, Length: 8, Offset: 1, Internal: false, LeftHanded: true, Reverse: true,
+			Starts: 1, Taper: 0},
 			fmt.Sprintf("cosmetic_thread: %+v", rec))
 		check(faces(marked) == faces(rod), "cosmetic_thread changed the faces")
 		all, err := marked.ThreadRecords()
@@ -9587,6 +11384,49 @@ func curveSheets() {
 		exact(err, "hole_threaded: the diameter 9 is not in the thread's band [6.491, 7.188]")
 		_, err = rod.ThreadRecord(3)
 		exact(err, "thread_record: face 3 is not one of the solid's 3")
+
+		// Multi-start threads, emboss and hole stacks, at parity with Python's tests.
+		two, _, err := rod.Thread(cyl, "M10", blacksmith.ThreadOptions{Starts: 2})
+		must(err)
+		removed = math.Pi*25*12 - volume(two, 1e-4)
+		check(near(removed, 160.78, 0.02), fmt.Sprintf("thread starts=2: removed %g", removed))
+		three, err := solid(rod.CosmeticThread(cyl, "M10", blacksmith.ThreadOptions{Starts: 3})).ThreadRecord(cyl)
+		must(err)
+		check(three != nil && three.Starts == 3 && three.Taper == 0, fmt.Sprintf("cosmetic_thread starts=3: %+v", three))
+
+		can := solid(blacksmith.Cylinder(10, 30))
+		canFace := -1
+		for f := 0; f < faces(can); f++ {
+			if k, err := can.FaceKind(f); err == nil && k == "cylinder" {
+				canFace = f
+			}
+		}
+		square, err := blacksmith.Rect(12, 8)
+		must(err)
+		anchor := [3]float64{0, 10, 15}
+		raised, er, err := can.Emboss(canFace, []*blacksmith.Profile{square}, 1.5, blacksmith.EmbossOptions{Anchor: &anchor})
+		must(err)
+		gain := volume(raised, 0) - volume(can, 0)
+		check(er.Kind == "exact" && near(gain, 12*8*(1.5+1.5*1.5/20), 2e-3), fmt.Sprintf("emboss: gain %g, %+v", gain, er))
+		line, err := blacksmith.NurbsCurveThrough([][3]float64{{-12, -6, 0}, {14, 9, 0}}, 1, false, nil, nil)
+		must(err)
+		wrapped, wr, err := can.WrapCurve(canFace, line, blacksmith.WrapOptions{Anchor: &anchor})
+		must(err)
+		l, err := wrapped.Length(0)
+		must(err)
+		check(wr.Kind == "exact" && near(l.Length, math.Hypot(26, 15), 1e-4), fmt.Sprintf("wrap_curve: length %g, %+v", l.Length, wr))
+
+		plate := solid(solid(blacksmith.Cuboid(40, 40, 20)).Translate(0, 0, -10))
+		five, three3 := 5.0, 3.0
+		down := [3]float64{0, 0, -1}
+		stacked, sr, err := plate.HoleStack([][3]float64{{0, 0, 0}},
+			[]blacksmith.HoleElement{blacksmith.HoleElementBore(12, &five), blacksmith.HoleElementBore(6.6, nil)},
+			[]blacksmith.HoleElement{blacksmith.HoleElementBore(10, &three3)}, blacksmith.HoleStackOptions{Direction: &down})
+		must(err)
+		removed = volume(plate, 0) - volume(stacked, 0)
+		check(sr.Holes == 1 && len(sr.Exits) == 1 && math.Abs(sr.Exits[0]-20) < 1e-9 &&
+			near(removed, math.Pi*(36*5+3.3*3.3*12+25*3), 1e-6), fmt.Sprintf("hole_stack: removed %g, %+v", removed, sr))
+		fmt.Println("blacksmith emboss, wrap, hole stack, two-start thread ok")
 	}
 
 	// 6b++: gear profiles -- clockwork plan 1's hand-computed figures: I1 an involute m 1 z 20 on
@@ -9770,7 +11610,7 @@ func curveSheets() {
 	must(err)
 	check(math.Abs(r.Angle-math.Pi/2) < 1e-9 && r.Gap < 1e-9 && r.Curvature < 1e-9 && r.Samples == 17, fmt.Sprintf("crease %+v", r))
 	rounded := solid(block.Fillet([]int{0}, 4.0, blacksmith.FilletTolerance))
-	roundedEdges, err := rounded.Edges()
+	roundedEdges, err := rounded.EdgeRows()
 	must(err)
 	var seams []blacksmith.Continuity
 	for _, e := range roundedEdges {
@@ -9835,7 +11675,7 @@ func curveSheets() {
 	must(err)
 	check(hk.Angle < 1e-9 && hk.Samples == 17, fmt.Sprintf("cube edge kink %+v", hk))
 	round2 := solid(cube2.Fillet([]int{0}, 0.5, blacksmith.FilletTolerance))
-	round2Edges, err := round2.Edges()
+	round2Edges, err := round2.EdgeRows()
 	must(err)
 	worstKink := 0.0
 	for _, e := range round2Edges {
@@ -9975,7 +11815,7 @@ func curveSheets() {
 	fshell, fr, err := blacksmith.JoinSheets([]*blacksmith.Solid{fa, fb}, 1e-6)
 	must(err)
 	check(fr.Sewn == 1, fmt.Sprintf("fender join %+v", fr))
-	allEdges, err := fshell.Edges()
+	allEdges, err := fshell.EdgeRows()
 	must(err)
 	var crease []int
 	for _, e := range allEdges {
@@ -9995,9 +11835,11 @@ func curveSheets() {
 	check(math.Abs(area(alsoConstant)-area(constant)) < 1e-9, "radius_end equal to radius is not the constant fillet")
 	cube := solid(blacksmith.Cuboid(10, 10, 10))
 	two := 2.0
-	_, err = cube.FilletRadiusEnd([]int{0}, 1, &two, 1e-6)
-	refused(err, "fillet: ")
-	check(strings.Contains(err.Error(), "a varying radius rounds only spline edges"), err.Error())
+	// A straight edge takes a varying radius too, on the general rolling ball.
+	boxVarying := solid(cube.FilletRadiusEnd([]int{0}, 1, &two, 1e-6))
+	boxMass, err := boxVarying.Mass(1e-6)
+	must(err)
+	check(boxMass.Volume < 1000, fmt.Sprintf("a varying radius on a cube left %v", boxMass.Volume))
 	// A chain of one with two stations at its ends is the varying fillet.
 	law := []blacksmith.LawStation{{0, 8}, {1, 20}}
 	lawed := solid(fshell.FilletLaw(crease, law, 1e-3))
@@ -10011,10 +11853,11 @@ func curveSheets() {
 	check(strings.Contains(err.Error(), "at least one station"), err.Error())
 	_, err = cube.FilletLaw([]int{0}, law, 1e-6)
 	refused(err, "fillet: ")
-	check(strings.Contains(err.Error(), "a radius law rounds only spline edges"), err.Error())
+	// A straight edge takes a law on the general rolling ball: refused where the ball outgrows its faces.
+	check(strings.Contains(err.Error(), "narrower than the fillet"), err.Error())
 	// A box edge by chord and by two set-backs: the closed forms of a quarter round and a quarter conic.
 	cbox := solid(blacksmith.Cuboid(40, 30, 20))
-	cedges, err := cbox.Edges()
+	cedges, err := cbox.EdgeRows()
 	must(err)
 	var cedge blacksmith.Edge
 	for _, e := range cedges {
@@ -10044,24 +11887,31 @@ func curveSheets() {
 	_, err = cbox.FilletAsymmetric([]int{cedge.Index}, cedge.Faces[0], 6, 0, 1e-6)
 	refused(err, "fillet: ")
 	check(strings.Contains(err.Error(), "distances must be positive"), err.Error())
+	// A conic of the quarter circle's rho is the round itself.
+	wantR := cvol(solid(cbox.Fillet([]int{cedge.Index}, 4, 1e-6)))
+	conic := cvol(solid(cbox.FilletShaped([]int{cedge.Index}, 4, blacksmith.FilletConic, math.Sqrt(0.5)/(1+math.Sqrt(0.5)), 1e-5)))
+	check(math.Abs(conic-wantR) <= 1e-6*wantR, fmt.Sprintf("fillet_shaped: conic volume %v, want %v", conic, wantR))
+	_, err = cbox.FilletShaped([]int{cedge.Index}, 4, blacksmith.FilletConic, 1.5, 1e-6)
+	refused(err, "fillet: ")
+	check(strings.Contains(err.Error(), "rho"), err.Error())
 	// A box's top full-rounded between its long sides (a half cylinder of radius 3), and a plate
 	// and boss's ridges rounded by rule: material away.
 	rib := solid(blacksmith.Cuboid(40, 6, 12))
-	ribTop, err := rib.SelectFace(blacksmith.Normal([3]float64{0, 0, 1}))
+	ribTop, err := rib.Faces().Planar().Facing(blacksmith.Z).Max(blacksmith.Z).One()
 	must(err)
-	ribFront, err := rib.SelectFace(blacksmith.Normal([3]float64{0, -1, 0}))
+	ribFront, err := rib.Faces().Planar().Facing(blacksmith.Neg(blacksmith.Y)).Max(blacksmith.Neg(blacksmith.Y)).One()
 	must(err)
-	ribBack, err := rib.SelectFace(blacksmith.Normal([3]float64{0, 1, 0}))
+	ribBack, err := rib.Faces().Planar().Facing(blacksmith.Y).Max(blacksmith.Y).One()
 	must(err)
 	wantF := 40*6*12 - 40*9*(2-math.Pi/2)
 	fullRound := cvol(solid(rib.FilletFullRound(ribFront, ribTop, ribBack, 1e-6)))
 	check(math.Abs(fullRound-wantF) <= 1e-3*wantF, fmt.Sprintf("fillet_full_round: volume %v, want %v", fullRound, wantF))
-	ribFaces, err := rib.Faces()
+	ribFaces, err := rib.FaceCount()
 	must(err)
 	_, err = rib.FilletFullRound(ribFront, ribFaces+3, ribBack, 1e-6)
 	check(err != nil && strings.Contains(err.Error(), "no such face"), fmt.Sprintf("fillet_full_round: a face past the last gave %v", err))
 	bossed := solid(solid(blacksmith.Cuboid(40, 30, 5)).Join(solid(solid(blacksmith.Cylinder(6, 8)).Translate(0, 0, 2.5)), blacksmith.DefaultTolerance))
-	bossedFaces, err := bossed.Faces()
+	bossedFaces, err := bossed.FaceCount()
 	must(err)
 	every := make([]int, bossedFaces)
 	for i := range every {
@@ -10076,6 +11926,201 @@ func curveSheets() {
 	// records of a plain solid
 	check(cube.SheetError() == nil && cube.PatchReport() == nil, "a plain solid has a sheet error or a patch report")
 	fmt.Println("curve sheets ok")
+}
+
+// surfaceContinuity: the guided patch, matched loft and network, a curve's curvature rate, and
+// a face's curvature, slope, deviation and tangent plane at an edge, on closed forms
+// (crates/cadaclysm-blacksmith-capi/tests/surface_continuity_abi.rs).
+func surfaceContinuity() {
+	must := func(err error) {
+		if err != nil {
+			fail("surface continuity: " + err.Error())
+		}
+	}
+	check := func(ok bool, why string) {
+		if !ok {
+			fail("surface continuity: " + why)
+		}
+	}
+	refused := func(err error, prefix string) {
+		var be *blacksmith.BuildError
+		if err == nil || !errors.As(err, &be) || !strings.HasPrefix(err.Error(), prefix) {
+			fail(fmt.Sprintf("surface continuity: expected a *BuildError starting %q, got %v", prefix, err))
+		}
+	}
+	near := func(a, b, tol float64) bool { return math.Abs(a-b) <= tol }
+	solid := func(s *blacksmith.Solid, err error) *blacksmith.Solid {
+		must(err)
+		return s
+	}
+	through := func(pts [][3]float64, degree int) *blacksmith.NurbsCurve {
+		c, err := blacksmith.NurbsCurveThrough(pts, degree, false, nil, nil)
+		must(err)
+		return c
+	}
+	faceOf := func(s *blacksmith.Solid, kind string) int {
+		n, err := s.FaceCount()
+		must(err)
+		for f := 0; f < n; f++ {
+			if k, err := s.FaceKind(f); err == nil && strings.EqualFold(k, kind) {
+				return f
+			}
+		}
+		fail("surface continuity: no " + kind + " face")
+		return -1
+	}
+
+	// A cylinder r=10 h=30: its wall bends 1/10 round and not along.
+	can := solid(blacksmith.Cylinder(10, 30))
+	defer can.Close()
+	wall := faceOf(can, "cylinder")
+	k, err := can.FaceCurvatureAt(wall, [3]float64{20, 0, 12})
+	must(err)
+	check(near(k.Max, 0.1, 1e-9) && near(k.Min, 0, 1e-9) && near(k.Mean, 0.05, 1e-9) && near(k.Point[0], 10, 1e-9), fmt.Sprintf("wall curvature %+v", k))
+	cm, err := can.FaceCurvatureMap(wall, 0)
+	must(err)
+	check(cm.Samples > 0 && near(cm.Max.Min, 0.1, 1e-9) && near(cm.Max.Max, 0.1, 1e-9) && near(cm.Radius, 10, 1e-9), fmt.Sprintf("wall curvature map %+v", cm))
+	sl, err := can.FaceSlope(wall, [3]float64{0, 0, 1}, 32)
+	must(err)
+	check(near(sl.Angle.Min, math.Pi/2, 1e-9) && near(sl.Angle.Max, math.Pi/2, 1e-9), fmt.Sprintf("wall slope %+v", sl))
+	dv, err := can.PointsDeviation(wall, [][3]float64{{10.5, 0, 5}, {0, 9.5, 10}}, 0.1)
+	must(err)
+	check(dv.Count == 2 && dv.Within == 0 && near(dv.High, 0.5, 1e-9) && near(dv.Low, -0.5, 1e-9), fmt.Sprintf("points deviation %+v", dv))
+	_, err = can.PointsDeviation(wall, nil, 0)
+	refused(err, "points_deviation: ")
+	wider := solid(blacksmith.Cylinder(10.25, 30))
+	defer wider.Close()
+	fd, err := can.FacesDeviation(wall, wider, faceOf(wider, "cylinder"), 32, 0)
+	must(err)
+	check(fd.Count > 0 && near(fd.Max, 0.25, 1e-6) && near(fd.High, -0.25, 1e-6), fmt.Sprintf("faces deviation %+v", fd))
+	edges, err := can.EdgeRows()
+	must(err)
+	rim := -1
+	for _, e := range edges {
+		for _, f := range e.Faces {
+			if f == wall && e.Kind == "circle" {
+				rim = e.Index
+			}
+		}
+	}
+	check(rim >= 0, "no rim edge on the wall")
+	tp, err := can.FaceTangentPlaneAtEdge(wall, rim, 0.5)
+	must(err)
+	check(math.Abs(tp.Normal[2]) < 1e-9 && math.Abs(tp.Tangent[2]) < 1e-9 && near(math.Abs(tp.Inward[2]), 1, 1e-9), fmt.Sprintf("rim tangent plane %+v", tp))
+	_, err = can.FaceTangentPlaneAtEdge(wall, rim, 2)
+	refused(err, "face_tangent_plane_at_edge: ")
+	_, err = can.FaceCurvatureAt(99, [3]float64{})
+	refused(err, "face_curvature_at: ")
+
+	// A torus (40, 10) at its outer equator: 1/10 round the tube, 1/50 round the axis.
+	ring := solid(blacksmith.Torus(40, 10))
+	defer ring.Close()
+	tk, err := ring.FaceCurvatureAt(faceOf(ring, "torus"), [3]float64{60, 0, 0})
+	must(err)
+	check(near(tk.Max, 0.1, 1e-9) && near(tk.Min, 0.02, 1e-9) && near(tk.Gaussian, 0.002, 1e-9), fmt.Sprintf("torus curvature %+v", tk))
+
+	// y = x^2: dk/ds at t = 0.75 (x = 0.5) is -24x / (1 + 4x^2)^3 = -1.5.
+	parabola, err := blacksmith.NewNurbsCurve([][3]float64{{-1, 1, 0}, {0, -1, 0}, {1, 1, 0}}, 2, nil, nil)
+	must(err)
+	defer parabola.Close()
+	dk, err := parabola.CurvatureDerivative(0.75)
+	must(err)
+	check(near(dk, -1.5, 1e-9), fmt.Sprintf("parabola dk/ds %v", dk))
+	_, err = parabola.CurvatureDerivative(5)
+	refused(err, "nurbs_curve_curvature_derivative: ")
+
+	// A loft matched to a sphere r=50 at G2, through arcs above its 30-degree latitude.
+	ball := solid(blacksmith.Sphere(50))
+	defer ball.Close()
+	arc := func(r, z, sweep float64) *blacksmith.NurbsCurve {
+		pts := make([][3]float64, 25)
+		for i := range pts {
+			a := sweep * float64(i) / 24
+			pts[i] = [3]float64{r * math.Cos(a), r * math.Sin(a), z}
+		}
+		return through(pts, 3)
+	}
+	lat, sweep := math.Pi/6, 2*math.Pi/3
+	sections := []*blacksmith.NurbsCurve{arc(50*math.Cos(lat), 50*math.Sin(lat), sweep), arc(28, 62, sweep), arc(16, 85, sweep)}
+	start := blacksmith.NewFaceMatch(ball, faceOf(ball, "sphere"))
+	start.Level = 2
+	loft := solid(blacksmith.LoftMatched(sections, start, nil, 3))
+	defer loft.Close()
+	mr := loft.MatchReport()
+	check(len(mr) == 2 && mr[0].Gap < 0.01 && mr[0].Angle < 0.1*math.Pi/180 && mr[0].Curvature < 0.002 && mr[1].Samples == 0, fmt.Sprintf("loft match report %+v", mr))
+	bad := *start
+	bad.Level = 3
+	_, err = blacksmith.LoftMatched(sections, &bad, nil, 3)
+	refused(err, "loft_matched: ")
+	check(can.MatchReport() == nil, "a plain solid has a match report")
+
+	// A network matched at G2 to a cylinder r=40 along its first u curve.
+	pipe := solid(blacksmith.Cylinder(40, 100))
+	defer pipe.Close()
+	x := func(y float64) float64 { return math.Sqrt(40*40 - y*y) }
+	heights := []float64{10, 50, 90}
+	var us, vs []*blacksmith.NurbsCurve
+	for _, h := range heights {
+		pts := make([][3]float64, 9)
+		for i := range pts {
+			y := 25 * float64(i) / 8
+			pts[i] = [3]float64{x(y), y, h}
+		}
+		vs = append(vs, through(pts, 3))
+	}
+	for _, y := range []float64{0, 12.5, 25} {
+		pts := make([][3]float64, len(heights))
+		for i, h := range heights {
+			pts[i] = [3]float64{x(y), y, h}
+		}
+		us = append(us, through(pts, 2))
+	}
+	side := blacksmith.NewFaceMatch(pipe, faceOf(pipe, "cylinder"))
+	side.Level = 2
+	net := solid(blacksmith.NetworkSurfaceMatched(us, vs, []*blacksmith.FaceMatch{side}, 1e-6))
+	defer net.Close()
+	nr := net.MatchReport()
+	check(net.SheetError() != nil && *net.SheetError() < 0.01, fmt.Sprintf("network sheet error %v", net.SheetError()))
+	check(len(nr) == 4 && nr[0].Gap < 0.01 && nr[0].Angle < 0.1*math.Pi/180 && nr[0].Curvature < 0.1/40 && nr[1].Samples == 0 && nr[3].Samples == 0, fmt.Sprintf("network match report %+v", nr))
+	_, err = blacksmith.NetworkSurfaceMatched(us[:1], vs, []*blacksmith.FaceMatch{side}, 1e-6)
+	refused(err, "network_surface_matched: ")
+
+	// A guided patch through a point 0.3 above a flat triangle of strips.
+	c := [3][3]float64{{0, 0, 0}, {3, 0, 0}, {1, 2.5, 0}}
+	g := [2]float64{4.0 / 3, 2.5 / 3}
+	out := func(p [3]float64) [3]float64 { return [3]float64{g[0] + 1.6*(p[0]-g[0]), g[1] + 1.6*(p[1]-g[1]), 0} }
+	var boundaries []blacksmith.PatchBoundary
+	for i := 0; i < 3; i++ {
+		p, q := c[i], c[(i+1)%3]
+		strip := solid(blacksmith.LoftCurves([]*blacksmith.NurbsCurve{through([][3]float64{p, q}, 1), through([][3]float64{out(p), out(q)}, 1)}, 1, false, false))
+		defer strip.Close()
+		b := blacksmith.SheetBoundary(strip, "v0")
+		b.Level = 1
+		boundaries = append(boundaries, b)
+	}
+	point := [3]float64{g[0], g[1], 0.3}
+	fill := solid(blacksmith.NSidedPatchGuided(boundaries, nil, [][3]float64{point}, 1, 1e-6))
+	defer fill.Close()
+	pr := fill.PatchReport()
+	check(pr != nil && pr.Faces == 3 && pr.Guides < 1e-3 && pr.Boundary.Angle < 0.1*math.Pi/180, fmt.Sprintf("guided patch %+v", pr))
+	best := math.Inf(1)
+	for f := 0; f < 3; f++ {
+		d, err := fill.PointsDeviation(f, [][3]float64{point}, 1e-3)
+		must(err)
+		best = math.Min(best, d.Max)
+	}
+	check(best < 1e-3, fmt.Sprintf("the guided patch misses its point by %v", best))
+	guide := through([][3]float64{{0.9, 0.6, 0.15}, point, {1.8, 1.0, 0.15}}, 2)
+	defer guide.Close()
+	fill2 := solid(blacksmith.NSidedPatchGuided(boundaries, []*blacksmith.NurbsCurve{guide}, nil, 1, 1e-6))
+	defer fill2.Close()
+	check(fill2.PatchReport().Guides < 1e-3, fmt.Sprintf("guide curve deviation %v", fill2.PatchReport().Guides))
+	plain := solid(blacksmith.NSidedPatch(boundaries, 1, 1e-6))
+	defer plain.Close()
+	check(plain.PatchReport().Guides == 0, "a plain patch reports guides")
+	_, err = blacksmith.NSidedPatchGuided(boundaries, nil, [][3]float64{{math.NaN(), 0, 0}}, 1, 1e-6)
+	refused(err, "n_sided_patch_guided: ")
+	fmt.Println("surface continuity ok")
 }
 
 func solidHits() {
@@ -10163,7 +12208,7 @@ func frames() {
 		fail(fmt.Sprintf("FrameAt(+Z) = %v", at))
 	}
 	if blacksmith.FrameXY([3]float64{}).Offset(5) != blacksmith.FrameXY([3]float64{0, 0, 5}) ||
-		blacksmith.FrameYZ([3]float64{}) != blacksmith.YZ().Frame() {
+		blacksmith.FrameYZ([3]float64{}) != (blacksmith.Frame{0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0}) {
 		fail("FrameXY / Offset / FrameYZ disagree")
 	}
 	if _, err := blacksmith.NewFrame([3]float64{}, [3]float64{1, 0, 0}, [3]float64{0, 1, 0}, [3]float64{0, 0, -1}); err == nil ||
@@ -10178,13 +12223,13 @@ func frames() {
 	if err != nil {
 		fail(err.Error())
 	}
-	wall, err := blacksmith.On(blacksmith.FrameXZ([3]float64{0, 3, 0})).Extrude(rect, 1).Solid()
+	wall, err := blacksmith.Extrude(rect, blacksmith.FrameXZ([3]float64{0, 3, 0}), 1)
 	if err != nil {
 		fail(err.Error())
 	}
 	b, _ := lid.Bounds()
 	wb, _ := wall.Bounds()
-	i, _ := lid.SelectFace(blacksmith.Max(blacksmith.AxisZ))
+	i, _ := lid.Faces().Max(blacksmith.Z).One()
 	raw, _ := lid.FaceFrame(i)
 	top, err := blacksmith.FrameOf(raw)
 	if err != nil || math.Abs(b.Min[2]-5) > 1e-6 || math.Abs(b.Max[2]-7) > 1e-6 || math.Abs(wb.Max[1]-3) > 1e-6 ||
@@ -10203,7 +12248,7 @@ func sheetVerbs(plate *blacksmith.Solid) {
 		return s
 	}
 	count := func(s *blacksmith.Solid) int {
-		n, err := s.Faces()
+		n, err := s.FaceCount()
 		if err != nil {
 			fail(err.Error())
 		}
@@ -10222,7 +12267,7 @@ func sheetVerbs(plate *blacksmith.Solid) {
 	peg := must(blacksmith.Extrude(circle, blacksmith.Frame{0, 0, -6, 1, 0, 0, 0, 1, 0, 0, 0, 1}, 12))
 	holed := must(sheet.Trim(peg, "outside", blacksmith.DefaultTolerance))
 	disc := must(sheet.Trim(peg, "inside", blacksmith.DefaultTolerance))
-	top, err := plate.SelectFace(blacksmith.Max(blacksmith.AxisZ))
+	top, err := plate.Faces().Max(blacksmith.Z).One()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -10243,7 +12288,7 @@ func sheetVerbs(plate *blacksmith.Solid) {
 	}
 	along := blacksmith.SweepPathAlong(wave, xy, 0.01, true)
 	tube := must(blacksmith.Sweep(ring, blacksmith.Frame{0, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0}, along))
-	onPlane := must(blacksmith.XY().Face(square).Solid())
+	onPlane := must(blacksmith.Face(square, xy))
 	watertight, err := tube.IsWatertight(blacksmith.DefaultTolerance)
 	if err != nil {
 		fail(err.Error())
@@ -10293,7 +12338,7 @@ func sheetVerbs(plate *blacksmith.Solid) {
 	openL.Close()
 	// Push-pull: a cube's top raised is one taller box, six faces, not a box and a prism.
 	cube := must(blacksmith.Cuboid(10, 10, 10))
-	cubeTop, err := cube.SelectFace(blacksmith.Max(blacksmith.AxisZ))
+	cubeTop, err := cube.Faces().Max(blacksmith.Z).One()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -10302,7 +12347,7 @@ func sheetVerbs(plate *blacksmith.Solid) {
 		fail(fmt.Sprintf("push_pull: the raised cube has %d faces, not 6", count(raised)))
 	}
 	// Its top and a side pushed together: a 15 x 10 x 15 box, still six faces.
-	cubeSide, err := cube.SelectFace(blacksmith.Max(blacksmith.AxisX))
+	cubeSide, err := cube.Faces().Max(blacksmith.X).One()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -10448,7 +12493,7 @@ func sheetVerbs(plate *blacksmith.Solid) {
 		fail(err.Error())
 	}
 	textRing := must(blacksmith.Extrude(word[2], xy, 2))
-	ringEdges, err := textRing.Edges()
+	ringEdges, err := textRing.EdgeRows()
 	if err != nil {
 		fail(err.Error())
 	}
@@ -10785,22 +12830,32 @@ func subd() {
 	}
 	defer solid.Close()
 	subdCheck(report.Regular == 0 && report.Refined == 24 && report.Levels >= 2 && report.Steps >= 1 &&
-		report.Deviation <= 1e-4 && report.G1AngleDeg <= 0.1, fmt.Sprintf("the cuboid's report is off: %+v", report))
+		report.Deviation <= 1e-4 && report.G1Angle <= 0.0017453292519943296, fmt.Sprintf("the cuboid's report is off: %+v", report))
 	m := subdMust(solid.Manifold())
 	subdCheck(m.IsClosed, "the cuboid's solid is not closed")
 	subdCheck(subdMust(solid.Mass(0)).Volume > 0, "the cuboid's solid has no volume")
-	solid2, _, err := cube.ToSolid(blacksmith.SubdSolidOptions{Tolerance: 1e-4, G1Angle: 0.1, MaxLevels: 6})
+	// Packed: the cube's 24 patches are its six sides, four patches each.
+	subdCheck(report.Faces == 6 && report.PackedFaces == 6 && subdMust(solid.FaceCount()) == 6,
+		fmt.Sprintf("the packed cuboid is off: %+v", report))
+	loose, looseReport, err := cube.ToSolid(blacksmith.SubdSolidOptions{NoPack: true})
+	if err != nil {
+		fail("subd: " + err.Error())
+	}
+	subdCheck(looseReport.Faces == 24 && looseReport.PackedFaces == 0 && subdMust(loose.FaceCount()) == 24 &&
+		subdMust(loose.Manifold()).IsClosed, fmt.Sprintf("the unpacked cuboid is off: %+v", looseReport))
+	subdCheck(looseReport.Deviation == report.Deviation,
+		fmt.Sprintf("packing moved the deviation: %v vs %v", looseReport.Deviation, report.Deviation))
+	loose.Close()
+	solid2, _, err := cube.ToSolid(blacksmith.SubdSolidOptions{Tolerance: 1e-4, G1Angle: 0.0017453292519943296, MaxLevels: 6})
 	if err != nil {
 		fail("subd: " + err.Error())
 	}
 	solid2.Close()
 
-	// Fact 11: a cylinder with sharp rims has a tangent break.
-	sharp := subdMust(blacksmith.SubdCylinder(1, 2, 8, 1, false))
-	defer sharp.Close()
-	_, _, err = sharp.ToSolid(blacksmith.SubdSolidOptions{})
-	subdRefused(err, "an uncreased cylinder's solid", func(s string) bool {
-		return strings.HasPrefix(s, "subd:") && strings.Contains(s, "tangent break")
+	// Fact 11: too tight a tolerance is refused with the figures.
+	_, _, err = cube.ToSolid(blacksmith.SubdSolidOptions{Tolerance: 1e-8})
+	subdRefused(err, "a 1e-8 tolerance's solid", func(s string) bool {
+		return strings.Contains(s, "subd:") && strings.Contains(s, "tangent break")
 	})
 
 	// Fact 12: creased rims, with every other value the default.
@@ -10811,7 +12866,7 @@ func subd() {
 		fail("subd: " + err.Error())
 	}
 	canSolid.Close()
-	subdCheck(canReport.Deviation <= 1e-4 && canReport.G1AngleDeg <= 0.1, fmt.Sprintf("the default cylinder's report is off: %+v", canReport))
+	subdCheck(canReport.Deviation <= 1e-4 && canReport.G1Angle <= 0.0017453292519943296, fmt.Sprintf("the default cylinder's report is off: %+v", canReport))
 
 	// Fact 13: primitives and their refusals.
 	for name, build := range map[string]func() (*blacksmith.Subd, error){
@@ -10937,7 +12992,7 @@ func skSorted(ids []uint32) []uint32 {
 // skRect is a sketch holding the 40 x 30 rectangle every fact starts from.
 func skRect() (*blacksmith.Sketch, [4]uint32, [4]uint32) {
 	s := skMust(blacksmith.NewSketch())
-	corners, sides, err := s.AddRect([2]float64{0, 0}, [2]float64{40, 30})
+	corners, sides, err := s.AddRectAt([2]float64{0, 0}, [2]float64{40, 30})
 	skOK(err)
 	return s, corners, sides
 }
@@ -11506,7 +13561,7 @@ func healthKernel() {
 	healCheck(hr.SmallBefore == 0 && hr.SmallAfter == 0 && hr.FreeBefore == 0 && hr.FreeAfter == 0, fmt.Sprintf("the cuboid's before/after: %+v", hr))
 	healCheck(hr.ClosedBefore && hr.ClosedAfter && hr.NonmanifoldBefore == 0 && hr.NonmanifoldAfter == 0, fmt.Sprintf("the cuboid's closed/non-manifold: %+v", hr))
 	healCheck(healRel(hr.Tolerance, healMust(box.Health(nil, false)).Tolerance, 1e-12) && hr.Moved == 0, fmt.Sprintf("the cuboid healed at %v, moving %v", hr.Tolerance, hr.Moved))
-	healCheck(healMust(healed.Faces()) == 6 && healRel(healMust(healed.Mass(0)).Volume, 1000, 1e-9), "the healed cuboid is not the cuboid")
+	healCheck(healMust(healed.FaceCount()) == 6 && healRel(healMust(healed.Mass(0)).Volume, 1000, 1e-9), "the healed cuboid is not the cuboid")
 	again, ar := healMust2(box.Heal(healOf(0.5), true, true, true))
 	again.Close()
 	healCheck(ar.Tolerance == 0.5, "healed(0.5) did not heal at 0.5")
@@ -11963,7 +14018,7 @@ func transformSolids() {
 	m := tfMust(sheared.Mass(1e-7))
 	tfCheck(math.Abs(m.Volume-2*math.Pi) <= 1e-6*2*math.Pi, fmt.Sprintf("the sheared can's volume is %v", m.Volume))
 	nurbs := false
-	for i := range tfMust(sheared.Faces()) {
+	for i := range tfMust(sheared.FaceCount()) {
 		nurbs = nurbs || tfMust(sheared.FaceKind(i)) == "nurbs"
 	}
 	tfCheck(nurbs, "the sheared can has no nurbs face")
@@ -11975,7 +14030,7 @@ func transformSolids() {
 func transformKeepsColoursAndName() {
 	can := tfMust(tfMust(tfMust(blacksmith.Cylinder(1, 2)).ColouredText("#808080")).Named("can"))
 	side := -1
-	faces := tfMust(can.Faces())
+	faces := tfMust(can.FaceCount())
 	for i := range faces {
 		if tfMust(can.FaceKind(i)) == "cylinder" {
 			side = i
@@ -11995,7 +14050,7 @@ func transformKeepsColoursAndName() {
 		{"transform", tfMust(can.Transform(shear))},
 		{"convert_to_nurbs", tfMust(can.ConvertToNurbs("all"))},
 	} {
-		tfCheck(tfMust(c.out.Faces()) == faces, fmt.Sprintf("%s changed the face count", c.what))
+		tfCheck(tfMust(c.out.FaceCount()) == faces, fmt.Sprintf("%s changed the face count", c.what))
 		for i := range faces {
 			got, ok, err := c.out.FaceColour(i)
 			want := solidColour
@@ -12016,7 +14071,7 @@ func transformNurbsLevels() {
 	defer can.Close()
 	kinds := func(s *blacksmith.Solid) map[string]bool {
 		out := map[string]bool{}
-		for i := range tfMust(s.Faces()) {
+		for i := range tfMust(s.FaceCount()) {
 			out[tfMust(s.FaceKind(i))] = true
 		}
 		return out
@@ -12140,7 +14195,7 @@ func identityCut() {
 	defer pin.Close()
 	wall := -1
 	var caps []blacksmith.Origin
-	for f := range idMust(pin.Faces()) {
+	for f := range idMust(pin.FaceCount()) {
 		if idMust(pin.FaceKind(f)) == "cylinder" {
 			wall = f
 		} else {
@@ -12151,14 +14206,14 @@ func identityCut() {
 	cut := idMust(block.Cut(pin, blacksmith.DefaultTolerance))
 	defer cut.Close()
 	bore := -1
-	for f := range idMust(cut.Faces()) {
+	for f := range idMust(cut.FaceCount()) {
 		if idMust(cut.FaceKind(f)) == "cylinder" {
 			bore = f
 		}
 	}
 	idCheck(slices.Equal(idMust(cut.FaceOrigins(bore)), []blacksmith.Origin{{Operand: 1, ID: wallID}}), "the bore came from the pin's wall")
 	idCheck(idFaceID(cut, bore) == 7, "renumbered: the wall's id is the box's")
-	for f := range idMust(cut.Faces()) {
+	for f := range idMust(cut.FaceCount()) {
 		if f != bore {
 			idCheck(slices.Equal(idMust(cut.FaceOrigins(f)), []blacksmith.Origin{{Operand: 0, ID: idFaceID(cut, f)}}), "the box's own")
 		}
@@ -12199,7 +14254,7 @@ func identityUnion() {
 	defer b.Close()
 	joined := idMust(a.Join(b, blacksmith.DefaultTolerance))
 	defer joined.Close()
-	idCheck(idMust(joined.Faces()) == 12, "the union's twelve faces")
+	idCheck(idMust(joined.FaceCount()) == 12, "the union's twelve faces")
 	firsts := map[uint64]bool{}
 	var renumbered []uint64
 	seconds := map[uint64]bool{}
@@ -12239,7 +14294,7 @@ func identitySplit() {
 	idCheck(len(sides) == 4, "four sides")
 	cutFaces, caps := 0, 0
 	for _, piece := range pieces {
-		for f := range idMust(piece.Faces()) {
+		for f := range idMust(piece.FaceCount()) {
 			o, id := idMust(piece.FaceOrigins(f)), idFaceID(piece, f)
 			if len(o) == 0 {
 				idCheck(id > 6, "a cut face is generated, with a fresh id")
@@ -12270,7 +14325,7 @@ func identityFillet() {
 	defer block.Close()
 	rounded := idMust(block.Fillet([]int{0}, 1.0, blacksmith.FilletTolerance))
 	defer rounded.Close()
-	idCheck(idMust(rounded.Faces()) == 7, "seven faces")
+	idCheck(idMust(rounded.FaceCount()) == 7, "seven faces")
 	round := -1
 	for f := range 7 {
 		if idMust(rounded.FaceKind(f)) != "plane" {
@@ -12297,7 +14352,7 @@ func identityMergedJoin() {
 	defer b.Close()
 	merged := idMust(a.Join(b, blacksmith.DefaultTolerance, true))
 	defer merged.Close()
-	idCheck(idMust(merged.Faces()) == 6, "six faces")
+	idCheck(idMust(merged.FaceCount()) == 6, "six faces")
 	two := 0
 	for f := range 6 {
 		o := idMust(merged.FaceOrigins(f))
@@ -12329,7 +14384,7 @@ func identitySameChainTwice() {
 		cut := idMust(block.Cut(pin, blacksmith.DefaultTolerance))
 		defer cut.Close()
 		line := -1
-		for _, e := range idMust(cut.Edges()) {
+		for _, e := range idMust(cut.EdgeRows()) {
 			if e.IsLine() {
 				line = e.Index
 				break
@@ -12338,10 +14393,10 @@ func identitySameChainTwice() {
 		r := idMust(cut.Fillet([]int{line}, 1.0, blacksmith.FilletTolerance))
 		defer r.Close()
 		var faces, edges []uint64
-		for f := range idMust(r.Faces()) {
+		for f := range idMust(r.FaceCount()) {
 			faces = append(faces, idFaceID(r, f))
 		}
-		for e := range len(idMust(r.Edges())) {
+		for e := range len(idMust(r.EdgeRows())) {
 			id, _, err := r.EdgeID(e)
 			idCheck(err == nil, "edge id")
 			edges = append(edges, id)
@@ -12431,7 +14486,7 @@ func identityFaceAttributes() {
 	sideID := idFaceID(s, side)
 	var found []string
 	for _, p := range idMust(s.SplitByPlane(blacksmith.FrameXY([3]float64{}), blacksmith.DefaultTolerance)) {
-		for f := range idMust(p.Faces()) {
+		for f := range idMust(p.FaceCount()) {
 			if slices.Contains(idMust(p.FaceOrigins(f)), blacksmith.Origin{Operand: 0, ID: sideID}) {
 				v, _, err := p.FaceAttribute(f, "finish")
 				idCheck(err == nil, "a piece's finish")
@@ -12459,7 +14514,7 @@ func identityEdgeAndVertexRefs() {
 	defer box.Close()
 	long := idMust(blacksmith.Cuboid(11, 10, 10))
 	defer long.Close()
-	n := len(idMust(box.Edges()))
+	n := len(idMust(box.EdgeRows()))
 	refs := make([][15]float64, n)
 	found := make([]int, n)
 	for e := range n {
@@ -12521,7 +14576,7 @@ func rhino3dmSmoke() {
 		fail("3dm: the file is not the bytes")
 	}
 	boxCheck := func(s *blacksmith.Solid, what string) {
-		faces, err := s.Faces()
+		faces, err := s.FaceCount()
 		must(err)
 		mass, err := s.Mass(0)
 		must(err)
@@ -12564,7 +14619,7 @@ func rhino3dmSmoke() {
 	must(err)
 	var faces []int
 	for _, s := range two {
-		n, err := s.Faces()
+		n, err := s.FaceCount()
 		must(err)
 		faces = append(faces, n)
 		s.Close()
@@ -12607,7 +14662,7 @@ func rhino3dmSmoke() {
 	placed, err := blacksmith.OpenAll(out)
 	must(err)
 	for _, s := range placed {
-		if n, _ := s.Faces(); n != 6 {
+		if n, _ := s.FaceCount(); n != 6 {
 			fail(fmt.Sprintf("3dm: an assembly placement reads back with %d faces", n))
 		}
 		s.Close()

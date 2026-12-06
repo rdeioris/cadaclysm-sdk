@@ -235,7 +235,7 @@ static Result<void> two_cubes_at_a_corner() {
     bs::Progress progress = [&phases](std::string_view phase, std::size_t, std::size_t) { phases.insert(std::string(phase)); };
     CADACLYSM_TRY(m, a.merge(b, MERGE_TOL, progress));
     for (const char* phase : {"imprint", "select", "check"}) check(phases.count(phase) == 1, std::string("phase ") + phase);
-    check(m.faces() == 18, "faces " + std::to_string(m.faces()));
+    check(m.face_count() == 18, "faces " + std::to_string(m.face_count()));
     CADACLYSM_TRY(regions, m.regions());
     check(regions.size() == 4, std::to_string(regions.size()) + " regions");
     if (regions.size() != 4) return {};
@@ -258,8 +258,8 @@ static Result<void> two_cubes_at_a_corner() {
             }
         }
     }
-    check(total == 2 * m.faces(), "each face's two sides: " + std::to_string(total));
-    check(faces.size() == m.faces() && *faces.begin() == 0 && *faces.rbegin() == m.faces() - 1,
+    check(total == 2 * m.face_count(), "each face's two sides: " + std::to_string(total));
+    check(faces.size() == m.face_count() && *faces.begin() == 0 && *faces.rbegin() == m.face_count() - 1,
           "the finite regions' faces cover every face");
     std::map<std::uint32_t, double> volumes;
     for (std::uint32_t i = 1; i < 4; ++i) {
@@ -322,7 +322,7 @@ static Result<void> merge_refusals() {
     refused(a.merge(a, -1.0), "merge: tolerance must be positive and finite", "tolerance -1");
     CADACLYSM_TRY(cell, m.region_solid(1));
     CADACLYSM_TRY(joined, cell.join(a, MERGE_TOL));
-    check(joined.faces() > 0, "a cell is an ordinary solid again");
+    check(joined.face_count() > 0, "a cell is an ordinary solid again");
     CADACLYSM_TRY(plain, a.regions());
     check(plain.size() == 2, "an ordinary solid has two regions");
     if (plain.size() == 2) {
@@ -333,6 +333,30 @@ static Result<void> merge_refusals() {
         check(outside, "the outside is in front of every face");
         check(inside, "the inside is behind every face");
     }
+    return {};
+}
+
+// fill_cells: six crossing 4 x 4 sheets on x, y, z = +-1 bound the cube [-1, 1]^3
+static Result<void> fill_cells_of_six_sheets() {
+    CADACLYSM_TRY(square, Profile::rect(4, 4));
+    std::vector<Solid> sheets;
+    for (double s : {-1.0, 1.0}) {
+        CADACLYSM_TRY(fx, bs::Frame::yz({s, 0, 0}));
+        CADACLYSM_TRY(fy, bs::Frame::xz({0, s, 0}));
+        CADACLYSM_TRY(fz, bs::Frame::xy({0, 0, s}));
+        for (const bs::Frame& f : {fx, fy, fz}) {
+            CADACLYSM_TRY(sheet, Solid::face(square, f));
+            sheets.push_back(std::move(sheet));
+        }
+    }
+    bs::Solids refs(sheets.begin(), sheets.end());
+    CADACLYSM_TRY(cube, Solid::fill_cells(refs));
+    CADACLYSM_TRY(pieces, cube.lumps());
+    check(pieces.size() == 1, "one cell");
+    CADACLYSM_TRY(m, cube.mass());
+    check(close_to(m.volume, 8.0, 8e-6), "the cell's volume is 8: " + std::to_string(m.volume));
+    refused(Solid::fill_cells(bs::Solids()), "fill_cells: no bodies", "no bodies");
+    refused(Solid::fill_cells(refs, std::vector<Vec3>{Vec3{5, 0, 0}}), "fill_cells: ", "a point outside");
     return {};
 }
 
@@ -356,6 +380,7 @@ int main(int argc, char** argv) {
         {"two_cubes_at_a_corner", two_cubes_at_a_corner},
         {"a_ball_in_a_box", a_ball_in_a_box},
         {"merge_refusals", merge_refusals},
+        {"fill_cells_of_six_sheets", fill_cells_of_six_sheets},
     };
     for (const Test& t : tests) {
         int before = failures;

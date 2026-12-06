@@ -176,7 +176,7 @@ final class BlacksmithSurfaceClosestTests: XCTestCase {
         XCTAssertEqual(try wide.domain.u, try Interval(5, 9))
         XCTAssertEqual(try wide.domain.v, try Interval(-1, 1))
         let sheet = try wide.toSheet()
-        XCTAssertEqual(try sheet.faces, 1)
+        XCTAssertEqual(try sheet.faceCount, 1)
         let own = try sheet.faceSurface(0).domain
         XCTAssertEqual(own.u, try Interval(0, 1), "the sheet is over [0, 1]^2")
         XCTAssertEqual(own.v, try Interval(0, 1), "the sheet is over [0, 1]^2")

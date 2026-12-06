@@ -404,7 +404,7 @@ pub(crate) fn edge_id(edge: i64) -> Option<u32> {
 /// own space -- where every other wrapper defaults to `"native"`: here a file opened
 /// with no options should simply draw.
 fn open_options(options: &VarDictionary) -> Option<sdk::OpenOptions> {
-    let mut known = vec!["convention", "uv_world", "colors", "schema", "source_metres_per_unit", "name", "lightmap_resolution", "recognize_tolerance"];
+    let mut known = vec!["convention", "uv_world", "colors", "schema", "source_metres_per_unit", "name", "lightmap_resolution", "recognize_tolerance", "heal"];
     known.sort_unstable();
     for key in options.keys_array().iter_shared() {
         let key = key.to_string();
@@ -439,6 +439,14 @@ fn open_options(options: &VarDictionary) -> Option<sdk::OpenOptions> {
     if let Some(tolerance) = options.get("recognize_tolerance") {
         // Not range-checked here: the library refuses a negative, NaN or infinite tolerance by name.
         opened = opened.recognize_tolerance(ok(number(&tolerance, "recognize_tolerance"))?);
+    }
+    if let Some(steps) = options.get("heal") {
+        // A String of JSON steps as it is; an Array or a Dictionary written as JSON first. The
+        // library parses them and refuses an unknown operator or parameter by step.
+        let text = if steps.is_nil() { String::new() } else { crate::blacksmith::json_steps(&steps, "heal")? };
+        if !text.is_empty() {
+            opened = opened.heal(Some(&text));
+        }
     }
     Some(opened)
 }
@@ -742,6 +750,10 @@ pub struct CadaclysmScene {
     schedules: PhantomVar<Array<Gd<CadaclysmWorkSchedule>>>,
     #[var(get = get_calendars, no_set)]
     calendars: PhantomVar<Array<Gd<CadaclysmWorkCalendar>>>,
+    #[var(get = get_pmi, no_set)]
+    pmi: PhantomVar<Array<Gd<CadaclysmPmi>>>,
+    #[var(get = get_pmi_views, no_set)]
+    pmi_views: PhantomVar<Array<Gd<CadaclysmPmiView>>>,
     #[var(get = get_base, no_set)]
     base: PhantomVar<Option<Gd<CadaclysmLink>>>,
     #[var(get = get_realized, no_set)]
@@ -779,6 +791,8 @@ impl CadaclysmScene {
             sequences: PhantomVar::default(),
             schedules: PhantomVar::default(),
             calendars: PhantomVar::default(),
+            pmi: PhantomVar::default(),
+            pmi_views: PhantomVar::default(),
             base: PhantomVar::default(),
             realized: PhantomVar::default(),
             realize_total: PhantomVar::default(),
@@ -813,7 +827,11 @@ impl CadaclysmScene {
     /// `source_metres_per_unit` for a format that states no unit, and `lightmap_resolution` (a
     /// lightmap atlas that many texels on a side, 0 for none, read back as `CadaclysmNode.lightmap_uvs`),
     /// and `recognize_tolerance` (every `CadaclysmNode.brep` comes back recognized at that
-    /// tolerance, as `CadaclysmBrep.recognize` would; 0 or absent for off, 1e-6 the usual ask).
+    /// tolerance, as `CadaclysmBrep.recognize` would; 0 or absent for off, 1e-6 the usual ask),
+    /// and `heal` (every `CadaclysmNode.brep` comes back through that healing pipeline, the
+    /// steps `CadaclysmSolid.process` takes -- JSON text, or an Array or Dictionary written as
+    /// JSON -- after `recognize_tolerance`'s recognition where both are given; absent or `""`
+    /// for off; an unknown operator or parameter makes the open fail, naming the step).
     #[func]
     fn open_with(path: GString, options: VarDictionary) -> Option<Gd<CadaclysmScene>> {
         let opened = open_options(&options)?;
@@ -1048,6 +1066,29 @@ impl CadaclysmScene {
         (0..count as u32).map(|i| CadaclysmWorkCalendar::wrap(self.shared.clone(), i)).collect()
     }
 
+    /// The file's PMI -- datums, dimensions, geometric tolerances, notes and their drawn
+    /// presentation -- in the reader's order, each a `CadaclysmPmi`; empty for a file that
+    /// carries none.
+    #[func]
+    fn get_pmi(&self) -> Array<Gd<CadaclysmPmi>> {
+        with_scene(&self.shared, |s| s.pmi())
+            .unwrap_or_default()
+            .into_iter()
+            .map(CadaclysmPmi::wrap)
+            .collect()
+    }
+
+    /// The file's saved views -- named cameras, each showing some of `pmi` -- in the file's
+    /// order, each a `CadaclysmPmiView`; empty for a file that carries none.
+    #[func]
+    fn get_pmi_views(&self) -> Array<Gd<CadaclysmPmiView>> {
+        with_scene(&self.shared, |s| s.pmi_views())
+            .unwrap_or_default()
+            .into_iter()
+            .map(CadaclysmPmiView::wrap)
+            .collect()
+    }
+
     /// The link the file declares as the mechanism's base, or `null` when it declares
     /// none (the default ground is then the link on the most joints; see `pose`).
     #[func]
@@ -1181,8 +1222,8 @@ impl CadaclysmScene {
     }
 
     /// `svg_text`, with options: `view` (`"front"` `"back"` `"left"` `"right"` `"top"`
-    /// `"bottom"` `"iso"`, default `"iso"`), `az`, `el` (degrees, over `view`'s), `up`
-    /// (`"y"`/`"z"`, default from this scene's own convention), `fov` (degrees; `0`,
+    /// `"bottom"` `"iso"`, default `"iso"`), `az`, `el` (radians, over `view`'s), `up`
+    /// (`"y"`/`"z"`, default from this scene's own convention), `fov` (radians; `0`,
     /// the default, is orthographic), `size` (a `Vector2` or `[width, height]`, `0` is
     /// `1000`), `margin` (fraction of the content's extent left each side, default
     /// `0.05`), `tolerance` (how far a written curve may stray, in page units, default
@@ -2303,6 +2344,350 @@ impl CadaclysmSequence {
             sequence.pose(t, ground_link).map(|p| pose_data(s, &p)).map_err(|e| e.to_string())
         });
         result.and_then(ok).map(|data| CadaclysmPose::wrap(self.shared.clone(), data))
+    }
+}
+
+// ---- PMI ---------------------------------------------------------------------------------
+
+/// One item of the file's PMI: a datum, datum target, dimension, geometric tolerance, note
+/// or surface finish, or drawn presentation that presents none of them. From
+/// `CadaclysmScene.pmi`; copied out of the scene when that is read, so it outlives it.
+///
+/// `kind` is `"datum"`, `"datum_target"`, `"dimension"`, `"tolerance"`, `"note"`,
+/// `"surface_finish"` or `"graphical"`; `type_name` is Python's `type`. `value`, `lower` and
+/// `upper` are in document length units (radians for an angular dimension), `NAN` where the
+/// file gives none. `datums` are `[label, PackedStringArray modifiers]`; `targets` are
+/// `[node, element, index, side]`: the node's index, `"face"`, `"edge"` or `"body"`, the
+/// face's position among the node's B-rep faces or the B-rep's id for the edge (0 for the
+/// body), and 0, or 1 for the second side of a location dimension; `polylines` are
+/// `PackedVector3Array`s in the scene's coordinates.
+///
+/// A per-unit tolerance's zone holds over `unit_size` (document length units): a length, or,
+/// per unit area (`unit_area` `"square"`, `"rectangular"` or `"circular"`), a square's side,
+/// a rectangle's first side (`unit_second_size` its second), a circle's diameter.
+/// `unit_size` and `unit_second_size` are `NAN` and `unit_area` `""` for a zone over the whole
+/// feature; the callout writes the unit after the zone (`"⏥ 0.05/25×25"`).
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmPmi {
+    pmi: sdk::Pmi,
+    #[var(rename = index, get = get_index, no_set)]
+    index_: PhantomVar<i64>,
+    #[var(rename = kind, get = get_kind, no_set)]
+    kind_: PhantomVar<GString>,
+    #[var(rename = type_name, get = get_type_name, no_set)]
+    type_name_: PhantomVar<GString>,
+    #[var(rename = name, get = get_name, no_set)]
+    name_: PhantomVar<GString>,
+    #[var(rename = label, get = get_label, no_set)]
+    label_: PhantomVar<GString>,
+    #[var(rename = text, get = get_text, no_set)]
+    text_: PhantomVar<GString>,
+    #[var(rename = callout, get = get_callout, no_set)]
+    callout_: PhantomVar<GString>,
+    #[var(rename = value, get = get_value, no_set)]
+    value_: PhantomVar<f64>,
+    #[var(rename = lower, get = get_lower, no_set)]
+    lower_: PhantomVar<f64>,
+    #[var(rename = upper, get = get_upper, no_set)]
+    upper_: PhantomVar<f64>,
+    #[var(rename = fit, get = get_fit, no_set)]
+    fit_: PhantomVar<GString>,
+    #[var(rename = modifiers, get = get_modifiers, no_set)]
+    modifiers_: PhantomVar<PackedStringArray>,
+    #[var(rename = datums, get = get_datums, no_set)]
+    datums_: PhantomVar<VarArray>,
+    #[var(rename = targets, get = get_targets, no_set)]
+    targets_: PhantomVar<VarArray>,
+    #[var(rename = polylines, get = get_polylines, no_set)]
+    polylines_: PhantomVar<VarArray>,
+    #[var(rename = unit_size, get = get_unit_size, no_set)]
+    unit_size_: PhantomVar<f64>,
+    #[var(rename = unit_second_size, get = get_unit_second_size, no_set)]
+    unit_second_size_: PhantomVar<f64>,
+    #[var(rename = unit_area, get = get_unit_area, no_set)]
+    unit_area_: PhantomVar<GString>,
+}
+
+impl CadaclysmPmi {
+    pub(crate) fn wrap(pmi: sdk::Pmi) -> Gd<Self> {
+        Gd::from_object(Self {
+            pmi,
+            index_: PhantomVar::default(),
+            kind_: PhantomVar::default(),
+            type_name_: PhantomVar::default(),
+            name_: PhantomVar::default(),
+            label_: PhantomVar::default(),
+            text_: PhantomVar::default(),
+            callout_: PhantomVar::default(),
+            value_: PhantomVar::default(),
+            lower_: PhantomVar::default(),
+            upper_: PhantomVar::default(),
+            fit_: PhantomVar::default(),
+            modifiers_: PhantomVar::default(),
+            datums_: PhantomVar::default(),
+            targets_: PhantomVar::default(),
+            polylines_: PhantomVar::default(),
+            unit_size_: PhantomVar::default(),
+            unit_second_size_: PhantomVar::default(),
+            unit_area_: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl CadaclysmPmi {
+    #[func]
+    fn get_index(&self) -> i64 {
+        i64::from(self.pmi.index)
+    }
+
+    #[func]
+    fn get_kind(&self) -> GString {
+        gs(&self.pmi.kind)
+    }
+
+    #[func]
+    fn get_type_name(&self) -> GString {
+        gs(&self.pmi.type_name)
+    }
+
+    #[func]
+    fn get_name(&self) -> GString {
+        gs(&self.pmi.name)
+    }
+
+    #[func]
+    fn get_label(&self) -> GString {
+        gs(&self.pmi.label)
+    }
+
+    #[func]
+    fn get_text(&self) -> GString {
+        gs(&self.pmi.text)
+    }
+
+    #[func]
+    fn get_callout(&self) -> GString {
+        gs(&self.pmi.callout)
+    }
+
+    #[func]
+    fn get_value(&self) -> f64 {
+        self.pmi.value.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_lower(&self) -> f64 {
+        self.pmi.lower.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_upper(&self) -> f64 {
+        self.pmi.upper.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_fit(&self) -> GString {
+        gs(&self.pmi.fit)
+    }
+
+    #[func]
+    fn get_modifiers(&self) -> PackedStringArray {
+        strings(&self.pmi.modifiers)
+    }
+
+    #[func]
+    fn get_datums(&self) -> VarArray {
+        self.pmi
+            .datums
+            .iter()
+            .map(|(label, modifiers)| VarArray::from(&[gs(label).to_variant(), strings(modifiers).to_variant()]).to_variant())
+            .collect()
+    }
+
+    #[func]
+    fn get_targets(&self) -> VarArray {
+        self.pmi
+            .targets
+            .iter()
+            .map(|t| {
+                VarArray::from(&[
+                    i64::from(t.node).to_variant(),
+                    gs(t.element).to_variant(),
+                    i64::from(t.index).to_variant(),
+                    i64::from(t.side).to_variant(),
+                ])
+                .to_variant()
+            })
+            .collect()
+    }
+
+    #[func]
+    fn get_polylines(&self) -> VarArray {
+        self.pmi
+            .polylines
+            .iter()
+            .map(|line| {
+                line.iter()
+                    .map(|p| Vector3::new(p[0] as f32, p[1] as f32, p[2] as f32))
+                    .collect::<PackedVector3Array>()
+                    .to_variant()
+            })
+            .collect()
+    }
+
+    #[func]
+    fn get_unit_size(&self) -> f64 {
+        self.pmi.unit_size.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_unit_second_size(&self) -> f64 {
+        self.pmi.unit_second_size.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_unit_area(&self) -> GString {
+        gs(&self.pmi.unit_area)
+    }
+}
+
+/// One saved view of the file: a named camera and the PMI items it shows. From
+/// `CadaclysmScene.pmi_views`; copied out of the scene when that is read, so it outlives it.
+///
+/// `eye` is where the camera stands, in the scene's coordinates; `direction` the unit vector
+/// it looks along and `up` the unit vector up on the screen. `perspective` is true for a
+/// central projection, false for a parallel one. `view_plane_distance` runs from the eye to
+/// the view plane, where the view window is `window_width` by `window_height`; `front_clip`
+/// and `back_clip` are the clipping planes' distances from the eye, `NAN` where the view does
+/// not clip -- all in document length units. `clip_planes` are the view's section planes,
+/// each `{ "point": Vector3, "normal": Vector3 }` in the scene's coordinates: the model is
+/// shown only behind every one, on the side each normal points away from; empty for a view
+/// that does not cut. `items` are the indices into `CadaclysmScene.pmi` of the items the
+/// view shows, ascending.
+#[derive(GodotClass)]
+#[class(no_init, base = RefCounted)]
+pub struct CadaclysmPmiView {
+    view: sdk::PmiView,
+    #[var(rename = index, get = get_index, no_set)]
+    index_: PhantomVar<i64>,
+    #[var(rename = name, get = get_name, no_set)]
+    name_: PhantomVar<GString>,
+    #[var(rename = eye, get = get_eye, no_set)]
+    eye_: PhantomVar<Vector3>,
+    #[var(rename = direction, get = get_direction, no_set)]
+    direction_: PhantomVar<Vector3>,
+    #[var(rename = up, get = get_up, no_set)]
+    up_: PhantomVar<Vector3>,
+    #[var(rename = perspective, get = get_perspective, no_set)]
+    perspective_: PhantomVar<bool>,
+    #[var(rename = view_plane_distance, get = get_view_plane_distance, no_set)]
+    view_plane_distance_: PhantomVar<f64>,
+    #[var(rename = window_width, get = get_window_width, no_set)]
+    window_width_: PhantomVar<f64>,
+    #[var(rename = window_height, get = get_window_height, no_set)]
+    window_height_: PhantomVar<f64>,
+    #[var(rename = front_clip, get = get_front_clip, no_set)]
+    front_clip_: PhantomVar<f64>,
+    #[var(rename = back_clip, get = get_back_clip, no_set)]
+    back_clip_: PhantomVar<f64>,
+    #[var(rename = clip_planes, get = get_clip_planes, no_set)]
+    clip_planes_: PhantomVar<Array<VarDictionary>>,
+    #[var(rename = items, get = get_items, no_set)]
+    items_: PhantomVar<PackedInt64Array>,
+}
+
+impl CadaclysmPmiView {
+    pub(crate) fn wrap(view: sdk::PmiView) -> Gd<Self> {
+        Gd::from_object(Self {
+            view,
+            index_: PhantomVar::default(),
+            name_: PhantomVar::default(),
+            eye_: PhantomVar::default(),
+            direction_: PhantomVar::default(),
+            up_: PhantomVar::default(),
+            perspective_: PhantomVar::default(),
+            view_plane_distance_: PhantomVar::default(),
+            window_width_: PhantomVar::default(),
+            window_height_: PhantomVar::default(),
+            front_clip_: PhantomVar::default(),
+            back_clip_: PhantomVar::default(),
+            clip_planes_: PhantomVar::default(),
+            items_: PhantomVar::default(),
+        })
+    }
+}
+
+#[godot_api]
+impl CadaclysmPmiView {
+    #[func]
+    fn get_index(&self) -> i64 {
+        i64::from(self.view.index)
+    }
+
+    #[func]
+    fn get_name(&self) -> GString {
+        gs(&self.view.name)
+    }
+
+    #[func]
+    fn get_eye(&self) -> Vector3 {
+        vector3_64(self.view.eye)
+    }
+
+    #[func]
+    fn get_direction(&self) -> Vector3 {
+        vector3_64(self.view.direction)
+    }
+
+    #[func]
+    fn get_up(&self) -> Vector3 {
+        vector3_64(self.view.up)
+    }
+
+    #[func]
+    fn get_perspective(&self) -> bool {
+        self.view.perspective
+    }
+
+    #[func]
+    fn get_view_plane_distance(&self) -> f64 {
+        self.view.view_plane_distance
+    }
+
+    #[func]
+    fn get_window_width(&self) -> f64 {
+        self.view.window_width
+    }
+
+    #[func]
+    fn get_window_height(&self) -> f64 {
+        self.view.window_height
+    }
+
+    #[func]
+    fn get_front_clip(&self) -> f64 {
+        self.view.front_clip.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_back_clip(&self) -> f64 {
+        self.view.back_clip.unwrap_or(f64::NAN)
+    }
+
+    #[func]
+    fn get_clip_planes(&self) -> Array<VarDictionary> {
+        self.view
+            .clip_planes
+            .iter()
+            .map(|p| dict(&[("point", vector3_64(p.point).to_variant()), ("normal", vector3_64(p.normal).to_variant())]))
+            .collect()
+    }
+
+    #[func]
+    fn get_items(&self) -> PackedInt64Array {
+        self.view.items.iter().map(|&i| i64::from(i)).collect()
     }
 }
 
@@ -3812,7 +4197,7 @@ impl CadaclysmFemMesh {
         self.with(|m| m.from_mesh()).unwrap_or_default()
     }
 
-    /// The smallest interior angle of any triangle, in degrees. There is always one: a
+    /// The smallest interior angle of any triangle, in radians. There is always one: a
     /// body that meshed to no triangles is a refusal, not a mesh.
     #[func]
     fn get_min_angle(&self) -> f64 {

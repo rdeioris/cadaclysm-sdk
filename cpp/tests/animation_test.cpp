@@ -21,10 +21,12 @@
 using cadaclysm::Result;
 namespace bs = cadaclysm::blacksmith;
 using bs::Animation;
+using bs::AnimationCamera;
 using bs::AnimationChannel;
 using bs::AnimationKey;
 using bs::AnimationTrack;
 using bs::InterpolatorMode;
+using bs::NurbsCurve;
 using bs::Vec3;
 
 static int failures = 0;
@@ -110,7 +112,7 @@ static Result<void> turntable_through_rotate() {
     CADACLYSM_TRY(none_values, a.values_at(1.0));
     check(a.size() == 0 && none_duration == 0.0 && none_targets.empty() && none_values.empty(), "an empty animation");
 
-    CADACLYSM_TRY(k, a.rotate("nut", {{0.0, 0.0}, {4.0, 360.0}}, Vec3{1.0, 2.0, 0.0}));
+    CADACLYSM_TRY(k, a.rotate("nut", {{0.0, 0.0}, {4.0, 2.0 * PI}}, Vec3{1.0, 2.0, 0.0}));
     CADACLYSM_TRY(duration, a.duration());
     CADACLYSM_TRY(targets, a.targets());
     check(k == 0 && a.size() == 1 && targets == std::vector<std::string>{"nut"} && duration == 4.0, "one rotate track");
@@ -123,7 +125,7 @@ static Result<void> turntable_through_rotate() {
     CADACLYSM_TRY(full_turn, a.placement_at("nut", 4.0));
     check(close_to_matrix(full_turn, identity(), 1e-12), "a full turn is the identity");
     CADACLYSM_TRY(angle, a.value_at(0, 1.0));
-    check(close_to(scalar(angle, "angle"), 90.0, 1e-12), "the angle at 1 s");
+    check(close_to(scalar(angle, "angle"), PI / 2.0, 1e-12), "the angle at 1 s, in radians");
     CADACLYSM_TRY(tr, a.track(0));
     check(tr.channel == AnimationChannel::rotate && tr.mode == InterpolatorMode::linear && tr.pivot == Vec3{1.0, 2.0, 0.0} &&
               tr.axis == Vec3{0.0, 0.0, 1.0},
@@ -294,6 +296,48 @@ static Result<void> clone_is_independent_and_close_twice_refuses() {
     return {};
 }
 
+// 7
+static Result<void> camera_eye_look_and_path() {
+    CADACLYSM_TRY(a, Animation::make());
+    CADACLYSM_TRY(none, a.camera_at(0.0));
+    check(!none.has_value(), "no camera in an empty animation");
+    CADACLYSM_TRY(e, a.eye("camera", {{0.0, {0.0, -10.0, 2.0}}, {2.0, {4.0, -10.0, 2.0}}}));
+    CADACLYSM_TRY(eye_only, a.camera_at(0.5));
+    check(e == 0 && !eye_only.has_value(), "an eye without a look is no camera");
+    CADACLYSM_TRY(l, a.look("camera", {{0.0, {0.0, 0.0, 1.0}}}, InterpolatorMode::nearest));
+    CADACLYSM_TRY(eye_track, a.track(e));
+    CADACLYSM_TRY(look_track, a.track(l));
+    check(l == 1 && eye_track.channel == AnimationChannel::eye && look_track.channel == AnimationChannel::look &&
+              eye_track.dimension == 3 && look_track.dimension == 3,
+          "eye and look tracks read back");
+    CADACLYSM_TRY(half, a.camera_at(0.5));
+    check(half.has_value() && *half == (AnimationCamera{Vec3{1.0, -10.0, 2.0}, Vec3{0.0, 0.0, 1.0}}), "the camera at 0.5, exactly");
+    CADACLYSM_TRY(later, a.camera_at(1.5));
+    check(later.has_value() && later->eye[0] == 3.0, "the eye at 1.5");
+    refused_with(a.camera_at(NAN_VALUE), "animation_camera_at: t NaN is not finite", "a NaN t for the camera");
+
+    CADACLYSM_TRY(line, NurbsCurve::make({Vec3{0.0, 0.0, 1.0}, Vec3{10.0, 0.0, 1.0}}, 1));
+    CADACLYSM_TRY(b, Animation::make());
+    CADACLYSM_TRY(path, b.camera_path("camera", line, 1.0, 5.0, 5, 0.2));
+    CADACLYSM_TRY(path_eye, b.track(0));
+    CADACLYSM_TRY(path_look, b.track(1));
+    check(path == 0 && b.size() == 2 && path_eye.channel == AnimationChannel::eye && path_look.channel == AnimationChannel::look &&
+              path_eye.times.size() == 5,
+          "a path keys an eye and a look track");
+    CADACLYSM_TRY(at2, b.camera_at(2.0));
+    check(at2.has_value() && close_to_point(at2->eye, Vec3{2.5, 0.0, 1.0}, 1e-9) && close_to_point(at2->look, Vec3{4.5, 0.0, 1.0}, 1e-9),
+          "the camera at 2 along the line");
+    CADACLYSM_TRY(at5, b.camera_at(5.0));
+    check(at5.has_value() && close_to_point(at5->eye, Vec3{10.0, 0.0, 1.0}, 1e-9) && close_to_point(at5->look, Vec3{12.0, 0.0, 1.0}, 1e-9),
+          "the look runs on past the end along the tangent");
+    refused(b.camera_path("camera", line, 2.0, 1.0, 5), "animation_add_camera_path: the end 1 is not after the start 2", "end before start");
+    check(b.size() == 2, "the refused path added no track");
+    b.close();
+    refused_with(b.camera_at(0.0), "animation: closed", "camera_at on a closed animation");
+    refused_with(b.camera_path("camera", line, 1.0, 5.0, 5), "animation: closed", "camera_path on a closed animation");
+    return {};
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         Result<void> loaded = bs::license(argv[1]);
@@ -313,6 +357,7 @@ int main(int argc, char** argv) {
         {"nearest_holds_and_modes_differ", nearest_holds_and_modes_differ},
         {"refusals", refusals},
         {"clone_is_independent_and_close_twice_refuses", clone_is_independent_and_close_twice_refuses},
+        {"camera_eye_look_and_path", camera_eye_look_and_path},
     };
     for (const Test& t : tests) {
         int before = failures;

@@ -142,7 +142,7 @@ final class BlacksmithClashTests: XCTestCase {
         XCTAssertEqual(r.onA.z, 0, accuracy: 2e-3)
         XCTAssertEqual(r.kindA, "edge")
         XCTAssertEqual(r.kindB, "edge")
-        let edgesA = try a.edges, edgesB = try b.edges
+        let edgesA = try a.edgeRows, edgesB = try b.edgeRows
         let edgeA = Int(try XCTUnwrap(r.edgeA))
         XCTAssertLessThan(edgeA, edgesA.count)
         for segment in edgesA[edgeA].segments {

@@ -1,7 +1,8 @@
-// view.hpp -- draw through a view library (cadaclysm_view.h), opened at run time: the
-// terminal (cadaclysm_terminal) by default, the GPU window (cadaclysm_view, on wgpu) after
-// view::use_wgpu(), any other with view::use(path). Python's cadaclysm.view, in C++: View,
-// Item, the library choice, pump, text (show_text, set_text, load_font), and show()/view()
+// view.hpp -- draw through a view library (cadaclysm_view.h), opened at run time: by
+// default the GPU window (cadaclysm_view, on wgpu) on Windows where it is found, else the
+// terminal (cadaclysm_terminal), and elsewhere the terminal, else the GPU window; the GPU
+// window after view::use_wgpu(), the terminal after view::use_terminal(), any other with
+// view::use(path). Python's cadaclysm.view, in C++: View, Item, the library choice, pump, text (show_text, set_text, load_font), and show()/view()
 // on Solid, Scene, Node and Pose.
 //
 // Header-only; nothing of the view is linked. CMake: link cadaclysm::view_loader (the
@@ -36,6 +37,7 @@
 #include <cstddef>
 #include <functional>
 #include <cstdint>
+#include <cstdio>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -59,13 +61,14 @@ static_assert(sizeof(CadaclysmViewLod) == 12, "CadaclysmViewLod is size, min_tri
 static_assert(offsetof(CadaclysmViewLod, min_triangles) == 4 && offsetof(CadaclysmViewLod, motion) == 8,
               "CadaclysmViewLod's fields are at 0, 4 and 8");
 // The pick answer as 1.30 writes it: size, item, node, face, clicks, has_point, point[3] (1.8),
-// overlay (1.24), viewport_label (1.28), segment and distance_px (1.30).
-static_assert(sizeof(CadaclysmViewPick) == 52, "CadaclysmViewPick (1.30) is 52 bytes");
+// overlay (1.24), viewport_label (1.28), segment and distance_px (1.30), has_t and t (1.36).
+static_assert(sizeof(CadaclysmViewPick) == 64, "CadaclysmViewPick (1.36) is 64 bytes");
 static_assert(offsetof(CadaclysmViewPick, clicks) == 16 && offsetof(CadaclysmViewPick, has_point) == 20 &&
                   offsetof(CadaclysmViewPick, point) == 24 && offsetof(CadaclysmViewPick, overlay) == 36 &&
                   offsetof(CadaclysmViewPick, viewport_label) == 40 && offsetof(CadaclysmViewPick, segment) == 44 &&
-                  offsetof(CadaclysmViewPick, distance_px) == 48,
-              "CadaclysmViewPick's fields are at 16, 20, 24, (1.24's overlay) 36, (1.28's viewport_label) 40 and (1.30's segment, distance_px) 44, 48");
+                  offsetof(CadaclysmViewPick, distance_px) == 48 && offsetof(CadaclysmViewPick, has_t) == 52 &&
+                  offsetof(CadaclysmViewPick, t) == 56,
+              "CadaclysmViewPick's fields are at 16, 20, 24, (1.24's overlay) 36, (1.28's viewport_label) 40, (1.30's segment, distance_px) 44, 48 and (1.36's has_t, t) 52, 56");
 static_assert(sizeof(CadaclysmViewEventPick) == 40, "the event's pick, frozen at 1.26");
 // The overlay structs as 1.24 reads them: 80 and 48 bytes; CadaclysmViewText's order at 112.
 static_assert(sizeof(CadaclysmViewOverlay) == 80 && offsetof(CadaclysmViewOverlay, offset) == 24 &&
@@ -96,16 +99,27 @@ static_assert(sizeof(CadaclysmViewSnap) == 232 && offsetof(CadaclysmViewSnap, po
                   offsetof(CadaclysmViewSnap, label) == 88 && offsetof(CadaclysmViewSnap, guides) == 136,
               "CadaclysmViewSnap (1.30) is 232 bytes, its 1.22 fields where they were, label at 88, guides at 136");
 static_assert(sizeof(CadaclysmViewRectHit) == 12, "CadaclysmViewRectHit (1.30) is 12 bytes");
-// The clip plane as 1.32 reads and writes it: size, cap, point[3], normal[3], cap_colour[3],
+// The clip plane as 1.40 reads and writes it: size, cap, point[3], normal[3], cap_colour[3],
 // hatch, hatch_colour[3], hatch_angle, hatch_spacing, hatch_width (1.31's 96 bytes), then
-// outline, outline_colour[3], outline_width, reserved -- 120 bytes, no padding.
-static_assert(sizeof(CadaclysmViewClipPlane) == 120 && offsetof(CadaclysmViewClipPlane, point) == 8 &&
+// outline, outline_colour[3], outline_width, reserved (1.32's 120), then cap_alpha,
+// reserved_1_40 -- 128 bytes, no padding.
+static_assert(sizeof(CadaclysmViewClipPlane) == 128 && offsetof(CadaclysmViewClipPlane, point) == 8 &&
                   offsetof(CadaclysmViewClipPlane, normal) == 32 && offsetof(CadaclysmViewClipPlane, cap_colour) == 56 &&
                   offsetof(CadaclysmViewClipPlane, hatch) == 68 && offsetof(CadaclysmViewClipPlane, hatch_colour) == 72 &&
                   offsetof(CadaclysmViewClipPlane, hatch_width) == 92 && offsetof(CadaclysmViewClipPlane, outline) == 96 &&
                   offsetof(CadaclysmViewClipPlane, outline_colour) == 100 &&
-                  offsetof(CadaclysmViewClipPlane, outline_width) == 112 && offsetof(CadaclysmViewClipPlane, reserved) == 116,
-              "CadaclysmViewClipPlane (1.32) is 120 bytes, point at 8, normal at 32, cap_colour at 56, hatch at 68, outline at 96");
+                  offsetof(CadaclysmViewClipPlane, outline_width) == 112 && offsetof(CadaclysmViewClipPlane, reserved) == 116 &&
+                  offsetof(CadaclysmViewClipPlane, cap_alpha) == 120 &&
+                  offsetof(CadaclysmViewClipPlane, reserved_1_40) == 124,
+              "CadaclysmViewClipPlane (1.40) is 128 bytes, point at 8, normal at 32, cap_colour at 56, hatch at 68, outline at 96, "
+              "cap_alpha at 120");
+// The decal as 1.40 reads it (64-bit): size, image, image_len, projection, centre[3], right[3],
+// up[3], width, height, depth, mode, repeat[2], faces, face_count -- 152 bytes.
+static_assert(sizeof(void*) != 8 || (sizeof(CadaclysmViewDecal) == 152 && offsetof(CadaclysmViewDecal, image) == 8 &&
+                                     offsetof(CadaclysmViewDecal, centre) == 24 && offsetof(CadaclysmViewDecal, mode) == 120 &&
+                                     offsetof(CadaclysmViewDecal, repeat) == 124 && offsetof(CadaclysmViewDecal, faces) == 136 &&
+                                     offsetof(CadaclysmViewDecal, face_count) == 144),
+              "CadaclysmViewDecal (1.40) is 152 bytes, centre at 24, mode at 120, faces at 136");
 
 namespace cadaclysm {
 inline namespace CADACLYSM_ABI {
@@ -120,7 +134,7 @@ struct ViewOptions {
 };
 
 // show()/view()'s keywords, as Python's: view (front, back, left, right, top, bottom, iso;
-// "" the object's default, iso), azimuth/elevation over it, zoom (a multiple of the fit; 0
+// "" the object's default, iso), azimuth/elevation (radians) over it, zoom (a multiple of the fit; 0
 // the fit), up ("y" or "z"; unset: the scene's own up axis, "z" for a solid), edges, the
 // window's size (0: the library's), hint (the terminal's graphics protocol for this draw),
 // title ("": the scene's file name, "Solid" for a solid), and a solid's tolerance (unset:
@@ -155,6 +169,8 @@ struct ViewPick {
     // cursor's distance to the hit in device pixels (0 for a face).
     std::optional<std::uint32_t> segment;
     float distance_px = 0.0f;
+    // 1.36: the curve parameter at the hit of a show_nurbs curve; std::nullopt for anything else.
+    std::optional<double> t;
 };
 
 // What a rectangle pick hit (View::pick_rect, view ABI 1.30): CADACLYSM_VIEW_HIT_*.
@@ -193,7 +209,7 @@ struct ViewSnap {
     float distance_px = 0.0f;
     std::uint32_t clicks = 0;
     // 1.30: a "point" snap's label (Item::set_snap_points), else the kind's name; the lock's
-    // angle in degrees (0..360) where View::set_snap_base turned the point, else std::nullopt;
+    // angle in radians (0..2pi) where View::set_snap_base turned the point, else std::nullopt;
     // and 0 to 2 guides, each its start then end (x, y, z twice) in world coordinates: alignment
     // guides, or the lock's ray.
     std::string label;
@@ -219,6 +235,7 @@ inline ViewPick pick_of(const CadaclysmViewPick& raw) {
     p.viewport_label = raw.viewport_label;
     if (raw.segment != 0xFFFFFFFFu) p.segment = raw.segment;
     p.distance_px = raw.distance_px;
+    if (raw.has_t) p.t = raw.t;
     return p;
 }
 // A raw pick buffer that says nothing: item 0, -1 (no label hit) and segment UINT32_MAX (1.30: no
@@ -233,7 +250,8 @@ inline CadaclysmViewPick no_raw_pick() {
 // An input event's pick (CadaclysmViewEventPick, the 1.26 layout, 40 bytes) as a ViewPick;
 // the label hit is the event's own pick_viewport_label (1.28), passed as `label`, and the
 // segment and distance its pick_segment and pick_distance_px (1.30).
-inline ViewPick pick_of(const CadaclysmViewEventPick& raw, std::int32_t label, std::uint32_t segment, float distance_px) {
+inline ViewPick pick_of(const CadaclysmViewEventPick& raw, std::int32_t label, std::uint32_t segment, float distance_px,
+                        std::uint32_t has_t = 0, double t = 0.0) {
     ViewPick p;
     p.item = raw.item;
     p.node = raw.node;
@@ -244,6 +262,7 @@ inline ViewPick pick_of(const CadaclysmViewEventPick& raw, std::int32_t label, s
     p.viewport_label = label;
     if (segment != 0xFFFFFFFFu) p.segment = segment;
     p.distance_px = distance_px;
+    if (has_t) p.t = t;
     return p;
 }
 // The CADACLYSM_VIEW_SNAP_* kinds by the names set_snap takes and ViewSnap::kind reports.
@@ -311,7 +330,7 @@ inline ViewSnap snap_of(const CadaclysmViewInputEvent& raw) {
 }
 }  // namespace detail
 
-// Where run()/view() left the camera (azimuth and elevation as ShowOptions takes them), and
+// Where run()/view() left the camera (azimuth and elevation in radians, as ShowOptions takes them), and
 // what was last clicked.
 struct Camera {
     std::array<float, 3> eye{}, target{}, up{};
@@ -375,7 +394,7 @@ struct InputEvent {
 };
 
 namespace detail {
-// A library's camera as a Camera, azimuth and elevation in the view's up axis.
+// A library's camera as a Camera, azimuth and elevation (radians) in the view's up axis.
 inline Camera camera_of(const CadaclysmViewCamera& cam, const CadaclysmViewPick& picked, bool y_up) {
     Camera c;
     for (std::size_t i = 0; i < 3; ++i) {
@@ -425,7 +444,8 @@ inline Result<InputEvent> input_event_of(const CadaclysmViewInputEvent& raw, boo
             break;
         case CADACLYSM_VIEW_INPUT_EVENT_PICK:
             if (raw.pick.item || raw.pick_viewport_label >= 0)
-                e.pick = pick_of(raw.pick, raw.pick_viewport_label, raw.pick_segment, raw.pick_distance_px);
+                e.pick = pick_of(raw.pick, raw.pick_viewport_label, raw.pick_segment, raw.pick_distance_px, raw.pick_has_t,
+                              raw.pick_t);
             break;
         case CADACLYSM_VIEW_INPUT_EVENT_SNAP:
             if (raw.snap.kind) e.snap = snap_of(raw);
@@ -600,6 +620,39 @@ struct SolidOptions {
     std::optional<std::vector<std::uint32_t>> faces;
 };
 
+// How View::show_mesh shades a mesh (view ABI 1.40): `material` one of SolidOptions' seven
+// names (empty: as shown, the default) and `opacity` 0..1 (none: opaque). Either given,
+// show_mesh calls Item::set_look right after the show, and a refusal there removes the item.
+struct MeshOptions {
+    std::string material;
+    std::optional<float> opacity;
+};
+
+// An image laid on an item's faces by View::show_decal (view ABI 1.40), in the item's own
+// coordinates (before its placement). `projection` "planar" (straight along right x up onto
+// the faces looking towards it) or "cylindrical" (wrapped round the axis through `centre`).
+// Planar: `centre` is the image's centre, `right` its x and `up` its y (made square to
+// `right`). Cylindrical: `right` is the axis (the image's y along it) and `up` points from the
+// axis towards the image's centre -- the web View's `axis` and `towards`. `width` and `height`
+// are its size in model units (cylindrical: the width is the arc length at the surface);
+// planar `depth` keeps it to the surface within depth / 2 of its plane (0: any). `mode`
+// "overlay" (printed over the faces, by its alpha) or "replace" (in place of the triangles it
+// covers, the image repeating, a texel under half alpha a hole). `repeat`: how often the image
+// repeats across and up. `faces`: the face numbers (as a pick answers) that take it; none:
+// every face.
+struct DecalOptions {
+    std::string projection = "planar";
+    std::array<double, 3> centre{};
+    std::array<double, 3> right{};
+    std::array<double, 3> up{};
+    double width = 0.0;
+    double height = 0.0;
+    double depth = 0.0;
+    std::string mode = "overlay";
+    std::array<float, 2> repeat{1.0f, 1.0f};
+    std::optional<std::vector<std::uint32_t>> faces;
+};
+
 // A loaded view library. Never unloaded.
 class ViewLibrary {
 public:
@@ -750,6 +803,19 @@ inline std::optional<Error> refusal(const ViewState* s, const char* call) {
 }
 
 inline Error library_error(const ViewState& s) { return view_error(cvl_error(s.t)); }
+
+// show_nurbs' check of one curve's counts before the C call reads them: control points, one weight
+// each, and degree + points + 1 knots.
+inline std::optional<Error> nurbs_curve_refusal(std::size_t index, std::uint32_t degree, std::size_t points, std::size_t weights,
+                                                std::size_t knots) {
+    const std::string at = "show_nurbs: curve " + std::to_string(index) + ": ";
+    if (points == 0) return view_error(at + "no control points");
+    if (weights != points)
+        return view_error(at + std::to_string(weights) + " weights for " + std::to_string(points) + " control points");
+    if (knots != points + degree + 1)
+        return view_error(at + std::to_string(knots) + " knots, not " + std::to_string(points + degree + 1) + " (control points + degree + 1)");
+    return std::nullopt;
+}
 
 // A colour argument as the library takes it: four floats (r, g, b, a; a C call reading three
 // reads the first three), or NULL where none was given.
@@ -1002,7 +1068,8 @@ inline Result<const ViewLibrary*> use(std::string_view which) {
     return detail::ViewAccess::choose(owned.c_str(), true);
 }
 // The library in use: the last use_*; else CADACLYSM_VIEW ("terminal", "wgpu" or a file);
-// else the terminal. A failure is not remembered.
+// else on Windows the GPU window where it is found, else the terminal; elsewhere the
+// terminal, else the GPU window. A failure is not remembered.
 inline Result<const ViewLibrary*> current() { return detail::ViewAccess::choose(nullptr, false); }
 // A font for every view of the library in use, from TTF/OTF bytes (copied in); its id for
 // TextOptions::font. 0 is the bundled font and needs no loading. Bytes that are no font
@@ -1033,6 +1100,92 @@ inline Result<std::uint32_t> load_font(const char* path) {
 // open; every window is pumped before the first failure is returned.
 inline Result<std::uint32_t> pump(double seconds = 0.0);
 }  // namespace view
+
+namespace detail {
+// A material name (SolidOptions, MeshOptions, Item::set_look) as its CADACLYSM_VIEW_MATERIAL_*.
+inline Result<std::uint32_t> material_of(std::string_view name) {
+    static constexpr std::pair<std::string_view, std::uint32_t> materials[] = {
+        {"default", CADACLYSM_VIEW_MATERIAL_DEFAULT}, {"plastic", CADACLYSM_VIEW_MATERIAL_PLASTIC},
+        {"metal", CADACLYSM_VIEW_MATERIAL_METAL},     {"matte", CADACLYSM_VIEW_MATERIAL_MATTE},
+        {"paint", CADACLYSM_VIEW_MATERIAL_PAINT},     {"brushed", CADACLYSM_VIEW_MATERIAL_BRUSHED},
+        {"glass", CADACLYSM_VIEW_MATERIAL_GLASS}};
+    const auto* found =
+        std::find_if(std::begin(materials), std::end(materials), [&](const auto& m) { return m.first == name; });
+    if (found == std::end(materials))
+        return view_error("material: '" + std::string(name) +
+                          "' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'");
+    return found->second;
+}
+// Instances as show_instances and set_instances hand them over: the placements flat (16 a
+// placement) and, where colours were given, three floats an instance, a negative first one for
+// an instance with none of its own. `call` names the refusals of the view and of a colour.
+struct InstancesRaw {
+    std::vector<double> placements;
+    std::vector<float> rgb;
+    std::uint32_t count = 0;
+    const float* colours() const noexcept { return rgb.empty() ? nullptr : rgb.data(); }
+};
+inline Result<InstancesRaw> instances_of(const ViewState* s, const char* call,
+                                         const std::vector<std::array<double, 16>>& placements,
+                                         const std::vector<std::optional<Colour>>& colours) {
+    if (auto no = refusal(s, call)) return *no;
+    if (!colours.empty() && colours.size() != placements.size())
+        return view_error(std::to_string(colours.size()) + " colours for " + std::to_string(placements.size()) +
+                          " placements: one an instance, or none");
+    auto n = count_of(placements.size(), "placements");
+    if (!n) return n.error();
+    InstancesRaw raw;
+    raw.count = *n;
+    raw.placements.reserve(placements.size() * 16);
+    for (const auto& m : placements) raw.placements.insert(raw.placements.end(), m.begin(), m.end());
+    raw.rgb.reserve(colours.size() * 3);
+    for (const std::optional<Colour>& c : colours) {
+        if (!c) {
+            raw.rgb.insert(raw.rgb.end(), {-1.0f, 0.0f, 0.0f});
+            continue;
+        }
+        auto p = paint(*s->t, c);
+        if (!p) return p.error();
+        raw.rgb.insert(raw.rgb.end(), {p->values[0], p->values[1], p->values[2]});
+    }
+    return raw;
+}
+// 1.41: a compiled material's values as cadaclysm_view_set_material reads them -- a JSON object
+// of uniform names to arrays of numbers; empty for none. A value not finite (JSON has no NaN)
+// is refused before the library is called.
+inline Result<std::string> material_values_json(const std::map<std::string, std::vector<double>>& values) {
+    if (values.empty()) return std::string();
+    std::string out = "{";
+    for (const auto& [name, numbers] : values) {
+        if (out.size() > 1) out += ',';
+        out += '"';
+        for (char c : name) {
+            unsigned char u = static_cast<unsigned char>(c);
+            if (c == '"' || c == '\\') {
+                out += '\\';
+                out += c;
+            } else if (u < 0x20) {
+                char esc[8];
+                std::snprintf(esc, sizeof esc, "\\u%04x", static_cast<unsigned>(u));
+                out += esc;
+            } else {
+                out += c;
+            }
+        }
+        out += "\":[";
+        for (std::size_t i = 0; i < numbers.size(); ++i) {
+            if (!std::isfinite(numbers[i])) return view_error("material value " + detail::quoted(name) + ": not a finite number");
+            char number[32];
+            std::snprintf(number, sizeof number, "%.9g", numbers[i]);
+            if (i) out += ',';
+            out += number;
+        }
+        out += ']';
+    }
+    out += '}';
+    return out;
+}
+}  // namespace detail
 
 class View;
 
@@ -1236,6 +1389,92 @@ public:
         }
         return ok("cadaclysm_view_set_finish", [&](detail::ViewState& s) { return s.t->set_finish(s.handle, id_, f); });
     }
+    // 1.40: the item shaded in `material` -- "default", "plastic", "metal", "matte", "paint",
+    // "brushed" or "glass", as SolidOptions names them -- at `opacity` (0..1, 1 opaque): any
+    // shaded item, a mesh (whose show takes no material of its own), a scene, a solid, an
+    // instanced item. The opacity scales the alphas the item was shown with. Uploads again, as
+    // a show does. Another material name is refused before the library is called; the library
+    // refuses an overlay, an image, a text or points, an opacity outside 0..1, and (the render
+    // view library) all but the default material at full opacity, in its own words.
+    Result<void> set_look(std::string_view material = "default", float opacity = 1.0f) {
+        auto m = detail::material_of(material);
+        if (!m) return m.error();
+        return ok("cadaclysm_view_set_look",
+                  [&](detail::ViewState& s) { return s.t->set_look(s.handle, id_, *m, opacity); });
+    }
+    // 1.41: the item drawn through a compiled (shadewire) material, in place of its own colour
+    // and finish: `wgsl` and `reflection` as shadewire writes them for the WGSL target, `values`
+    // its uniforms by name (a colour3 three numbers, a float one), then each of `textures` (the
+    // reflection's `file` for it, or its index as "0", to an encoded PNG, JPEG, WebP or KTX2)
+    // given in its own cadaclysm_view_set_material_texture call; until then they sample white.
+    // std::nullopt draws the item as before. The library refuses a reflection or a value that
+    // does not fit, a contract version it does not read, and (the terminal and render view
+    // libraries) every material, in its own words.
+    Result<void> set_material(const std::optional<std::string_view>& wgsl, std::string_view reflection = {},
+                              const std::map<std::string, std::vector<double>>& values = {},
+                              const std::map<std::string, std::vector<std::uint8_t>>& textures = {}) {
+        if (!wgsl)
+            return ok("cadaclysm_view_set_material",
+                      [&](detail::ViewState& s) { return s.t->set_material(s.handle, id_, nullptr, nullptr, nullptr); });
+        if (wgsl->find('\0') != std::string_view::npos || reflection.find('\0') != std::string_view::npos)
+            return detail::view_error("material: a NUL character cannot be passed (the C string ends there)");
+        auto json = detail::material_values_json(values);
+        if (!json) return json.error();
+        const std::string code(*wgsl), shape(reflection);
+        auto done = ok("cadaclysm_view_set_material", [&](detail::ViewState& s) {
+            return s.t->set_material(s.handle, id_, code.c_str(), shape.c_str(), json->empty() ? nullptr : json->c_str());
+        });
+        if (!done) return done;
+        for (const auto& [name, bytes] : textures) {
+            auto given = set_material_texture(name, bytes);
+            if (!given) return given;
+        }
+        return {};
+    }
+    // 1.41: one uniform of the item's material set (a float one number, a colour3 three): the
+    // pipeline kept, only its block written -- what a slider drives. The library refuses an item
+    // with no material, and a name the material has not (naming those it has).
+    Result<void> set_material_value(std::string_view name, const std::vector<float>& value) {
+        if (name.find('\0') != std::string_view::npos)
+            return detail::view_error("material value " + detail::quoted(name) + ": a NUL character cannot be passed");
+        auto count = detail::count_of(value.size(), "values");
+        if (!count) return count.error();
+        const std::string n(name);
+        return ok("cadaclysm_view_set_material_value", [&](detail::ViewState& s) {
+            return s.t->set_material_value(s.handle, id_, n.c_str(), detail::non_null(value), *count);
+        });
+    }
+    // 1.41: one texture of the item's material given an encoded image (PNG, JPEG, WebP or KTX2),
+    // by the reflection's `file` for it or its index as "0", replacing one given before.
+    Result<void> set_material_texture(std::string_view name, const std::vector<std::uint8_t>& bytes) {
+        if (name.find('\0') != std::string_view::npos)
+            return detail::view_error("material texture " + detail::quoted(name) + ": a NUL character cannot be passed");
+        const std::string n(name);
+        return ok("cadaclysm_view_set_material_texture", [&](detail::ViewState& s) {
+            return s.t->set_material_texture(s.handle, id_, n.c_str(), detail::non_null(bytes), bytes.size());
+        });
+    }
+    // 1.40: an instanced item's (View::show_instances) placements and colours replaced, as
+    // show_instances takes them: the mesh kept, only the instances written. The library
+    // refuses an item that is not an instanced item and a placement that does not fit.
+    Result<void> set_instances(const std::vector<std::array<double, 16>>& placements,
+                               const std::vector<std::optional<Colour>>& colours = {}) {
+        auto s = view_.lock();
+        auto raw = detail::instances_of(s.get(), "cadaclysm_view_set_instances", placements, colours);
+        if (!raw) return raw.error();
+        if (!s->t->set_instances(s->handle, id_, detail::non_null(raw->placements), raw->count, raw->colours()))
+            return detail::library_error(*s);
+        return {};
+    }
+    // 1.40: how many instances the item draws; std::nullopt where it is not an instanced item
+    // (or not shown).
+    Result<std::optional<std::uint32_t>> instance_count() {
+        auto s = view_.lock();
+        if (auto no = detail::refusal(s.get(), "cadaclysm_view_instance_count")) return *no;
+        std::int64_t n = s->t->instance_count(s->handle, id_);
+        if (n < 0) return std::optional<std::uint32_t>{};
+        return std::optional<std::uint32_t>{static_cast<std::uint32_t>(n)};
+    }
     // The item's edges, curves or isocurves in `rgb` (see Colour), over the view's
     // set_edge_colour (set_curve_colour, set_isocurve_colour), the item's colour and a solid's
     // own edge paint; std::nullopt takes the view's colour again.
@@ -1308,6 +1547,36 @@ public:
             return s.t->set_node_transforms(s.handle, id_, transforms ? detail::non_null(flat) : nullptr, count);
         });
     }
+    // 1.35: draws this scene's PMI (an item View::show made of a read scene) over it -- every
+    // PMI item's presentation polylines as one line item in `rgb` (std::nullopt: the library's
+    // blue), each callout a label -- and answers how many PMI items the scene has (0: none,
+    // nothing drawn). Showing it again replaces what was drawn; removing the item removes it.
+    // The library refuses an item that is not a shown scene, a colour not finite and a reader
+    // older than PMI in its own words.
+    Result<std::uint32_t> show_pmi(const std::optional<Colour>& rgb = std::nullopt) {
+        auto s = view_.lock();
+        auto p = detail::paint_for(s.get(), "cadaclysm_view_show_pmi", rgb);
+        if (!p) return p.error();
+        std::uint32_t count = s->t->show_pmi(s->handle, id_, p->data());
+        if (count == CADACLYSM_VIEW_PMI_NONE) return detail::library_error(*s);
+        return count;
+    }
+    // 1.35: takes away the PMI show_pmi drew, and its highlight; false where none was drawn.
+    Result<bool> hide_pmi() {
+        auto s = view_.lock();
+        if (auto no = detail::refusal(s.get(), "cadaclysm_view_hide_pmi")) return *no;
+        return s->t->hide_pmi(s->handle, id_);
+    }
+    // 1.35: lights PMI item `index` (as the reader's PMI calls number it; View::pmi_at answers
+    // one) in `rgb` (std::nullopt: the library's orange) -- the faces and edges it targets, its
+    // polylines and label; one at a time. std::nullopt for `index` clears it. The library
+    // refuses an item with no PMI drawn, an index past the last and a colour not finite.
+    Result<void> set_pmi_highlight(std::optional<std::uint32_t> index, const std::optional<Colour>& rgb = std::nullopt) {
+        const std::uint32_t pmi = index ? *index : CADACLYSM_VIEW_PMI_NONE;
+        return ok_paint("cadaclysm_view_set_pmi_highlight", rgb, [&](detail::ViewState& s, const float* c) {
+            return s.t->set_pmi_highlight(s.handle, id_, pmi, c);
+        });
+    }
 
 private:
     friend class View;
@@ -1337,6 +1606,13 @@ protected:
     }
     std::weak_ptr<detail::ViewState> view_;
     std::uint32_t id_ = 0;
+};
+
+// What View::pmi_at found (view ABI 1.35): the scene item whose PMI the pick landed on, and
+// the PMI item's index there (as the reader's PMI calls number it).
+struct PmiHit {
+    Item item;
+    std::uint32_t index = 0;
 };
 
 // One binding of View::play_animation (view ABI 1.27), Python's AnimationBinding: the
@@ -1378,7 +1654,7 @@ struct MachiningTool {
     std::string shape;
     double diameter = 0.0;
     double flute_length = 0.0;
-    double angle = 0.0;          // a V-bit's
+    double angle = 0.0;          // a V-bit's included angle, radians, in (0, pi)
     double corner_radius = 0.0;  // a bull-nose's
 };
 struct MachiningProgram {
@@ -1522,19 +1798,30 @@ struct OccludedStyle {
     std::optional<std::array<float, 3>> colour;
 };
 
+// A viewport's camera in View::set_camera's words (view ABI 1.40): its eye and what it looks at
+// (world) and its screen up (unit).
+struct CameraLook {
+    std::array<double, 3> eye{};
+    std::array<double, 3> target{};
+    std::array<float, 3> up{};
+};
+
 // A clip plane (View::set_clip_plane, view ABI 1.31), as Python's ClipPlane: what lies on the
 // side `normal` points to is hidden. `cap` (0..1 RGB) fills the cut of every body; `hatch`
-// (0..1 RGB, needs a cap) lines the cap at `hatch_angle` degrees from the plane's first axis,
+// (0..1 RGB, needs a cap) lines the cap at `hatch_angle` radians from the plane's first axis (default pi/4),
 // `hatch_spacing` apart in model units (0: automatic, a fiftieth of the scene's size), each
 // `hatch_width` points wide. 1.32: `outline` (0..1 RGB) draws the cut as a line
-// `outline_width` points wide (0: 1, at most 100). View::clip_plane answers the normal of unit
-// length; the hatch and outline numbers are these defaults where there is no hatch or outline.
+// `outline_width` points wide (0: 1, at most 100). 1.40: `cap_alpha` (0..1) the cap's opacity,
+// below 1 a screen-door translucent cap, the cut body's inside showing through. View::clip_plane
+// answers the normal of unit length; the hatch and outline numbers are these defaults where
+// there is no hatch or outline, cap_alpha 1 where the cap is opaque or there is none.
 struct ClipPlane {
     std::array<double, 3> point{};
     std::array<double, 3> normal{0.0, 0.0, 1.0};
     std::optional<std::array<float, 3>> cap;
+    float cap_alpha = 1.0f;
     std::optional<std::array<float, 3>> hatch;
-    float hatch_angle = 45.0f;
+    float hatch_angle = 0.785398163f /* 45 degrees */;
     float hatch_spacing = 0.0f;
     float hatch_width = 1.0f;
     std::optional<std::array<float, 3>> outline;
@@ -1551,13 +1838,14 @@ enum class ClipMode : std::uint32_t {
 };
 
 namespace detail {
-// The library's clip plane from a wrapper's arguments (120 bytes: the loader needs 1.32), or
-// a colour's refusal in `call`'s words.
+// The library's clip plane from a wrapper's arguments (128 bytes: the loader needs 1.40), or
+// a colour's refusal in `call`'s words. The cap's alpha: `cap_alpha` where given, else the
+// cap's fourth number (1 for text or three numbers).
 inline Result<CadaclysmViewClipPlane> clip_raw(const ViewState* s, const char* call, const std::array<double, 3>& point,
                                                const std::array<double, 3>& normal, const std::optional<Colour>& cap,
                                                const std::optional<Colour>& hatch, float hatch_angle, float hatch_spacing,
                                                float hatch_width, const std::optional<Colour>& outline,
-                                               float outline_width) {
+                                               float outline_width, std::optional<float> cap_alpha) {
     Result<Paint> c = paint_for(s, call, cap);
     if (!c) return c.error();
     Result<Paint> h = paint_for(s, call, hatch);
@@ -1580,6 +1868,7 @@ inline Result<CadaclysmViewClipPlane> clip_raw(const ViewState* s, const char* c
     raw.hatch_spacing = hatch_spacing;
     raw.hatch_width = hatch_width;
     raw.outline_width = outline_width;
+    raw.cap_alpha = cap_alpha ? *cap_alpha : (c->given ? c->values[3] : 1.0f);
     return raw;
 }
 // A library's clip-plane answer as a ClipPlane.
@@ -1590,6 +1879,7 @@ inline ClipPlane clip_of(const CadaclysmViewClipPlane& raw) {
         plane.normal[i] = raw.normal[i];
     }
     if (raw.cap) plane.cap = std::array<float, 3>{raw.cap_colour[0], raw.cap_colour[1], raw.cap_colour[2]};
+    plane.cap_alpha = raw.cap_alpha;
     if (raw.hatch) {
         plane.hatch = std::array<float, 3>{raw.hatch_colour[0], raw.hatch_colour[1], raw.hatch_colour[2]};
         plane.hatch_angle = raw.hatch_angle;
@@ -1658,19 +1948,11 @@ public:
     Result<Item> show(const blacksmith::Solid& solid, double tolerance = 0.05,
                       const std::optional<Colour>& rgb = std::nullopt, const SolidOptions& options = {}) {
         if (solid.closed()) return detail::view_error("solid: closed");
-        static constexpr std::pair<std::string_view, std::uint32_t> materials[] = {
-            {"default", CADACLYSM_VIEW_MATERIAL_DEFAULT}, {"plastic", CADACLYSM_VIEW_MATERIAL_PLASTIC},
-            {"metal", CADACLYSM_VIEW_MATERIAL_METAL},     {"matte", CADACLYSM_VIEW_MATERIAL_MATTE},
-            {"paint", CADACLYSM_VIEW_MATERIAL_PAINT},     {"brushed", CADACLYSM_VIEW_MATERIAL_BRUSHED},
-            {"glass", CADACLYSM_VIEW_MATERIAL_GLASS}};
         std::uint32_t material = CADACLYSM_VIEW_MATERIAL_DEFAULT;
         if (!options.material.empty()) {
-            const auto* found = std::find_if(std::begin(materials), std::end(materials),
-                                             [&](const auto& m) { return m.first == options.material; });
-            if (found == std::end(materials))
-                return detail::view_error("material: '" + options.material +
-                                          "' is not 'default', 'plastic', 'metal', 'matte', 'paint', 'brushed' or 'glass'");
-            material = found->second;
+            auto found = detail::material_of(options.material);
+            if (!found) return found.error();
+            material = *found;
         }
         const bool plain = options.material.empty() && !options.opacity && !options.faces;
         const char* call = plain ? "cadaclysm_view_show_solid" : "cadaclysm_view_show_solid_faces";
@@ -1707,10 +1989,17 @@ public:
         return item;
     }
     // positions: three floats a point; indices: three a triangle; normals (empty: none):
-    // one a position; edges (empty: none): two points a segment.
+    // one a position; edges (empty: none): two points a segment. `options` (1.40): a material
+    // and an opacity, set with Item::set_look right after the show -- a refusal there removes
+    // the item and is returned; a material name not one of the seven is refused before it.
     Result<Item> show_mesh(const std::vector<float>& positions, const std::vector<std::uint32_t>& indices,
                            const std::vector<float>& normals = {}, const std::vector<float>& edges = {},
-                           const std::optional<Colour>& rgb = std::nullopt) {
+                           const std::optional<Colour>& rgb = std::nullopt, const MeshOptions& options = {}) {
+        const bool look = !options.material.empty() || options.opacity.has_value();
+        if (!options.material.empty()) {
+            auto m = detail::material_of(options.material);
+            if (!m) return m.error();
+        }
         if (positions.size() % 3)
             return detail::view_error("positions is three numbers a point, not " + std::to_string(positions.size()));
         if (!normals.empty() && normals.size() != positions.size())
@@ -1736,7 +2025,89 @@ public:
         m.edges = edges.empty() ? nullptr : edges.data();
         m.edge_count = *edge_count;
         m.rgb = c->data();
-        return add("cadaclysm_view_show_mesh", [&](detail::ViewState& s) { return s.t->show_mesh(s.handle, &m); }, {});
+        Result<Item> item =
+            add("cadaclysm_view_show_mesh", [&](detail::ViewState& s) { return s.t->show_mesh(s.handle, &m); }, {});
+        if (!item || !look) return item;
+        Result<void> shaded =
+            item->set_look(options.material.empty() ? "default" : options.material, options.opacity.value_or(1.0f));
+        if (!shaded) {
+            (void)item->remove();
+            return shaded.error();
+        }
+        return item;
+    }
+    // 1.40: item `source`'s triangles drawn at each placement as one new item, uploaded once.
+    // A placement is a column-major 4x4, world from the source's own coordinates (the source's
+    // placement is not applied: the identity draws an instance where the source was shown).
+    // `colours`: none (empty), or one an instance -- its own colour (see Colour), std::nullopt for
+    // none of its own (the item's colour, Item::set_colour, else the source's). The source's
+    // material and opacity are the instances' (Item::set_look). The new item draws triangles
+    // only; the source stays shown -- hide or remove it if only the instances should draw. The
+    // library refuses a source with no triangles (an overlay, an image, a text, points, an
+    // instanced item), a placement not finite or not invertible, and (the terminal and the
+    // render view library) instances at all.
+    Result<Item> show_instances(std::uint32_t source, const std::vector<std::array<double, 16>>& placements,
+                                const std::vector<std::optional<Colour>>& colours = {}) {
+        auto raw = detail::instances_of(state_.get(), "cadaclysm_view_show_instances", placements, colours);
+        if (!raw) return raw.error();
+        return add("cadaclysm_view_show_instances", [&](detail::ViewState& s) {
+            return s.t->show_instances(s.handle, source, detail::non_null(raw->placements), raw->count, raw->colours());
+        }, {});
+    }
+    Result<Item> show_instances(const Item& source, const std::vector<std::array<double, 16>>& placements,
+                                const std::vector<std::optional<Colour>>& colours = {}) {
+        return show_instances(source.id(), placements, colours);
+    }
+    // 1.40: `image` (the bytes of a PNG, JPEG, WebP or KTX2 file) laid on item `target`'s faces
+    // as a new item (see DecalOptions), in the target's material: it takes the target's
+    // placement, visibility and layer, and goes when the target goes. A projection or mode name
+    // other than DecalOptions' is refused before the library is called; the library refuses a
+    // target with no surface, an empty or unreadable image, a size or axis that makes no
+    // rectangle, nothing of the target under it, and (the terminal and the render view library)
+    // decals at all, in its own words.
+    Result<Item> show_decal(std::uint32_t target, const std::vector<std::uint8_t>& image, const DecalOptions& options) {
+        CadaclysmViewDecal raw{};
+        raw.size = sizeof raw;
+        if (options.projection == "planar") {
+            raw.projection = CADACLYSM_VIEW_DECAL_PLANAR;
+        } else if (options.projection == "cylindrical") {
+            raw.projection = CADACLYSM_VIEW_DECAL_CYLINDRICAL;
+        } else {
+            return detail::view_error("projection: '" + options.projection + "' is not 'planar' or 'cylindrical'");
+        }
+        if (options.mode == "overlay") {
+            raw.mode = CADACLYSM_VIEW_DECAL_OVERLAY;
+        } else if (options.mode == "replace") {
+            raw.mode = CADACLYSM_VIEW_DECAL_REPLACE;
+        } else {
+            return detail::view_error("mode: '" + options.mode + "' is not 'overlay' or 'replace'");
+        }
+        auto bytes = detail::count_of(image.size(), "image");
+        if (!bytes) return bytes.error();
+        std::uint32_t face_count = 0;
+        if (options.faces) {
+            auto n = detail::count_of(options.faces->size(), "faces");
+            if (!n) return n.error();
+            face_count = *n;
+            raw.faces = detail::non_null(*options.faces);
+        }
+        raw.face_count = face_count;
+        raw.image = detail::non_null(image);
+        raw.image_len = *bytes;
+        for (int i = 0; i < 3; ++i) {
+            raw.centre[i] = options.centre[i];
+            raw.right[i] = options.right[i];
+            raw.up[i] = options.up[i];
+        }
+        raw.width = options.width;
+        raw.height = options.height;
+        raw.depth = options.depth;
+        raw.repeat[0] = options.repeat[0];
+        raw.repeat[1] = options.repeat[1];
+        return add("cadaclysm_view_show_decal", [&](detail::ViewState& s) { return s.t->show_decal(s.handle, target, &raw); }, {});
+    }
+    Result<Item> show_decal(const Item& target, const std::vector<std::uint8_t>& image, const DecalOptions& options) {
+        return show_decal(target.id(), image, options);
     }
     // Six floats a segment: two points.
     Result<Item> show_lines(const std::vector<float>& segments, const std::optional<Colour>& rgb = std::nullopt) {
@@ -1891,6 +2262,92 @@ public:
         return add("cadaclysm_view_show_curves", [&](detail::ViewState& s) {
             return s.t->show_curves(s.handle, detail::non_null(beziers), *n, c->data());
         }, {});
+    }
+    // NURBS curves drawn exact, as one item in `rgb` (else the curve colour). The pick's node is
+    // the curve's index in `curves`, its segment the Bezier piece hit and its `t` the curve parameter there.
+    Result<Item> show_nurbs(const std::vector<std::reference_wrapper<const blacksmith::NurbsCurve>>& curves,
+                            const std::optional<Colour>& rgb = std::nullopt) {
+        if (curves.empty()) return detail::view_error("show_nurbs: no curves");
+        std::vector<std::uint32_t> degrees, counts;
+        std::vector<double> controls, knots;
+        std::size_t index = 0;
+        for (const blacksmith::NurbsCurve& curve : curves) {
+            Result<std::vector<blacksmith::Vec3>> points = curve.control_points();
+            if (!points) return points.error();
+            Result<std::vector<double>> weights = curve.weights();
+            if (!weights) return weights.error();
+            Result<std::vector<double>> ks = curve.knots();
+            if (!ks) return ks.error();
+            if (std::optional<Error> bad = detail::nurbs_curve_refusal(index, curve.degree(), points->size(), weights->size(), ks->size()))
+                return *bad;
+            ++index;
+            degrees.push_back(curve.degree());
+            counts.push_back(static_cast<std::uint32_t>(points->size()));
+            for (std::size_t i = 0; i < points->size(); ++i) {
+                controls.push_back((*points)[i][0]);
+                controls.push_back((*points)[i][1]);
+                controls.push_back((*points)[i][2]);
+                controls.push_back((*weights)[i]);
+            }
+            knots.insert(knots.end(), ks->begin(), ks->end());
+        }
+        Result<std::uint32_t> n = detail::count_of(degrees.size(), "show_nurbs");
+        if (!n) return n.error();
+        Result<detail::Paint> c = detail::paint_for(state_.get(), "cadaclysm_view_show_nurbs", rgb);
+        if (!c) return c.error();
+        return add("cadaclysm_view_show_nurbs", [&](detail::ViewState& s) {
+            return s.t->show_nurbs(s.handle, detail::non_null(degrees), detail::non_null(counts), *n,
+                                   detail::non_null(controls), detail::non_null(knots), c->data());
+        }, {});
+    }
+    Result<Item> show_nurbs(const blacksmith::NurbsCurve& curve, const std::optional<Colour>& rgb = std::nullopt) {
+        return show_nurbs(std::vector<std::reference_wrapper<const blacksmith::NurbsCurve>>{std::cref(curve)}, rgb);
+    }
+    // A NURBS curve by show(): the same as show_nurbs.
+    Result<Item> show(const blacksmith::NurbsCurve& curve, const std::optional<Colour>& rgb = std::nullopt) {
+        return show_nurbs(curve, rgb);
+    }
+    // A list of NURBS curves by show(): the same as show_nurbs.
+    Result<Item> show(const std::vector<std::reference_wrapper<const blacksmith::NurbsCurve>>& curves,
+                      const std::optional<Colour>& rgb = std::nullopt) {
+        return show_nurbs(curves, rgb);
+    }
+    // Profiles drawn exact as their curves in their plane at z = 0: one item in `rgb` (else the
+    // curve colour).
+    // The pick's node is the profile's index in `profiles`, its segment the profile's own segment.
+    Result<Item> show_profiles(const std::vector<std::reference_wrapper<const blacksmith::Profile>>& profiles,
+                               const std::optional<Colour>& rgb = std::nullopt) {
+        if (profiles.empty()) return detail::view_error("show_profiles: no profiles");
+        std::vector<double> beziers;
+        std::vector<std::uint32_t> segments, counts;
+        for (const blacksmith::Profile& p : profiles) {
+            Result<std::vector<double>> b = p.beziers();
+            if (!b) return b.error();
+            Result<std::vector<std::uint32_t>> g = p.bezier_segments();
+            if (!g) return g.error();
+            if (b->size() % 16 || g->size() != b->size() / 16)
+                return detail::view_error("show_profiles: a profile's Beziers and their segments disagree");
+            beziers.insert(beziers.end(), b->begin(), b->end());
+            segments.insert(segments.end(), g->begin(), g->end());
+            counts.push_back(static_cast<std::uint32_t>(g->size()));
+        }
+        Result<std::uint32_t> n = detail::count_of(segments.size(), "show_profiles");
+        if (!n) return n.error();
+        Result<std::uint32_t> pn = detail::count_of(counts.size(), "show_profiles");
+        if (!pn) return pn.error();
+        Result<detail::Paint> c = detail::paint_for(state_.get(), "cadaclysm_view_show_profiles", rgb);
+        if (!c) return c.error();
+        return add("cadaclysm_view_show_profiles", [&](detail::ViewState& s) {
+            return s.t->show_profiles(s.handle, detail::non_null(beziers), *n, detail::non_null(segments),
+                                      detail::non_null(counts), *pn, c->data());
+        }, {});
+    }
+    Result<Item> show_profiles(const blacksmith::Profile& profile, const std::optional<Colour>& rgb = std::nullopt) {
+        return show_profiles(std::vector<std::reference_wrapper<const blacksmith::Profile>>{std::cref(profile)}, rgb);
+    }
+    // A profile by show(): the same as show_profiles.
+    Result<Item> show(const blacksmith::Profile& profile, const std::optional<Colour>& rgb = std::nullopt) {
+        return show_profiles(profile, rgb);
     }
     // corners: bottom-left, bottom-right, top-right, top-left; rgba (width x height x 4
     // bytes) rows from the top.
@@ -2113,6 +2570,27 @@ public:
     Result<void> focus(const std::array<float, 3>& point) {
         return ok("cadaclysm_view_focus", [&](detail::ViewState& s) { return s.t->focus(s.handle, point.data()); });
     }
+    // Puts viewport `viewport`'s camera at `eye` looking at `target` (view ABI 1.40), keeping its
+    // kind and projection: an orbit camera orbits `target` at the eye's distance, a fly camera
+    // stands at `eye`, an ortho camera turns square to the view, centred on `target`, `up` its
+    // screen up (std::nullopt: +Y for a look along Z, else +Z; read only by an ortho camera).
+    // The library refuses a value not finite, `eye` on `target`, a fixed camera and no such
+    // viewport; the render view library refuses it.
+    Result<void> set_camera(const std::array<double, 3>& eye, const std::array<double, 3>& target,
+                            const std::optional<std::array<float, 3>>& up = std::nullopt, std::uint32_t viewport = 0) {
+        return ok("cadaclysm_view_look_at", [&](detail::ViewState& s) {
+            return s.t->look_at(s.handle, viewport, eye.data(), target.data(), up ? up->data() : nullptr);
+        });
+    }
+    // Viewport `viewport`'s camera in set_camera's words (1.40): its eye, what it looks at and
+    // its screen up. A viewport past the last is the library's refusal.
+    Result<CameraLook> camera(std::uint32_t viewport = 0) {
+        if (std::optional<Error> no = detail::refusal(state_.get(), "cadaclysm_view_looking_at")) return *no;
+        CameraLook look;
+        if (!state_->t->looking_at(state_->handle, viewport, look.eye.data(), look.target.data(), look.up.data()))
+            return detail::library_error(*state_);
+        return look;
+    }
     // How a left drag moves the camera (see Navigation).
     Result<Navigation> navigation() {
         if (auto no = detail::refusal(state_.get(), "cadaclysm_view_navigation")) return *no;
@@ -2226,6 +2704,18 @@ public:
         if (auto no = detail::refusal(state_.get(), "cadaclysm_view_textures")) return *no;
         return state_->t->textures(state_->handle);
     }
+    // 1.41: how many frames a resting view and an image average, at most 256: translucency (a
+    // hashed alpha test) converges to the exact blend and the edges are anti-aliased. 0, the
+    // default: 16 where something is translucent, one where nothing is. The terminal and render
+    // view libraries refuse it.
+    Result<void> set_samples(std::uint32_t samples) {
+        return ok("cadaclysm_view_set_samples", [&](detail::ViewState& s) { return s.t->set_samples(s.handle, samples); });
+    }
+    // The frames set_samples set (0: automatic).
+    Result<std::uint32_t> samples() {
+        if (auto no = detail::refusal(state_.get(), "cadaclysm_view_samples")) return *no;
+        return state_->t->samples(state_->handle);
+    }
     // The colour every edge (curve, isocurve) draws in: `rgb` (see Colour), or with
     // `from_part` each part's own colour (a body's edges brightened). An item's
     // set_edge_colour draws over it.
@@ -2274,15 +2764,18 @@ public:
     // or not finite normal, a colour outside 0..1, a hatch without a cap, a negative spacing and
     // a hatch or outline width above 100 points in its own words; the terminal library draws no
     // clip planes and refuses every plane. 1.32: `outline` draws the cut as a line
-    // `outline_width` points wide (0: 1).
+    // `outline_width` points wide (0: 1). 1.40: the cap's opacity is `cap_alpha` where given,
+    // else the cap's fourth number ({r, g, b, a}; text or three numbers: 1); below 1 the cap is
+    // screen-door translucent (0 reads as 1; outside 0..1 is the library's refusal).
     Result<void> set_clip_plane(std::uint32_t slot, const std::array<double, 3>& point, const std::array<double, 3>& normal,
                                 const std::optional<Colour>& cap = std::nullopt,
-                                const std::optional<Colour>& hatch = std::nullopt, float hatch_angle = 45.0f,
+                                const std::optional<Colour>& hatch = std::nullopt, float hatch_angle = 0.785398163f /* 45 degrees */,
                                 float hatch_spacing = 0.0f, float hatch_width = 1.0f,
-                                const std::optional<Colour>& outline = std::nullopt, float outline_width = 1.0f) {
+                                const std::optional<Colour>& outline = std::nullopt, float outline_width = 1.0f,
+                                std::optional<float> cap_alpha = std::nullopt) {
         const char* call = "cadaclysm_view_set_clip_plane";
         Result<CadaclysmViewClipPlane> raw = detail::clip_raw(state_.get(), call, point, normal, cap, hatch, hatch_angle,
-                                                              hatch_spacing, hatch_width, outline, outline_width);
+                                                              hatch_spacing, hatch_width, outline, outline_width, cap_alpha);
         if (!raw) return raw.error();
         return ok(call, [&](detail::ViewState& s) { return s.t->set_clip_plane(s.handle, slot, &*raw); });
     }
@@ -2295,7 +2788,7 @@ public:
         if (plane.hatch) hatch = Colour(*plane.hatch);
         if (plane.outline) outline = Colour(*plane.outline);
         return set_clip_plane(slot, plane.point, plane.normal, cap, hatch, plane.hatch_angle, plane.hatch_spacing,
-                              plane.hatch_width, outline, plane.outline_width);
+                              plane.hatch_width, outline, plane.outline_width, plane.cap_alpha);
     }
     // Empties clip-plane slot `slot` (1.31); an empty slot stays so. Every library takes it.
     Result<void> clear_clip_plane(std::uint32_t slot) {
@@ -2336,13 +2829,13 @@ public:
     Result<void> set_viewport_clip_plane(std::uint32_t viewport, std::uint32_t slot, const std::array<double, 3>& point,
                                          const std::array<double, 3>& normal,
                                          const std::optional<Colour>& cap = std::nullopt,
-                                         const std::optional<Colour>& hatch = std::nullopt, float hatch_angle = 45.0f,
+                                         const std::optional<Colour>& hatch = std::nullopt, float hatch_angle = 0.785398163f /* 45 degrees */,
                                          float hatch_spacing = 0.0f, float hatch_width = 1.0f,
                                          const std::optional<Colour>& outline = std::nullopt,
-                                         float outline_width = 1.0f) {
+                                         float outline_width = 1.0f, std::optional<float> cap_alpha = std::nullopt) {
         const char* call = "cadaclysm_view_set_viewport_clip_plane";
         Result<CadaclysmViewClipPlane> raw = detail::clip_raw(state_.get(), call, point, normal, cap, hatch, hatch_angle,
-                                                              hatch_spacing, hatch_width, outline, outline_width);
+                                                              hatch_spacing, hatch_width, outline, outline_width, cap_alpha);
         if (!raw) return raw.error();
         return ok(call, [&](detail::ViewState& s) {
             return s.t->set_viewport_clip_plane(s.handle, viewport, slot, &*raw);
@@ -2357,7 +2850,8 @@ public:
         if (plane.hatch) hatch = Colour(*plane.hatch);
         if (plane.outline) outline = Colour(*plane.outline);
         return set_viewport_clip_plane(viewport, slot, plane.point, plane.normal, cap, hatch, plane.hatch_angle,
-                                       plane.hatch_spacing, plane.hatch_width, outline, plane.outline_width);
+                                       plane.hatch_spacing, plane.hatch_width, outline, plane.outline_width,
+                                       plane.cap_alpha);
     }
     // Empties slot `slot` of viewport `viewport`'s own set (1.32); the set stays the viewport's
     // (set_viewport_clip_mode(viewport, ClipMode::inherit) drops it).
@@ -2616,26 +3110,74 @@ public:
             return s.t->set_work_plane(s.handle, origin->data(), x_axis.data(), normal.data(), step);
         });
     }
+    // How many items are shown (1.37): every one a show call returned and remove has not taken,
+    // overlays included. What show_pmi draws is its scene's, not counted. Python's item_count.
+    Result<std::uint32_t> item_count() {
+        if (auto no = detail::refusal(state_.get(), "cadaclysm_view_item_count")) return *no;
+        std::uint32_t n = state_->t->item_count(state_->handle);
+        if (!n && said(*state_)) return detail::library_error(*state_);
+        return n;
+    }
+    // The items shown (1.37), in drawing order -- the scene's items in show order, then the
+    // overlays -- each as an Item for its id (an overlay comes back as a plain Item: remove, the
+    // colour and the visibility calls take it as they take an Overlay). Read as a count then a
+    // list, and read again if the count grew in between. Python's items.
+    Result<std::vector<Item>> items() {
+        if (auto no = detail::refusal(state_.get(), "cadaclysm_view_items")) return *no;
+        for (;;) {
+            std::uint32_t n = state_->t->item_count(state_->handle);
+            if (!n && said(*state_)) return detail::library_error(*state_);
+            std::vector<std::uint32_t> ids(n);
+            std::uint32_t total = state_->t->items(state_->handle, ids.data(), n);
+            if (!total && said(*state_)) return detail::library_error(*state_);
+            if (total > n) continue;  // it grew between the two calls
+            std::vector<Item> out;
+            out.reserve(total);
+            for (std::uint32_t k = 0; k < total; ++k) out.push_back(Item(state_, ids[k]));
+            return out;
+        }
+    }
+    // The ground grid's layout (1.37), as the web View's setGrid: `axes` marks the two lines
+    // through the world origin; `step` is a fixed step between lines in model units (std::nullopt:
+    // the 1/2/5 step sized to the model); `extent` a fixed half-width, with which the grid is the
+    // world's -- centred on the origin, on the world's floor, never moved by editing or animating
+    // the model (std::nullopt: centred on the model); `fit` how an automatic grid keeps up with
+    // the model, "steady" (the default: a part an animation turns leaves the grid as it was),
+    // "follow" (laid again every frame) or "hold" (laid once, kept). All four are set at once and
+    // the grid is laid anew. Another fit name is refused before the library is called; the library
+    // refuses a step or extent that is negative, not finite or past a float in its own words.
+    // The render view library refuses a grid style.
+    Result<void> set_grid(bool axes = false, const std::optional<double>& step = std::nullopt,
+                          const std::optional<double>& extent = std::nullopt, const std::string& fit = "steady") {
+        std::uint32_t how = CADACLYSM_VIEW_GRID_FIT_STEADY;
+        if (fit == "follow") how = CADACLYSM_VIEW_GRID_FIT_FOLLOW;
+        else if (fit == "hold") how = CADACLYSM_VIEW_GRID_FIT_HOLD;
+        else if (fit != "steady")
+            return detail::view_error("set_grid: fit '" + fit + "': 'steady', 'follow' or 'hold'");
+        return ok("cadaclysm_view_set_grid_style", [&](detail::ViewState& s) {
+            return s.t->set_grid_style(s.handle, axes ? 1u : 0u, step ? *step : 0.0, extent ? *extent : 0.0, how);
+        });
+    }
     // The angle lock (1.30): snaps that land on no point kind turn about `point` (world, three
-    // numbers) onto the nearest multiple of `step_deg` (0 < step <= 180), in the work plane's
+    // numbers) onto the nearest multiple of `step` radians (0 < step <= pi; default 15 degrees), in the work plane's
     // directions or the plane facing the eye; the answer is kind "plane" with its locked_angle
     // and the lock's ray as its guide. Other than three numbers is refused before the call; the
     // library refuses a point that is not finite and a step out of range in its own words. The
     // terminal library refuses it.
-    Result<void> set_snap_base(const std::vector<double>& point, float step_deg = 15.0f) {
+    Result<void> set_snap_base(const std::vector<double>& point, float step = 0.261799388f /* 15 degrees */) {
         if (point.size() != 3)
             return detail::view_error("set_snap_base: a point is 3 numbers, not " + std::to_string(point.size()));
         const float xyz[3] = {static_cast<float>(point[0]), static_cast<float>(point[1]), static_cast<float>(point[2])};
         return ok("cadaclysm_view_set_snap_base",
-                  [&](detail::ViewState& s) { return s.t->set_snap_base(s.handle, xyz, step_deg); });
+                  [&](detail::ViewState& s) { return s.t->set_snap_base(s.handle, xyz, step); });
     }
     // set_snap_base(nullptr) clears the lock: a NULL point goes to the library, the step ignored.
     // Only nullptr itself: a braced list ({}, {0}) cannot deduce Null and goes to the vector
     // overload, which refuses it; a literal 0 deduces int and does not compile.
     template <class Null, std::enable_if_t<std::is_same<Null, std::nullptr_t>::value, int> = 0>
-    Result<void> set_snap_base(Null, float step_deg = 15.0f) {
+    Result<void> set_snap_base(Null, float step = 0.261799388f /* 15 degrees */) {
         return ok("cadaclysm_view_set_snap_base",
-                  [&](detail::ViewState& s) { return s.t->set_snap_base(s.handle, nullptr, step_deg); });
+                  [&](detail::ViewState& s) { return s.t->set_snap_base(s.handle, nullptr, step); });
     }
     // How far a pick reaches for lines, curves, points and glyphs (1.30), in points (times the
     // screen density): 0 restores the default, 4; others clamp to 1..32. Faces are always the
@@ -2678,6 +3220,17 @@ public:
             hits.push_back(h);
         }
         return hits;
+    }
+    // 1.35: the PMI item a pick (pick, last_pick, a pick event) landed on -- a segment of a
+    // scene's PMI lines, its label, or what its highlight lights -- as that scene's Item and the
+    // PMI index; std::nullopt for anything else.
+    Result<std::optional<PmiHit>> pmi_at(const ViewPick& picked) {
+        if (auto no = detail::refusal(state_.get(), "cadaclysm_view_pmi_at")) return *no;
+        std::uint32_t scene = 0;
+        const std::uint32_t index =
+            state_->t->pmi_at(state_->handle, picked.item, picked.segment ? *picked.segment : 0xFFFFFFFFu, &scene);
+        if (index == CADACLYSM_VIEW_PMI_NONE) return std::optional<PmiHit>();
+        return std::optional<PmiHit>(PmiHit{Item(state_, scene), index});
     }
     Result<void> draw() {
         auto done = ok("cadaclysm_view_draw", [&](detail::ViewState& s) { return s.t->draw(s.handle); });
