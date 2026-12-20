@@ -158,6 +158,7 @@ return function(t)
       { "hlr", function() return handle_of(bs.hlr({ a }, { direction = { -1, -1, -1 } })) end },
       { "page", function() return handle_of(bs.Page.new("mm")) end },
       { "polygon_set", function() return handle_of(bs.PolygonSet.from_rings({ { 0, 0 }, { 1, 0 }, { 1, 1 } })) end },
+      { "cancel", function() return handle_of(bs.Cancel(5)) end },
       { "morph", function() return handle_of(bs.Morph.twist({ 0, 0, 0 }, { 0, 0, 1 }, 1)) end },
       { "weldment", function() return handle_of(bs.Weldment()) end },
       { "structure", function() return handle_of(bs.StructureSystem()) end },

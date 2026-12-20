@@ -124,6 +124,7 @@ static bool cv_size(const CvlTable *t, CadaclysmView *v, uint32_t *w, uint32_t *
 static bool cv_image(const CvlTable *t, CadaclysmView *v, uint8_t *rgba, size_t n) { return t->image(v, rgba, n); }
 static uint32_t cv_show(const CvlTable *t, CadaclysmView *v, void *scene) { return t->show(v, (const CadaclysmScene *)scene); }
 static bool cv_remove(const CvlTable *t, CadaclysmView *v, uint32_t item) { return t->remove(v, item); }
+static bool cv_clear(const CvlTable *t, CadaclysmView *v) { return t->clear(v); }
 static uint32_t cv_item_count(const CvlTable *t, CadaclysmView *v) { return t->item_count(v); }
 static uint32_t cv_items(const CvlTable *t, CadaclysmView *v, uint32_t *out, uint32_t capacity) { return t->items(v, out, capacity); }
 static bool cv_set_grid_style(const CvlTable *t, CadaclysmView *v, uint32_t axes, double step, double extent, uint32_t fit) { return t->set_grid_style(v, axes, step, extent, fit); }
@@ -166,6 +167,7 @@ static bool cv_set_material_value(const CvlTable *t, CadaclysmView *v, uint32_t 
 static bool cv_set_material_texture(const CvlTable *t, CadaclysmView *v, uint32_t i, const char *name, const uint8_t *bytes, size_t len) { return t->set_material_texture(v, i, name, bytes, len); }
 static bool cv_set_samples(const CvlTable *t, CadaclysmView *v, uint32_t n) { return t->set_samples(v, n); }
 static uint32_t cv_samples(const CvlTable *t, CadaclysmView *v) { return t->samples(v); }
+static bool cv_set_line_width(const CvlTable *t, CadaclysmView *v, uint32_t i, float w) { return t->set_line_width(v, i, w); }
 static bool cv_set_lod(const CvlTable *t, CadaclysmView *v, const CadaclysmViewLod *l) { return t->set_lod(v, l); }
 static uint32_t cv_wake_ms(const CvlTable *t, CadaclysmView *v) { return t->wake_ms(v); }
 static bool cv_set_node_visible(const CvlTable *t, CadaclysmView *v, uint32_t i, uint32_t n, bool on) { return t->set_node_visible(v, i, n, on); }
@@ -177,6 +179,7 @@ static void cv_set_double_click_frames(const CvlTable *t, CadaclysmView *v, bool
 static bool cv_focus(const CvlTable *t, CadaclysmView *v, const float *p) { return t->focus(v, p); }
 static bool cv_look_at(const CvlTable *t, CadaclysmView *v, uint32_t vp, const double *eye, const double *target, const float *up) { return t->look_at(v, vp, eye, target, up); }
 static bool cv_looking_at(const CvlTable *t, CadaclysmView *v, uint32_t vp, double *eye, double *target, float *up) { return t->looking_at(v, vp, eye, target, up); }
+static bool cv_project_in(const CvlTable *t, CadaclysmView *v, uint32_t vp, const double *point, double *out) { return t->project_in(v, vp, point, out); }
 static uint32_t cv_navigation(const CvlTable *t, CadaclysmView *v) { return t->navigation(v); }
 static bool cv_pick_result(const CvlTable *t, CadaclysmView *v, CadaclysmViewPick *p) { return t->pick_result(v, p); }
 static void cv_look(const CvlTable *t, CadaclysmView *v, float dx, float dy) { t->look(v, dx, dy); }
@@ -215,6 +218,14 @@ static uint32_t cv_show_profiles(const CvlTable *t, CadaclysmView *v, const doub
 static uint32_t cv_show_image(const CvlTable *t, CadaclysmView *v, const CadaclysmViewImage *i) { return t->show_image(v, i); }
 static uint32_t cv_show_overlay(const CvlTable *t, CadaclysmView *v, const CadaclysmViewOverlay *o) { return t->show_overlay(v, o); }
 static uint32_t cv_show_overlay_image(const CvlTable *t, CadaclysmView *v, const CadaclysmViewOverlayImage *o) { return t->show_overlay_image(v, o); }
+static uint32_t cv_show_fe_mesh(const CvlTable *t, CadaclysmView *v, const CadaclysmViewFeMesh *m, float *range) { return t->show_fe_mesh(v, m, range); }
+static bool cv_fe_pick(const CvlTable *t, const CadaclysmView *v, uint32_t i, const float *p, CadaclysmViewFePick *o) { return t->fe_pick(v, i, p, o); }
+static uint32_t cv_show_fe_vectors(const CvlTable *t, CadaclysmView *v, const CadaclysmViewFeVectors *m, float *range) { return t->show_fe_vectors(v, m, range); }
+static bool cv_ramp_colour(const CvlTable *t, uint32_t ramp, float lo, float hi, float value, float *rgb) { return t->ramp_colour(ramp, lo, hi, value, rgb); }
+static uint32_t cv_show_colour_scale(const CvlTable *t, CadaclysmView *v, const CadaclysmViewColourScale *s) { return t->show_colour_scale(v, s); }
+static uint32_t cv_show_view_cube(const CvlTable *t, CadaclysmView *v, const CadaclysmViewOrientation *s) { return t->show_view_cube(v, s); }
+static uint32_t cv_show_trihedron(const CvlTable *t, CadaclysmView *v, const CadaclysmViewOrientation *s) { return t->show_trihedron(v, s); }
+static bool cv_aim_cube_face(const CvlTable *t, CadaclysmView *v, uint32_t face) { return t->aim_cube_face(v, face); }
 static bool cv_move_overlay(const CvlTable *t, CadaclysmView *v, uint32_t i, uint32_t a, float x, float y) { return t->move_overlay(v, i, a, x, y); }
 static bool cv_stats(const CvlTable *t, CadaclysmView *v, CadaclysmViewStats *o) { return t->stats(v, o); }
 static bool cv_next_event(const CvlTable *t, CadaclysmView *v, CadaclysmViewInputEvent *e) { return t->next_event(v, e); }
@@ -340,6 +351,25 @@ var _ [unsafe.Sizeof(C.CadaclysmViewSnap{}) - 232]struct{}
 var _ [232 - unsafe.Sizeof(C.CadaclysmViewSnap{})]struct{}
 var _ [unsafe.Sizeof(C.CadaclysmViewEventSnap{}) - 88]struct{}
 var _ [88 - unsafe.Sizeof(C.CadaclysmViewEventSnap{})]struct{}
+
+// CadaclysmViewFeMesh (1.45) is 88 bytes, displacements at 72, deform_scale at 80 and bands at 84;
+// CadaclysmViewColourScale (1.45) is 64 bytes, bands at 56; CadaclysmViewOrientation (1.45) is 24, order at 20.
+var _ [unsafe.Sizeof(C.CadaclysmViewFeMesh{}) - 88]struct{}
+var _ [88 - unsafe.Sizeof(C.CadaclysmViewFeMesh{})]struct{}
+var _ [unsafe.Offsetof(C.CadaclysmViewFeMesh{}.displacements) - 72]struct{}
+var _ [72 - unsafe.Offsetof(C.CadaclysmViewFeMesh{}.displacements)]struct{}
+var _ [unsafe.Offsetof(C.CadaclysmViewFeMesh{}.deform_scale) - 80]struct{}
+var _ [80 - unsafe.Offsetof(C.CadaclysmViewFeMesh{}.deform_scale)]struct{}
+var _ [unsafe.Offsetof(C.CadaclysmViewFeMesh{}.bands) - 84]struct{}
+var _ [84 - unsafe.Offsetof(C.CadaclysmViewFeMesh{}.bands)]struct{}
+var _ [unsafe.Sizeof(C.CadaclysmViewColourScale{}) - 64]struct{}
+var _ [64 - unsafe.Sizeof(C.CadaclysmViewColourScale{})]struct{}
+var _ [unsafe.Offsetof(C.CadaclysmViewColourScale{}.bands) - 56]struct{}
+var _ [56 - unsafe.Offsetof(C.CadaclysmViewColourScale{}.bands)]struct{}
+var _ [unsafe.Sizeof(C.CadaclysmViewOrientation{}) - 24]struct{}
+var _ [24 - unsafe.Sizeof(C.CadaclysmViewOrientation{})]struct{}
+var _ [unsafe.Offsetof(C.CadaclysmViewOrientation{}.order) - 20]struct{}
+var _ [20 - unsafe.Offsetof(C.CadaclysmViewOrientation{}.order)]struct{}
 
 // snapLayout is the snap answer's size and its fields' offsets, in the header's order, for
 // the layout test.
@@ -1453,8 +1483,9 @@ func (v *View) ShowScene(s Scene) (*Item, error) {
 // Mesh is plain triangles: Positions three floats a point, Indices three a triangle,
 // Normals (empty: none) one a position, Edges (empty: none) two points a segment, RGB a
 // Colour (nil: the library's default). Material and Opacity (view ABI 1.40) are its look, as
-// Item.SetLook takes them: "" and nil leave the library's default material, opaque. Copied
-// before ShowMesh returns.
+// Item.SetLook takes them: "" and nil leave the library's default material, opaque. Colours
+// (view ABI 1.44; empty: none) is three floats (RGB, 0..1) a vertex, painted over RGB, which
+// stays the item's colour for a pick or a hover. Copied before ShowMesh returns.
 type Mesh struct {
 	Positions, Normals []float32
 	Indices            []uint32
@@ -1462,6 +1493,7 @@ type Mesh struct {
 	RGB                Colour
 	Material           string
 	Opacity            *float32
+	Colours            []float32
 }
 
 // ShowMesh shows plain triangles. A Material or an Opacity is set with SetLook right after the
@@ -1495,6 +1527,9 @@ func (v *View) ShowMesh(m Mesh) (*Item, error) {
 	}
 	if len(m.Edges)%6 != 0 {
 		return nil, refused(fmt.Sprintf("edges is two points a segment (6 numbers), not %d", len(m.Edges)))
+	}
+	if len(m.Colours) > 0 && len(m.Colours) != len(m.Positions) {
+		return nil, refused(fmt.Sprintf("a mesh has %d positions but %d colour numbers, not three a vertex", len(m.Positions)/3, len(m.Colours)))
 	}
 	vertices, err := count(len(m.Positions)/3, "show_mesh positions")
 	if err != nil {
@@ -1540,7 +1575,306 @@ func (v *View) ShowMesh(m Mesh) (*Item, error) {
 		pin.Pin(rgb)
 		raw.rgb = rgb
 	}
+	if len(m.Colours) > 0 {
+		pin.Pin(&m.Colours[0])
+		raw.colours = (*C.float)(unsafe.Pointer(&m.Colours[0]))
+	}
 	return v.add("cadaclysm_view_show_mesh", func() C.uint32_t { return C.cv_show_mesh(v.lib.t, v.handle, &raw) }, nil)
+}
+
+// FeMeshOptions is how ShowFeMesh draws a finite-element mesh (view ABI 1.45), as Python's
+// show_fe_mesh. Kind is every element's ("tri3", "quad4", "tet4", "hex8", "wedge6",
+// "pyramid5", numbered as VTK's linear cells, or the quadratic tri6 .. pyramid13, numbered
+// as VTK's quadratic cells, drawn curved; "": "tri3"), or Kinds one an element for a mesh
+// of mixed kinds (non-empty: Kind unused). Values is one a node (smooth between nodes) or
+// ElementValues one an element (each element in one colour), not both, coloured on Ramp
+// ("rainbow", "viridis", "grey", "cool-warm"; "": "rainbow") over Range (low, high; nil: the
+// values' own); a NaN draws grey, neither the default colour. Edges: each outer face's own
+// edges drawn. Displacements (three a node; nil: none): the mesh drawn deformed (OCCT's
+// MeshVS_DeformedDataSource), each node moved by its displacement times DeformScale (model
+// units a unit of displacement; 0: the largest displacement a tenth of the nodes' bounding box
+// diagonal); show the mesh again without them for the undeformed shape. Bands (0: smooth; up
+// to 256): banded contours, the range cut into that many even bands, each face split where a
+// band ends and each piece flat in its band's middle colour. A nil *FeMeshOptions is every
+// default. Copied before ShowFeMesh returns.
+type FeMeshOptions struct {
+	Kind                  string
+	Kinds                 []string
+	Values, ElementValues []float32
+	Ramp                  string
+	Range                 *[2]float32
+	Edges                 bool
+	Displacements         []float32
+	DeformScale           float32
+	Bands                 uint32
+}
+
+// FeVectorsOptions is how ShowFeVectors draws its arrows (view ABI 1.45), as Python's
+// show_fe_vectors: each in the colour its magnitude takes on Ramp (as FeMeshOptions') over
+// Range (low, high; nil: the magnitudes' own), or every arrow in Colour (nil: by magnitude).
+// Scale is model units an arrow is long a unit of magnitude (0: the longest arrow a tenth of
+// the points' bounding box diagonal). A nil *FeVectorsOptions is every default.
+type FeVectorsOptions struct {
+	Ramp   string
+	Colour Colour
+	Scale  float32
+	Range  *[2]float32
+}
+
+// FeMesh is a finite-element mesh shown (ShowFeMesh, view ABI 1.45) or its vectors
+// (ShowFeVectors): a mesh item, with Range the (low, high) its values (or magnitudes) were
+// coloured over -- the given one, or the values' own -- for ShowColourScale to match. Every
+// Item method works on it.
+type FeMesh struct {
+	*Item
+	Range [2]float32
+}
+
+// FePick is where a point falls on a finite-element mesh (FeMesh.Pick, view ABI 1.45), as
+// Python's FePick: the element whose drawn faces lie nearest it, that element's node nearest it
+// (both numbered as given), the node where it is drawn (deformed and placed as the item is),
+// and the distance to the faces.
+type FePick struct {
+	Element   uint32
+	Node      uint32
+	NodePoint [3]float32
+	Distance  float32
+}
+
+// Pick is where world point -- a Pick's Point -- falls on this mesh (view ABI 1.45, OCCT's
+// MeshVS node and element selection). The library refuses a point not finite, a vectors item,
+// or where it shows no finite-element meshes (the render view library), in its own words.
+func (m *FeMesh) Pick(point [3]float32) (FePick, error) {
+	defer runtime.KeepAlive(m.view)
+	out := (*C.CadaclysmViewFePick)(C.calloc(1, C.size_t(unsafe.Sizeof(C.CadaclysmViewFePick{}))))
+	defer C.free(unsafe.Pointer(out))
+	out.size = C.uint32_t(unsafe.Sizeof(*out))
+	p := [3]C.float{C.float(point[0]), C.float(point[1]), C.float(point[2])}
+	if err := m.ok("cadaclysm_view_fe_pick", func(v *View) C.bool {
+		return C.cv_fe_pick(v.lib.t, v.handle, C.uint32_t(m.id), &p[0], out)
+	}); err != nil {
+		return FePick{}, err
+	}
+	return FePick{Element: uint32(out.element), Node: uint32(out.node),
+		NodePoint: [3]float32{float32(out.node_point[0]), float32(out.node_point[1]), float32(out.node_point[2])},
+		Distance:  float32(out.distance)}, nil
+}
+
+// feKinds are the CADACLYSM_VIEW_FE_* kinds by name, in code order, and their node counts.
+var feKinds = [...]string{"tri3", "quad4", "tet4", "hex8", "wedge6", "pyramid5",
+	"tri6", "quad8", "tet10", "hex20", "wedge15", "pyramid13"}
+var feNodes = [...]int{3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13}
+
+func feKind(kind string) (int, error) {
+	for k, name := range feKinds {
+		if name == kind {
+			return k, nil
+		}
+	}
+	return 0, refused(fmt.Sprintf("show_fe_mesh: element kind %q: one of %s", kind, strings.Join(feKinds[:], ", ")))
+}
+
+// rampCode is a ramp's CADACLYSM_VIEW_RAMP_* by name ("" the rainbow; "_" taken for "-" and
+// "gray" for "grey"), as Python's _ramp.
+func rampCode(ramp, call string) (C.uint32_t, error) {
+	switch strings.ReplaceAll(ramp, "_", "-") {
+	case "", "rainbow":
+		return C.CADACLYSM_VIEW_RAMP_RAINBOW, nil
+	case "viridis":
+		return C.CADACLYSM_VIEW_RAMP_VIRIDIS, nil
+	case "grey", "gray":
+		return C.CADACLYSM_VIEW_RAMP_GREY, nil
+	case "cool-warm":
+		return C.CADACLYSM_VIEW_RAMP_COOL_WARM, nil
+	}
+	return 0, refused(fmt.Sprintf("%s: ramp %q: one of rainbow, viridis, grey, cool-warm", call, ramp))
+}
+
+// ShowFeMesh shows a finite-element mesh (view ABI 1.45, OCCT's MeshVS): nodes three floats a
+// node and elements its elements' node numbers, element after element, drawn as its outer faces
+// (a volume element's where no other element shares them) coloured as o says. A *FeMesh whose
+// Range is the one used. The render view library refuses it (no vertex colours).
+func (v *View) ShowFeMesh(nodes []float32, elements []uint32, o *FeMeshOptions) (*FeMesh, error) {
+	if o == nil {
+		o = &FeMeshOptions{}
+	}
+	if len(o.Values) > 0 && len(o.ElementValues) > 0 {
+		return nil, refused("show_fe_mesh: give values a node or element_values, not both")
+	}
+	if len(nodes) == 0 || len(nodes)%3 != 0 {
+		return nil, refused(fmt.Sprintf("show_fe_mesh: nodes is three numbers a node, not %d", len(nodes)))
+	}
+	nodeCount, err := count(len(nodes)/3, "show_fe_mesh nodes")
+	if err != nil {
+		return nil, err
+	}
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	raw := C.CadaclysmViewFeMesh{}
+	raw.size = C.uint32_t(unsafe.Sizeof(raw))
+	raw.node_count = nodeCount
+	pin.Pin(&nodes[0])
+	raw.nodes = floats(nodes)
+	if len(elements) > 0 {
+		pin.Pin(&elements[0])
+	}
+	raw.elements = uint32s(elements)
+	var kinds []uint32
+	if len(o.Kinds) > 0 {
+		kinds = make([]uint32, len(o.Kinds))
+		for i, name := range o.Kinds {
+			k, err := feKind(name)
+			if err != nil {
+				return nil, err
+			}
+			kinds[i] = uint32(k)
+		}
+		n, err := count(len(kinds), "show_fe_mesh kinds")
+		if err != nil {
+			return nil, err
+		}
+		pin.Pin(&kinds[0])
+		raw.element_kinds = uint32s(kinds)
+		raw.element_count = n
+	} else {
+		kind := o.Kind
+		if kind == "" {
+			kind = "tri3"
+		}
+		k, err := feKind(kind)
+		if err != nil {
+			return nil, err
+		}
+		per := feNodes[k]
+		if len(elements) == 0 || len(elements)%per != 0 {
+			return nil, refused(fmt.Sprintf("show_fe_mesh: %d node numbers are no whole %s elements of %d", len(elements), kind, per))
+		}
+		n, err := count(len(elements)/per, "show_fe_mesh elements")
+		if err != nil {
+			return nil, err
+		}
+		raw.element_kind = C.uint32_t(k)
+		raw.element_count = n
+	}
+	if len(o.Values) > 0 {
+		if len(o.Values) != int(raw.node_count) {
+			return nil, refused(fmt.Sprintf("show_fe_mesh: %d values for %d nodes", len(o.Values), raw.node_count))
+		}
+		pin.Pin(&o.Values[0])
+		raw.values = floats(o.Values)
+	}
+	if len(o.ElementValues) > 0 {
+		if len(o.ElementValues) != int(raw.element_count) {
+			return nil, refused(fmt.Sprintf("show_fe_mesh: %d element values for %d elements", len(o.ElementValues), raw.element_count))
+		}
+		pin.Pin(&o.ElementValues[0])
+		raw.element_values = floats(o.ElementValues)
+	}
+	ramp, err := rampCode(o.Ramp, "show_fe_mesh")
+	if err != nil {
+		return nil, err
+	}
+	raw.ramp = ramp
+	if o.Edges {
+		raw.edges = 1
+	}
+	if len(o.Displacements) > 0 {
+		if len(o.Displacements) != len(nodes) {
+			return nil, refused(fmt.Sprintf("show_fe_mesh: %d displacement numbers for %d nodes: three a node", len(o.Displacements), raw.node_count))
+		}
+		pin.Pin(&o.Displacements[0])
+		raw.displacements = floats(o.Displacements)
+	}
+	if !(o.DeformScale >= 0) || math.IsInf(float64(o.DeformScale), 0) {
+		return nil, refused(fmt.Sprintf("show_fe_mesh: deform scale %g: finite and positive, or 0 for the automatic one", o.DeformScale))
+	}
+	raw.deform_scale = C.float(o.DeformScale)
+	if o.Bands > 256 {
+		return nil, refused(fmt.Sprintf("show_fe_mesh: %d bands: 0 (smooth) to 256", o.Bands))
+	}
+	raw.bands = C.uint32_t(o.Bands)
+	if o.Range != nil {
+		low, high := o.Range[0], o.Range[1]
+		if !(low < high) {
+			return nil, refused(fmt.Sprintf("show_fe_mesh: range %g..%g: the smaller first, not equal", low, high))
+		}
+		raw._range[0], raw._range[1] = C.float(low), C.float(high)
+	}
+	var used [2]C.float
+	item, err := v.add("cadaclysm_view_show_fe_mesh", func() C.uint32_t {
+		return C.cv_show_fe_mesh(v.lib.t, v.handle, &raw, &used[0])
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &FeMesh{Item: item, Range: [2]float32{float32(used[0]), float32(used[1])}}, nil
+}
+
+// ShowFeVectors shows vectors as arrows (view ABI 1.45, OCCT's MeshVS_VectorPrsBuilder): from
+// each of points (three floats a point: nodes, element centres) along its three floats of
+// vectors, a solid shaft and cone head, coloured as o says. A zero or NaN vector draws nothing.
+// A *FeMesh whose Range is the magnitudes' range used, for ShowColourScale. The render view
+// library refuses it (no vertex colours).
+func (v *View) ShowFeVectors(points, vectors []float32, o *FeVectorsOptions) (*FeMesh, error) {
+	if o == nil {
+		o = &FeVectorsOptions{}
+	}
+	if len(points) == 0 || len(points)%3 != 0 {
+		return nil, refused(fmt.Sprintf("show_fe_vectors: points is three numbers a point, not %d", len(points)))
+	}
+	if len(vectors) != len(points) {
+		n := len(vectors)
+		if n%3 == 0 {
+			n /= 3
+		}
+		return nil, refused(fmt.Sprintf("show_fe_vectors: %d vectors for %d points", n, len(points)/3))
+	}
+	pointCount, err := count(len(points)/3, "show_fe_vectors points")
+	if err != nil {
+		return nil, err
+	}
+	ramp, err := rampCode(o.Ramp, "show_fe_vectors")
+	if err != nil {
+		return nil, err
+	}
+	if !(o.Scale >= 0) {
+		return nil, refused(fmt.Sprintf("show_fe_vectors: scale %g: positive, or 0 for the automatic one", o.Scale))
+	}
+	var pin runtime.Pinner
+	defer pin.Unpin()
+	raw := C.CadaclysmViewFeVectors{}
+	raw.size = C.uint32_t(unsafe.Sizeof(raw))
+	raw.point_count = pointCount
+	pin.Pin(&points[0])
+	raw.points = floats(points)
+	pin.Pin(&vectors[0])
+	raw.vectors = floats(vectors)
+	raw.ramp = ramp
+	raw.scale = C.float(o.Scale)
+	if o.Range != nil {
+		low, high := o.Range[0], o.Range[1]
+		if !(low < high) {
+			return nil, refused(fmt.Sprintf("show_fe_vectors: range %g..%g: the smaller first, not equal", low, high))
+		}
+		raw._range[0], raw._range[1] = C.float(low), C.float(high)
+	}
+	c, err := v.paintFor("cadaclysm_view_show_fe_vectors", o.Colour, false)
+	if err != nil {
+		return nil, err
+	}
+	if c != nil {
+		rgb := unsafe.Slice(c, 3)
+		raw.has_rgb = 1
+		raw.rgb[0], raw.rgb[1], raw.rgb[2] = rgb[0], rgb[1], rgb[2]
+	}
+	var used [2]C.float
+	item, err := v.add("cadaclysm_view_show_fe_vectors", func() C.uint32_t {
+		return C.cv_show_fe_vectors(v.lib.t, v.handle, &raw, &used[0])
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &FeMesh{Item: item, Range: [2]float32{float32(used[0]), float32(used[1])}}, nil
 }
 
 // instanceColours is ShowInstances' colours as the library takes them: nil for none, else
@@ -2502,6 +2836,164 @@ func (v *View) ShowOverlayImage(rgba []byte, width, height uint32, anchor Anchor
 	return &Overlay{Item: item, anchor: anchor}, nil
 }
 
+// ColourScaleOptions is how ShowColourScale draws (view ABI 1.45): Ramp as FeMeshOptions'
+// ("": "rainbow"); Title written over the bar ("": none); Labels values beside it, 2 to 64
+// (0: 5, or a value at each step's end with Bands); Bar its width and height in pixels (0: 18
+// by 200); TextSize the text's height in pixels (0: 12); Order as OverlayStyle's; Bands the bar
+// drawn in that many even steps (up to 256), as a banded ShowFeMesh's (0: smooth). A nil
+// *ColourScaleOptions is every default.
+type ColourScaleOptions struct {
+	Ramp     string
+	Title    string
+	Labels   uint32
+	Bar      [2]float32
+	TextSize float32
+	Order    int32
+	Bands    uint32
+}
+
+// ShowColourScale shows a colour scale over the window (view ABI 1.45, OCCT's AIS_ColorScale):
+// o.Ramp's bar with valueRange[0] at its bottom and valueRange[1] at its top (a FeMesh's
+// Range), values beside it and the title over it, white on a dark box hung x, y pixels inward
+// from anchor. An *Overlay: moved and removed as one. The terminal and render view libraries
+// refuse it.
+func (v *View) ShowColourScale(valueRange [2]float32, anchor Anchor, x, y float32, o *ColourScaleOptions) (*Overlay, error) {
+	if o == nil {
+		o = &ColourScaleOptions{}
+	}
+	ramp, err := rampCode(o.Ramp, "show_colour_scale")
+	if err != nil {
+		return nil, err
+	}
+	raw := C.CadaclysmViewColourScale{}
+	raw.size = C.uint32_t(unsafe.Sizeof(raw))
+	raw.ramp = ramp
+	raw._range[0], raw._range[1] = C.float(valueRange[0]), C.float(valueRange[1])
+	raw.anchor = C.uint32_t(anchor)
+	raw.labels = C.uint32_t(o.Labels)
+	raw.offset[0], raw.offset[1] = C.float(x), C.float(y)
+	raw.bar[0], raw.bar[1] = C.float(o.Bar[0]), C.float(o.Bar[1])
+	raw.text_height = C.float(o.TextSize)
+	raw.order = C.int32_t(o.Order)
+	raw.bands = C.uint32_t(o.Bands)
+	if o.Title != "" {
+		title, err := textOf(o.Title)
+		if err != nil {
+			return nil, err
+		}
+		defer C.free(unsafe.Pointer(title))
+		raw.title = title
+	}
+	item, err := v.add("cadaclysm_view_show_colour_scale", func() C.uint32_t { return C.cv_show_colour_scale(v.lib.t, v.handle, &raw) }, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Overlay{Item: item, anchor: anchor}, nil
+}
+
+// CubeFace is a face of the view cube (CADACLYSM_VIEW_CUBE_*, view ABI 1.45): what a Pick over
+// the cube answers in Face, and what AimCubeFace takes.
+type CubeFace uint32
+
+// The view cube's faces.
+const (
+	CubeTop    CubeFace = C.CADACLYSM_VIEW_CUBE_TOP
+	CubeBottom CubeFace = C.CADACLYSM_VIEW_CUBE_BOTTOM
+	CubeFront  CubeFace = C.CADACLYSM_VIEW_CUBE_FRONT
+	CubeBack   CubeFace = C.CADACLYSM_VIEW_CUBE_BACK
+	CubeRight  CubeFace = C.CADACLYSM_VIEW_CUBE_RIGHT
+	CubeLeft   CubeFace = C.CADACLYSM_VIEW_CUBE_LEFT
+)
+
+var cubeFaceNames = []string{"top", "bottom", "front", "back", "right", "left"}
+
+// CubeFaceNamed is the face called name: "top", "bottom", "front", "back", "right" or "left".
+func CubeFaceNamed(name string) (CubeFace, error) {
+	for k, n := range cubeFaceNames {
+		if n == name {
+			return CubeFace(k + 1), nil
+		}
+	}
+	return 0, refused(fmt.Sprintf("aim_cube_face: face %q: one of %s", name, strings.Join(cubeFaceNames, ", ")))
+}
+
+// OrientationOptions is how ShowViewCube and ShowTrihedron draw (view ABI 1.45): Side the
+// square's side in pixels, at most 1024 (0: 96 for the cube, 80 for the axes); Order as
+// OverlayStyle's. A nil *OrientationOptions is every default.
+type OrientationOptions struct {
+	Side  float32
+	Order int32
+}
+
+func (v *View) showOrientation(call string, anchor Anchor, x, y float32, o *OrientationOptions,
+	show func(*C.CadaclysmViewOrientation) C.uint32_t) (*Overlay, error) {
+	if o == nil {
+		o = &OrientationOptions{}
+	}
+	raw := C.CadaclysmViewOrientation{}
+	raw.size = C.uint32_t(unsafe.Sizeof(raw))
+	raw.anchor = C.uint32_t(anchor)
+	raw.offset[0], raw.offset[1] = C.float(x), C.float(y)
+	raw.side = C.float(o.Side)
+	raw.order = C.int32_t(o.Order)
+	item, err := v.add(call, func() C.uint32_t { return show(&raw) }, nil)
+	if err != nil {
+		return nil, err
+	}
+	return &Overlay{Item: item, anchor: anchor}, nil
+}
+
+// ShowViewCube shows a view cube over the window (view ABI 1.45, OCCT's AIS_ViewCube): a cube
+// in the world's axes, each face named, turning with the camera, o.Side pixels square hung x, y
+// pixels inward from anchor. A Pick over one of its faces answers the cube's id with Overlay
+// true and Face the face (a CubeFace; pass it to AimCubeFace); beside its faces a pick goes
+// through. An *Overlay: moved and removed as one. The terminal and render view libraries
+// refuse it.
+func (v *View) ShowViewCube(anchor Anchor, x, y float32, o *OrientationOptions) (*Overlay, error) {
+	return v.showOrientation("cadaclysm_view_show_view_cube", anchor, x, y, o, func(raw *C.CadaclysmViewOrientation) C.uint32_t {
+		return C.cv_show_view_cube(v.lib.t, v.handle, raw)
+	})
+}
+
+// ShowTrihedron shows the world's axes over the window (view ABI 1.45, OCCT's AIS_Trihedron as a
+// corner widget): X red, Y green, Z blue, turning with the camera, o.Side pixels square hung x,
+// y pixels inward from anchor. A pick goes through it. An *Overlay. The terminal and render view
+// libraries refuse it.
+func (v *View) ShowTrihedron(anchor Anchor, x, y float32, o *OrientationOptions) (*Overlay, error) {
+	return v.showOrientation("cadaclysm_view_show_trihedron", anchor, x, y, o, func(raw *C.CadaclysmViewOrientation) C.uint32_t {
+		return C.cv_show_trihedron(v.lib.t, v.handle, raw)
+	})
+}
+
+// AimCubeFace turns viewport 0's camera to look square into view cube face face (view ABI
+// 1.45): a CubeFace (CubeFaceNamed for one by name) or the number a pick over the cube
+// answered, as CubeFace(pick.Face). A number past the six or a camera that cannot be aimed (a
+// fixed one) is the library's refusal.
+func (v *View) AimCubeFace(face CubeFace) error {
+	return v.ok("cadaclysm_view_aim_cube_face", func() C.bool { return C.cv_aim_cube_face(v.lib.t, v.handle, C.uint32_t(face)) })
+}
+
+// RampColour is the colour (three floats in 0..1) value takes on ramp ("rainbow", "viridis",
+// "grey", "cool-warm"; "": "rainbow") from low, the ramp's start, to high, its end -- what
+// ShowFeMesh paints a node of that value (view ABI 1.45) -- through the library in use
+// (Current); no view needed. Past the range clamped, a NaN grey, low == high the ramp's middle;
+// a range not finite or reversed is the library's refusal.
+func RampColour(value, low, high float32, ramp string) ([3]float32, error) {
+	code, err := rampCode(ramp, "ramp_colour")
+	if err != nil {
+		return [3]float32{}, err
+	}
+	l, err := Current()
+	if err != nil {
+		return [3]float32{}, err
+	}
+	var rgb [3]C.float
+	if !C.cv_ramp_colour(l.t, code, C.float(low), C.float(high), C.float(value), &rgb[0]) {
+		return [3]float32{}, refused(C.GoString(C.cvl_error(l.t)))
+	}
+	return [3]float32{float32(rgb[0]), float32(rgb[1]), float32(rgb[2])}, nil
+}
+
 // ---- text ----------------------------------------------------------------------------
 
 // TextOptions is ShowText's keywords, as Python's show_text. A nil *TextOptions, or a zero
@@ -2872,6 +3364,16 @@ var pointStateCodes = [4]C.uint8_t{C.CADACLYSM_VIEW_POINT_STATE_NORMAL, C.CADACL
 func (i *Item) SetLineStyle(dash, gap float32) error {
 	return i.ok("cadaclysm_view_set_line_style", func(v *View) C.bool {
 		return C.cv_set_line_style(v.lib.t, v.handle, C.uint32_t(i.id), C.float(dash), C.float(gap))
+	})
+}
+
+// SetLineWidth draws a lines or curves item's lines width points wide (view ABI 1.42), scaled
+// like a point's size; 0 is the default, 1, at most 64. Wider than a point, a lines item's
+// segments are round-capped, and a pick reaches the whole width. A negative, NaN or infinite
+// width, one past 64, or an item of another kind is refused in the library's words.
+func (i *Item) SetLineWidth(width float32) error {
+	return i.ok("cadaclysm_view_set_line_width", func(v *View) C.bool {
+		return C.cv_set_line_width(v.lib.t, v.handle, C.uint32_t(i.id), C.float(width))
 	})
 }
 
@@ -4304,7 +4806,19 @@ func (v *View) Items() ([]*Item, error) {
 	}
 }
 
-// GridStyle is the ground grid's look (view ABI 1.37). Axes draws the coloured axis lines; Step
+// Clear takes every item away in one call (view ABI 1.44), overlays too: a fresh start -- the
+// next item shown is framed as a new view's first. The camera, style, lighting and viewports stay.
+func (v *View) Clear() error {
+	err := v.ok("cadaclysm_view_clear", func() C.bool { return C.cv_clear(v.lib.t, v.handle) })
+	if err == nil {
+		viewsMu.Lock()
+		v.owners = map[uint32]any{}
+		viewsMu.Unlock()
+	}
+	return err
+}
+
+// GridStyle is the ground grid's look (view ABI 1.37). Axes marks the two lines through the world origin; Step
 // is the line spacing and Extent its half-size in world units, 0 for automatic (from the
 // scene); Fit is how automatic values follow the scene: "steady" (also ""), "follow" (laid
 // again as items come and go) or "hold" (kept as first laid).
@@ -4411,6 +4925,29 @@ func (v *View) Camera(viewport int) (CameraLook, error) {
 			(*C.double)(unsafe.Pointer(&look.Target[0])), (*C.float)(unsafe.Pointer(&look.Up[0])))
 	})
 	return look, err
+}
+
+// Project reports where world point `point` is on viewport `viewport` (view ABI 1.44): its
+// pixel {x, y} in physical pixels from the viewport's top left, y down -- the pixel Pick reads
+// at the point -- as the next frame draws it. Not clipped to the viewport; nil (and no error)
+// behind the eye. A viewport past the last or a point not finite is the library's refusal.
+func (v *View) Project(point [3]float64, viewport int) (*[2]float64, error) {
+	const call = "cadaclysm_view_project_in"
+	if viewport < 0 {
+		return nil, refused(fmt.Sprintf("%s: viewport %d is negative", call, viewport))
+	}
+	var pixel [2]float64
+	err := v.ok(call, func() C.bool {
+		return C.cv_project_in(v.lib.t, v.handle, C.uint32_t(viewport), (*C.double)(unsafe.Pointer(&point[0])),
+			(*C.double)(unsafe.Pointer(&pixel[0])))
+	})
+	if err != nil {
+		return nil, err
+	}
+	if math.IsNaN(pixel[0]) || math.IsNaN(pixel[1]) {
+		return nil, nil
+	}
+	return &pixel, nil
 }
 
 // Navigation is how a left drag moves the camera. A fly key (W, A, S, D, E, Q) sent through

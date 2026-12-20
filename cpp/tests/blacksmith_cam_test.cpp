@@ -444,6 +444,115 @@ static Result<void> test_the_four_verbs_by_hand() {
     return {};
 }
 
+// ---- a chamfer by hand ------------------------------------------------------------------
+
+// A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+// 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+static Result<void> test_a_chamfer_runs_at_its_hand_worked_depth() {
+    CADACLYSM_TRY(vbit, bs::Tool::vbit(4, 6, 1.5707963267948966, 10, 500, 100, 18000));
+    CADACLYSM_TRY(end, bs::Tool::flat(1, 6, 20, 800, 200, 12000));
+    CADACLYSM_TRY(rim, bs::Profile::circle(8));
+    CADACLYSM_TRY(stock, bs::Stock::box({-15, -10, 0}, {15, 10, 10}));
+    CADACLYSM_TRY(job, bs::Job::make(stock, 30));
+    CADACLYSM_TRY_VOID(job.chamfer(vbit, rim, 10, 1, 0.5, "inside", 2));
+    CADACLYSM_TRY(ops, job.operations());
+    check(ops.size() == 1 && ops[0].kind == "chamfer", "the chamfer's operations are not one 'chamfer'");
+    if (ops.size() == 1) {
+        auto bottom = ops[0].params.find("bottom");
+        check(bottom != ops[0].params.end() && bottom->second.has_value() && std::fabs(*bottom->second - 8.5) < 1e-12,
+              "the chamfer's 'bottom' is not 8.5");
+    }
+    CADACLYSM_TRY(programs, job.gcode());
+    check(programs.size() == 1 && programs[0].text.find("\nX7.5 Y0\n") != std::string::npos &&
+              programs[0].text.find("Z8.5") != std::string::npos,
+          "the chamfer's program does not run on the circle of 7.5 at Z8.5");
+    Result<void> mill = job.chamfer(end, rim, 10, 1);
+    check(!mill && mill.error().message == "chamfer: a chamfer needs a V-bit", "an end mill was not refused by name");
+    Result<void> on = job.chamfer(vbit, rim, 10, 1, 0, "on");
+    check(!on && on.error().message == "side must be 'outside' or 'inside'", "side 'on' was not refused by name");
+    CADACLYSM_TRY(after, job.operations());
+    check(after.size() == 1, "a refused chamfer changed the job");
+    return {};
+}
+
+// ---- feeds, speeds and machining time ---------------------------------------------------
+
+// Speeds and feeds by rpm = Vc 1000 / (pi D) and F = rpm fz z, capped; a pocket in
+// aluminium and two drilled holes timed per operation, the drill's time by its hand-counted
+// moves (Python's test_a_cutting_table_feeds_tools_and_a_job_is_timed_per_operation).
+static bool near(double a, double b, double rel = 1e-6) { return std::fabs(a - b) <= rel * std::fmax(1.0, std::fabs(b)); }
+
+static Result<void> test_a_cutting_table_feeds_tools_and_a_job_is_timed_per_operation() {
+    const double pi = 3.14159265358979323846;
+    CADACLYSM_TRY(table, bs::CuttingTable::make());
+    CADACLYSM_TRY(carbide_rpm, table.rpm("aluminium", "carbide", 6));
+    check(near(carbide_rpm, 300 * 1000 / (pi * 6)), "aluminium/carbide rpm at 6 mm is " + std::to_string(carbide_rpm));
+    CADACLYSM_TRY(feed, table.feed("aluminium", "carbide", 6, 2, 12000));
+    check(near(feed, 12000 * 0.05 * 2), "the capped feed is " + std::to_string(feed));
+    CADACLYSM_TRY(capped, table.feed("aluminium", "carbide", 6, 2, 12000, 900));
+    check(near(capped, 900), "the feed capped at 900 is " + std::to_string(capped));
+    Result<double> cobalt = table.rpm("aluminium", "cobalt", 6);
+    check(!cobalt && cobalt.error().message.find("tool material must be \"hss\" or \"carbide\"") != std::string::npos,
+          "a cobalt tool material was not refused by name");
+    Result<double> unknown = table.rpm("unobtainium", "hss", 6);
+    check(!unknown && unknown.error().message.find("no cutting data for unobtainium") != std::string::npos,
+          "an unknown material was not refused by name");
+    CADACLYSM_TRY(empty, bs::CuttingTable::make(false));
+    check(!empty.rpm("aluminium", "hss", 6), "an empty table gave an rpm");
+    CADACLYSM_TRY_VOID(table.set("aluminium", "hss", 90, 0.04));
+    const double rpm = 90 * 1000 / (pi * 5);
+    CADACLYSM_TRY(hss_rpm, table.rpm("aluminium", "hss", 5));
+    check(near(hss_rpm, rpm), "the set aluminium/hss rpm at 5 mm is " + std::to_string(hss_rpm));
+
+    CADACLYSM_TRY(flat, bs::Tool::flat(1, 6, 20, 1, 1, 1));
+    CADACLYSM_TRY(end, table.tool(flat, "aluminium", "carbide", 2, 12000));
+    CADACLYSM_TRY(bare_drill, bs::Tool::drill(2, 5, 30, 1, 1));
+    CADACLYSM_TRY(drill, table.tool(bare_drill, "aluminium", "hss", 2));
+    CADACLYSM_TRY(stock, bs::Stock::box({-20, -15, 0}, {20, 15, 20}));
+    CADACLYSM_TRY(job, bs::Job::make(stock, 30));
+    CADACLYSM_TRY(rect, bs::Profile::rect(20, 10));
+    CADACLYSM_TRY_VOID(job.pocket(end, rect, 20, 15, 2.4, 2));
+    CADACLYSM_TRY_VOID(job.drill(drill, {bs::Vec2{-15, -10}, bs::Vec2{15, -10}}, 20, 8));
+    CADACLYSM_TRY(t, job.machining_time(3000, std::nullopt, std::nullopt, 30));
+    check(t.operations.size() == 2, "the job is not timed as two operations");
+    check(t.tool_changes == 1, "the job does not count one tool change");
+    if (t.operations.size() == 2) {
+        const bs::OperationTime& pocket = t.operations[0];
+        const bs::OperationTime& hole = t.operations[1];
+        check(pocket.kind == "pocket" && pocket.tool == 1, "the first operation is not ('pocket', 1)");
+        check(hole.kind == "drill" && hole.tool == 2, "the second operation is not ('drill', 2)");
+        check(near(pocket.figure("rpm").value_or(0), 12000) && near(pocket.figure("feed").value_or(0), 1200),
+              "the pocket does not run at 12000 rpm and 1200 mm/min");
+        const double f = rpm * 0.04 * 2;
+        check(near(hole.figure("feed").value_or(0), f), "the drill's feed is not R * 0.04 * 2");
+        check(near(hole.figure("cutting_length").value_or(0), 26) && near(hole.figure("rapid_length").value_or(0), 74),
+              "the drill does not cut 26 and rapid 74");
+        const double seconds = 26 / f * 60 + 74.0 / 3000 * 60 + 30 + 2;
+        check(near(hole.figure("seconds").value_or(0), seconds),
+              "the drill takes " + std::to_string(hole.figure("seconds").value_or(0)) + " s, not " + std::to_string(seconds));
+        check(near(t.total, pocket.figure("seconds").value_or(0) + hole.figure("seconds").value_or(0)),
+              "the total is not the sum of the operations' seconds");
+        const char* order[] = {"diameter",     "rpm",          "feed",          "plunge",         "cutting_length",
+                               "rapid_length", "cutting_seconds", "rapid_seconds", "change_seconds", "seconds"};
+        bool ordered = hole.figures.size() == 10;
+        for (std::size_t k = 0; ordered && k < 10; ++k) ordered = hole.figures[k].first == order[k];
+        check(ordered, "the drill's figures are not the ten in the library's order");
+    }
+    std::string sheet = t.sheet;
+    while (!sheet.empty() && (sheet.back() == '\n' || sheet.back() == '\r')) sheet.pop_back();
+    std::string last = sheet.substr(sheet.find_last_of('\n') == std::string::npos ? 0 : sheet.find_last_of('\n') + 1);
+    const std::string suffix = "(1 tool change)";
+    check(last.size() >= suffix.size() && last.compare(last.size() - suffix.size(), suffix.size(), suffix) == 0 &&
+              t.sheet.find("pocket") != std::string::npos,
+          "the setup sheet's last line is '" + last + "'");
+    CADACLYSM_TRY(slower, job.machining_time(3000, std::nullopt, std::nullopt, 30, 500));
+    check(slower.total > t.total, "an acceleration of 500 did not lengthen the job");
+    Result<bs::MachiningTime> still = job.machining_time(0);
+    check(!still && still.error().message.find("rapid rate must be positive") != std::string::npos,
+          "a rapid rate of 0 was not refused by name");
+    return {};
+}
+
 // ---- a closed job refuses every call --------------------------------------------------
 
 static Result<void> test_a_closed_job_refuses_a_later_call() {
@@ -481,6 +590,8 @@ int main(int argc, char** argv) {
     if (outcome) outcome = test_machine_with_refuses_an_empty_list_and_a_null();
     if (outcome) outcome = test_the_plate_is_machined_cleanly();
     if (outcome) outcome = test_the_four_verbs_by_hand();
+    if (outcome) outcome = test_a_chamfer_runs_at_its_hand_worked_depth();
+    if (outcome) outcome = test_a_cutting_table_feeds_tools_and_a_job_is_timed_per_operation();
     if (outcome) outcome = test_a_closed_job_refuses_a_later_call();
 
     if (!outcome) {

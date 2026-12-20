@@ -8,7 +8,9 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -25,12 +27,52 @@ public final class Smoke {
     public static void main(String[] args) {
         String path = args.length > 0 ? args[0] : "samples/cube.scad";
         try {
+            if ("document_feature_tree".equals(System.getenv("SMOKE_ONLY"))) {
+                documentFeatureTree();
+                return;
+            }
             if ("drawing_views".equals(System.getenv("SMOKE_ONLY"))) {
                 drawingViews();
                 return;
             }
+            if ("primitives_rows".equals(System.getenv("SMOKE_ONLY"))) {
+                primitivesRows();
+                return;
+            }
             if ("drawing_completion".equals(System.getenv("SMOKE_ONLY"))) {
                 drawingCompletion();
+                return;
+            }
+            if ("face_blends".equals(System.getenv("SMOKE_ONLY"))) {
+                faceBlends();
+                return;
+            }
+            if ("checksums".equals(System.getenv("SMOKE_ONLY"))) {
+                checksums();
+                return;
+            }
+            if ("texture_colours".equals(System.getenv("SMOKE_ONLY"))) {
+                textureColours();
+                return;
+            }
+            if ("cancellation".equals(System.getenv("SMOKE_ONLY"))) {
+                cancellation();
+                return;
+            }
+            if ("thread_count".equals(System.getenv("SMOKE_ONLY"))) {
+                threadCount();
+                return;
+            }
+            if ("diagnostics".equals(System.getenv("SMOKE_ONLY"))) {
+                diagnostics();
+                return;
+            }
+            if ("curves_split_extend_trim".equals(System.getenv("SMOKE_ONLY"))) {
+                curvesSplitExtendTrim();
+                return;
+            }
+            if ("hatch_value".equals(System.getenv("SMOKE_ONLY"))) {
+                hatchValue(Path.of(path).toAbsolutePath().getParent().getParent());
                 return;
             }
             run(path, args.length > 1 ? args[1] : null);
@@ -41,6 +83,12 @@ public final class Smoke {
             queries(path);
             drawingViews();
             drawingCompletion();
+            faceBlends();
+            cancellation();
+            threadCount();
+            diagnostics();
+            checksums();
+            hatchValue(Path.of(path).toAbsolutePath().getParent().getParent());
         } catch (Cad.CadaclysmException | Blacksmith.BuildException e) {
             fail(e.getMessage());
         } catch (IOException e) {
@@ -839,6 +887,7 @@ public final class Smoke {
             sweptClash();
             assemblySweptClash();
             assemblyMassUnitsRollback();
+            primitivesRows();
             propertiesBomMaterials();
             wallThickness();
             measure();
@@ -848,15 +897,19 @@ public final class Smoke {
             triangleMeshClosestPoints();
             meshRepair();
             meshToolbox();
+            textureColours();
             nurbsSurfaceClosestPoints();
             nurbsToolbox();
             nurbsCurves();
+            curvesSplitExtendTrim();
             sheetsFromCurves();
             sweepAlong();
             varsweep();
             rtree();
             polygonSets();
             interpolator();
+            expression();
+            evaluatePart();
             morph();
             animation();
             merge();
@@ -1068,6 +1121,7 @@ public final class Smoke {
                 }
 
                 rhino3dmSmoke();
+                fromNodeLook();
                 // The OCCT .brep writer, and its reader.
                 Path brep = Files.createTempFile("cadaclysm-smoke", ".brep");
                 rounded.brep(brep.toString());
@@ -1951,6 +2005,103 @@ public final class Smoke {
                         if (!e.getMessage().equals("side must be 'outside', 'inside' or 'on'")) fail("contour: wrong message: " + e.getMessage());
                     }
                     if (!empty.gcode().isEmpty()) fail("cam: a refused operation changed the job");
+                }
+                // A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+                // 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+                try (Blacksmith.Tool vbit = Blacksmith.Tool.vbit(4, 6, Math.PI / 2, 10, 500, 100, 18000);
+                     Blacksmith.Profile rim = Blacksmith.Profile.circle(8);
+                     Blacksmith.Job chamfered = new Blacksmith.Job(stock, 30)) {
+                    chamfered.chamfer(vbit, rim, 10, 1, 0.5, "inside", 2, true, false);
+                    Blacksmith.Operation op = chamfered.operations().get(0);
+                    if (!op.kind().equals("chamfer") || Math.abs(op.params().get("bottom") - 8.5) > 1e-12)
+                        fail("chamfer: the operation is " + op);
+                    String text = chamfered.gcode().get(0).text();
+                    if (!text.contains("\nX7.5 Y0\n") || !text.contains("Z8.5")) fail("chamfer: the program is " + text);
+                    try {
+                        chamfered.chamfer(end, rim, 10, 1);
+                        fail("chamfer: an end mill was accepted");
+                    } catch (Blacksmith.BuildException e) {
+                        if (!e.getMessage().equals("chamfer: a chamfer needs a V-bit")) fail("chamfer: wrong message: " + e.getMessage());
+                    }
+                    try {
+                        chamfered.chamfer(vbit, rim, 10, 1, 0, "on", 1, true, false);
+                        fail("chamfer: side \"on\" was accepted");
+                    } catch (IllegalArgumentException e) {
+                        if (!e.getMessage().equals("side must be 'outside' or 'inside'")) fail("chamfer: wrong message: " + e.getMessage());
+                    }
+                    if (chamfered.operations().size() != 1) fail("chamfer: a refused chamfer changed the job");
+                }
+                // Speeds and feeds by rpm = Vc 1000 / (pi D) and F = rpm fz z, capped; a pocket in
+                // aluminium and two drilled holes timed per operation, the drill's time by its
+                // hand-counted moves (Python's test_a_cutting_table_feeds_tools_and_a_job_is_timed_per_operation).
+                try (Blacksmith.CuttingTable table = new Blacksmith.CuttingTable()) {
+                    java.util.function.BiPredicate<Double, Double> near = (a, b) -> Math.abs(a - b) <= 1e-6 * Math.max(1.0, Math.abs(b));
+                    if (!near.test(table.rpm("aluminium", "carbide", 6), 300 * 1000 / (Math.PI * 6))) fail("cutting table: the aluminium/carbide rpm");
+                    if (!near.test(table.feed("aluminium", "carbide", 6, 2, 12000.0, null), 12000 * 0.05 * 2)) fail("cutting table: the capped feed");
+                    if (!near.test(table.feed("aluminium", "carbide", 6, 2, 12000.0, 900.0), 900.0)) fail("cutting table: the feed capped at 900");
+                    try {
+                        table.rpm("aluminium", "cobalt", 6);
+                        fail("cutting table: a cobalt tool was accepted");
+                    } catch (Blacksmith.BuildException e) {
+                        if (!e.getMessage().contains("tool material must be \"hss\" or \"carbide\"")) fail("cutting table: wrong message: " + e.getMessage());
+                    }
+                    try {
+                        table.rpm("unobtainium", "hss", 6);
+                        fail("cutting table: an unknown material was accepted");
+                    } catch (Blacksmith.BuildException e) {
+                        if (!e.getMessage().contains("no cutting data for unobtainium")) fail("cutting table: wrong message: " + e.getMessage());
+                    }
+                    try (Blacksmith.CuttingTable emptyTable = new Blacksmith.CuttingTable(false)) {
+                        emptyTable.rpm("aluminium", "hss", 6);
+                        fail("cutting table: an empty table gave an rpm");
+                    } catch (Blacksmith.BuildException e) {
+                        // refused, as it should be
+                    }
+                    table.set("aluminium", "hss", 90, 0.04);
+                    double hssRpm = 90 * 1000 / (Math.PI * 5);
+                    if (!near.test(table.rpm("aluminium", "hss", 5), hssRpm)) fail("cutting table: the set aluminium/hss rpm");
+                    try (Blacksmith.Tool flat = Blacksmith.Tool.flat(1, 6, 20, 1, 1, 1);
+                         Blacksmith.Tool fedEnd = table.tool(flat, "aluminium", "carbide", 2, 12000.0, null);
+                         Blacksmith.Tool bareDrill = Blacksmith.Tool.drill(2, 5, 30, 1, 1);
+                         Blacksmith.Tool fedDrill = table.tool(bareDrill, "aluminium", "hss", 2);
+                         Blacksmith.Stock timedStock = Blacksmith.Stock.box(new double[] {-20, -15, 0}, new double[] {20, 15, 20});
+                         Blacksmith.Job timed = new Blacksmith.Job(timedStock, 30);
+                         Blacksmith.Profile pocketRect = Blacksmith.Profile.rect(20, 10)) {
+                        timed.pocket(fedEnd, pocketRect, 20, 15, 2.4, 2);
+                        timed.drill(fedDrill, new double[][] {{-15, -10}, {15, -10}}, 20, 8);
+                        Blacksmith.MachiningTime t = timed.machiningTime(3000, null, null, 30, null);
+                        if (t.operations().size() != 2 || !t.operations().get(0).kind().equals("pocket") || t.operations().get(0).tool() != 1
+                                || !t.operations().get(1).kind().equals("drill") || t.operations().get(1).tool() != 2)
+                            fail("machining time: the operations are " + t.operations());
+                        if (t.toolChanges() != 1) fail("machining time: " + t.toolChanges() + " tool changes");
+                        Blacksmith.OperationTime pocketTime = t.operations().get(0), holeTime = t.operations().get(1);
+                        if (!near.test(pocketTime.figure("rpm"), 12000.0) || !near.test(pocketTime.figure("feed"), 1200.0))
+                            fail("machining time: the pocket is " + pocketTime);
+                        double drillFeed = hssRpm * 0.04 * 2;
+                        if (!near.test(holeTime.figure("feed"), drillFeed) || !near.test(holeTime.figure("cutting_length"), 26.0)
+                                || !near.test(holeTime.figure("rapid_length"), 74.0))
+                            fail("machining time: the drill is " + holeTime);
+                        if (!near.test(holeTime.figure("seconds"), 26 / drillFeed * 60 + 74.0 / 3000 * 60 + 30 + 2))
+                            fail("machining time: the drill is " + holeTime);
+                        if (!near.test(t.total(), pocketTime.figure("seconds") + holeTime.figure("seconds")))
+                            fail("machining time: the total is " + t.total());
+                        if (!String.join(",", holeTime.figures().keySet()).equals(
+                                "diameter,rpm,feed,plunge,cutting_length,rapid_length,cutting_seconds,rapid_seconds,change_seconds,seconds"))
+                            fail("machining time: the figures are " + holeTime);
+                        String[] sheetLines = t.toString().strip().split("\n");
+                        if (!sheetLines[sheetLines.length - 1].strip().endsWith("(1 tool change)") || !t.sheet().contains("pocket"))
+                            fail("machining time: the sheet is " + t.sheet());
+                        if (!(timed.machiningTime(3000, null, null, 30, 500.0).total() > t.total()))
+                            fail("machining time: an acceleration of 500 did not lengthen the job");
+                        try {
+                            timed.machiningTime(0);
+                            fail("machining time: a rapid rate of 0 was accepted");
+                        } catch (Blacksmith.BuildException e) {
+                            if (!e.getMessage().contains("rapid rate must be positive")) fail("machining time: wrong message: " + e.getMessage());
+                        }
+                    }
+                }
+                try (Blacksmith.Job empty = new Blacksmith.Job(stock, 30)) {
                     // a NUL in a CAMotics stem is refused in the kernel's words, before the library
                     try {
                         empty.writeCamotics("cadaclysm-nul/a\0b.camotics");
@@ -2241,6 +2392,24 @@ public final class Smoke {
                     fail("dxf_profiles: bounds (" + minX + ", " + minY + ")-(" + maxBX + ", " + maxBY + ")");
                 for (Blacksmith.Profile p : back) p.close();
                 expectRefusal("dxf_profiles", () -> Blacksmith.dxfProfiles("not a DXF file"), null, "dxf_profiles: line ");
+                // A drawing file read whole (reads .dxf and .dwg files): a DXF the test writes itself.
+                String drawingText = String.join("\n", "0 SECTION 2 ENTITIES 0 LWPOLYLINE 8 WALLS 90 4 70 1 10 0 20 0 10 2 20 0 10 2 20 2 10 0 20 2 0 POINT 8 Defpoints 10 1 20 1 0 ENDSEC 0 EOF".split(" ")) + "\n";
+                try (Blacksmith.DrawingFile file = Blacksmith.DrawingFile.fromBytes(drawingText.getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
+                    if (file.entityCount() != 1) fail("drawing_file: " + file.entityCount() + " entities, not 1");
+                    if (!file.layers().equals(List.of("0", "WALLS"))) fail("drawing_file: layers " + file.layers());
+                    if (!file.skipped().equals(Map.of("on a layer that does not plot", 1))) fail("drawing_file: skipped " + file.skipped());
+                    if (!file.layouts().equals(List.of("Model"))) fail("drawing_file: layouts " + file.layouts());
+                    if (!file.images().isEmpty()) fail("drawing_file: images " + file.images());
+                    List<Blacksmith.Profile> loops = file.profiles();
+                    if (loops.size() != 1) fail("drawing_file: " + loops.size() + " profiles, not 1");
+                    for (Blacksmith.Profile p : loops) p.close();
+                    String fileSvg = file.svg();
+                    if (!fileSvg.contains("<svg") || !fileSvg.equals(file.svg("Model"))) fail("drawing_file: svg() is not svg(\"Model\")");
+                    if (!file.dxf().contains("LWPOLYLINE")) fail("drawing_file: dxf() has no LWPOLYLINE");
+                    expectRefusal("drawing_file_svg", () -> file.svg("Sheet9"), null, "drawing_file_svg: no layout \"Sheet9\"");
+                }
+                expectRefusal("drawing_file_read", () -> Blacksmith.DrawingFile.fromBytes("not a drawing".getBytes(java.nio.charset.StandardCharsets.US_ASCII)),
+                        null, "drawing_file_read: DXF");
                 expectRefusal("page_add_hatch", () -> page.addHatch(rect, "BRICK", 0, 0), null, "page_add_hatch: pattern");
                 System.out.println("hlr: " + seen.size() + " seen, " + hidden.size() + " hidden; page " + page.entityCount() + " entities, "
                         + dxf.length() + " DXF bytes");
@@ -2504,6 +2673,130 @@ public final class Smoke {
         return Math.abs(got - want) <= 1e-9 * Math.abs(want);
     }
 
+    // ---- primitives rows: shaped coils, continuous domes, tapped hole series, slots and grooves ----
+    // Python's test_coil_spiral_taper_and_sections, test_continuous_and_curved_domes,
+    // test_hole_series_tapped_end_and_through_an_assembly and test_slots_and_grooves.
+
+    private static boolean relNear(double got, double want, double tol) {
+        return Math.abs(got - want) <= tol * Math.abs(want);
+    }
+
+    private static double volumeOf(Blacksmith.Solid s) {
+        return s.mass(1e-9).volume();
+    }
+
+    private static void volumeIs(String what, Blacksmith.Solid s, double want, double tol) {
+        double got = volumeOf(s);
+        if (!relNear(got, want, tol)) fail(what + ": volume " + got + ", not " + want);
+    }
+
+    private static int faceBy(Blacksmith.Solid s, Comparator<double[]> order, boolean planarOnly) {
+        int best = -1;
+        for (int f = 0; f < s.faceCount(); f++) {
+            if (planarOnly && !s.faceKind(f).equals("plane")) continue;
+            if (best < 0 || order.compare(s.faceInnerPoint(f).point(), s.faceInnerPoint(best).point()) > 0) best = f;
+        }
+        return best;
+    }
+
+    private static void primitivesRows() {
+        // Coils: a square of side 2 on a coil 30 across, two turns.
+        double[] axis = {0, 0, 0, 0, 0, 1};
+        try (Blacksmith.Profile sq = Blacksmith.Profile.coilSection(Blacksmith.CoilSection.SQUARE, 2, 30, Blacksmith.CoilPlacement.ON)) {
+            try (Blacksmith.Solid c = Blacksmith.Solid.coil(sq, axis, 4, 2)) {
+                volumeIs("coil", c, 240 * Math.PI, 1e-4);
+            }
+            try (Blacksmith.Solid flat = Blacksmith.Solid.coilShaped(sq, axis, 0, 2, 0, 4)) {
+                if (!flat.isWatertight()) fail("coil_shaped: the spiral is not watertight");
+                volumeIs("coil_shaped spiral", flat, 304 * Math.PI, 1e-4);
+            }
+            try (Blacksmith.Solid wide = Blacksmith.Solid.coilShaped(sq, axis, 4, 2, Math.atan(0.25), 0)) {
+                volumeIs("coil_shaped taper", wide, 256 * Math.PI, 1e-4);
+            }
+            try (Blacksmith.Solid narrow = Blacksmith.Solid.coilShaped(sq, axis, 4, 2, -Math.atan(0.25), 0)) {
+                volumeIs("coil_shaped taper negative", narrow, 224 * Math.PI, 1e-4);
+            }
+            String why = refused(() -> Blacksmith.Solid.coilShaped(sq, axis, 4, 2, Math.PI / 2, 0).close());
+            if (!why.startsWith("coil_shaped: the taper must be finite and inside")) fail("coil_shaped: taper pi/2 said '" + why + "'");
+        }
+        // Domes.
+        try (Blacksmith.Solid block = Blacksmith.Solid.cuboid(20, 20, 10)) {
+            int top = faceBy(block, Comparator.comparingDouble(p -> p[2]), true);
+            try (Blacksmith.Solid dome = block.dome(top, 3, Blacksmith.DomeShape.ELLIPTICAL, false, true, 1e-3)) {
+                volumeIs("dome_with continuous", dome, 4800, 1e-6);
+            }
+        }
+        try (Blacksmith.Solid puck = Blacksmith.Solid.cylinder(10, 5)) {
+            int side = -1;
+            for (int f = 0; f < puck.faceCount(); f++) if (puck.faceKind(f).equals("cylinder")) side = f;
+            double area = Math.PI * 5 * 1.5 / 4, off = 4 * 1.5 / (3 * Math.PI);
+            try (Blacksmith.Solid barrel = puck.dome(side, 1.5, Blacksmith.DomeShape.ELLIPTICAL, false, 1e-3)) {
+                volumeIs("dome of a cylinder", barrel, 500 * Math.PI + area * 2 * Math.PI * (10 + off), 1e-6);
+            }
+        }
+        // A tapped hole series, then one through an assembly.
+        double[] down = {0, 0, -1};
+        List<Blacksmith.Solid> slabs = new ArrayList<>();
+        for (double z : new double[] {12.5, 7.5, 2.5}) {
+            try (Blacksmith.Solid slab = Blacksmith.Solid.cuboid(20, 20, 5)) {
+                slabs.add(slab.translate(0, 0, z));
+            }
+        }
+        Blacksmith.TappedSeriesResult res = Blacksmith.holeSeries(slabs, new double[] {0, 0, 15}, down, 5.5, 5.5, 0,
+                Blacksmith.HoleHead.SIMPLE, 0.0, 0.0, Math.toRadians(90), null, Math.toRadians(118), "M5", null, false, false, 1e-3);
+        if (!res.roles().equals(List.of(Blacksmith.SeriesRole.START, Blacksmith.SeriesRole.MIDDLE, Blacksmith.SeriesRole.END)))
+            fail("hole_series_threaded: roles " + res.roles());
+        volumeIs("hole_series_threaded end", res.bodies().get(2), 2000 - Math.PI * 2.1 * 2.1 * 5, 1e-6);
+        if (Math.abs(res.threadDepths().get(2) - 5) > 1e-9 || !Double.isNaN(res.threadDepths().get(0)))
+            fail("hole_series_threaded: thread depths " + res.threadDepths());
+        for (Blacksmith.Solid s : slabs) s.close();
+        for (Blacksmith.Solid s : res.bodies()) s.close();
+        try (Blacksmith.Solid plate = Blacksmith.Solid.cuboid(20, 20, 5);
+             Blacksmith.Solid spacer = Blacksmith.Solid.cuboid(16, 16, 5);
+             Blacksmith.Assembly stack = new Blacksmith.Assembly("stack")) {
+            stack.place(plate, new double[] {0, 0, 10, 0, 1, 0, -1, 0, 0, 0, 0, 1}, "top");
+            stack.place(spacer, new double[] {0, 0, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1}, "middle");
+            stack.place(plate, new double[] {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1}, "bottom");
+            Blacksmith.AssemblySeriesResult out = stack.holeSeries(new double[] {4, 0, 20}, down, 3, 3, 2, Blacksmith.HoleHead.SIMPLE,
+                    0.0, 0.0, Math.toRadians(90), null, Math.toRadians(118), null, null, false, 1e-3);
+            if (!out.parts().equals(List.of("top", "middle", "bottom"))
+                    || !out.roles().equals(List.of(Blacksmith.SeriesRole.START, Blacksmith.SeriesRole.MIDDLE, Blacksmith.SeriesRole.END)))
+                fail("assembly_hole_series: parts " + out.parts() + " roles " + out.roles());
+            if (Math.abs(out.entries().get(0) - 7.5) > 1e-9 || Math.abs(out.entries().get(2) - 17.5) > 1e-9)
+                fail("assembly_hole_series: entries " + out.entries());
+            List<Blacksmith.AssemblyMassPart> weighed = stack.massProperties().parts();
+            double drilled = 2000 - Math.PI * (1.5 * 1.5 + 1) * 5;
+            if (!relNear(weighed.get(0).volume(), drilled, 1e-6) || !relNear(weighed.get(2).volume(), drilled, 1e-6)
+                    || !relNear(weighed.get(1).volume(), 1280 - Math.PI * 1.5 * 1.5 * 5, 1e-6))
+                fail("assembly_hole_series: volumes " + weighed);
+        }
+        // Slots and grooves.
+        try (Blacksmith.Solid block = Blacksmith.Solid.cuboid(80, 40, 20)) {
+            int top = faceBy(block, Comparator.comparingDouble(p -> p[2]), true);
+            int left = faceBy(block, Comparator.comparingDouble(p -> -p[0]), true);
+            int right = faceBy(block, Comparator.comparingDouble(p -> p[0]), true);
+            double[] centre = {0, 0, 10}, along = {1, 0, 0};
+            try (Blacksmith.Solid out = block.slot(top, centre, along, 40, Blacksmith.SlotKind.RECTANGULAR, new double[] {6, 4}, 1e-3)) {
+                volumeIs("slot", out, 64000 - 24 * 34 - 36 * Math.PI, 1e-6);
+            }
+            try (Blacksmith.Solid tee = block.slotThrough(top, new double[] {0, 5, 10}, along, left, right, Blacksmith.SlotKind.T,
+                    new double[] {4, 3, 10, 4}, 1e-3)) {
+                if (!tee.isWatertight()) fail("slot_through: not watertight");
+                volumeIs("slot_through", tee, 64000 - 52 * 80, 1e-6);
+            }
+            String why = refused(() -> block.slot(top, centre, along, 5, Blacksmith.SlotKind.RECTANGULAR, new double[] {6, 4}, null).close());
+            if (!why.startsWith("slot: the length 5 is no longer than the width 6")) fail("slot: a short length said '" + why + "'");
+        }
+        try (Blacksmith.Solid shaft = Blacksmith.Solid.cylinder(20, 30)) {
+            int side = -1;
+            for (int f = 0; f < shaft.faceCount(); f++) if (shaft.faceKind(f).equals("cylinder")) side = f;
+            try (Blacksmith.Solid grooved = shaft.groove(side, new double[] {0, 0, 15}, Blacksmith.SlotKind.RECTANGULAR, new double[] {4, 2}, 1e-3)) {
+                volumeIs("groove", grooved, 12000 * Math.PI - 304 * Math.PI, 1e-6);
+            }
+        }
+        System.out.println("primitives rows: shaped coils, continuous domes, tapped hole series, assembly hole series, slots and grooves");
+    }
+
     // Assembly mass by the parallel-axis theorem, the unit API and the rollback marker: Python's
     // test_assembly_mass_properties_*, test_units_* and test_document_rollback_marker. Two 2 mm
     // cubes at x = 0 ("a", 7.85) and x = 10 ("b", the default 2.7): mass 8 * 10.55, centroid
@@ -2561,6 +2854,7 @@ public final class Smoke {
         System.out.println("units: masses, simplify, parse, quantities");
 
         recognizeProjectSampleHatch();
+        surfaceReduceDegreeEndCondition();
 
         try (Blacksmith.Document doc = new Blacksmith.Document("mm")) {
             doc.apply("{\"op\": \"add\", \"node\": {\"id\": \"a\", \"kind\": \"solid.cuboid\", \"x\": 1, \"y\": 1, \"z\": 1}}");
@@ -4859,6 +5153,41 @@ public final class Smoke {
                 }
                 String noRho = refused(() -> cbox.filletShaped(new int[] {ci}, 4.0, Blacksmith.FilletShape.CONIC, 1.5).close());
                 cs(noRho.contains("rho"), "rho 1.5 gave '" + noRho + "'");
+                // Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+                try (Blacksmith.Solid setback = cbox.filletSetback(cbox.edgeRows(), 2.0, 5.0);
+                     Blacksmith.Solid partial = cbox.filletPartial(new int[] {ci}, 2.0, 5.0, 8.0)) {
+                    cs(setback.faceCount() == 66, "fillet_setback gave " + setback.faceCount() + " faces, want 66");
+                    cs(partial.faceCount() == 9, "fillet_partial gave " + partial.faceCount() + " faces, want 9");
+                }
+                // An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+                try (Blacksmith.Solid ellipse = cbox.filletElliptical(new int[] {ci}, cf, 6.0, 2.0);
+                     Blacksmith.Solid lawx = cbox.filletLawExpr(new int[] {ci}, "=2 + 2 * s")) {
+                    double ve = ellipse.mass(1e-6).volume(), wantE = 24000 - cl * 6 * 2 * quarter;
+                    cs(Math.abs(ve - wantE) <= 1e-6 * wantE, "fillet_elliptical gave volume " + ve + ", want " + wantE);
+                    double vl = lawx.mass(1e-6).volume(), wantL = 24000 - cl * quarter * 28.0 / 3.0;
+                    // The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+                    cs(Math.abs(vl - wantL) <= 1e-5 * wantL, "fillet_law_expr gave volume " + vl + ", want " + wantL);
+                }
+                String throughZero = refused(() -> cbox.filletLawExpr(new int[] {ci}, "=2 - 4 * s").close());
+                cs(throughZero.contains("a radius must be positive"), "a law through zero gave '" + throughZero + "'");
+                // A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+                try (Blacksmith.Solid run = cbox.filletRunOut(new int[] {ci}, 2.0, 2.0, 3.0, 4.0, 1e-4)) {
+                    double vr = run.mass(1e-6).volume(), wantR = 24000 - quarter * 4.0 * (cl - 13.0 + 8.0 * 13.0 / 35.0);
+                    cs(Math.abs(vr - wantR) <= 1e-6 * wantR, "fillet_run_out gave volume " + vr + ", want " + wantR);
+                }
+                // Chamfers: varying 2 to 6 (its law twin), offset 2 on a box (the chamfer), a corner cut 2, 3, 4, a face pair 6 and 2.
+                try (Blacksmith.Solid vary = cbox.chamferVarying(new int[] {ci}, 2.0, 6.0);
+                     Blacksmith.Solid law = cbox.chamferLaw(new int[] {ci}, new double[][] {{0.0, 2.0}, {1.0, 6.0}});
+                     Blacksmith.Solid off = cbox.chamferOffset(cbox.edgeRows(), 2.0);
+                     Blacksmith.Solid plain = cbox.chamfer(cbox.edgeRows(), 2.0);
+                     Blacksmith.Solid corner = cbox.chamferVertex(cbox.findVertex(new double[] {20, 15, 10}), new double[] {2, 3, 4});
+                     Blacksmith.Solid pair = cbox.chamferFaces(cedge.faces()[0], cedge.faces()[1], 6.0, 2.0)) {
+                    double vv = vary.mass(1e-6).volume(), vl = law.mass(1e-6).volume(), vo = off.mass(1e-6).volume(), vp = plain.mass(1e-6).volume();
+                    double vk = corner.mass(1e-6).volume(), vf = pair.mass(1e-6).volume();
+                    cs(Math.abs(24000 - vv - cl * 52 / 6) <= 1e-4 * cl * 52 / 6 && Math.abs(vl - vv) <= 1e-6 * vv, "chamfer_varying/law gave volumes " + vv + ", " + vl);
+                    cs(Math.abs(vo - vp) <= 1e-9, "chamfer_offset gave volume " + vo + ", want " + vp);
+                    cs(Math.abs(24000 - vk - 4) <= 1e-7 && Math.abs(24000 - vf - 6 * cl) <= 1e-6 * 6 * cl, "chamfer_vertex/faces gave volumes " + vk + ", " + vf);
+                }
             }
             // A box's top full-rounded between its long sides (a half cylinder of radius 3), and a
             // plate and boss's ridges rounded by rule: material away.
@@ -4893,6 +5222,96 @@ public final class Smoke {
 
     private static void nc(boolean ok, String what) {
         if (!ok) fail("nurbs curve: " + what);
+    }
+
+    /** Curves split, extended by kind, to objects and on a face, and trimmed by objects: closed forms. */
+    private static void curvesSplitExtendTrim() {
+        // Split: the pieces join back exactly and sum to the length.
+        try (Blacksmith.NurbsCurve c = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 2, 0.5}, {3, -1, 1}, {4, 1, 0}, {6, 0.5, -1}}, 3)) {
+            List<Blacksmith.NurbsCurve> pieces = c.split(0.6, 0.15, 0.4);
+            nc(pieces.size() == 4 && Arrays.equals(pieces.get(1).domain(), new double[] {0.15, 0.4}), "split pieces read " + pieces.size());
+            double sum = 0;
+            for (Blacksmith.NurbsCurve p : pieces) {
+                sum += p.length().length();
+                p.close();
+            }
+            nc(Math.abs(sum - c.length().length()) < 1e-9, "split pieces sum to " + sum);
+            String outside = refused(() -> c.split(2.0));
+            nc(outside.startsWith("nurbs_curve_split: parameter 2"), "split at 2 refused with '" + outside + "'");
+        }
+        // A quarter of the circle of radius 5: a line on from (0, 5) along (-1, 0), the circle on
+        // itself (G2), and an arc of radius 2 at the start about (3, 0) to (1, 0) after a half turn.
+        double h = Math.sqrt(0.5);
+        try (Blacksmith.NurbsCurve arc = new Blacksmith.NurbsCurve(new double[][] {{5, 0, 0}, {5, 5, 0}, {0, 5, 0}}, 2, new double[] {1, h, 1}, null);
+             Blacksmith.NurbsCurve line = arc.extendKind(Blacksmith.CurveExtension.LINE, 3);
+             Blacksmith.NurbsCurve more = arc.extendKind(Blacksmith.CurveExtension.ARC, 5 * Math.PI / 2);
+             Blacksmith.NurbsCurve start = arc.extendKind(Blacksmith.CurveExtension.ARC, 2 * Math.PI, true, 2.0);
+             Blacksmith.NurbsCurve toParam = arc.extendKind(Blacksmith.CurveExtension.LINE, null, 1.5, false, null);
+             Blacksmith.NurbsCurve straight = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 0, 0}}, 1)) {
+            nc(dist(line.point(line.domain()[1]), new double[] {-3, 5, 0}) < 1e-9 && line.joint().level() >= 1,
+                    "the line extension ends at " + Arrays.toString(line.point(line.domain()[1])) + ", joint " + line.joint());
+            nc(dist(more.point(more.domain()[1]), new double[] {-5, 0, 0}) < 1e-9 && more.joint().level() == 2,
+                    "the arc extension ends at " + Arrays.toString(more.point(more.domain()[1])) + ", joint " + more.joint());
+            nc(dist(start.point(start.domain()[0]), new double[] {1, 0, 0}) < 1e-9,
+                    "the start arc begins at " + Arrays.toString(start.point(start.domain()[0])));
+            nc(Math.abs(toParam.domain()[1] - 1.5) < 1e-12, "extended to the parameter 1.5 ends at " + toParam.domain()[1]);
+            String bent = refused(() -> straight.extendKind(Blacksmith.CurveExtension.ARC, 1, false, 1.0).close());
+            nc(bent.startsWith("nurbs_curve_extended_kind: the end is straight"), "an arc at a straight end refused with '" + bent + "'");
+        }
+        // Extended to the nearest of a box and a sphere: the sphere at x = -7; then a sheet at x = -12.
+        try (Blacksmith.NurbsCurve ray = new Blacksmith.NurbsCurve(new double[][] {{-20, 0, 0}, {-15, 0, 0}}, 1);
+             Blacksmith.Solid cube = Blacksmith.Solid.cuboid(10, 10, 10);
+             Blacksmith.Solid ball = Blacksmith.Solid.sphere(7);
+             Blacksmith.NurbsSurface sheet = new Blacksmith.NurbsSurface(
+                     new double[][] {{-12, -5, -5}, {-12, -5, 5}, {-12, 5, -5}, {-12, 5, 5}}, new int[] {2, 2}, 1, 1)) {
+            try (Blacksmith.NurbsCurve hit = ray.extendTo(null, null, List.of(cube, ball), null, 50, Blacksmith.CurveExtension.LINE, null, false, 1e-7)) {
+                Blacksmith.CurveReach r = hit.reached();
+                nc(dist(hit.point(hit.domain()[1]), new double[] {-7, 0, 0}) < 1e-6, "extend_to the sphere ends at "
+                        + Arrays.toString(hit.point(hit.domain()[1])));
+                nc(r.kind().equals("solid") && r.index() == 1 && Math.abs(r.length() - 8) < 1e-6, "extend_to reached " + r);
+            }
+            try (Blacksmith.NurbsCurve hit = ray.extendTo(null, List.of(sheet), List.of(ball), new int[] {0}, 50)) {
+                nc(hit.reached().kind().equals("surface") && dist(hit.point(hit.domain()[1]), new double[] {-12, 0, 0}) < 1e-6,
+                        "extend_to the sheet reached " + hit.reached());
+            }
+            String short_ = refused(() -> ray.extendTo(null, null, List.of(ball), null, 5).close());
+            nc(short_.startsWith("nurbs_curve_extended_to: ") && short_.contains("none of solid 0 is met within 5 of the end"),
+                    "a short extend_to refused with '" + short_ + "'");
+            // Trimmed by the sphere: three pieces summing to 40; the one inside picked; the rest.
+            try (Blacksmith.NurbsCurve through = new Blacksmith.NurbsCurve(new double[][] {{-20, 0, 0}, {20, 0, 0}}, 1)) {
+                List<Blacksmith.NurbsCurve> parts = through.trimBy(null, null, List.of(ball), null, null, null, true, 1e-7);
+                double sum = 0;
+                for (Blacksmith.NurbsCurve p : parts) sum += p.length().length();
+                nc(parts.size() == 3 && Math.abs(sum - 40) < 1e-9, "trim_by gave " + parts.size() + " pieces summing to " + sum);
+                for (Blacksmith.NurbsCurve p : parts) p.close();
+                List<Blacksmith.NurbsCurve> inside = through.trimBy(null, null, List.of(ball), null, null, new double[][] {{0, 3, 0}}, true, null);
+                nc(inside.size() == 1 && Math.abs(inside.get(0).length().length() - 14) < 1e-6, "trim_by picked " + inside.size() + " pieces");
+                for (Blacksmith.NurbsCurve p : inside) p.close();
+                List<Blacksmith.NurbsCurve> rest = through.trimBy(null, null, List.of(ball), null, new int[] {1}, null, false, null);
+                nc(rest.size() == 2, "trim_by dropping piece 1 left " + rest.size());
+                for (Blacksmith.NurbsCurve p : rest) p.close();
+            }
+        }
+        // A helix stretch on a cylinder's wall carried on along it stays at the radius.
+        try (Blacksmith.Solid can = Blacksmith.Solid.cylinder(3, 10)) {
+            int wall = java.util.stream.IntStream.range(0, can.faceCount()).filter(f -> can.faceKind(f).equals("cylinder")).findFirst().orElseThrow();
+            try (Blacksmith.NurbsCurve uv = new Blacksmith.NurbsCurve(new double[][] {{0, 2, 0}, {1, 4, 0}}, 1);
+                 Blacksmith.NurbsCurve helix = uv.pushUp(can, wall, 1e-8);
+                 Blacksmith.NurbsCurve on = helix.extendOnFace(can, wall, 5, Blacksmith.CurveExtension.LINE, null, false, 1e-6);
+                 Blacksmith.NurbsCurve off = new Blacksmith.NurbsCurve(new double[][] {{5, 0, 1}, {5, 0, 3}}, 1)) {
+                double lo = on.domain()[0], hi = on.domain()[1];
+                for (int i = 0; i <= 50; i++) {
+                    double[] p = on.point(lo + (hi - lo) * i / 50);
+                    nc(Math.abs(Math.hypot(p[0], p[1]) - 3) < 1e-5, "extend_on_face leaves the radius at " + i);
+                }
+                nc(Math.abs(on.length().length() - helix.length().length() - 5) < 1e-4 && on.fitError() < 1e-5 && on.joint() != null,
+                        "extend_on_face added " + (on.length().length() - helix.length().length()) + ", error " + on.fitError());
+                String offFace = refused(() -> off.extendOnFace(can, wall, 1).close());
+                nc(offFace.startsWith("nurbs_curve_extended_on_face: ") && offFace.contains("not on the surface"),
+                        "a curve off the wall refused with '" + offFace + "'");
+            }
+        }
+        System.out.println("curves split, extended by kind, to objects and on a face, and trimmed by objects");
     }
 
     /** Each tween's ends are a's and b's blended at (i + 1) / (n + 1). */
@@ -5007,7 +5426,7 @@ public final class Smoke {
             nc(plain.size() == 3, "plain gave " + plain.size());
             endsBlended(a, b, plain, 1e-12);
             nc(dist(plain.get(1).controlPoints()[1], new double[] {3.5, 3, 2.5}) < 1e-12, "plain's middle control point is off");
-            List<Blacksmith.NurbsCurve> matching = a.tween(b, 2);
+            List<Blacksmith.NurbsCurve> matching = a.tween(b, 2, "matching");
             nc(matching.size() == 2, "matching gave " + matching.size());
             endsBlended(a, b, matching, 1e-12);
             List<Blacksmith.NurbsCurve> sampled = a.tween(b, 4, "sampling", 20);
@@ -5018,7 +5437,7 @@ public final class Smoke {
             nc(a.tween(b, 3, "rigid", 20).size() == 3, "rigid gave the wrong count");
             String incompatible = refused(() -> a.tween(quad, 2, "plain"));
             nc(incompatible.matches("(?s)^nurbs_curve_tween: .*compatible.*"), "plain on a quadratic gave '" + incompatible + "'");
-            List<Blacksmith.NurbsCurve> mixed = a.tween(quad, 2);
+            List<Blacksmith.NurbsCurve> mixed = a.tween(quad, 2, "matching");
             nc(mixed.get(0).degree() == 3, "matching a quadratic gave degree " + mixed.get(0).degree());
             endsBlended(a, quad, mixed, 1e-12);
             String zero = refused(() -> a.tween(b, 0));
@@ -5031,6 +5450,19 @@ public final class Smoke {
             nc(loft.equals("nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'"), "method loft gave '" + loft + "'");
             String few = refused(() -> a.tween(b, 2, "sampling", 1));
             nc(few.startsWith("nurbs_curve_tween: sampling needs at least"), "one sample gave '" + few + "'");
+            String rigidFew = refused(() -> a.tween(b, 2, "rigid", 2));
+            nc(rigidFew.startsWith("nurbs_curve_tween: rigid needs at least 3 samples"), "rigid with two samples gave '" + rigidFew + "'");
+            // The default is rigid at 64 samples: an open pair of two degrees tweens, each
+            // starting where the starts blend.
+            List<Blacksmith.NurbsCurve> open = a.tween(quad, 3);
+            nc(open.size() == 3, "the default gave " + open.size() + " tweens of an open pair");
+            double[] a0 = a.point(a.domain()[0]), q0 = quad.point(quad.domain()[0]);
+            for (int i = 0; i < 3; i++) {
+                double f = (i + 1) / 4.0;
+                Blacksmith.NurbsCurve t = open.get(i);
+                double[] want = {a0[0] + f * (q0[0] - a0[0]), a0[1] + f * (q0[1] - a0[1]), a0[2] + f * (q0[2] - a0[2])};
+                nc(dist(t.point(t.domain()[0]), want) < 1e-9, "default tween " + i + " starts off the blended starts");
+            }
         }
         try (Blacksmith.NurbsCurve small = wholeCircle(2, 0); Blacksmith.NurbsCurve big = wholeCircle(4, 6)) {
             List<Blacksmith.NurbsCurve> tweens = small.tween(big, 3, "matching");
@@ -5044,6 +5476,18 @@ public final class Smoke {
                     double[] p = t.point(lo + (hi - lo) * k / 24);
                     nc(Math.abs(Math.hypot(p[0], p[1]) - (2 + 2 * f)) < 1e-12 && Math.abs(p[2] - 6 * f) < 1e-12,
                             "tween " + i + " point " + k + " is off its circle");
+                }
+            }
+            // On a closed pair the default is rigid's at 64 samples, not matching's.
+            List<Blacksmith.NurbsCurve> byDefault = small.tween(big, 3), rigid = small.tween(big, 3, "rigid", 64);
+            for (int i = 0; i < 3; i++) {
+                Blacksmith.NurbsCurve t = byDefault.get(i);
+                nc(t.isClosed(), "default ring " + i + " is not closed");
+                nc(t.controlPoints().length != tweens.get(i).controlPoints().length, "default ring " + i + " is matching's");
+                double lo = t.domain()[0], hi = t.domain()[1];
+                for (int k = 0; k < 24; k++) {
+                    double u = lo + (hi - lo) * k / 24;
+                    nc(dist(t.point(u), rigid.get(i).point(u)) < 1e-12, "default ring " + i + " is not rigid's at 64 samples");
                 }
             }
         }
@@ -5404,6 +5848,46 @@ public final class Smoke {
                     nc(Math.abs(z - (i + 1)) <= 1e-12, "tween: surface " + i + " at z " + z);
                     tweens.get(i).close();
                 }
+                // the pinned case every wrapper repeats: `b` a twisted net above `left`, `bRaw`
+                // that net with u and v swapped
+                try (Blacksmith.NurbsSurface b = new Blacksmith.NurbsSurface(new double[][] {{0, 0, 4}, {0, 1, 5}, {1, 0, 6}, {1, 1, 8}}, new int[] {2, 2}, 1, 1);
+                     Blacksmith.NurbsSurface bRaw = new Blacksmith.NurbsSurface(new double[][] {{0, 0, 4}, {1, 0, 6}, {0, 1, 5}, {1, 1, 8}}, new int[] {2, 2}, 1, 1)) {
+                    java.util.function.Function<Blacksmith.NurbsSurface, double[]> cornerOf = s -> {
+                        Blacksmith.SurfaceValue.Domain sd = s.domain();
+                        return s.pointAt(sd.u().t1(), sd.v().t0());
+                    };
+                    java.util.function.BiPredicate<double[], double[]> near = (p, q) ->
+                        Math.abs(p[0] - q[0]) <= 1e-9 && Math.abs(p[1] - q[1]) <= 1e-9 && Math.abs(p[2] - q[2]) <= 1e-9;
+                    Blacksmith.NurbsSurface.LinedUp lined = bRaw.linedUpWith(left);
+                    try (Blacksmith.NurbsSurface ls = lined.surface()) {
+                        nc(lined.orientation() == 4 && near.test(cornerOf.apply(ls), new double[] {1, 0, 6}),
+                           "lined_up_with: orientation " + lined.orientation() + ", corner " + Arrays.toString(cornerOf.apply(ls)));
+                    }
+                    Blacksmith.NurbsSurface.LinedUp same = b.linedUpWith(left);
+                    same.surface().close();
+                    nc(same.orientation() == 0, "lined_up_with: b lined up as " + same.orientation());
+                    String[] methods = {"plain", "matching", "sampling", "arc_length"};
+                    Integer[] sampleCounts = {null, null, 4, 4};
+                    for (int k = 0; k < methods.length; k++) {
+                        List<Blacksmith.NurbsSurface> aligned = left.tween(bRaw, 3, methods[k], sampleCounts[k], true, 0.0);
+                        List<Blacksmith.NurbsSurface> given = left.tween(bRaw, 3, methods[k], sampleCounts[k]);
+                        nc(near.test(cornerOf.apply(aligned.get(1)), new double[] {1, 0, 3}),
+                           "tween " + methods[k] + " aligned: corner " + Arrays.toString(cornerOf.apply(aligned.get(1))));
+                        nc(near.test(cornerOf.apply(given.get(1)), new double[] {0.5, 0.5, 2.5}),
+                           "tween " + methods[k] + " as given: corner " + Arrays.toString(cornerOf.apply(given.get(1))));
+                        for (Blacksmith.NurbsSurface t : aligned) t.close();
+                        for (Blacksmith.NurbsSurface t : given) t.close();
+                    }
+                    String few = refused(() -> left.tween(b, 1, "sampling", 2));
+                    nc(few.startsWith("nurbs_surface_tween_with: ") && few.contains("at least 3 samples"), "tween sampling 2: refused as '" + few + "'");
+                    String none = refused(() -> left.tween(b, 0, "matching", null, true, 0.0));
+                    nc(none.startsWith("nurbs_surface_tween_with: "), "tween count 0 aligned: refused as '" + none + "'");
+                    for (Runnable bad : new Runnable[] {() -> left.tween(b, 1, "rigid", null), () -> left.tween(b, 1, "sampling", null),
+                                                        () -> left.tween(b, 1, "matching", 4)}) {
+                        String said = refused(bad);
+                        nc(said.startsWith("nurbs_surface_tween_with: "), "tween wrapper check: refused as '" + said + "'");
+                    }
+                }
                 String[][] calls = {
                     {refused(() -> plain.untrim(99).close()), "untrim"},
                     {refused(() -> plain.unstitch(new int[] {99}, false)), "unstitch"},
@@ -5550,6 +6034,20 @@ public final class Smoke {
             try (Blacksmith.Solid moved = drilled.moveFaces(bore, Blacksmith.Transform.translation(new double[] {7, -3, 0}))) {
                 nc(Math.abs(moved.mass(1e-9).volume() - (4000 - 40 * Math.PI)) <= 1e-9 * 4000, "move_faces: volume " + moved.mass(1e-9).volume());
             }
+            try (Blacksmith.Solid scaled = drilled.scaleFaces(bore, Blacksmith.Transform.scale(new double[] {-4, 5, 0}, 1.5))) {
+                nc(Math.abs(scaled.mass(1e-9).volume() - (4000 - 90 * Math.PI)) <= 1e-9 * 4000, "scale_faces: volume " + scaled.mass(1e-9).volume());
+            }
+            int top = java.util.stream.IntStream.range(0, fSlab.faceCount()).filter(f -> fSlab.faceInnerPoint(f).point()[2] > 5 - 1e-9).findFirst().orElse(-1);
+            nc(top >= 0, "face_poles: no top face");
+            try (Blacksmith.NurbsSurface net = fSlab.facePoles(top, 2, 2, 1, 1)) {
+                nc(java.util.Arrays.equals(net.counts(), new int[] {3, 3}), "face_poles: counts " + java.util.Arrays.toString(net.counts()));
+            }
+            try (Blacksmith.Solid domed = fSlab.moveFacePoles(top, new int[][] {{1, 1}}, new double[][] {{0, 0, 6}}, 2, 2, 1, 1)) {
+                double want = 4000 + 400 * 6.0 / 9;
+                nc(Math.abs(domed.mass(1e-9).volume() - want) <= 1e-9 * want, "move_face_poles: volume " + domed.mass(1e-9).volume());
+            }
+            String held = refused(() -> fSlab.moveFacePoles(top, new int[][] {{0, 1}}, new double[][] {{0, 0, 6}}, 2, 2, 1, 1).close());
+            nc(held.startsWith("move_face_poles: pole (0, 1) is held"), "move_face_poles: refused as '" + held + "'");
             try (Blacksmith.Solid resized = drilled.resizeFaces(bore, 3)) {
                 nc(Math.abs(resized.mass(1e-9).volume() - (4000 - 90 * Math.PI)) <= 1e-9 * 4000, "resize_faces: volume " + resized.mass(1e-9).volume());
             }
@@ -5570,6 +6068,57 @@ public final class Smoke {
             }
             String said = refused(() -> fSlab.deleteFaces(new int[] {1}).close());
             nc(said.startsWith("delete_faces: "), "delete_faces: a cuboid's top refused as '" + said + "'");
+        }
+
+        // faces made related and dimensions that drive faces, on the block with box bosses A (x 0..4,
+        // y -6..0, z 5..8) and B (x 0..6, y 3..7, z 5..10), at parity with Python's
+        // test_faces_related and test_dimensions_drive_faces
+        try (Blacksmith.Solid relBlock = Blacksmith.Solid.cuboid(20, 20, 10);
+             Blacksmith.Solid relA0 = Blacksmith.Solid.cuboid(4, 6, 3);
+             Blacksmith.Solid relA = relA0.translate(2, -3, 6.5);
+             Blacksmith.Solid relB0 = Blacksmith.Solid.cuboid(6, 4, 5);
+             Blacksmith.Solid relB = relB0.translate(3, 5, 7.5);
+             Blacksmith.Solid relWithA = relBlock.join(relA);
+             Blacksmith.Solid relPart = relWithA.join(relB)) {
+            double v0 = 4000 + 72 + 120;
+            int aRight = planeFaceAt(relPart, p -> Math.abs(p[0] - 4) < 1e-6 && p[1] < 0, "A's +x side");
+            int bRight = planeFaceAt(relPart, p -> Math.abs(p[0] - 6) < 1e-6 && p[1] > 0, "B's +x side");
+            int aLeft = planeFaceAt(relPart, p -> Math.abs(p[0]) < 1e-6 && p[1] < 0 && p[2] > 5, "A's -x side");
+            int aTop = planeFaceAt(relPart, p -> Math.abs(p[2] - 8) < 1e-6, "A's top");
+            int bTop = planeFaceAt(relPart, p -> Math.abs(p[2] - 10) < 1e-6, "B's top");
+            int relTop = planeFaceAt(relPart, p -> Math.abs(p[2] - 5) < 1e-6, "the block's top");
+            try (Blacksmith.Solid flush = relPart.relateFaces(new int[] {aRight}, bRight, Blacksmith.FaceRelation.COPLANAR)) {
+                nc(Math.abs(flush.mass(1e-9).volume() - (v0 + 36)) <= 1e-9 * (v0 + 36), "relate_faces coplanar sides: volume " + flush.mass(1e-9).volume());
+            }
+            try (Blacksmith.Solid level = relPart.relateFaces(new int[] {aTop}, bTop, Blacksmith.FaceRelation.COPLANAR)) {
+                nc(Math.abs(level.mass(1e-9).volume() - (v0 + 48)) <= 1e-9 * (v0 + 48), "relate_faces coplanar tops: volume " + level.mass(1e-9).volume());
+            }
+            try (Blacksmith.Solid apart = relPart.relateFaces(new int[] {aTop}, relTop, Blacksmith.FaceRelation.PARALLEL, 7.0, null, null)) {
+                nc(Math.abs(apart.mass(1e-9).volume() - (v0 + 96)) <= 1e-9 * (v0 + 96), "relate_faces parallel at 7: volume " + apart.mass(1e-9).volume());
+            }
+            double[] mid = {5.5, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0};
+            try (Blacksmith.Solid mirrored = relPart.relateFaces(new int[] {aRight}, bRight, Blacksmith.FaceRelation.SYMMETRIC, null, mid, null)) {
+                nc(Math.abs(mirrored.mass(1e-9).volume() - (v0 + 18)) <= 1e-9 * (v0 + 18), "relate_faces symmetric: volume " + mirrored.mass(1e-9).volume());
+            }
+            String said = refused(() -> relPart.relateFaces(new int[] {aTop}, bTop, Blacksmith.FaceRelation.COPLANAR, 1.0, null, null).close());
+            nc(said.startsWith("relate_faces: only parallel takes a distance"), "relate_faces: a distance on coplanar refused as '" + said + "'");
+            nc(Math.abs(relPart.faceDimension(Blacksmith.DimensionKind.LINEAR, aTop, relTop) - 3) <= 1e-12 * 3, "face_dimension linear");
+            nc(Math.abs(relPart.faceDimension(Blacksmith.DimensionKind.ANGULAR, aTop, aRight) - Math.PI / 2) <= 1e-12 * Math.PI / 2, "face_dimension angular");
+            said = refused(() -> relPart.faceDimension(Blacksmith.DimensionKind.RADIAL, aTop));
+            nc(said.startsWith("face_dimension: ") && said.contains("has no radius"), "face_dimension radial on a plane refused as '" + said + "'");
+            try (Blacksmith.Solid taller = relPart.driveDimension(Blacksmith.DimensionKind.LINEAR, new int[] {aTop}, new int[] {relTop}, 7)) {
+                nc(Math.abs(taller.mass(1e-9).volume() - (v0 + 96)) <= 1e-9 * (v0 + 96), "drive_dimension linear: volume " + taller.mass(1e-9).volume());
+                nc(Math.abs(taller.faceDimension(Blacksmith.DimensionKind.LINEAR, aTop, relTop) - 7) <= 1e-12 * 7, "drive_dimension linear: not 7");
+            }
+            try (Blacksmith.Solid wider = relPart.driveDimension(Blacksmith.DimensionKind.LINEAR, new int[] {aRight}, new int[] {aLeft}, 6, Blacksmith.DimensionSide.BOTH)) {
+                nc(Math.abs(wider.mass(1e-9).volume() - (v0 + 36)) <= 1e-9 * (v0 + 36), "drive_dimension both: volume " + wider.mass(1e-9).volume());
+            }
+            double tilted = v0 - 48 * Math.tan(0.2);
+            try (Blacksmith.Solid turned = relPart.driveDimension(Blacksmith.DimensionKind.ANGULAR, new int[] {aTop}, new int[] {aRight}, Math.PI / 2 + 0.2)) {
+                nc(Math.abs(turned.mass(1e-9).volume() - tilted) <= 1e-9 * tilted, "drive_dimension angular: volume " + turned.mass(1e-9).volume());
+            }
+            said = refused(() -> relPart.driveDimension(Blacksmith.DimensionKind.LINEAR, new int[] {aTop}, new int[] {aRight}, 2).close());
+            nc(said.startsWith("drive_dimension: ") && said.contains("not parallel"), "drive_dimension: square faces refused as '" + said + "'");
         }
 
         // 6h. dome, fill pattern, hole series, half-space, point cloud and edge deviations, at parity
@@ -6276,6 +6825,50 @@ public final class Smoke {
         }
     }
 
+    /** Surface degree reduction and setting a curve's end: Python's
+     *  test_nurbs_surface_reduce_degree_and_curve_end_condition. */
+    private static void surfaceReduceDegreeEndCondition() {
+        final String what = "surface_reduce_degree_end_condition";
+        double[][] net = {{0, 0, 0}, {0, 1, 0}, {1, 0, 1}, {1, 1, 1}, {2, 0, 0}, {2, 1, 0}};
+        try (Blacksmith.NurbsSurface s = new Blacksmith.NurbsSurface(net, new int[] {3, 2}, 2, 1);
+             Blacksmith.NurbsSurface e = s.elevate(Blacksmith.SurfaceDirection.U);
+             Blacksmith.NurbsSurface r = e.reduceDegree(Blacksmith.SurfaceDirection.U, 2, 1e-9);
+             Blacksmith.NurbsSurface flat = s.reduceDegree(Blacksmith.SurfaceDirection.U, 1, 0.05)) {
+            if (r.degreeU() != 2 || r.degreeV() != 1 || r.fitError() == null || r.fitError() >= 1e-9)
+                fail(what + ": reduce_degree back to 2 gave (" + r.degreeU() + ", " + r.degreeV() + "), fit " + r.fitError());
+            if (dist(r.pointAt(0.3, 0.6), s.pointAt(0.3, 0.6)) >= 1e-9) fail(what + ": the lowered surface moved at (0.3, 0.6)");
+            int[] fc = flat.counts();
+            if (flat.degreeU() != 1 || fc[0] <= 2 || fc[1] != 2 || flat.fitError() == null || flat.fitError() > 0.05)
+                fail(what + ": reduce_degree to 1 gave degree " + flat.degreeU() + ", counts " + Arrays.toString(fc) + ", fit " + flat.fitError());
+            String same = refused(() -> e.reduceDegree(Blacksmith.SurfaceDirection.U, 3, 1e-9).close());
+            if (!same.startsWith("nurbs_surface_reduce_degree: ")) fail(what + ": reduce_degree(3) said '" + same + "'");
+        }
+        try (Blacksmith.NurbsSurface w = new Blacksmith.NurbsSurface(net, new int[] {3, 2}, 2, 1, new double[] {1, 1, 2, 2, 1, 1}, null, null)) {
+            String rational = refused(() -> w.reduceDegree(Blacksmith.SurfaceDirection.U, 1, 0.1).close());
+            if (!rational.startsWith("nurbs_surface_reduce_degree: ") || !rational.contains("rational")) fail(what + ": a rational surface said '" + rational + "'");
+        }
+        try (Blacksmith.NurbsCurve cubic = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 1, 0}, {2, 1, 0}, {3, 0, 0}}, 3);
+             Blacksmith.NurbsCurve p = cubic.setEndCondition(true, new double[] {0, -1, 0});
+             Blacksmith.NurbsCurve c = cubic.setEndCondition(false, new double[] {3, 0, 1}, new double[] {0, 0, 1}, new double[] {0, 1, 0})) {
+            double[][] before = cubic.controlPoints(), moved = p.controlPoints();
+            if (moved.length != 4 || dist(p.point(p.domain()[0]), new double[] {0, -1, 0}) >= 1e-12)
+                fail(what + ": the start moved to " + Arrays.toString(p.point(p.domain()[0])) + ", " + moved.length + " points");
+            for (int i = 1; i < 4; i++) if (dist(moved[i], before[i]) >= 1e-12) fail(what + ": control point " + i + " moved to " + Arrays.toString(moved[i]));
+            double[] d = c.domain();
+            if (c.controlPoints().length != 6) fail(what + ": the end with curvature has " + c.controlPoints().length + " control points");
+            if (dist(c.point(d[1]), new double[] {3, 0, 1}) >= 1e-12 || dist(c.point(d[0]), new double[] {0, 0, 0}) >= 1e-12)
+                fail(what + ": the ends are " + Arrays.toString(c.point(d[0])) + " and " + Arrays.toString(c.point(d[1])));
+            if (!near(c.curvature(d[1]).kappa(), 1, 1e-9)) fail(what + ": the end's curvature is " + c.curvature(d[1]).kappa());
+            String noTangent = refused(() -> cubic.setEndCondition(true, new double[] {0, 0, 0}, null, new double[] {0, 1, 0}).close());
+            if (!noTangent.equals("nurbs_curve_set_end_condition: a curvature needs a tangent")) fail(what + ": a curvature without a tangent said '" + noTangent + "'");
+        }
+        try (Blacksmith.NurbsCurve line = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 0, 0}}, 1)) {
+            String linear = refused(() -> line.setEndCondition(true, new double[] {0, 0, 0}, new double[] {1, 0, 0}, new double[] {0, 1, 0}).close());
+            if (!linear.startsWith("nurbs_curve_set_end_condition: ")) fail(what + ": a curvature on a line said '" + linear + "'");
+        }
+        System.out.println(what + ": elevated surface lowered back, quadratic flattened, rational refused, start and curvature end set");
+    }
+
     /** Curve recognition and degree reduction, points projected onto solids and meshes, mesh sampling and
      *  profile hatch lines: Python's test_nurbs_curve_recognize_and_reduce_degree,
      *  test_points_projected_onto_solids_and_meshes and test_mesh_sample_points_and_profile_hatch_lines. */
@@ -6330,6 +6923,110 @@ public final class Smoke {
         System.out.println(what + ": arc/line/none recognised, cubic reduced to 2, 2 solid + 1 mesh projections, 50 samples, ANSI31 hatch");
     }
 
+
+    /** Hatches as values: Python's test_hatch_value_* pins (plate, custom .pat, transform, refusals,
+     *  .3dm, sketch region/boundary hatches, page DXF). {@code root} is the repository. */
+    private static void hatchValue(Path root) throws IOException {
+        final String what = "hatch_value";
+        final String mine = "*MINE, dash dot\n0, 0,0, 0,4, 6,-2,0,-2\n90, 1,0, 0,8\n";
+        try (Blacksmith.Profile rect = Blacksmith.Profile.rect(100, 60);
+             Blacksmith.Profile outer = rect.translate(50, 30);
+             Blacksmith.Profile circle = Blacksmith.Profile.circle(10);
+             Blacksmith.Profile hole = circle.translate(30, 30);
+             Blacksmith.Profile plate = outer.withHole(hole)) {
+            try (Blacksmith.Hatch h = plate.hatch("ANSI31")) {
+                double[] st = hatchTotal(h);
+                if (st[0] != 43 || !hatchNear(st[1], 1789.8485299343522)) fail(what + ": ANSI31 plate " + st[0] + " segments, total " + st[1]);
+                Blacksmith.AreaProperties ap = h.areaProperties();
+                if (!hatchNear(ap.area(), 5685.84073464102) || !hatchNear(ap.centroid()[0], 51.10505826673956) || !hatchNear(ap.centroid()[1], 30.0)
+                        || !hatchNear(ap.perimeter(), 382.8318530717958))
+                    fail(what + ": ANSI31 plate area properties " + ap);
+                List<Blacksmith.NurbsCurve> loops = h.curves3d();
+                if (loops.size() != 2) fail(what + ": curves_3d " + loops.size());
+                loops.forEach(Blacksmith.NurbsCurve::close);
+                List<Blacksmith.NurbsCurve> parts = h.explode();
+                if (parts.size() != 45) fail(what + ": explode " + parts.size());
+                parts.forEach(Blacksmith.NurbsCurve::close);
+                Map<String, Object> info = h.info();
+                if (!"ANSI31".equals(info.get("pattern")) || !Double.valueOf(2).equals(info.get("loops")) || !Double.valueOf(1).equals(info.get("outer_loops"))
+                        || !Double.valueOf(43).equals(info.get("segments")) || !Boolean.FALSE.equals(info.get("solid")))
+                    fail(what + ": info " + info);
+                try (Blacksmith.Profile region = h.profile()) {
+                    if (!hatchNear(region.areaProperties().area(), 5685.84073464102)) fail(what + ": profile area " + region.areaProperties().area());
+                }
+                try (Blacksmith.Hatch moved = h.transform(Blacksmith.Transform.translation(new double[] {10, 20, 5}))) {
+                    double[] mt = hatchTotal(moved);
+                    if (mt[0] != 43 || !hatchNear(mt[1], 1789.8485299343522)) fail(what + ": moved " + mt[0] + " segments, total " + mt[1]);
+                    if (!Arrays.equals(moved.frame(), new double[] {10, 20, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1})) fail(what + ": moved frame " + Arrays.toString(moved.frame()));
+                }
+                try (Blacksmith.Hatch big = h.transform(Blacksmith.Transform.scale(new double[] {0, 0, 0}, 2))) {
+                    double[] bt = hatchTotal(big);
+                    if (bt[0] != 43 || !hatchNear(bt[1], 3579.6970598687044)) fail(what + ": scaled " + bt[0] + " segments, total " + bt[1]);
+                    if (!hatchNear(big.areaProperties().area(), 4 * 5685.84073464102)) fail(what + ": scaled area " + big.areaProperties().area());
+                }
+            }
+
+            List<String> names = Blacksmith.Hatch.patNames(mine);
+            if (!names.equals(List.of("MINE"))) fail(what + ": pat_names " + names);
+            try (Blacksmith.Hatch custom = plate.hatch("MINE", 0.5, 2.0, mine, null)) {
+                double[] ct = hatchTotal(custom);
+                if (ct[0] != 89 || !hatchNear(ct[1], 783.5973511041998)) fail(what + ": MINE " + ct[0] + " segments, total " + ct[1]);
+                if (!custom.patternPat().equals("*MINE, dash dot\n0, 0,0, 0,4, 6, -2, 0, -2\n90, 1,0, 0,8\n")) fail(what + ": pattern_pat " + custom.patternPat());
+                try (Blacksmith.Page page = new Blacksmith.Page(Blacksmith.PageUnits.MILLIMETRES)) {
+                    page.addHatchValue(custom);
+                    if (!java.util.regex.Pattern.compile("\\n\\s*2\\r?\\nMINE\\r?\\n[\\s\\S]*\\n\\s*76\\r?\\n\\s*2\\r?\\n").matcher(page.dxf()).find())
+                        fail(what + ": the DXF lacks HATCH pattern MINE (group 2) then group 76 value 2");
+                }
+            }
+
+            String brick = refused(() -> plate.hatch("BRICK").close());
+            if (!brick.contains("BRICK")) fail(what + ": BRICK said '" + brick + "'");
+            if (refused(() -> plate.hatch("ANSI31", 0.0, 0.0, null, null).close()).equals("(no exception)")) fail(what + ": scale 0 accepted");
+        }
+
+        Path models = root.resolve("crates").resolve("cadaclysm-rhino3dm").resolve("tests").resolve("models").resolve("hatches.3dm");
+        byte[] data = Files.readAllBytes(models);
+        if (Blacksmith.Hatch.count3dm(data) != 6) fail(what + ": count_3dm " + Blacksmith.Hatch.count3dm(data));
+        try (Blacksmith.Hatch rhino = Blacksmith.Hatch.read3dm(data, 0)) {
+            Blacksmith.AreaProperties ap = rhino.areaProperties();
+            if (!hatchNear(ap.area(), 5293.141652942297) || !hatchNear(ap.centroid()[0], 50) || !hatchNear(ap.centroid()[1], 30)) fail(what + ": 3dm plate " + ap);
+        }
+        try (Blacksmith.Hatch dashes = Blacksmith.Hatch.read3dm(data, 5)) {
+            if (!hatchNear(dashes.areaProperties().area(), 3000)) fail(what + ": 3dm dashes area " + dashes.areaProperties().area());
+        }
+        if (refused(() -> Blacksmith.Hatch.read3dm(data, 99).close()).equals("(no exception)")) fail(what + ": 3dm index 99 accepted");
+
+        try (Blacksmith.Sketch s = new Blacksmith.Sketch()) {
+            int[] p = {s.addPoint(0, 0), s.addPoint(100, 0), s.addPoint(100, 60), s.addPoint(0, 60)};
+            for (int i = 0; i < 4; i++) s.addLine(p[i], p[(i + 1) % 4]);
+            int c = s.addCircle(s.addPoint(30, 30), 10);
+            if (s.addRegionHatch(80, 30, "ANSI31") != 0) fail(what + ": region hatch index");
+            try (Blacksmith.Hatch region = s.hatch(0)) {
+                double[] rt = hatchTotal(region);
+                if (rt[0] != 43 || !hatchNear(rt[1], 1789.8485299343522)) fail(what + ": sketch region " + rt[0] + " segments, total " + rt[1]);
+            }
+            if (s.addBoundaryHatch(new int[] {c}, "ANSI37", 0.0, 2.0, null) != 1) fail(what + ": boundary hatch index");
+            try (Blacksmith.Hatch boundary = s.hatch(1)) {
+                if (!hatchNear(boundary.areaProperties().area(), 314.1592653589793)) fail(what + ": boundary area " + boundary.areaProperties().area());
+            }
+            if (s.hatchCount() != 2) fail(what + ": hatch_count " + s.hatchCount());
+            s.removeHatch(0);
+            if (s.hatchCount() != 1) fail(what + ": hatch_count after remove " + s.hatchCount());
+        }
+        System.out.println(what + ": plate, custom .pat, transform, refusals, .3dm, sketch and page: ok");
+    }
+
+    private static boolean hatchNear(double a, double b) {
+        return Math.abs(a - b) <= 1e-9 * Math.max(1.0, Math.abs(b));
+    }
+
+    /** {count, total length} of a hatch's segments. */
+    private static double[] hatchTotal(Blacksmith.Hatch h) {
+        List<double[][]> segs = h.segments();
+        double total = 0;
+        for (double[][] s : segs) total += Math.sqrt(Math.pow(s[1][0] - s[0][0], 2) + Math.pow(s[1][1] - s[0][1], 2) + Math.pow(s[1][2] - s[0][2], 2));
+        return new double[] {segs.size(), total};
+    }
     private static String refused(Runnable call) {
         try {
             call.run();
@@ -6337,6 +7034,14 @@ public final class Smoke {
         } catch (Blacksmith.BuildException | IllegalStateException e) {
             return e.getMessage();
         }
+    }
+
+    /** The one plane face of {@code solid} whose inner point passes {@code test}. */
+    private static int planeFaceAt(Blacksmith.Solid solid, java.util.function.Predicate<double[]> test, String what) {
+        int[] found = java.util.stream.IntStream.range(0, solid.faceCount())
+                .filter(f -> solid.faceKind(f).equals("plane") && test.test(solid.faceInnerPoint(f).point())).toArray();
+        if (found.length != 1) throw new IllegalStateException("relate faces: " + found.length + " faces for " + what);
+        return found[0];
     }
 
     /** Surfaces and solids from formulas: Python's test_solids_from_equations_hold_their_closed_forms, figure for
@@ -8437,6 +9142,138 @@ public final class Smoke {
         System.out.println("morph: twist closed form, bent rod, stretched box, meshes, refusals and lifetime all read back");
     }
 
+    /** A cabinet part: two bodies, a joint, a connector and a configuration (the Rust SDK's tests/part.rs). */
+    private static final String CABINET = """
+        {"format": "cadaclysm-blacksmith", "version": 7, "units": "mm", "params": {"w": 600, "n": 3, "finish": "grey"},
+          "nodes": [
+            {"id": "case", "kind": "solid.cuboid", "x": "=w", "y": 400, "z": 20, "anchor": "base"},
+            {"id": "shelf", "kind": "solid.cuboid", "x": "=w - 40", "y": 380, "z": 5, "anchor": "base", "at": "=zip(range(n) * 0, range(n) * 0, 100 + range(n) * 200)"},
+            {"id": "door", "kind": "solid.cuboid", "x": "=w", "y": 10, "z": 800, "anchor": "base", "at": [0, -205, 0]},
+            {"id": "case_body", "kind": "part.body", "body": "='case|' + finish", "solids": ["case", "shelf"]},
+            {"id": "door_body", "kind": "part.body", "body": "door|white", "solids": ["door"]},
+            {"id": "hinge", "kind": "frame.xy", "origin": ["=w / 2", -210, 0]},
+            {"id": "j", "kind": "part.joint", "joint": "door", "type": "revolute", "parent": "case_body", "child": "door_body", "frame": "hinge", "range": ["0 deg", "100 deg"]},
+            {"id": "top", "kind": "frame.xy", "origin": [0, 0, 20]},
+            {"id": "ports", "kind": "part.connector", "connector": "ports", "type": "power", "body": "case_body", "frames": ["top"], "depth": 0, "length": 0}
+          ],
+          "configurations": [{"name": "frame only", "params": {}, "suppressed": {"door": true, "door_body": true, "j": true}}],
+          "meta": {"dc": {"name": "Cabinet {w}"}},
+          "commits": [{"id": "c0", "parents": [], "ops": [], "inverses": []}], "branches": {"main": "c0"}, "branch": "main", "head": "c0"}""";
+
+    /** A part document evaluated as a part: the Rust SDK's tests/part.rs. */
+    private static void evaluatePart() {
+        // 1. bodies with their solids, and the rest as JSON
+        Blacksmith.PartEvaluation whole = Blacksmith.evaluatePart(CABINET);
+        if (!partShape(whole).equals("case|grey:4, door|white:1")) fail("evaluate_part: bodies " + partShape(whole));
+        Blacksmith.Bounds door = whole.bodies().get(1).solids().get(0).bounds();
+        if (Math.abs(door.max()[2] - door.min()[2] - 800) > 1e-3) fail("evaluate_part: the door is " + (door.max()[2] - door.min()[2]) + " tall");
+        String j = whole.json();
+        if (!j.contains("\"connectors\": [{\"name\": \"ports\", \"frame\": [0, 0, 20, 1, 0, 0, 0, 1, 0, 0, 0, 1]}]")) fail("evaluate_part: connectors in " + j);
+        if (!j.contains("\"joints\": [{\"child\": \"door|white\", \"type\": \"revolute\", \"frame\": [300, -210, 0, ")) fail("evaluate_part: joints in " + j);
+        if (!j.endsWith("\"params\": {}, \"meta\": {\"dc\": {\"name\": \"Cabinet {w}\"}}, \"errors\": []}")) fail("evaluate_part: params, meta and errors in " + j);
+        closePart(whole);
+        // 2. a configuration, params laid over and read back
+        Blacksmith.PartEvaluation frame = Blacksmith.evaluatePart(CABINET, "frame only", "{\"w\": 800, \"n\": 5, \"finish\": \"='black'\"}", List.of("w", "finish"));
+        if (!partShape(frame).equals("case|black:6")) fail("evaluate_part: frame only bodies " + partShape(frame));
+        if (!frame.json().contains("\"joints\": [], \"params\": {\"w\": 800, \"finish\": \"black\"}")) fail("evaluate_part: frame only read back " + frame.json());
+        closePart(frame);
+        // 3. refusals in the kernel's words
+        String huge = partFails(() -> Blacksmith.evaluatePart(CABINET, "huge", null, null));
+        if (!huge.startsWith("part_evaluate: ")) fail("evaluate_part: an unknown configuration gave " + huge);
+        String list = partFails(() -> Blacksmith.evaluatePart(CABINET, null, "[1]", null));
+        if (!list.equals("part_evaluate: params: not a JSON object")) fail("evaluate_part: params [1] gave " + list);
+        String nope = partFails(() -> Blacksmith.evaluatePart(CABINET, null, null, List.of("nope")));
+        if (!nope.contains("`nope` is not a param")) fail("evaluate_part: reading an unknown param gave " + nope);
+        System.out.println("evaluate_part: bodies, solids, configuration, params, read-back and refusals all read back");
+    }
+
+    /** "name:solids" of each body, joined. */
+    private static String partShape(Blacksmith.PartEvaluation e) {
+        List<String> out = new ArrayList<>();
+        for (Blacksmith.PartBody b : e.bodies()) out.add(b.name() + ":" + b.solids().size());
+        return String.join(", ", out);
+    }
+
+    private static void closePart(Blacksmith.PartEvaluation e) {
+        for (Blacksmith.PartBody b : e.bodies()) for (Blacksmith.Solid s : b.solids()) s.close();
+    }
+
+    /** The BuildException message {@code act} throws, or "(no exception)". */
+    private static String partFails(Runnable act) {
+        try {
+            act.run();
+            return "(no exception)";
+        } catch (Blacksmith.BuildException e) {
+            return e.getMessage();
+        }
+    }
+
+    /** The expression language: Python's test_expression_values_names_and_spans. */
+    private static void expression() {
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("w + 600 mm")) {
+            if (!x.evaluate("{\"w\": 400}").equals("1000")) fail("expression: w + 600 mm with w 400");
+        }
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("1 m")) {
+            if (!x.evaluate().equals("1000")) fail("expression: 1 m with no environment, in mm");
+        }
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("1 m", "m")) {
+            if (!x.evaluate("").equals("1")) fail("expression: 1 m in m");
+        }
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("racks.kw")) {
+            String got = x.evaluate("{\"racks\": [{\"kw\": 40}, {\"kw\": 12}]}");
+            if (!got.equals("[40, 12]")) fail("expression: racks.kw gave " + got);
+        }
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("u * 44.45 mm + base")) {
+            if (!x.names().equals(List.of("u", "base"))) fail("expression: names " + x.names());
+            List<String> got = new ArrayList<>();
+            for (int u = 0; u < 3; u++) got.add(x.evaluate("{\"u\": " + u + ", \"base\": 100}"));
+            if (!got.equals(List.of("100", "144.45", "188.9"))) fail("expression: rack units " + got);
+        }
+        expressionFails(() -> Blacksmith.Expression.parse("1 + * 2"), "expression_parse: expected a value, found `*`", 4, 5);
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("a + b * 2")) {
+            expressionFails(() -> x.evaluate("{\"a\": 1}"), "expression_evaluate: unknown name `b`", 4, 5);
+        }
+        try (Blacksmith.Expression x = Blacksmith.Expression.parse("1 / 0")) {
+            expressionFails(x::evaluate, "expression_evaluate: division by zero", -1, -1);
+            try {
+                x.evaluate();
+                fail("expression: 1 / 0 evaluated");
+            } catch (Blacksmith.BuildException expected) {
+                // an ExpressionException is a BuildException
+            }
+        }
+        Blacksmith.Expression gone = Blacksmith.Expression.parse("a * 2");
+        gone.close();
+        gone.close();
+        if (!gone.closed()) fail("expression: closed twice and still open");
+        try {
+            gone.evaluate();
+            fail("expression: a closed one evaluated");
+        } catch (IllegalStateException e) {
+            if (!e.getMessage().equals("expression: closed")) fail("expression: a closed one gave '" + e.getMessage() + "'");
+        }
+        for (int k = 0; k < 2000; k++) {   // no leak: each parse and value is freed as it goes
+            try (Blacksmith.Expression y = Blacksmith.Expression.parse("a * 2")) {
+                if (!y.evaluate("{\"a\": 1}").equals("2")) fail("expression: a * 2");
+            }
+        }
+        System.out.println("expression: values, the unit, names, spans and lifetime all read back");
+    }
+
+    /** {@code act} throws an ExpressionException with {@code message} at [start, end) (-1: no span). */
+    private static void expressionFails(Runnable act, String message, int start, int end) {
+        try {
+            act.run();
+            fail("expression: '" + message + "' was not thrown");
+        } catch (Blacksmith.ExpressionException e) {
+            java.util.OptionalInt a = start < 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(start);
+            java.util.OptionalInt b = end < 0 ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(end);
+            if (!e.getMessage().equals(message) || !e.start().equals(a) || !e.end().equals(b)) {
+                fail("expression: '" + e.getMessage() + "' at " + e.start() + ".." + e.end() + ", not '" + message + "' at " + a + ".." + b);
+            }
+        }
+    }
+
     /** The interpolator and the circumscribed polygon: Python's test_interpolator_* and
      *  test_circumscribed_polygon_touches_its_circle, trimmed to what proves the marshalling. */
     private static void interpolator() {
@@ -9439,9 +10276,14 @@ public final class Smoke {
                 if (!Arrays.equals(other.half(), aDef.half()) || !Arrays.equals(other.centre(), aDef.centre())
                         || !Arrays.deepEquals(other.axes(), aDef.axes()))
                     fail("oriented box: accuracy 0 or -1 is not the default 1e-5");
-            double grown = 1 + 3.125e-5 * Math.sqrt(12);
+            double grown = 1 + 1e-9 * Math.sqrt(12); // the exact half, grown by a billionth of the diagonal
             for (double h : aDef.half())
                 if (!within(h, grown, 1e-12)) fail("oriented box: half " + Arrays.toString(aDef.half()) + " is not the grown figure " + grown);
+            for (double accuracy : new double[] {1e-4, 1e-7}) { // no accuracy loosens or tightens the extents
+                double[] half = cyl.orientedBox(accuracy).half();
+                for (double h : half)
+                    if (!within(h, grown, 1e-12)) fail("oriented box: accuracy " + accuracy + " gave half " + Arrays.toString(half) + ", not " + grown);
+            }
             String nan = refused(() -> cyl.orientedBox(Double.NaN));
             if (!nan.startsWith("oriented_box: ") || !nan.contains("is not an accuracy")) fail("oriented box: NaN accuracy gave '" + nan + "'");
             try (Blacksmith.Solid sheet = Blacksmith.Solid.cuboid(1, 2, 3).faceSheet(0)) {
@@ -10301,6 +11143,134 @@ public final class Smoke {
         }
         System.out.println("mesh toolbox: booleans, split, contains, primitives, polylines, pipe, editing, evaluation and an unwrap of " + charts
             + " charts read back");
+    }
+
+    /** A PNG of {@code width} x {@code height} 8-bit RGB pixels, rows top first: no imaging library. */
+    private static byte[] png(int width, int height, byte[] rgb) {
+        java.io.ByteArrayOutputStream raw = new java.io.ByteArrayOutputStream();
+        for (int y = 0; y < height; y++) {
+            raw.write(0);
+            raw.write(rgb, 3 * width * y, 3 * width);
+        }
+        java.util.zip.Deflater deflater = new java.util.zip.Deflater();
+        deflater.setInput(raw.toByteArray());
+        deflater.finish();
+        java.io.ByteArrayOutputStream z = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[256];
+        while (!deflater.finished()) z.write(buf, 0, deflater.deflate(buf));
+        deflater.end();
+        java.nio.ByteBuffer header = java.nio.ByteBuffer.allocate(13).putInt(width).putInt(height).put(new byte[] {8, 2, 0, 0, 0});
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        out.writeBytes(new byte[] {(byte) 0x89, 'P', 'N', 'G', 13, 10, 26, 10});
+        for (Object[] chunk : new Object[][] {{"IHDR", header.array()}, {"IDAT", z.toByteArray()}, {"IEND", new byte[0]}}) {
+            byte[] body = (byte[]) chunk[1];
+            java.nio.ByteBuffer typed = java.nio.ByteBuffer.allocate(4 + body.length)
+                .put(((String) chunk[0]).getBytes(java.nio.charset.StandardCharsets.US_ASCII)).put(body);
+            java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+            crc.update(typed.array());
+            out.writeBytes(java.nio.ByteBuffer.allocate(4).putInt(body.length).array());
+            out.writeBytes(typed.array());
+            out.writeBytes(java.nio.ByteBuffer.allocate(4).putInt((int) crc.getValue()).array());
+        }
+        return out.toByteArray();
+    }
+
+    /** Texture coordinates and vertex colours from an image, at parity with Python's
+     *  test_triangle_mesh_colours_from_an_image: a 2 x 2 PNG made here (top row red, green;
+     *  bottom row blue, white) over the unit square, planar. */
+    // Content checksums and memory estimates (Rhino's DataCRC / MemoryEstimate): Python's
+    // test_a_checksum_is_pinned_and_the_same_for_a_copy, test_any_edit_changes_a_checksum and
+    // test_a_memory_estimate_grows_with_the_model. The two pins are the same in every wrapper.
+    private static void checksums() {
+        final String cuboidChecksum = "415cebe0585515b8";
+        final String tetraChecksum = "25f336327969b5b8";
+        double[][] tetra = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1}};
+        int[][] tetraTriangles = {{0, 2, 1}, {0, 1, 3}, {0, 3, 2}, {1, 2, 3}};
+        double[][] lifted = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}, {0, 0, 1 + 1e-9}};
+        double[][] sheet = {{0, 0, 0}, {0, 1, 0}, {1, 0, 0}, {1, 1, 0}};
+        double[][] raised = {{0, 0, 0}, {0, 1, 0}, {1, 0, 1}, {1, 1, 0}};
+        double[][] fortyPoints = new double[40][];
+        for (int i = 0; i < 40; i++) fortyPoints[i] = new double[] {i, (i * 7) % 5, 0};
+        try (Blacksmith.Solid box = Blacksmith.Solid.cuboid(10, 20, 30);
+             Blacksmith.Solid again = Blacksmith.Solid.cuboid(10, 20, 30);
+             Blacksmith.Solid moved = box.translate(0, 0, 1e-9);
+             Blacksmith.Solid small = Blacksmith.Solid.cuboid(1, 1, 1);
+             Blacksmith.Solid filleted = box.fillet(new int[] {0}, 1.0);
+             Blacksmith.TriangleMesh tet = new Blacksmith.TriangleMesh(tetra, tetraTriangles);
+             Blacksmith.TriangleMesh tet2 = new Blacksmith.TriangleMesh(tetra, tetraTriangles);
+             Blacksmith.TriangleMesh tet3 = new Blacksmith.TriangleMesh(lifted, tetraTriangles);
+             Blacksmith.NurbsCurve line = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 2, 3}}, 1);
+             Blacksmith.NurbsCurve line2 = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 2, 3}}, 1);
+             Blacksmith.NurbsCurve bent = new Blacksmith.NurbsCurve(new double[][] {{0, 0, 0}, {1, 2, 3.5}}, 1);
+             Blacksmith.NurbsCurve fine = Blacksmith.NurbsCurve.through(fortyPoints);
+             Blacksmith.NurbsSurface s1 = new Blacksmith.NurbsSurface(sheet, new int[] {2, 2}, 1, 1);
+             Blacksmith.NurbsSurface s2 = new Blacksmith.NurbsSurface(sheet, new int[] {2, 2}, 1, 1);
+             Blacksmith.NurbsSurface s3 = new Blacksmith.NurbsSurface(raised, new int[] {2, 2}, 1, 1)) {
+            long c = box.checksum();
+            if (!String.format("%016x", c).equals(cuboidChecksum)) fail("checksums: cuboid " + String.format("%016x", c) + ", not " + cuboidChecksum);
+            if (!Long.toHexString(c).equals(cuboidChecksum.replaceFirst("^0+", ""))) fail("checksums: Long.toHexString " + Long.toHexString(c));
+            if (again.checksum() != c) fail("checksums: the same cuboid twice differs");
+            if (moved.checksum() == c) fail("checksums: a 1e-9 move kept the cuboid's checksum");
+            if (!String.format("%016x", tet.checksum()).equals(tetraChecksum))
+                fail("checksums: tetrahedron " + String.format("%016x", tet.checksum()) + ", not " + tetraChecksum);
+            if (tet2.checksum() != tet.checksum()) fail("checksums: the same tetrahedron twice differs");
+            if (tet3.checksum() == tet.checksum()) fail("checksums: a moved tetrahedron vertex kept the checksum");
+            if (line2.checksum() != line.checksum()) fail("checksums: the same line twice differs");
+            if (bent.checksum() == line.checksum()) fail("checksums: a moved line point kept the checksum");
+            if (s2.checksum() != s1.checksum()) fail("checksums: the same sheet twice differs");
+            if (s3.checksum() == s1.checksum()) fail("checksums: a moved sheet point kept the checksum");
+            if (box.memoryEstimate() <= 0 || tet.memoryEstimate() <= 0 || s1.memoryEstimate() <= 0 || line.memoryEstimate() <= 0)
+                fail("checksums: a memory estimate not above 0 (solid " + box.memoryEstimate() + ", mesh " + tet.memoryEstimate()
+                        + ", surface " + s1.memoryEstimate() + ", curve " + line.memoryEstimate() + ")");
+            if (line.memoryEstimate() >= fine.memoryEstimate())
+                fail("checksums: a 2-point line (" + line.memoryEstimate() + ") is not smaller than a 40-point curve (" + fine.memoryEstimate() + ")");
+            if (small.memoryEstimate() >= filleted.memoryEstimate())
+                fail("checksums: a cube (" + small.memoryEstimate() + ") is not smaller than a filleted box (" + filleted.memoryEstimate() + ")");
+        }
+        System.out.println("checksums: pinned, equal for a copy, changed by an edit; memory estimates grow with the model");
+    }
+
+    private static void textureColours() {
+        final String m = "texture colours: ";
+        byte[] image = png(2, 2, new byte[] {(byte) 255, 0, 0, 0, (byte) 255, 0, 0, 0, (byte) 255, (byte) 255, (byte) 255, (byte) 255});
+        try (Blacksmith.TriangleMesh sq = Blacksmith.TriangleMesh.plane(new double[] {0, 0, 0}, new double[] {1, 0, 0}, new double[] {0, 1, 0})) {
+            double[] pos = sq.positions();
+            int[] idx = sq.indices();
+            int nv = pos.length / 3;
+            double[] uvs = sq.projectedUvs();
+            if (uvs.length != 2 * idx.length) fail(m + "projected_uvs gave " + uvs.length + " numbers for " + idx.length / 3 + " triangles");
+            for (int c = 0; c < idx.length; c++) {
+                if (!within(uvs[2 * c], pos[3 * idx[c]], 1e-12) || !within(uvs[2 * c + 1], pos[3 * idx[c] + 1], 1e-12))
+                    fail(m + "projected_uvs corner " + c + " reads (" + uvs[2 * c] + ", " + uvs[2 * c + 1] + "), not its vertex's (x, y)");
+            }
+            // (x > 0.5, y > 0.5) -> the texel's colour, v = 0 the bottom row
+            double[][] want = {{0, 0, 1, 1}, {1, 1, 1, 1}, {1, 0, 0, 1}, {0, 1, 0, 1}};
+            double[] got = sq.vertexColours(image, uvs, Blacksmith.TextureFilter.NEAREST, Blacksmith.TextureWrap.CLAMP, Blacksmith.TextureOrigin.BOTTOM);
+            double[] top = sq.vertexColours(image, uvs, Blacksmith.TextureFilter.NEAREST, Blacksmith.TextureWrap.CLAMP, Blacksmith.TextureOrigin.TOP);
+            double[] centreUvs = new double[2 * nv];
+            Arrays.fill(centreUvs, 0.5);
+            double[] centre = sq.vertexColours(image, centreUvs);
+            if (got.length != 4 * nv || top.length != 4 * nv || centre.length != 4 * nv) fail(m + "vertex_colours gave " + got.length + " numbers for " + nv + " vertices");
+            for (int i = 0; i < nv; i++) {
+                int right = pos[3 * i] > 0.5 ? 1 : 0, up = pos[3 * i + 1] > 0.5 ? 1 : 0;
+                double[] c = Arrays.copyOfRange(got, 4 * i, 4 * i + 4), t = Arrays.copyOfRange(top, 4 * i, 4 * i + 4);
+                double[] mid = Arrays.copyOfRange(centre, 4 * i, 4 * i + 4);
+                if (!near(c, want[right + 2 * up], 1e-9)) fail(m + "nearest, bottom origin, vertex " + i + " reads " + Arrays.toString(c));
+                // top origin: the rows swap
+                if (!near(t, want[right + 2 * (1 - up)], 1e-9)) fail(m + "top origin, vertex " + i + " reads " + Arrays.toString(t));
+                // one coordinate a vertex: the centre of the image blends all four texels equally
+                if (!near(mid, new double[] {0.5, 0.5, 0.5, 1}, 1e-9)) fail(m + "per vertex, vertex " + i + " reads " + Arrays.toString(mid));
+            }
+            String ply = new String(sq.colouredFile(got, "ply-ascii", null), java.nio.charset.StandardCharsets.US_ASCII);
+            if (!ply.contains("property uchar red")) fail(m + "the coloured PLY has no vertex colour");
+            String why = refused(() -> sq.projectedUvs(7, null, null, null, null));
+            if (!why.startsWith("triangle_mesh_project_uvs: projection 7")) fail(m + "projection 7 gave '" + why + "'");
+            why = refused(() -> sq.vertexColours("not a png".getBytes(java.nio.charset.StandardCharsets.US_ASCII), uvs));
+            if (!why.startsWith("triangle_mesh_vertex_colours: the image could not be decoded")) fail(m + "not a png gave '" + why + "'");
+            why = refused(() -> sq.colouredFile(Arrays.copyOf(got, 4), "ply", null));
+            if (!why.startsWith("triangle_mesh_coloured_file: ")) fail(m + "one colour gave '" + why + "'");
+        }
+        System.out.println("texture colours: planar uvs, nearest, top origin, per-vertex bilinear, a coloured PLY and refusals read back");
     }
 
     /** Every field of two surface points, exactly. */
@@ -13962,6 +14932,31 @@ public final class Smoke {
         }
         System.out.println("silhouette: cylinder rulings polynomial, infinite tolerance refused, a planar body is the empty answer");
 
+        // A transmit file opened by path: its one drawn node, with its name, its colour and its triangles.
+        Path transmitRoot = Path.of(path).toAbsolutePath().getParent().getParent();
+        Path transmitPath = transmitRoot == null ? null : transmitRoot.resolve("crates/cadaclysm-parasolid/tests/fixtures/made/named-box.x_b");
+        if (transmitRoot != null && Files.isDirectory(transmitRoot.resolve("crates/cadaclysm-acis"))) {
+            if (!Files.exists(transmitPath)) fail("transmit file: named-box.x_b is missing from this checkout");
+            try (Cad.Scene transmitScene = Cad.open(transmitPath.toString())) {
+                java.util.List<Cad.Node> drawn = new java.util.ArrayList<>();
+                for (Cad.Node n : transmitScene.walk()) {
+                    if (n.canMesh()) drawn.add(n);
+                }
+                if (drawn.size() != 1) fail("transmit file: " + drawn.size() + " nodes drawn, not 1");
+                Cad.Node box = drawn.get(0);
+                if (!"Träger".equals(box.name())) fail("transmit file: the name is \"" + box.name() + "\"");
+                float[] rgba = box.colour();
+                float[] want = {0.2f, 0.4f, 0.6f, 1.0f};
+                if (rgba == null || rgba.length != 4) fail("transmit file: the box is not painted");
+                for (int i = 0; i < 4; i++) {
+                    if (Math.abs(rgba[i] - want[i]) > 1e-6) fail("transmit file: the colour is not (0.2, 0.4, 0.6, 1)");
+                }
+                Cad.Mesh boxMesh = box.mesh();
+                if (boxMesh == null || boxMesh.triangleCount() == 0) fail("transmit file: no triangles");
+                System.out.println("transmit file: name, colour and triangles read");
+            }
+        }
+
         // Reader. The fixtures are the repository's, not an SDK checkout's, so this runs where found.
         Path sampleRoot = Path.of(path).toAbsolutePath().getParent().getParent();
         Path spherePath = sampleRoot == null ? null : sampleRoot.resolve("crates/cadaclysm-acis/tests/fixtures/rhino/sphere.sat");
@@ -14752,6 +15747,54 @@ public final class Smoke {
         if (s.faceCount() != 6 || Math.abs(volume - 6000) > 6e-6) fail("3dm: " + what + " reads back as " + s.faceCount() + " faces, volume " + volume);
     }
 
+    /** A named, coloured plate written to STEP and read back: Solid.fromNode carries the
+     *  node's name and colour, placed or not, and an assembly placement defaults to the name. */
+    private static void fromNodeLook() throws IOException {
+        Path step = Files.createTempFile("cadaclysm-smoke-bracket", ".stp");
+        try {
+            try (Blacksmith.Solid box = Blacksmith.Solid.cuboid(40, 20, 6);
+                 Blacksmith.Solid named = box.named("bracket");
+                 Blacksmith.Solid plate = named.coloured(0.75, 0.125, 0.25)) {
+                plate.step(step.toString());
+            }
+            try (Cad.Scene scene = Cad.open(step.toString())) {
+                Cad.Node node = null;
+                for (Cad.Placement p : scene.placements()) {
+                    try (Cad.Brep brep = p.geometry().brep()) {
+                        if (brep != null) {
+                            node = p.geometry();
+                            break;
+                        }
+                    }
+                }
+                if (node == null) fail("from_node look: no body");
+                if (!"bracket".equals(node.name())) fail("from_node look: the node is named " + node.name());
+                float[] colour = node.colour();
+                if (colour == null) fail("from_node look: the node has no colour");
+                for (boolean placed : new boolean[] {true, false}) {
+                    try (Blacksmith.Solid solid = Blacksmith.Solid.fromNode(scene, node, placed)) {
+                        if (!"bracket".equals(solid.name())) fail("from_node look: the solid is named " + solid.name());
+                        double[] got = solid.colour();
+                        if (got == null) fail("from_node look: the solid has no colour");
+                        for (int i = 0; i < 3; i++)
+                            if (Math.abs(got[i] - colour[i]) > 1e-6)
+                                fail("from_node look: the solid is coloured " + java.util.Arrays.toString(got) + ", the node " + java.util.Arrays.toString(colour));
+                        if (!placed) {
+                            // An assembly of it names the product after the file's part, not "part".
+                            try (Blacksmith.Assembly rig = new Blacksmith.Assembly("rig")) {
+                                String name = rig.place(solid, new double[] {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1});
+                                if (!"bracket".equals(name)) fail("from_node look: the placement is named " + name);
+                            }
+                        }
+                    }
+                }
+            }
+            System.out.println("from_node look: named and coloured as the file's node");
+        } finally {
+            Files.deleteIfExists(step);
+        }
+    }
+
     /** A box as a Rhino .3dm, bytes and file, read back through the reader -- the file with
      *  openAll, the bytes with openMemory and fromNode -- to its six faces and its volume;
      *  then two solids in metres and a nested assembly. */
@@ -15086,8 +16129,12 @@ public final class Smoke {
         documentLifetime();
         documentGraph();
         documentLinks();
+        documentDeepLinks();
         documentFeature();
         documentJig();
+        documentSelections();
+        documentFeatureTree();
+        documentTables();
         System.out.println("document: results, save/load, undo, refusals, values, params, eval, branches, batch/preview, types, held geometry, bim, lifetime");
     }
 
@@ -15135,6 +16182,166 @@ public final class Smoke {
             dc(ticks.stream().allMatch(t -> nodes.contains(t[0])), "a tick names no node");
             dc(silent.evaluateWith(null).equals(plain), "a silent evaluateWith's statuses differ");
         }
+    }
+
+    // Cancellation: a Cancel handed to a heavy call, the Async twins' futures. A cancelled call
+    // throws Blacksmith.Cancelled (a CancellationException), its inputs unchanged; an untriggered
+    // token changes nothing; future.cancel(true) on a running call triggers its token.
+    private static void cc(boolean ok, String what) {
+        if (!ok) fail("cancel: " + what);
+    }
+
+    /** "none", "cancelled" (a Blacksmith.Cancelled carrying the library's "cancelled..." refusal),
+     *  or the exception's class and message. */
+    private static String cancelOutcome(Runnable call) {
+        try {
+            call.run();
+            return "none";
+        } catch (Blacksmith.Cancelled e) {
+            return e.getMessage().startsWith("cancelled") && e.getCause() instanceof Blacksmith.BuildException
+                    ? "cancelled" : "a Cancelled saying " + e.getMessage();
+        } catch (RuntimeException e) {
+            return e.getClass().getSimpleName() + ": " + e.getMessage();
+        }
+    }
+
+    /** What a future ended as: "cancelled", "done", or the failure. */
+    private static String futureOutcome(java.util.concurrent.Future<?> future) {
+        try {
+            Object value = future.get(120, java.util.concurrent.TimeUnit.SECONDS);
+            if (value instanceof AutoCloseable owned) owned.close();
+            return future.isCancelled() ? "cancelled but got a value" : "done";
+        } catch (java.util.concurrent.CancellationException e) {
+            return future.isCancelled() ? "cancelled" : "a CancellationException but not cancelled";
+        } catch (java.util.concurrent.ExecutionException e) {
+            return "failed: " + e.getCause();
+        } catch (Exception e) {
+            return e.toString();
+        }
+    }
+
+    private static void cancellation() {
+        try (Blacksmith.Solid a = Blacksmith.Solid.sphere(10);
+             Blacksmith.Solid moved = Blacksmith.Solid.sphere(10);
+             Blacksmith.Solid b = moved.translate(8, 0, 0);
+             Blacksmith.Solid plain = a.join(b, 0.01)) {
+            double va = volume(a), vb = volume(b), vj = volume(plain);
+            // A token triggered before the call still makes it, and the call fails as cancelled.
+            try (Blacksmith.Cancel cancel = new Blacksmith.Cancel()) {
+                cancel.trigger();
+                cc(cancel.triggered(), "a triggered token does not read triggered");
+                cc(cancelOutcome(() -> a.join(b, 0.01, false, cancel).close()).equals("cancelled"), "join with a triggered token");
+                cc(cancelOutcome(() -> a.cut(b, 0.01, false, cancel).close()).equals("cancelled"), "cut with a triggered token");
+                cc(cancelOutcome(() -> a.mass(0.0, cancel)).equals("cancelled"), "mass with a triggered token");
+                cc(cancelOutcome(() -> a.closest(b, 0.05, cancel)).equals("cancelled"), "closest with a triggered token");
+                cc(cancelOutcome(() -> Blacksmith.cancellable(cancel, () -> a.common(b))).equals("cancelled"),
+                        "common through cancellable with a triggered token");
+            }
+            cc(volume(a) == va && volume(b) == vb, "the inputs changed under a cancelled call");
+            // The thread is clean afterwards, and an untriggered token changes nothing.
+            try (Blacksmith.Cancel live = new Blacksmith.Cancel(); Blacksmith.Solid again = a.join(b, 0.01, false, live)) {
+                cc(volume(again) == vj, "join with a live token: " + volume(again) + " against " + vj);
+                cc(a.mass(0.0, live).volume() == a.mass(0.0).volume(), "mass with a live token");
+                cc(!live.triggered(), "a live token reads triggered");
+            }
+            cc(cancelOutcome(() -> a.join(b, 0.01, false, null).close()).equals("none"), "a null token cancels");
+            // A token that times out triggers itself.
+            try (Blacksmith.Cancel timed = new Blacksmith.Cancel(0.001)) {
+                Thread.sleep(20);
+                cc(timed.triggered(), "a token past its timeout is not triggered");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            // The futures: an uncancelled one is the plain join; a cancelled one ends cancelled.
+            Blacksmith.KernelFuture<Blacksmith.Solid> joined = a.joinAsync(b, 0.01);
+            try (Blacksmith.Solid got = joined.get(120, java.util.concurrent.TimeUnit.SECONDS)) {
+                cc(volume(got) == vj, "joinAsync's volume " + volume(got) + " against " + vj);
+            } catch (Exception e) {
+                fail("cancel: joinAsync failed: " + e);
+            }
+            Blacksmith.KernelFuture<Blacksmith.Solid> early = a.joinAsync(b, 0.01);
+            cc(early.cancel(true), "cancel(true) on a fresh joinAsync refused");
+            cc(futureOutcome(early).equals("cancelled"), "joinAsync cancelled at once: " + futureOutcome(early));
+        }
+        // get() throws only once the worker has left the library: the inputs close at once after
+        // it, with no wait on finished(). A future done before its worker left would free them
+        // under the running boolean.
+        for (int round = 0; round < 3; round++) {
+            Blacksmith.Solid c = Blacksmith.Solid.sphere(10);
+            Blacksmith.Solid moved = Blacksmith.Solid.sphere(10);
+            Blacksmith.Solid d = moved.translate(8, 0, 0);
+            moved.close();
+            Blacksmith.KernelFuture<Blacksmith.Solid> f = c.joinAsync(d, 0.01);
+            f.cancel(true);
+            String outcome;
+            try {
+                f.get(120, java.util.concurrent.TimeUnit.SECONDS).close();
+                outcome = "done";
+            } catch (java.util.concurrent.CancellationException e) {
+                outcome = "cancelled";
+            } catch (Exception e) {
+                outcome = e.toString();
+            }
+            boolean left = f.finished().isDone();
+            c.close();
+            d.close();
+            cc(outcome.equals("cancelled") && f.isCancelled(), "a cancelled joinAsync's get(): " + outcome);
+            cc(left, "get() threw before the worker left the library");
+        }
+        // Cancelled while running: the progress callback, on the worker thread, waits for the test
+        // to cancel the future, so the call is mid-cut when the token triggers.
+        try (Blacksmith.Document doc = cutPlateDocument()) {
+            java.util.concurrent.CountDownLatch started = new java.util.concurrent.CountDownLatch(1);
+            java.util.concurrent.CountDownLatch cancelled = new java.util.concurrent.CountDownLatch(1);
+            Blacksmith.Document.Progress waiting = (node, phase, done, total) -> {
+                if (!node.equals("c1") || started.getCount() == 0) return;
+                started.countDown();
+                try {
+                    cancelled.await(60, java.util.concurrent.TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            };
+            // What the kernel call itself ended as, on the worker: the future's cancel must reach it.
+            java.util.concurrent.atomic.AtomicReference<String> inner = new java.util.concurrent.atomic.AtomicReference<>("none");
+            Blacksmith.KernelFuture<String> running = Blacksmith.submit(c -> {
+                try {
+                    return doc.evaluateWith(waiting, false, c);
+                } catch (RuntimeException e) {
+                    inner.set(e.getClass().getSimpleName());
+                    throw e;
+                }
+            });
+            try {
+                cc(started.await(120, java.util.concurrent.TimeUnit.SECONDS), "evaluateWithAsync never reached the cut");
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+            cc(running.cancel(true), "cancel(true) on a running future refused");
+            cc(!running.isDone(), "a cancelled future is done while its worker is still inside the library");
+            cancelled.countDown();
+            cc(futureOutcome(running).equals("cancelled"), "evaluateWithAsync cancelled mid-cut: " + futureOutcome(running));
+            running.finished().join();
+            cc(inner.get().equals("Cancelled"), "the running evaluateWith ended " + inner.get() + ", not Cancelled");
+            // The nodes before the cut stay rebuilt; evaluating again finishes the job.
+            String plain;
+            try (Blacksmith.Document quiet = cutPlateDocument()) {
+                plain = quiet.evaluate();
+            }
+            cc(doc.evaluate().equals(plain), "the cancelled document does not evaluate to the plain statuses");
+        }
+        try (Blacksmith.Document doc = cutPlateDocument(); Blacksmith.Document quiet = cutPlateDocument()) {
+            String got = doc.evaluateWithAsync(null, false).join();
+            cc(got.equals(quiet.evaluate()), "evaluateWithAsync's statuses " + got);
+        }
+        // Synchronously, the token triggered from the progress callback itself.
+        try (Blacksmith.Document doc = cutPlateDocument(); Blacksmith.Cancel cancel = new Blacksmith.Cancel()) {
+            String outcome = cancelOutcome(() -> doc.evaluateWith((node, phase, done, total) -> {
+                if (node.equals("c1")) cancel.trigger();
+            }, false, cancel));
+            cc(outcome.equals("cancelled"), "evaluateWith cancelled from its progress: " + outcome);
+        }
+        System.out.println("cancel: tokens, cancellable overloads, KernelFuture");
     }
 
     // 2. save, load, open, refusals
@@ -15920,7 +17127,219 @@ public final class Smoke {
         System.out.println("document: checkLinks, updateLinks, checkLinksFrom, updateLinksFrom");
     }
 
+    private static String linkDoor(int w) {
+        return "{\"units\": \"mm\", \"params\": {\"w\": " + w + "}, \"nodes\": [{\"id\": \"s\", \"kind\": \"solid.cuboid\", \"x\": \"=w\", \"y\": 2, \"z\": 100}, "
+                + "{\"id\": \"leaf\", \"kind\": \"part.body\", \"body\": \"leaf\", \"solids\": [\"s\"]}]}";
+    }
+
+    @SuppressWarnings("unchecked")
+    private static Map<String, Object> nestedLink(String check) {
+        for (Object e : Json.array(check)) {
+            if (((Map<String, Object>) e).containsKey("at")) return (Map<String, Object>) e;
+        }
+        throw new AssertionError("no nested link in " + check);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static boolean nestedUpdated(String outcome) {
+        for (Object e : (List<Object>) Json.object(outcome).get("links")) {
+            Map<String, Object> m = (Map<String, Object>) e;
+            if (m.containsKey("at") && Boolean.TRUE.equals(m.get("updated"))) return true;
+        }
+        return false;
+    }
+
+    // Python's test_document_deep_update_takes_nested_links_in: a rack holding a door linked from
+    // ../doors, updated by the deep update only.
+    private static void documentDeepLinks() throws IOException {
+        Path dir = Files.createTempDirectory("cadaclysm-java-deep-links-");
+        String folder = dir.toString();
+        String rack = "{\"units\": \"mm\", \"params\": {}, \"components\": {\"door\": {\"document\": " + linkDoor(10)
+                + ", \"link\": {\"path\": \"../doors/door.blacksmith\"}}}, \"nodes\": [{\"id\": \"di\", \"kind\": \"component.instance\", \"component\": \"door\"}, "
+                + "{\"id\": \"d\", \"kind\": \"part.include\", \"instance\": \"di\"}]}";
+        try (Blacksmith.Document doc = new Blacksmith.Document("mm")) {
+            Files.createDirectories(dir.resolve("racks"));
+            Files.createDirectories(dir.resolve("doors"));
+            Files.writeString(dir.resolve("racks").resolve("rack.blacksmith"), rack);
+            Files.writeString(dir.resolve("doors").resolve("door.blacksmith"), linkDoor(12));
+            doc.apply("{\"op\": \"component\", \"name\": \"rack\", \"document\": " + rack + ", \"link\": {\"path\": \"racks/rack.blacksmith\"}}", null);
+            Map<String, Object> n = nestedLink(doc.checkLinks(folder));
+            dc(List.of("rack", "door").equals(n.get("at")) && "doors/door.blacksmith".equals(n.get("resolved")) && "changed".equals(n.get("status")),
+                    "deep links: the nested link reads " + n);
+            dc(!nestedUpdated(doc.updateLinks(folder, null, false, null)), "deep links: a shallow update took the nested link");
+            String deep = doc.updateLinksDeep(folder, null, false, "deep");
+            dc(nestedUpdated(deep), "deep links: updateLinksDeep answered " + deep);
+            dc("up_to_date".equals(nestedLink(doc.checkLinks(folder)).get("status")), "deep links: the nested link is not up to date");
+            String sources = "{\"racks/rack.blacksmith\": " + Json.write(rack) + ", \"doors/door.blacksmith\": " + Json.write(linkDoor(14)) + "}";
+            String from = doc.updateLinksDeepFrom(sources, null, false, null);
+            dc(nestedUpdated(from), "deep links: updateLinksDeepFrom answered " + from);
+        } finally {
+            deleteRecursive(dir);
+        }
+        System.out.println("document: updateLinksDeep, updateLinksDeepFrom");
+    }
+
     // A jig registered with apply, instanced, evaluated; its instance's volume read back: holed(6, 5).
+    // Named selections: the top's two long edges feed a fillet on the plate joined with a boss.
+    private static void documentSelections() {
+        try (Blacksmith.Document doc = new Blacksmith.Document("mm")) {
+            doc.apply(addOp("{\"id\": \"plate\", \"kind\": \"solid.cuboid\", \"x\": 40, \"y\": 20, \"z\": 10}"));
+            String rim = "{\"edges\": [{\"of\": {\"faces\": [{\"kind\": \"plane\"}, {\"facing\": {\"dir\": [0, 0, 1]}}]}}, {\"kind\": \"line\"}, {\"parallel\": {\"dir\": [1, 0, 0]}}]}";
+            dc(doc.addSelection("rim", "plate", rim).equals("rim"), "selections: addSelection's id is not rim");
+            dc(doc.selection("rim").length == 2, "selections: rim picks " + Arrays.toString(doc.selection("rim")));
+            doc.apply(addOp("{\"id\": \"boss\", \"kind\": \"solid.cylinder\", \"r\": 3, \"h\": 4, \"at\": [0, 0, 5]}"));
+            doc.apply(addOp("{\"id\": \"bossed\", \"kind\": \"solid.join\", \"solids\": [\"plate\", \"boss\"]}"));
+            doc.apply(addOp("{\"id\": \"f\", \"kind\": \"solid.fillet\", \"solid\": \"bossed\", \"edges\": \"rim\", \"radius\": 1}"));
+            double want = 8000 + Math.PI * 36 - 2 * (1 - Math.PI / 4) * 40;
+            double got = volume(doc.resultSolid("f"));
+            dc(Math.abs(got - want) <= 1e-6 * want, "selections: the fillet's volume " + got + ", not " + want);
+            doc.addSelection("top", "plate", "{\"faces\": [{\"facing\": {\"dir\": [0, 0, 1]}}]}");
+            String said = docRefused("a face selection in an edge field",
+                    () -> doc.apply(addOp("{\"kind\": \"solid.fillet\", \"solid\": \"plate\", \"edges\": \"top\", \"radius\": 1}")));
+            dc(said.contains("selection `top` selects faces"), "selections: refused with " + said);
+        }
+        System.out.println("document: a named selection feeds a fillet after an upstream boss");
+    }
+
+    private static List<String> nodeOrder(Blacksmith.Document doc) {
+        List<String> ids = new java.util.ArrayList<>();
+        for (Object n : Json.array(doc.nodes(null))) ids.add((String) ((Map<?, ?>) n).get("id"));
+        return ids;
+    }
+
+    private static Blacksmith.Document.FeatureTreeItem treeFolder(List<Blacksmith.Document.FeatureTreeItem> items, String name) {
+        for (Blacksmith.Document.FeatureTreeItem i : items) if (name.equals(i.folder())) return i;
+        fail("document: no folder " + name + " in " + items);
+        return null;
+    }
+
+    private static List<String> treeIds(List<Blacksmith.Document.FeatureTreeItem> items) {
+        List<String> ids = new java.util.ArrayList<>();
+        for (Blacksmith.Document.FeatureTreeItem i : items) ids.add(i.isFolder() ? "[" + i.folder() + "]" : i.id());
+        return ids;
+    }
+
+    // Feature tree: folders, suppression through one, reorders refused by dependency, the file.
+    private static void documentFeatureTree() {
+        try (Blacksmith.Document doc = new Blacksmith.Document("mm")) {
+            doc.apply(addOp("{\"id\": \"blank\", \"kind\": \"solid.cuboid\", \"x\": 100, \"y\": 60, \"z\": 10}"));
+            doc.apply("{\"op\": \"param\", \"name\": \"h\", \"value\": \"=blank.max.z * 4\"}");
+            doc.apply(addOp("{\"id\": \"c1\", \"kind\": \"solid.cylinder\", \"r\": 3, \"h\": \"=h\", \"at\": [-30, -15, -10]}"));
+            doc.apply(addOp("{\"id\": \"c2\", \"kind\": \"solid.cylinder\", \"r\": 3, \"h\": 20, \"at\": [30, -15, -10]}"));
+            doc.apply(addOp("{\"id\": \"p1\", \"kind\": \"solid.cut\", \"target\": \"blank\", \"tool\": \"c1\"}"));
+            doc.apply(addOp("{\"id\": \"p2\", \"kind\": \"solid.cut\", \"target\": \"p1\", \"tool\": \"c2\"}"));
+            doc.addSelection("bores", "p2", "{\"faces\": [{\"kind\": \"cylinder\"}]}");
+            doc.apply(addOp("{\"id\": \"m\", \"kind\": \"measure.mass\", \"solid\": \"p2\"}"));
+            double plain = 100.0 * 60 * 10;
+            double drilled = ((Number) Json.object(doc.value("m")).get("volume")).doubleValue();
+            dc(drilled < plain - 1, "feature tree: the drilled volume " + drilled);
+
+            doc.addFolder("Bores", List.of("c1", "c2"));
+            doc.addFolder("Cuts", List.of("p1"));
+            doc.addFolder("Second", List.of("p2"), "Cuts");
+            doc.collapseFolder("Bores");
+            List<Blacksmith.Document.FeatureTreeItem> tree = doc.tree();
+            dc(treeIds(tree).equals(List.of("blank", "[Bores]", "[Cuts]", "bores", "m")), "feature tree: top level " + tree);
+            dc(tree.get(0).kind().equals("solid.cuboid") && !tree.get(0).isFolder() && tree.get(3).kind().equals("selection")
+                    && tree.get(4).kind().equals("measure.mass"), "feature tree: kinds " + tree);
+            Blacksmith.Document.FeatureTreeItem bores = treeFolder(tree, "Bores");
+            dc(bores.collapsed() && treeIds(bores.entries()).equals(List.of("c1", "c2")), "feature tree: Bores " + bores);
+            Blacksmith.Document.FeatureTreeItem cuts = treeFolder(tree, "Cuts");
+            dc(!cuts.collapsed() && treeIds(cuts.entries()).equals(List.of("p1", "[Second]")), "feature tree: Cuts " + cuts);
+            dc(treeIds(treeFolder(cuts.entries(), "Second").entries()).equals(List.of("p2")), "feature tree: Second " + cuts);
+            for (Blacksmith.Document.FeatureTreeItem i : tree) dc(!i.suppressed(), "feature tree: " + i + " is suppressed");
+            double now = ((Number) Json.object(doc.value("m")).get("volume")).doubleValue();
+            dc(Math.abs(now - drilled) <= 1e-9 * drilled, "feature tree: folders changed the volume to " + now);
+
+            doc.suppressFolder("Cuts");
+            double open = ((Number) Json.object(doc.value("m")).get("volume")).doubleValue();
+            dc(Math.abs(open - plain) <= 1e-9 * plain, "feature tree: a suppressed folder leaves the volume at " + open);
+            for (Object n : Json.array(doc.nodes(null)))
+                dc(!Boolean.TRUE.equals(((Map<?, ?>) n).get("suppressed")), "feature tree: a node's own suppressed flag was set");
+            doc.suppressFolder("Cuts", false);
+            double back = ((Number) Json.object(doc.value("m")).get("volume")).doubleValue();
+            dc(Math.abs(back - drilled) <= 1e-9 * drilled, "feature tree: un-suppressing left the volume at " + back);
+
+            doc.moveBefore("c2", "c1");
+            dc(nodeOrder(doc).subList(0, 3).equals(List.of("blank", "c2", "c1")), "feature tree: order " + nodeOrder(doc));
+            String w1 = docRefused("p2 before p1", () -> doc.moveBefore("p2", "p1"));
+            dc(w1.contains("move: `p2` reads `p1`, so it cannot go above it"), "feature tree: p2 before p1 said '" + w1 + "'");
+            String w2 = docRefused("c1 to 0", () -> doc.moveTo("c1", 0));
+            dc(w2.contains("move: `c1` reads `blank` through variable `h`, so it cannot go above it"), "feature tree: c1 to 0 said '" + w2 + "'");
+            String w3 = docRefused("p2 after bores", () -> doc.moveAfter("p2", "bores"));
+            dc(w3.contains("move: selection `bores` reads `p2`, so `p2` cannot go below it"), "feature tree: p2 after bores said '" + w3 + "'");
+
+            doc.removeFolder("Second");
+            Blacksmith.Document.FeatureTreeItem flat = treeFolder(doc.tree(), "Cuts");
+            dc(treeIds(flat.entries()).equals(List.of("p1", "p2")), "feature tree: removing Second left " + flat);
+            dc(doc.undo(), "feature tree: undo of the removal");
+            dc(treeIds(treeFolder(doc.tree(), "Cuts").entries()).equals(List.of("p1", "[Second]")), "feature tree: undo did not bring Second back");
+
+            String saved = doc.save();
+            dc(((Number) Json.object(saved).get("version")).intValue() == 10, "feature tree: the saved version is not 10");
+            try (Blacksmith.Document loaded = Blacksmith.Document.load(saved)) {
+                dc(loaded.tree().equals(doc.tree()), "feature tree: the loaded tree " + loaded.tree());
+                dc(nodeOrder(loaded).equals(nodeOrder(doc)), "feature tree: the loaded order " + nodeOrder(loaded));
+                dc(loaded.undo(), "feature tree: undo on the loaded document");
+                dc(nodeOrder(loaded).subList(0, 3).equals(List.of("blank", "c1", "c2")), "feature tree: loaded undo order " + nodeOrder(loaded));
+            }
+        }
+        System.out.println("document: feature tree folders, suppression, reorder and the file");
+    }
+
+    // Custom tables on Python's _holed_plate: a hole table follows a parameter; a grouped table
+    // through a named selection, and its CSV; a node that is no table refused.
+    private static void documentTables() {
+        try (Blacksmith.Document doc = new Blacksmith.Document("mm")) {
+            doc.apply("{\"op\": \"param\", \"name\": \"D\", \"value\": 6}");
+            doc.apply("{\"op\": \"param\", \"name\": \"D2\", \"value\": 10}");
+            doc.apply(addOp("{\"id\": \"blank\", \"kind\": \"solid.cuboid\", \"x\": 100, \"y\": 60, \"z\": 10}"));
+            doc.apply(addOp("{\"id\": \"c1\", \"kind\": \"solid.cylinder\", \"r\": \"=D / 2\", \"h\": 20, \"at\": [-30, -15, -10]}"));
+            doc.apply(addOp("{\"id\": \"c2\", \"kind\": \"solid.cylinder\", \"r\": \"=D / 2\", \"h\": 20, \"at\": [30, -15, -10]}"));
+            doc.apply(addOp("{\"id\": \"c3\", \"kind\": \"solid.cylinder\", \"r\": \"=D2 / 2\", \"h\": 20, \"at\": [0, 15, -10]}"));
+            doc.apply(addOp("{\"id\": \"p1\", \"kind\": \"solid.cut\", \"target\": \"blank\", \"tool\": \"c1\"}"));
+            doc.apply(addOp("{\"id\": \"p2\", \"kind\": \"solid.cut\", \"target\": \"p1\", \"tool\": \"c2\"}"));
+            doc.apply(addOp("{\"id\": \"plate\", \"kind\": \"solid.cut\", \"target\": \"p2\", \"tool\": \"c3\"}"));
+            String cylinders = "{\"faces\": [{\"kind\": \"cylinder\"}]}";
+            String id = doc.addTable("holes", List.of(Map.entry("x", "=center.x"), Map.entry("y", "=center.y"), Map.entry("diameter", "=diameter"),
+                    Map.entry("depth", "=depth")), Blacksmith.TableOptions.defaults().withBody("plate").withRows(cylinders).withTitle("Holes").withSort("x"));
+            dc(id.equals("holes"), "tables: addTable's id is " + id);
+            Blacksmith.Table t = doc.table("holes");
+            dc(t.title().equals("Holes"), "tables: the title is " + t.title());
+            dc(t.columns().equals(List.of("x", "y", "diameter", "depth")), "tables: the columns are " + t.columns());
+            double[][] want = {{-30, -15, 6, 10}, {0, 15, 10, 10}, {30, -15, 6, 10}};
+            dc(t.rows().size() == 3, "tables: " + t.rows().size() + " hole rows");
+            for (int r = 0; r < 3; r++) {
+                for (int c = 0; c < 4; c++) {
+                    Object cell = t.rows().get(r).get(c);
+                    dc(cell instanceof Double x && Math.abs(x - want[r][c]) <= 1e-6, "tables: hole row " + r + " cell " + c + " is " + cell);
+                }
+            }
+            // Edit a parameter: the rows follow.
+            doc.apply("{\"op\": \"param\", \"name\": \"D\", \"value\": 8}");
+            List<Object> diameters = doc.table("holes").column("diameter");
+            double[] wantDiameters = {8, 10, 8};
+            dc(diameters.size() == 3, "tables: after D = 8, " + diameters);
+            for (int r = 0; r < 3; r++) {
+                dc(diameters.get(r) instanceof Double d && Math.abs(d - wantDiameters[r]) <= 1e-6, "tables: after D = 8 the diameters are " + diameters);
+            }
+            // Grouped, through a named selection (its body the table's), and as CSV.
+            doc.addSelection("bores", "plate", cylinders);
+            java.util.LinkedHashMap<String, Object> sizeColumns = new java.util.LinkedHashMap<>();
+            sizeColumns.put("diameter", "=diameter");
+            sizeColumns.put("note", "drill");
+            doc.addTable("sizes", sizeColumns, Blacksmith.TableOptions.defaults().withRows("bores").withGroup(true).withSort("diameter"));
+            List<List<Object>> grouped = doc.table("sizes").rows();
+            dc(grouped.equals(List.of(List.of(8.0, "drill", 2.0), List.of(10.0, "drill", 1.0))), "tables: the grouped rows are " + grouped);
+            String csv = doc.tableCsv("sizes");
+            dc(csv.equals("diameter,note,qty\r\n8,drill,2\r\n10,drill,1\r\n"), "tables: the CSV is " + csv);
+            // A node that is no table.
+            String said = docRefused("table_csv of a solid", () -> doc.tableCsv("plate"));
+            dc(said.startsWith("document_table_csv: ") && said.contains("is no table"), "tables: table_csv of a solid refused with " + said);
+        }
+        System.out.println("document: a hole table follows its parameter; grouped through a selection, as CSV");
+    }
+
     private static void documentJig() {
         String hole = "{\"units\": \"mm\", \"params\": {}, \"nodes\": ["
                 + "{\"id\": \"sample\", \"kind\": \"solid.cuboid\", \"x\": 40, \"y\": 40, \"z\": 10, \"anchor\": \"base\"},"
@@ -17325,9 +18744,241 @@ public final class Smoke {
         }
     }
 
+    // Structured diagnostics: a check's findings as warnings and errors naming their faces, a
+    // document's failed node as an error naming it, the JSON reading back to the same entries,
+    // and a reader scene's diagnostics one entry per line. Python's test_check_diagnostics_*,
+    // test_document_diagnostics_* and test_diagnostic_entries_*.
+    private static void dgc(boolean ok, String what) {
+        if (!ok) fail("diagnostics: " + what);
+    }
+
+    private static void diagnostics() {
+        int checks = 0;
+        try (Blacksmith.Solid thin = Blacksmith.Solid.cuboid(4, 4, 0.01)) {
+            List<Blacksmith.Finding> found = thin.check(null, null, 0.05);
+            Blacksmith.Diagnostics report = thin.checkDiagnostics(null, null, 0.05);
+            dgc(report.size() == found.size(), "one entry per finding: " + report.size() + " vs " + found.size());
+            int slivers = 0;
+            java.util.Set<Integer> faces = new java.util.TreeSet<>();
+            for (int i = 0; i < report.size(); i++) {
+                Cad.Diagnostic d = report.get(i);
+                if (!d.code().equals("sliver_face")) continue;
+                Blacksmith.Finding f = found.get(i);
+                slivers++;
+                dgc(d.level().equals("warning") && f.kind().equals("sliver_face"), "a sliver is a warning: " + d);
+                dgc(d.faces().equals(List.of(f.index())) && d.edges().isEmpty() && d.nodes().isEmpty(), "a sliver names its one face: " + d);
+                dgc(d.message().startsWith("sliver_face: the first solid, face " + f.index()), "the message names the face: " + d.message());
+                faces.add(d.faces().get(0));
+                checks += 3;
+            }
+            dgc(slivers == 4, "four sliver_face entries: " + report);
+            dgc(faces.size() == 4, "four distinct faces: " + faces);
+            dgc(Cad.Diagnostic.parse(report.json()).equals(report), "the JSON reads back to the same entries: " + report.json());
+            dgc(report.json().contains("\"code\":\"sliver_face\""), "the JSON carries the code: " + report.json());
+            try {
+                thin.checkDiagnostics(null, null, -1.0);
+                dgc(false, "a negative tolerance is refused");
+            } catch (Blacksmith.BuildException e) {
+                dgc(e.getMessage().equals("check: tolerance must be positive and finite"), "the refusal is check's: " + e.getMessage());
+            }
+            checks += 6;
+        }
+        try (Blacksmith.Document doc = new Blacksmith.Document("mm")) {
+            doc.apply("{\"op\": \"add\", \"node\": {\"id\": \"fine\", \"kind\": \"solid.sphere\", \"r\": 10}}");
+            doc.apply("{\"op\": \"param\", \"name\": \"k\", \"value\": -1}");
+            doc.apply("{\"op\": \"add\", \"node\": {\"id\": \"bad\", \"kind\": \"solid.sphere\", \"r\": \"=k\"}}");
+            dgc(doc.diagnostics().isEmpty(), "a document never evaluated has none");
+            doc.evaluate();
+            Blacksmith.Diagnostics report = doc.diagnostics();
+            dgc(report.size() == 1, "one entry: " + report);
+            Cad.Diagnostic d = report.get(0);
+            dgc(d.level().equals("error") && d.code().equals("node_error"), "an error node_error: " + d);
+            dgc(d.nodes().equals(List.of("bad")), "naming the node: " + d);
+            dgc(!d.message().isEmpty(), "with a message");
+            dgc(report.json().contains("\"nodes\":[\"bad\"]"), "the JSON names the node: " + report.json());
+            dgc(Cad.Diagnostic.parse(report.json()).equals(report), "the JSON reads back to the same entries: " + report.json());
+            checks += 7;
+        }
+        byte[] ply = ("ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
+                + "element face 2\nproperty list uchar int vertex_indices\nelement tristrips 1\nproperty list int int vertex_indices\n"
+                + "end_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n3 0 1 9\n3 0 1 2\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        try (Cad.Scene scene = Cad.openMemory(ply, "diagnostics.ply")) {
+            List<String> lines = scene.diagnostics();
+            List<Cad.Diagnostic> entries = scene.diagnosticEntries();
+            dgc(lines.size() >= 2, "the PLY has diagnostics: " + lines);
+            dgc(entries.stream().map(Cad.Diagnostic::message).toList().equals(lines), "one entry per line, its message the line: " + entries);
+            dgc(entries.stream().anyMatch(e -> e.code().equals("unread")) && entries.stream().anyMatch(e -> e.code().equals("dropped")),
+               "unread and dropped: " + entries);
+            dgc(entries.stream().allMatch(e -> (e.level().equals("info") || e.level().equals("warning")) && e.faces().isEmpty() && e.nodes().isEmpty()),
+               "info or warning, naming no face or node: " + entries);
+            checks += 4;
+        }
+        System.out.println("diagnostics: " + checks + " checks");
+    }
+
+    private static void tcc(boolean ok, String what) {
+        if (!ok) fail("thread_count: " + what);
+    }
+
+    /** A cuboid joined with a sphere, then cut by a cylinder: its checksum and volume. */
+    private record ThreadModel(long checksum, double volume) {}
+
+    private static ThreadModel threadCountModel() {
+        try (Blacksmith.Solid box = Blacksmith.Solid.cuboid(10, 10, 10);
+             Blacksmith.Solid ball = Blacksmith.Solid.sphere(6);
+             Blacksmith.Solid ballMoved = ball.translate(5, 5, 10);
+             Blacksmith.Solid joined = box.join(ballMoved);
+             Blacksmith.Solid rod = Blacksmith.Solid.cylinder(2, 30);
+             Blacksmith.Solid rodMoved = rod.translate(5, 5, -5);
+             Blacksmith.Solid cut = joined.cut(rodMoved)) {
+            return new ThreadModel(cut.checksum(), cut.mass(0).volume());
+        }
+    }
+
+    /** The kernel thread count: set/read round-trips, a negative count is refused, and the same
+     *  model on one thread and on every core answers the same (Python's test_set_thread_count_*).
+     *  Always restores 0 (every core). */
+    private static void threadCount() {
+        int checks = 0;
+        try {
+            Blacksmith.setThreadCount(1);
+            tcc(Blacksmith.threadCount() == 1, "set 1, read " + Blacksmith.threadCount());
+            Blacksmith.setThreadCount(3);
+            tcc(Blacksmith.threadCount() == 3, "set 3, read " + Blacksmith.threadCount());
+            Blacksmith.setThreadCount(0);
+            tcc(Blacksmith.threadCount() >= 1, "set 0, read " + Blacksmith.threadCount());
+            checks += 3;
+            boolean refused = false;
+            try {
+                Blacksmith.setThreadCount(-1);
+            } catch (IllegalArgumentException e) {
+                refused = true;
+            }
+            tcc(refused, "a negative count was not refused");
+            tcc(Blacksmith.threadCount() >= 1, "a refused count changed the count");
+            checks += 2;
+            Blacksmith.setThreadCount(1);
+            ThreadModel one = threadCountModel();
+            Blacksmith.setThreadCount(0);
+            ThreadModel every = threadCountModel();
+            long oneSum = one.checksum(), everySum = every.checksum();
+            tcc(oneSum == everySum, "checksum on 1 thread " + Long.toHexString(oneSum) + ", on every core " + Long.toHexString(everySum));
+            tcc(one.volume() == every.volume(), "volume on 1 thread " + one.volume() + ", on every core " + every.volume());
+            checks += 2;
+        } finally {
+            Blacksmith.setThreadCount(0);
+        }
+        System.out.println("thread_count: " + checks + " checks");
+    }
+
     private static void fail(String why) {
         System.err.println(why);
         System.exit(1);
+    }
+
+    /** Face blends, hold-line and styled blends, reorder and label blends: Python's
+     *  test_face_blend_rolls_across_a_set_along_a_law and
+     *  test_blends_labelled_and_made_again_in_the_other_order, and the notch feature kind. */
+    private static void faceBlends() {
+        // A floor in two patches (x -2..1.25 and 1.25..4, y 0..10) joined into one body, and a wall x = 0 (z -2..4).
+        try (Blacksmith.NurbsCurve a0 = line(v(-2, 0, 0), v(-2, 10, 0)); Blacksmith.NurbsCurve a1 = line(v(1.25, 0, 0), v(1.25, 10, 0));
+             Blacksmith.NurbsCurve b1 = line(v(4, 0, 0), v(4, 10, 0));
+             Blacksmith.Solid left = Blacksmith.Solid.loftCurves(List.of(a0, a1), 1, false, false);
+             Blacksmith.Solid right = Blacksmith.Solid.loftCurves(List.of(a1, b1), 1, false, false);
+             Blacksmith.NurbsCurve w0 = line(v(0, 0, -2), v(0, 10, -2)); Blacksmith.NurbsCurve w1 = line(v(0, 0, 4), v(0, 10, 4));
+             Blacksmith.Solid wall = Blacksmith.Solid.loftCurves(List.of(w0, w1), 1, false, false);
+             Blacksmith.NurbsCurve hold = line(v(1.5, 1, 0), v(1.5, 9, 0)); Blacksmith.NurbsCurve up = line(v(0, 1, 1.5), v(0, 9, 1.5))) {
+            Blacksmith.Joined joined = Blacksmith.Solid.joinSheets(List.of(left, right), 1e-6);
+            try (Blacksmith.Solid floor = joined.solid()) {
+                if (joined.report().sewn() != 1) fail("face_blend: the floor's patches sewed " + joined.report().sewn());
+                int[] fl = {0, 1}, wl = {0};
+                boolean[] found = null;
+                boolean[][] flips = {{false, false}, {true, false}, {false, true}, {true, true}};
+                for (boolean[] flip : flips) {
+                    Blacksmith.Fillet f;
+                    try {
+                        f = Blacksmith.Solid.faceBlend(floor, fl, wall, wl, 1.0, flip[0], flip[1], 1e-3);
+                    } catch (Blacksmith.BuildException e) {
+                        continue;
+                    }
+                    boolean ok = f.railA().point(f.railA().domain()[0])[0] > 0 && f.railB().point(f.railB().domain()[0])[2] > 0;
+                    f.sheet().close();
+                    f.railA().close();
+                    f.railB().close();
+                    if (ok) {
+                        found = flip;
+                        break;
+                    }
+                }
+                if (found == null) fail("face_blend: no side of the pair rolled a ball");
+                boolean fa = found[0], fb = found[1];
+                // a radius from 1 to 1.5: the rail on the floor runs 1 to 1.5 from the wall, past the patches' seam at 1.25
+                Blacksmith.Fillet law = Blacksmith.Solid.faceBlend(floor, fl, wall, wl, new double[][] {{0.0, 1.0}, {1.0, 1.5}}, fa, fb, 1e-3);
+                double[] dom = law.railA().domain();
+                double x0 = law.railA().point(dom[0])[0], x1 = law.railA().point(dom[1])[0];
+                double lo = Math.min(x0, x1), hi = Math.max(x0, x1);
+                if (Math.abs(lo - 1.0) > 1e-3 || Math.abs(hi - 1.5) > 1e-3) fail("face_blend: the law's floor rail runs " + lo + " to " + hi);
+                Double se = law.sheet().sheetError();
+                if (se == null || se < 0 || se > 1e-3) fail("face_blend: sheet_error " + se);
+                law.sheet().close();
+                law.railA().close();
+                law.railB().close();
+                // a hold line on the floor at x = 1.5 sets the radius: 1.5
+                Blacksmith.Fillet held = Blacksmith.Solid.holdLineBlend(floor, fl, hold, wall, wl, fa, fb, 1e-3);
+                for (double t : held.railB().domain())
+                    if (Math.abs(held.railB().point(t)[2] - 1.5) > 1e-3) fail("hold_line_blend: the wall rail at " + Arrays.toString(held.railB().point(t)));
+                held.sheet().close();
+                held.railA().close();
+                held.railB().close();
+                // the styled blend between two hold lines leaves each face along it
+                try (Blacksmith.Solid styled = Blacksmith.Solid.styledBlend(floor, fl, hold, wall, wl, up, 2)) {
+                    if (styled.faceCount() != 1) fail("styled_blend: " + styled.faceCount() + " faces");
+                }
+                String level3 = refused(() -> Blacksmith.Solid.styledBlend(floor, fl, hold, wall, wl, up, 3).close());
+                if (!level3.startsWith("styled_blend: ")) fail("styled_blend: level 3 gave '" + level3 + "'");
+                String order = refused(() -> Blacksmith.Solid.faceBlend(floor, fl, wall, wl, new double[][] {{0.0, 1.0}, {0.0, 2.0}}, false, false, 1e-3).sheet().close());
+                if (!order.startsWith("face_blend: ")) fail("face_blend: a law out of order gave '" + order + "'");
+            }
+        }
+
+        // two apart rounds on a block, labelled and made again in the other order
+        double nan = Double.NaN;
+        try (Blacksmith.Solid block = Blacksmith.Solid.cuboid(30, 20, 12);
+             Blacksmith.Solid rounded = block.fillet(new int[] {fgLineEdge(block, v(nan, -10, 6), v(1, 0, 0))}, 3);
+             Blacksmith.Solid two = rounded.fillet(new int[] {fgLineEdge(rounded, v(nan, 10, -6), v(1, 0, 0))}, 1)) {
+            List<Integer> rounds = new ArrayList<>();
+            for (int i = 0; i < two.faceCount(); i++) if (two.faceKind(i).equals("cylinder")) rounds.add(i);
+            if (rounds.size() != 2) fail("label_blends: " + rounds.size() + " rounds");
+            try (Blacksmith.Solid labelled = two.labelBlends()) {
+                List<String> labels = new ArrayList<>();
+                List<Double> sizes = new ArrayList<>();
+                for (int i : rounds) {
+                    labels.add(labelled.faceAttribute(i, "blend"));
+                    sizes.add(Double.parseDouble(labelled.faceAttribute(i, "blend_size")));
+                }
+                Collections.sort(sizes);
+                if (!labels.equals(List.of("round", "round"))) fail("label_blends: the rounds read " + labels);
+                if (Math.abs(sizes.get(0) - 1) > 1e-9 || Math.abs(sizes.get(1) - 3) > 1e-9) fail("label_blends: sizes " + sizes);
+                for (int i = 0; i < two.faceCount(); i++)
+                    if (!rounds.contains(i) && labelled.faceAttribute(i, "blend") != null) fail("label_blends: face " + i + " labelled");
+            }
+            try (Blacksmith.Solid chamfers = two.labelBlends(EnumSet.of(Blacksmith.FeatureKind.CHAMFER), 0)) {
+                if (chamfers.faceAttribute(rounds.get(0), "blend") != null) fail("label_blends: a round labelled as a chamfer");
+            }
+            String hole = refused(() -> two.labelBlends(EnumSet.of(Blacksmith.FeatureKind.HOLE), 0).close());
+            if (!hole.startsWith("label_blends: ")) fail("label_blends: hole gave '" + hole + "'");
+            try (Blacksmith.Solid swapped = two.reorderBlends(rounds.get(0), rounds.get(1))) {
+                if (!swapped.isWatertight() || swapped.faceCount() != two.faceCount())
+                    fail("reorder_blends: " + swapped.faceCount() + " faces, watertight " + swapped.isWatertight());
+                double v0 = two.mass(1e-9).volume(), v1 = swapped.mass(1e-9).volume();
+                if (Math.abs(v1 - v0) > 1e-6 * v0) fail("reorder_blends: volume " + v1 + ", was " + v0);
+            }
+            String twice = refused(() -> two.reorderBlends(rounds.get(0), rounds.get(0)).close());
+            if (!twice.startsWith("reorder_blends: ")) fail("reorder_blends: the same round twice gave '" + twice + "'");
+        }
+        if (Blacksmith.FeatureKind.NOTCH.code != 32 || !Blacksmith.FeatureKind.valueOf("NOTCH").equals(Blacksmith.FeatureKind.NOTCH))
+            fail("feature kind: notch is not bit 32");
+        System.out.println("face_blends: face, hold-line and styled blends, reorder and label blends, the notch kind");
     }
 
     private static boolean close(double a, double b) {

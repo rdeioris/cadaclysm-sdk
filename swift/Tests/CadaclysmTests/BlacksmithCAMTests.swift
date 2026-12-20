@@ -303,6 +303,76 @@ final class BlacksmithCAMTests: XCTestCase {
         XCTAssertNil(noPeckOps[0].params["peck"]!)
     }
 
+    // MARK: - A chamfer by hand
+
+    /// A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+    /// 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+    func testAChamferRunsTheVBitAtItsHandWorkedDepthAndOffset() throws {
+        let vbit = try Tool.vbit(4, diameter: 6, angle: Double.pi / 2, fluteLength: 10, feed: 500, plunge: 100, rpm: 18000)
+        let end = try Tool.flat(1, diameter: 6, fluteLength: 20, feed: 800, plunge: 200, rpm: 12000)
+        let rim = try Profile.circle(8)
+        let job = try Job(try Stock.box(min: SIMD3(-15, -10, 0), max: SIMD3(15, 10, 10)), safeZ: 30)
+        try job.chamfer(vbit, profile: rim, top: 10, width: 1, tipOffset: 0.5, side: "inside", stepdown: 2)
+        let ops = try job.operations()
+        XCTAssertEqual(ops.map(\.kind), ["chamfer"])
+        XCTAssertEqual((ops[0].params["bottom"] ?? nil) ?? .nan, 8.5, accuracy: 1e-12)
+        let text = try job.gcode()[0].text
+        XCTAssertTrue(text.contains("\nX7.5 Y0\n") && text.contains("Z8.5"), text)
+        XCTAssertEqual(refusal { try job.chamfer(end, profile: rim, top: 10, width: 1) }, "chamfer: a chamfer needs a V-bit")
+        XCTAssertEqual(refusal { try job.chamfer(vbit, profile: rim, top: 10, width: 1, side: "on") }, "side must be 'outside' or 'inside'")
+        XCTAssertEqual(try job.operations().count, 1)
+    }
+
+    // MARK: - Feeds, speeds and machining time
+
+    /// Speeds and feeds by `rpm = Vc 1000 / (pi D)` and `F = rpm fz z`, capped; a pocket in
+    /// aluminium and two drilled holes timed per operation, the drill's time by its
+    /// hand-counted moves.
+    func testACuttingTableFeedsToolsAndAJobIsTimedPerOperation() throws {
+        let table = CuttingTable()
+        XCTAssertEqual(try table.rpm("aluminium", toolMaterial: "carbide", diameter: 6), 300 * 1000 / (Double.pi * 6), accuracy: 1e-6)
+        XCTAssertEqual(try table.feed("aluminium", toolMaterial: "carbide", diameter: 6, flutes: 2, maxRpm: 12000), 1200, accuracy: 1e-6)
+        XCTAssertEqual(try table.feed("aluminium", toolMaterial: "carbide", diameter: 6, flutes: 2, maxRpm: 12000, maxFeed: 900),
+                       900, accuracy: 1e-6)
+        XCTAssertTrue(refusal { _ = try table.rpm("aluminium", toolMaterial: "cobalt", diameter: 6) }?
+            .contains("tool material must be \"hss\" or \"carbide\"") ?? false)
+        XCTAssertTrue(refusal { _ = try table.rpm("unobtainium", toolMaterial: "hss", diameter: 6) }?
+            .contains("no cutting data for unobtainium") ?? false)
+        XCTAssertNotNil(refusal { _ = try CuttingTable(starter: false).rpm("aluminium", toolMaterial: "hss", diameter: 6) })
+        try table.set("aluminium", toolMaterial: "hss", surfaceSpeed: 90, chipLoad: 0.04)
+        let rpm = 90 * 1000 / (Double.pi * 5)
+        XCTAssertEqual(try table.rpm("aluminium", toolMaterial: "hss", diameter: 5), rpm, accuracy: 1e-6)
+
+        let end = try table.tool(try Tool.flat(1, diameter: 6, fluteLength: 20, feed: 1, plunge: 1, rpm: 1),
+                                 material: "aluminium", toolMaterial: "carbide", flutes: 2, maxRpm: 12000)
+        let drill = try table.tool(try Tool.drill(2, diameter: 5, fluteLength: 30, feed: 1, rpm: 1),
+                                   material: "aluminium", toolMaterial: "hss", flutes: 2)
+        let job = try Job(try Stock.box(min: SIMD3(-20, -15, 0), max: SIMD3(20, 15, 20)), safeZ: 30)
+        try job.pocket(end, profile: try Profile.rect(20, 10), top: 20, bottom: 15, stepover: 2.4, stepdown: 2)
+        try job.drill(drill, points: [SIMD2(-15, -10), SIMD2(15, -10)], top: 20, bottom: 8)
+        let t = try job.machiningTime(rapidRate: 3000, toolChange: 30)
+        XCTAssertEqual(t.operations.map(\.kind), ["pocket", "drill"])
+        XCTAssertEqual(t.operations.map(\.tool), [1, 2])
+        XCTAssertEqual(t.toolChanges, 1)
+        let pocket = t.operations[0], hole = t.operations[1]
+        XCTAssertEqual(pocket["rpm"] ?? .nan, 12000, accuracy: 1e-6)
+        XCTAssertEqual(pocket["feed"] ?? .nan, 1200, accuracy: 1e-6)
+        let feed = rpm * 0.04 * 2
+        XCTAssertEqual(hole["feed"] ?? .nan, feed, accuracy: 1e-6)
+        XCTAssertEqual(hole["cutting_length"] ?? .nan, 26, accuracy: 1e-6)
+        XCTAssertEqual(hole["rapid_length"] ?? .nan, 74, accuracy: 1e-6)
+        XCTAssertEqual(hole["seconds"] ?? .nan, 26 / feed * 60 + 74.0 / 3000 * 60 + 30 + 2, accuracy: 1e-6)
+        XCTAssertEqual(t.total, (pocket["seconds"] ?? .nan) + (hole["seconds"] ?? .nan), accuracy: 1e-6)
+        XCTAssertEqual(hole.figures.map(\.name), ["diameter", "rpm", "feed", "plunge", "cutting_length", "rapid_length",
+                                                  "cutting_seconds", "rapid_seconds", "change_seconds", "seconds"])
+        let lastLine = t.description.split(separator: "\n").last.map(String.init) ?? ""
+        XCTAssertTrue(lastLine.hasSuffix("(1 tool change)"), t.sheet)
+        XCTAssertTrue(t.sheet.contains("pocket"), t.sheet)
+        let slower = try job.machiningTime(rapidRate: 3000, toolChange: 30, acceleration: 500)
+        XCTAssertGreaterThan(slower.total, t.total)
+        XCTAssertTrue(refusal { _ = try job.machiningTime(rapidRate: 0) }?.contains("rapid rate must be positive") ?? false)
+    }
+
     // MARK: - A closed job refuses every call
 
     func testAClosedJobRefusesALaterCall() throws {

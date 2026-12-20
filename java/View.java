@@ -101,8 +101,27 @@ public final class View implements AutoCloseable {
      * {@link Item#instanceCount}, {@link Item#setLook} (and showMesh's material and opacity) and {@link #showDecal}.
      * 1.41: compiled materials and averaged stills -- {@link Item#setMaterial}, {@link Item#setMaterialValue},
      * {@link Item#setMaterialTexture}, {@link #setSamples} and {@link #samples}.
+     * 1.42: line widths -- {@link Item#setLineWidth}.
+     * 1.43: an XR host's frame -- {@code cadaclysm_view_create_on_native} and the rest (C only for now).
+     * 1.44: a world point's pixel -- {@link #project} -- a colour a vertex in showMesh's {@code colours}, and
+     * {@link #clear}: every item taken away in one call.
+     * 1.45: finite-element meshes -- {@link #showFeMesh} (a mesh's outer faces coloured by a value a node or an element
+     * through a ramp, a {@link FeMesh} carrying the range used), {@link #rampColour}, {@link #showColourScale} and
+     * {@link #showFeVectors} (an arrow a point, coloured by its magnitude); {@link FeMesh#pick}: a pick's element and
+     * nearest node; {@link #showViewCube}, {@link #showTrihedron} and {@link #aimCubeFace(CubeFace)}: the view cube and
+     * the axes over the window, and the camera square into a cube face.
      */
-    static final int ABI_MINOR = 41;
+    static final int ABI_MINOR = 45;
+    /** Finite-element kinds by name (CADACLYSM_VIEW_FE_*, view ABI 1.45), nodes numbered as VTK's linear
+     * cells, or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved. */
+    static final Map<String, Integer> FE_KINDS = Map.ofEntries(
+        Map.entry("tri3", 0), Map.entry("quad4", 1), Map.entry("tet4", 2), Map.entry("hex8", 3), Map.entry("wedge6", 4),
+        Map.entry("pyramid5", 5), Map.entry("tri6", 6), Map.entry("quad8", 7), Map.entry("tet10", 8), Map.entry("hex20", 9),
+        Map.entry("wedge15", 10), Map.entry("pyramid13", 11));
+    /** Each FE kind's node count, by its code. */
+    static final int[] FE_NODES = {3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13};
+    /** Colour ramps by name (CADACLYSM_VIEW_RAMP_*, view ABI 1.45); "cool_warm" is read as "cool-warm". */
+    static final Map<String, Integer> RAMPS = Map.of("rainbow", 0, "viridis", 1, "grey", 2, "gray", 2, "cool-warm", 3);
     /**
      * CADACLYSM_VIEW_PMI_NONE (UINT32_MAX, view ABI 1.35): no PMI item -- what clears a highlight, and what show_pmi
      * and pmi_at answer for none.
@@ -392,7 +411,8 @@ public final class View implements AutoCloseable {
             ValueLayout.ADDRESS.withName("edges"),
             ValueLayout.JAVA_INT.withName("edge_count"),
             MemoryLayout.paddingLayout(4),
-            ValueLayout.ADDRESS.withName("rgb"));
+            ValueLayout.ADDRESS.withName("rgb"),
+            ValueLayout.ADDRESS.withName("colours"));
     static final MemoryLayout PROGRAM = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("size"),
             ValueLayout.JAVA_INT.withName("tool_number"),
@@ -545,6 +565,57 @@ public final class View implements AutoCloseable {
             MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("extent"),
             ValueLayout.JAVA_FLOAT.withName("opacity"),
             ValueLayout.JAVA_INT.withName("order"));
+    static final MemoryLayout FE_MESH = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("size"),
+            ValueLayout.JAVA_INT.withName("node_count"),
+            ValueLayout.ADDRESS.withName("nodes"),
+            ValueLayout.ADDRESS.withName("elements"),
+            ValueLayout.JAVA_INT.withName("element_count"),
+            ValueLayout.JAVA_INT.withName("element_kind"),
+            ValueLayout.ADDRESS.withName("element_kinds"),
+            ValueLayout.ADDRESS.withName("values"),
+            ValueLayout.ADDRESS.withName("element_values"),
+            ValueLayout.JAVA_INT.withName("ramp"),
+            ValueLayout.JAVA_INT.withName("edges"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("range"),
+            ValueLayout.ADDRESS.withName("displacements"),
+            ValueLayout.JAVA_FLOAT.withName("deform_scale"),
+            ValueLayout.JAVA_INT.withName("bands"));
+    static final MemoryLayout FE_VECTORS = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("size"),
+            ValueLayout.JAVA_INT.withName("point_count"),
+            ValueLayout.ADDRESS.withName("points"),
+            ValueLayout.ADDRESS.withName("vectors"),
+            ValueLayout.JAVA_INT.withName("ramp"),
+            ValueLayout.JAVA_INT.withName("has_rgb"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("rgb"),
+            ValueLayout.JAVA_FLOAT.withName("scale"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("range"));
+    static final MemoryLayout FE_PICK = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("size"),
+            ValueLayout.JAVA_INT.withName("element"),
+            ValueLayout.JAVA_INT.withName("node"),
+            MemoryLayout.sequenceLayout(3, ValueLayout.JAVA_FLOAT).withName("node_point"),
+            ValueLayout.JAVA_FLOAT.withName("distance"));
+    static final MemoryLayout COLOUR_SCALE = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("size"),
+            ValueLayout.JAVA_INT.withName("ramp"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("range"),
+            ValueLayout.JAVA_INT.withName("anchor"),
+            ValueLayout.JAVA_INT.withName("labels"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("offset"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("bar"),
+            ValueLayout.JAVA_FLOAT.withName("text_height"),
+            ValueLayout.JAVA_INT.withName("order"),
+            ValueLayout.ADDRESS.withName("title"),
+            ValueLayout.JAVA_INT.withName("bands"),
+            MemoryLayout.paddingLayout(4));
+    static final MemoryLayout ORIENTATION = MemoryLayout.structLayout(
+            ValueLayout.JAVA_INT.withName("size"),
+            ValueLayout.JAVA_INT.withName("anchor"),
+            MemoryLayout.sequenceLayout(2, ValueLayout.JAVA_FLOAT).withName("offset"),
+            ValueLayout.JAVA_FLOAT.withName("side"),
+            ValueLayout.JAVA_INT.withName("order"));
     static final MemoryLayout VIEWPORT_CAMERA = MemoryLayout.structLayout(
             ValueLayout.JAVA_INT.withName("size"),
             ValueLayout.JAVA_INT.withName("kind"),
@@ -622,7 +693,8 @@ public final class View implements AutoCloseable {
                 setClipPlane, clipPlane, setClipMode, clipMode, setViewportClipPlane, viewportClipPlane, setViewportClipMode,
                 viewportClipMode, showPmi, hidePmi, pmiAt, setPmiHighlight, showInstances, setInstances, instanceCount, setLook,
                 showDecal, lookAt, lookingAt,
-                setMaterial, setMaterialValue, setMaterialTexture, setSamples, samples;
+                setMaterial, setMaterialValue, setMaterialTexture, setSamples, samples, setLineWidth, projectIn, clear,
+                showFeMesh, rampColour, showColourScale, showFeVectors, fePick, showViewCube, showTrihedron, aimCubeFace;
 
         @SuppressWarnings("restricted") // libraryLookup: the view library chosen.
         Library(Path file) {
@@ -752,6 +824,19 @@ public final class View implements AutoCloseable {
             setMaterialTexture = bind(linker, lib, "cadaclysm_view_set_material_texture", FunctionDescriptor.of(B, A, I, A, A, L));
             setSamples = bind(linker, lib, "cadaclysm_view_set_samples", FunctionDescriptor.of(B, A, I));
             samples = bind(linker, lib, "cadaclysm_view_samples", FunctionDescriptor.of(I, A));
+            setLineWidth = bind(linker, lib, "cadaclysm_view_set_line_width", FunctionDescriptor.of(B, A, I, F));
+            projectIn = bind(linker, lib, "cadaclysm_view_project_in", FunctionDescriptor.of(B, A, I, A, A));
+            clear = bind(linker, lib, "cadaclysm_view_clear", FunctionDescriptor.of(B, A));
+            // 1.45: finite-element meshes, the ramps and the colour scale.
+            showFeMesh = bind(linker, lib, "cadaclysm_view_show_fe_mesh", FunctionDescriptor.of(I, A, A, A));
+            rampColour = bind(linker, lib, "cadaclysm_view_ramp_colour", FunctionDescriptor.of(B, I, F, F, F, A));
+            showColourScale = bind(linker, lib, "cadaclysm_view_show_colour_scale", FunctionDescriptor.of(I, A, A));
+            showFeVectors = bind(linker, lib, "cadaclysm_view_show_fe_vectors", FunctionDescriptor.of(I, A, A, A));
+            fePick = bind(linker, lib, "cadaclysm_view_fe_pick", FunctionDescriptor.of(B, A, I, A, A));
+            // 1.45: the view cube and the axes.
+            showViewCube = bind(linker, lib, "cadaclysm_view_show_view_cube", FunctionDescriptor.of(I, A, A));
+            showTrihedron = bind(linker, lib, "cadaclysm_view_show_trihedron", FunctionDescriptor.of(I, A, A));
+            aimCubeFace = bind(linker, lib, "cadaclysm_view_aim_cube_face", FunctionDescriptor.of(B, A, I));
             setOccludedStyle = bind(linker, lib, "cadaclysm_view_set_occluded_style", FunctionDescriptor.of(B, A, A));
             occludedStyle = bind(linker, lib, "cadaclysm_view_occluded_style", FunctionDescriptor.of(B, A, A));
             setLineColour = bind(linker, lib, "cadaclysm_view_set_line_colour", FunctionDescriptor.of(B, A, I, A, I));
@@ -1114,6 +1199,62 @@ public final class View implements AutoCloseable {
         }
     }
 
+    /**
+     * How {@link View#showFeMesh(float[], int[], String, FeMeshOptions)} draws a finite-element mesh (view ABI 1.45):
+     * {@link #kinds} one kind an element for a mesh of mixed kinds (null: every element the call's kind);
+     * {@link #values} one a node (the colour smooth between nodes) or {@link #elementValues} one an element (each
+     * element flat), not both -- neither, the default colour; NaN draws grey. {@link #ramp} "rainbow", "viridis",
+     * "grey" or "cool-warm"; {@link #range} the values at the ramp's start and end, the smaller first (null: the
+     * values' own); {@link #edges} each outer face's own edges drawn. {@link #displacements} three floats a node (null:
+     * none): the mesh drawn deformed (OCCT's MeshVS_DeformedDataSource), each node moved by its displacement times
+     * {@link #deformScale} (0: the largest displacement a tenth of the nodes' bounding box diagonal; not negative).
+     * {@link #bands} (0: smooth; up to 256): banded contours, the range cut into that many even bands, each face split
+     * where a band ends and each piece flat in its band's middle colour.
+     */
+    public static final class FeMeshOptions {
+        public String[] kinds;
+        public float[] values;
+        public float[] elementValues;
+        public String ramp = "rainbow";
+        public float[] range;
+        public boolean edges;
+        public float[] displacements;
+        public float deformScale;
+        public int bands;
+    }
+
+    /**
+     * How {@link View#showFeVectors(float[], float[], FeVectorsOptions)} draws its arrows (view ABI 1.45): {@link #ramp}
+     * "rainbow", "viridis", "grey" or "cool-warm" over {@link #range}, the magnitudes at the ramp's start and end, the
+     * smaller first (null: the magnitudes' own) -- or every arrow in {@link #colour} (three numbers in 0..1) or
+     * {@link #colourName} ({@code "#rgb"}, {@code "#rrggbb"} or a CSS colour name), not both; {@link #scale} model
+     * units an arrow is long a unit of magnitude (0: the longest arrow a tenth of the points' bounding box diagonal).
+     */
+    public static final class FeVectorsOptions {
+        public String ramp = "rainbow";
+        public float[] colour;
+        public String colourName;
+        public float scale;
+        public float[] range;
+    }
+
+    /**
+     * How {@link View#showColourScale(float[], Anchor, float, float, ColourScaleOptions)} draws a ramp's legend (view
+     * ABI 1.45): {@link #ramp}, {@link #title} over the bar (null: none), {@link #labels} values beside it (2 to 64;
+     * 0: 5, or a value at each step's end with {@link #bands}), {@link #bar} its width and height and
+     * {@link #textSize} the text's height in pixels, {@link #order} as an overlay's; {@link #bands} the bar drawn in
+     * that many even steps (up to 256), as a banded {@link View#showFeMesh}'s (0: smooth).
+     */
+    public static final class ColourScaleOptions {
+        public String ramp = "rainbow";
+        public String title;
+        public int labels;
+        public float[] bar = {18f, 200f};
+        public float textSize = 12f;
+        public int order;
+        public int bands;
+    }
+
     /** A host's window: a {@code WINDOW_*} kind, the handle, an Xlib/XCB id, the display, its size in physical pixels. */
     public record Window(int kind, long window, long windowId, long display, int width, int height) {
     }
@@ -1249,6 +1390,14 @@ public final class View implements AutoCloseable {
     }
 
     /**
+     * {@link FeMesh#pick(float[])} (view ABI 1.45): the element whose drawn faces lie nearest the point, that element's
+     * node nearest it (both numbered as given), the node where it is drawn (deformed and placed as the item is), and the
+     * distance to the faces.
+     */
+    public record FePick(int element, int node, float[] nodePoint, float distance) {
+    }
+
+    /**
      * A pick answer: the item, node and face hit; {@code clicks} 2 for a double click, else 1;
      * {@code point} where the ray met the model (x, y, z, in the coordinates the items were shown
      * in), or null where the library read no depth (a machining stock, the terminal library);
@@ -1321,14 +1470,22 @@ public final class View implements AutoCloseable {
         }
     }
 
-    /**
-     * Where an overlay hangs in the window (view ABI 1.24, {@code CADACLYSM_VIEW_ALIGN_*}): a corner,
-     * the middle of an edge, or the centre. An overlay's offset is measured inward from it: x away from
-     * the left edge for the left column and from the right edge for the right one (rightward for the
-     * middle column); y down from the top edge for the top row and up from the bottom edge for the
-     * bottom one (upward for the middle row). So (TOP_RIGHT, 10, 10) is 10 pixels in from the right
-     * and from the top.
-     */
+    /** A face of the view cube (CADACLYSM_VIEW_CUBE_*, view ABI 1.45): what a pick over the cube answers in {@code face}. */
+    public enum CubeFace {
+        TOP(1), BOTTOM(2), FRONT(3), BACK(4), RIGHT(5), LEFT(6);
+
+        final int code;
+
+        CubeFace(int code) {
+            this.code = code;
+        }
+
+        /** The header's CADACLYSM_VIEW_CUBE_* value. */
+        public int code() {
+            return code;
+        }
+    }
+
     public enum Anchor {
         TOP_LEFT(0), TOP(1), TOP_RIGHT(2), LEFT(3), CENTRE(4), RIGHT(5), BOTTOM_LEFT(6), BOTTOM(7), BOTTOM_RIGHT(8);
 
@@ -1492,6 +1649,33 @@ public final class View implements AutoCloseable {
     }
 
     // ---- checks on what is handed to C ---------------------------------------------------
+
+    /** A ramp's CADACLYSM_VIEW_RAMP_* code by name ({@link #RAMPS}; "cool_warm" read as "cool-warm"). */
+    static int rampOf(String ramp, String what) {
+        return named(RAMPS, ramp == null ? null : ramp.replace('_', '-'), what + ": ramp");
+    }
+
+    /** {@link #rampColour(float, float, float, String)} on the rainbow ramp. */
+    public static float[] rampColour(float value, float low, float high) {
+        return rampColour(value, low, high, "rainbow");
+    }
+
+    /**
+     * The colour (r, g, b in 0..1) {@code value} takes on {@code ramp} ("rainbow", "viridis", "grey", "cool-warm") from
+     * {@code low}, the ramp's start, to {@code high}, its end (view ABI 1.45) -- what {@link #showFeMesh} paints a node
+     * of that value. Past the range clamped, NaN grey, {@code low == high} the ramp's middle. No view needed: the library
+     * in use answers. An unknown ramp, or a range not finite or reversed, is refused.
+     */
+    public static float[] rampColour(float value, float low, float high, String ramp) {
+        int code = rampOf(ramp, "rampColour");
+        Library lib = current();
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_FLOAT, 3);
+            boolean done = View.<Boolean>call(() -> (boolean) lib.rampColour.invoke(code, low, high, value, out));
+            if (!done) throw lib.failure("rampColour");
+            return out.toArray(ValueLayout.JAVA_FLOAT);
+        }
+    }
 
     static int named(Map<String, Integer> table, String value, String what) {
         Integer found = value == null ? null : table.get(value);
@@ -1840,8 +2024,24 @@ public final class View implements AutoCloseable {
      * there removes the item and is thrown. Another material name is refused before anything is shown.
      */
     public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, float[] rgb, String material, Float opacity) {
+        return showMesh(positions, indices, normals, edges, rgb, material, opacity, null);
+    }
+
+    /** {@link #showMesh(float[], int[], float[], float[], float[], String, Float, float[])} with the colour as text. */
+    public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, String rgb, String material, Float opacity,
+            float[] colours) {
+        return showMesh(positions, indices, normals, edges, lib.colour(rgb), material, opacity, colours);
+    }
+
+    /**
+     * {@link #showMesh(float[], int[], float[], float[], float[], String, Float)} with {@code colours} (view ABI 1.44): null,
+     * or three floats (RGB, 0..1) a vertex, painted over {@code rgb}, which stays the item's colour for a pick or a hover.
+     * A component not finite is the library's refusal.
+     */
+    public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, float[] rgb, String material, Float opacity,
+            float[] colours) {
         if (material != null) materialOf(material);
-        Item item = showMesh(positions, indices, normals, edges, rgb);
+        Item item = showMeshOnly(positions, indices, normals, edges, rgb, colours);
         if (material == null && opacity == null) return item;
         try {
             item.setLook(material == null ? "default" : material, opacity == null ? 1f : opacity);
@@ -1858,12 +2058,20 @@ public final class View implements AutoCloseable {
 
     /** Three floats a vertex, three indices a triangle; normals (one a position) and edges (six floats a segment) may be null. */
     public Item showMesh(float[] positions, int[] indices, float[] normals, float[] edges, float[] rgb) {
+        return showMeshOnly(positions, indices, normals, edges, rgb, null);
+    }
+
+    private Item showMeshOnly(float[] positions, int[] indices, float[] normals, float[] edges, float[] rgb, float[] colours) {
         if (positions == null || indices == null) throw new ViewException("showMesh: positions and indices are required");
         if (normals != null && normals.length != positions.length) {
             throw new ViewException("showMesh: " + positions.length / 3 + " positions but " + normals.length / 3 + " normals");
         }
         if (edges != null && edges.length % 6 != 0) {
             throw new ViewException("showMesh: edges are two points a segment (6 numbers), not " + edges.length);
+        }
+        if (colours != null && colours.length != positions.length) {
+            throw new ViewException("showMesh: " + positions.length / 3 + " positions but " + colours.length
+                    + " colour numbers, not three a vertex");
         }
         exact(rgb, 3, "showMesh rgb");
         MemorySegment p = live(c("show_mesh"));
@@ -1878,6 +2086,7 @@ public final class View implements AutoCloseable {
             m.set(ValueLayout.ADDRESS, off(MESH, "edges"), floats(arena, edges));
             m.set(ValueLayout.JAVA_INT, off(MESH, "edge_count"), edges == null ? 0 : edges.length / 6);
             m.set(ValueLayout.ADDRESS, off(MESH, "rgb"), floats(arena, rgb));
+            m.set(ValueLayout.ADDRESS, off(MESH, "colours"), floats(arena, colours));
             return item(call(() -> (int) lib.showMesh.invoke(p, m)), null, "showMesh");
         }
     }
@@ -2752,6 +2961,275 @@ public final class View implements AutoCloseable {
         }
     }
 
+    /** {@link #project(double[], int)} on viewport 0. */
+    public double[] project(double[] point) { return project(point, 0); }
+
+    /**
+     * Where world point {@code point} is on viewport {@code viewport} (view ABI 1.44): its pixel {x, y} in physical pixels
+     * from the viewport's top left, y down -- the pixel {@link #pick(int, int, int)} reads at the point -- as the next frame
+     * draws it. Not clipped to the viewport; null behind the eye. The library refuses a viewport past the last or a point
+     * not finite, in its own words.
+     */
+    public double[] project(double[] point, int viewport) {
+        if (point == null) throw new ViewException("project point: 3 numbers, not null");
+        exact(point, 3, "project point");
+        MemorySegment p = live(c("project_in"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment at = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, point);
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_DOUBLE, 2);
+            ok(call(() -> (boolean) lib.projectIn.invoke(p, viewport, at, out)), "project");
+            double[] pixel = out.toArray(ValueLayout.JAVA_DOUBLE);
+            return Double.isNaN(pixel[0]) || Double.isNaN(pixel[1]) ? null : pixel;
+        }
+    }
+
+    /** {@link #showFeMesh(float[], int[], String, FeMeshOptions)} uncoloured, with no edges. */
+    public FeMesh showFeMesh(float[] nodes, int[] elements, String kind) {
+        return showFeMesh(nodes, elements, kind, null);
+    }
+
+    /**
+     * A finite-element mesh (view ABI 1.45, OCCT's MeshVS): {@code nodes} three floats a node, {@code elements} its
+     * elements' node numbers, element after element, of {@code kind} ("tri3", "quad4", "tet4", "hex8", "wedge6",
+     * "pyramid5", numbered as VTK's linear cells, or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells,
+     * drawn curved) -- or
+     * {@link FeMeshOptions#kinds}, one an element. Its outer faces are
+     * drawn (a volume element's where no other element shares them), coloured as {@code options} says. A {@link FeMesh}
+     * whose {@link FeMesh#range} is the range used, for {@link #showColourScale} to match. The library refuses where it
+     * draws no vertex colours (the render view library) and a node number past the last, in its own words.
+     */
+    public FeMesh showFeMesh(float[] nodes, int[] elements, String kind, FeMeshOptions options) {
+        FeMeshOptions o = options == null ? new FeMeshOptions() : options;
+        String what = "showFeMesh";
+        if (o.values != null && o.elementValues != null) throw new ViewException(what + ": give values a node or elementValues, not both");
+        if (nodes == null || nodes.length == 0 || nodes.length % 3 != 0) {
+            throw new ViewException(what + ": nodes is three numbers a node, not " + (nodes == null ? 0 : nodes.length));
+        }
+        if (elements == null) throw new ViewException(what + ": elements, not null");
+        int nodeCount = nodes.length / 3;
+        int ramp = rampOf(o.ramp, what);
+        int elementCount;
+        int elementKind = 0;
+        int[] kinds = null;
+        if (o.kinds != null) {
+            kinds = new int[o.kinds.length];
+            for (int i = 0; i < kinds.length; i++) kinds[i] = named(FE_KINDS, o.kinds[i], what + ": element kind");
+            elementCount = kinds.length;
+        } else {
+            elementKind = named(FE_KINDS, kind, what + ": element kind");
+            int per = FE_NODES[elementKind];
+            if (elements.length == 0 || elements.length % per != 0) {
+                throw new ViewException(what + ": " + elements.length + " node numbers are no whole " + kind + " elements of " + per);
+            }
+            elementCount = elements.length / per;
+        }
+        if (o.values != null && o.values.length != nodeCount) {
+            throw new ViewException(what + ": " + o.values.length + " values for " + nodeCount + " nodes");
+        }
+        if (o.elementValues != null && o.elementValues.length != elementCount) {
+            throw new ViewException(what + ": " + o.elementValues.length + " element values for " + elementCount + " elements");
+        }
+        if (o.range != null) {
+            exact(o.range, 2, what + " range");
+            if (!(o.range[0] < o.range[1])) throw new ViewException(what + ": range " + o.range[0] + ".." + o.range[1] + ": the smaller first, not equal");
+        }
+        if (o.displacements != null && o.displacements.length != nodes.length) {
+            throw new ViewException(what + ": " + o.displacements.length + " displacement numbers for " + nodeCount + " nodes, not three a node");
+        }
+        if (!(o.deformScale >= 0) || Float.isInfinite(o.deformScale)) {
+            throw new ViewException(what + ": deformScale " + o.deformScale + ": 0 (auto) or more, not negative");
+        }
+        if (o.bands < 0 || o.bands > 256) throw new ViewException(what + ": " + o.bands + " bands: 0 (smooth) to 256");
+        MemorySegment p = live(c("show_fe_mesh"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment m = arena.allocate(FE_MESH);
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "size"), (int) FE_MESH.byteSize());
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "node_count"), nodeCount);
+            m.set(ValueLayout.ADDRESS, off(FE_MESH, "nodes"), floats(arena, nodes));
+            m.set(ValueLayout.ADDRESS, off(FE_MESH, "elements"), elements.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_INT, elements));
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "element_count"), elementCount);
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "element_kind"), elementKind);
+            if (kinds != null && kinds.length > 0) m.set(ValueLayout.ADDRESS, off(FE_MESH, "element_kinds"), arena.allocateFrom(ValueLayout.JAVA_INT, kinds));
+            m.set(ValueLayout.ADDRESS, off(FE_MESH, "values"), floats(arena, o.values));
+            m.set(ValueLayout.ADDRESS, off(FE_MESH, "element_values"), floats(arena, o.elementValues));
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "ramp"), ramp);
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "edges"), o.edges ? 1 : 0);
+            if (o.range != null) MemorySegment.copy(o.range, 0, m, ValueLayout.JAVA_FLOAT, off(FE_MESH, "range"), 2);
+            m.set(ValueLayout.ADDRESS, off(FE_MESH, "displacements"), floats(arena, o.displacements));
+            m.set(ValueLayout.JAVA_FLOAT, off(FE_MESH, "deform_scale"), o.deformScale);
+            m.set(ValueLayout.JAVA_INT, off(FE_MESH, "bands"), o.bands);
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_FLOAT, 2);
+            int id = call(() -> (int) lib.showFeMesh.invoke(p, m, out));
+            if (id == 0) throw lib.failure(what);
+            FeMesh item = new FeMesh(this, id, out.toArray(ValueLayout.JAVA_FLOAT));
+            items.put(id, item);
+            return item;
+        }
+    }
+
+    /** {@link #showFeVectors(float[], float[], FeVectorsOptions)} rainbow over the magnitudes' own range, scaled to fit. */
+    public FeMesh showFeVectors(float[] points, float[] vectors) {
+        return showFeVectors(points, vectors, null);
+    }
+
+    /**
+     * A vector a point as arrows (view ABI 1.45, OCCT's MeshVS_VectorPrsBuilder): from each of {@code points} (three
+     * floats a point) along its one of {@code vectors} (as many), {@code |v| * scale} long, each in the colour its
+     * magnitude takes on the ramp -- or all in one colour -- as {@code options} says. A zero or NaN vector draws
+     * nothing. A {@link FeMesh} whose {@link FeMesh#range} is the magnitudes' range used, for {@link #showColourScale}
+     * to match. The library refuses where it draws no vertex colours (the render view library), in its own words.
+     */
+    public FeMesh showFeVectors(float[] points, float[] vectors, FeVectorsOptions options) {
+        FeVectorsOptions o = options == null ? new FeVectorsOptions() : options;
+        String what = "showFeVectors";
+        if (points == null || points.length == 0 || points.length % 3 != 0) {
+            throw new ViewException(what + ": points is three numbers a point, not " + (points == null ? 0 : points.length));
+        }
+        int n = vectors == null ? 0 : vectors.length;
+        if (n != points.length) throw new ViewException(what + ": " + n / 3 + " vectors for " + points.length / 3 + " points");
+        int ramp = rampOf(o.ramp, what);
+        if (o.colour != null && o.colourName != null) throw new ViewException(what + ": give colour or colourName, not both");
+        float[] rgb = o.colourName != null ? lib.colour(o.colourName) : exact(o.colour, 3, what + " colour");
+        if (!(o.scale >= 0) || Float.isInfinite(o.scale)) throw new ViewException(what + ": scale " + o.scale + ": 0 (auto) or more, not negative");
+        if (o.range != null) {
+            exact(o.range, 2, what + " range");
+            if (!(o.range[0] < o.range[1])) throw new ViewException(what + ": range " + o.range[0] + ".." + o.range[1] + ": the smaller first, not equal");
+        }
+        MemorySegment p = live(c("show_fe_vectors"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment m = arena.allocate(FE_VECTORS);
+            m.set(ValueLayout.JAVA_INT, off(FE_VECTORS, "size"), (int) FE_VECTORS.byteSize());
+            m.set(ValueLayout.JAVA_INT, off(FE_VECTORS, "point_count"), points.length / 3);
+            m.set(ValueLayout.ADDRESS, off(FE_VECTORS, "points"), floats(arena, points));
+            m.set(ValueLayout.ADDRESS, off(FE_VECTORS, "vectors"), floats(arena, vectors));
+            m.set(ValueLayout.JAVA_INT, off(FE_VECTORS, "ramp"), ramp);
+            if (rgb != null) {
+                m.set(ValueLayout.JAVA_INT, off(FE_VECTORS, "has_rgb"), 1);
+                MemorySegment.copy(rgb, 0, m, ValueLayout.JAVA_FLOAT, off(FE_VECTORS, "rgb"), 3);
+            }
+            m.set(ValueLayout.JAVA_FLOAT, off(FE_VECTORS, "scale"), o.scale);
+            if (o.range != null) MemorySegment.copy(o.range, 0, m, ValueLayout.JAVA_FLOAT, off(FE_VECTORS, "range"), 2);
+            MemorySegment out = arena.allocate(ValueLayout.JAVA_FLOAT, 2);
+            int id = call(() -> (int) lib.showFeVectors.invoke(p, m, out));
+            if (id == 0) throw lib.failure(what);
+            FeMesh item = new FeMesh(this, id, out.toArray(ValueLayout.JAVA_FLOAT));
+            items.put(id, item);
+            return item;
+        }
+    }
+
+    /** {@link #showColourScale(float[], Anchor, float, float, ColourScaleOptions)} at the window's top right, rainbow. */
+    public Overlay showColourScale(float[] range) {
+        return showColourScale(range, Anchor.TOP_RIGHT, 0, 0, null);
+    }
+
+    /** {@link #showColourScale(float[], Anchor, float, float, ColourScaleOptions)} with the default options. */
+    public Overlay showColourScale(float[] range, Anchor anchor, float x, float y) {
+        return showColourScale(range, anchor, x, y, null);
+    }
+
+    /**
+     * A colour scale over the window (view ABI 1.45, OCCT's AIS_ColorScale): the ramp's bar, {@code range[0]} at its
+     * bottom and {@code range[1]} at its top (a {@link FeMesh#range}), values beside it and a title over it, white on a
+     * dark box hung {@code x}, {@code y} pixels inward from {@code anchor}. An {@link Overlay}: moved and removed as one.
+     * The library refuses where it draws no overlay images (the terminal and render view libraries).
+     */
+    public Overlay showColourScale(float[] range, Anchor anchor, float x, float y, ColourScaleOptions options) {
+        ColourScaleOptions o = options == null ? new ColourScaleOptions() : options;
+        String what = "showColourScale";
+        if (range == null) throw new ViewException(what + " range: 2 numbers, not null");
+        exact(range, 2, what + " range");
+        exact(o.bar, 2, what + " bar");
+        Anchor a = anchorOf(anchor, what);
+        int ramp = rampOf(o.ramp, what);
+        if (o.title != null && o.title.indexOf('\0') >= 0) throw new ViewException(what + ": a NUL character cannot be shown (the C string ends there)");
+        MemorySegment p = live(c("show_colour_scale"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment s = arena.allocate(COLOUR_SCALE);
+            s.set(ValueLayout.JAVA_INT, off(COLOUR_SCALE, "size"), (int) COLOUR_SCALE.byteSize());
+            s.set(ValueLayout.JAVA_INT, off(COLOUR_SCALE, "ramp"), ramp);
+            MemorySegment.copy(range, 0, s, ValueLayout.JAVA_FLOAT, off(COLOUR_SCALE, "range"), 2);
+            s.set(ValueLayout.JAVA_INT, off(COLOUR_SCALE, "anchor"), a.code);
+            s.set(ValueLayout.JAVA_INT, off(COLOUR_SCALE, "labels"), o.labels);
+            MemorySegment.copy(new float[]{x, y}, 0, s, ValueLayout.JAVA_FLOAT, off(COLOUR_SCALE, "offset"), 2);
+            if (o.bar != null) MemorySegment.copy(o.bar, 0, s, ValueLayout.JAVA_FLOAT, off(COLOUR_SCALE, "bar"), 2);
+            s.set(ValueLayout.JAVA_FLOAT, off(COLOUR_SCALE, "text_height"), o.textSize);
+            s.set(ValueLayout.JAVA_INT, off(COLOUR_SCALE, "order"), o.order);
+            s.set(ValueLayout.ADDRESS, off(COLOUR_SCALE, "title"), o.title == null ? MemorySegment.NULL : arena.allocateFrom(o.title));
+            s.set(ValueLayout.JAVA_INT, off(COLOUR_SCALE, "bands"), o.bands);
+            return overlay(call(() -> (int) lib.showColourScale.invoke(p, s)), null, a, what);
+        }
+    }
+
+    /** The view cube's faces by name (CADACLYSM_VIEW_CUBE_*, 1.45). */
+    static final Map<String, Integer> CUBE_FACES = Map.of("top", 1, "bottom", 2, "front", 3, "back", 4, "right", 5, "left", 6);
+
+    private Overlay showOrientation(String what, Anchor anchor, float x, float y, float side, int order) {
+        Anchor a = anchorOf(anchor, what);
+        boolean cube = what.equals("showViewCube");
+        MemorySegment p = live(c(cube ? "show_view_cube" : "show_trihedron"));
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment s = arena.allocate(ORIENTATION);
+            s.set(ValueLayout.JAVA_INT, off(ORIENTATION, "size"), (int) ORIENTATION.byteSize());
+            s.set(ValueLayout.JAVA_INT, off(ORIENTATION, "anchor"), a.code);
+            MemorySegment.copy(new float[]{x, y}, 0, s, ValueLayout.JAVA_FLOAT, off(ORIENTATION, "offset"), 2);
+            s.set(ValueLayout.JAVA_FLOAT, off(ORIENTATION, "side"), side);
+            s.set(ValueLayout.JAVA_INT, off(ORIENTATION, "order"), order);
+            return overlay(call(() -> (int) (cube ? lib.showViewCube : lib.showTrihedron).invoke(p, s)), null, a, what);
+        }
+    }
+
+    /** {@link #showViewCube(Anchor, float, float, float, int)} at the window's top right, the library's 96 pixels. */
+    public Overlay showViewCube() {
+        return showViewCube(Anchor.TOP_RIGHT, 0, 0, 0, 0);
+    }
+
+    /**
+     * A view cube over the window (view ABI 1.45, OCCT's AIS_ViewCube): a cube in the world's axes, each face named,
+     * turning with the camera, {@code side} pixels square (0: 96) hung {@code x}, {@code y} pixels inward from
+     * {@code anchor}, in {@code order}. A pick over one of its faces answers the cube's id with {@code overlay} true and
+     * {@code face} the face (a {@link CubeFace} code; pass it to {@link #aimCubeFace(int)}); beside its faces a pick goes
+     * through. An {@link Overlay}: moved and removed as one. The library refuses where it draws no overlay images (the
+     * terminal and render view libraries).
+     */
+    public Overlay showViewCube(Anchor anchor, float x, float y, float side, int order) {
+        return showOrientation("showViewCube", anchor, x, y, side, order);
+    }
+
+    /** {@link #showTrihedron(Anchor, float, float, float, int)} at the window's bottom left, the library's 80 pixels. */
+    public Overlay showTrihedron() {
+        return showTrihedron(Anchor.BOTTOM_LEFT, 0, 0, 0, 0);
+    }
+
+    /**
+     * The world's axes over the window (view ABI 1.45, OCCT's AIS_Trihedron as a corner widget): X red, Y green, Z blue,
+     * turning with the camera, {@code side} pixels square (0: 80) hung {@code x}, {@code y} pixels inward from
+     * {@code anchor}. A pick goes through it. An {@link Overlay}. The library refuses where it draws no overlay images.
+     */
+    public Overlay showTrihedron(Anchor anchor, float x, float y, float side, int order) {
+        return showOrientation("showTrihedron", anchor, x, y, side, order);
+    }
+
+    /** Viewport 0's camera turned to look square into view cube face {@code face} (view ABI 1.45). */
+    public void aimCubeFace(CubeFace face) {
+        if (face == null) throw new ViewException("aimCubeFace: face is null");
+        aimCubeFace(face.code);
+    }
+
+    /**
+     * As {@link #aimCubeFace(CubeFace)} with the number a pick over the cube answered in {@code face}; a number past the
+     * six, or a camera that cannot be aimed (a fixed one), is the library's refusal.
+     */
+    public void aimCubeFace(int face) {
+        MemorySegment p = live(c("aim_cube_face"));
+        ok(call(() -> (boolean) lib.aimCubeFace.invoke(p, face)), "aimCubeFace");
+    }
+
+    /** As {@link #aimCubeFace(CubeFace)} with the face's name ("top", "front", ...); an unknown name is refused here. */
+    public void aimCubeFace(String name) {
+        aimCubeFace(named(CUBE_FACES, name, "aimCubeFace: face"));
+    }
+
     public void setViewports(List<Viewport> list) {
         List<Integer> grids = new ArrayList<>();
         for (Viewport v : list) {
@@ -3623,13 +4101,25 @@ public final class View implements AutoCloseable {
         }
     }
 
+    /**
+     * Takes every item away in one call (view ABI 1.44), overlays too: a fresh start -- the next item shown is framed as a
+     * new view's first. The camera, style, lighting and viewports stay.
+     */
+    public void clear() {
+        MemorySegment p = live(c("clear"));
+        ok(call(() -> (boolean) lib.clear.invoke(p)), "clear");
+        for (Item i : items.values()) i.shown = null;
+        items.clear();
+        handle.scenes.clear();
+    }
+
     /** {@link #setGrid(boolean, Double, Double, String)} with the defaults: no axes, automatic step and extent, "steady". */
     public void setGrid() {
         setGrid(false, null, null, "steady");
     }
 
     /**
-     * The ground grid's look (view ABI 1.37): {@code axes} draws the coloured axis lines, {@code step} is the line
+     * The ground grid's look (view ABI 1.37): {@code axes} marks the two lines through the world origin, {@code step} is the line
      * spacing and {@code extent} its half-size in world units (null: automatic, from the scene), and {@code fit} is
      * how automatic values follow the scene: "steady" (null too), "follow" (laid again as items come and go) or
      * "hold" (kept as first laid). An unknown fit and a step or extent that is not finite are refused before the
@@ -4251,6 +4741,17 @@ public final class View implements AutoCloseable {
             view.ok(call(() -> (boolean) view.lib.setLineStyle.invoke(p, id, dash, gap)), "lineStyle");
         }
 
+        /**
+         * 1.42: a lines or curves item's lines {@code width} points wide, scaled like a point's size; 0 is the
+         * default, 1, at most 64. Wider than a point, a lines item's segments are round-capped, and a pick reaches
+         * the whole width. A negative, NaN or infinite width, one past 64, or an item of another kind is refused in
+         * the library's words.
+         */
+        public void setLineWidth(float width) {
+            MemorySegment p = view.live(c("set_line_width"));
+            view.ok(call(() -> (boolean) view.lib.setLineWidth.invoke(p, id, width)), "lineWidth");
+        }
+
         /** A points item's marker: "disc", "ring", "square" or "diamond", filled or hollow. */
         public void setPointStyle(String shape, boolean hollow) {
             int s = SHAPES.indexOf(shape);
@@ -4640,6 +5141,46 @@ public final class View implements AutoCloseable {
             try (Arena arena = Arena.ofConfined()) {
                 MemorySegment colour = floats(arena, rgb);
                 view.ok(call(() -> (boolean) view.lib.setPmiHighlight.invoke(p, id, pmi, colour)), "pmiHighlight");
+            }
+        }
+    }
+
+    /**
+     * A finite-element mesh shown ({@link View#showFeMesh}, view ABI 1.45): a mesh item, with {@link #range} the
+     * (low, high) its values were coloured over -- the given one, or the values' own -- for
+     * {@link View#showColourScale} to match.
+     */
+    public static final class FeMesh extends Item {
+        private final float[] range;
+
+        FeMesh(View view, int id, float[] range) {
+            super(view, id, null);
+            this.range = range;
+        }
+
+        /** The (low, high) the values were coloured over: a copy. */
+        public float[] range() {
+            return range.clone();
+        }
+
+        /**
+         * Where world {@code point} (three floats, a {@link Pick}'s point) falls on this mesh (view ABI 1.45, OCCT's
+         * MeshVS node and element selection): the element whose drawn faces lie nearest it, that element's node nearest
+         * it, the node's drawn position and the distance to the faces. The library refuses a point not finite, or
+         * where it shows no finite-element meshes, in its own words.
+         */
+        public FePick pick(float[] point) {
+            if (point == null || point.length != 3) throw new ViewException("pick: point is 3 numbers, not " + (point == null ? 0 : point.length));
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(FE_PICK);
+                out.set(ValueLayout.JAVA_INT, off(FE_PICK, "size"), (int) FE_PICK.byteSize());
+                MemorySegment at = floats(arena, point);
+                MemorySegment p = view.live(c("fe_pick"));
+                view.ok(call(() -> (boolean) view.lib.fePick.invoke(p, id, at, out)), "pick");
+                long n = off(FE_PICK, "node_point");
+                return new FePick(out.get(ValueLayout.JAVA_INT, off(FE_PICK, "element")), out.get(ValueLayout.JAVA_INT, off(FE_PICK, "node")),
+                        new float[] {out.get(ValueLayout.JAVA_FLOAT, n), out.get(ValueLayout.JAVA_FLOAT, n + 4), out.get(ValueLayout.JAVA_FLOAT, n + 8)},
+                        out.get(ValueLayout.JAVA_FLOAT, off(FE_PICK, "distance")));
             }
         }
     }

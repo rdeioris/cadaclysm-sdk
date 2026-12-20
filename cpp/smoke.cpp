@@ -73,11 +73,12 @@ static std::string utf8(const std::filesystem::path& path) {
 #endif
 }
 
+// The checked and unchecked twins run at once under `ctest -j`: each writes its own files.
 static std::string temp_file(const char* name) {
     std::error_code ec;
     std::filesystem::path dir = std::filesystem::temp_directory_path(ec);
     if (ec) dir = ".";
-    return utf8(dir / name);
+    return utf8(dir / (std::string(CADACLYSM_CHECKED ? "checked-" : "unchecked-") + name));
 }
 
 static Result<std::vector<char>> read_file(const std::string& path) {
@@ -1643,6 +1644,36 @@ static Result<void> drawings() {
     EXPECT(!brick && brick.error().message.find("page_add_hatch: pattern") != std::string::npos, "page_add_hatch: BRICK accepted");
     Result<bs::Page> furlongs = bs::Page::make(static_cast<bs::PageUnits>(3));
     EXPECT(!furlongs && furlongs.error().message.find("page_new: units") != std::string::npos, "page_new: units 3 accepted");
+    // A drawing file: a DXF written here, one closed polyline on WALLS and a point.
+    const char* const drawing_tokens[] = {"0", "SECTION", "2", "ENTITIES", "0", "LWPOLYLINE", "8", "WALLS", "90", "4", "70", "1",
+                                          "10", "0", "20", "0", "10", "2", "20", "0", "10", "2", "20", "2", "10", "0", "20", "2",
+                                          "0", "POINT", "8", "Defpoints", "10", "1", "20", "1", "0", "ENDSEC", "0", "EOF"};
+    std::string drawing_text;
+    for (const char* token : drawing_tokens) drawing_text += std::string(token) + "\n";
+    CADACLYSM_TRY(drawing, bs::DrawingFile::from_bytes(drawing_text));
+    EXPECT(drawing.entity_count() == 1, "drawing_file: entity_count is not 1");
+    CADACLYSM_TRY(drawing_layers, drawing.layers());
+    EXPECT(drawing_layers == std::vector<std::string>({"0", "WALLS"}), "drawing_file: layers are not 0, WALLS");
+    CADACLYSM_TRY(drawing_skipped, drawing.skipped());
+    EXPECT((drawing_skipped == std::map<std::string, std::uint32_t>({{"on a layer that does not plot", 1}})), "drawing_file: skipped is not one entity on Defpoints");
+    CADACLYSM_TRY(drawing_layouts, drawing.layouts());
+    EXPECT(drawing_layouts == std::vector<std::string>({"Model"}), "drawing_file: layouts are not Model");
+    CADACLYSM_TRY(drawing_images, drawing.images());
+    EXPECT(drawing_images.empty(), "drawing_file: images are not empty");
+    CADACLYSM_TRY(drawing_profiles, drawing.profiles());
+    EXPECT(drawing_profiles.size() == 1, "drawing_file: " + std::to_string(drawing_profiles.size()) + " profiles, not 1");
+    CADACLYSM_TRY(drawing_svg, drawing.svg());
+    CADACLYSM_TRY(drawing_svg_model, drawing.svg(std::string("Model")));
+    EXPECT(drawing_svg == drawing_svg_model && drawing_svg.find("<svg") != std::string::npos, "drawing_file: svg() is not svg(\"Model\")");
+    CADACLYSM_TRY(drawing_dxf, drawing.dxf());
+    EXPECT(drawing_dxf.find("LWPOLYLINE") != std::string::npos, "drawing_file: dxf() has no LWPOLYLINE");
+    Result<std::string> no_sheet = drawing.svg(std::string("Sheet9"));
+    EXPECT(!no_sheet && no_sheet.error().message.rfind("drawing_file_svg: no layout \"Sheet9\"", 0) == 0, "drawing_file: Sheet9 was drawn");
+    Result<bs::DrawingFile> not_a_drawing = bs::DrawingFile::from_bytes(std::string("not a drawing"));
+    EXPECT(!not_a_drawing && not_a_drawing.error().message.rfind("drawing_file_read: DXF", 0) == 0, "drawing_file: plain text accepted");
+    drawing.close();
+    Result<std::string> closed_svg = drawing.svg();
+    EXPECT(!closed_svg && closed_svg.error().message == "drawing_file: closed", "drawing_file: a closed file drew");
     std::printf("drawings: %zu lines, a page of %u entities, DXF %zu bytes\n", view.lines().size(), entities, dxf.size());
     return {};
 }

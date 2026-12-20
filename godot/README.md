@@ -44,10 +44,41 @@ scene.close()
 - **`CadaclysmScene.open_with(path, {convention = "native"})`** reads the file's own axes and
   units instead; `"unity"`, `"unreal"`, `"blender"`, `"+file-units"` as elsewhere.
 
+## Cancelling a long call
+
+A boolean, fillet, shell or mesh can take seconds. The `*_cancellable` methods
+(`join_cancellable`, `cut_cancellable`, `common_cancellable`, `fillet_cancellable`,
+`shell_cancellable`, `thicken_cancellable`, `mass_cancellable`, `mesh_cancellable`, ...)
+take a `CadaclysmCancel`; `trigger()` it and the call returns `null` with
+`CadaclysmCancel.last_error_cancelled()` true, its inputs unchanged.
+`CadaclysmKernelTask.boolean(a, "join", b, cancel)` runs one on a thread of its own and emits
+`finished(solid)`, `cancelled()` or `failed(message)` from `poll()`
+(see `examples/cancel/cancellable_boolean.gd`):
+
+```gdscript
+var task := CadaclysmKernelTask.boolean(a, "join", b, CadaclysmCancel.new())
+task.finished.connect(func(solid): $Part.mesh = solid.array_mesh())
+# a Stop button: task.cancel()
+func _process(_delta): if task: task.poll()
+```
+
+## Structured diagnostics
+
+`solid.check_diagnostics(other, operation, tolerance)` is `check` as a
+`CadaclysmDiagnostics`: `entries`, one `CadaclysmDiagnostic` per finding (`level` -- `"info"`,
+`"warning"` or `"error"` --, `code`, `message`, `faces`, `edges`, `nodes`), and `json`, the
+library's own text. A scene's `diagnostic_entries` gives its `diagnostics` the same way.
+
+```gdscript
+for d in part.check_diagnostics(null, "", 0.05).entries:
+	if d.level == "error":
+		push_warning("%s %s" % [d.code, d.faces])
+```
+
 ## In the editor
 
 With the addon in a project, `.step`, `.stp`, `.iges`, `.igs`, `.ifc`, `.3dm`, `.sat`,
-`.brep` and `.scad` files import as scenes. The Import dock's `cadaclysm/` options add the
+`.x_t`, `.x_b`, `.brep` and `.scad` files import as scenes. The Import dock's `cadaclysm/` options add the
 edges, nest the file's tree, draw both sides of faces, or add world-scale UVs. The
 imported scene is Godot's own: an exported game needs no cadaclysm library to draw it.
 

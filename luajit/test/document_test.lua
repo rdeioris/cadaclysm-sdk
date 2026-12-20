@@ -655,6 +655,31 @@ return function(t)
     t.eq(statuses(doc:check_links_from("{}")), "missing")
   end)
 
+  t.test("document: a deep update takes nested links in", function()
+    local function door(w)
+      return '{"units": "mm", "params": {"w": ' .. w .. '}, "nodes": [{"id": "s", "kind": "solid.cuboid", "x": "=w", "y": 2, "z": 100}, '
+        .. '{"id": "leaf", "kind": "part.body", "body": "leaf", "solids": ["s"]}]}'
+    end
+    local rack = '{"units": "mm", "params": {}, "components": {"door": {"document": ' .. door(10)
+      .. ', "link": {"path": "deep-door.blacksmith"}}}, "nodes": [{"id": "di", "kind": "component.instance", "component": "door"}, '
+      .. '{"id": "d", "kind": "part.include", "instance": "di"}]}'
+    local rack_file = t.tmp("deep-rack.blacksmith")
+    local folder = rack_file:match("^(.*)/[^/]*$")
+    write(rack_file, rack)
+    write(t.tmp("deep-door.blacksmith"), door(12))
+    local doc = bs.Document.new("mm")
+    doc:apply('{"op": "component", "name": "rack", "document": ' .. rack .. ', "link": {"path": "deep-rack.blacksmith"}}')
+    local function nested(text) return text:match('"status": "([%a_]+)"[^{}]-"at": %["rack", "door"%], "resolved": "deep%-door%.blacksmith"') end
+    t.eq(nested(doc:check_links(folder)), "changed")
+    t.ok(not has(doc:update_links(folder, nil, false, nil), '"updated": true, "at"'), "a shallow update leaves nested links")
+    local out = doc:update_links_deep(folder, nil, false, "deep")
+    t.ok(has(out, '"updated": true, "at": ["rack", "door"]'), out)
+    t.eq(nested(doc:check_links(folder)), "up_to_date")
+    local function quoted(s) return '"' .. s:gsub('"', '\\"') .. '"' end
+    local sources = '{"deep-rack.blacksmith": ' .. quoted(rack) .. ', "deep-door.blacksmith": ' .. quoted(door(14)) .. '}'
+    t.ok(has(doc:update_links_deep_from(sources, nil, false, nil), '"updated": true, "at": ["rack", "door"]'))
+  end)
+
   t.test("document: a jig is registered, instanced and read back", function()
     local hole = '{"units": "mm", "params": {}, "nodes": ['
       .. '{"id": "sample", "kind": "solid.cuboid", "x": 40, "y": 40, "z": 10, "anchor": "base"},'
@@ -747,6 +772,115 @@ return function(t)
     t.eq(doc:rollback(), 0)
     doc:roll_to()
     t.eq(doc:rollback(), nil)
+    doc:close()
+  end)
+
+  t.test("document: feature tree folders, move and the file", function()
+    local doc = bs.Document.new("mm")
+    add(doc, '{"id": "blank", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10}')
+    doc:apply('{"op": "param", "name": "h", "value": "=blank.max.z * 4"}')
+    add(doc, '{"id": "c1", "kind": "solid.cylinder", "r": 3, "h": "=h", "at": [-30, -15, -10]}')
+    add(doc, '{"id": "c2", "kind": "solid.cylinder", "r": 3, "h": 20, "at": [30, -15, -10]}')
+    add(doc, '{"id": "p1", "kind": "solid.cut", "target": "blank", "tool": "c1"}')
+    add(doc, '{"id": "p2", "kind": "solid.cut", "target": "p1", "tool": "c2"}')
+    doc:add_selection("bores", "p2", '{"faces": [{"kind": "cylinder"}]}')
+    add(doc, '{"id": "m", "kind": "measure.mass", "solid": "p2"}')
+    local function mass() return tonumber(doc:value("m"):match('"volume": ([-%deE.+]+)')) end
+    local function order(d, n)
+      local out = {}
+      for id in d:nodes():gmatch('{"id": "([^"]+)"') do out[#out + 1] = id end
+      return table.concat(out, ",", 1, n)
+    end
+    local both = mass()
+    doc:add_folder("Bores", { "c1", "c2" })
+    doc:add_folder("Cuts", { "p1" })
+    doc:add_folder("Second", { "p2" }, "Cuts")
+    doc:collapse_folder("Bores")
+    local function node(id, kind) return '{"id": "' .. id .. '", "kind": "' .. kind .. '", "suppressed": false}' end
+    local want = "[" .. node("blank", "solid.cuboid") .. ", "
+      .. '{"folder": "Bores", "collapsed": true, "suppressed": false, "entries": [' .. node("c1", "solid.cylinder") .. ", " .. node("c2", "solid.cylinder") .. "]}, "
+      .. '{"folder": "Cuts", "collapsed": false, "suppressed": false, "entries": [' .. node("p1", "solid.cut") .. ", "
+      .. '{"folder": "Second", "collapsed": false, "suppressed": false, "entries": [' .. node("p2", "solid.cut") .. "]}]}, "
+      .. node("bores", "selection") .. ", " .. node("m", "measure.mass") .. "]"
+    t.eq(doc:tree(), want)
+    t.near(mass(), both, 1e-9 * both)
+    -- A suppressed folder leaves out its nodes and its folders' nodes; their own flags stay.
+    doc:suppress_folder("Cuts")
+    t.near(mass(), 100 * 60 * 10, 1e-9 * 60000)
+    t.ok(not has(doc:nodes(), '"suppressed"'), doc:nodes())
+    doc:suppress_folder("Cuts", false)
+    t.near(mass(), both, 1e-9 * both)
+    -- Reorder, and the refusals naming the dependency.
+    doc:move("c2", { before = "c1" })
+    t.eq(order(doc, 3), "blank,c2,c1")
+    t.raises(function() doc:move("p2", { before = "p1" }) end, "move: `p2` reads `p1`, so it cannot go above it")
+    t.raises(function() doc:move("c1", { at = 0 }) end, "move: `c1` reads `blank` through variable `h`, so it cannot go above it")
+    t.raises(function() doc:move("p2", { after = "bores" }) end, "move: selection `bores` reads `p2`, so `p2` cannot go below it")
+    -- Removing a folder hands its nodes to its parent.
+    doc:remove_folder("Second")
+    t.ok(has(doc:tree(), '"folder": "Cuts", "collapsed": false, "suppressed": false, "entries": [' .. node("p1", "solid.cut") .. ", " .. node("p2", "solid.cut") .. "]"), doc:tree())
+    t.ok(doc:undo())
+    -- The file keeps it all, and its history.
+    local text = doc:save()
+    local back = bs.Document.load(text)
+    t.eq(back:tree(), doc:tree())
+    t.eq(order(back), order(doc))
+    t.ok(has(text, '"version": 10'), "the file version")
+    t.ok(back:undo())
+    t.eq(order(back, 3), "blank,c1,c2")
+    back:close()
+    doc:close()
+  end)
+
+  t.test("document: a named selection feeds a fillet after an upstream boss", function()
+    local doc = bs.Document.new("mm")
+    add(doc, '{"id": "plate", "kind": "solid.cuboid", "x": 40, "y": 20, "z": 10}')
+    local rim = '{"edges": [{"of": {"faces": [{"kind": "plane"}, {"facing": {"dir": [0, 0, 1]}}]}}, {"kind": "line"}, {"parallel": {"dir": [1, 0, 0]}}]}'
+    t.eq(doc:add_selection("rim", "plate", rim), "rim")
+    t.eq(#doc:selection("rim"), 2)
+    add(doc, '{"id": "boss", "kind": "solid.cylinder", "r": 3, "h": 4, "at": [0, 0, 5]}')
+    add(doc, '{"id": "bossed", "kind": "solid.join", "solids": ["plate", "boss"]}')
+    add(doc, '{"id": "f", "kind": "solid.fillet", "solid": "bossed", "edges": "rim", "radius": 1}')
+    local want = 8000 + math.pi * 36 - 2 * (1 - math.pi / 4) * 40
+    t.near(doc:result_solid("f"):mass().volume, want, 1e-6 * want)
+    doc:add_selection("top", "plate", '{"faces": [{"facing": {"dir": [0, 0, 1]}}]}')
+    t.raises(function() add(doc, '{"kind": "solid.fillet", "solid": "plate", "edges": "top", "radius": 1}') end, "selection `top` selects faces")
+    doc:close()
+  end)
+
+  t.test("document: a hole table rebuilds with the model, grouped and as CSV", function()
+    local doc = bs.Document.new("mm")
+    doc:apply('{"op": "param", "name": "D", "value": 6}')
+    doc:apply('{"op": "param", "name": "D2", "value": 10}')
+    add(doc, '{"id": "blank", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10}')
+    add(doc, '{"id": "c1", "kind": "solid.cylinder", "r": "=D / 2", "h": 20, "at": [-30, -15, -10]}')
+    add(doc, '{"id": "c2", "kind": "solid.cylinder", "r": "=D / 2", "h": 20, "at": [30, -15, -10]}')
+    add(doc, '{"id": "c3", "kind": "solid.cylinder", "r": "=D2 / 2", "h": 20, "at": [0, 15, -10]}')
+    add(doc, '{"id": "p1", "kind": "solid.cut", "target": "blank", "tool": "c1"}')
+    add(doc, '{"id": "p2", "kind": "solid.cut", "target": "p1", "tool": "c2"}')
+    add(doc, '{"id": "plate", "kind": "solid.cut", "target": "p2", "tool": "c3"}')
+    local cylinders = '{"faces": [{"kind": "cylinder"}]}'
+    t.eq(doc:add_table("holes", { { "x", "=center.x" }, { "y", "=center.y" }, { "diameter", "=diameter" }, { "depth", "=depth" } },
+      { body = "plate", rows = cylinders, sort = "x", title = "Holes" }), "holes")
+    local holes = doc:table("holes")
+    t.eq(holes.title, "Holes")
+    t.eq(table.concat(holes.columns, ","), "x,y,diameter,depth")
+    local want = { { -30, -15, 6, 10 }, { 0, 15, 10, 10 }, { 30, -15, 6, 10 } }
+    t.eq(#holes.rows, 3)
+    for i, row in ipairs(want) do
+      for k, w in ipairs(row) do t.near(holes.rows[i][k], w, 1e-6, ("row %d column %d"):format(i, k)) end
+    end
+    doc:apply('{"op": "param", "name": "D", "value": 8}')
+    holes = doc:table("holes")
+    for i, w in ipairs({ 8, 10, 8 }) do t.near(holes.rows[i][3], w, 1e-6, "diameter after D = 8") end
+    doc:add_selection("bores", "plate", cylinders)
+    doc:add_table("sizes", { { "diameter", "=diameter" }, { "note", "drill" } }, { rows = "bores", group = true, sort = "diameter" })
+    local sizes = doc:table("sizes").rows
+    t.eq(#sizes, 2)
+    t.eq(sizes[1][1], 8); t.eq(sizes[1][2], "drill"); t.eq(sizes[1][3], 2)
+    t.eq(sizes[2][1], 10); t.eq(sizes[2][2], "drill"); t.eq(sizes[2][3], 1)
+    t.eq(doc:table_csv("sizes"), "diameter,note,qty\r\n8,drill,2\r\n10,drill,1\r\n")
+    t.raises(function() doc:table_csv("plate") end, "^document_table_csv: .*is no table")
     doc:close()
   end)
 end

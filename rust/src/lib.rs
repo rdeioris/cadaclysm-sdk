@@ -58,6 +58,8 @@ use std::sync::Mutex;
 
 mod loader;
 pub mod blacksmith;
+/// The expression language on its own: [`blacksmith::expression`].
+pub use blacksmith::expression as expr;
 pub mod sys;
 pub mod view;
 #[cfg(target_arch = "wasm32")]
@@ -94,11 +96,39 @@ pub const UV_WORLD: u32 = 0x200;
 pub struct Error {
     message: String,
     ids: Vec<u32>,
+    kind: ErrorKind,
+}
+
+/// What kind of failure an [`Error`] is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ErrorKind {
+    /// The library refused or failed, in its own words.
+    Failed,
+    /// The call was cancelled: its [`blacksmith::Cancel`] was triggered (or timed out) while
+    /// it ran. Nothing it would have built is returned; its inputs are unchanged.
+    Cancelled,
 }
 
 impl Error {
     fn new(message: impl Into<String>) -> Error {
-        Error { message: message.into(), ids: Vec::new() }
+        Error { message: message.into(), ids: Vec::new(), kind: ErrorKind::Failed }
+    }
+
+    /// This error marked as a cancellation.
+    pub(crate) fn into_cancelled(mut self) -> Error {
+        self.kind = ErrorKind::Cancelled;
+        self
+    }
+
+    /// What kind of failure this is.
+    pub fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    /// Whether the call was cancelled ([`ErrorKind::Cancelled`]) rather than refused.
+    pub fn is_cancelled(&self) -> bool {
+        self.kind == ErrorKind::Cancelled
     }
 
     /// This error with the ids a [`blacksmith::Sketch`] refusal names.
@@ -123,6 +153,237 @@ impl std::error::Error for Error {}
 
 /// This crate's result: every fallible call returns an [`Error`].
 pub type Result<T> = std::result::Result<T, Error>;
+
+// ---- structured diagnostics -------------------------------------------------------
+
+/// How much a [`Diagnostic`] matters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[non_exhaustive]
+pub enum DiagnosticLevel {
+    /// Worth knowing; nothing is wrong.
+    Info,
+    /// Something was assumed, dropped or is suspect, and the result may not be what was meant.
+    Warning,
+    /// Something failed.
+    Error,
+}
+
+impl DiagnosticLevel {
+    /// The library's name for it: `"info"`, `"warning"` or `"error"`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiagnosticLevel::Info => "info",
+            DiagnosticLevel::Warning => "warning",
+            DiagnosticLevel::Error => "error",
+        }
+    }
+
+    fn parse(name: &str) -> Result<DiagnosticLevel> {
+        match name {
+            "info" => Ok(DiagnosticLevel::Info),
+            "warning" => Ok(DiagnosticLevel::Warning),
+            "error" => Ok(DiagnosticLevel::Error),
+            other => Err(Error::new(format!("diagnostics: unknown level \"{other}\""))),
+        }
+    }
+}
+
+impl fmt::Display for DiagnosticLevel {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// One structured diagnostic: its `level`, a `code` (a stable short snake_case name to match
+/// on), a `message` (for people), and the `faces`, `edges` and document `nodes` it is about.
+/// A reader's come from [`Scene::diagnostic_entries`], the kernel's from
+/// [`blacksmith::Diagnostics`].
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Diagnostic {
+    pub level: DiagnosticLevel,
+    pub code: String,
+    pub message: String,
+    pub faces: Vec<u32>,
+    pub edges: Vec<u32>,
+    pub nodes: Vec<String>,
+}
+
+impl Diagnostic {
+    /// The entries of the libraries' diagnostics JSON,
+    /// `[{"level", "code", "message", "faces", "edges", "nodes"}]`, in order. An error for text
+    /// of another shape.
+    pub fn parse_json(json: &str) -> Result<Vec<Diagnostic>> {
+        let bad = |why: &str| Error::new(format!("diagnostics: {why}"));
+        let mut r = diagnostics_json::Reader::new(json);
+        let mut out = Vec::new();
+        r.expect(b'[')?;
+        if !r.eat(b']') {
+            loop {
+                r.expect(b'{')?;
+                let (mut level, mut code, mut message) = (None, None, None);
+                let (mut faces, mut edges, mut nodes) = (Vec::new(), Vec::new(), Vec::new());
+                if !r.eat(b'}') {
+                    loop {
+                        let key = r.string()?;
+                        r.expect(b':')?;
+                        match key.as_str() {
+                            "level" => level = Some(DiagnosticLevel::parse(&r.string()?)?),
+                            "code" => code = Some(r.string()?),
+                            "message" => message = Some(r.string()?),
+                            "faces" => faces = r.list(|r| r.uint())?,
+                            "edges" => edges = r.list(|r| r.uint())?,
+                            "nodes" => nodes = r.list(|r| r.string())?,
+                            other => return Err(bad(&format!("unknown field \"{other}\""))),
+                        }
+                        if !r.eat(b',') {
+                            r.expect(b'}')?;
+                            break;
+                        }
+                    }
+                }
+                out.push(Diagnostic {
+                    level: level.ok_or_else(|| bad("an entry has no level"))?,
+                    code: code.ok_or_else(|| bad("an entry has no code"))?,
+                    message: message.ok_or_else(|| bad("an entry has no message"))?,
+                    faces,
+                    edges,
+                    nodes,
+                });
+                if !r.eat(b',') {
+                    r.expect(b']')?;
+                    break;
+                }
+            }
+        }
+        r.end()?;
+        Ok(out)
+    }
+}
+
+/// Just enough JSON for the diagnostics shape: strings, unsigned integers, lists of them.
+/// The crate takes no JSON dependency.
+mod diagnostics_json {
+    use super::{Error, Result};
+
+    pub(super) struct Reader<'a> {
+        bytes: &'a [u8],
+        at: usize,
+    }
+
+    impl<'a> Reader<'a> {
+        pub(super) fn new(text: &'a str) -> Reader<'a> {
+            Reader { bytes: text.as_bytes(), at: 0 }
+        }
+
+        fn bad(&self, why: &str) -> Error {
+            Error::new(format!("diagnostics: {why} at byte {}", self.at))
+        }
+
+        fn skip(&mut self) {
+            while self.at < self.bytes.len() && matches!(self.bytes[self.at], b' ' | b'\t' | b'\n' | b'\r') {
+                self.at += 1;
+            }
+        }
+
+        /// Takes `b` (after whitespace) if it is next.
+        pub(super) fn eat(&mut self, b: u8) -> bool {
+            self.skip();
+            let here = self.bytes.get(self.at) == Some(&b);
+            if here {
+                self.at += 1;
+            }
+            here
+        }
+
+        pub(super) fn expect(&mut self, b: u8) -> Result<()> {
+            if self.eat(b) {
+                Ok(())
+            } else {
+                Err(self.bad(&format!("expected '{}'", b as char)))
+            }
+        }
+
+        pub(super) fn end(&mut self) -> Result<()> {
+            self.skip();
+            if self.at == self.bytes.len() {
+                Ok(())
+            } else {
+                Err(self.bad("trailing text"))
+            }
+        }
+
+        pub(super) fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Result<T>) -> Result<Vec<T>> {
+            self.expect(b'[')?;
+            let mut out = Vec::new();
+            if self.eat(b']') {
+                return Ok(out);
+            }
+            loop {
+                out.push(item(self)?);
+                if !self.eat(b',') {
+                    self.expect(b']')?;
+                    return Ok(out);
+                }
+            }
+        }
+
+        pub(super) fn uint(&mut self) -> Result<u32> {
+            self.skip();
+            let start = self.at;
+            while self.at < self.bytes.len() && self.bytes[self.at].is_ascii_digit() {
+                self.at += 1;
+            }
+            std::str::from_utf8(&self.bytes[start..self.at]).ok().and_then(|d| d.parse().ok()).ok_or_else(|| self.bad("expected an index"))
+        }
+
+        fn hex4(&mut self) -> Result<u32> {
+            let digits = self.bytes.get(self.at..self.at + 4).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u32::from_str_radix(h, 16).ok());
+            self.at += 4;
+            digits.ok_or_else(|| self.bad("a bad \\u escape"))
+        }
+
+        pub(super) fn string(&mut self) -> Result<String> {
+            self.expect(b'"')?;
+            let mut out: Vec<u8> = Vec::new();
+            loop {
+                let Some(&b) = self.bytes.get(self.at) else { return Err(self.bad("an unterminated string")) };
+                self.at += 1;
+                match b {
+                    b'"' => return String::from_utf8(out).map_err(|_| self.bad("a string that is not UTF-8")),
+                    b'\\' => {
+                        let Some(&e) = self.bytes.get(self.at) else { return Err(self.bad("an unterminated string")) };
+                        self.at += 1;
+                        let c = match e {
+                            b'"' => '"',
+                            b'\\' => '\\',
+                            b'/' => '/',
+                            b'b' => '\u{8}',
+                            b'f' => '\u{c}',
+                            b'n' => '\n',
+                            b'r' => '\r',
+                            b't' => '\t',
+                            b'u' => {
+                                let hi = self.hex4()?;
+                                let code = if (0xD800..0xDC00).contains(&hi) && self.bytes.get(self.at..self.at + 2) == Some(b"\\u") {
+                                    self.at += 2;
+                                    let lo = self.hex4()?;
+                                    0x10000 + ((hi - 0xD800) << 10) + (lo.wrapping_sub(0xDC00) & 0x3FF)
+                                } else {
+                                    hi
+                                };
+                                char::from_u32(code).unwrap_or('\u{FFFD}')
+                            }
+                            _ => return Err(self.bad("a bad escape")),
+                        };
+                        let mut buf = [0u8; 4];
+                        out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+                    }
+                    b => out.push(b),
+                }
+            }
+        }
+    }
+}
 
 fn api() -> Result<&'static Api> {
     sys::api().map_err(Error::new)
@@ -4976,6 +5237,21 @@ impl Scene {
     pub fn diagnostics(&self) -> Vec<String> {
         let count = unsafe { (self.api.cadaclysm_diagnostic_count)(self.raw()) };
         (0..count).map(|i| unsafe { text((self.api.cadaclysm_diagnostic)(self.raw(), i)) }).collect()
+    }
+
+    /// [`Scene::diagnostics`] as the library's JSON,
+    /// `[{"level", "code", "message", "faces", "edges", "nodes"}]`: one entry per line, in order.
+    pub fn diagnostics_json(&self) -> String {
+        unsafe { text((self.api.cadaclysm_diagnostics_json)(self.raw())) }
+    }
+
+    /// [`Scene::diagnostics`] structured: one [`Diagnostic`] per line, in order, its `message`
+    /// the line unchanged. The readers write prose, so `level` ([`DiagnosticLevel::Info`] or
+    /// [`DiagnosticLevel::Warning`]) and `code` (`"assumed_unit"`, `"unread"`, `"dropped"`,
+    /// `"unbuilt"`, `"schema"`, `"assumed"` or `"note"`) are read off its words; `faces`, `edges`
+    /// and `nodes` are empty.
+    pub fn diagnostic_entries(&self) -> Result<Vec<Diagnostic>> {
+        Diagnostic::parse_json(&self.diagnostics_json())
     }
 
     /// What the reader built but the geometry stage could not finish: a face that

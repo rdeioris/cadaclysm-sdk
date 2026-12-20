@@ -1389,21 +1389,22 @@ func TestPumpWithNoWindowWaits(t *testing.T) {
 	}
 }
 
-// The loader binds 155 calls of cadaclysm_view.h 1.41 (all but 1.14's analysis calls,
-// 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.40's look_at pair): a 1.40
-// library (no compiled materials or samples) is refused before any call is bound, in Python's
-// words; 1.41 and later 1.x are taken.
-func TestTheLoaderNeedsViewABI141(t *testing.T) {
-	for _, ok := range []uint32{0x10029, 0x1002A} {
+// The loader binds 165 calls of cadaclysm_view.h 1.45 (all but 1.14's analysis calls,
+// 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.43's XR host frame): a 1.44
+// library (no show_fe_mesh) is refused before any call is bound, in Python's words; 1.45 and
+// later 1.x are taken.
+func TestTheLoaderNeedsViewABI145(t *testing.T) {
+	for _, ok := range []uint32{0x1002D, 0x1002E} {
 		if err := view.CheckABIForTest(ok, "lib"); err != nil {
 			t.Fatalf("%#x refused: %v", ok, err)
 		}
 	}
 	for version, want := range map[uint32]string{
-		0x10028: "lib: view ABI 1.40, this SDK needs 1.41 or a later 1.x",
-		0x10027: "lib: view ABI 1.39, this SDK needs 1.41 or a later 1.x",
-		0x1001C: "lib: view ABI 1.28, this SDK needs 1.41 or a later 1.x",
-		0x20029: "lib: view ABI 2.41, this SDK needs 1.41 or a later 1.x",
+		0x1002C: "lib: view ABI 1.44, this SDK needs 1.45 or a later 1.x",
+		0x1002B: "lib: view ABI 1.43, this SDK needs 1.45 or a later 1.x",
+		0x1002A: "lib: view ABI 1.42, this SDK needs 1.45 or a later 1.x",
+		0x1001C: "lib: view ABI 1.28, this SDK needs 1.45 or a later 1.x",
+		0x2002B: "lib: view ABI 2.43, this SDK needs 1.45 or a later 1.x",
 	} {
 		if got := message(view.CheckABIForTest(version, "lib")); got != want {
 			t.Fatalf("%#x: %s, want %s", version, got, want)
@@ -5065,4 +5066,318 @@ func TestSetMaterialAndSamples(t *testing.T) {
 	}
 	must0(t, v.SetSamples(0))
 	frame(t, v)
+}
+
+// ---- line widths (view ABI 1.42) ----
+
+// A lines item drawn 8 pt wide, back to 1 and the default; refusals in the view's words.
+func TestSetLineWidth(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	line := must(v.ShowLines([]float32{-1, 0, 0, 1, 0, 0}, nil))
+	must0(t, line.SetLineWidth(8))
+	frame(t, v)
+	must0(t, line.SetLineWidth(1))
+	must0(t, line.SetLineWidth(0))
+	if err := line.SetLineWidth(64.5); err == nil || !strings.Contains(err.Error(), "64.5 pt is past 64 pt") {
+		t.Fatalf("64.5 pt: %v", err)
+	}
+	if err := line.SetLineWidth(-1); err == nil || !strings.Contains(err.Error(), "not a finite width") {
+		t.Fatalf("-1 pt: %v", err)
+	}
+	mesh := must(v.ShowMesh(view.Mesh{Positions: []float32{-1, -1, 0, 1, -1, 0, 1, 1, 0}, Indices: []uint32{0, 1, 2}}))
+	if err := mesh.SetLineWidth(2); err == nil || !strings.Contains(err.Error(), "is not a lines or curves item") {
+		t.Fatalf("a mesh: %v", err)
+	}
+}
+
+// ---- every item taken away in one call (view ABI 1.44) ----
+
+// Clear takes a mesh and an overlay away in one call (an empty view clears too); the next mesh
+// shown, far from the first, is framed as a new view's first.
+func TestClear(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	square := []float32{-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0}
+	tris := []uint32{0, 1, 2, 0, 2, 3}
+	must(v.ShowMesh(view.Mesh{Positions: square, Indices: tris}))
+	must(v.ShowMesh(view.Mesh{Positions: square, Indices: tris}))
+	must0(t, v.Standard("top"))
+	frame(t, v)
+	if n := must(v.ItemCount()); n != 2 {
+		t.Fatalf("two items before Clear: %d", n)
+	}
+	must0(t, v.Clear())
+	if n := must(v.ItemCount()); n != 0 {
+		t.Fatalf("items after Clear: %d", n)
+	}
+	if items := must(v.Items()); len(items) != 0 {
+		t.Fatalf("items listed after Clear: %d", len(items))
+	}
+	must0(t, v.Clear())
+	far := make([]float32, len(square))
+	for i := range square {
+		far[i] = square[i]
+		if i%3 != 2 {
+			far[i] += 1000
+		}
+	}
+	must(v.ShowMesh(view.Mesh{Positions: far, Indices: tris}))
+	frame(t, v)
+	at, err := v.Project([3]float64{1000, 1000, 0}, 0)
+	if err != nil || at == nil || at[0] < 0 || at[0] >= 96 || at[1] < 0 || at[1] >= 96 {
+		t.Fatalf("the next item is not framed: %v %v", at, err)
+	}
+}
+
+// ---- a world point's pixel and a colour a vertex (view ABI 1.44) ----
+
+// A square in a colour a vertex draws those colours over its own; a pick at the pixel Project
+// answers for its centre hits it; a point behind the eye has no pixel; a viewport past the last,
+// a point not finite and a colour not finite are the library's refusals.
+func TestProjectAndVertexColours(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	must0(t, v.SetLayer(view.LayerGrid, false))
+	square := []float32{-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0}
+	tris := []uint32{0, 1, 2, 0, 2, 3}
+	mesh := must(v.ShowMesh(view.Mesh{Positions: square, Indices: tris, RGB: "blue",
+		Colours: []float32{1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0}}))
+	must0(t, v.Standard("top"))
+	must0(t, v.Frame())
+	at, err := v.Project([3]float64{0, 0, 0}, 0)
+	if err != nil || at == nil || at[0] < 0 || at[0] >= 96 || at[1] < 0 || at[1] >= 96 {
+		t.Fatalf("the centre's pixel: %v %v", at, err)
+	}
+	img := frame(t, v)
+	if c := img.RGBAAt(int(at[0]), int(at[1])); c.R < 128 || c.B > 100 {
+		t.Fatalf("the vertex colours, not blue: %v", c)
+	}
+	hit, err := v.Pick(uint32(at[0]), uint32(at[1]), 0)
+	if err != nil || hit.Item != mesh.ID() {
+		t.Fatalf("a pick at the projected pixel: %+v %v", hit, err)
+	}
+	look := must(v.Camera(0))
+	var behind [3]float64
+	for i := range behind {
+		behind[i] = 2*look.Eye[i] - look.Target[i]
+	}
+	if px, err := v.Project(behind, 0); err != nil || px != nil {
+		t.Fatalf("behind the eye: %v %v", px, err)
+	}
+	if _, err := v.Project([3]float64{0, 0, 0}, 3); err == nil || !strings.Contains(err.Error(), "no viewport 3") {
+		t.Fatalf("viewport 3: %v", err)
+	}
+	if _, err := v.Project([3]float64{math.NaN(), 0, 0}, 0); err == nil || !strings.Contains(err.Error(), "not finite") {
+		t.Fatalf("a NaN point: %v", err)
+	}
+	inf := float32(math.Inf(1))
+	if _, err := v.ShowMesh(view.Mesh{Positions: square, Indices: tris, Colours: []float32{inf, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0}}); err == nil ||
+		!strings.Contains(err.Error(), "not finite") {
+		t.Fatalf("an infinite colour: %v", err)
+	}
+	if _, err := v.ShowMesh(view.Mesh{Positions: square, Indices: tris, Colours: []float32{1, 0, 0}}); err == nil ||
+		!strings.Contains(err.Error(), "4 positions but 3 colour numbers") {
+		t.Fatalf("three colour numbers: %v", err)
+	}
+}
+
+// ---- finite-element meshes and colour scales (view ABI 1.45) ----
+
+// Two tetrahedra coloured by a value a node draw their outer faces and answer the values' own
+// range (or the given one); a colour scale over that range is an overlay; RampColour reads the
+// ramp's ends; both value arrays, an unknown kind or ramp and a short value array are refused
+// before C.
+func TestFeMeshAndColourScale(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	must0(t, v.SetLayer(view.LayerGrid, false))
+	nodes := []float32{0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1}
+	tets := []uint32{0, 1, 2, 3, 1, 2, 3, 4}
+	mesh := must(v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Values: []float32{0, 1, 2, 3, 4}, Edges: true}))
+	if mesh.Range != [2]float32{0, 4} {
+		t.Fatalf("the values' own range: %v", mesh.Range)
+	}
+	if n := must(v.ItemCount()); n != 1 {
+		t.Fatalf("one item: %d", n)
+	}
+	must0(t, v.Standard("iso"))
+	must0(t, v.Frame())
+	frame(t, v)
+	given := must(v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kinds: []string{"tet4", "tet4"},
+		ElementValues: []float32{1, 2}, Ramp: "cool_warm", Range: &[2]float32{-1, 5}}))
+	if given.Range != [2]float32{-1, 5} {
+		t.Fatalf("the given range: %v", given.Range)
+	}
+	scale := must(v.ShowColourScale(mesh.Range, view.AnchorTopRight, 4, 4, &view.ColourScaleOptions{Ramp: "viridis", Title: "Stress (MPa)"}))
+	if scale.Anchor() != view.AnchorTopRight {
+		t.Fatalf("the scale's anchor: %v", scale.Anchor())
+	}
+	frame(t, v)
+	must0(t, scale.Remove())
+	// Banded contours: eight flat bands, the scale in eight steps with a value at each step's end.
+	banded := must(v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Values: []float32{0, 1, 2, 3, 4}, Bands: 8}))
+	steps := must(v.ShowColourScale(banded.Range, view.AnchorTopLeft, 4, 4, &view.ColourScaleOptions{Bands: 8}))
+	frame(t, v)
+	must0(t, steps.Remove())
+	if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Values: []float32{0, 1, 2, 3, 4}, Bands: 257}); err == nil ||
+		!strings.Contains(err.Error(), "257 bands: 0 (smooth) to 256") {
+		t.Fatalf("257 bands: %v", err)
+	}
+	if rgb := must(view.RampColour(0, 0, 1, "rainbow")); rgb[2] < 0.9 || rgb[0] > 0.1 {
+		t.Fatalf("the rainbow's start is blue: %v", rgb)
+	}
+	if rgb := must(view.RampColour(1, 0, 1, "")); rgb[0] < 0.9 || rgb[2] > 0.1 {
+		t.Fatalf("the rainbow's end is red: %v", rgb)
+	}
+	if rgb := must(view.RampColour(float32(math.NaN()), 0, 1, "grey")); rgb != [3]float32{0.5, 0.5, 0.5} {
+		t.Fatalf("a NaN is grey: %v", rgb)
+	}
+	if _, err := view.RampColour(0, 1, 0, "grey"); err == nil {
+		t.Fatal("a reversed range was taken")
+	}
+	if _, err := view.RampColour(0, 0, 1, "plasma"); err == nil || !strings.Contains(err.Error(), "ramp \"plasma\"") {
+		t.Fatalf("an unknown ramp: %v", err)
+	}
+	if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Values: []float32{0, 1, 2, 3, 4},
+		ElementValues: []float32{1, 2}}); err == nil || !strings.Contains(err.Error(), "not both") {
+		t.Fatalf("both value arrays: %v", err)
+	}
+	if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "hex27"}); err == nil || !strings.Contains(err.Error(), "hex27") {
+		t.Fatalf("an unknown kind: %v", err)
+	}
+	// 1.45's quadratic kinds: a ten-node tet (corners, then a node on each edge) is taken; nine
+	// numbers are no whole one.
+	tet10 := append(append([]float32{}, nodes[:12]...), 0.5, 0, 0, 0.5, 0.5, 0, 0, 0.5, 0, 0, 0, 0.5, 0.5, 0, 0.5, 0, 0.5, 0.5)
+	must(v.ShowFeMesh(tet10, []uint32{0, 1, 2, 3, 4, 5, 6, 7, 8, 9}, &view.FeMeshOptions{Kind: "tet10", Edges: true}))
+	if _, err := v.ShowFeMesh(tet10, []uint32{0, 1, 2, 3, 4, 5, 6, 7, 8}, &view.FeMeshOptions{Kind: "tet10"}); err == nil ||
+		!strings.Contains(err.Error(), "9 node numbers are no whole tet10 elements of 10") {
+		t.Fatalf("nine numbers for tet10: %v", err)
+	}
+	if _, err := v.ShowFeMesh(nodes, tets[:7], &view.FeMeshOptions{Kind: "tet4"}); err == nil ||
+		!strings.Contains(err.Error(), "7 node numbers are no whole tet4 elements of 4") {
+		t.Fatalf("seven numbers for tet4: %v", err)
+	}
+	if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Values: []float32{1, 2}}); err == nil ||
+		!strings.Contains(err.Error(), "2 values for 5 nodes") {
+		t.Fatalf("two values for five nodes: %v", err)
+	}
+	if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Range: &[2]float32{1, 1}}); err == nil ||
+		!strings.Contains(err.Error(), "the smaller first") {
+		t.Fatalf("an empty range: %v", err)
+	}
+	displaced := []float32{0, 0, 0, 0.1, 0, 0, 0, 0.1, 0, 0, 0, 0.1, 0.1, 0.1, 0.1}
+	deformed := must(v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Values: []float32{0, 1, 2, 3, 4},
+		Displacements: displaced, DeformScale: 2}))
+	if deformed.Range != [2]float32{0, 4} {
+		t.Fatalf("a deformed mesh's range: %v", deformed.Range)
+	}
+	must(v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Displacements: displaced}))
+	frame(t, v)
+	if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Displacements: displaced[:6]}); err == nil ||
+		!strings.Contains(err.Error(), "6 displacement numbers for 5 nodes") {
+		t.Fatalf("two displacements for five nodes: %v", err)
+	}
+	for _, s := range []float32{-1, float32(math.Inf(1)), float32(math.NaN())} {
+		if _, err := v.ShowFeMesh(nodes, tets, &view.FeMeshOptions{Kind: "tet4", Displacements: displaced, DeformScale: s}); err == nil ||
+			!strings.Contains(err.Error(), "deform scale") {
+			t.Fatalf("deform scale %v: %v", s, err)
+		}
+	}
+}
+
+// A view cube and the axes are overlays hung from their anchors; the camera turns square into a
+// cube face named or numbered; an unknown name is refused before C and a face past the six by
+// the library.
+func TestViewCubeAndTrihedron(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	cube := must(v.ShowViewCube(view.AnchorTopRight, 0, 0, &view.OrientationOptions{Side: 64, Order: 3}))
+	if cube.Anchor() != view.AnchorTopRight {
+		t.Fatalf("the cube's anchor: %v", cube.Anchor())
+	}
+	axes := must(v.ShowTrihedron(view.AnchorBottomLeft, 8, 9, nil))
+	if axes.Anchor() != view.AnchorBottomLeft {
+		t.Fatalf("the axes' anchor: %v", axes.Anchor())
+	}
+	frame(t, v)
+	front := must(view.CubeFaceNamed("front"))
+	if front != view.CubeFront || view.CubeTop != 1 || view.CubeLeft != 6 {
+		t.Fatalf("the faces' numbers: front %d", front)
+	}
+	must0(t, v.AimCubeFace(front))
+	must0(t, v.AimCubeFace(view.CubeFace(1)))
+	if _, err := view.CubeFaceNamed("up"); err == nil || !strings.Contains(err.Error(), `face "up"`) {
+		t.Fatalf("an unknown name: %v", err)
+	}
+	if err := v.AimCubeFace(9); err == nil {
+		t.Fatalf("face 9 was taken")
+	}
+	if _, err := v.ShowViewCube(view.AnchorTopRight, 0, 0, &view.OrientationOptions{Side: 2000}); err == nil {
+		t.Fatalf("a side past 1024 was taken")
+	}
+	must0(t, cube.Remove())
+	must0(t, axes.Remove())
+}
+
+// A point's element and nearest node come back numbered as given, with the node where it is
+// drawn and the distance to the faces; a point not finite and a vectors item are refused by the
+// library.
+func TestFePick(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	mesh := must(v.ShowFeMesh([]float32{0, 0, 0, 1, 0, 0, 0, 1, 0}, []uint32{0, 1, 2}, &view.FeMeshOptions{Kind: "tri3"}))
+	hit := must(mesh.Pick([3]float32{0.9, 0.05, 0}))
+	if hit.Element != 0 || hit.Node != 1 || hit.NodePoint != [3]float32{1, 0, 0} || hit.Distance > 1e-5 || hit.Distance < -1e-5 {
+		t.Fatalf("the pick: %+v", hit)
+	}
+	if _, err := mesh.Pick([3]float32{0, float32(math.NaN()), 0}); err == nil || !strings.Contains(err.Error(), "not finite") {
+		t.Fatalf("a NaN point: %v", err)
+	}
+	arrows := must(v.ShowFeVectors([]float32{0, 0, 0}, []float32{1, 0, 0}, nil))
+	if _, err := arrows.Pick([3]float32{0, 0, 0}); err == nil || !strings.Contains(err.Error(), "not a finite-element mesh") {
+		t.Fatalf("a vectors item picked: %v", err)
+	}
+}
+
+// Arrows from points along vectors answer the magnitudes' own range (or the given one), in one
+// colour or by magnitude; vectors short of the points, a negative scale or an empty range are
+// refused before C, and vectors with no length by the library.
+func TestFeVectors(t *testing.T) {
+	v := offscreenWgpu(t)
+	defer v.Close()
+	must0(t, v.SetLayer(view.LayerGrid, false))
+	points := []float32{-0.5, 0, 0, 0.5, 0, 0}
+	arrows := must(v.ShowFeVectors(points, []float32{1, 0, 0, 0, 0, 0}, &view.FeVectorsOptions{Colour: "red"}))
+	if arrows.Range != [2]float32{0, 1} {
+		t.Fatalf("the magnitudes' own range: %v", arrows.Range)
+	}
+	must0(t, arrows.Frame())
+	frame(t, v)
+	given := must(v.ShowFeVectors(points, []float32{0, 0, 1, 2, 0, 0}, &view.FeVectorsOptions{Ramp: "viridis", Scale: 0.5,
+		Range: &[2]float32{0, 3}}))
+	if given.Range != [2]float32{0, 3} {
+		t.Fatalf("the given range: %v", given.Range)
+	}
+	frame(t, v)
+	if _, err := v.ShowFeVectors(points[:3], []float32{1, 0, 0, 0, 1, 0}, nil); err == nil ||
+		!strings.Contains(err.Error(), "2 vectors for 1 points") {
+		t.Fatalf("two vectors for one point: %v", err)
+	}
+	if _, err := v.ShowFeVectors(points[:3], []float32{1, 0, 0}, &view.FeVectorsOptions{Scale: -1}); err == nil ||
+		!strings.Contains(err.Error(), "scale -1") {
+		t.Fatalf("a negative scale: %v", err)
+	}
+	if _, err := v.ShowFeVectors(points[:3], []float32{1, 0, 0}, &view.FeVectorsOptions{Range: &[2]float32{1, 1}}); err == nil ||
+		!strings.Contains(err.Error(), "the smaller first") {
+		t.Fatalf("an empty range: %v", err)
+	}
+	if _, err := v.ShowFeVectors(points[:3], []float32{1, 0, 0}, &view.FeVectorsOptions{Ramp: "plasma"}); err == nil ||
+		!strings.Contains(err.Error(), "ramp \"plasma\"") {
+		t.Fatalf("an unknown ramp: %v", err)
+	}
+	if _, err := v.ShowFeVectors(points[:3], []float32{0, 0, 0}, nil); err == nil ||
+		!strings.Contains(err.Error(), "no vector has a length") {
+		t.Fatalf("no vector with a length: %v", err)
+	}
 }

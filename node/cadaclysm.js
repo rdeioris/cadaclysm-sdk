@@ -594,6 +594,8 @@ function _lib() {
     node_lod_error: f('float cadaclysm_node_lod_error(const CadaclysmScene *scene, uint32_t node, uint32_t level)'),
     diagnostic_count: f('uint32_t cadaclysm_diagnostic_count(const CadaclysmScene *scene)'),
     diagnostic: f('const char *cadaclysm_diagnostic(const CadaclysmScene *scene, uint32_t index)'),
+    // the diagnostics as structured JSON, borrowed from the scene (built on the first ask)
+    diagnostics_json: f('const char *cadaclysm_diagnostics_json(const CadaclysmScene *scene)'),
     geometry_diagnostic_count: f('uint32_t cadaclysm_geometry_diagnostic_count(const CadaclysmScene *scene)'),
     geometry_diagnostic: f('const char *cadaclysm_geometry_diagnostic(const CadaclysmScene *scene, uint32_t index)'),
     node_edges: f('CadaclysmPolylines cadaclysm_node_edges(const CadaclysmScene *scene, uint32_t node)'),
@@ -2760,6 +2762,17 @@ class Scene {
     const l = _lib(); const h = this._handle; const out = [];
     for (let i = 0, n = l.diagnostic_count(h); i < n; i++) out.push(_text(l.diagnostic(h, i)));
     return out;
+  }
+  /**
+   * `diagnostics()` structured: one `{ level, code, message, faces, edges, nodes }` per line, in
+   * order, `message` the line unchanged. The readers write prose, so `level` (`'info'` or
+   * `'warning'`) and `code` (`'assumed_unit'`, `'unread'`, `'dropped'`, `'unbuilt'`, `'schema'`,
+   * `'assumed'` or `'note'`) are read off its words; `faces`, `edges` and `nodes` are empty.
+   */
+  diagnosticEntries() {
+    const text = _lib().diagnostics_json(this._handle);
+    if (text == null) throw new CadaclysmError('diagnostics_json: null scene');
+    return JSON.parse(_text(text));
   }
   geometryDiagnostics() {
     const l = _lib(); const h = this._handle; const out = [];

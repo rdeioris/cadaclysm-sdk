@@ -91,4 +91,4 @@ title = "Open a CAD file"
 file_mode = 0
 access = 2
 use_native_dialog = true
-filters = PackedStringArray("*.step, *.stp, *.p21, *.iges, *.igs, *.ifc, *.3dm, *.sat, *.sab, *.brep, *.scad, *.zip ; CAD files")
+filters = PackedStringArray("*.step, *.stp, *.p21, *.iges, *.igs, *.ifc, *.3dm, *.sat, *.sab, *.x_t, *.x_b, *.xmt_txt, *.xmt_bin, *.brep, *.scad, *.zip ; CAD files")

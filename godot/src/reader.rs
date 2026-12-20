@@ -728,6 +728,8 @@ pub struct CadaclysmScene {
     surface_matrix: PhantomVar<Transform3D>,
     #[var(get = get_diagnostics, no_set)]
     diagnostics: PhantomVar<PackedStringArray>,
+    #[var(get = get_diagnostic_entries, no_set)]
+    diagnostic_entries: PhantomVar<Array<Gd<crate::blacksmith::CadaclysmDiagnostic>>>,
     #[var(get = get_source_name, no_set)]
     source_name: PhantomVar<GString>,
     #[var(get = get_node_count, no_set)]
@@ -780,6 +782,7 @@ impl CadaclysmScene {
             bounds: PhantomVar::default(),
             surface_matrix: PhantomVar::default(),
             diagnostics: PhantomVar::default(),
+            diagnostic_entries: PhantomVar::default(),
             source_name: PhantomVar::default(),
             node_count: PhantomVar::default(),
             nodes: PhantomVar::default(),
@@ -810,7 +813,7 @@ impl CadaclysmScene {
 
 #[godot_api]
 impl CadaclysmScene {
-    /// Open a CAD file: STEP, IGES, IFC, Rhino 3dm, ACIS SAT, OCCT BREP, OpenSCAD, or a
+    /// Open a CAD file: STEP, IGES, IFC, Rhino 3dm, ACIS SAT, Parasolid, OCCT BREP, OpenSCAD, or a
     /// `.zip`, `.stpZ` or `.gz` (`part.step.gz`) holding one, read Y up in metres (Godot's own space). `res://` and
     /// `user://` paths work, in the editor and in an exported game alike.
     ///
@@ -946,6 +949,18 @@ impl CadaclysmScene {
     #[func]
     fn get_diagnostics(&self) -> PackedStringArray {
         with_scene(&self.shared, |s| strings(s.diagnostics())).unwrap_or_default()
+    }
+
+    /// `diagnostics` structured: one `CadaclysmDiagnostic` per line, in order, its `message`
+    /// the line unchanged. The readers write prose, so `level` (`"info"` or `"warning"`) and
+    /// `code` (`"assumed_unit"`, `"unread"`, `"dropped"`, `"unbuilt"`, `"schema"`,
+    /// `"assumed"` or `"note"`) are read off its words; `faces`, `edges` and `nodes` are empty.
+    #[func]
+    fn get_diagnostic_entries(&self) -> Array<Gd<crate::blacksmith::CadaclysmDiagnostic>> {
+        with_scene(&self.shared, |s| ok(s.diagnostic_entries()))
+            .flatten()
+            .map(crate::blacksmith::CadaclysmDiagnostic::list)
+            .unwrap_or_default()
     }
 
     /// The member a `.zip` was opened from; `""` otherwise.

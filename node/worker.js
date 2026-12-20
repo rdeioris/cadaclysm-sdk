@@ -53,7 +53,7 @@ function get(module) {
     if (p.failed) {
       if ('result' in m) { try { p.onOrphan?.(m.result); } catch (_) { /* the reason below matters more */ } }
       p.reject(p.failed);
-    } else if ('error' in m) p.reject(Object.assign(new Error(m.error), { workerErrorName: m.name }));
+    } else if ('error' in m) p.reject(Object.assign(new Error(m.error), { workerErrorName: m.name, cancelled: m.cancelled === true }));
     else p.resolve(m.result);
   });
   // Both handlers only drop *this* entry: after an 'error' has already
@@ -225,12 +225,19 @@ if (!isMainThread) {
 
   parentPort.on('message', (m) => {
     const progress = (phase, done, total) => parentPort.postMessage({ id: m.id, progress: [String(phase), Number(done), Number(total)] });
+    // `cancel`: the address of a kernel cancel token the caller's thread made and triggers on
+    // abort -- armed here, on the thread making the call, around it
+    const l = m.cancel != null ? mod._lib() : null;
+    if (l) l.cancel_arm(m.cancel);
     try {
       const result = ops[m.op](m, m.withProgress ? progress : null);
       const transfer = result && typeof result === 'object' ? buffersOf(result).filter((b) => b.byteLength) : [];
       parentPort.postMessage({ id: m.id, result }, transfer);
     } catch (e) {
-      parentPort.postMessage({ id: m.id, error: e.message || e.name, name: e.name });
+      const cancelled = l != null && Boolean(l.last_error_cancelled());
+      parentPort.postMessage({ id: m.id, error: e.message || e.name, name: e.name, cancelled });
+    } finally {
+      if (l) l.cancel_disarm();
     }
   });
 }

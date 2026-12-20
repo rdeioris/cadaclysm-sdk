@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <optional>
 #include <string>
 #include <type_traits>
 #include <utility>
@@ -74,11 +75,20 @@ enum class Origin { reader, kernel, view };
 // A failed call: the library's own message (cadaclysm_last_error or
 // cadaclysm_blacksmith_last_error), or the wrapper's where it refused first. `ids` is
 // what a refusal from a Sketch names -- the constraints a new one clashes with, the
-// entities still holding a point -- and empty everywhere else.
+// entities still holding a point -- and empty everywhere else. `span` is the place in the text
+// an Expression refusal is about, as character (Unicode scalar, not byte) indices
+// [first, second) -- the token or name, first == second at the end of the text -- and nullopt
+// for one about no one place (`division by zero`) and for every other refusal.
+// `cancelled` is true for a kernel call a blacksmith::Cancel stopped (its message then reads
+// `cancelled`, or `cancelled: <where>`); test it with `is_cancelled()`.
 struct Error {
     std::string message;
     Origin origin = Origin::reader;
     std::vector<std::uint32_t> ids{};
+    std::optional<std::pair<std::uint32_t, std::uint32_t>> span{};
+    bool cancelled = false;
+
+    bool is_cancelled() const { return cancelled; }
 };
 
 namespace detail {

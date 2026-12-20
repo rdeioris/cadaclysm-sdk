@@ -1,7 +1,8 @@
 // NurbsCurve, Curvature and to_nurbs() on the curve values -- at parity with the Python
 // reference's NurbsCurve tests in test_cadaclysm_blacksmith.py: what a curve reads back, the
 // builders and edits, joined, tween, the edge/face/plane verbs, every refusal's prefix, the
-// maps and values, and a curve outliving what it came from. The kernel's own correctness is
+// maps and values, split/extend_kind/extend_to/trim_by/extend_on_face, and a curve outliving
+// what it came from. The kernel's own correctness is
 // the kernel's tests' job. Needs the kernel library and a license; the exit code is the verdict.
 //
 //     cadaclysm_nurbs_curve_test [cadaclysm.lic]
@@ -208,7 +209,7 @@ static Result<void> tweens() {
     check(plain.size() == 3, "three plain tweens");
     ends_blended(a, b, plain, 1e-12, "plain");
     check(distance(must(plain[1].control_points(), "plain controls")[1], Vec3{3.5, 3, 2.5}) < 1e-12, "the middle plain tween's second control point");
-    std::vector<NurbsCurve> matching = must(a.tween(b, 2), "matching");
+    std::vector<NurbsCurve> matching = must(a.tween(b, 2, "matching"), "matching");
     check(matching.size() == 2, "two matching tweens");
     ends_blended(a, b, matching, 1e-12, "matching");
     std::vector<NurbsCurve> sampled = must(a.tween(b, 4, "sampling", 20u), "sampling");
@@ -221,7 +222,7 @@ static Result<void> tweens() {
     check(must(a.tween(b, 3, "rigid", 20u), "rigid").size() == 3, "three rigid tweens");
     NurbsCurve q = must(NurbsCurve::make({{0, 1, 5}, {5, 4, 5}, {10, 1, 5}}, 2), "quadratic");
     refused(a.tween(q, 2, "plain"), "nurbs_curve_tween: ", "compatible", "plain on a quadratic");
-    std::vector<NurbsCurve> mixed = must(a.tween(q, 2), "mixed");
+    std::vector<NurbsCurve> mixed = must(a.tween(q, 2, "matching"), "mixed");
     check(mixed[0].degree() == 3, "matching makes a cubic of the pair");
     ends_blended(a, q, mixed, 1e-12, "mixed");
     refused(a.tween(b, 0), "nurbs_curve_tween: ", "", "count 0");
@@ -230,6 +231,19 @@ static Result<void> tweens() {
     refused(a.tween(b, 2, "matching", 10u), "nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not matching", "", "matching with samples");
     refused(a.tween(b, 2, "loft"), "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'", "", "an unknown method");
     refused(a.tween(b, 2, "sampling", 1u), "nurbs_curve_tween: sampling needs at least", "", "one sample");
+    refused(a.tween(b, 2, "rigid", 2u), "nurbs_curve_tween: rigid needs at least 3 samples", "", "rigid, two samples");
+    // The default is rigid at 64 samples: an open pair of two degrees tweens, each starting
+    // where the starts blend; on a closed pair it is rigid's, not matching's.
+    std::vector<NurbsCurve> open = must(a.tween(q, 3), "default, open");
+    check(open.size() == 3, "three default tweens of an open pair");
+    for (std::size_t i = 0; i < open.size(); ++i) {
+        double f = static_cast<double>(i + 1) / 4.0;
+        Vec3 a0 = must(a.point(must(a.domain(), "a domain").first), "a start");
+        Vec3 q0 = must(q.point(must(q.domain(), "q domain").first), "q start");
+        Vec3 t0 = must(open[i].point(must(open[i].domain(), "tween domain").first), "tween start");
+        check(distance(t0, Vec3{a0[0] + f * (q0[0] - a0[0]), a0[1] + f * (q0[1] - a0[1]), a0[2] + f * (q0[2] - a0[2])}) < 1e-9,
+              "default tween " + std::to_string(i) + " starts where the starts blend");
+    }
     // Two circles: the tweens are closed circles.
     NurbsCurve small = whole_circle(2), big = whole_circle(4, 6);
     const std::pair<const char*, std::optional<std::uint32_t>> methods[] = {{"matching", std::nullopt}};
@@ -245,6 +259,20 @@ static Result<void> tweens() {
                 check(std::fabs(std::hypot(p[0], p[1]) - (2 + 2 * f)) < 1e-12 && std::fabs(p[2] - 6 * f) < 1e-12,
                       "tween " + std::to_string(i) + " point " + std::to_string(k) + " is on its circle");
             }
+        }
+    }
+    std::vector<NurbsCurve> by_default = must(small.tween(big, 3), "default rings");
+    std::vector<NurbsCurve> rigid = must(small.tween(big, 3, "rigid", 64u), "rigid rings");
+    std::vector<NurbsCurve> exact = must(small.tween(big, 3, "matching"), "matching rings");
+    for (std::size_t i = 0; i < by_default.size(); ++i) {
+        check(by_default[i].is_closed(), "default ring " + std::to_string(i) + " is closed");
+        check(must(by_default[i].control_points(), "default controls").size() != must(exact[i].control_points(), "matching controls").size(),
+              "the default ring is not matching's");
+        std::pair<double, double> dom = must(by_default[i].domain(), "default domain");
+        for (int k = 0; k < 24; ++k) {
+            double u = dom.first + (dom.second - dom.first) * k / 24;
+            check(distance(must(by_default[i].point(u), "default point"), must(rigid[i].point(u), "rigid point")) < 1e-12,
+                  "default ring " + std::to_string(i) + " is rigid's at 64 samples");
         }
     }
     return {};
@@ -484,6 +512,121 @@ static Result<void> recognize_and_reduce_degree() {
     return {};
 }
 
+// Surface degree reduction and setting a curve's end: the figures
+// test_nurbs_surface_reduce_degree_and_curve_end_condition pins.
+static Result<void> surface_reduce_degree_and_curve_end_condition() {
+    const std::vector<Vec3> net = {{0, 0, 0}, {0, 1, 0}, {1, 0, 1}, {1, 1, 1}, {2, 0, 0}, {2, 1, 0}};
+    CADACLYSM_TRY(s, bs::NurbsSurface::make(net, {3, 2}, 2, 1));
+    CADACLYSM_TRY(e, s.elevate(bs::SurfaceDirection::u));
+    CADACLYSM_TRY(r, e.reduce_degree(bs::SurfaceDirection::u, 2, 1e-9));
+    check(must(r.degree_u(), "degree_u") == 2 && must(r.degree_v(), "degree_v") == 1, "the elevated surface lowers back to (2, 1)");
+    check(r.fit_error() && *r.fit_error() < 1e-9, "the lowered surface's fit_error is below 1e-9");
+    check(distance(must(r.point_at(0.3, 0.6), "point_at"), must(s.point_at(0.3, 0.6), "point_at")) < 1e-9,
+          "the lowered surface is the original at (0.3, 0.6)");
+    CADACLYSM_TRY(flat, s.reduce_degree(bs::SurfaceDirection::u, 1, 0.05));
+    std::pair<std::uint32_t, std::uint32_t> fc = must(flat.counts(), "counts");
+    check(must(flat.degree_u(), "degree_u") == 1 && fc.first > 2 && fc.second == 2, "the quadratic flattens to degree 1 with more rows");
+    check(flat.fit_error() && *flat.fit_error() <= 0.05, "the flattened surface is within 0.05");
+    refused(e.reduce_degree(bs::SurfaceDirection::u, 3, 1e-9), "nurbs_surface_reduce_degree: ", "", "reduce_degree to the same degree");
+    CADACLYSM_TRY(weighted, bs::NurbsSurface::make(net, {3, 2}, 2, 1, std::vector<double>{1, 1, 2, 2, 1, 1}));
+    refused(weighted.reduce_degree(bs::SurfaceDirection::u, 1, 0.1), "nurbs_surface_reduce_degree: ", "rational", "reduce_degree of a rational surface");
+
+    CADACLYSM_TRY(cubic, NurbsCurve::make({{0, 0, 0}, {1, 1, 0}, {2, 1, 0}, {3, 0, 0}}, 3));
+    std::vector<Vec3> before = must(cubic.control_points(), "control_points");
+    CADACLYSM_TRY(p, cubic.set_end_condition(true, Vec3{0, -1, 0}));
+    std::vector<Vec3> moved = must(p.control_points(), "control_points");
+    check(moved.size() == 4 && distance(end_of(p, false), Vec3{0, -1, 0}) < 1e-12, "the start moves to (0, -1, 0)");
+    for (std::size_t i = 1; i < 4; ++i) check(distance(moved[i], before[i]) < 1e-12, "control point " + std::to_string(i) + " stays");
+    CADACLYSM_TRY(c, cubic.set_end_condition(false, Vec3{3, 0, 1}, Vec3{0, 0, 1}, Vec3{0, 1, 0}));
+    check(must(c.control_points(), "control_points").size() == 6, "the end with curvature has 6 control points");
+    check(distance(end_of(c, true), Vec3{3, 0, 1}) < 1e-12 && distance(end_of(c, false), Vec3{0, 0, 0}) < 1e-12,
+          "the end moves to (3, 0, 1), the start stays");
+    double hi = must(c.domain(), "domain").second;
+    check(within(must(c.curvature(hi), "curvature").kappa, 1.0, 1e-9), "the end's curvature is 1");
+    CADACLYSM_TRY(line, NurbsCurve::make({{0, 0, 0}, {1, 0, 0}}, 1));
+    refused(line.set_end_condition(true, Vec3{0, 0, 0}, Vec3{1, 0, 0}, Vec3{0, 1, 0}), "nurbs_curve_set_end_condition: ", "",
+            "a curvature on a degree-1 curve");
+    refused(cubic.set_end_condition(true, Vec3{0, 0, 0}, std::nullopt, Vec3{0, 1, 0}), "nurbs_curve_set_end_condition: a curvature needs a tangent",
+            "", "a curvature without a tangent");
+    return {};
+}
+
+// Split, extend by kind, extend to and trim by objects, extend on a face: the closed forms
+// test_curves_split_extend_and_trim_against_objects pins.
+static Result<void> split_extend_and_trim_against_objects() {
+    // Split: the pieces join back exactly and sum to the length.
+    CADACLYSM_TRY(c, NurbsCurve::make({{0, 0, 0}, {1, 2, 0.5}, {3, -1, 1}, {4, 1, 0}, {6, 0.5, -1}}, 3));
+    CADACLYSM_TRY(pieces, c.split({0.6, 0.15, 0.4}));
+    check(pieces.size() == 4 && must(pieces[1].domain(), "domain") == std::make_pair(0.15, 0.4), "split: the second piece is over 0.15..0.4");
+    double sum = 0.0;
+    for (const NurbsCurve& p : pieces) sum += must(p.length(), "length").length;
+    check(within(sum, must(c.length(), "length").length, 1e-9), "split: the pieces sum to the length");
+    refused(c.split({2.0}), "nurbs_curve_split: parameter 2", "", "split outside the domain");
+    // A quarter of the circle of radius 5: a line on from (0, 5) along (-1, 0), the circle on
+    // itself (G2), and an arc of radius 2 at the start about (3, 0) to (1, 0) after a half turn.
+    NurbsCurve arc = quarter_circle(5.0);
+    CADACLYSM_TRY(line, arc.extend_kind(bs::ExtendKind::line, 3));
+    check(distance(end_of(line, true), Vec3{-3, 5, 0}) < 1e-9 && line.joint() && line.joint()->level >= 1,
+          "extend_kind line: on to (-3, 5, 0), at least G1");
+    check(!arc.joint().has_value() && !line.reached().has_value(), "joint() only on an extension, reached() only from extend_to");
+    CADACLYSM_TRY(more, arc.extend_kind(bs::ExtendKind::arc, 5 * PI / 2));
+    check(distance(end_of(more, true), Vec3{-5, 0, 0}) < 1e-9 && more.joint() && more.joint()->level == 2,
+          "extend_kind arc: the circle on itself to (-5, 0, 0), G2");
+    CADACLYSM_TRY(start, arc.extend_kind(bs::ExtendKind::arc, 2 * PI, true, 2.0));
+    check(distance(end_of(start, false), Vec3{1, 0, 0}) < 1e-9, "extend_kind arc of radius 2 at the start: to (1, 0, 0)");
+    CADACLYSM_TRY(to_t, arc.extend_kind_to_parameter(bs::ExtendKind::line, 1.5));
+    check(within(must(to_t.domain(), "domain").second, 1.5, 1e-12), "extend_kind_to_parameter: the domain ends at 1.5");
+    NurbsCurve copy = more;
+    check(copy.joint() && copy.joint()->level == 2, "a copy keeps the joint");
+    CADACLYSM_TRY(straight, NurbsCurve::make({{0, 0, 0}, {1, 0, 0}}, 1));
+    refused(straight.extend_kind(bs::ExtendKind::arc, 1, false, 1.0), "nurbs_curve_extended_kind: ", "the end is straight", "an arc at a straight end");
+    // Extended to the nearest of a box and a sphere: the sphere at x = -7.
+    CADACLYSM_TRY(ray, NurbsCurve::make({{-20, 0, 0}, {-15, 0, 0}}, 1));
+    CADACLYSM_TRY(cube, bs::Solid::cuboid(10, 10, 10));
+    CADACLYSM_TRY(ball, bs::Solid::sphere(7));
+    CADACLYSM_TRY(hit, ray.extend_to({cube, ball}, 50, bs::ExtendKind::line, false, std::nullopt, 1e-7));
+    check(distance(end_of(hit, true), Vec3{-7, 0, 0}) < 1e-6, "extend_to: the sphere at (-7, 0, 0)");
+    check(hit.reached() && hit.reached()->kind == bs::CutterKind::solid && hit.reached()->index == 1 && within(hit.reached()->length, 8, 1e-6),
+          "extend_to: reached solid 1, 8 on");
+    check(hit.joint().has_value(), "extend_to: the joint is set");
+    CADACLYSM_TRY(sheet, bs::NurbsSurface::make({{-12, -5, -5}, {-12, -5, 5}, {-12, 5, -5}, {-12, 5, 5}}, {2, 2}, 1, 1));
+    CADACLYSM_TRY(hit2, ray.extend_to({sheet, bs::CurveCutter(ball, 0)}, 50));
+    check(hit2.reached() && hit2.reached()->kind == bs::CutterKind::surface && distance(end_of(hit2, true), Vec3{-12, 0, 0}) < 1e-6,
+          "extend_to: the sheet at x = -12 first");
+    refused(ray.extend_to({ball}, 5), "nurbs_curve_extended_to: ", "none of solid 0 is met within 5 of the end", "extend_to: nothing in reach");
+    // Trimmed by the sphere: three pieces summing to 40; the one inside picked; the rest.
+    CADACLYSM_TRY(through, NurbsCurve::make({{-20, 0, 0}, {20, 0, 0}}, 1));
+    CADACLYSM_TRY(parts, through.trim_by({ball}, {}, {}, true, 1e-7));
+    double total = 0.0;
+    for (const NurbsCurve& p : parts) total += must(p.length(), "length").length;
+    check(parts.size() == 3 && within(total, 40, 1e-9), "trim_by: three pieces summing to 40");
+    CADACLYSM_TRY(inside, through.trim_by({ball}, {}, {Vec3{0, 3, 0}}));
+    check(inside.size() == 1 && within(must(inside[0].length(), "length").length, 14, 1e-6), "trim_by: the picked piece inside is 14 long");
+    CADACLYSM_TRY(rest, through.trim_by({ball}, {1}, {}, false));
+    check(rest.size() == 2, "trim_by: piece 1 dropped leaves two");
+    // A helix stretch on a cylinder's wall carried on along it stays at the radius.
+    CADACLYSM_TRY(can, bs::Solid::cylinder(3, 10));
+    std::uint32_t wall = 0;
+    for (std::uint32_t f = 0; f < can.face_count(); ++f) {
+        if (must(can.face_kind(f), "face_kind") == "cylinder") wall = f;
+    }
+    CADACLYSM_TRY(uv, NurbsCurve::make({{0, 2, 0}, {1, 4, 0}}, 1));
+    CADACLYSM_TRY(helix, uv.push_up(can, wall, 1e-8));
+    CADACLYSM_TRY(on, helix.extend_on_face(can, wall, 5, bs::ExtendKind::line, false, std::nullopt, 1e-6));
+    std::pair<double, double> d = must(on.domain(), "domain");
+    bool at_radius = true;
+    for (int i = 0; i <= 50; ++i) {
+        Vec3 p = must(on.point(d.first + (d.second - d.first) * i / 50.0), "point");
+        at_radius = at_radius && within(std::hypot(p[0], p[1]), 3, 1e-5);
+    }
+    check(at_radius, "extend_on_face: the extension stays at radius 3");
+    check(within(must(on.length(), "length").length - must(helix.length(), "length").length, 5, 1e-4), "extend_on_face: 5 longer");
+    check(on.fit_error() && *on.fit_error() < 1e-5 && on.joint().has_value(), "extend_on_face: fit_error and joint set");
+    CADACLYSM_TRY(off, NurbsCurve::make({{5, 0, 1}, {5, 0, 3}}, 1));
+    refused(off.extend_on_face(can, wall, 1), "nurbs_curve_extended_on_face: ", "not on the surface", "extend_on_face off the surface");
+    return {};
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         Result<void> loaded = bs::license(argv[1]);
@@ -508,6 +651,8 @@ int main(int argc, char** argv) {
         {"traced_roof_faired", traced_roof_faired},
         {"edge_continuity", edge_continuity},
         {"recognize_and_reduce_degree", recognize_and_reduce_degree},
+        {"surface_reduce_degree_and_curve_end_condition", surface_reduce_degree_and_curve_end_condition},
+        {"split_extend_and_trim_against_objects", split_extend_and_trim_against_objects},
     };
     for (const Test& t : tests) {
         int before = failures;

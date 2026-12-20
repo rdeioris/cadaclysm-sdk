@@ -34,6 +34,15 @@ export declare const Convention: {
 export type ValueKind = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 /** What a file declares about its own precision: `absolute`, in the file's own unit, and `angular`, radians -- null where it said nothing. */
 export interface Tolerances { readonly absolute: number | null; readonly angular: number | null }
+/** One of `Scene.diagnosticEntries()`: a reader diagnostic line, structured. */
+export interface DiagnosticEntry {
+  level: 'info' | 'warning' | 'error';
+  code: string;
+  message: string;
+  faces: number[];
+  edges: number[];
+  nodes: string[];
+}
 export declare const ValueKind: { readonly NONE: 0; readonly TEXT: 1; readonly INTEGER: 2; readonly REAL: 3; readonly BOOLEAN: 4; readonly LIST: 5; readonly REFERENCE: 6 };
 
 /** front back left right top bottom iso, `[azimuth, elevation]` radians each. */
@@ -722,6 +731,8 @@ export class Scene {
   readonly sourceName: string | null;
   readonly metresPerUnit: number; readonly tolerances: Tolerances; readonly bounds: Bounds; readonly bounds64: Bounds64; readonly surfaceMatrix: Float32Array;
   diagnostics(): string[]; geometryDiagnostics(): string[];
+  /** `diagnostics()` structured: one entry per line, in order, `message` the line unchanged; `level` and `code` read off its words. */
+  diagnosticEntries(): DiagnosticEntry[];
   readonly nodeCount: number;
   node(index: number): Node; nodes(): Node[]; roots(): Node[];
   /** How many images the scene's materials name; 0 for every format but glTF. */

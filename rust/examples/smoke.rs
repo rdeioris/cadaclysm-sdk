@@ -804,6 +804,7 @@ fn kernel(license: Option<&str>) -> Result<(), String> {
     )?;
 
     rhino3dm_checks()?;
+    from_node_look()?;
     // The OCCT .brep writer, and its reader.
     let brep = std::env::temp_dir().join("cadaclysm-smoke-rust.brep");
     rounded.brep(&brep).map_err(e)?;
@@ -2384,6 +2385,40 @@ fn save_checks(scene: &Scene) -> Result<(), String> {
     drop(saved);
     let _ = std::fs::remove_file(&rhino);
     Ok(())
+}
+
+/// A named, coloured plate written to STEP and read back: `Solid::from_node` carries the
+/// node's name and colour, placed or not, and an assembly placement defaults to the name.
+fn from_node_look() -> Result<(), String> {
+    let e = |e: cadaclysm_sdk::Error| format!("from_node look: {e}");
+    let plate = Solid::cuboid(40.0, 20.0, 6.0).map_err(e)?.named("bracket").map_err(e)?.coloured([0.75, 0.125, 0.25], None).map_err(e)?;
+    let path = std::env::temp_dir().join(format!("cadaclysm-smoke-rust-bracket-{}.stp", std::process::id()));
+    plate.step(&path, None, Unit::Millimetre).map_err(e)?;
+    let result = (|| -> Result<(), String> {
+        let scene = cadaclysm_sdk::open(&path).map_err(e)?;
+        let node = scene.placements().into_iter().map(|p| p.geometry()).find(|n| n.brep().is_some()).ok_or("from_node look: no body")?;
+        let colour = node.colour().ok_or("from_node look: the node has no colour")?;
+        check(node.name() == "bracket", &format!("from_node look: the node is named {:?}", node.name()))?;
+        let mut part = None;
+        for placed in [true, false] {
+            let solid = Solid::from_node(&node, placed).map_err(e)?;
+            check(solid.name().as_deref() == Some("bracket"), &format!("from_node look: the solid is named {:?}", solid.name()))?;
+            let got = solid.colour().map_err(e)?.ok_or("from_node look: the solid has no colour")?;
+            check(
+                (0..3).all(|i| (got[i] - f64::from(colour[i])).abs() <= 1e-6),
+                &format!("from_node look: the solid is coloured {got:?}, the node {colour:?}"),
+            )?;
+            part = Some(solid);
+        }
+        // An assembly of it names the product after the file's part, not "part".
+        let rig = Assembly::new("rig").map_err(e)?;
+        let name = rig.place_solid(&part.ok_or("from_node look: no part")?, &Frame::xy([0.0; 3]), None).map_err(e)?;
+        check(name == "bracket", &format!("from_node look: the placement is named {name:?}"))?;
+        println!("from_node look: named and coloured as the file's node");
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&path);
+    result
 }
 
 /// A box as a Rhino .3dm, bytes and file, read back through the reader -- the file with

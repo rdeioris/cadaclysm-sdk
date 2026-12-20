@@ -135,6 +135,32 @@ func test_colour_attributes_and_their_text():
 	eq(total, 14)
 	scene.close()
 
+func test_a_transmit_file_opens_with_its_name_and_colour():
+	var path := fixture("crates/cadaclysm-parasolid/tests/fixtures/made/named-box.x_b")
+	if path == "":
+		return
+	var scene := CadaclysmScene.open(path)
+	ok(scene != null, Cadaclysm.last_error())
+	if scene == null:
+		return
+	var drawn := []
+	for n in scene.nodes:
+		if n.can_mesh:
+			drawn.append(n)
+	eq(drawn.size(), 1)
+	var node: CadaclysmNode = drawn[0]
+	eq(node.name, "Träger")
+	var c = node.colour
+	ok(c is Color, "the box is painted")
+	if c is Color:
+		near(c.r, 0.2, 1e-6)
+		near(c.g, 0.4, 1e-6)
+		near(c.b, 0.6, 1e-6)
+		near(c.a, 1.0, 1e-6)
+	var m: CadaclysmMesh = node.mesh
+	ok(m.triangle_count > 0)
+	scene.close()
+
 func test_edges_segments_and_copies():
 	var scene := native()
 	if scene == null:

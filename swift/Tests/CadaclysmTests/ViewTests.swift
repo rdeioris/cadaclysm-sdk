@@ -634,6 +634,18 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(MemoryLayout<CadaclysmViewSnap>.offset(of: \CadaclysmViewSnap.guide_count), 128)
         XCTAssertEqual(MemoryLayout<CadaclysmViewSnap>.offset(of: \CadaclysmViewSnap.guides), 136)
         XCTAssertEqual(MemoryLayout<CadaclysmViewEventSnap>.size, 88)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewFeMesh>.size, 88)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewFeMesh>.offset(of: \CadaclysmViewFeMesh.range), 64)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewFeMesh>.offset(of: \CadaclysmViewFeMesh.displacements), 72)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewFeMesh>.offset(of: \CadaclysmViewFeMesh.deform_scale), 80)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewFeMesh>.offset(of: \CadaclysmViewFeMesh.bands), 84)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewColourScale>.size, 64)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewColourScale>.offset(of: \CadaclysmViewColourScale.bands), 56)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewOrientation>.size, 24)
+        XCTAssertEqual(MemoryLayout<CadaclysmViewOrientation>.offset(of: \CadaclysmViewOrientation.order), 20)
+        XCTAssertEqual(CubeFace.allCases.map { Int($0.rawValue) },
+                       [CADACLYSM_VIEW_CUBE_TOP, CADACLYSM_VIEW_CUBE_BOTTOM, CADACLYSM_VIEW_CUBE_FRONT,
+                        CADACLYSM_VIEW_CUBE_BACK, CADACLYSM_VIEW_CUBE_RIGHT, CADACLYSM_VIEW_CUBE_LEFT].map { Int($0) })
         XCTAssertEqual(SnapKind.allCases.map(\.rawValue),
                        [CADACLYSM_VIEW_SNAP_VERTEX, CADACLYSM_VIEW_SNAP_MIDPOINT, CADACLYSM_VIEW_SNAP_CENTRE,
                         CADACLYSM_VIEW_SNAP_QUADRANT, CADACLYSM_VIEW_SNAP_EDGE, CADACLYSM_VIEW_SNAP_FACE,
@@ -1421,19 +1433,21 @@ final class ViewTests: XCTestCase {
         XCTAssertEqual(try greens(), 0, "nil: the view's colour again")
     }
 
-    /// The loader binds 155 calls of cadaclysm_view.h 1.41 (all but 1.14's analysis calls,
-    /// 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.40's look_at pair): a 1.40
-    /// library (no compiled materials or samples) is refused before any call is bound, in
-    /// Python's words; 1.41 and later 1.x are taken.
-    func testTheLoaderNeedsViewABI141() throws {
-        try checkABIForTest(version: 0x10029, path: "lib")
-        try checkABIForTest(version: 0x1002A, path: "lib")
-        XCTAssertEqual(message { try checkABIForTest(version: 0x10028, path: "lib") },
-                       "lib: view ABI 1.40, this SDK needs 1.41 or a later 1.x")
+    /// The loader binds 165 calls of cadaclysm_view.h 1.45 (all but 1.14's analysis calls,
+    /// 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.43's XR host frame): a
+    /// 1.44 library (no show_fe_mesh) is refused before any call is bound, in Python's words;
+    /// 1.45 and later 1.x are taken.
+    func testTheLoaderNeedsViewABI145() throws {
+        try checkABIForTest(version: 0x1002D, path: "lib")
+        try checkABIForTest(version: 0x1002E, path: "lib")
+        XCTAssertEqual(message { try checkABIForTest(version: 0x1002C, path: "lib") },
+                       "lib: view ABI 1.44, this SDK needs 1.45 or a later 1.x")
+        XCTAssertEqual(message { try checkABIForTest(version: 0x1002B, path: "lib") },
+                       "lib: view ABI 1.43, this SDK needs 1.45 or a later 1.x")
         XCTAssertEqual(message { try checkABIForTest(version: 0x10019, path: "lib") },
-                       "lib: view ABI 1.25, this SDK needs 1.41 or a later 1.x")
-        XCTAssertEqual(message { try checkABIForTest(version: 0x20029, path: "lib") },
-                       "lib: view ABI 2.41, this SDK needs 1.41 or a later 1.x")
+                       "lib: view ABI 1.25, this SDK needs 1.45 or a later 1.x")
+        XCTAssertEqual(message { try checkABIForTest(version: 0x2002B, path: "lib") },
+                       "lib: view ABI 2.43, this SDK needs 1.45 or a later 1.x")
     }
 
     /// A column-major translation.
@@ -2083,6 +2097,185 @@ final class ViewTests: XCTestCase {
 
     // ---- view ABI 1.8: the pick's clicks and point, the double-click opt-in, focus, navigation
 
+    /// 1.44 on wgpu offscreen: `clear` takes every item away in one call (an empty view clears
+    /// too), and the next mesh shown, far from the first, is framed as a new view's first.
+    func testClear() throws {
+        let v = try offscreen(96, 72)
+        defer { try? v.close() }
+        let square: [Float] = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]
+        let tris: [UInt32] = [0, 1, 2, 0, 2, 3]
+        _ = try v.showMesh(positions: square, indices: tris)
+        _ = try v.showMesh(positions: square, indices: tris)
+        try v.standard("top")
+        _ = try v.image()
+        XCTAssertEqual(try v.itemCount(), 2)
+        try v.clear()
+        XCTAssertEqual(try v.itemCount(), 0, "items after clear")
+        XCTAssertTrue(try v.items().isEmpty, "items listed after clear")
+        try v.clear()
+        let far = square.enumerated().map { $0.offset % 3 == 2 ? $0.element : $0.element + 1000 }
+        _ = try v.showMesh(positions: far, indices: tris)
+        _ = try v.image()
+        let at = try XCTUnwrap(try v.project(SIMD3(1000, 1000, 0)), "the next item has no pixel")
+        XCTAssertTrue(at.x >= 0 && at.x < 96 && at.y >= 0 && at.y < 72, "the next item is not framed: \(at)")
+    }
+
+    /// 1.44 on wgpu offscreen: a square in a colour a vertex draws those colours over its own; a
+    /// pick at the pixel `project` answers for its centre hits it; a point behind the eye has no
+    /// pixel; a viewport past the last, a point not finite and a colour not finite are refused.
+    func testProjectAndVertexColours() throws {
+        let v = try offscreen(96, 72)
+        defer { try? v.close() }
+        try v.setLayer(UInt32(CADACLYSM_VIEW_LAYER_GRID), false)
+        let square: [Float] = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0]
+        let tris: [UInt32] = [0, 1, 2, 0, 2, 3]
+        let mesh = try v.showMesh(positions: square, indices: tris, rgb: "blue",
+                                  colours: [1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0])
+        try v.standard("top")
+        try v.frame()
+        let at = try XCTUnwrap(try v.project(SIMD3(0, 0, 0)), "the centre has no pixel")
+        XCTAssertTrue(at.x >= 0 && at.x < 96 && at.y >= 0 && at.y < 72, "the centre at \(at)")
+        let rgba = pixel(try v.image(), Int(at.x), Int(at.y))
+        XCTAssertTrue(rgba[0] > 128 && rgba[2] < 100, "the vertex colours, not blue: \(rgba)")
+        let hit = try v.pick(x: UInt32(at.x), y: UInt32(at.y))
+        XCTAssertEqual(hit?.item, mesh.id, "a pick at the projected pixel")
+        let look = try v.camera()
+        XCTAssertNil(try v.project(2 * look.eye - look.target), "a point behind the eye has a pixel")
+        XCTAssertTrue(message { _ = try v.project(SIMD3(0, 0, 0), viewport: 3) }.contains("no viewport 3"))
+        XCTAssertTrue(message { _ = try v.project(SIMD3(.nan, 0, 0)) }.contains("not finite"))
+        XCTAssertTrue(message {
+            _ = try v.showMesh(positions: square, indices: tris, colours: [.infinity, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0])
+        }.contains("not finite"))
+        XCTAssertTrue(message { _ = try v.showMesh(positions: square, indices: tris, colours: [1, 0, 0]) }
+            .contains("4 positions but 3 colour numbers"))
+    }
+
+    /// 1.45 on wgpu offscreen: two tetrahedra coloured by a value a node answer the values' own
+    /// range (or the given one); a colour scale over it is an overlay; `rampColour` reads the
+    /// ramp's ends; both value arrays, a short value array, a short element and an empty range
+    /// are refused before the library.
+    func testFeMeshAndColourScale() throws {
+        let v = try offscreen(96, 72)
+        defer { try? v.close() }
+        try v.setLayer(UInt32(CADACLYSM_VIEW_LAYER_GRID), false)
+        let nodes: [Float] = [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1, 1]
+        let tets: [UInt32] = [0, 1, 2, 3, 1, 2, 3, 4]
+        let mesh = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, values: [0, 1, 2, 3, 4], edges: true)
+        XCTAssertEqual(mesh.range, SIMD2(0, 4), "the values' own range")
+        XCTAssertEqual(try v.itemCount(), 1)
+        try v.standard("iso")
+        try v.frame()
+        _ = try v.image()
+        let given = try v.showFeMesh(nodes: nodes, elements: tets, kinds: [.tet4, .tet4], elementValues: [1, 2],
+                                     ramp: .coolWarm, range: SIMD2(-1, 5))
+        XCTAssertEqual(given.range, SIMD2(-1, 5), "the given range")
+        let scale = try v.showColourScale(range: mesh.range, anchor: .topRight, x: 4, y: 4, ramp: .viridis,
+                                          title: "Stress (MPa)")
+        XCTAssertEqual(scale.anchor, .topRight)
+        _ = try v.image()
+        try scale.remove()
+        // Banded contours: eight flat bands, the scale in eight steps with a value at each step's end.
+        let banded = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, values: [0, 1, 2, 3, 4], bands: 8)
+        let steps = try v.showColourScale(range: banded.range, anchor: .topLeft, x: 4, y: 4, bands: 8)
+        _ = try v.image()
+        try steps.remove()
+        XCTAssertTrue(message { _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, values: [0, 1, 2, 3, 4], bands: 257) }
+            .contains("257 bands: 0 (smooth) to 256"))
+        let start = try rampColour(0, low: 0, high: 1)
+        XCTAssertTrue(start.z > 0.9 && start.x < 0.1, "the rainbow's start is blue: \(start)")
+        let end = try rampColour(1, low: 0, high: 1)
+        XCTAssertTrue(end.x > 0.9 && end.z < 0.1, "the rainbow's end is red: \(end)")
+        XCTAssertEqual(try rampColour(.nan, low: 0, high: 1, ramp: .grey), SIMD3(0.5, 0.5, 0.5), "a NaN is grey")
+        XCTAssertThrowsError(try rampColour(0, low: 1, high: 0, ramp: .grey), "a reversed range")
+        XCTAssertTrue(message {
+            _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, values: [0, 1, 2, 3, 4], elementValues: [1, 2])
+        }.contains("not both"))
+        XCTAssertTrue(message { _ = try v.showFeMesh(nodes: nodes, elements: Array(tets[..<7]), kind: .tet4) }
+            .contains("7 node numbers are no whole tet4 elements of 4"))
+        XCTAssertTrue(message { _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, values: [1, 2]) }
+            .contains("2 values for 5 nodes"))
+        XCTAssertTrue(message { _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, range: SIMD2(1, 1)) }
+            .contains("the smaller first"))
+        let displaced: [Float] = [0, 0, 0, 0.1, 0, 0, 0, 0.1, 0, 0, 0, 0.1, 0.1, 0.1, 0.1]
+        let deformed = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, values: [0, 1, 2, 3, 4],
+                                        displacements: displaced, deformScale: 2)
+        XCTAssertEqual(deformed.range, SIMD2(0, 4), "a deformed mesh's range")
+        _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, displacements: displaced)
+        _ = try v.image()
+        XCTAssertTrue(message { _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, displacements: Array(displaced[..<6])) }
+            .contains("6 displacement numbers for 5 nodes"))
+        for s: Float in [-1, .infinity, .nan] {
+            XCTAssertTrue(message { _ = try v.showFeMesh(nodes: nodes, elements: tets, kind: .tet4, displacements: displaced,
+                                                         deformScale: s) }.contains("deform scale"), "deform scale \(s)")
+        }
+    }
+
+    /// 1.45 on wgpu offscreen: a view cube and the axes are overlays hung from their anchors; the
+    /// camera turns square into a cube face named, numbered or as a `CubeFace`; an unknown name
+    /// is refused before the library, a face past the six and a side past 1024 by the library.
+    func testViewCubeAndTrihedron() throws {
+        let v = try offscreen(96, 72)
+        defer { try? v.close() }
+        let cube = try v.showViewCube(side: 64, order: 3)
+        XCTAssertEqual(cube.anchor, .topRight)
+        let axes = try v.showTrihedron(x: 8, y: 9)
+        XCTAssertEqual(axes.anchor, .bottomLeft)
+        try v.aimCubeFace("front")
+        try v.aimCubeFace(.top)
+        try v.aimCubeFace(CubeFace.left.rawValue)
+        XCTAssertEqual(try CubeFace(name: "back"), .back)
+        XCTAssertTrue(message { try v.aimCubeFace("up") }.contains("face 'up'"))
+        XCTAssertNotEqual(message { try v.aimCubeFace(UInt32(9)) }, "<accepted>")
+        XCTAssertNotEqual(message { _ = try v.showViewCube(side: 2000) }, "<accepted>")
+        try cube.remove()
+        try axes.remove()
+    }
+
+    /// 1.45 on wgpu offscreen: a point's element and nearest node come back numbered as given,
+    /// with the node where it is drawn and the distance to the faces; a point not finite and a
+    /// vectors item are refused by the library.
+    func testFePick() throws {
+        XCTAssertEqual(MemoryLayout<CadaclysmViewFePick>.size, 28)
+        let v = try offscreen(96, 72)
+        defer { try? v.close() }
+        let mesh = try v.showFeMesh(nodes: [0, 0, 0, 1, 0, 0, 0, 1, 0], elements: [0, 1, 2], kind: .tri3)
+        let hit = try mesh.pick(SIMD3(0.9, 0.05, 0))
+        XCTAssertEqual(hit.element, 0)
+        XCTAssertEqual(hit.node, 1)
+        XCTAssertEqual(hit.nodePoint, SIMD3(1, 0, 0))
+        XCTAssertLessThan(abs(hit.distance), 1e-5)
+        XCTAssertTrue(message { _ = try mesh.pick(SIMD3(0, .nan, 0)) }.contains("not finite"))
+        let arrows = try v.showFeVectors(points: [0, 0, 0], vectors: [1, 0, 0])
+        XCTAssertTrue(message { _ = try arrows.pick(SIMD3(0, 0, 0)) }.contains("not a finite-element mesh"))
+    }
+
+    /// 1.45 on wgpu offscreen: arrows from points along vectors answer the magnitudes' own range
+    /// (or the given one), in one colour or by magnitude; vectors short of the points, a scale
+    /// not positive and an empty range are refused before the library, vectors with no length by
+    /// the library.
+    func testFeVectors() throws {
+        let v = try offscreen(96, 72)
+        defer { try? v.close() }
+        try v.setLayer(UInt32(CADACLYSM_VIEW_LAYER_GRID), false)
+        let points: [Float] = [-0.5, 0, 0, 0.5, 0, 0]
+        let arrows = try v.showFeVectors(points: points, vectors: [1, 0, 0, 0, 0, 0], colour: "red")
+        XCTAssertEqual(arrows.range, SIMD2(0, 1), "the magnitudes' own range")
+        try arrows.frame()
+        _ = try v.image()
+        let given = try v.showFeVectors(points: points, vectors: [0, 0, 1, 2, 0, 0], ramp: .viridis, scale: 0.5,
+                                        range: SIMD2(0, 3))
+        XCTAssertEqual(given.range, SIMD2(0, 3), "the given range")
+        _ = try v.image()
+        let one = Array(points[..<3])
+        XCTAssertTrue(message { _ = try v.showFeVectors(points: one, vectors: [1, 0, 0, 0, 1, 0]) }
+            .contains("2 vectors for 1 points"))
+        XCTAssertTrue(message { _ = try v.showFeVectors(points: one, vectors: [1, 0, 0], scale: 0) }.contains("scale 0"))
+        XCTAssertTrue(message { _ = try v.showFeVectors(points: one, vectors: [1, 0, 0], range: SIMD2(1, 1)) }
+            .contains("the smaller first"))
+        XCTAssertTrue(message { _ = try v.showFeVectors(points: one, vectors: [0, 0, 0]) }
+            .contains("no vector has a length"))
+    }
+
     /// 1.28's drafting styles on wgpu offscreen: a dashed line on top, hollow diamond points
     /// with states, the state colours, a viewport's border and its label, which picks as
     /// viewport 0 with item 0; the refusals.
@@ -2092,6 +2285,10 @@ final class ViewTests: XCTestCase {
         let line = try v.showLines([-1, 0, 0, 1, 0, 0])
         try line.setLineStyle(dash: 6, gap: 4)
         XCTAssertThrowsError(try line.setLineStyle(dash: 6, gap: 0))
+        try line.setLineWidth(8)
+        try line.setLineWidth()
+        XCTAssertTrue(message { try line.setLineWidth(64.5) }.contains("64.5 pt is past 64 pt"))
+        XCTAssertTrue(message { try line.setLineWidth(-1) }.contains("not a finite width"))
         try line.setOnTop()
         let pts = try v.showPoints([0, 0, 0, 1, 0, 0], sizePx: 9)
         try pts.setPointStyle(.diamond, hollow: true)

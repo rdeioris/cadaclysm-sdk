@@ -249,6 +249,38 @@ public struct Tolerances: Hashable, Sendable {
     }
 }
 
+/// One structured diagnostic: `level` (`"info"`, `"warning"` or `"error"`), `code` (a stable
+/// short snake_case name to match on), `message` (for people), and the `faces`, `edges` and
+/// document `nodes` it is about. A reader scene's (`Scene.diagnosticEntries`) and the kernel's
+/// (`Solid.checkDiagnostics`, `Document.diagnostics` in `Blacksmith`) are this one type.
+public struct Diagnostic: Hashable, Sendable, Codable, CustomStringConvertible {
+    public let level: String
+    public let code: String
+    public let message: String
+    public let faces: [Int]
+    public let edges: [Int]
+    public let nodes: [String]
+
+    public init(level: String, code: String, message: String, faces: [Int] = [], edges: [Int] = [], nodes: [String] = []) {
+        self.level = level
+        self.code = code
+        self.message = message
+        self.faces = faces
+        self.edges = edges
+        self.nodes = nodes
+    }
+
+    public var description: String {
+        "Diagnostic(level: \(level), code: \(code), message: \(message), faces: \(faces), edges: \(edges), nodes: \(nodes))"
+    }
+
+    /// The entries of the libraries' diagnostics JSON, `[{"level", "code", "message", "faces",
+    /// "edges", "nodes"}]`.
+    public static func decode(_ json: String) throws -> [Diagnostic] {
+        try JSONDecoder().decode([Diagnostic].self, from: Data(json.utf8))
+    }
+}
+
 /// One format `Node.saveMesh` writes: its name, the extension it writes (not always the
 /// same word: `stl-ascii` writes a `.stl`), and a label for a menu (`STL (binary)`).
 public struct MeshFormat: Hashable, Sendable {
@@ -4298,6 +4330,19 @@ public final class Scene: NativeMemoryOwner, CustomStringConvertible {
     public var diagnostics: [String] {
         let handle = live()
         return (0..<cadaclysm_diagnostic_count(handle)).map { borrowed(cadaclysm_diagnostic(handle, $0)) }
+    }
+
+    /// `diagnostics` structured: one `Diagnostic` per line, in order, `message` the line
+    /// unchanged. The readers write prose, so `level` (`"info"` or `"warning"`) and `code`
+    /// (`"assumed_unit"`, `"unread"`, `"dropped"`, `"unbuilt"`, `"schema"`, `"assumed"` or
+    /// `"note"`) are read off its words; `faces`, `edges` and `nodes` are empty.
+    public var diagnosticEntries: [Diagnostic] {
+        get throws {
+            guard let raw = cadaclysm_diagnostics_json(live()) else {
+                throw CadaclysmError(lastErrorOr("diagnostics_json"))
+            }
+            return try Diagnostic.decode(String(cString: raw))
+        }
     }
 
     /// How many images the scene's materials name: valid indices for `image(_:)`.

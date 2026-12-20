@@ -3,7 +3,8 @@
 // (nothing to do), shelled inward by 0.1 (two components, volume 1 - 0.8^3) with no
 // self-intersection, smoothed, two crossing triangles' one crossing in closed form, the vertex and
 // index arrays read back, and the refusals; and the mesh toolbox (primitives, booleans, editing,
-// evaluation, unwrap) at parity with the Python reference's test_mesh_toolbox. Needs the kernel library and a license; the exit code
+// evaluation, unwrap) at parity with the Python reference's test_mesh_toolbox; and vertex colours from an image
+// (test_triangle_mesh_colours_from_an_image). Needs the kernel library and a license; the exit code
 // is the verdict.
 //
 //     cadaclysm_mesh_repair_test [cadaclysm.lic]
@@ -252,6 +253,110 @@ static Result<void> mesh_toolbox() {
     return {};
 }
 
+// A PNG of `width` x `height` 8-bit RGB pixels, rows top first, in stored (uncompressed) deflate
+// blocks: no imaging library.
+static std::vector<std::uint8_t> png(std::uint32_t width, std::uint32_t height, const std::vector<std::uint8_t>& rgb) {
+    auto crc32 = [](const std::uint8_t* data, std::size_t n, std::uint32_t c = 0xffffffffu) {
+        for (std::size_t i = 0; i < n; ++i) {
+            c ^= data[i];
+            for (int k = 0; k < 8; ++k) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        }
+        return c;
+    };
+    auto be32 = [](std::vector<std::uint8_t>& out, std::uint32_t v) {
+        for (int shift = 24; shift >= 0; shift -= 8) out.push_back(static_cast<std::uint8_t>(v >> shift));
+    };
+    std::vector<std::uint8_t> raw;  // each row behind filter byte 0
+    for (std::uint32_t y = 0; y < height; ++y) {
+        raw.push_back(0);
+        raw.insert(raw.end(), rgb.begin() + 3 * width * y, rgb.begin() + 3 * width * (y + 1));
+    }
+    std::vector<std::uint8_t> z = {0x78, 0x01, 0x01};  // zlib header, one final stored block
+    const std::uint16_t len = static_cast<std::uint16_t>(raw.size());
+    z.insert(z.end(), {static_cast<std::uint8_t>(len), static_cast<std::uint8_t>(len >> 8), static_cast<std::uint8_t>(~len),
+                       static_cast<std::uint8_t>(~len >> 8)});
+    z.insert(z.end(), raw.begin(), raw.end());
+    std::uint32_t a = 1, b = 0;
+    for (std::uint8_t byte : raw) {
+        a = (a + byte) % 65521;
+        b = (b + a) % 65521;
+    }
+    be32(z, (b << 16) | a);
+    std::vector<std::uint8_t> out = {0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'};
+    auto chunk = [&](const char* type, const std::vector<std::uint8_t>& body) {
+        be32(out, static_cast<std::uint32_t>(body.size()));
+        const std::size_t start = out.size();
+        out.insert(out.end(), type, type + 4);
+        out.insert(out.end(), body.begin(), body.end());
+        be32(out, ~crc32(out.data() + start, out.size() - start));
+    };
+    std::vector<std::uint8_t> header;
+    be32(header, width);
+    be32(header, height);
+    header.insert(header.end(), {8, 2, 0, 0, 0});  // 8 bits, RGB
+    chunk("IHDR", header);
+    chunk("IDAT", z);
+    chunk("IEND", {});
+    return out;
+}
+
+// 7. texture coordinates and vertex colours from an image, at parity with the Python reference's
+// test_triangle_mesh_colours_from_an_image: a 2 x 2 PNG (top row red, green; bottom row blue,
+// white) over the unit square, planar.
+static Result<void> colours_from_an_image() {
+    using M = bs::TriangleMesh;
+    const std::vector<std::uint8_t> image = png(2, 2, {255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255});
+    M sq = must(M::plane({0, 0, 0}, {1, 0, 0}, {0, 1, 0}), "plane");
+    const std::vector<Vec3> positions = must(sq.positions(), "positions");
+    const std::vector<std::array<std::uint32_t, 3>> indices = must(sq.indices(), "indices");
+    const std::vector<std::array<bs::Vec2, 3>> uvs = must(sq.projected_uvs(), "projected_uvs");
+    check(uvs.size() == indices.size(), "projected_uvs: one entry a triangle");
+    for (std::size_t t = 0; t < uvs.size(); ++t) {
+        for (std::size_t k = 0; k < 3; ++k) {
+            const Vec3& p = positions[indices[t][k]];
+            check(within(uvs[t][k][0], p[0], 1e-12) && within(uvs[t][k][1], p[1], 1e-12), "projected_uvs: a corner's uv is its (x, y)");
+        }
+    }
+    // (x > 0.5, y > 0.5) -> the texel's colour, v = 0 the bottom row.
+    auto want = [](bool right, bool up) -> std::array<double, 4> {
+        if (!right && !up) return {0, 0, 1, 1};
+        if (right && !up) return {1, 1, 1, 1};
+        if (!right && up) return {1, 0, 0, 1};
+        return {0, 1, 0, 1};
+    };
+    auto same = [](const std::array<double, 4>& a, const std::array<double, 4>& b) {
+        for (int i = 0; i < 4; ++i) {
+            if (!within(a[i], b[i], 1e-9)) return false;
+        }
+        return true;
+    };
+    const std::vector<std::array<double, 4>> got =
+        must(sq.vertex_colours(image, uvs, bs::TextureFilter::nearest, bs::TextureWrap::clamp), "vertex_colours");
+    check(got.size() == positions.size(), "vertex_colours: one colour a vertex");
+    for (std::size_t i = 0; i < got.size(); ++i) {
+        check(same(got[i], want(positions[i][0] > 0.5, positions[i][1] > 0.5)), "vertex_colours: nearest, bottom origin, vertex " + std::to_string(i));
+    }
+    // Top origin: the rows swap.
+    const std::vector<std::array<double, 4>> top =
+        must(sq.vertex_colours(image, uvs, bs::TextureFilter::nearest, bs::TextureWrap::clamp, bs::TextureOrigin::top), "vertex_colours top");
+    for (std::size_t i = 0; i < top.size(); ++i) {
+        check(same(top[i], want(positions[i][0] > 0.5, positions[i][1] <= 0.5)), "vertex_colours: top origin, vertex " + std::to_string(i));
+    }
+    // One coordinate a vertex: the centre of the image blends all four texels equally.
+    const std::vector<bs::Vec2> centre(positions.size(), bs::Vec2{0.5, 0.5});
+    for (const std::array<double, 4>& c : must(sq.vertex_colours(image, centre), "vertex_colours per vertex")) {
+        check(same(c, {0.5, 0.5, 0.5, 1}), "vertex_colours: the centre blends to (0.5, 0.5, 0.5, 1)");
+    }
+    const std::vector<std::uint8_t> ply = must(sq.coloured_file(got, "ply-ascii"), "coloured_file");
+    check(std::string(ply.begin(), ply.end()).find("property uchar red") != std::string::npos, "coloured_file: a coloured PLY");
+    refused_with(sq.projected_uvs(static_cast<bs::UvProjection>(7)), "triangle_mesh_project_uvs: projection 7", "projection 7");
+    const std::string junk = "not a png";
+    refused_with(sq.vertex_colours(std::vector<std::uint8_t>(junk.begin(), junk.end()), uvs),
+                 "triangle_mesh_vertex_colours: the image could not be decoded", "not a png");
+    refused_with(sq.coloured_file({got[0]}, "ply"), "triangle_mesh_coloured_file: ", "one colour for four vertices");
+    return {};
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         Result<void> loaded = bs::license(argv[1]);
@@ -271,6 +376,7 @@ int main(int argc, char** argv) {
         {"two_crossing_triangles", two_crossing_triangles},
         {"the_refusals", the_refusals},
         {"mesh_toolbox", mesh_toolbox},
+        {"colours_from_an_image", colours_from_an_image},
     };
     for (const Test& t : tests) {
         int before = failures;

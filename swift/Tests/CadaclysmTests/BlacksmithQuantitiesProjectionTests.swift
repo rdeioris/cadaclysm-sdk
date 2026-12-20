@@ -1,7 +1,7 @@
 // Unit quantities, curve recognition and degree reduction, point projection, mesh sampling and
 // hatch lines, as Python's test_units_mass_time_and_quantities,
-// test_nurbs_curve_recognize_and_reduce_degree, test_points_projected_onto_solids_and_meshes and
-// test_mesh_sample_points_and_profile_hatch_lines check them.
+// test_nurbs_curve_recognize_and_reduce_degree, test_nurbs_surface_reduce_degree_and_curve_end_condition,
+// test_points_projected_onto_solids_and_meshes and test_mesh_sample_points_and_profile_hatch_lines check them.
 import Blacksmith
 import Foundation
 import XCTest
@@ -17,6 +17,9 @@ private func refusal(_ body: () throws -> Void) -> String? {
     }
     return nil
 }
+
+/// The distance between `a` and `b`.
+private func gap(_ a: SIMD3<Double>, _ b: SIMD3<Double>) -> Double { ((a - b) * (a - b)).sum().squareRoot() }
 
 /// The unit square in z = 0 as two triangles.
 private func square() throws -> TriangleMesh {
@@ -66,6 +69,54 @@ final class BlacksmithQuantitiesProjectionTests: XCTestCase {
         XCTAssertLessThan(q.fitError ?? 1, 1e-9)
         let said = refusal { _ = try cubic.reduceDegree(3, tolerance: 1e-9) }
         XCTAssertTrue(said?.contains("nurbs_curve_reduce_degree") ?? false, "said \(said ?? "nothing")")
+    }
+
+    func testNurbsSurfaceReduceDegreeAndCurveEndCondition() throws {
+        // A surface quadratic in u (z = 2u(1-u) at its middle control point), linear in v.
+        let net = [SIMD3<Double>(0, 0, 0), SIMD3(0, 1, 0), SIMD3(1, 0, 1), SIMD3(1, 1, 1), SIMD3(2, 0, 0), SIMD3(2, 1, 0)]
+        let s = try NurbsSurface(net, counts: (3, 2), degreeU: 2, degreeV: 1)
+        let e = try s.elevate(.u)
+        let r = try e.reduceDegree(.u, 2, tolerance: 1e-9)
+        XCTAssertEqual(try r.degreeU, 2)
+        XCTAssertEqual(try r.degreeV, 1)
+        XCTAssertLessThan(r.fitError ?? 1, 1e-9)
+        XCTAssertLessThan(gap(try r.pointAt(0.3, 0.6), try s.pointAt(0.3, 0.6)), 1e-9)
+        let flat = try s.reduceDegree(.u, 1, tolerance: 0.05)
+        XCTAssertEqual(try flat.degreeU, 1)
+        XCTAssertGreaterThan(try flat.counts.nU, 2)
+        XCTAssertEqual(try flat.counts.nV, 2)
+        XCTAssertLessThanOrEqual(flat.fitError ?? 1, 0.05)
+        let (fd, sd) = (try flat.domain, try s.domain)
+        XCTAssertEqual(fd.u, sd.u)
+        XCTAssertEqual(fd.v, sd.v)
+        let higher = try XCTUnwrap(refusal { _ = try e.reduceDegree(.u, 3, tolerance: 1e-9) })
+        XCTAssertTrue(higher.hasPrefix("nurbs_surface_reduce_degree: "), higher)
+        let rational = try NurbsSurface(net, counts: (3, 2), degreeU: 2, degreeV: 1, weights: [1, 1, 2, 2, 1, 1])
+        let weighted = try XCTUnwrap(refusal { _ = try rational.reduceDegree(.u, 1, tolerance: 0.1) })
+        XCTAssertTrue(weighted.hasPrefix("nurbs_surface_reduce_degree: ") && weighted.contains("rational"), weighted)
+
+        // A cubic Bezier's ends set: only the nearest control points move, the other end holds.
+        let cubic = try NurbsCurve([SIMD3(0, 0, 0), SIMD3(1, 1, 0), SIMD3(2, 1, 0), SIMD3(3, 0, 0)], degree: 3)
+        let (lo, hi) = try cubic.domain
+        let p = try cubic.setEndCondition(atStart: true, point: SIMD3(0, -1, 0))
+        XCTAssertEqual(try p.controlPoints.count, 4)
+        XCTAssertLessThan(gap(try p.point(lo), SIMD3(0, -1, 0)), 1e-12)
+        XCTAssertEqual(Array(try p.controlPoints[1...]), Array(try cubic.controlPoints[1...]))
+        let c = try cubic.setEndCondition(atStart: false, point: SIMD3(3, 0, 1), tangent: SIMD3(0, 0, 1), curvature: SIMD3(0, 1, 0))
+        XCTAssertEqual(try c.controlPoints.count, 6)
+        XCTAssertLessThan(gap(try c.point(hi), SIMD3(3, 0, 1)), 1e-12)
+        XCTAssertLessThan(gap(try c.point(lo), SIMD3(0, 0, 0)), 1e-12)
+        let d1 = try c.derivatives(hi, 2)[1]
+        XCTAssertLessThan(gap(d1 / gap(d1, .zero), SIMD3(0, 0, 1)), 1e-9)
+        XCTAssertEqual(try c.curvature(hi).kappa, 1, accuracy: 1e-9)
+        XCTAssertEqual(try c.curvature(lo).kappa, try cubic.curvature(lo).kappa, accuracy: 1e-9)
+        let line = try NurbsCurve([SIMD3(0, 0, 0), SIMD3(1, 0, 0)], degree: 1)
+        let bent = try XCTUnwrap(refusal {
+            _ = try line.setEndCondition(atStart: true, point: SIMD3(0, 0, 0), tangent: SIMD3(1, 0, 0), curvature: SIMD3(0, 1, 0))
+        })
+        XCTAssertTrue(bent.hasPrefix("nurbs_curve_set_end_condition: "), bent)
+        XCTAssertEqual(refusal { _ = try cubic.setEndCondition(atStart: false, point: SIMD3(0, 0, 0), curvature: SIMD3(0, 1, 0)) },
+                       "nurbs_curve_set_end_condition: a curvature needs a tangent")
     }
 
     func testPointsProjectedOntoSolidsAndMeshes() throws {

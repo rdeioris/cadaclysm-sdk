@@ -89,10 +89,17 @@ static Result<void> oriented_box_defaults_and_errors() {
     CADACLYSM_TRY(explicit_default, cylinder.oriented_box(1e-5));
     check(same_box(by_default, explicit_default), "oriented_box(0) is oriented_box(1e-5)");
     check(same_box(negative, explicit_default), "oriented_box(-1) is oriented_box(1e-5)");
-    const double grown = 1.0 + 3.125e-5 * std::sqrt(12.0);
+    const double grown = 1.0 + 1e-9 * std::sqrt(12.0);  // the exact half, grown by a billionth of the diagonal
     for (std::size_t i = 0; i < 3; ++i) {
         check(within(by_default.half[i], grown, 1e-12),
               "half[" + std::to_string(i) + "] = " + std::to_string(by_default.half[i]));
+    }
+    for (double accuracy : {1e-4, 1e-7}) {  // no accuracy loosens or tightens the extents
+        CADACLYSM_TRY(other, cylinder.oriented_box(accuracy));
+        for (std::size_t i = 0; i < 3; ++i) {
+            check(within(other.half[i], grown, 1e-12),
+                  "accuracy " + std::to_string(accuracy) + ": half[" + std::to_string(i) + "] = " + std::to_string(other.half[i]));
+        }
     }
     refused(cylinder.oriented_box(NAN_VALUE), "oriented_box: ", "is not an accuracy", "oriented_box(NaN)");
     CADACLYSM_TRY(cuboid, bs::Solid::cuboid(1, 2, 3));

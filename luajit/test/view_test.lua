@@ -1586,6 +1586,367 @@ return function(t)
     view._reset()
   end)
 
+  t.test("1.42's set_line_width reaches the library; a refusal raises in its words", function()
+    local state = {}
+    local lib = fake(state)
+    local sent = {}
+    lib.C.cadaclysm_view_show_lines = function() return 21 end
+    lib.C.cadaclysm_view_set_line_width = function(_, id, width)
+      if width > 64 then state.error = ("cadaclysm_view_set_line_width: set_line_width: %g pt is past 64 pt"):format(width) return false end
+      sent[#sent + 1] = id .. "|" .. width
+      return true
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local line = v:show_lines({ -1, 0, 0, 1, 0, 0 })
+    line:set_line_width(3)
+    t.eq(sent[#sent], "21|3")
+    line:set_line_width()
+    t.eq(sent[#sent], "21|0", "no width: the default")
+    t.ok(is_view_error(t.raises(function() line:set_line_width(65) end, "65 pt is past 64 pt")), "the library's refusal")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.44's project and vertex colours reach the library; a refusal raises in its words", function()
+    local state = {}
+    local lib = fake(state)
+    local sent = {}
+    lib.C.cadaclysm_view_project_in = function(_, vp, p, out)
+      if vp ~= 0 then state.error = ("cadaclysm_view_project_in: no viewport %d"):format(vp) return false end
+      sent[#sent + 1] = ("%d|%g,%g,%g"):format(vp, p[0], p[1], p[2])
+      if p[2] < 0 then out[0], out[1] = 0 / 0, 0 / 0 else out[0], out[1] = p[0] * 10, p[1] * 10 end
+      return true
+    end
+    lib.C.cadaclysm_view_show_mesh = function(_, m)
+      local c = {}
+      if m.colours ~= nil then for k = 0, 3 * m.vertex_count - 1 do c[#c + 1] = m.colours[k] end end
+      sent[#sent + 1] = m.colours == nil and "NULL" or table.concat(c, ",")
+      return 31
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local x, y = v:project({ 1, 2, 3 })
+    t.eq(x, 10) t.eq(y, 20)
+    t.eq(sent[#sent], "0|1,2,3")
+    t.eq(v:project({ 1, 2, -3 }), nil, "behind the eye")
+    t.ok(is_view_error(t.raises(function() v:project({ 0, 0, 0 }, 2) end, "no viewport 2")), "the library's refusal")
+    t.raises(function() v:project({ 0, 0 }) end, "3 numbers, not 2")
+    v:show_mesh({ positions = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, indices = { 0, 1, 2 }, colours = { 1, 0, 0, 0, 1, 0, 0, 0, 1 } })
+    t.eq(sent[#sent], "1,0,0,0,1,0,0,0,1")
+    v:show_mesh({ positions = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, indices = { 0, 1, 2 } })
+    t.eq(sent[#sent], "NULL", "no colours: NULL")
+    t.raises(function() v:show_mesh({ positions = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, indices = { 0, 1, 2 }, colours = { 1, 0, 0 } }) end,
+      "3 positions but 3 colour numbers")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.44's clear is one call and lets go of every item; a refusal raises in its words", function()
+    local state = {}
+    local lib = fake(state)
+    lib.C.cadaclysm_view_show_mesh = function() return 31 end
+    lib.C.cadaclysm_view_clear = function() state.calls[#state.calls + 1] = "clear" state.error = "" return true end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local item = v:show_mesh({ positions = { 0, 0, 0, 1, 0, 0, 0, 1, 0 }, indices = { 0, 1, 2 } })
+    t.ok(v._items[item.id] == item, "the mesh is registered")
+    v:clear()
+    t.eq(state.calls[#state.calls], "clear")
+    t.eq(next(v._items), nil, "every item let go")
+    lib.C.cadaclysm_view_clear = function() state.error = "cadaclysm_view_clear: refused" return false end
+    t.ok(is_view_error(t.raises(function() v:clear() end, "cadaclysm_view_clear: refused")), "the library's refusal")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.45's show_fe_mesh fills CadaclysmViewFeMesh and hands back the range the library wrote", function()
+    t.eq(ffi.sizeof("CadaclysmViewFeMesh"), 88, "sizeof CadaclysmViewFeMesh")
+    t.eq(ffi.offsetof("CadaclysmViewFeMesh", "range"), 64, "range")
+    t.eq(ffi.offsetof("CadaclysmViewFeMesh", "displacements"), 72, "displacements")
+    t.eq(ffi.offsetof("CadaclysmViewFeMesh", "deform_scale"), 80, "deform_scale")
+    t.eq(ffi.offsetof("CadaclysmViewFeMesh", "bands"), 84, "bands, in the former tail padding")
+    t.eq(ffi.sizeof("CadaclysmViewColourScale"), 64, "sizeof CadaclysmViewColourScale")
+    t.eq(ffi.offsetof("CadaclysmViewColourScale", "title"), 48, "title")
+    t.eq(ffi.offsetof("CadaclysmViewColourScale", "bands"), 56, "the scale's bands")
+    local state = {}
+    local lib = fake(state)
+    local sent = {}
+    lib.C.cadaclysm_view_show_fe_mesh = function(_, m, out)
+      local kinds = {}
+      if m.element_kinds ~= nil then for k = 0, m.element_count - 1 do kinds[#kinds + 1] = m.element_kinds[k] end end
+      sent[#sent + 1] = ("%d nodes, %d elements, kind %d, kinds %s, values %s, element_values %s, ramp %d, edges %d, range %g..%g, displacements %s, deform_scale %g"):format(
+        m.node_count, m.element_count, m.element_kind, table.concat(kinds, ","), m.values == nil and "NULL" or tostring(m.values[3]),
+        m.element_values == nil and "NULL" or tostring(m.element_values[0]), m.ramp, m.edges, m.range[0], m.range[1],
+        m.displacements == nil and "NULL" or ("%g,%g"):format(m.displacements[5], m.displacements[11]), m.deform_scale)
+      state.bands = m.bands
+      out[0], out[1] = m.range[0] == m.range[1] and -1 or m.range[0], m.range[0] == m.range[1] and 2 or m.range[1]
+      return 41
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local fe = v:show_fe_mesh({ { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }, { 0, 1, 2, 3 }, "tet4",
+      { values = { -1, 0, 1, 2 }, edges = true, ramp = "viridis" })
+    t.eq(getmetatable(fe), view.FeMesh, "a FeMesh")
+    t.eq(fe.id, 41)
+    t.eq(fe.range[1], -1) t.eq(fe.range[2], 2)
+    t.ok(v._items[41] == fe, "registered")
+    t.eq(sent[#sent], "4 nodes, 1 elements, kind 2, kinds , values 2, element_values NULL, ramp 1, edges 1, range 0..0, displacements NULL, deform_scale 0")
+    t.eq(state.bands, 0, "smooth by default")
+    local mixed = v:show_fe_mesh({ 0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 2, 0, 0 }, { 0, 1, 2, 3, 1, 4, 2 }, nil,
+      { kinds = { "quad4", "tri3" }, element_values = { 5, 7 }, range = { 0, 10 }, ramp = "cool_warm" })
+    t.eq(mixed.range[1], 0) t.eq(mixed.range[2], 10)
+    t.eq(sent[#sent], "5 nodes, 2 elements, kind 0, kinds 1,0, values NULL, element_values 5, ramp 3, edges 0, range 0..10, displacements NULL, deform_scale 0")
+    local tet = { { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } }
+    v:show_fe_mesh(tet, { 0, 1, 2, 3 }, "tet4", { displacements = { { 0, 0, 0 }, { 0, 0, 0.5 }, { 0, 0, 0 }, { 0, 0, 2 } }, deform_scale = 3 })
+    t.eq(sent[#sent], "4 nodes, 1 elements, kind 2, kinds , values NULL, element_values NULL, ramp 0, edges 0, range 0..0, displacements 0.5,2, deform_scale 3")
+    v:show_fe_mesh(tet, { 0, 1, 2, 3 }, "tet4", { displacements = { 0, 0, 0, 0, 0, 0.5, 0, 0, 0, 0, 0, 2 } })
+    t.eq(sent[#sent], "4 nodes, 1 elements, kind 2, kinds , values NULL, element_values NULL, ramp 0, edges 0, range 0..0, displacements 0.5,2, deform_scale 0")
+    v:show_fe_mesh(tet, { 0, 1, 2, 3 }, "tet4", { values = { -1, 0, 1, 2 }, bands = 8 })
+    t.eq(state.bands, 8, "bands reach the library")
+    -- 1.45's quadratic kinds: a ten-node tet alone, then mixed with a six-node triangle.
+    local tet10 = { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0.5, 0, 0, 0, 0.5, 0.5, 0, 0.5, 0, 0.5, 0.5 }
+    v:show_fe_mesh(tet10, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9 }, "tet10")
+    t.eq(sent[#sent], "10 nodes, 1 elements, kind 8, kinds , values NULL, element_values NULL, ramp 0, edges 0, range 0..0, displacements NULL, deform_scale 0")
+    v:show_fe_mesh(tet10, { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 0, 1, 2, 4, 5, 6 }, nil, { kinds = { "tet10", "tri6" } })
+    t.eq(sent[#sent], "10 nodes, 2 elements, kind 0, kinds 8,6, values NULL, element_values NULL, ramp 0, edges 0, range 0..0, displacements NULL, deform_scale 0")
+    local before = #sent
+    t.raises(function() v:show_fe_mesh(tet, { 0, 1, 2 }, "tri3", { displacements = { 0, 0, 1 } }) end, "3 displacement numbers for 4 nodes, not three a node")
+    t.raises(function() v:show_fe_mesh(tet, { 0, 1, 2 }, "tri3", { deform_scale = -1 }) end, "deform_scale %-1: 0 %(auto%) or more")
+    t.raises(function() v:show_fe_mesh(tet, { 0, 1, 2 }, "tri3", { deform_scale = math.huge }) end, "deform_scale inf: 0 %(auto%) or more")
+    t.raises(function() v:show_fe_mesh(tet, { 0, 1, 2 }, "tri3", { deform_scale = 0 / 0 }) end, "deform_scale: a number")
+    t.raises(function() v:show_fe_mesh(tet, { 0, 1, 2 }, "tri3", { bands = 257 }) end, "257 bands: 0 %(smooth%) to 256")
+    t.raises(function() v:show_fe_mesh(tet, { 0, 1, 2 }, "tri3", { bands = 2.5 }) end, "bands: a whole number")
+    t.raises(function() v:show_fe_mesh({ 0, 0, 0 }, { 0 }, "tri3", { values = { 1 }, element_values = { 1 } }) end, "not both")
+    t.raises(function() v:show_fe_mesh({ 0, 0 }, { 0, 1, 2 }) end, "three numbers a node, not 2")
+    t.raises(function() v:show_fe_mesh({ 0, 0, 0 }, { 0, 1, 2, 3, 0 }, "tet4") end, "5 node numbers are no whole tet4 elements of 4")
+    t.raises(function() v:show_fe_mesh({ 0, 0, 0 }, { 0, 1, 2 }, "hex27") end, "element kind")
+    t.raises(function() v:show_fe_mesh({ 0, 0, 0 }, { 0, 1, 2, 3, 0, 1, 2, 3, 0 }, "tet10") end, "9 node numbers are no whole tet10 elements of 10")
+    t.raises(function() v:show_fe_mesh({ 0, 0, 0 }, { 0, 1, 2 }, "tri3", { range = { 1, 1 } }) end, "the smaller first, not equal")
+    t.raises(function() v:show_fe_mesh({ 0, 0, 0 }, { 0, 1, 2 }, "tri3", { ramp = "jet" }) end, "one of rainbow, viridis, grey, cool%-warm")
+    t.eq(#sent, before, "nothing reached the library")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.45's show_fe_vectors fills CadaclysmViewFeVectors and hands back the range the library wrote", function()
+    t.eq(ffi.sizeof("CadaclysmViewFeVectors"), 56, "sizeof CadaclysmViewFeVectors")
+    t.eq(ffi.offsetof("CadaclysmViewFeVectors", "rgb"), 32, "rgb")
+    t.eq(ffi.offsetof("CadaclysmViewFeVectors", "range"), 48, "range")
+    local state = {}
+    local lib = fake(state)
+    local sent = {}
+    lib.C.cadaclysm_view_show_fe_vectors = function(_, m, out)
+      sent[#sent + 1] = ("%d points, last %g, vector %g, ramp %d, has_rgb %d, rgb %g %g %g, scale %g, range %g..%g"):format(
+        m.point_count, m.points[m.point_count * 3 - 3], m.vectors[m.point_count * 3 - 2], m.ramp, m.has_rgb,
+        m.rgb[0], m.rgb[1], m.rgb[2], m.scale, m.range[0], m.range[1])
+      out[0], out[1] = m.range[0] == m.range[1] and 1 or m.range[0], m.range[0] == m.range[1] and 2 or m.range[1]
+      return 43
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local a = v:show_fe_vectors({ { 0, 0, 0 }, { 1, 0, 0 } }, { 0, 0, 1, 0, 2, 0 }, { ramp = "viridis" })
+    t.eq(getmetatable(a), view.FeMesh, "a FeMesh")
+    t.eq(a.id, 43)
+    t.eq(a.range[1], 1) t.eq(a.range[2], 2)
+    t.ok(v._items[43] == a, "registered")
+    t.eq(sent[#sent], "2 points, last 1, vector 2, ramp 1, has_rgb 0, rgb 0 0 0, scale 0, range 0..0")
+    local one = v:show_fe_vectors({ 0, 0, 0 }, { { 1, 0, 0 } }, { colour = { 0, 0.5, 1 }, scale = 0.25, range = { 0, 10 } })
+    t.eq(one.range[1], 0) t.eq(one.range[2], 10)
+    t.eq(sent[#sent], "1 points, last 0, vector 0, ramp 0, has_rgb 1, rgb 0 0.5 1, scale 0.25, range 0..10")
+    local before = #sent
+    t.raises(function() v:show_fe_vectors({ 0, 0 }, { 0, 0 }) end, "three numbers a point, not 2")
+    t.raises(function() v:show_fe_vectors({ 0, 0, 0, 1, 0, 0 }, { 0, 0, 1 }) end, "1 vectors for 2 points")
+    t.raises(function() v:show_fe_vectors({ 0, 0, 0 }, { 0, 0, 1 }, { scale = -1 }) end, "0 %(auto%) or more")
+    t.raises(function() v:show_fe_vectors({ 0, 0, 0 }, { 0, 0, 1 }, { range = { 1, 1 } }) end, "the smaller first, not equal")
+    t.raises(function() v:show_fe_vectors({ 0, 0, 0 }, { 0, 0, 1 }, { ramp = "jet" }) end, "one of rainbow, viridis, grey, cool%-warm")
+    t.raises(function() v:show_fe_vectors({ 0, 0, 0 }, { 0, 0, 1 }, { colour = { 1, 0 } }) end, "3 numbers")
+    t.eq(#sent, before, "nothing reached the library")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.45's FeMesh:pick fills CadaclysmViewFePick and hands back what the library wrote", function()
+    t.eq(ffi.sizeof("CadaclysmViewFePick"), 28, "sizeof CadaclysmViewFePick")
+    t.eq(ffi.offsetof("CadaclysmViewFePick", "node_point"), 12, "node_point")
+    t.eq(ffi.offsetof("CadaclysmViewFePick", "distance"), 24, "distance")
+    local state = {}
+    local lib = fake(state)
+    local sent = {}
+    lib.C.cadaclysm_view_show_fe_vectors = function(_, _, out) out[0], out[1] = 0, 1 return 43 end
+    lib.C.cadaclysm_view_fe_pick = function(_, item, p, out)
+      sent[#sent + 1] = ("item %d, point %g %g %g, size %d"):format(item, p[0], p[1], p[2], out.size)
+      if p[0] == 99 then state.error = "cadaclysm_view_fe_pick: item 43 is not a finite-element mesh" return false end
+      out.element, out.node, out.distance = 3, 7, 0.5
+      out.node_point[0], out.node_point[1], out.node_point[2] = 1, 2, 3
+      return true
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local m = v:show_fe_vectors({ 0, 0, 0 }, { 0, 0, 1 })
+    local hit = m:pick({ 0.5, 0.25, 0 })
+    t.eq(sent[#sent], "item 43, point 0.5 0.25 0, size 28")
+    t.eq(hit.element, 3) t.eq(hit.node, 7) t.eq(hit.distance, 0.5)
+    t.eq(hit.node_point[1], 1) t.eq(hit.node_point[2], 2) t.eq(hit.node_point[3], 3)
+    local before = #sent
+    t.raises(function() m:pick({ 0, 0 }) end, "pick point: 3 numbers, not 2")
+    t.raises(function() m:pick(nil) end, "pick point: 3 numbers, not nil")
+    t.eq(#sent, before, "nothing reached the library")
+    t.raises(function() m:pick({ 99, 0, 0 }) end, "not a finite%-element mesh")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.45's show_colour_scale and ramp_colour reach the library as given", function()
+    local state = {}
+    local lib = fake(state)
+    local seen
+    lib.C.cadaclysm_view_show_colour_scale = function(_, s)
+      seen = ("%d %d %g..%g %d %d %g,%g %gx%g %g %d %s %d"):format(s.size, s.ramp, s.range[0], s.range[1], s.anchor, s.labels,
+        s.offset[0], s.offset[1], s.bar[0], s.bar[1], s.text_height, s.order, s.title == nil and "NULL" or ffi.string(s.title), s.bands)
+      return 52
+    end
+    lib.C.cadaclysm_view_ramp_colour = function(ramp, low, high, value, rgb)
+      if low > high then state.error = "cadaclysm_view_ramp_colour: range reversed" return false end
+      rgb[0], rgb[1], rgb[2] = ramp, value, 1
+      return true
+    end
+    view.use(lib)
+    local v = view.View.new({ width = 8, height = 8 })
+    local o = v:show_colour_scale({ -1, 2 })
+    t.eq(getmetatable(o), view.Overlay, "an Overlay")
+    t.eq(o.anchor, "top-right")
+    t.eq(seen, "64 0 -1..2 2 0 0,0 18x200 12 0 NULL 0", "labels unset: 0, the library's 5")
+    v:show_colour_scale({ 0, 10 }, "bottom-left", 4, 6, { ramp = "grey", title = "von Mises (MPa)", labels = 3, bar = { 10, 120 }, text_size = 14, order = 2 })
+    t.eq(seen, "64 2 0..10 6 3 4,6 10x120 14 2 von Mises (MPa) 0")
+    v:show_colour_scale({ 0, 10 }, "top-left", 0, 0, { bands = 8 })
+    t.eq(seen, "64 0 0..10 0 0 0,0 18x200 12 0 NULL 8", "bands reach the library, labels left to it")
+    t.raises(function() v:show_colour_scale({ 0 }) end, "2 numbers, not 1")
+    local rgb = view.ramp_colour(0.5, 0, 1, "cool-warm")
+    t.eq(rgb[1], 3) t.eq(rgb[2], 0.5) t.eq(rgb[3], 1)
+    t.ok(is_view_error(t.raises(function() view.ramp_colour(0, 1, 0) end, "range reversed")), "the library's refusal")
+    t.raises(function() view.ramp_colour(0, 0, 1, "jet") end, "ramp_colour: ramp")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.45's show_view_cube and show_trihedron fill CadaclysmViewOrientation; aim_cube_face takes a name or a number", function()
+    local state = {}
+    local lib = fake(state)
+    local seen
+    local function spy(kind, id)
+      return function(_, s)
+        seen = ("%s %d %d %g,%g %g %d"):format(kind, s.size, s.anchor, s.offset[0], s.offset[1], s.side, s.order)
+        return id
+      end
+    end
+    lib.C.cadaclysm_view_show_view_cube = spy("cube", 61)
+    lib.C.cadaclysm_view_show_trihedron = spy("axes", 62)
+    local aimed = {}
+    lib.C.cadaclysm_view_aim_cube_face = function(_, face)
+      if face < 1 or face > 6 then
+        state.error = ("cadaclysm_view_aim_cube_face: face %d is not a CADACLYSM_VIEW_CUBE_* (1 to 6)"):format(face)
+        return false
+      end
+      aimed[#aimed + 1] = face
+      return true
+    end
+    view.use(lib)
+    t.eq(ffi.sizeof("CadaclysmViewOrientation"), 24, "sizeof CadaclysmViewOrientation")
+    t.eq(ffi.offsetof("CadaclysmViewOrientation", "order"), 20, "order")
+    local v = view.View.new({ width = 8, height = 8 })
+    local cube = v:show_view_cube(nil, 0, 0, { side = 64, order = 3 })
+    t.eq(getmetatable(cube), view.Overlay, "an Overlay")
+    t.eq(cube.anchor, "top-right")
+    t.eq(seen, "cube 24 2 0,0 64 3")
+    local axes = v:show_trihedron(nil, 8, 9)
+    t.eq(axes.anchor, "bottom-left")
+    t.eq(seen, "axes 24 6 8,9 0 0", "side unset: 0, the library's 80")
+    v:aim_cube_face("front")
+    v:aim_cube_face(view.CUBE_FACES.top)
+    t.eq(#aimed, 2) t.eq(aimed[1], 3) t.eq(aimed[2], 1)
+    t.raises(function() v:aim_cube_face("up") end, "face \"up\"")
+    t.ok(is_view_error(t.raises(function() v:aim_cube_face(9) end, "face 9")), "the library's refusal")
+    v:close()
+    view._reset()
+  end)
+
+  t.test("1.44's clear on the real library", function()
+    local v = offscreen(96, 72)
+    if not v then return end
+    local square = { -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0 }
+    local tris = { 0, 1, 2, 0, 2, 3 }
+    v:show_mesh({ positions = square, indices = tris })
+    v:show_mesh({ positions = square, indices = tris })
+    v:standard("top")
+    v:image()
+    t.eq(v:item_count(), 2)
+    v:clear()
+    t.eq(v:item_count(), 0, "no items after clear")
+    t.eq(#v:items(), 0, "none listed")
+    v:clear()
+    local far = {}
+    for i = 1, #square do far[i] = square[i] + ((i % 3 == 0) and 0 or 1000) end
+    v:show_mesh({ positions = far, indices = tris })
+    v:image()
+    local x, y = v:project({ 1000, 1000, 0 })
+    t.ok(x and x >= 0 and x < 96 and y >= 0 and y < 72, ("the next item is framed: %s, %s"):format(tostring(x), tostring(y)))
+    v:close()
+  end)
+
+  t.test("1.44's project and vertex colours on the real library", function()
+    local v = offscreen(96, 72)
+    if not v then return end
+    v:set_layer("grid", false)
+    local square = { -1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0 }
+    local tris = { 0, 1, 2, 0, 2, 3 }
+    local mesh = v:show_mesh({ positions = square, indices = tris, rgb = "blue", colours = { 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0 } })
+    v:standard("top")
+    v:frame()
+    local x, y = v:project({ 0, 0, 0 })
+    t.ok(x and x >= 0 and x < 96 and y >= 0 and y < 72, ("the centre's pixel: %s, %s"):format(tostring(x), tostring(y)))
+    local r, _, b = pixel(v:image(), math.floor(x), math.floor(y))
+    t.ok(r > 128 and b < 100, ("the vertex colours, not blue: %d %d"):format(r, b))
+    local hit = v:pick(math.floor(x), math.floor(y))
+    t.ok(hit and hit.item == mesh.id, "a pick at the projected pixel: " .. tostring(hit and hit.item))
+    local eye, target = v:look_of()
+    t.eq(v:project({ 2 * eye[1] - target[1], 2 * eye[2] - target[2], 2 * eye[3] - target[3] }), nil, "behind the eye")
+    t.raises(function() v:project({ 0, 0, 0 }, 3) end, "no viewport 3")
+    t.raises(function() v:project({ 0 / 0, 0, 0 }) end, "not finite")
+    t.raises(function() v:show_mesh({ positions = square, indices = tris, colours = { math.huge, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0 } }) end,
+      "not finite")
+    v:close()
+  end)
+
+  t.test("1.42's line widths on the real library", function()
+    local v = offscreen(96, 72)
+    if not v then return end
+    v:set_layer("grid", false)
+    local line = v:show_lines({ -0.8, 0, 0, 0.8, 0, 0 }, { 1, 0, 0 })
+    v:standard("top")
+    line:frame()
+    local function reds(img)
+      local n = 0
+      for i = 0, img.width * img.height * 4 - 4, 4 do
+        if img.rgba[i] > 128 and img.rgba[i + 1] < 100 then n = n + 1 end
+      end
+      return n
+    end
+    local thin = v:image()
+    line:set_line_width(1)
+    t.eq(changed(v:image(), thin), 0, "1 is the default")
+    line:set_line_width(8)
+    local wide = v:image()
+    t.ok(reds(wide) > 3 * reds(thin), ("8 pt: %d red pixels, 1 pt: %d"):format(reds(wide), reds(thin)))
+    line:set_line_width(0)
+    t.eq(changed(v:image(), thin), 0, "0 is the default")
+    t.raises(function() line:set_line_width(64.5) end, "is past 64 pt")
+    t.raises(function() line:set_line_width(-1) end, "not a finite width")
+    local mesh = v:show_mesh(cube())
+    t.raises(function() mesh:set_line_width(2) end, "is not a lines or curves item")
+    v:close()
+  end)
+
   t.test("1.41's compiled materials on the real library", function()
     local function read(rel)
       local f = assert(io.open(t.fixture(rel), "rb"))
@@ -1777,40 +2138,40 @@ return function(t)
       return { cadaclysm_view_abi_version = function() return version end }
     end
     local e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 8)) end, "view ABI 1.8")
-    t.eq(tostring(e), "stand-in: view ABI 1.8, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.8, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(2 * 65536 + 28)) end, "view ABI 2.28")
-    t.eq(tostring(e), "stand-in: view ABI 2.28, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 2.28, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 25)) end, "view ABI 1.25")
-    t.eq(tostring(e), "stand-in: view ABI 1.25, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.25, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 26)) end, "view ABI 1.26")
-    t.eq(tostring(e), "stand-in: view ABI 1.26, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.26, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 27)) end, "view ABI 1.27")
-    t.eq(tostring(e), "stand-in: view ABI 1.27, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.27, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 28)) end, "view ABI 1.28")
-    t.eq(tostring(e), "stand-in: view ABI 1.28, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.28, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 29)) end, "view ABI 1.29")
-    t.eq(tostring(e), "stand-in: view ABI 1.29, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.29, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 30)) end, "view ABI 1.30")
-    t.eq(tostring(e), "stand-in: view ABI 1.30, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.30, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 31)) end, "view ABI 1.31")
-    t.eq(tostring(e), "stand-in: view ABI 1.31, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.31, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 32)) end, "view ABI 1.32")
-    t.eq(tostring(e), "stand-in: view ABI 1.32, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.32, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 33)) end, "view ABI 1.33")
-    t.eq(tostring(e), "stand-in: view ABI 1.33, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.33, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 34)) end, "view ABI 1.34")
-    t.eq(tostring(e), "stand-in: view ABI 1.34, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.34, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 35)) end, "view ABI 1.35")
-    t.eq(tostring(e), "stand-in: view ABI 1.35, this wrapper needs 1.41 or a later 1.x")
+    t.eq(tostring(e), "stand-in: view ABI 1.35, this wrapper needs 1.45 or a later 1.x")
     e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + 36)) end, "view ABI 1.36")
-    t.eq(tostring(e), "stand-in: view ABI 1.36, this wrapper needs 1.41 or a later 1.x")
-    for minor = 37, 40 do
+    t.eq(tostring(e), "stand-in: view ABI 1.36, this wrapper needs 1.45 or a later 1.x")
+    for minor = 37, 44 do
       e = t.raises(function() view._bound("stand-in", answering(1 * 65536 + minor)) end, "view ABI 1." .. minor)
-      t.eq(tostring(e), ("stand-in: view ABI 1.%d, this wrapper needs 1.41 or a later 1.x"):format(minor))
+      t.eq(tostring(e), ("stand-in: view ABI 1.%d, this wrapper needs 1.45 or a later 1.x"):format(minor))
     end
-    -- 1.41 passes the gate (this stand-in then fails a later check, never the version's).
-    local taken, why = pcall(view._bound, "stand-in", answering(1 * 65536 + 41))
-    t.ok(not taken and not tostring(why):find("view ABI", 1, true), "1.41 passes the version gate: " .. tostring(why))
+    -- 1.45 passes the gate (this stand-in then fails a later check, never the version's).
+    local taken, why = pcall(view._bound, "stand-in", answering(1 * 65536 + 45))
+    t.ok(not taken and not tostring(why):find("view ABI", 1, true), "1.45 passes the version gate: " .. tostring(why))
   end)
 
   t.test("stats: the 1.25 layout; an offscreen view's frames are its images, each with its cost", function()

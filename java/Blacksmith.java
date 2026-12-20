@@ -78,6 +78,20 @@
 // its inputs', and `Solid.withTolerances` sets it. `tolerance.angular` (default one degree)
 // stands in where nothing declares an angle.
 //
+// ## Cancellation
+//
+// Every heavy call -- each one whose C entry point takes a progress callback (the booleans,
+// splits, fillet, shell, thicken, push-pull, draft, merge, intersect, check, closest, hits, the
+// FEM mesh), plus `mesh`, `mass` and `Document.evaluate`/`evaluateWith` -- has an overload taking
+// a `Cancel` last: `trigger()` it from any thread and the call stops at its next checkpoint,
+// throwing `Cancelled` (a `java.util.concurrent.CancellationException`), its inputs unchanged.
+// `Blacksmith.cancellable(cancel, () -> ...)` does the same around any other call. The common
+// ones have `...Async` twins (`joinAsync`, `cutAsync`, `commonAsync`, `splitAsync`,
+// `filletAsync`, `shellAsync`, `thickenAsync`, `meshAsync`, `massAsync`,
+// `Document.evaluateAsync`/`evaluateWithAsync`) returning a `KernelFuture`, a `CompletableFuture`
+// whose `cancel(true)` triggers the call's own token; `Blacksmith.submit(c -> ...)` makes one of
+// any call.
+//
 // ## Ownership
 //
 // `Profile`, `Path`, `SweepPath`, `Solid`, `Tool`, `Stock` and `Job` own a C handle: close
@@ -1196,6 +1210,11 @@ public final class Blacksmith {
     // `tests/bindings.rs` compares the two sets by name (every quoted
     // cadaclysm_blacksmith_ string in this file) and holds Java to Python's.
 
+    private static final MethodHandle DRAWING_FILE_READ, DRAWING_FILE_FREE, DRAWING_FILE_ENTITY_COUNT, DRAWING_FILE_LAYER_COUNT,
+            DRAWING_FILE_LAYER_NAME, DRAWING_FILE_SKIPPED_COUNT, DRAWING_FILE_SKIPPED_NAME, DRAWING_FILE_SKIPPED_NUMBER,
+            DRAWING_FILE_LAYOUT_COUNT, DRAWING_FILE_LAYOUT_NAME, DRAWING_FILE_SVG, DRAWING_FILE_DXF, DRAWING_FILE_PROFILES,
+            DRAWING_FILE_IMAGE_COUNT, DRAWING_FILE_IMAGE_PATH;
+
     private static final MethodHandle PROFILE_POLYLINE, PROFILE_ARC, PROFILE_ARC_THROUGH, PROFILE_ELLIPSE, PROFILE_FROM_BEZIERS,
             PROFILE_BEZIER_COUNT, PROFILE_BEZIERS, PROFILE_BEZIER_SEGMENTS, PROFILE_LOOPS, PROFILE_CHAIN_ORDER;
 
@@ -1207,8 +1226,11 @@ public final class Blacksmith {
             PROFILE_REVERSED, DOCUMENT_REVISION, DOCUMENT_ROLLBACK, DOCUMENT_NODES, DOCUMENT_INPUTS, DOCUMENT_READERS, DOCUMENT_PROBE,
             DOCUMENT_PROBE_END, DOCUMENT_RESULT_BEZIER_COUNT, DOCUMENT_RESULT_BEZIERS, DOCUMENT_META,
             DOCUMENT_CONFIGURATIONS, DOCUMENT_CONFIGURATION, DOCUMENT_CHECK_LINKS, DOCUMENT_UPDATE_LINKS,
-            DOCUMENT_CHECK_LINKS_FROM, DOCUMENT_UPDATE_LINKS_FROM, DOCUMENT_FEATURE, DOCUMENT_OWNERS, DOCUMENT_DEFINITION,
+            DOCUMENT_CHECK_LINKS_FROM, DOCUMENT_UPDATE_LINKS_FROM, DOCUMENT_UPDATE_LINKS_DEEP, DOCUMENT_UPDATE_LINKS_DEEP_FROM, DOCUMENT_FEATURE, DOCUMENT_OWNERS, DOCUMENT_DEFINITION,
             DOCUMENT_SET_DEFINITION;
+
+    private static final MethodHandle CANCEL_NEW, CANCEL_TRIGGER, CANCEL_TRIGGERED, CANCEL_FREE, CANCEL_ARM,
+            CANCEL_DISARM, LAST_ERROR_CANCELLED, SET_THREAD_COUNT, THREAD_COUNT;
 
     private static final MethodHandle LAST_ERROR, LICENSE_SET, LICENSE_INFO, LICENSE_NOTICE_COUNT,
             BUILD_DATE, BUILD, VERSION, SOLID_FREE, PROFILE_FREE, PROFILE_RECT, PROFILE_CIRCLE,
@@ -1230,7 +1252,7 @@ public final class Blacksmith {
             HISTORY_GENERATED_COUNT, HISTORY_GENERATED_AT, HISTORY_DELETED_COUNT, HISTORY_DELETED_AT,
             EDGE_REF, FIND_EDGE, VERTEX_COUNT, VERTEX_REF, FIND_VERTEX, FACE_KIND, MASS_PROPERTIES, COLOURED, COLOUR,
             PROFILE_COLOURED, PROFILE_COLOUR, EDGES_COLOURED, EDGE_COLOUR, EDGE_POLYLINE_COLOURS,
-            EDGE_COUNT, EDGE_AT, EDGE_CURVE, INTERSECT, SELF_INTERSECT, CHECK, CHECK_FREE, CHECK_COUNT, CHECK_FINDING, INTERSECTION_FREE, INTERSECTION_CHAIN_COUNT, INTERSECTION_CHAIN, INTERSECTION_CURVE, INTERSECTION_OVERLAP_COUNT, INTERSECTION_OVERLAP, MESH_AT, MESH_FACE_TRIANGLES,
+            EDGE_COUNT, EDGE_AT, EDGE_CURVE, INTERSECT, SELF_INTERSECT, CHECK, CHECK_FREE, CHECK_COUNT, CHECK_FINDING, CHECK_DIAGNOSTICS, DOCUMENT_DIAGNOSTICS, DIAGNOSTICS_FREE, DIAGNOSTICS_COUNT, DIAGNOSTICS_LEVEL, DIAGNOSTICS_CODE, DIAGNOSTICS_MESSAGE, DIAGNOSTICS_FACES, DIAGNOSTICS_EDGES, DIAGNOSTICS_NODE_COUNT, DIAGNOSTICS_NODE, DIAGNOSTICS_JSON, INTERSECTION_FREE, INTERSECTION_CHAIN_COUNT, INTERSECTION_CHAIN, INTERSECTION_CURVE, INTERSECTION_OVERLAP_COUNT, INTERSECTION_OVERLAP, MESH_AT, MESH_FACE_TRIANGLES,
             HEALTH, HEALTH_FREE, HEALTH_SUMMARY, HEALTH_FREE_EDGES, HEALTH_WIRES, HEALTH_SMALL, HEALTH_CRACK_EDGES,
             HEALED, HEAL_BODY, HEAL_FREE, HEAL_SUMMARY, HEAL_FIXES, HEAL_REFUSED, EDGE_TOLERANCE,
             RECOGNIZED, RECOGNIZE_BODY, RECOGNIZE_FREE, RECOGNIZE_SUMMARY, RECOGNIZE_FACES, RECOGNIZE_REFUSED, RECOGNIZE_EDGES,
@@ -1255,10 +1277,10 @@ public final class Blacksmith {
             THICKNESSES_COUNT, THICKNESSES_AT, THICKNESSES_FREE, MESH_THICKNESS, MESH_THICKNESSES_COUNT,
             MESH_THICKNESSES_AT, MESH_THICKNESSES_FREE,
             PROFILE_TO_ARCS, PROFILE_OFFSET, SOLID_SECTION,
-            TOOL_FLAT, TOOL_BALL, TOOL_DRILL, TOOL_WITH_RAMP_ANGLE, TOOL_FREE,
+            TOOL_FLAT, TOOL_BALL, TOOL_DRILL, TOOL_VBIT, TOOL_WITH_RAMP_ANGLE, TOOL_FREE,
             STOCK_BOX, STOCK_AROUND, STOCK_FREE,
             JOB_NEW, JOB_SET_CLEARANCE, JOB_SET_TOLERANCE, JOB_SET_SPINDLE_DWELL, JOB_SET_NAME, JOB_SET_RESOLUTION,
-            JOB_FACE, JOB_CONTOUR, JOB_POCKET, JOB_DRILL, JOB_GCODE, JOB_CAMOTICS, JOB_FREE,
+            JOB_FACE, JOB_CONTOUR, JOB_CHAMFER, JOB_POCKET, JOB_DRILL, JOB_GCODE, JOB_CAMOTICS, JOB_FREE,
             PROGRAMS_COUNT, PROGRAMS_TOOL, PROGRAMS_NAME, PROGRAMS_TEXT, PROGRAMS_FREE,
             JOB_MACHINE, JOB_MACHINE_WITH, JOB_MACHINE_RELIEVED, REPORT_COUNT, REPORT_KIND, REPORT_AT, REPORT_SIZE, REPORT_TOP, REPORT_BOTTOM, REPORT_REASON, REPORT_REGION, REPORT_TEXT, REPORT_FREE,
             JOB_OPERATIONS, OPERATIONS_COUNT, OPERATIONS_KIND, OPERATIONS_TOOL, OPERATIONS_PARAM_COUNT,
@@ -1288,6 +1310,9 @@ public final class Blacksmith {
             RTREE_OVERLAPS, RTREE_SELF_OVERLAPS, RTREE_PAIRS_COUNT, RTREE_PAIRS_AT, RTREE_PAIRS_FREE,
             INTERPOLATOR_NEW, INTERPOLATOR_COUNT, INTERPOLATOR_DIMENSION, INTERPOLATOR_CYCLIC, INTERPOLATOR_AT,
             INTERPOLATOR_SAMPLE, INTERPOLATOR_FREE, PROFILE_CIRCUMSCRIBED_POLYGON,
+            EXPRESSION_PARSE, EXPRESSION_EVALUATE, EXPRESSION_NAMES, EXPRESSION_FREE,
+            PART_EVALUATE, PART_EVALUATION_JSON, PART_EVALUATION_BODY_COUNT, PART_EVALUATION_BODY_NAME,
+            PART_EVALUATION_SOLID_COUNT, PART_EVALUATION_SOLID, PART_EVALUATION_FREE,
             MORPH_TWIST, MORPH_BEND, MORPH_TAPER, MORPH_STRETCH, MORPH_FLOW, MORPH_SPLOP, MORPH_SPORPH, MORPH_MAELSTROM,
             MORPH_WITH_OPTIONS, MORPH_KIND, MORPH_POINTS, MORPH_MESH, MORPH_MESH_INDICES, MORPH_CURVE, MORPH_SURFACE, MORPH_SOLID, MORPH_FREE,
             ANIMATION_NEW, ANIMATION_CLONE, ANIMATION_FREE, ANIMATION_ADD_TRACK, ANIMATION_SET_PIVOT, ANIMATION_TRACK_COUNT,
@@ -1323,17 +1348,26 @@ public final class Blacksmith {
             SOLID_OFFSET, SOLID_OFFSET_FACE, SOLID_SPLIT_FACES, SOLID_SPLIT_ALONG_SILHOUETTE,
             NURBS_SURFACE_RAIL_REVOLVE, RAIL_REVOLVE, SPUN_PROFILE,
             SOLID_UNTRIM, SOLID_UNSTITCH, SOLID_RULED_FROM_EDGES, SOLID_CHANGE_SEAM, SOLID_MERGE_SURFACES, NURBS_SURFACE_MERGE,
-            NURBS_SURFACE_TWEEN, SOLID_DIVIDE_FACES, SOLID_HEAL_SMALL_SOLIDS, SOLID_RESHAPE,
+            NURBS_SURFACE_TWEEN, NURBS_SURFACE_TWEEN_WITH, NURBS_SURFACE_LINED_UP, SOLID_DIVIDE_FACES, SOLID_HEAL_SMALL_SOLIDS, SOLID_RESHAPE,
             SOLID_REPLACE_FACES, SOLID_EXTEND_FACES_TO_CONNECT,
             PATTERN_RECTANGULAR, PATTERN_CIRCULAR, PATTERN_MIRROR, PATTERN_ALONG, PATTERN, PATTERN_FEATURE, HOLE, HOLE_TOOL, RIB, RIB_TOOL,
             RIB_REVOLVED, RIB_REVOLVED_TOOL, WEB, WEB_TOOL, HOLE_THREADED, HOLE_THREADED_TOOL, THREAD_SIZE_COUNT, THREAD_SIZE_AT,
             THREAD_SIZE_SIZE, THREAD_SIZE_FIND, THREAD, THREAD_TOOL, COSMETIC_THREAD, THREAD_RECORD, THREAD_RECORD_FORM, WRAP_CURVE,
             WRAP_PROFILES, SCRIBE, EMBOSS, EMBOSS_TOOL, INDENT, HOLE_STACK, HOLE_STACK_TOOL;
     private static final MethodHandle DOME, FILL_PATTERN, HOLE_SERIES, HALF_SPACE, SOLID_POINT_CLOUD, SOLID_EDGE_DEVIATIONS;
+    private static final MethodHandle PROFILE_COIL_SECTION, COIL_SHAPED, DOME_WITH, SOLID_SLOT, SOLID_GROOVE, HOLE_SERIES_THREADED,
+            ASSEMBLY_HOLE_SERIES;
+    private static final MethodHandle CUTTING_TABLE_NEW, CUTTING_TABLE_SET, CUTTING_TABLE_RPM, CUTTING_TABLE_FEED, CUTTING_TABLE_TOOL,
+            CUTTING_TABLE_FREE, JOB_MACHINING_TIME, MACHINING_TIME_COUNT, MACHINING_TIME_KIND, MACHINING_TIME_TOOL,
+            MACHINING_TIME_FIGURE_COUNT, MACHINING_TIME_FIGURE_NAME, MACHINING_TIME_FIGURE_VALUE, MACHINING_TIME_TOTAL,
+            MACHINING_TIME_TOOL_CHANGES, MACHINING_TIME_SHEET, MACHINING_TIME_FREE;
     private static final MethodHandle NURBS_CURVE_CURVE_HITS, NURBS_CURVE_DEVIATION, SOLID_CURVE_HITS, SOLID_RAY_HITS, RAY_SHOOT,
             NURBS_SURFACE_INTERSECT, TRIANGLE_MESH_LINE_HITS, TRIANGLE_MESH_POLYLINE_HITS, TRIANGLE_MESH_PLANE_SECTION, TRIANGLE_MESH_CONTAINS,
             SOLID_POINT_INSIDE, WRAP, TRIANGLE_MESH_CLASH;
+    private static final MethodHandle SOLID_CHECKSUM, SOLID_MEMORY_ESTIMATE, NURBS_CURVE_CHECKSUM, NURBS_CURVE_MEMORY_ESTIMATE,
+            NURBS_SURFACE_CHECKSUM, NURBS_SURFACE_MEMORY_ESTIMATE, TRIANGLE_MESH_CHECKSUM, TRIANGLE_MESH_MEMORY_ESTIMATE;
     private static final MethodHandle UNITS_SIMPLIFY, UNITS_PARSE_VALUE, UNITS_PARSE_UNIT, NURBS_CURVE_RECOGNIZE, NURBS_CURVE_REDUCE_DEGREE,
+            NURBS_CURVE_SET_END_CONDITION, NURBS_SURFACE_REDUCE_DEGREE,
             PROJECT_POINTS_TO_SOLIDS, PROJECT_POINTS_TO_MESHES, TRIANGLE_MESH_SAMPLE_POINTS, PROFILE_HATCH_LINES;
     private static final MethodHandle SOLID_MID_SURFACE, SOLID_MID_SURFACE_PATCHES, SOLID_MIDDLE_PATH, CONTIGUOUS_EDGES;
     private static final MethodHandle TRIANGLE_MESH_BOX, TRIANGLE_MESH_PLANE, TRIANGLE_MESH_SPHERE, TRIANGLE_MESH_ICO_SPHERE,
@@ -1349,7 +1383,7 @@ public final class Blacksmith {
     private static final MethodHandle FACE_ROUND_RADIUS, FACE_CHAMFER_DISTANCE, EDGE_BEZIER_COUNT, EDGE_BEZIERS,
             ISOCURVE_BEZIER_COUNT, ISOCURVE_BEZIERS, MESH_FILE;
 
-    private static final MethodHandle NURBS_CURVE_NEW, NURBS_CURVE_THROUGH, NURBS_CURVE_FIT, NURBS_CURVE_FROM_EQUATION, NURBS_CURVE_FROM_EDGE, NURBS_CURVE_FROM_FACE_ISOCURVE, NURBS_CURVE_BLEND, NURBS_CURVE_PROJECTED_TO_PLANE, NURBS_CURVE_PROJECTED_TO_FACE, NURBS_CURVE_PULLED_TO_FACE, NURBS_CURVE_PULLED_BACK, NURBS_CURVE_PUSHED_UP, NURBS_CURVE_FITTED_TO_FACE, NURBS_CURVE_THROUGH_ON_FACE, NURBS_CURVE_THROUGH_UV_ON_FACE, NURBS_CURVE_SHORT_PATH_ON_FACE, NURBS_CURVE_REVERSED, NURBS_CURVE_TRIMMED, NURBS_CURVE_EXTENDED, NURBS_CURVE_ELEVATED, NURBS_CURVE_JOINED, NURBS_CURVE_TWEEN, NURBS_CURVE_TRANSFORMED, NURBS_CURVE_CLONE, NURBS_CURVE_FREE, NURBS_CURVE_DEGREE, NURBS_CURVE_CONTROL_COUNT, NURBS_CURVE_KNOT_COUNT, NURBS_CURVE_CONTROL_POINTS, NURBS_CURVE_WEIGHTS, NURBS_CURVE_KNOTS, NURBS_CURVE_IS_RATIONAL, NURBS_CURVE_IS_CLOSED, NURBS_CURVE_DOMAIN, NURBS_CURVE_POINT, NURBS_CURVE_DERIVATIVES, NURBS_CURVE_CURVATURE, NURBS_CURVE_TORSION, NURBS_CURVE_PERPENDICULAR_FRAMES, NURBS_CURVE_HERMITE, NURBS_CURVE_LENGTH, NURBS_CURVE_POINT_AT_LENGTH, NURBS_CURVE_DIVIDE_BY_COUNT, NURBS_CURVE_DIVIDE_BY_LENGTH, NURBS_CURVE_PLANE_HITS, NURBS_CURVE_FACE_HITS, NURBS_CURVE_FAIR, NURBS_CURVE_FAIRED, NURBS_CURVE_INFLECTIONS, NURBS_CURVE_KNOT_CONTINUITY,
+    private static final MethodHandle NURBS_CURVE_NEW, NURBS_CURVE_THROUGH, NURBS_CURVE_FIT, NURBS_CURVE_FROM_EQUATION, NURBS_CURVE_FROM_EDGE, NURBS_CURVE_FROM_FACE_ISOCURVE, NURBS_CURVE_BLEND, NURBS_CURVE_PROJECTED_TO_PLANE, NURBS_CURVE_PROJECTED_TO_FACE, NURBS_CURVE_PULLED_TO_FACE, NURBS_CURVE_PULLED_BACK, NURBS_CURVE_PUSHED_UP, NURBS_CURVE_FITTED_TO_FACE, NURBS_CURVE_THROUGH_ON_FACE, NURBS_CURVE_THROUGH_UV_ON_FACE, NURBS_CURVE_SHORT_PATH_ON_FACE, NURBS_CURVE_REVERSED, NURBS_CURVE_TRIMMED, NURBS_CURVE_EXTENDED, NURBS_CURVE_SPLIT, NURBS_CURVE_EXTENDED_KIND, NURBS_CURVE_EXTENDED_TO, NURBS_CURVE_TRIMMED_BY, NURBS_CURVE_EXTENDED_ON_FACE, NURBS_CURVE_ELEVATED, NURBS_CURVE_JOINED, NURBS_CURVE_TWEEN, NURBS_CURVE_TRANSFORMED, NURBS_CURVE_CLONE, NURBS_CURVE_FREE, NURBS_CURVE_DEGREE, NURBS_CURVE_CONTROL_COUNT, NURBS_CURVE_KNOT_COUNT, NURBS_CURVE_CONTROL_POINTS, NURBS_CURVE_WEIGHTS, NURBS_CURVE_KNOTS, NURBS_CURVE_IS_RATIONAL, NURBS_CURVE_IS_CLOSED, NURBS_CURVE_DOMAIN, NURBS_CURVE_POINT, NURBS_CURVE_DERIVATIVES, NURBS_CURVE_CURVATURE, NURBS_CURVE_TORSION, NURBS_CURVE_PERPENDICULAR_FRAMES, NURBS_CURVE_HERMITE, NURBS_CURVE_LENGTH, NURBS_CURVE_POINT_AT_LENGTH, NURBS_CURVE_DIVIDE_BY_COUNT, NURBS_CURVE_DIVIDE_BY_LENGTH, NURBS_CURVE_PLANE_HITS, NURBS_CURVE_FACE_HITS, NURBS_CURVE_FAIR, NURBS_CURVE_FAIRED, NURBS_CURVE_INFLECTIONS, NURBS_CURVE_KNOT_CONTINUITY,
             NURBS_CURVE_KNOT_INSERTED, NURBS_CURVE_KNOTS_REFINED, NURBS_CURVE_KNOT_REMOVED, NURBS_CURVE_COMPATIBLE, NURBS_CURVE_REPARAMETRIZED,
             NURBS_CURVE_UNIFORM, NURBS_CURVE_NON_RATIONAL, NURBS_CURVE_GREVILLE, NURBS_CURVE_PERIODIC, NURBS_CURVE_MEAN, NURBS_CURVE_LINED_UP,
             NURBS_CURVE_DIRECTIONS_MATCH, NURBS_CURVE_CONIC_TYPE,
@@ -1358,11 +1392,11 @@ public final class Blacksmith {
     // Part properties, bills of materials and physical materials (values cross as JSON).
     private static final MethodHandle SOLID_WITH_PROPERTY, SOLID_WITHOUT_PROPERTY, SOLID_PROPERTIES, SOLID_WITH_FILE_PROPERTIES,
             MATERIALS, MATERIAL, DEFINE_MATERIAL, FORGET_MATERIAL, ASSEMBLY_SET_PROPERTY, ASSEMBLY_PROPERTIES, ASSEMBLY_BOM,
-            DOCUMENT_MATERIALS;
+            DOCUMENT_MATERIALS, DOCUMENT_TREE;
 
     // The blacksmith document and the building document (document plan, 2026-11-06).
     private static final MethodHandle DOCUMENT_NEW, DOCUMENT_LOAD, DOCUMENT_SAVE, DOCUMENT_APPLY, DOCUMENT_PREVIEW, DOCUMENT_PREVIEW_BEGIN, DOCUMENT_END_PREVIEW, DOCUMENT_BATCH_BEGIN, DOCUMENT_BATCH_END, DOCUMENT_BATCH_ABORT, DOCUMENT_UNDO, DOCUMENT_REDO,
-            DOCUMENT_PARAMS, DOCUMENT_EVALUATE, DOCUMENT_EVALUATE_WITH, DOCUMENT_RESULT_KIND, DOCUMENT_RESULT_SOLID, DOCUMENT_RESULT_PROFILE, DOCUMENT_RESULT_PROFILE_COUNT, DOCUMENT_RESULT_PROFILE_AT, DOCUMENT_RESULT_NURBS_CURVE, DOCUMENT_RESULT_SUBD, DOCUMENT_VALUE, DOCUMENT_EVAL, DOCUMENT_ERRORS, DOCUMENT_KINDS,
+            DOCUMENT_PARAMS, DOCUMENT_EVALUATE, DOCUMENT_EVALUATE_WITH, DOCUMENT_RESULT_KIND, DOCUMENT_RESULT_SOLID, DOCUMENT_RESULT_PROFILE, DOCUMENT_RESULT_PROFILE_COUNT, DOCUMENT_RESULT_PROFILE_AT, DOCUMENT_RESULT_NURBS_CURVE, DOCUMENT_RESULT_SUBD, DOCUMENT_VALUE, DOCUMENT_TABLE_CSV, DOCUMENT_EVAL, DOCUMENT_ERRORS, DOCUMENT_KINDS,
             DOCUMENT_SOLID_BODY, DOCUMENT_PROFILE_PATH, DOCUMENT_BRANCH_NEW, DOCUMENT_BRANCH_SWITCH, DOCUMENT_TIPS, DOCUMENT_BRANCH_RENAME, DOCUMENT_BRANCH_DELETE, DOCUMENT_BRANCH_LIST, DOCUMENT_LOG, DOCUMENT_FREE, BIM_DOCUMENT_NEW, BIM_DOCUMENT_LOAD, BIM_KINDS, BIM_DOCUMENT_EXPORT_IFC;
 
     private static final MethodHandle SHEET_RULE_DEFAULT, SHEET_BASE, SHEET_CONTOUR, SHEET_LOFTED_FLANGE, SHEET_FLANGE, SHEET_HEM, SHEET_FOLD, SHEET_RIP, SHEET_CONVERT,
@@ -1424,7 +1458,9 @@ public final class Blacksmith {
      *  is one method, capped at 64 KB of bytecode, and the main one is full. */
     private static final class Blends {
         private static final MethodHandle MATCH_SIDE, BLEND_SIDES, N_SIDED_PATCH, FILLET_SURFACES, FILLET_VARYING, FILLET_LAW,
-                FILLET_CHORD, FILLET_SHAPED, FILLET_ASYMMETRIC, FILLET_FULL_ROUND, FILLET_RULE, SPLIT_BY_CURVE, TRIM_BY_CURVE, JOIN_SHEETS;
+                FILLET_CHORD, FILLET_SHAPED, FILLET_SETBACK, FILLET_PARTIAL, FILLET_RUN_OUT, FILLET_ELLIPTICAL, FILLET_LAW_EXPR, FILLET_ASYMMETRIC, FILLET_FULL_ROUND, FILLET_RULE, SPLIT_BY_CURVE, TRIM_BY_CURVE, JOIN_SHEETS,
+                FACE_BLEND, HOLD_LINE_BLEND, STYLED_BLEND,
+                CHAMFER_VARYING, CHAMFER_LAW, CHAMFER_OFFSET, CHAMFER_VERTEX, CHAMFER_FACES;
 
         static {
             SymbolLookup lib = LIB;
@@ -1442,12 +1478,26 @@ public final class Blacksmith {
             FILLET_LAW = bind(linker, lib, "cadaclysm_blacksmith_fillet_law", FunctionDescriptor.of(A, A, A, L, A, A, L, D));
             FILLET_CHORD = bind(linker, lib, "cadaclysm_blacksmith_fillet_chord", FunctionDescriptor.of(A, A, A, L, D, D));
             FILLET_SHAPED = bind(linker, lib, "cadaclysm_blacksmith_fillet_shaped", FunctionDescriptor.of(A, A, A, L, D, I, D, D));
+            FILLET_SETBACK = bind(linker, lib, "cadaclysm_blacksmith_fillet_setback", FunctionDescriptor.of(A, A, A, L, D, D, D));
+            FILLET_PARTIAL = bind(linker, lib, "cadaclysm_blacksmith_fillet_partial", FunctionDescriptor.of(A, A, A, L, D, D, D, D));
+
+            FILLET_RUN_OUT = bind(linker, lib, "cadaclysm_blacksmith_fillet_run_out", FunctionDescriptor.of(A, A, A, L, D, D, D, D, D));
             FILLET_ASYMMETRIC = bind(linker, lib, "cadaclysm_blacksmith_fillet_asymmetric", FunctionDescriptor.of(A, A, A, L, I, D, D, D));
+            FILLET_ELLIPTICAL = bind(linker, lib, "cadaclysm_blacksmith_fillet_elliptical", FunctionDescriptor.of(A, A, A, L, I, D, D, D));
+            FILLET_LAW_EXPR = bind(linker, lib, "cadaclysm_blacksmith_fillet_law_expr", FunctionDescriptor.of(A, A, A, L, A, D));
             FILLET_FULL_ROUND = bind(linker, lib, "cadaclysm_blacksmith_fillet_full_round", FunctionDescriptor.of(A, A, I, I, I, D));
             FILLET_RULE = bind(linker, lib, "cadaclysm_blacksmith_fillet_rule", FunctionDescriptor.of(A, A, A, L, A, L, I, D, D));
             SPLIT_BY_CURVE = bind(linker, lib, "cadaclysm_blacksmith_split_by_curve", FunctionDescriptor.of(A, A, A, A, D));
             TRIM_BY_CURVE = bind(linker, lib, "cadaclysm_blacksmith_trim_by_curve", FunctionDescriptor.of(A, A, A, A, B, D));
             JOIN_SHEETS = bind(linker, lib, "cadaclysm_blacksmith_join_sheets", FunctionDescriptor.of(A, A, L, D, A));
+            FACE_BLEND = bind(linker, lib, "cadaclysm_blacksmith_face_blend", FunctionDescriptor.of(A, A, A, L, B, A, A, L, B, A, A, L, I, A, D, A, A, A));
+            HOLD_LINE_BLEND = bind(linker, lib, "cadaclysm_blacksmith_hold_line_blend", FunctionDescriptor.of(A, A, A, L, B, A, A, A, L, B, D, A, A, A));
+            STYLED_BLEND = bind(linker, lib, "cadaclysm_blacksmith_styled_blend", FunctionDescriptor.of(A, A, A, L, A, A, A, L, A, I, D, D, A));
+            CHAMFER_VARYING = bind(linker, lib, "cadaclysm_blacksmith_chamfer_varying", FunctionDescriptor.of(A, A, A, L, D, D, D));
+            CHAMFER_LAW = bind(linker, lib, "cadaclysm_blacksmith_chamfer_law", FunctionDescriptor.of(A, A, A, L, A, A, L, D));
+            CHAMFER_OFFSET = bind(linker, lib, "cadaclysm_blacksmith_chamfer_offset", FunctionDescriptor.of(A, A, A, L, D, D));
+            CHAMFER_VERTEX = bind(linker, lib, "cadaclysm_blacksmith_chamfer_vertex", FunctionDescriptor.of(A, A, I, A, L, D));
+            CHAMFER_FACES = bind(linker, lib, "cadaclysm_blacksmith_chamfer_faces", FunctionDescriptor.of(A, A, I, I, D, D, D));
         }
     }
 
@@ -1471,12 +1521,21 @@ public final class Blacksmith {
         var A = ValueLayout.ADDRESS;
 
         LAST_ERROR = bind(linker, lib, "cadaclysm_blacksmith_last_error", FunctionDescriptor.of(A));
+        CANCEL_NEW = bind(linker, lib, "cadaclysm_blacksmith_cancel_new", FunctionDescriptor.of(A, D));
+        CANCEL_TRIGGER = bind(linker, lib, "cadaclysm_blacksmith_cancel_trigger", FunctionDescriptor.ofVoid(A));
+        CANCEL_TRIGGERED = bind(linker, lib, "cadaclysm_blacksmith_cancel_triggered", FunctionDescriptor.of(B, A));
+        CANCEL_FREE = bind(linker, lib, "cadaclysm_blacksmith_cancel_free", FunctionDescriptor.ofVoid(A));
+        CANCEL_ARM = bind(linker, lib, "cadaclysm_blacksmith_cancel_arm", FunctionDescriptor.ofVoid(A));
+        CANCEL_DISARM = bind(linker, lib, "cadaclysm_blacksmith_cancel_disarm", FunctionDescriptor.ofVoid());
+        LAST_ERROR_CANCELLED = bind(linker, lib, "cadaclysm_blacksmith_last_error_cancelled", FunctionDescriptor.of(B));
         LICENSE_SET = bind(linker, lib, "cadaclysm_blacksmith_license_set", FunctionDescriptor.of(B, A));
         LICENSE_INFO = bind(linker, lib, "cadaclysm_blacksmith_license_info", FunctionDescriptor.of(A));
         LICENSE_NOTICE_COUNT = bind(linker, lib, "cadaclysm_blacksmith_license_notice_count", FunctionDescriptor.of(L));
         BUILD_DATE = bind(linker, lib, "cadaclysm_blacksmith_build_date", FunctionDescriptor.of(A));
         BUILD = bind(linker, lib, "cadaclysm_blacksmith_build", FunctionDescriptor.of(A));
         VERSION = bind(linker, lib, "cadaclysm_blacksmith_version", FunctionDescriptor.of(A));
+        SET_THREAD_COUNT = bind(linker, lib, "cadaclysm_blacksmith_set_thread_count", FunctionDescriptor.ofVoid(I));
+        THREAD_COUNT = bind(linker, lib, "cadaclysm_blacksmith_thread_count", FunctionDescriptor.of(I));
         SOLID_FREE = bind(linker, lib, "cadaclysm_blacksmith_solid_free", FunctionDescriptor.ofVoid(A));
         PROFILE_FREE = bind(linker, lib, "cadaclysm_blacksmith_profile_free", FunctionDescriptor.ofVoid(A));
         PROFILE_RECT = bind(linker, lib, "cadaclysm_blacksmith_profile_rect", FunctionDescriptor.of(A, D, D));
@@ -1722,6 +1781,21 @@ public final class Blacksmith {
         PAGE_DXF_TEXT = bind(linker, lib, "cadaclysm_blacksmith_page_dxf_text", FunctionDescriptor.of(A, A));
         PAGE_FREE = bind(linker, lib, "cadaclysm_blacksmith_page_free", FunctionDescriptor.ofVoid(A));
         DXF_PROFILES = bind(linker, lib, "cadaclysm_blacksmith_dxf_profiles", FunctionDescriptor.of(A, A, D));
+        DRAWING_FILE_READ = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_read", FunctionDescriptor.of(A, A, L));
+        DRAWING_FILE_FREE = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_free", FunctionDescriptor.ofVoid(A));
+        DRAWING_FILE_ENTITY_COUNT = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_entity_count", FunctionDescriptor.of(I, A));
+        DRAWING_FILE_LAYER_COUNT = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_layer_count", FunctionDescriptor.of(I, A));
+        DRAWING_FILE_LAYER_NAME = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_layer_name", FunctionDescriptor.of(A, A, I));
+        DRAWING_FILE_SKIPPED_COUNT = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_skipped_count", FunctionDescriptor.of(I, A));
+        DRAWING_FILE_SKIPPED_NAME = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_skipped_name", FunctionDescriptor.of(A, A, I));
+        DRAWING_FILE_SKIPPED_NUMBER = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_skipped_number", FunctionDescriptor.of(I, A, I));
+        DRAWING_FILE_LAYOUT_COUNT = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_layout_count", FunctionDescriptor.of(I, A));
+        DRAWING_FILE_LAYOUT_NAME = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_layout_name", FunctionDescriptor.of(A, A, I));
+        DRAWING_FILE_SVG = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_svg", FunctionDescriptor.of(A, A, A));
+        DRAWING_FILE_DXF = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_dxf", FunctionDescriptor.of(A, A, A));
+        DRAWING_FILE_PROFILES = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_profiles", FunctionDescriptor.of(A, A, D));
+        DRAWING_FILE_IMAGE_COUNT = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_image_count", FunctionDescriptor.of(I, A));
+        DRAWING_FILE_IMAGE_PATH = bind(linker, lib, "cadaclysm_blacksmith_drawing_file_image_path", FunctionDescriptor.of(A, A, I));
         SVG_PROFILES = bind(linker, lib, "cadaclysm_blacksmith_svg_profiles", FunctionDescriptor.of(A, A, D));
         RTREE_NEW = bind(linker, lib, "cadaclysm_blacksmith_rtree_new", FunctionDescriptor.of(A));
         RTREE_FROM_BOXES = bind(linker, lib, "cadaclysm_blacksmith_rtree_from_boxes", FunctionDescriptor.of(A, A, A, I));
@@ -1753,6 +1827,21 @@ public final class Blacksmith {
         INTERPOLATOR_AT = bind(linker, lib, "cadaclysm_blacksmith_interpolator_at", FunctionDescriptor.of(B, A, D, I, A, I));
         INTERPOLATOR_SAMPLE = bind(linker, lib, "cadaclysm_blacksmith_interpolator_sample", FunctionDescriptor.of(B, A, A, I, I, A, I));
         INTERPOLATOR_FREE = bind(linker, lib, "cadaclysm_blacksmith_interpolator_free", FunctionDescriptor.ofVoid(A));
+        // The expression language: `evaluate`/`names` owned text (`string_free`), null with
+        // `last_error`; a failure writes its character span into `at` (NONE twice where none).
+        EXPRESSION_PARSE = bind(linker, lib, "cadaclysm_blacksmith_expression_parse", FunctionDescriptor.of(A, A, A, A));
+        EXPRESSION_EVALUATE = bind(linker, lib, "cadaclysm_blacksmith_expression_evaluate", FunctionDescriptor.of(A, A, A, A));
+        EXPRESSION_NAMES = bind(linker, lib, "cadaclysm_blacksmith_expression_names", FunctionDescriptor.of(A, A));
+        EXPRESSION_FREE = bind(linker, lib, "cadaclysm_blacksmith_expression_free", FunctionDescriptor.ofVoid(A));
+        // A part document evaluated as a part: null with `last_error` (`part_evaluate: ...`);
+        // read through and freed at once by `evaluatePart`.
+        PART_EVALUATE = bind(linker, lib, "cadaclysm_blacksmith_part_evaluate", FunctionDescriptor.of(A, A, A, A, A));
+        PART_EVALUATION_JSON = bind(linker, lib, "cadaclysm_blacksmith_part_evaluation_json", FunctionDescriptor.of(A, A));
+        PART_EVALUATION_BODY_COUNT = bind(linker, lib, "cadaclysm_blacksmith_part_evaluation_body_count", FunctionDescriptor.of(I, A));
+        PART_EVALUATION_BODY_NAME = bind(linker, lib, "cadaclysm_blacksmith_part_evaluation_body_name", FunctionDescriptor.of(A, A, I));
+        PART_EVALUATION_SOLID_COUNT = bind(linker, lib, "cadaclysm_blacksmith_part_evaluation_solid_count", FunctionDescriptor.of(I, A, I));
+        PART_EVALUATION_SOLID = bind(linker, lib, "cadaclysm_blacksmith_part_evaluation_solid", FunctionDescriptor.of(A, A, I, I));
+        PART_EVALUATION_FREE = bind(linker, lib, "cadaclysm_blacksmith_part_evaluation_free", FunctionDescriptor.ofVoid(A));
         MORPH_TWIST = bind(linker, lib, "cadaclysm_blacksmith_morph_twist", FunctionDescriptor.of(A, A, A, D, B));
         MORPH_BEND = bind(linker, lib, "cadaclysm_blacksmith_morph_bend", FunctionDescriptor.of(A, A, A, A, D, B, B));
         MORPH_TAPER = bind(linker, lib, "cadaclysm_blacksmith_morph_taper", FunctionDescriptor.of(A, A, A, D, D, A, B));
@@ -1815,6 +1904,14 @@ public final class Blacksmith {
         SOLID_TRACKED = bind(linker, lib, "cadaclysm_blacksmith_solid_tracked", FunctionDescriptor.of(A, A));
         SOLID_IS_TRACKED = bind(linker, lib, "cadaclysm_blacksmith_solid_is_tracked", FunctionDescriptor.of(B, A));
         FACE_ID = bind(linker, lib, "cadaclysm_blacksmith_face_id", FunctionDescriptor.of(L, A, I));
+        SOLID_CHECKSUM = bind(linker, lib, "cadaclysm_blacksmith_solid_checksum", FunctionDescriptor.of(L, A));
+        SOLID_MEMORY_ESTIMATE = bind(linker, lib, "cadaclysm_blacksmith_solid_memory_estimate", FunctionDescriptor.of(L, A));
+        NURBS_CURVE_CHECKSUM = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_checksum", FunctionDescriptor.of(L, A));
+        NURBS_CURVE_MEMORY_ESTIMATE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_memory_estimate", FunctionDescriptor.of(L, A));
+        NURBS_SURFACE_CHECKSUM = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_checksum", FunctionDescriptor.of(L, A));
+        NURBS_SURFACE_MEMORY_ESTIMATE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_memory_estimate", FunctionDescriptor.of(L, A));
+        TRIANGLE_MESH_CHECKSUM = bind(linker, lib, "cadaclysm_blacksmith_triangle_mesh_checksum", FunctionDescriptor.of(L, A));
+        TRIANGLE_MESH_MEMORY_ESTIMATE = bind(linker, lib, "cadaclysm_blacksmith_triangle_mesh_memory_estimate", FunctionDescriptor.of(L, A));
         FACE_WITH_ID = bind(linker, lib, "cadaclysm_blacksmith_face_with_id", FunctionDescriptor.of(I, A, L));
         FACE_ORIGIN_COUNT = bind(linker, lib, "cadaclysm_blacksmith_face_origin_count", FunctionDescriptor.of(I, A, I));
         FACE_ORIGIN_AT = bind(linker, lib, "cadaclysm_blacksmith_face_origin_at", FunctionDescriptor.of(B, A, I, I, A, A));
@@ -1871,6 +1968,20 @@ public final class Blacksmith {
         CHECK_FREE = bind(linker, lib, "cadaclysm_blacksmith_check_free", FunctionDescriptor.ofVoid(A));
         CHECK_COUNT = bind(linker, lib, "cadaclysm_blacksmith_check_count", FunctionDescriptor.of(I, A));
         CHECK_FINDING = bind(linker, lib, "cadaclysm_blacksmith_check_finding", FunctionDescriptor.of(B, A, I, A));
+        // structured diagnostics: a check's findings or a document's last evaluation, read entry
+        // by entry into a Diagnostics (see diagnosticsOf), then freed
+        CHECK_DIAGNOSTICS = bind(linker, lib, "cadaclysm_blacksmith_check_diagnostics", FunctionDescriptor.of(A, A));
+        DOCUMENT_DIAGNOSTICS = bind(linker, lib, "cadaclysm_blacksmith_document_diagnostics", FunctionDescriptor.of(A, A));
+        DIAGNOSTICS_FREE = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_free", FunctionDescriptor.ofVoid(A));
+        DIAGNOSTICS_COUNT = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_count", FunctionDescriptor.of(I, A));
+        DIAGNOSTICS_LEVEL = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_level", FunctionDescriptor.of(A, A, I));
+        DIAGNOSTICS_CODE = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_code", FunctionDescriptor.of(A, A, I));
+        DIAGNOSTICS_MESSAGE = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_message", FunctionDescriptor.of(A, A, I));
+        DIAGNOSTICS_FACES = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_faces", FunctionDescriptor.of(I, A, I, A));
+        DIAGNOSTICS_EDGES = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_edges", FunctionDescriptor.of(I, A, I, A));
+        DIAGNOSTICS_NODE_COUNT = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_node_count", FunctionDescriptor.of(I, A, I));
+        DIAGNOSTICS_NODE = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_node", FunctionDescriptor.of(A, A, I, I));
+        DIAGNOSTICS_JSON = bind(linker, lib, "cadaclysm_blacksmith_diagnostics_json", FunctionDescriptor.of(A, A));
         INTERSECTION_CHAIN_COUNT = bind(linker, lib, "cadaclysm_blacksmith_intersection_chain_count", FunctionDescriptor.of(I, A));
         INTERSECTION_CHAIN = bind(linker, lib, "cadaclysm_blacksmith_intersection_chain", FunctionDescriptor.of(B, A, I, A));
         INTERSECTION_CURVE = bind(linker, lib, "cadaclysm_blacksmith_intersection_curve", FunctionDescriptor.of(B, A, I, A));
@@ -1943,6 +2054,8 @@ public final class Blacksmith {
         UNITS_PARSE_UNIT = bind(linker, lib, "cadaclysm_blacksmith_units_parse_unit", FunctionDescriptor.of(A, A));
         NURBS_CURVE_RECOGNIZE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_recognize", FunctionDescriptor.of(B, A, D, A));
         NURBS_CURVE_REDUCE_DEGREE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_reduce_degree", FunctionDescriptor.of(A, A, I, D, A));
+        NURBS_CURVE_SET_END_CONDITION = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_set_end_condition", FunctionDescriptor.of(A, A, I, A, I));
+        NURBS_SURFACE_REDUCE_DEGREE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_reduce_degree", FunctionDescriptor.of(A, A, I, I, D, A));
         PROJECT_POINTS_TO_SOLIDS = bind(linker, lib, "cadaclysm_blacksmith_project_points_to_solids", FunctionDescriptor.of(I, A, L, A, L, A, D, A));
         PROJECT_POINTS_TO_MESHES = bind(linker, lib, "cadaclysm_blacksmith_project_points_to_meshes", FunctionDescriptor.of(I, A, L, A, L, A, A));
         TRIANGLE_MESH_SAMPLE_POINTS = bind(linker, lib, "cadaclysm_blacksmith_triangle_mesh_sample_points", FunctionDescriptor.of(B, A, I, I, A));
@@ -2005,6 +2118,13 @@ public final class Blacksmith {
         NURBS_CURVE_REVERSED = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_reversed", FunctionDescriptor.of(A, A));
         NURBS_CURVE_TRIMMED = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_trimmed", FunctionDescriptor.of(A, A, D, D));
         NURBS_CURVE_EXTENDED = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_extended", FunctionDescriptor.of(A, A, B, D));
+        NURBS_CURVE_SPLIT = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_split", FunctionDescriptor.of(A, A, A, L));
+        NURBS_CURVE_EXTENDED_KIND = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_extended_kind", FunctionDescriptor.of(A, A, B, I, D, D, D, A));
+        NURBS_CURVE_EXTENDED_TO = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_extended_to",
+                FunctionDescriptor.of(A, A, B, I, D, A, L, A, L, A, A, L, D, D, A, A));
+        NURBS_CURVE_TRIMMED_BY = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_trimmed_by",
+                FunctionDescriptor.of(A, A, A, L, A, L, A, A, L, D, A, L, A, L, B));
+        NURBS_CURVE_EXTENDED_ON_FACE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_extended_on_face", FunctionDescriptor.of(A, A, A, I, B, I, D, D, D, A, A));
         NURBS_CURVE_ELEVATED = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_elevated", FunctionDescriptor.of(A, A, I));
         NURBS_CURVE_JOINED = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_joined", FunctionDescriptor.of(A, A, L, D));
         NURBS_CURVE_TWEEN = bind(linker, lib, "cadaclysm_blacksmith_nurbs_curve_tween", FunctionDescriptor.of(B, A, A, I, I, I, B, D, A));
@@ -2199,11 +2319,22 @@ public final class Blacksmith {
         SOLID_EXTEND_FACES_TO_CONNECT = bind(linker, lib, "cadaclysm_blacksmith_solid_extend_faces_to_connect", FunctionDescriptor.of(A, A, I, I, D));
         NURBS_SURFACE_MERGE = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_merge", FunctionDescriptor.of(A, A, A, D));
         NURBS_SURFACE_TWEEN = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_tween", FunctionDescriptor.of(B, A, A, I, A));
+        NURBS_SURFACE_TWEEN_WITH = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_tween_with", FunctionDescriptor.of(B, A, A, I, I, I, B, D, A));
+        NURBS_SURFACE_LINED_UP = bind(linker, lib, "cadaclysm_blacksmith_nurbs_surface_lined_up", FunctionDescriptor.of(A, A, A, D, A));
         SOLID_DIVIDE_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_divide_faces", FunctionDescriptor.of(A, A, I, D, D));
         SOLID_HEAL_SMALL_SOLIDS = bind(linker, lib, "cadaclysm_blacksmith_solid_heal_small_solids", FunctionDescriptor.of(A, A, D, D, I, D, A));
         SOLID_RESHAPE = bind(linker, lib, "cadaclysm_blacksmith_solid_reshape",
                 FunctionDescriptor.of(A, A, A, L, A, A, L, A, L, A, A, L, A, L, A, A, L, D));
         DOME = bind(linker, lib, "cadaclysm_blacksmith_dome", FunctionDescriptor.of(A, A, I, D, I, B, D));
+        PROFILE_COIL_SECTION = bind(linker, lib, "cadaclysm_blacksmith_profile_coil_section", FunctionDescriptor.of(A, I, D, D, I));
+        COIL_SHAPED = bind(linker, lib, "cadaclysm_blacksmith_coil_shaped", FunctionDescriptor.of(A, A, A, D, D, D, D));
+        DOME_WITH = bind(linker, lib, "cadaclysm_blacksmith_dome_with", FunctionDescriptor.of(A, A, I, D, I, B, B, D));
+        SOLID_SLOT = bind(linker, lib, "cadaclysm_blacksmith_slot", FunctionDescriptor.of(A, A, I, A, A, D, I, I, I, A, D));
+        SOLID_GROOVE = bind(linker, lib, "cadaclysm_blacksmith_groove", FunctionDescriptor.of(A, A, I, A, I, A, D));
+        HOLE_SERIES_THREADED = bind(linker, lib, "cadaclysm_blacksmith_hole_series_threaded",
+                FunctionDescriptor.of(B, A, L, A, A, D, I, D, D, D, D, D, D, D, A, D, I, D, A, A, A, A));
+        ASSEMBLY_HOLE_SERIES = bind(linker, lib, "cadaclysm_blacksmith_assembly_hole_series",
+                FunctionDescriptor.of(B, A, A, A, D, I, D, D, D, D, D, D, D, A, D, I, D, A, A));
         FILL_PATTERN = bind(linker, lib, "cadaclysm_blacksmith_fill_pattern", FunctionDescriptor.of(A, A, I, A, I, I, D, D, D, A, D, A));
         HOLE_SERIES = bind(linker, lib, "cadaclysm_blacksmith_hole_series",
                 FunctionDescriptor.of(B, A, L, A, A, D, I, D, D, D, D, D, D, D, D, A, A, A));
@@ -2374,6 +2505,7 @@ public final class Blacksmith {
         ASSEMBLY_PROPERTIES = bind(linker, lib, "cadaclysm_blacksmith_assembly_properties", FunctionDescriptor.of(A, A));
         ASSEMBLY_BOM = bind(linker, lib, "cadaclysm_blacksmith_assembly_bom", FunctionDescriptor.of(A, A, A, A, A, B));
         DOCUMENT_MATERIALS = bind(linker, lib, "cadaclysm_blacksmith_document_materials", FunctionDescriptor.of(A, A));
+        DOCUMENT_TREE = bind(linker, lib, "cadaclysm_blacksmith_document_tree", FunctionDescriptor.of(A, A));
         ASSEMBLY_SWEPT_CLASH = bind(linker, lib, "cadaclysm_blacksmith_assembly_swept_clash",
                                     FunctionDescriptor.of(A, A, A, A, L, A, I, A, D, D, D, I, A, I, B));
         PAIR_FREEDOM_COUNT = bind(linker, lib, "cadaclysm_blacksmith_pair_freedom_count", FunctionDescriptor.of(I, A));
@@ -2465,6 +2597,7 @@ public final class Blacksmith {
         TOOL_FLAT = bind(linker, lib, "cadaclysm_blacksmith_tool_flat", FunctionDescriptor.of(A, I, D, D, D, D, D));
         TOOL_BALL = bind(linker, lib, "cadaclysm_blacksmith_tool_ball", FunctionDescriptor.of(A, I, D, D, D, D, D));
         TOOL_DRILL = bind(linker, lib, "cadaclysm_blacksmith_tool_drill", FunctionDescriptor.of(A, I, D, D, D, D));
+        TOOL_VBIT = bind(linker, lib, "cadaclysm_blacksmith_tool_vbit", FunctionDescriptor.of(A, I, D, D, D, D, D, D));
         TOOL_WITH_RAMP_ANGLE = bind(linker, lib, "cadaclysm_blacksmith_tool_with_ramp_angle", FunctionDescriptor.of(A, A, D));
         TOOL_FREE = bind(linker, lib, "cadaclysm_blacksmith_tool_free", FunctionDescriptor.ofVoid(A));
         STOCK_BOX = bind(linker, lib, "cadaclysm_blacksmith_stock_box", FunctionDescriptor.of(A, D, D, D, D, D, D));
@@ -2478,6 +2611,7 @@ public final class Blacksmith {
         JOB_SET_RESOLUTION = bind(linker, lib, "cadaclysm_blacksmith_job_set_resolution", FunctionDescriptor.of(B, A, D));
         JOB_FACE = bind(linker, lib, "cadaclysm_blacksmith_job_face", FunctionDescriptor.of(B, A, A, D, D, D));
         JOB_CONTOUR = bind(linker, lib, "cadaclysm_blacksmith_job_contour", FunctionDescriptor.of(B, A, A, A, D, D, I, D, B, B));
+        JOB_CHAMFER = bind(linker, lib, "cadaclysm_blacksmith_job_chamfer", FunctionDescriptor.of(B, A, A, A, D, D, D, I, D, B, B));
         JOB_POCKET = bind(linker, lib, "cadaclysm_blacksmith_job_pocket", FunctionDescriptor.of(B, A, A, A, D, D, D, D));
         JOB_DRILL = bind(linker, lib, "cadaclysm_blacksmith_job_drill", FunctionDescriptor.of(B, A, A, A, L, D, D, D));
         JOB_GCODE = bind(linker, lib, "cadaclysm_blacksmith_job_gcode", FunctionDescriptor.of(A, A));
@@ -2509,6 +2643,23 @@ public final class Blacksmith {
         OPERATIONS_PARAM_NAME = bind(linker, lib, "cadaclysm_blacksmith_operations_param_name", FunctionDescriptor.of(A, A, I, I));
         OPERATIONS_PARAM_VALUE = bind(linker, lib, "cadaclysm_blacksmith_operations_param_value", FunctionDescriptor.of(D, A, I, I));
         OPERATIONS_FREE = bind(linker, lib, "cadaclysm_blacksmith_operations_free", FunctionDescriptor.ofVoid(A));
+        CUTTING_TABLE_NEW = bind(linker, lib, "cadaclysm_blacksmith_cutting_table_new", FunctionDescriptor.of(A, B));
+        CUTTING_TABLE_SET = bind(linker, lib, "cadaclysm_blacksmith_cutting_table_set", FunctionDescriptor.of(B, A, A, A, D, D));
+        CUTTING_TABLE_RPM = bind(linker, lib, "cadaclysm_blacksmith_cutting_table_rpm", FunctionDescriptor.of(D, A, A, A, D, D));
+        CUTTING_TABLE_FEED = bind(linker, lib, "cadaclysm_blacksmith_cutting_table_feed", FunctionDescriptor.of(D, A, A, A, D, I, D, D));
+        CUTTING_TABLE_TOOL = bind(linker, lib, "cadaclysm_blacksmith_cutting_table_tool", FunctionDescriptor.of(A, A, A, A, A, I, D, D));
+        CUTTING_TABLE_FREE = bind(linker, lib, "cadaclysm_blacksmith_cutting_table_free", FunctionDescriptor.ofVoid(A));
+        JOB_MACHINING_TIME = bind(linker, lib, "cadaclysm_blacksmith_job_machining_time", FunctionDescriptor.of(A, A, D, D, D, D, D));
+        MACHINING_TIME_COUNT = bind(linker, lib, "cadaclysm_blacksmith_machining_time_count", FunctionDescriptor.of(I, A));
+        MACHINING_TIME_KIND = bind(linker, lib, "cadaclysm_blacksmith_machining_time_kind", FunctionDescriptor.of(A, A, I));
+        MACHINING_TIME_TOOL = bind(linker, lib, "cadaclysm_blacksmith_machining_time_tool", FunctionDescriptor.of(I, A, I));
+        MACHINING_TIME_FIGURE_COUNT = bind(linker, lib, "cadaclysm_blacksmith_machining_time_figure_count", FunctionDescriptor.of(I, A, I));
+        MACHINING_TIME_FIGURE_NAME = bind(linker, lib, "cadaclysm_blacksmith_machining_time_figure_name", FunctionDescriptor.of(A, A, I, I));
+        MACHINING_TIME_FIGURE_VALUE = bind(linker, lib, "cadaclysm_blacksmith_machining_time_figure_value", FunctionDescriptor.of(D, A, I, I));
+        MACHINING_TIME_TOTAL = bind(linker, lib, "cadaclysm_blacksmith_machining_time_total", FunctionDescriptor.of(D, A));
+        MACHINING_TIME_TOOL_CHANGES = bind(linker, lib, "cadaclysm_blacksmith_machining_time_tool_changes", FunctionDescriptor.of(I, A));
+        MACHINING_TIME_SHEET = bind(linker, lib, "cadaclysm_blacksmith_machining_time_sheet", FunctionDescriptor.of(A, A));
+        MACHINING_TIME_FREE = bind(linker, lib, "cadaclysm_blacksmith_machining_time_free", FunctionDescriptor.ofVoid(A));
         DOCUMENT_NEW = bind(linker, lib, "cadaclysm_blacksmith_document_new", FunctionDescriptor.of(A, A));
         DOCUMENT_LOAD = bind(linker, lib, "cadaclysm_blacksmith_document_load", FunctionDescriptor.of(A, A));
         DOCUMENT_SAVE = bind(linker, lib, "cadaclysm_blacksmith_document_save", FunctionDescriptor.of(A, A));
@@ -2532,6 +2683,7 @@ public final class Blacksmith {
         DOCUMENT_RESULT_NURBS_CURVE = bind(linker, lib, "cadaclysm_blacksmith_document_result_nurbs_curve", FunctionDescriptor.of(A, A, A));
         DOCUMENT_RESULT_SUBD = bind(linker, lib, "cadaclysm_blacksmith_document_result_subd", FunctionDescriptor.of(A, A, A));
         DOCUMENT_VALUE = bind(linker, lib, "cadaclysm_blacksmith_document_value", FunctionDescriptor.of(A, A, A));
+        DOCUMENT_TABLE_CSV = bind(linker, lib, "cadaclysm_blacksmith_document_table_csv", FunctionDescriptor.of(A, A, A));
         DOCUMENT_EVAL = bind(linker, lib, "cadaclysm_blacksmith_document_eval", FunctionDescriptor.of(A, A, A, A));
         DOCUMENT_REVISION = bind(linker, lib, "cadaclysm_blacksmith_document_revision", FunctionDescriptor.of(L, A));
         DOCUMENT_ROLLBACK = bind(linker, lib, "cadaclysm_blacksmith_document_rollback", FunctionDescriptor.of(L, A));
@@ -2549,6 +2701,8 @@ public final class Blacksmith {
         DOCUMENT_UPDATE_LINKS = bind(linker, lib, "cadaclysm_blacksmith_document_update_links", FunctionDescriptor.of(A, A, A, A, B, A));
         DOCUMENT_CHECK_LINKS_FROM = bind(linker, lib, "cadaclysm_blacksmith_document_check_links_from", FunctionDescriptor.of(A, A, A));
         DOCUMENT_UPDATE_LINKS_FROM = bind(linker, lib, "cadaclysm_blacksmith_document_update_links_from", FunctionDescriptor.of(A, A, A, A, B, A));
+        DOCUMENT_UPDATE_LINKS_DEEP = bind(linker, lib, "cadaclysm_blacksmith_document_update_links_deep", FunctionDescriptor.of(A, A, A, A, B, B, A));
+        DOCUMENT_UPDATE_LINKS_DEEP_FROM = bind(linker, lib, "cadaclysm_blacksmith_document_update_links_deep_from", FunctionDescriptor.of(A, A, A, A, B, B, A));
         DOCUMENT_FEATURE = bind(linker, lib, "cadaclysm_blacksmith_document_feature", FunctionDescriptor.of(A, A, A));
         DOCUMENT_OWNERS = bind(linker, lib, "cadaclysm_blacksmith_document_owners", FunctionDescriptor.of(A, A, A));
         DOCUMENT_DEFINITION = bind(linker, lib, "cadaclysm_blacksmith_document_definition", FunctionDescriptor.of(A, A, A));
@@ -3023,6 +3177,33 @@ public final class Blacksmith {
         }
     }
 
+    /** The texture colour calls (texture coordinates by projection, vertex colours sampled from an
+     *  image, a coloured mesh file), bound on first use in a holder of their own, for the same
+     *  64 KB limit as {@link PolygonSetCalls}. */
+    private static final class TextureColourCalls {
+        static final MethodHandle TRIANGLE_MESH_PROJECT_UVS, TRIANGLE_MESH_VERTEX_COLOURS, TRIANGLE_MESH_COLOURED_FILE;
+        static {
+            Linker linker = LINKER;
+            SymbolLookup lib = LIB;
+            ValueLayout.OfInt I = ValueLayout.JAVA_INT;
+            ValueLayout.OfLong L = ValueLayout.JAVA_LONG;
+            ValueLayout.OfBoolean B = ValueLayout.JAVA_BOOLEAN;
+            var A = ValueLayout.ADDRESS;
+            TRIANGLE_MESH_PROJECT_UVS = bind(linker, lib, "cadaclysm_blacksmith_triangle_mesh_project_uvs",
+                FunctionDescriptor.of(B, A, I, A, A, A, A, A));
+            TRIANGLE_MESH_VERTEX_COLOURS = bind(linker, lib, "cadaclysm_blacksmith_triangle_mesh_vertex_colours",
+                FunctionDescriptor.of(B, A, A, L, A, L, I, I, I, A));
+            // Owned bytes, released with bytes_free and that same length.
+            TRIANGLE_MESH_COLOURED_FILE = bind(linker, lib, "cadaclysm_blacksmith_triangle_mesh_coloured_file",
+                FunctionDescriptor.of(A, A, A, L, A, A, A));
+        }
+
+        /** {@code values} in {@code arena}, never a NULL pointer (one zero for none). */
+        static MemorySegment doubles(Arena arena, double[] values) {
+            return values.length == 0 ? arena.allocate(ValueLayout.JAVA_DOUBLE, 1) : arena.allocateFrom(ValueLayout.JAVA_DOUBLE, values);
+        }
+    }
+
     /** The surface-continuity calls (guided patch, matched loft and network, face curvature,
      *  slope, deviation, tangent plane at an edge, dk/ds) and their struct layouts, bound on first
      *  use in a holder of their own, for the same 64 KB limit as {@link PolygonSetCalls}. */
@@ -3458,7 +3639,7 @@ public final class Blacksmith {
     // ---- BuildException -------------------------------------------------------------------
 
     /** What the library refused, in its own words ({@code cadaclysm_blacksmith_last_error}). */
-    public static final class BuildException extends RuntimeException {
+    public static class BuildException extends RuntimeException {
         private static final long serialVersionUID = 1L;
         private final int[] ids;
 
@@ -3477,6 +3658,261 @@ public final class Blacksmith {
         public int[] ids() {
             return ids.clone();
         }
+    }
+
+    // ---- cancellation ---------------------------------------------------------------------
+
+    /**
+     * A cancel token: hand it to a heavy call ({@code solid.join(other, 0.05, false, cancel)}, or
+     * any call through {@link #cancellable}) and {@link #trigger()} it from any thread -- the
+     * call stops at its next checkpoint and throws {@link Cancelled}, its inputs unchanged. Once
+     * triggered it stays triggered: every later call it is handed to is cancelled too, so make a
+     * new one per call. {@code timeoutSeconds} above 0 triggers it by itself that long after it
+     * was made. Owns a handle: close it once done, or the cleaner will; closing it while a call
+     * still runs under it is safe. The futures of the {@code ...Async} calls make and close
+     * their own ({@link KernelFuture}).
+     */
+    public static final class Cancel implements AutoCloseable {
+        private final CancelHandle handle;
+        private final Cleaner.Cleanable cleanable;
+
+        /** A token with no timeout. */
+        public Cancel() {
+            this(0.0);
+        }
+
+        /** A token that triggers itself {@code timeoutSeconds} after it is made (0 or less: never). */
+        public Cancel(double timeoutSeconds) {
+            MemorySegment raw = call(() -> (MemorySegment) CANCEL_NEW.invokeExact(timeoutSeconds));
+            if (raw.address() == 0) throw failure("cancel_new");
+            handle = new CancelHandle(raw.address());
+            cleanable = CLEANER.register(this, handle);
+        }
+
+        /** Stop every call this token is armed for at its next checkpoint. Idempotent, from any
+         *  thread; a closed token ignores it. */
+        public void trigger() {
+            handle.trigger();
+        }
+
+        /** Whether it has been triggered (or its timeout has passed); false once closed. */
+        public boolean triggered() {
+            return handle.triggered();
+        }
+
+        public boolean closed() {
+            return handle.closed();
+        }
+
+        /** Give the token back. Idempotent. */
+        @Override
+        public void close() {
+            cleanable.clean();
+        }
+    }
+
+    /** A {@link Cancel}'s handle and its cleaning action. Every use of the address holds the
+     *  lock, so a trigger from another thread never meets a freed token; the library refcounts
+     *  an armed one, so freeing it under a running call is safe. */
+    private static final class CancelHandle implements Runnable {
+        private long address;
+
+        CancelHandle(long address) {
+            this.address = address;
+        }
+
+        synchronized void trigger() {
+            if (address == 0) return;
+            MemorySegment h = MemorySegment.ofAddress(address);
+            call(() -> {
+                CANCEL_TRIGGER.invokeExact(h);
+                return null;
+            });
+        }
+
+        synchronized boolean triggered() {
+            if (address == 0) return false;
+            MemorySegment h = MemorySegment.ofAddress(address);
+            return call(() -> (boolean) CANCEL_TRIGGERED.invokeExact(h));
+        }
+
+        synchronized boolean closed() {
+            return address == 0;
+        }
+
+        /** Arm the token on this thread, until {@code disarm}. */
+        synchronized void arm() {
+            if (address == 0) throw new IllegalStateException("cancel: closed");
+            MemorySegment h = MemorySegment.ofAddress(address);
+            call(() -> {
+                CANCEL_ARM.invokeExact(h);
+                return null;
+            });
+        }
+
+        @Override
+        public synchronized void run() {
+            long a = address;
+            address = 0;
+            if (a == 0) return;
+            MemorySegment h = MemorySegment.ofAddress(a);
+            call(() -> {
+                CANCEL_FREE.invokeExact(h);
+                return null;
+            });
+        }
+    }
+
+    /** A call its {@link Cancel} (or its future's {@code cancel}) stopped: the library's
+     *  {@code cancelled} refusal, as the {@link java.util.concurrent.CancellationException} the
+     *  JDK's futures throw. The call's inputs are unchanged. */
+    public static final class Cancelled extends java.util.concurrent.CancellationException {
+        private static final long serialVersionUID = 1L;
+
+        public Cancelled(String message, Throwable cause) {
+            super(message);
+            initCause(cause);
+        }
+    }
+
+    /** {@code call} cancellable by {@code cancel}: the token armed on this thread around it and
+     *  disarmed after, whatever happens. A call {@code cancel} stopped throws {@link Cancelled}
+     *  (whatever it had computed by then: a cancelled call never hands back a value). Every
+     *  {@code ..., Cancel cancel)} overload is this around the plain call; use it for any other
+     *  kernel call. A null {@code cancel} just runs {@code call}. */
+    public static <T> T cancellable(Cancel cancel, java.util.function.Supplier<T> call) {
+        if (cancel == null) return call.get();
+        cancel.handle.arm();
+        try {
+            return call.get();
+        } catch (BuildException e) {
+            // Nothing has called the library since the failure, so it is still the last one;
+            // a token triggered by now is the sticky rule's cancelled call.
+            boolean stopped = call(() -> (boolean) LAST_ERROR_CANCELLED.invokeExact()) || cancel.triggered();
+            if (stopped) throw new Cancelled(e.getMessage(), e);
+            throw e;
+        } finally {
+            call(() -> {
+                CANCEL_DISARM.invokeExact();
+                return null;
+            });
+            keep(cancel);
+        }
+    }
+
+    /**
+     * A kernel call running on an executor, as a {@link java.util.concurrent.CompletableFuture}:
+     * {@code cancel(true)} (or {@code false}) triggers the call's own {@link Cancel}, so the call
+     * stops at its next checkpoint, and returns true; the future completes cancelled when the
+     * worker has left the library, not before -- so once {@code get()} or {@code join()} throws
+     * {@link java.util.concurrent.CancellationException} ({@code isCancelled()} true), the
+     * call's inputs are free to close. Until then {@code isDone()} is still false. A call
+     * cancelled before it started never runs; a result that arrives anyway is closed, never
+     * leaked. {@link #finished()} completes once the worker has left, however the call ended.
+     */
+    public static final class KernelFuture<T> extends java.util.concurrent.CompletableFuture<T> {
+        private final Cancel cancel;
+        private final java.util.concurrent.CompletableFuture<Void> finished = new java.util.concurrent.CompletableFuture<>();
+
+        /** Set (under this future's lock) by {@code cancel}; read by the worker as it ends. */
+        private boolean cancelRequested;
+
+        KernelFuture(Cancel cancel) {
+            this.cancel = cancel;
+        }
+
+        /** Triggers the call's token and returns true, unless the future is already done; the
+         *  future completes cancelled once the worker has left the library. */
+        @Override
+        public boolean cancel(boolean mayInterruptIfRunning) {
+            synchronized (this) {
+                if (isDone()) return false;
+                cancelRequested = true;
+            }
+            cancel.trigger();
+            return true;
+        }
+
+        synchronized boolean cancelRequested() {
+            return cancelRequested;
+        }
+
+        /** The worker's ending: cancelled if {@code cancel} asked for it (closing a value that got
+         *  through), else the value or the failure. */
+        void end(T value, Throwable failure) {
+            finished.complete(null);
+            boolean cancelled;
+            synchronized (this) {
+                cancelled = cancelRequested;
+                if (!cancelled) {
+                    if (failure != null) completeExceptionally(failure);
+                    else complete(value);
+                }
+            }
+            if (cancelled) {
+                if (value instanceof AutoCloseable owned) {
+                    try {
+                        owned.close();
+                    } catch (Exception ignored) {
+                        // a result nobody will read: closing it is all that matters
+                    }
+                }
+                java.util.concurrent.CancellationException why = failure instanceof java.util.concurrent.CancellationException c
+                        ? c : new java.util.concurrent.CancellationException("cancelled");
+                super.completeExceptionally(why);
+            }
+        }
+
+        /** Completes (normally) once the worker has left the library, however the call ended. */
+        public java.util.concurrent.CompletableFuture<Void> finished() {
+            return finished.copy();
+        }
+
+        @Override
+        public <U> java.util.concurrent.CompletableFuture<U> newIncompleteFuture() {
+            return new java.util.concurrent.CompletableFuture<>();
+        }
+    }
+
+    /** The kernel executor: daemon threads, made as needed and reused. */
+    private static final class KernelExecutor {
+        static final java.util.concurrent.ExecutorService POOL = java.util.concurrent.Executors.newCachedThreadPool(r -> {
+            Thread t = new Thread(r, "cadaclysm-kernel");
+            t.setDaemon(true);
+            return t;
+        });
+    }
+
+    /** {@link #submit(java.util.function.Function, java.util.concurrent.Executor)} on the kernel
+     *  executor (daemon threads, made as needed). */
+    public static <T> KernelFuture<T> submit(java.util.function.Function<Cancel, T> call) {
+        return submit(call, KernelExecutor.POOL);
+    }
+
+    /** {@code call} run on {@code executor} with a fresh {@link Cancel} of its own (closed when
+     *  the call ends), as a {@link KernelFuture}: cancelling the future triggers it. The call
+     *  hands the token to the kernel call it makes, e.g.
+     *  {@code submit(c -> part.fillet(edges, 1.0, 1e-6, null, c))}. */
+    public static <T> KernelFuture<T> submit(java.util.function.Function<Cancel, T> call, java.util.concurrent.Executor executor) {
+        Cancel cancel = new Cancel();
+        KernelFuture<T> future = new KernelFuture<>(cancel);
+        Runnable work = () -> {
+            T value = null;
+            Throwable failure = null;
+            try (cancel) {
+                if (!future.cancelRequested()) value = call.apply(cancel);
+            } catch (Throwable t) {
+                failure = t;
+            }
+            future.end(value, failure);
+        };
+        try {
+            executor.execute(work);
+        } catch (RuntimeException e) {
+            cancel.close();
+            future.end(null, e);
+        }
+        return future;
     }
 
     // ---- the module-level entry points ---------------------------------------------------
@@ -3573,6 +4009,66 @@ public final class Blacksmith {
                                               double middleDiameter, double endDiameter) {
         return holeSeries(bodies, point, direction, startDiameter, middleDiameter, endDiameter, HoleHead.SIMPLE, 0.0, 0.0,
                 Math.toRadians(90), null, Math.toRadians(118), null);
+    }
+
+    /** {@code dims} (one to four numbers) padded with zeros to the four the C ABI always reads. */
+    private static double[] slotDims(double[] dims, String what) {
+        if (dims == null) throw new NullPointerException("dims");
+        if (dims.length > 4) throw new BuildException(what + ": at most four dims, not " + dims.length);
+        return Arrays.copyOf(dims, 4);
+    }
+
+    /** {@link #holeSeries(List, double[], double[], double, double, double, HoleHead, double, double, double, Double, double, Double)}
+     *  with the end tapped: {@code thread} (a designation such as {@code "M5"}) taps the end body's hole as
+     *  {@link Solid#hole(double[][], double, double[], HoleExtent, Double, double, Integer, HoleHead, double, double, double, String, Double, boolean, boolean, Double)}
+     *  taps one -- an {@code endDiameter} of 0 the tap drill, the thread {@code threadDepth} long
+     *  from the end's entry (null: the bore's), modelled, or with {@code threadModelled} false the
+     *  bore alone and a thread record on its face; {@code leftHanded} climbs the other way. The
+     *  result's {@code threadDepths} has one per body (NaN but for the end). A null {@code thread}
+     *  is the plain series ({@code threadDepths} then all NaN). Refusals start {@code
+     *  "hole_series_threaded: "}. */
+    public static TappedSeriesResult holeSeries(List<Solid> bodies, double[] point, double[] direction, double startDiameter,
+                                                double middleDiameter, double endDiameter, HoleHead head, double headDiameter,
+                                                double headDepth, double headAngle, Double endDepth, double tipAngle, String thread,
+                                                Double threadDepth, boolean threadModelled, boolean leftHanded, Double tolerance) {
+        if (thread == null) {
+            HoleSeriesResult plain = holeSeries(bodies, point, direction, startDiameter, middleDiameter, endDiameter, head, headDiameter,
+                    headDepth, headAngle, endDepth, tipAngle, tolerance);
+            List<Double> none = new ArrayList<>(Collections.nCopies(plain.bodies().size(), Double.NaN));
+            return new TappedSeriesResult(plain.bodies(), plain.roles(), plain.entries(), none);
+        }
+        if (bodies == null) throw new NullPointerException("bodies");
+        if (head == null) throw new NullPointerException("head");
+        for (Solid b : bodies) if (b == null) throw new NullPointerException("a body is null");
+        double[] p = doubles(point, 3, "hole_series_threaded"), d = doubles(direction, 3, "hole_series_threaded");
+        int kind = head.code, n = bodies.size();
+        long count = n;
+        double dep = endDepth == null ? Double.NaN : endDepth, tol = tolerance == null ? Double.NaN : tolerance;
+        double tdep = threadDepth == null ? Double.NaN : threadDepth;
+        int flags = (threadModelled ? 0 : THREAD_COSMETIC) | (leftHanded ? THREAD_LEFT_HANDED : 0);
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment handles = solidHandles(arena, bodies), ps = doublesIn(arena, p), ds = doublesIn(arena, d);
+            MemorySegment t = arena.allocateFrom(thread);
+            MemorySegment out = arena.allocate(ValueLayout.ADDRESS, Math.max(n, 1));
+            MemorySegment roles = arena.allocate(ValueLayout.JAVA_INT, Math.max(n, 1));
+            MemorySegment entries = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(n, 1));
+            MemorySegment depths = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(n, 1));
+            boolean ok = call(() -> (boolean) HOLE_SERIES_THREADED.invokeExact(handles, count, ps, ds, startDiameter, kind, headDiameter,
+                    headDepth, headAngle, middleDiameter, endDiameter, dep, tipAngle, t, tdep, flags, tol, out, roles, entries, depths));
+            if (!ok) throw failure("hole_series_threaded");
+            List<Solid> solids = new ArrayList<>(n);
+            List<SeriesRole> parts = new ArrayList<>(n);
+            List<Double> at = new ArrayList<>(n), tapped = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                solids.add(new Solid(out.getAtIndex(ValueLayout.ADDRESS, i)));
+                parts.add(SeriesRole.values()[roles.getAtIndex(ValueLayout.JAVA_INT, i)]);
+                at.add(entries.getAtIndex(ValueLayout.JAVA_DOUBLE, i));
+                tapped.add(depths.getAtIndex(ValueLayout.JAVA_DOUBLE, i));
+            }
+            return new TappedSeriesResult(solids, parts, at, tapped);
+        } finally {
+            keep(bodies);
+        }
     }
 
     /** The whole thread size table: ISO metric coarse M1 .. M64, ISO metric fine M8x1 .. M64x4,
@@ -3675,6 +4171,31 @@ public final class Blacksmith {
         return string(call(() -> (MemorySegment) VERSION.invokeExact()));
     }
 
+    /**
+     * Set how many threads the kernel may work on, for the whole process: 0 for every core the
+     * machine offers (the default), 1 to keep every call on the calling thread, {@code n} for at
+     * most {@code n} at once. Safe at any time from any thread: a call already running keeps the
+     * count it started with, and the answers are the same on any count. Throws
+     * {@link IllegalArgumentException} for a negative count.
+     */
+    public static void setThreadCount(int count) {
+        if (count < 0) {
+            throw new IllegalArgumentException("set_thread_count: " + count + " is not a thread count (0 or more)");
+        }
+        call(() -> {
+            SET_THREAD_COUNT.invokeExact(count);
+            return null;
+        });
+    }
+
+    /**
+     * How many threads the kernel may work on now: the count {@link #setThreadCount} set, or
+     * every core the machine offers where it set none.
+     */
+    public static int threadCount() {
+        return call(() -> (int) THREAD_COUNT.invokeExact());
+    }
+
     /** When the loaded library was built, {@code YYYY-MM-DD}. */
     public static String buildDate() {
         return string(call(() -> (MemorySegment) BUILD_DATE.invokeExact()));
@@ -3705,7 +4226,7 @@ public final class Blacksmith {
      * {@code "profile_boolean.point_budget"}, {@code "measure.default_accuracy"},
      * {@code "step.validation_properties"}, {@code "step.validation_accuracy"},
      * {@code "tolerance.relative"}, {@code "tolerance.angular"},
-     * {@code "intersect.free_form_exact"}, {@code "boolean.free_form_exact"} or {@code "boolean.fuzzy_value"}. Throws --
+     * {@code "intersect.free_form_exact"}, {@code "boolean.free_form_exact"}, {@code "boolean.fuzzy_value"} or {@code "document.nested_budget"}. Throws --
      * and changes nothing -- for a name that is not an option or a value it does not take,
      * saying which and what it takes. The step pair stamps a written STEP part file with each
      * body's measured area, volume and centroid, there for the kernel that reads the file to
@@ -3722,6 +4243,10 @@ public final class Blacksmith {
      * {@code "boolean.fuzzy_value"} (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
      * section work at the larger of their tolerance and it, so faces, edges and vertices
      * within it of one another are taken as one.
+     * {@code "document.nested_budget"} (a whole number of evaluations, default 100000, or infinity for no limit)
+     * caps the nested evaluations one evaluation of a blacksmith document runs: component
+     * instances, derives and jig instances at any depth. Past it the instance that would run
+     * one more fails in words, naming the instances it sits in, and the document stays open.
      */
     public static void setOption(String name, double value) {
         boolean ok;
@@ -5281,6 +5806,27 @@ public final class Blacksmith {
             return new Profile(call(() -> (MemorySegment) PROFILE_SLOT.invokeExact(c[0], c[1], length, r)));
         }
 
+        /** Fusion's coil section, drawn as {@link Solid#coil} reads a profile -- x the distance from
+         *  the axis, y along it, centred on y 0: {@code kind} {@link CoilSection#CIRCLE} ({@code
+         *  size} its diameter), {@link CoilSection#SQUARE}, {@link CoilSection#TRIANGLE_OUT} or
+         *  {@link CoilSection#TRIANGLE_IN} ({@code size} the side; an equilateral triangle
+         *  pointing away from or at the axis), placed {@link CoilPlacement#INSIDE}, {@link
+         *  CoilPlacement#ON} or {@link CoilPlacement#OUTSIDE} the coil's {@code diameter}. Throws
+         *  {@link BuildException} for a size or diameter not positive and a section reaching the
+         *  axis. */
+        public static Profile coilSection(CoilSection kind, double size, double diameter, CoilPlacement placement) {
+            if (kind == null) throw new NullPointerException("kind");
+            if (placement == null) throw new NullPointerException("placement");
+            int k = kind.code, at = placement.code;
+            return new Profile(call(() -> (MemorySegment) PROFILE_COIL_SECTION.invokeExact(k, size, diameter, at)));
+        }
+
+        /** {@link #coilSection(CoilSection, double, double, CoilPlacement)} {@link CoilPlacement#ON}
+         *  the coil's diameter. */
+        public static Profile coilSection(CoilSection kind, double size, double diameter) {
+            return coilSection(kind, size, diameter, CoilPlacement.ON);
+        }
+
         /** A closed polygon through {@code points} (two numbers each), in order, its side back
          *  to the first point a segment of its own. */
         public static Profile polygon(double[][] points) {
@@ -5716,6 +6262,34 @@ public final class Blacksmith {
         /** {@link #hatchLines(String, double, double)} unturned at scale 1. */
         public List<double[][]> hatchLines(String pattern) {
             return hatchLines(pattern, 0.0, 1.0);
+        }
+
+        /** This profile hatched with {@code pattern} -- a built-in ({@code SOLID}, {@code ANSI31},
+         *  {@code ANSI37}, {@code ANSI32}/{@code STEEL}) or, with {@code pat}, the pattern of that name in
+         *  that {@code .pat} text -- turned {@code angle} radians, its spacing times {@code scale}, on
+         *  {@code frame} (twelve numbers; null: the world's xy). Throws {@link BuildException} ({@code
+         *  hatch_new: ...}) for an unknown pattern or a scale not positive. */
+        public Hatch hatch(String pattern, double angle, double scale, String pat, double[] frame) {
+            double[] f = frame == null ? null : doubles(frame, 12, "hatch_new");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle();
+                MemorySegment p = arena.allocateFrom(pattern);
+                MemorySegment t = HatchCalls.text(arena, pat);
+                MemorySegment fr = f == null ? MemorySegment.NULL : doublesIn(arena, f);
+                return new Hatch(call(() -> (MemorySegment) HatchCalls.HATCH_NEW.invokeExact(h, p, t, angle, scale, fr)), "hatch_new");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #hatch(String, double, double, String, double[])} unturned at scale 1, built in, on the world's xy. */
+        public Hatch hatch(String pattern) {
+            return hatch(pattern, 0.0, 1.0, null, null);
+        }
+
+        /** {@link #hatch(String)} with ANSI31. */
+        public Hatch hatch() {
+            return hatch("ANSI31");
         }
 
         /** {@link #contains(double[], double)} at a tolerance of {@code 1e-6}. */
@@ -7105,9 +7679,9 @@ public final class Blacksmith {
 
     /** A closed solid's box on its principal axes: {@link Solid#orientedBox}. Not the minimal box
      *  in general; where two moments are equal (a cube, a cylinder about its axis) any axes in
-     *  that plane are as principal as the others. The half extents are grown by
-     *  diag * max(accuracy, tau/16), about 3.1e-5 of the diagonal on a body that settles at once
-     *  (planes, cylinders, cones), so they hold the body. {@code axes} is three rows of three: row
+     *  that plane are as principal as the others. The half extents are the body's exact extents
+     *  along the axes, grown by a billionth of the box's diagonal, so they hold the body.
+     *  {@code axes} is three rows of three: row
      *  {@code i} is the box's axis {@code i} (unit, orthogonal); {@code half} is the half extent
      *  along each. */
     public record OrientedBox(double[] centre, double[][] axes, double[] half) {
@@ -9796,6 +10370,68 @@ public final class Blacksmith {
         }
     }
 
+    /** The section {@link Profile#coilSection} draws; {@link #code} is the C ABI's {@code
+     *  CADACLYSM_BLACKSMITH_COIL_CIRCLE}, {@code _SQUARE}, {@code _TRIANGLE_OUT}, {@code
+     *  _TRIANGLE_IN}. */
+    public enum CoilSection {
+        /** A circle, {@code size} its diameter. */
+        CIRCLE(0),
+        /** A square, {@code size} the side. */
+        SQUARE(1),
+        /** An equilateral triangle pointing away from the axis, {@code size} the side. */
+        TRIANGLE_OUT(2),
+        /** An equilateral triangle pointing at the axis, {@code size} the side. */
+        TRIANGLE_IN(3);
+
+        /** The section's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        CoilSection(int code) {
+            this.code = code;
+        }
+    }
+
+    /** Where {@link Profile#coilSection}'s section sits against the coil's diameter; {@link #code}
+     *  is the C ABI's {@code CADACLYSM_BLACKSMITH_COIL_INSIDE}, {@code _ON}, {@code _OUTSIDE}. */
+    public enum CoilPlacement {
+        /** Inside the diameter. */
+        INSIDE(0),
+        /** Centred on the diameter. */
+        ON(1),
+        /** Outside the diameter. */
+        OUTSIDE(2);
+
+        /** The placement's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        CoilPlacement(int code) {
+            this.code = code;
+        }
+    }
+
+    /** The section {@link Solid#slot} and {@link Solid#groove} cut, with the {@code dims} each
+     *  reads (padded with zeros to four); {@link #code} is the C ABI's {@code
+     *  CADACLYSM_BLACKSMITH_SLOT_RECTANGULAR} .. {@code _DOVETAIL}. */
+    public enum SlotKind {
+        /** Width, depth. */
+        RECTANGULAR(0),
+        /** Ball diameter, depth. */
+        BALL_END(1),
+        /** Width, depth, corner radius. */
+        U(2),
+        /** Top width, top depth, bottom width, bottom depth. */
+        T(3),
+        /** Width at the face, depth, the flanks' angle to the face in radians. */
+        DOVETAIL(4);
+
+        /** The kind's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        SlotKind(int code) {
+            this.code = code;
+        }
+    }
+
     /** The grid {@link Solid#fillPattern} lays; {@link #code} is the C ABI's {@code
      *  CADACLYSM_BLACKSMITH_FILL_SQUARE}, {@code _HEXAGONAL}, {@code _CIRCULAR}. */
     public enum FillLayout {
@@ -9841,6 +10477,17 @@ public final class Blacksmith {
      *  body missed). */
     public record HoleSeriesResult(List<Solid> bodies, List<SeriesRole> roles, List<Double> entries) {
     }
+
+    /** What the tapped {@link Blacksmith#holeSeries} did: {@link HoleSeriesResult}'s {@code
+     *  bodies}, {@code roles} and {@code entries}, and each body's {@code threadDepths} (NaN but
+     *  for the end). */
+    public record TappedSeriesResult(List<Solid> bodies, List<SeriesRole> roles, List<Double> entries, List<Double> threadDepths) {
+    }
+
+    /** What {@link Assembly#holeSeries} did: each of the assembly's {@code parts} (its {@link
+     *  Assembly#parts} paths, in order), that part's role and its entry distance along the axis
+     *  (NaN for a part missed). */
+    public record AssemblySeriesResult(List<String> parts, List<SeriesRole> roles, List<Double> entries) {    }
 
     /** A point of {@link Solid#pointCloud}: on face {@code face}, with that face's outward unit
      *  {@code normal} there. Two are equal when their coordinates are. */
@@ -10508,6 +11155,9 @@ public final class Blacksmith {
     /** {@code NurbsCurve.tween}'s methods, as {@code cadaclysm_blacksmith_nurbs_curve_tween} numbers them. */
     private static final List<String> TWEEN_METHODS = List.of("plain", "matching", "sampling", "corresponded", "rigid");
 
+    /** {@code NurbsSurface.tween}'s methods, as {@code cadaclysm_blacksmith_nurbs_surface_tween_with} numbers them. */
+    private static final List<String> SURFACE_TWEEN_METHODS = List.of("plain", "matching", "sampling", "arc_length");
+
     /** Which conic a {@link NurbsCurve} is ({@link NurbsCurve#conicType}); {@link #code} is the C
      *  ABI's {@code CADACLYSM_BLACKSMITH_CONIC_CIRCLE}, {@code _ELLIPSE}, {@code _HYPERBOLA},
      *  {@code _PARABOLA}. A curve that is no conic ({@code CADACLYSM_BLACKSMITH_CONIC_NONE}) answers
@@ -11026,6 +11676,44 @@ public final class Blacksmith {
         }
     }
 
+    /** How {@link NurbsCurve#extendKind} and its kin carry a curve on past an end. */
+    public enum CurveExtension {
+        /** The curve's own end polynomial (G2, as {@link NurbsCurve#extend(double, boolean)}). */
+        SMOOTH(0),
+        /** The tangent line (G1). */
+        LINE(1),
+        /** A circular arc leaving along the tangent and bending toward the end's curvature: at a
+         *  given radius (G1), or the osculating circle (G2) without one. */
+        ARC(2);
+
+        /** The kind's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        CurveExtension(int code) {
+            this.code = code;
+        }
+    }
+
+    /** How a curve meets what an extension added to it: the parameter {@code at} of the joint,
+     *  the {@code gap} between the two sides, the {@code angle} between their tangents (radians),
+     *  the size of the jump of the curvature vector ({@code curvature}) and the continuity reached
+     *  ({@code level}: 0, 1 for G1, 2 for G2). */
+    public record CurveJoint(double at, double gap, double angle, double curvature, int level) {
+        static CurveJoint of(double[] v) {
+            return new CurveJoint(v[0], v[1], v[2], v[3], (int) v[4]);
+        }
+    }
+
+    /** What {@link NurbsCurve#extendTo} met: {@code kind} {@code "curve"}, {@code "surface"} or
+     *  {@code "solid"}, its {@code index} in that list, the {@code point}, the result's parameter
+     *  {@code at} there (its new end) and the {@code length} added. */
+    public record CurveReach(String kind, int index, double[] point, double at, double length) {
+        static CurveReach of(double[] v) {
+            return new CurveReach(new String[] {"curve", "surface", "solid"}[(int) v[0]], (int) v[1], new double[] {v[2], v[3], v[4]}, v[5],
+                    v[6]);
+        }
+    }
+
     /**
      * A curve in space -- always a NURBS, so a line, an arc or a conic is an exact rational one --
      * to model with: built through points, read off an edge or a face, projected onto a plane or
@@ -11043,6 +11731,10 @@ public final class Blacksmith {
         private final Double fitError;
         /** What {@link #samples()} reads: set only by {@link #fromEquation}. */
         private Long samples;
+        /** What {@link #joint()} reads: set only by the extensions that report one. */
+        private CurveJoint joint;
+        /** What {@link #reached()} reads: set only by {@link #extendTo}. */
+        private CurveReach reached;
 
         /** {@link Blacksmith#offset(MemoryLayout, String)}, which this class's {@code offset}
          *  methods would otherwise hide from the calls inside it. */
@@ -11166,6 +11858,17 @@ public final class Blacksmith {
             return samples;
         }
 
+        /** The joint between the old curve and what {@link #extendKind}, {@link #extendTo} or
+         *  {@link #extendOnFace} added; null on every other curve. */
+        public CurveJoint joint() {
+            return joint;
+        }
+
+        /** What {@link #extendTo} met; null on every other curve. */
+        public CurveReach reached() {
+            return reached;
+        }
+
         /** A copy, freed on its own. */
         @Override
         public NurbsCurve clone() {
@@ -11268,7 +11971,11 @@ public final class Blacksmith {
          *  the formulas' coordinates are read. Throws {@link BuildException} ({@code nurbs_curve_from_equation:
          *  ...}) for a formula that does not parse, fails or is not finite at some {@code t} ("y at t = 0.5: sqrt of a
          *  negative number"), a coordinate that is not a length, and a tolerance not reached within {@code
-         *  maxPoints}. */
+         *  maxPoints}.
+         *  The default fit targets position, not its derivatives: on a helix (cos t, sin t, 0.2 t over two
+         *  turns) it lies 6e-5 off but its curvature is 2.3% off and its torsion 4%. For curvature or torsion
+         *  work ask for {@code degree} 5 and {@code tolerance} 1e-6: 0.02% and 0.14% off, 37 control points
+         *  against 31 and about twice the time. */
         public static NurbsCurve fromEquation(String x, String y, String z, double t0, double t1, Map<String, ? extends Number> params,
                                               double tolerance, int degree, Boolean closed, int maxPoints, Frame frame, String var) {
             int d = u32of(degree, "nurbs_curve_from_equation", "degree");
@@ -11431,15 +12138,18 @@ public final class Blacksmith {
          *  <li>{@code "matching"}: the curves made compatible exactly (degree elevation, knot
          *      merging), then blended in homogeneous coordinates -- rational curves stay rational;
          *  <li>{@code "sampling"}: both divided by arc length into {@code samples} pieces (required
-         *      here and by the two below, refused otherwise), and a cubic interpolated through the
-         *      blended samples;
+         *      here and by corresponded, optional for rigid, refused otherwise), and a cubic
+         *      interpolated through the blended samples;
          *  <li>{@code "corresponded"}: {@code other}'s start and direction searched first (64
          *      starts on a closed curve, each both ways round; an open one both ways) for the blend
          *      that bends least, then blended as sampling;
-         *  <li>{@code "rigid"}: the same search, then each piece between the samples turned and
-         *      scaled, so the tweens keep their length. Both avoid the pinch a mismatched start
-         *      or direction causes; flat curves that wind differently (a circle into a
-         *      figure-eight) still pass through a cusp.
+         *  <li>{@code "rigid"} (the default): the same search, then each piece between the
+         *      samples turned and scaled, so the tweens keep their length. Both avoid the pinch a
+         *      mismatched start or direction causes (matching pinches a circle into a trefoil);
+         *      flat curves that wind differently (a circle into a figure-eight) still pass through
+         *      a cusp. {@code samples} null: 64, and where rigid cannot make the tweens (curves of
+         *      no length) matching's instead, so the default tweens every pair matching does. Ask
+         *      for {@code "matching"} where the exact structure matters more than the shape.
          *  </ul>
          *  {@code align} turns {@code other}, and moves a closed curve's seam, to line it up with
          *  this one first; corresponded and rigid ignore it. A {@code tolerance} of 0 or NaN asks for the inputs' effective one. A
@@ -11451,7 +12161,7 @@ public final class Blacksmith {
                 throw new BuildException("nurbs_curve_tween: method must be one of " + String.join(", ", TWEEN_METHODS) + ", not '" + method + "'");
             }
             if (m >= 2) {
-                if (samples == null) throw new BuildException("nurbs_curve_tween: " + method + " needs samples");
+                if (samples == null && m != 4) throw new BuildException("nurbs_curve_tween: " + method + " needs samples");
             } else if (samples != null) {
                 throw new BuildException("nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not " + method);
             }
@@ -11478,15 +12188,15 @@ public final class Blacksmith {
             return tween(other, count, method, samples, true, 0.0);
         }
 
-        /** {@link #tween(NurbsCurve, int, String, Integer)} by {@code method}, which reads no
-         *  samples ({@code "plain"} or {@code "matching"}). */
+        /** {@link #tween(NurbsCurve, int, String, Integer)} by {@code method} with no samples
+         *  ({@code "plain"}, {@code "matching"}, or {@code "rigid"} at its default 64). */
         public List<NurbsCurve> tween(NurbsCurve other, int count, String method) {
             return tween(other, count, method, null);
         }
 
-        /** {@link #tween(NurbsCurve, int, String)} by {@code "matching"}. */
+        /** {@link #tween(NurbsCurve, int, String)} by the default, {@code "rigid"}. */
         public List<NurbsCurve> tween(NurbsCurve other, int count) {
-            return tween(other, count, "matching", null);
+            return tween(other, count, "rigid", null);
         }
 
         // ---- edits ----------------------------------------------------------------------------
@@ -11819,6 +12529,208 @@ public final class Blacksmith {
             return extend(length, false);
         }
 
+        /** This curve cut at every parameter of {@code params} (any order; each strictly inside the
+         *  domain), the pieces in order along it: each the curve itself over its own range, ending
+         *  on the very control point the next starts on, so they join back exactly. No parameter
+         *  gives the curve alone. Throws {@link BuildException} ({@code nurbs_curve_split: ...}) for
+         *  a parameter outside the domain. */
+        public List<NurbsCurve> split(double... params) {
+            String what = "nurbs_curve_split";
+            double[] ts = params == null ? new double[0] : params;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle.live();
+                MemorySegment p = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(ts.length, 1));
+                MemorySegment.copy(ts, 0, p, ValueLayout.JAVA_DOUBLE, 0, ts.length);
+                long n = ts.length;
+                return curvesOf(curveList(call(() -> (MemorySegment) NURBS_CURVE_SPLIT.invokeExact(h, p, n)), what, false));
+            } finally {
+                keep(this);
+            }
+        }
+
+        private static List<NurbsCurve> curvesOf(List<SectionCurve> rows) {
+            List<NurbsCurve> out = new ArrayList<>(rows.size());
+            for (SectionCurve r : rows) out.add(r.curve());
+            return out;
+        }
+
+        /** This curve carried on past its end (or start, {@code atStart}) as {@code kind} says, by
+         *  {@code length} or to the parameter {@code toParameter} (exactly one of the two non-null):
+         *  {@link CurveExtension#SMOOTH} its own end polynomial (G2, as {@link #extend(double,
+         *  boolean)}), {@link CurveExtension#LINE} the tangent line (G1), {@link CurveExtension#ARC} a
+         *  circular arc leaving along the tangent and bending toward the end's curvature -- at {@code
+         *  radius} (G1), or the osculating circle (G2) where {@code radius} is null. One curve; every
+         *  old parameter keeps its point, and the line or arc runs on at the end's own parameter
+         *  speed (so to the parameter {@code T} is the length {@code (T - hi) |C'(hi)|}). The joint is
+         *  the result's {@link #joint()}. Throws {@link BuildException} ({@code
+         *  nurbs_curve_extended_kind: ...}) for an arc at a straight end, an arc coming round a whole
+         *  turn, or a joint missing the kind's continuity. */
+        public NurbsCurve extendKind(CurveExtension kind, Double length, Double toParameter, boolean atStart, Double radius) {
+            String what = "nurbs_curve_extended_kind";
+            int k = kindCode(kind, what);
+            double r = radius == null ? 0.0 : radius, len = length == null ? Double.NaN : length,
+                    par = toParameter == null ? Double.NaN : toParameter;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle.live(), joint = arena.allocate(ValueLayout.JAVA_DOUBLE, 5);
+                NurbsCurve c = new NurbsCurve(call(() -> (MemorySegment) NURBS_CURVE_EXTENDED_KIND.invokeExact(h, atStart, k, r, len, par, joint)),
+                        what, null);
+                c.joint = CurveJoint.of(joint.toArray(ValueLayout.JAVA_DOUBLE));
+                return c;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #extendKind(CurveExtension, Double, Double, boolean, Double)} by {@code length}
+         *  past the end, an arc's radius curvature-matched. */
+        public NurbsCurve extendKind(CurveExtension kind, double length) {
+            return extendKind(kind, length, null, false, null);
+        }
+
+        /** {@link #extendKind(CurveExtension, Double, Double, boolean, Double)} by {@code length}. */
+        public NurbsCurve extendKind(CurveExtension kind, double length, boolean atStart, Double radius) {
+            return extendKind(kind, length, null, atStart, radius);
+        }
+
+        private static int kindCode(CurveExtension kind, String what) {
+            if (kind == null) throw new NullPointerException(what + ": kind");
+            return kind.code;
+        }
+
+        /** The cutters as the C ABI takes them. */
+        private record Cutters(MemorySegment curves, long curveCount, MemorySegment surfaces, long surfaceCount, MemorySegment solids,
+                               MemorySegment faces, long solidCount) {
+        }
+
+        private static Cutters cutters(Arena arena, List<NurbsCurve> curves, List<NurbsSurface> surfaces, List<Solid> solids, int[] faces,
+                                       String what) {
+            List<NurbsCurve> cs = curves == null ? List.of() : curves;
+            List<NurbsSurface> ss = surfaces == null ? List.of() : surfaces;
+            List<Solid> bs = solids == null ? List.of() : solids;
+            if (faces != null && faces.length != bs.size()) {
+                throw new BuildException(what + ": " + faces.length + " faces for " + bs.size() + " solids; give one per solid or none");
+            }
+            MemorySegment c = arena.allocate(ValueLayout.ADDRESS, Math.max(cs.size(), 1));
+            for (int i = 0; i < cs.size(); i++) c.setAtIndex(ValueLayout.ADDRESS, i, cs.get(i).handle());
+            MemorySegment s = arena.allocate(ValueLayout.ADDRESS, Math.max(ss.size(), 1));
+            for (int i = 0; i < ss.size(); i++) s.setAtIndex(ValueLayout.ADDRESS, i, ss.get(i).handle());
+            MemorySegment b = arena.allocate(ValueLayout.ADDRESS, Math.max(bs.size(), 1));
+            for (int i = 0; i < bs.size(); i++) b.setAtIndex(ValueLayout.ADDRESS, i, bs.get(i).handle());
+            MemorySegment f = faces == null || faces.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_INT, faces);
+            return new Cutters(c, cs.size(), s, ss.size(), b, f, bs.size());
+        }
+
+        /** This curve carried on past its end (or start, {@code atStart}), as {@link
+         *  #extendKind(CurveExtension, Double, Double, boolean, Double)}'s {@code kind} and {@code
+         *  radius} say, until it first meets one of {@code curves}, the untrimmed {@code surfaces},
+         *  or {@code solids} -- the nearest along the extension winning -- looking no farther than
+         *  {@code maxLength} (Rhino's Extend to boundary objects, FeatureScript's
+         *  opMoveCurveBoundary). {@code faces} is null (every face of every solid) or one per solid:
+         *  that face, or a negative number for all of them. Meetings within {@code tolerance} (null:
+         *  the inputs' effective tolerance) count, tangent touches and near misses included; one at
+         *  the end being extended is passed over. What it met is the result's {@link #reached()},
+         *  the joint its {@link #joint()}. Any list may be null. Throws {@link BuildException}
+         *  ({@code nurbs_curve_extended_to: ...}), naming what was tried, when nothing is met within
+         *  {@code maxLength}. */
+        public NurbsCurve extendTo(List<NurbsCurve> curves, List<NurbsSurface> surfaces, List<Solid> solids, int[] faces, double maxLength,
+                                   CurveExtension kind, Double radius, boolean atStart, Double tolerance) {
+            String what = "nurbs_curve_extended_to";
+            int k = kindCode(kind, what);
+            double r = radius == null ? 0.0 : radius, tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                Cutters x = cutters(arena, curves, surfaces, solids, faces, what);
+                MemorySegment h = handle.live(), reached = arena.allocate(ValueLayout.JAVA_DOUBLE, 7),
+                        joint = arena.allocate(ValueLayout.JAVA_DOUBLE, 5);
+                MemorySegment cs = x.curves(), ss = x.surfaces(), bs = x.solids(), fs = x.faces();
+                long nc = x.curveCount(), ns = x.surfaceCount(), nb = x.solidCount();
+                NurbsCurve c = new NurbsCurve(call(() -> (MemorySegment) NURBS_CURVE_EXTENDED_TO.invokeExact(h, atStart, k, r, cs, nc, ss, ns, bs,
+                        fs, nb, maxLength, tol, reached, joint)), what, null);
+                c.reached = CurveReach.of(reached.toArray(ValueLayout.JAVA_DOUBLE));
+                c.joint = CurveJoint.of(joint.toArray(ValueLayout.JAVA_DOUBLE));
+                return c;
+            } finally {
+                keep(this, curves, surfaces, solids);
+            }
+        }
+
+        /** {@link #extendTo(List, List, List, int[], double, CurveExtension, Double, boolean, Double)}
+         *  past the end along the tangent line, at the inputs' effective tolerance. */
+        public NurbsCurve extendTo(List<NurbsCurve> curves, List<NurbsSurface> surfaces, List<Solid> solids, int[] faces, double maxLength) {
+            return extendTo(curves, surfaces, solids, faces, maxLength, CurveExtension.LINE, null, false, null);
+        }
+
+        /** This curve cut wherever {@code curves}, the untrimmed {@code surfaces} or {@code solids}
+         *  (with {@code faces} as {@link #extendTo(List, List, List, int[], double, CurveExtension,
+         *  Double, boolean, Double)} takes them) cross it, and the pieces in order along it (Rhino's
+         *  Trim, FeatureScript's trimCurve). Within {@code tolerance} (null: the inputs' effective
+         *  tolerance) a tangent touch and a near miss cut too, an overlap cuts at both its ends, cuts
+         *  closer than the tolerance are one and none falls within it of the curve's own ends; a
+         *  closed curve's two pieces either side of its seam are one piece. {@code pickIndices} (a
+         *  piece's place in order) and {@code pickPoints} (the piece nearest each point) keep only
+         *  the picked pieces, or with {@code keep} false every other piece (Rhino's Trim deletes what
+         *  is picked); no picks gives every piece. Throws {@link BuildException} ({@code
+         *  nurbs_curve_trimmed_by: ...}) when nothing cuts the curve or a pick is past the pieces. */
+        public List<NurbsCurve> trimBy(List<NurbsCurve> curves, List<NurbsSurface> surfaces, List<Solid> solids, int[] faces,
+                                       int[] pickIndices, double[][] pickPoints, boolean keep, Double tolerance) {
+            String what = "nurbs_curve_trimmed_by";
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            double[] xyz = pickPoints == null || pickPoints.length == 0 ? new double[0] : flatPoints(pickPoints, what);
+            int[] picks = pickIndices == null ? new int[0] : pickIndices;
+            for (int p : picks) u32of(p, what, "pick");
+            try (Arena arena = Arena.ofConfined()) {
+                Cutters x = cutters(arena, curves, surfaces, solids, faces, what);
+                MemorySegment h = handle.live();
+                MemorySegment cs = x.curves(), ss = x.surfaces(), bs = x.solids(), fs = x.faces();
+                long nc = x.curveCount(), ns = x.surfaceCount(), nb = x.solidCount();
+                MemorySegment pp = xyz.length == 0 ? MemorySegment.NULL : doublesIn(arena, xyz);
+                MemorySegment pi = picks.length == 0 ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_INT, picks);
+                long np = xyz.length / 3, ni = picks.length;
+                return curvesOf(curveList(call(() -> (MemorySegment) NURBS_CURVE_TRIMMED_BY.invokeExact(h, cs, nc, ss, ns, bs, fs, nb, tol, pp, np,
+                        pi, ni, keep)), what, false));
+            } finally {
+                keep(this, curves, surfaces, solids);
+            }
+        }
+
+        /** {@link #trimBy(List, List, List, int[], int[], double[][], boolean, Double)} with no
+         *  picks: every piece, at the inputs' effective tolerance. */
+        public List<NurbsCurve> trimBy(List<NurbsCurve> curves, List<NurbsSurface> surfaces, List<Solid> solids, int[] faces) {
+            return trimBy(curves, surfaces, solids, faces, null, null, true, null);
+        }
+
+        /** This curve, lying on face {@code face}'s surface of {@code solid} within {@code tolerance}
+         *  (null: the solid's effective tolerance), carried on {@code length} along the surface past
+         *  its end (or start, {@code atStart}) -- Rhino's ExtendCrvOnSrf: its uv trace extended as
+         *  {@code kind} says (as {@link #extendKind(CurveExtension, Double, Double, boolean,
+         *  Double)}; an arc's {@code radius} is in uv units, null for curvature-matched) and carried
+         *  back out through the surface, this curve itself unchanged. The face is its whole surface
+         *  (its trims are not read). The result's {@link #fitError()} is its deviation from the
+         *  surface, its {@link #joint()} the joint. Throws {@link BuildException} ({@code
+         *  nurbs_curve_extended_on_face: ...}) for a curve off the surface, or an extension leaving
+         *  the domain of a surface that does not wrap there. */
+        public NurbsCurve extendOnFace(Solid solid, int face, double length, CurveExtension kind, Double radius, boolean atStart,
+                                       Double tolerance) {
+            String what = "nurbs_curve_extended_on_face";
+            int k = kindCode(kind, what), f = u32of(face, what, "face");
+            double r = radius == null ? 0.0 : radius, tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle.live(), s = solid.handle(), joint = arena.allocate(ValueLayout.JAVA_DOUBLE, 5),
+                        err = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                MemorySegment raw = call(() -> (MemorySegment) NURBS_CURVE_EXTENDED_ON_FACE.invokeExact(h, s, f, atStart, k, r, length, tol, joint, err));
+                NurbsCurve c = new NurbsCurve(raw, what, err.get(ValueLayout.JAVA_DOUBLE, 0));
+                c.joint = CurveJoint.of(joint.toArray(ValueLayout.JAVA_DOUBLE));
+                return c;
+            } finally {
+                keep(this, solid);
+            }
+        }
+
+        /** {@link #extendOnFace(Solid, int, double, CurveExtension, Double, boolean, Double)} past
+         *  the end, smooth, at the solid's effective tolerance. */
+        public NurbsCurve extendOnFace(Solid solid, int face, double length) {
+            return extendOnFace(solid, face, length, CurveExtension.SMOOTH, null, false, null);
+        }
+
         /** The same curve at degree {@code degree + by} (at most 12). */
         public NurbsCurve elevate(int by) {
             int b = u32of(by, "nurbs_curve_elevated", "by");
@@ -11846,6 +12758,28 @@ public final class Blacksmith {
         }
 
         // ---- reading --------------------------------------------------------------------------
+
+        /** This curve's content checksum (Rhino's {@code DataCRC}): a 64-bit FNV-1a hash of its degree,
+         *  control points, weights and knots, the same on every platform; equal for a copy, changed by any edit. The 64 bits are a Java {@code long}: compare across languages with
+         *  {@code String.format("%016x", c)} (or {@link Long#toHexString} / {@link Long#toUnsignedString}). */
+        public long checksum() {
+            try {
+                MemorySegment h = handle.live();
+                return call(() -> (long) NURBS_CURVE_CHECKSUM.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** About how many bytes this curve holds (Rhino's {@code MemoryEstimate}): its control points, weights and knots. */
+        public long memoryEstimate() {
+            try {
+                MemorySegment h = handle.live();
+                return call(() -> (long) NURBS_CURVE_MEMORY_ESTIMATE.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
 
         /** The degree. */
         public int degree() {
@@ -12059,6 +12993,43 @@ public final class Blacksmith {
         /** {@link #reduceDegree(int, Double)} at the curve's effective tolerance. */
         public NurbsCurve reduceDegree(int degree) {
             return reduceDegree(degree, null);
+        }
+
+        /** This curve with one end set (Rhino's {@code NurbsCurve.SetEndCondition}), the start if
+         *  {@code atStart} else the end: that end moved to {@code point}; with {@code tangent} (null:
+         *  none), its tangent turned that way (the first derivative keeps its length); with
+         *  {@code curvature} too (null: none), its curvature vector made that. Only the first one to
+         *  three control points from that end move; knots are inserted at that end first where
+         *  needed, so the other end's point, tangent and curvature never change. Throws
+         *  ({@code nurbs_curve_set_end_condition: ...}) for a curvature on a degree-1 curve or
+         *  without a tangent, a tangent with no direction, or numbers not finite. */
+        public NurbsCurve setEndCondition(boolean atStart, double[] point, double[] tangent, double[] curvature) {
+            final String what = "nurbs_curve_set_end_condition";
+            if (curvature != null && tangent == null) throw new BuildException(what + ": a curvature needs a tangent");
+            int count = 3 * (1 + (tangent != null ? 1 : 0) + (curvature != null ? 1 : 0));
+            double[] values = new double[count];
+            System.arraycopy(valuePoint(point, what), 0, values, 0, 3);
+            if (tangent != null) System.arraycopy(valuePoint(tangent, what), 0, values, 3, 3);
+            if (curvature != null) System.arraycopy(valuePoint(curvature, what), 0, values, 6, 3);
+            int end = atStart ? 0 : 1;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment v = doublesIn(arena, values);
+                MemorySegment h = handle.live();
+                MemorySegment raw = call(() -> (MemorySegment) NURBS_CURVE_SET_END_CONDITION.invokeExact(h, end, v, count));
+                return new NurbsCurve(raw, what, null);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #setEndCondition(boolean, double[], double[], double[])} with no curvature. */
+        public NurbsCurve setEndCondition(boolean atStart, double[] point, double[] tangent) {
+            return setEndCondition(atStart, point, tangent, null);
+        }
+
+        /** {@link #setEndCondition(boolean, double[], double[], double[])} moving the point only. */
+        public NurbsCurve setEndCondition(boolean atStart, double[] point) {
+            return setEndCondition(atStart, point, null, null);
         }
 
         /** Rotation-minimising frames at the parameters {@code ts} (Rhino's {@code
@@ -13058,6 +14029,72 @@ public final class Blacksmith {
         public final int code;
 
         MeshSmoothMethod(int code) {
+            this.code = code;
+        }
+    }
+
+    /** {@link TriangleMesh#projectedUvs}'s projection (Rhino's plane, box, cylinder and sphere
+     *  texture mappings). */
+    public enum UvProjection {
+        /** {@code (x / sx, y / sy)} in the frame. */
+        PLANAR(0),
+        /** Each triangle onto the box face its normal points most along, read from outside, upright. */
+        BOX(1),
+        /** About z: {@code u} the angle from x towards y in turns, {@code v = z / sz}. */
+        CYLINDRICAL(2),
+        /** About the origin: {@code u} as the cylinder's, {@code v} the latitude from the -z pole
+         *  (0) to the +z pole (1). */
+        SPHERICAL(3);
+
+        /** The projection's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        UvProjection(int code) {
+            this.code = code;
+        }
+    }
+
+    /** How {@link TriangleMesh#vertexColours} reads the image between texel centres. */
+    public enum TextureFilter {
+        /** The four texels around the point, blended. */
+        BILINEAR(0),
+        /** The nearest texel. */
+        NEAREST(1);
+
+        /** The filter's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        TextureFilter(int code) {
+            this.code = code;
+        }
+    }
+
+    /** What {@link TriangleMesh#vertexColours} reads outside 0..1. */
+    public enum TextureWrap {
+        /** The image tiled. */
+        REPEAT(0),
+        /** The edge texels carried outward. */
+        CLAMP(1);
+
+        /** The wrap's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        TextureWrap(int code) {
+            this.code = code;
+        }
+    }
+
+    /** Which image row {@link TriangleMesh#vertexColours} puts at {@code v = 0}. */
+    public enum TextureOrigin {
+        /** The bottom row (Rhino, OpenGL). */
+        BOTTOM(0),
+        /** The top row (glTF, DirectX). */
+        TOP(1);
+
+        /** The origin's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        TextureOrigin(int code) {
             this.code = code;
         }
     }
@@ -15273,6 +16310,84 @@ public final class Blacksmith {
     public record Finding(String kind, int argument, Integer index, Integer other, double size) {
     }
 
+    /** Structured diagnostics -- {@link Solid#checkDiagnostics}, {@link Document#diagnostics()}:
+     *  an unmodifiable list of {@link Cad.Diagnostic}, in their source's order. {@link #json()}
+     *  is the library's own JSON text, {@code [{"level", "code", "message", "faces", "edges",
+     *  "nodes"}]}, which {@link Cad.Diagnostic#parse} reads back to the same entries. */
+    public static final class Diagnostics extends java.util.AbstractList<Cad.Diagnostic> {
+        private final List<Cad.Diagnostic> entries;
+        private final String json;
+
+        Diagnostics(List<Cad.Diagnostic> entries, String json) {
+            this.entries = List.copyOf(entries);
+            this.json = json;
+        }
+
+        /** The library's own JSON text for these entries. */
+        public String json() {
+            return json;
+        }
+
+        /** The entries, in order. */
+        public List<Cad.Diagnostic> entries() {
+            return entries;
+        }
+
+        @Override
+        public Cad.Diagnostic get(int index) {
+            return entries.get(index);
+        }
+
+        @Override
+        public int size() {
+            return entries.size();
+        }
+    }
+
+    /** A diagnostics handle read out entry by entry, with its JSON, into a {@link Diagnostics},
+     *  then freed; a null one is the refusal named {@code what}. */
+    private static Diagnostics diagnosticsOf(MemorySegment handle, String what) {
+        MemorySegment h = checked(handle, what);
+        try (Arena arena = Arena.ofConfined()) {
+            int n = call(() -> (int) DIAGNOSTICS_COUNT.invokeExact(h));
+            List<Cad.Diagnostic> found = new ArrayList<>(n);
+            for (int i = 0; i < n; i++) {
+                int at = i;
+                int nodeCount = call(() -> (int) DIAGNOSTICS_NODE_COUNT.invokeExact(h, at));
+                List<String> nodes = new ArrayList<>(nodeCount);
+                for (int k = 0; k < nodeCount; k++) {
+                    int node = k;
+                    nodes.add(string(checked(call(() -> (MemorySegment) DIAGNOSTICS_NODE.invokeExact(h, at, node)), "diagnostics_node")));
+                }
+                found.add(new Cad.Diagnostic(
+                        string(checked(call(() -> (MemorySegment) DIAGNOSTICS_LEVEL.invokeExact(h, at)), "diagnostics_level")),
+                        string(checked(call(() -> (MemorySegment) DIAGNOSTICS_CODE.invokeExact(h, at)), "diagnostics_code")),
+                        string(checked(call(() -> (MemorySegment) DIAGNOSTICS_MESSAGE.invokeExact(h, at)), "diagnostics_message")),
+                        diagnosticIndices(DIAGNOSTICS_FACES, h, at, arena),
+                        diagnosticIndices(DIAGNOSTICS_EDGES, h, at, arena),
+                        nodes));
+            }
+            String json = ownedText(call(() -> (MemorySegment) DIAGNOSTICS_JSON.invokeExact(h)), "diagnostics_json");
+            return new Diagnostics(found, json);
+        } finally {
+            call(() -> {
+                DIAGNOSTICS_FREE.invokeExact(h);
+                return null;
+            });
+        }
+    }
+
+    /** Entry {@code i}'s faces or edges through {@code read}: counted with a null out, then read. */
+    private static List<Integer> diagnosticIndices(MethodHandle read, MemorySegment h, int i, Arena arena) {
+        int n = call(() -> (int) read.invokeExact(h, i, MemorySegment.NULL));
+        if (n == 0) return List.of();
+        MemorySegment out = arena.allocate(ValueLayout.JAVA_INT, n);
+        call(() -> (int) read.invokeExact(h, i, out));
+        List<Integer> found = new ArrayList<>(n);
+        for (int k = 0; k < n; k++) found.add(out.getAtIndex(ValueLayout.JAVA_INT, k));
+        return found;
+    }
+
     /** One free edge (a side only one face bounds), from {@link HealthReport#freeEdges()}: its
      *  {@code trim} (the face's side), the {@code edge} it lies on (null for a side with no
      *  edge), the {@code face} and free {@code wire} it is on, its nearest {@code partner} --
@@ -16042,6 +17157,22 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #coil} with its two extra freedoms: {@code taper} (radians, inside +-pi/2) leans
+         *  the coil's radius along the axis -- positive widening with the climb, negative
+         *  narrowing -- and {@code spiral} is the radial step a turn, so a {@code pitch} of 0
+         *  with a {@code spiral} makes a flat spiral. Both 0 is {@link #coil}. Throws {@link
+         *  BuildException} ({@code coil_shaped: ...}) for a taper not finite and inside +-pi/2. */
+        public static Solid coilShaped(Profile profile, double[] axis, double pitch, double turns, double taper, double spiral) {
+            double[] ax = axisOf(axis);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment as = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, ax);
+                MemorySegment p = profile.handle();
+                return new Solid(call(() -> (MemorySegment) COIL_SHAPED.invokeExact(p, as, pitch, turns, taper, spiral)));
+            } finally {
+                keep(profile);
+            }
+        }
+
         /** {@link #pipe(SweepPath, double, double)} as a solid rod. */
         public static Solid pipe(SweepPath path, double radius) {
             return pipe(path, radius, 0.0);
@@ -16721,6 +17852,197 @@ public final class Blacksmith {
             return moveFaces(faces, transform, null);
         }
 
+        /** This solid with the faces at {@code faces} scaled in place by {@code transform} -- a
+         *  scale about a point, uniform or by its own positive factor along each of three square
+         *  axes -- the faces beside them grown or cut back to follow (NX's local scale).
+         *  {@code tolerance} null is the body's effective tolerance. Throws
+         *  {@link BuildException} for no faces or one the body has not, a map that is not a scale,
+         *  a face with no exact image under an uneven scale, and a scale the neighbours cannot
+         *  absorb. */
+        public Solid scaleFaces(int[] faces, Transform transform, Double tolerance) {
+            int[] which = indices(faces);
+            double[] m = doubles(transform.rows(), 16, "scale_faces");
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = u32sIn(arena, which), ms = doublesIn(arena, m);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) FaceEdits.SCALE_FACES.invokeExact(h, list, count, ms, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #scaleFaces(int[], Transform, Double)} at the body's effective tolerance. */
+        public Solid scaleFaces(int[] faces, Transform transform) {
+            return scaleFaces(faces, transform, null);
+        }
+
+        /** This solid with face {@code face} edited by its control points (SOLIDWORKS'
+         *  {@code InsertFreeform2}, NX's X-form): the face read as its exact NURBS over its own
+         *  edges -- the net {@link #facePoles(int, int, int, int, int)} gives with the same grid,
+         *  raised and split by it -- and each pole {@code poles[k]}, a {@code {u, v}} pair (-1 for
+         *  every pole that way: a whole row or column), moved by {@code offsets[k]} (or to it,
+         *  {@code absolute}), its weight set to {@code weights[k]} where given ({@code weights}
+         *  null, or a NaN entry, keeps it). Offsets on one pole add up. A pole whose basis reaches
+         *  one of the face's edges shapes that edge and is held: the edges, corners and faces
+         *  round it stay exactly as they were, so the body stays closed (a box's top pushed into a
+         *  dome by its interior poles). With {@code free} held poles move too, and the faces round
+         *  it grow or shrink on their own surfaces to meet the new one. Every face keeps its
+         *  index, colour, id and attributes. {@code tolerance} null is the body's effective
+         *  tolerance. Throws {@link BuildException} ({@code move_face_poles: ...}) for a face out
+         *  of range, no poles, a pole outside the net, an offset or weight not finite (a weight
+         *  not positive), a position for a whole row or column, a held pole moved without
+         *  {@code free} (naming the pole, the edge, the face across it and how far the edge would
+         *  move), faces round it that cannot follow, and a face that would fold over. */
+        public Solid moveFacePoles(int face, int[][] poles, double[][] offsets, double[] weights, int degreeU, int degreeV,
+                                   int spansU, int spansV, boolean free, boolean absolute, Double tolerance) {
+            String what = "move_face_poles";
+            int f = u32of(face, what, "face"), du = u32of(degreeU, what, "degree_u"), dv = u32of(degreeV, what, "degree_v"),
+                    su = u32of(spansU, what, "spans_u"), sv = u32of(spansV, what, "spans_v");
+            int n = poles.length;
+            int[] pairs = new int[2 * n];
+            for (int k = 0; k < n; k++) {
+                if (poles[k] == null || poles[k].length != 2) throw new BuildException(what + ": pole " + k + " is not a (u, v) pair");
+                for (int j = 0; j < 2; j++) pairs[2 * k + j] = poles[k][j] == -1 ? -1 : u32of(poles[k][j], what, "pole " + k);
+            }
+            if (offsets.length != n) throw new BuildException(what + ": " + n + " poles but " + offsets.length + " offsets");
+            double[] xyz = new double[Math.max(3 * n, 1)];
+            for (int k = 0; k < n; k++) System.arraycopy(point3(offsets[k], what), 0, xyz, 3 * k, 3);
+            double[] w = new double[Math.max(n, 1)];
+            java.util.Arrays.fill(w, Double.NaN);
+            if (weights != null) {
+                if (weights.length != n) throw new BuildException(what + ": " + n + " poles but " + weights.length + " weights");
+                System.arraycopy(weights, 0, w, 0, n);
+            }
+            int flags = (free ? 1 : 0) | (absolute ? 2 : 0);
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ps = u32sIn(arena, pairs), os = doublesIn(arena, xyz), ws = doublesIn(arena, w);
+                long count = n;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) FaceEdits.MOVE_FACE_POLES.invokeExact(h, f, du, dv, su, sv, ps, os, ws, count,
+                        flags, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #moveFacePoles(int, int[][], double[][], double[], int, int, int, int, boolean, boolean, Double)}
+         *  with the weights kept, the grid {@code degreeU, degreeV, spansU, spansV}, held edges and
+         *  offsets, at the body's effective tolerance. */
+        public Solid moveFacePoles(int face, int[][] poles, double[][] offsets, int degreeU, int degreeV, int spansU, int spansV) {
+            return moveFacePoles(face, poles, offsets, null, degreeU, degreeV, spansU, spansV, false, false, null);
+        }
+
+        /** {@link #moveFacePoles(int, int[][], double[][], int, int, int, int)} on the face's own net. */
+        public Solid moveFacePoles(int face, int[][] poles, double[][] offsets) {
+            return moveFacePoles(face, poles, offsets, 0, 0, 0, 0);
+        }
+
+        /** This solid with the faces at {@code faces} moved so that the first of them stands in
+         *  {@code relation} to the face {@code reference} -- the shortest turn and slide that does
+         *  it, the rest riding with the first, the faces beside them grown or cut back to follow
+         *  (NX's relate commands). {@code distance} (parallel only; null for none) sets a moved
+         *  plane or axis that far from the reference, out along its outward normal where positive;
+         *  {@code plane} (symmetric only, and needed there; null for none) is the mirror plane, a
+         *  frame whose z is the normal. A turn is made about the moved face's centre; faces already
+         *  related come back as they are. Every face keeps its index, colour, id and attributes.
+         *  {@code tolerance} null is the body's effective tolerance. Throws {@link BuildException}
+         *  for no faces or one the body has not, the reference among the moved faces, a relation
+         *  the faces' kinds cannot take, a distance with any relation but parallel, a plane with
+         *  any but symmetric (or none with symmetric), and a move the neighbours cannot absorb. */
+        public Solid relateFaces(int[] faces, int reference, FaceRelation relation, Double distance, double[] plane, Double tolerance) {
+            int[] which = indices(faces);
+            int ref = index(reference);
+            int code = relation.code;
+            double d = distance == null ? Double.NaN : distance;
+            double[] f = plane == null ? null : frame(plane);
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = u32sIn(arena, which);
+                MemorySegment fs = f == null ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_DOUBLE, f);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) FaceEdits.RELATE_FACES.invokeExact(h, list, count, ref, code, d, fs, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #relateFaces(int[], int, FaceRelation, Double, double[], Double)} with no
+         *  distance, no plane and the body's effective tolerance. */
+        public Solid relateFaces(int[] faces, int reference, FaceRelation relation) {
+            return relateFaces(faces, reference, relation, null, null, null);
+        }
+
+        /** The dimension {@code kind} between faces {@code a} and {@code b}: linear (the distance
+         *  between two parallel elements -- planes, a cylinder's, cone's or torus's axis, a
+         *  sphere's centre -- along their common square), angular (the angle between two planes'
+         *  outward normals, radians, 0 to pi) or radial (face {@code a}'s radius -- a cylinder's, a
+         *  sphere's, a torus's tube -- {@code b} null). Throws {@link BuildException} for a face
+         *  the body has not and faces the kind does not take (a linear one across faces that are
+         *  not parallel, an angular one off two planes, a radial one on a plane or a cone). */
+        public double faceDimension(DimensionKind kind, int a, Integer b) {
+            int code = kind.code;
+            int i = index(a);
+            int j = b == null ? NONE : index(b);
+            try {
+                MemorySegment h = handle();
+                double v = call(() -> (double) FaceEdits.FACE_DIMENSION.invokeExact(h, code, i, j));
+                if (Double.isNaN(v)) throw failure("face_dimension");
+                return v;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #faceDimension(DimensionKind, int, Integer)} of one face (a radial one). */
+        public double faceDimension(DimensionKind kind, int a) {
+            return faceDimension(kind, a, null);
+        }
+
+        /** This solid with the dimension {@code kind} (as {@link #faceDimension}) between the
+         *  first of {@code a} and the first of {@code b} set to {@code value}, the faces moving to
+         *  make it so (NX's dimensions that drive faces); the rest of each list ride with its
+         *  first. {@code side} moves the first list, the second, or both, half the change each the
+         *  opposite ways; the faces beside them follow. A linear dimension slides along its common
+         *  square; an angular one (radians) turns about the line the two planes meet on; a radial
+         *  one gives each face of {@code a} the radius {@code value} ({@code b} empty or null). A
+         *  value it already has gives the body back as it is. Every face keeps its index, colour,
+         *  id and attributes. {@code tolerance} null is the body's effective tolerance. Throws
+         *  {@link BuildException} for no faces on a side that needs them, a face on both sides, a
+         *  value that is not finite (negative for a distance, outside 0 to pi for an angle, not
+         *  positive for a radius), the measure's refusals, elements that coincide, parallel planes
+         *  for an angle, and a move the neighbours cannot absorb. */
+        public Solid driveDimension(DimensionKind kind, int[] a, int[] b, double value, DimensionSide side, Double tolerance) {
+            int code = kind.code;
+            int[] first = indices(a);
+            int[] second = b == null ? new int[0] : indices(b);
+            int which = side.code;
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment la = u32sIn(arena, first), lb = u32sIn(arena, second);
+                long ca = first.length, cb = second.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) FaceEdits.DRIVE_DIMENSION.invokeExact(h, code, la, ca, lb, cb, value, which, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #driveDimension(DimensionKind, int[], int[], double, DimensionSide, Double)} at
+         *  the body's effective tolerance. */
+        public Solid driveDimension(DimensionKind kind, int[] a, int[] b, double value, DimensionSide side) {
+            return driveDimension(kind, a, b, value, side, null);
+        }
+
+        /** {@link #driveDimension(DimensionKind, int[], int[], double, DimensionSide)} moving the
+         *  first list. */
+        public Solid driveDimension(DimensionKind kind, int[] a, int[] b, double value) {
+            return driveDimension(kind, a, b, value, DimensionSide.FIRST, null);
+        }
+
         /** This solid with the faces at {@code faces} offset by {@code distance} along their
          *  normals (negative inward), the faces beside them grown or cut back to follow. {@code
          *  tolerance} null is the body's effective tolerance. Throws {@link BuildException} for no
@@ -16766,7 +18088,7 @@ public final class Blacksmith {
             return resizeFaces(faces, radius, null);
         }
 
-        /** The holes, rounds, chamfers, bosses and pockets of this body of {@code kinds} (null or
+        /** The holes, rounds, chamfers, bosses, pockets and notch blends of this body of {@code kinds} (null or
          *  empty for all), no larger than {@code maxSize} (0 for any size). A face belongs to one
          *  feature at most. Holes, bosses and pockets come first, then rounds and chamfers by
          *  face. Throws {@link BuildException} for a size negative or not finite. */
@@ -16827,6 +18149,53 @@ public final class Blacksmith {
         /** {@link #removeFeatures(Set, double)} of every kind and size. */
         public Solid removeFeatures() {
             return removeFeatures(EnumSet.noneOf(FeatureKind.class), 0, null);
+        }
+
+        /** This body with its blends labelled (NX's label chamfer and label notch blend): every
+         *  round, chamfer and notch blend {@link #detectFeatures(Set, double)} finds of
+         *  {@code kinds} ({@link FeatureKind#ROUND}, {@link FeatureKind#CHAMFER},
+         *  {@link FeatureKind#NOTCH}; null or empty for all three), no larger than {@code maxSize}
+         *  (0 for any size), gets the face attributes {@code blend} ({@code round},
+         *  {@code chamfer} or {@code notch}) and {@code blend_size} (its radius or distance). The
+         *  labels ride with their faces through later edits. Throws {@link BuildException}
+         *  ({@code label_blends: }) for a kind that is not a blend, or a size negative or not
+         *  finite. */
+        public Solid labelBlends(Set<FeatureKind> kinds, double maxSize) {
+            int mask = FeatureKind.mask(kinds);
+            MemorySegment h = handle();
+            try {
+                return new Solid(call(() -> (MemorySegment) FaceEdits.LABEL_BLENDS.invokeExact(h, mask, maxSize)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #labelBlends(Set, double)} of all three blend kinds and every size. */
+        public Solid labelBlends() {
+            return labelBlends(EnumSet.noneOf(FeatureKind.class), 0);
+        }
+
+        /** Two rounds made again in the other order (NX's reorder blends): {@code first} a face of
+         *  the round made first, {@code second} one of the round made after it. Both are taken
+         *  back as {@link #unfillet} takes a round back and their edges rounded again at their own
+         *  radii, {@code second}'s first. {@code tolerance} null is the body's effective
+         *  tolerance. Throws {@link BuildException} ({@code reorder_blends: }) for the same round
+         *  twice, a face that is not a round {@link #unfillet} takes back, or a radius that no
+         *  longer fits. */
+        public Solid reorderBlends(int first, int second, Double tolerance) {
+            int f = index(first), s = index(second);
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            MemorySegment h = handle();
+            try {
+                return new Solid(call(() -> (MemorySegment) FaceEdits.REORDER_BLENDS.invokeExact(h, f, s, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #reorderBlends(int, int, Double)} at the body's effective tolerance. */
+        public Solid reorderBlends(int first, int second) {
+            return reorderBlends(first, second, null);
         }
 
         /** This body with the feature {@code faces} make -- a boss, a rib, a pocket, a hole: faces
@@ -18320,6 +19689,126 @@ public final class Blacksmith {
             return filletSurfaces(a, b, radius, null, false, false, 1e-3, 0, 0);
         }
 
+        /** The rolling-ball blend between face sets (NX's face blend): the ball tangent to
+         *  {@code a}'s faces {@code facesA} and {@code b}'s faces {@code facesB} (NURBS faces;
+         *  {@code a} and {@code b} may be the same body), rolling across the boundaries between
+         *  each set's faces, on the side each face's normal points to ({@code flipA}/{@code flipB}:
+         *  the other side). Its radius follows {@code law}: {share, radius} stations along the
+         *  blend, shares rising from 0 to 1; one station is a constant radius. {@code cliffEdge}
+         *  (null for none), an edge of {@code a}, holds that side to the edge instead of faces
+         *  ({@code facesA} then unused). {@code help} (null, or three doubles) picks which of
+         *  several places the ball can sit: the one nearest the point. Returns the blend sheet
+         *  ({@link #sheetError} set) and the contact curves on each side, owned by the caller.
+         *  Throws {@link BuildException} ({@code face_blend: }) for a face that is not a NURBS
+         *  face, a law out of order or not positive, or no place both sides hold the ball. */
+        public static Fillet faceBlend(Solid a, int[] facesA, Solid b, int[] facesB, double[][] law, boolean flipA, boolean flipB,
+                                       Integer cliffEdge, double[] help, double tolerance) {
+            int[] ka = cliffEdge != null ? new int[0] : indices(facesA);
+            int[] kb = indices(facesB);
+            double[] shares = new double[law.length], radii = new double[law.length];
+            for (int i = 0; i < law.length; i++) {
+                if (law[i].length != 2) throw new IllegalArgumentException("face_blend: station " + i + " is not a (share, radius) pair");
+                shares[i] = law[i][0];
+                radii[i] = law[i][1];
+            }
+            if (help != null && help.length != 3) throw new IllegalArgumentException("face_blend: help is not a point of three doubles");
+            int cliff = cliffEdge == null ? -1 : index(cliffEdge);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment la = arena.allocateFrom(ValueLayout.JAVA_INT, ka.length == 0 ? new int[1] : ka);
+                MemorySegment lb = arena.allocateFrom(ValueLayout.JAVA_INT, kb.length == 0 ? new int[1] : kb);
+                MemorySegment s = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, shares.length == 0 ? new double[1] : shares);
+                MemorySegment r = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, radii.length == 0 ? new double[1] : radii);
+                MemorySegment at = help == null ? MemorySegment.NULL : arena.allocateFrom(ValueLayout.JAVA_DOUBLE, help);
+                MemorySegment ra = arena.allocate(ValueLayout.ADDRESS), rb = arena.allocate(ValueLayout.ADDRESS);
+                ra.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+                rb.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+                MemorySegment err = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                long na = ka.length, nb = kb.length, stations = law.length;
+                MemorySegment ha = a.handle(), hb = b.handle();
+                Solid sheet = new Solid(call(() -> (MemorySegment) Blends.FACE_BLEND.invokeExact(
+                        ha, la, na, flipA, hb, lb, nb, flipB, s, r, stations, cliff, at, tolerance, ra, rb, err)));
+                sheet.sheetError = err.get(ValueLayout.JAVA_DOUBLE, 0);
+                NurbsCurve railA = new NurbsCurve(ra.get(ValueLayout.ADDRESS, 0), "face_blend", null);
+                NurbsCurve railB = new NurbsCurve(rb.get(ValueLayout.ADDRESS, 0), "face_blend", null);
+                return new Fillet(sheet, railA, railB);
+            } finally {
+                keep(a, b);
+            }
+        }
+
+        /** {@link #faceBlend(Solid, int[], Solid, int[], double[][], boolean, boolean, Integer, double[], double)}
+         *  at the constant {@code radius}, no cliff edge, no help point. */
+        public static Fillet faceBlend(Solid a, int[] facesA, Solid b, int[] facesB, double radius, boolean flipA, boolean flipB, double tolerance) {
+            return faceBlend(a, facesA, b, facesB, new double[][] {{0.0, radius}}, flipA, flipB, null, null, tolerance);
+        }
+
+        /** {@link #faceBlend(Solid, int[], Solid, int[], double[][], boolean, boolean, Integer, double[], double)}
+         *  along {@code law}, no cliff edge, no help point. */
+        public static Fillet faceBlend(Solid a, int[] facesA, Solid b, int[] facesB, double[][] law, boolean flipA, boolean flipB, double tolerance) {
+            return faceBlend(a, facesA, b, facesB, law, flipA, flipB, null, null, tolerance);
+        }
+
+        /** The hold-line blend (ACIS's holdline blend): the rolling ball touching {@code a}'s
+         *  faces {@code facesA} exactly along {@code hold} (a curve on them) and tangent to
+         *  {@code b}'s faces {@code facesB}, its radius whatever puts it there. Sides and returns
+         *  as {@link #faceBlend(Solid, int[], Solid, int[], double[][], boolean, boolean, Integer, double[], double)};
+         *  the first rail is the hold line. Throws {@link BuildException} ({@code hold_line_blend: }). */
+        public static Fillet holdLineBlend(Solid a, int[] facesA, NurbsCurve hold, Solid b, int[] facesB, boolean flipA, boolean flipB,
+                                           double tolerance) {
+            int[] ka = indices(facesA), kb = indices(facesB);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment la = arena.allocateFrom(ValueLayout.JAVA_INT, ka.length == 0 ? new int[1] : ka);
+                MemorySegment lb = arena.allocateFrom(ValueLayout.JAVA_INT, kb.length == 0 ? new int[1] : kb);
+                MemorySegment ra = arena.allocate(ValueLayout.ADDRESS), rb = arena.allocate(ValueLayout.ADDRESS);
+                ra.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+                rb.set(ValueLayout.ADDRESS, 0, MemorySegment.NULL);
+                MemorySegment err = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                long na = ka.length, nb = kb.length;
+                MemorySegment ha = a.handle(), hh = hold.handle(), hb = b.handle();
+                Solid sheet = new Solid(call(() -> (MemorySegment) Blends.HOLD_LINE_BLEND.invokeExact(
+                        ha, la, na, flipA, hh, hb, lb, nb, flipB, tolerance, ra, rb, err)));
+                sheet.sheetError = err.get(ValueLayout.JAVA_DOUBLE, 0);
+                NurbsCurve railA = new NurbsCurve(ra.get(ValueLayout.ADDRESS, 0), "hold_line_blend", null);
+                NurbsCurve railB = new NurbsCurve(rb.get(ValueLayout.ADDRESS, 0), "hold_line_blend", null);
+                return new Fillet(sheet, railA, railB);
+            } finally {
+                keep(a, hold, b);
+            }
+        }
+
+        /** The styled blend between two tangent hold-lines (NX's styled blend): a sheet from
+         *  {@code holdA} on {@code a}'s faces {@code facesA} to {@code holdB} on {@code b}'s faces
+         *  {@code facesB}, each section leaving its face square to the hold line, tangent
+         *  ({@code level} 1) or curvature matched too (2); {@code bulge} (positive, 1 usual)
+         *  scales how far the sections run along the faces. The sheet's u runs across from a to
+         *  b, v along the hold lines; its {@link #sheetError} is set. Throws
+         *  {@link BuildException} ({@code styled_blend: }) for a level not 1 or 2, a bulge not
+         *  positive, a face not a NURBS face, or hold lines that touch. */
+        public static Solid styledBlend(Solid a, int[] facesA, NurbsCurve holdA, Solid b, int[] facesB, NurbsCurve holdB, int level,
+                                        double bulge, double tolerance) {
+            int[] ka = indices(facesA), kb = indices(facesB);
+            int lv = u32of(level, "styled_blend", "level");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment la = arena.allocateFrom(ValueLayout.JAVA_INT, ka.length == 0 ? new int[1] : ka);
+                MemorySegment lb = arena.allocateFrom(ValueLayout.JAVA_INT, kb.length == 0 ? new int[1] : kb);
+                MemorySegment err = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                long na = ka.length, nb = kb.length;
+                MemorySegment ha = a.handle(), hha = holdA.handle(), hb = b.handle(), hhb = holdB.handle();
+                Solid sheet = new Solid(call(() -> (MemorySegment) Blends.STYLED_BLEND.invokeExact(
+                        ha, la, na, hha, hb, lb, nb, hhb, lv, bulge, tolerance, err)));
+                sheet.sheetError = err.get(ValueLayout.JAVA_DOUBLE, 0);
+                return sheet;
+            } finally {
+                keep(a, holdA, b, holdB);
+            }
+        }
+
+        /** {@link #styledBlend(Solid, int[], NurbsCurve, Solid, int[], NurbsCurve, int, double, double)}
+         *  with bulge 1 at 1e-3. */
+        public static Solid styledBlend(Solid a, int[] facesA, NurbsCurve holdA, Solid b, int[] facesB, NurbsCurve holdB, int level) {
+            return styledBlend(a, facesA, holdA, b, facesB, holdB, level, 1.0, 1e-3);
+        }
+
         /** This sheet cut along {@code curve} -- one lying on it, say projected or pulled onto it
          *  -- and nothing removed: every face comes back in its pieces outside the cutter, then
          *  its pieces inside. The cutter is {@code curve} run along {@code direction} (null: the
@@ -19195,6 +20684,78 @@ public final class Blacksmith {
          *  effective tolerance. */
         public Solid dome(int face, double height) {
             return dome(face, height, DomeShape.SPHERICAL, false, null);
+        }
+
+        /** {@link #dome(int, double, DomeShape, boolean, Double)} with {@code continuous}
+         *  (SOLIDWORKS' continuous dome): on a convex polygon face, the outline's own shape
+         *  carried smoothly up to the top -- a square face a square dome, each section from the
+         *  centre to an edge the same curve scaled to reach it. A band of a cylinder or cone (a
+         *  face all the way round its axis between two circles) is domed along its normal: a
+         *  barrel, or inward a waist. Throws {@link BuildException} for a height not positive, a
+         *  face neither planar nor such a band, and (continuous) a face that is not a convex
+         *  polygon or has holes. */
+        public Solid dome(int face, double height, DomeShape shape, boolean inward, boolean continuous, Double tolerance) {
+            if (shape == null) throw new NullPointerException("shape");
+            int f = index(face), k = shape.code;
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try {
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) DOME_WITH.invokeExact(h, f, height, k, inward, continuous, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** This body with a slot (NX's slot) cut into planar face {@code face}: a cutter of section
+         *  {@code kind} run along a straight line on the face through {@code centre} in {@code
+         *  direction} (both laid onto the face), {@code length} long overall at the face. {@code
+         *  dims} (one to four numbers) as {@link SlotKind} names them. Each end is half the
+         *  cutter; every face exact. {@code tolerance} null: the body's effective tolerance. Throws
+         *  {@link BuildException} for a dimension not positive, a section that cannot be, a face not
+         *  planar, a direction along its normal or a length no longer than the width. */
+        public Solid slot(int face, double[] centre, double[] direction, double length, SlotKind kind, double[] dims, Double tolerance) {
+            return slotCut(face, centre, direction, length, NONE, NONE, kind, dims, tolerance);
+        }
+
+        /** {@link #slot} run from where its line crosses planar face {@code startFace} to where it
+         *  crosses {@code endFace}, out through both (NX's thru slot). Throws {@link
+         *  BuildException} besides for a thru face the line runs along or the two faces the same. */
+        public Solid slotThrough(int face, double[] centre, double[] direction, int startFace, int endFace, SlotKind kind, double[] dims,
+                                 Double tolerance) {
+            return slotCut(face, centre, direction, Double.NaN, index(startFace), index(endFace), kind, dims, tolerance);
+        }
+
+        private Solid slotCut(int face, double[] centre, double[] direction, double length, int startFace, int endFace, SlotKind kind,
+                              double[] dims, Double tolerance) {
+            if (kind == null) throw new NullPointerException("kind");
+            int f = index(face), k = kind.code;
+            double[] c = point3(centre, "slot centre"), d = point3(direction, "slot direction"), dm = slotDims(dims, "slot");
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle(), cs = doublesIn(arena, c), ds = doublesIn(arena, d), dims4 = doublesIn(arena, dm);
+                return new Solid(call(() -> (MemorySegment) SOLID_SLOT.invokeExact(h, f, cs, ds, length, startFace, endFace, k, dims4, tol)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** This body with a groove (NX's groove) turned round cylindrical face {@code face},
+         *  centred on the station {@code at} (laid onto the axis): section {@code kind} and {@code
+         *  dims} as {@link #slot} reads them, the width along the axis, the depth in from a
+         *  shaft's face (out from a bore's). {@code tolerance} null: the body's effective
+         *  tolerance. Throws {@link BuildException} for {@link #slot}'s section refusals, a face
+         *  that is not a cylinder and a groove reaching the axis. */
+        public Solid groove(int face, double[] at, SlotKind kind, double[] dims, Double tolerance) {
+            if (kind == null) throw new NullPointerException("kind");
+            int f = index(face), k = kind.code;
+            double[] a = point3(at, "groove at"), dm = slotDims(dims, "groove");
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle(), as = doublesIn(arena, a), dims4 = doublesIn(arena, dm);
+                return new Solid(call(() -> (MemorySegment) SOLID_GROOVE.invokeExact(h, f, as, k, dims4, tol)));
+            } finally {
+                keep(this);
+            }
         }
 
         /** {@code tool} (a closed solid) copied over planar face {@code face} on a grid, as many
@@ -20202,6 +21763,30 @@ public final class Blacksmith {
             return merge ? merged(out) : out;
         }
 
+        /** {@link #join}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid join(Solid other, double tolerance, boolean merge, Cancel cancel) {
+            return cancellable(cancel, () -> join(other, tolerance, merge));
+        }
+
+        /** {@link #join} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> joinAsync(Solid other) {
+            return submit(c -> join(other, 0.05, false, c));
+        }
+
+        /** {@link #join} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> joinAsync(Solid other, double tolerance) {
+            return submit(c -> join(other, tolerance, false, c));
+        }
+
+        /** {@link #join} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> joinAsync(Solid other, double tolerance, boolean merge) {
+            return submit(c -> join(other, tolerance, merge, c));
+        }
+
         /** {@link #merge(Solid, double)} at 0.05. */
         public Solid merge(Solid other) {
             return merge(other, 0.05);
@@ -20218,6 +21803,12 @@ public final class Blacksmith {
          *  in words. Both inputs stay valid. */
         public Solid merge(Solid other, double tolerance) {
             return combine(MERGE, other, tolerance);
+        }
+
+        /** {@link #merge}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid merge(Solid other, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> merge(other, tolerance));
         }
 
         /** The regions of space this solid's faces bound, region 0 the infinite one: two for an
@@ -20264,6 +21855,30 @@ public final class Blacksmith {
             return merge ? merged(out) : out;
         }
 
+        /** {@link #cut}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid cut(Solid other, double tolerance, boolean merge, Cancel cancel) {
+            return cancellable(cancel, () -> cut(other, tolerance, merge));
+        }
+
+        /** {@link #cut} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> cutAsync(Solid other) {
+            return submit(c -> cut(other, 0.05, false, c));
+        }
+
+        /** {@link #cut} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> cutAsync(Solid other, double tolerance) {
+            return submit(c -> cut(other, tolerance, false, c));
+        }
+
+        /** {@link #cut} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> cutAsync(Solid other, double tolerance, boolean merge) {
+            return submit(c -> cut(other, tolerance, merge, c));
+        }
+
         /** {@link #common(Solid, double)} at 0.05. */
         public Solid common(Solid other) {
             return common(other, 0.05);
@@ -20281,6 +21896,30 @@ public final class Blacksmith {
             return merge ? merged(out) : out;
         }
 
+        /** {@link #common}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid common(Solid other, double tolerance, boolean merge, Cancel cancel) {
+            return cancellable(cancel, () -> common(other, tolerance, merge));
+        }
+
+        /** {@link #common} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> commonAsync(Solid other) {
+            return submit(c -> common(other, 0.05, false, c));
+        }
+
+        /** {@link #common} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> commonAsync(Solid other, double tolerance) {
+            return submit(c -> common(other, tolerance, false, c));
+        }
+
+        /** {@link #common} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> commonAsync(Solid other, double tolerance, boolean merge) {
+            return submit(c -> common(other, tolerance, merge, c));
+        }
+
         /** {@link #splitSheet(Solid, double)} at 0.05. */
         public Solid splitSheet(Solid tool) {
             return splitSheet(tool, 0.05);
@@ -20296,6 +21935,12 @@ public final class Blacksmith {
          */
         public Solid splitSheet(Solid tool, double tolerance) {
             return combine(SPLIT_SHEET, tool, tolerance);
+        }
+
+        /** {@link #splitSheet}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid splitSheet(Solid tool, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> splitSheet(tool, tolerance));
         }
 
         /** {@link #trim(Solid, String, double)} keeping what lies outside, at 0.05. */
@@ -20322,6 +21967,12 @@ public final class Blacksmith {
             } finally {
                 keep(this, tool);
             }
+        }
+
+        /** {@link #trim}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid trim(Solid tool, String keep, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> trim(tool, keep, tolerance));
         }
 
         /** {@link #intersect(Solid, double)} at 0.05. */
@@ -20363,6 +22014,12 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #intersect}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Intersection intersect(Solid other, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> intersect(other, tolerance));
+        }
+
         /** {@link #selfIntersections(double)} at 0.05. */
         public Intersection selfIntersections() {
             return selfIntersections(0.05);
@@ -20393,6 +22050,12 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** {@link #selfIntersections}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Intersection selfIntersections(double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> selfIntersections(tolerance));
         }
 
         /** {@link #check(Solid, String, double)} of this solid alone, with no operation, at 0.05. */
@@ -20475,6 +22138,56 @@ public final class Blacksmith {
             } finally {
                 keep(this, other);
             }
+        }
+
+        /** {@link #check}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public List<Finding> check(Solid other, String operation, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> check(other, operation, tolerance));
+        }
+
+        /** {@link #checkDiagnostics(Solid, String, double)} of this solid alone, with no operation, at 0.05. */
+        public Diagnostics checkDiagnostics() {
+            return checkDiagnostics(null, null, 0.05);
+        }
+
+        /** {@link #checkDiagnostics(Solid, String, double)} at 0.05. */
+        public Diagnostics checkDiagnostics(Solid other, String operation) {
+            return checkDiagnostics(other, operation, 0.05);
+        }
+
+        /** {@link #check} as {@link Diagnostics}: one entry per finding, in order, its
+         *  {@code code} the finding's kind. {@code no_faces}, {@code open}, {@code region_wall},
+         *  {@code non_manifold}, {@code face_kind}, {@code self_intersection},
+         *  {@code self_overlap} and {@code unmeshable} are errors, the rest warnings;
+         *  {@code faces} and {@code edges} are the faces and edges the finding names (a pair's
+         *  finding: the first solid's, the second's in the message). Same arguments and refusals
+         *  as {@link #check(Solid, String, double)}. */
+        public Diagnostics checkDiagnostics(Solid other, String operation, double tolerance) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment a = handle();
+                MemorySegment b = other == null ? MemorySegment.NULL : other.handle();
+                MemorySegment op = operation == null ? MemorySegment.NULL : arena.allocateFrom(operation);
+                MemorySegment h = checked(
+                        call(() -> (MemorySegment) CHECK.invokeExact(a, b, op, tolerance, MemorySegment.NULL, MemorySegment.NULL)),
+                        "check");
+                try {
+                    return diagnosticsOf(call(() -> (MemorySegment) CHECK_DIAGNOSTICS.invokeExact(h)), "check_diagnostics");
+                } finally {
+                    call(() -> {
+                        CHECK_FREE.invokeExact(h);
+                        return null;
+                    });
+                }
+            } finally {
+                keep(this, other);
+            }
+        }
+
+        /** {@link #checkDiagnostics}, cancellable by {@code cancel} (null: not cancellable): see
+         *  {@link Cancel}. Throws {@link Cancelled} where {@code cancel} stopped it. */
+        public Diagnostics checkDiagnostics(Solid other, String operation, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> checkDiagnostics(other, operation, tolerance));
         }
 
         /** An intersection handle read out into an {@link Intersection} and freed on every
@@ -20628,6 +22341,12 @@ public final class Blacksmith {
             } finally {
                 keep(this, profile);
             }
+        }
+
+        /** {@link #hits}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public SolidHits hits(Profile profile, double[] frame, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> hits(profile, frame, tolerance));
         }
 
         /** {@code flat} xyz triples as one array a point. */
@@ -21116,6 +22835,18 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #mesh}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Mesh mesh(double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> mesh(tolerance));
+        }
+
+        /** {@link #mesh} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Mesh> meshAsync(double tolerance) {
+            return submit(c -> mesh(tolerance, c));
+        }
+
         /** {@link #mesh64(double)} at 0.05. */
         public Mesh64 mesh64() {
             return mesh64(0.05);
@@ -21210,6 +22941,12 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** {@link #femMesh}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public FemMesh femMesh(double tolerance, double maxSize, double[] placement, Cancel cancel) {
+            return cancellable(cancel, () -> femMesh(tolerance, maxSize, placement));
         }
 
         /** {@link #edgePolylines(double)} at 0.05. */
@@ -21461,6 +23198,30 @@ public final class Blacksmith {
             return filletShaped(edgesOf(edges, "fillet_shaped"), radius, shape);
         }
 
+        public Solid filletSetback(Query edges, double radius, double setback, double tolerance) {
+            return filletSetback(edgesOf(edges, "fillet_setback"), radius, setback, tolerance);
+        }
+
+        public Solid filletSetback(Query edges, double radius, double setback) {
+            return filletSetback(edgesOf(edges, "fillet_setback"), radius, setback);
+        }
+
+        public Solid filletPartial(Query edges, double radius, double startOffset, double endOffset, double tolerance) {
+            return filletPartial(edgesOf(edges, "fillet_partial"), radius, startOffset, endOffset, tolerance);
+        }
+
+        public Solid filletPartial(Query edges, double radius, double startOffset, double endOffset) {
+            return filletPartial(edgesOf(edges, "fillet_partial"), radius, startOffset, endOffset);
+        }
+
+        public Solid filletRunOut(Query edges, double radius, double startOffset, double endOffset, double runOut, double tolerance) {
+            return filletRunOut(edgesOf(edges, "fillet_run_out"), radius, startOffset, endOffset, runOut, tolerance);
+        }
+
+        public Solid filletRunOut(Query edges, double radius, double startOffset, double endOffset, double runOut) {
+            return filletRunOut(edgesOf(edges, "fillet_run_out"), radius, startOffset, endOffset, runOut);
+        }
+
         public Solid filletAsymmetric(Query edges, int face, double distance, double distanceOther, double tolerance) {
             return filletAsymmetric(edgesOf(edges, "fillet_asymmetric"), face, distance, distanceOther, tolerance);
         }
@@ -21485,12 +23246,52 @@ public final class Blacksmith {
             return filletAsymmetric(edges, faceOf(face, "fillet_asymmetric"), distance, distanceOther);
         }
 
+        public Solid filletElliptical(Query edges, Query face, double distance, double distanceOther, double tolerance) {
+            return filletElliptical(edgesOf(edges, "fillet_elliptical"), faceOf(face, "fillet_elliptical"), distance, distanceOther, tolerance);
+        }
+
+        public Solid filletElliptical(Query edges, Query face, double distance, double distanceOther) {
+            return filletElliptical(edgesOf(edges, "fillet_elliptical"), faceOf(face, "fillet_elliptical"), distance, distanceOther);
+        }
+
+        public Solid filletLawExpr(Query edges, String expression, double tolerance) {
+            return filletLawExpr(edgesOf(edges, "fillet_law_expr"), expression, tolerance);
+        }
+
+        public Solid filletLawExpr(Query edges, String expression) {
+            return filletLawExpr(edgesOf(edges, "fillet_law_expr"), expression);
+        }
+
         public Solid chamfer(Query edges, double distance) {
             return chamfer(edgesOf(edges, "chamfer"), distance);
         }
 
         public Solid chamfer(Query edges, double distance, double tolerance) {
             return chamfer(edgesOf(edges, "chamfer"), distance, tolerance);
+        }
+
+        public Solid chamferVarying(Query edges, double distanceStart, double distanceEnd, double tolerance) {
+            return chamferVarying(edgesOf(edges, "chamfer_varying"), distanceStart, distanceEnd, tolerance);
+        }
+
+        public Solid chamferVarying(Query edges, double distanceStart, double distanceEnd) {
+            return chamferVarying(edgesOf(edges, "chamfer_varying"), distanceStart, distanceEnd);
+        }
+
+        public Solid chamferLaw(Query edges, double[][] law, double tolerance) {
+            return chamferLaw(edgesOf(edges, "chamfer_law"), law, tolerance);
+        }
+
+        public Solid chamferLaw(Query edges, double[][] law) {
+            return chamferLaw(edgesOf(edges, "chamfer_law"), law);
+        }
+
+        public Solid chamferOffset(Query edges, double offset, double tolerance) {
+            return chamferOffset(edgesOf(edges, "chamfer_offset"), offset, tolerance);
+        }
+
+        public Solid chamferOffset(Query edges, double offset) {
+            return chamferOffset(edgesOf(edges, "chamfer_offset"), offset);
         }
 
         public Solid edgesColoured(Query edges, double r, double g, double b) {
@@ -21733,6 +23534,18 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #mass}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Mass mass(double accuracy, Cancel cancel) {
+            return cancellable(cancel, () -> mass(accuracy));
+        }
+
+        /** {@link #mass} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Mass> massAsync(double accuracy) {
+            return submit(c -> mass(accuracy, c));
+        }
+
         /** This closed solid's box on its principal axes (see {@link OrientedBox}): tight along a
          * clear long direction, not the minimal box in general. To the relative {@code accuracy} (0, or below, asks for the default, 1e-5). An open body
          * has no oriented box, and an accuracy that is NaN or infinite throws. */
@@ -21757,7 +23570,9 @@ public final class Blacksmith {
          *  Bnd_OBB, Rhino's Box, Fusion's minimum oriented box), as an {@link OrientedBox}: axes
          *  largest extent first, right-handed; volume {@code 8 * hx * hy * hz}. Searched on the
          *  convex hull of a sample meshed at a share {@code accuracy} of the diagonal (0 or less:
-         *  1e-4), and grown by that much. A numerical optimum: exact when the minimal box has a face
+         *  1e-4), the extents along the axes found then taken
+         * exact, grown by a billionth of the diagonal (the sample's, grown by `accuracy`, where a
+         * curved face's trims cannot be drawn). A numerical optimum: exact when the minimal box has a face
          *  flush with a face of the hull, else a local optimum near the best such box. Open bodies
          *  too, unlike {@link #orientedBox}. Throws {@link BuildException} ({@code minimal_box: ...})
          *  for an accuracy NaN, infinite or 1 or more. */
@@ -22068,6 +23883,12 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #closest}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Closest closest(Solid other, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> closest(other, tolerance));
+        }
+
         /** {@link #closest(Solid, double)} at tolerance 0.05. */
         public Closest closest(Solid other) {
             return closest(other, 0.05);
@@ -22192,6 +24013,32 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** The net {@link #moveFacePoles} moves on face {@code face} with the same grid, as a
+         * {@link NurbsSurface}: the face's exact NURBS (a plane, cylinder, cone, sphere, torus or
+         * swept face converted exactly, a NURBS face as it is) over its own trims' parameter box
+         * with no margin, its degree raised to at least {@code degreeU}, {@code degreeV} and its
+         * knot spans split to at least {@code spansU}, {@code spansV} (0 leaves one as it is) --
+         * the same surface, a finer net. Pole {@code (i, j)} is control point
+         * {@code i * countV + j}. Throws {@link BuildException} ({@code solid_face_poles: ...})
+         * for a face out of range, a surface with no exact NURBS form, a degree above 9 or more
+         * than 256 spans. */
+        public NurbsSurface facePoles(int face, int degreeU, int degreeV, int spansU, int spansV) {
+            String what = "solid_face_poles";
+            int f = u32of(face, what, "face"), du = u32of(degreeU, what, "degree_u"), dv = u32of(degreeV, what, "degree_v"),
+                    su = u32of(spansU, what, "spans_u"), sv = u32of(spansV, what, "spans_v");
+            try {
+                MemorySegment h = handle();
+                return new NurbsSurface(call(() -> (MemorySegment) FaceEdits.FACE_POLES.invokeExact(h, f, du, dv, su, sv)), what);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #facePoles(int, int, int, int, int)} with the face's own net. */
+        public NurbsSurface facePoles(int face) {
+            return facePoles(face, 0, 0, 0, 0);
         }
 
         /** The nearest point to {@code p} of face {@code face} alone, inside its trims or on its
@@ -23071,6 +24918,32 @@ public final class Blacksmith {
                     out.add(new Origin(operand.get(ValueLayout.JAVA_INT, 0), id.get(ValueLayout.JAVA_LONG, 0)));
                 }
                 return List.copyOf(out);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** This solid's content checksum (Rhino's {@code DataCRC}): a 64-bit FNV-1a hash of its geometry and
+         *  topology, the same on every platform, in the web build and at any thread count; equal for a
+         *  copy, changed by any edit. A name, colours, ids, attributes, part properties and declared
+         *  tolerances are not geometry and leave it alone. The 64 bits are a Java {@code long}: compare across languages with
+         *  {@code String.format("%016x", c)} (or {@link Long#toHexString} / {@link Long#toUnsignedString}). */
+        public long checksum() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (long) SOLID_CHECKSUM.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** About how many bytes this solid holds (Rhino's {@code MemoryEstimate}): the solid, its whole
+         *  brep -- counted in full even where a copy shares it -- its name and ids, and its cached mesh
+         *  and edge table once a query has filled them. */
+        public long memoryEstimate() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (long) SOLID_MEMORY_ESTIMATE.invokeExact(h));
             } finally {
                 keep(this);
             }
@@ -24099,6 +25972,12 @@ public final class Blacksmith {
             return fillet(indicesOf(edges), radius, tolerance, radiusEnd);
         }
 
+        /** {@link #fillet}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid fillet(Collection<Edge> edges, double radius, double tolerance, Double radiusEnd, Cancel cancel) {
+            return cancellable(cancel, () -> fillet(edges, radius, tolerance, radiusEnd));
+        }
+
         /** {@link #fillet(int[], double, double)} at tolerance 1e-6. */
         public Solid fillet(int[] edges, double radius) {
             return fillet(edges, radius, 1e-6);
@@ -24132,6 +26011,18 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** {@link #fillet}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid fillet(int[] edges, double radius, double tolerance, Double radiusEnd, Cancel cancel) {
+            return cancellable(cancel, () -> fillet(edges, radius, tolerance, radiusEnd));
+        }
+
+        /** {@link #fillet} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> filletAsync(int[] edges, double radius, double tolerance) {
+            return submit(c -> fillet(edges, radius, tolerance, null, c));
         }
 
         /**
@@ -24259,6 +26150,112 @@ public final class Blacksmith {
         }
 
         /**
+         * The fillet with every corner set back (SOLIDWORKS's setback fillet, NX's corner setback):
+         * where three or more picked edges meet at a corner each fillet stops {@code setback} short
+         * of the vertex, ending square across itself, and one N-sided patch fills the corner,
+         * tangent to fillets and faces. Edges of any kind, rounded by the rolling ball at
+         * {@code radius}; {@code setback} must reach past where the fillets' rails cross
+         * ({@code radius} on a box's corner) and leave each edge long enough.
+         */
+        public Solid filletSetback(Collection<Edge> edges, double radius, double setback, double tolerance) {
+            return filletSetback(indicesOf(edges), radius, setback, tolerance);
+        }
+
+        /** {@link #filletSetback(Collection, double, double, double)} at tolerance 1e-6. */
+        public Solid filletSetback(Collection<Edge> edges, double radius, double setback) {
+            return filletSetback(edges, radius, setback, 1e-6);
+        }
+
+        /** {@link #filletSetback(Collection, double, double, double)} by edge index. */
+        public Solid filletSetback(int[] edges, double radius, double setback, double tolerance) {
+            int[] which = indices(edges);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = arena.allocateFrom(ValueLayout.JAVA_INT, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.FILLET_SETBACK.invokeExact(h, list, count, radius, setback, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #filletSetback(int[], double, double, double)} at tolerance 1e-6. */
+        public Solid filletSetback(int[] edges, double radius, double setback) {
+            return filletSetback(edges, radius, setback, 1e-6);
+        }
+
+        /**
+         * The fillet over part of each picked edge (NX's stop-short fillet, SOLIDWORKS's partial
+         * edge fillet): the ball of {@code radius} rolled from {@code startOffset} past the start of
+         * the edge's curve to {@code endOffset} short of its end, both along the edge. A positive
+         * offset stops the fillet short of that vertex against a flat cap, the edge running on sharp
+         * to the vertex; zero runs it to the vertex as the fillet does. Open edges of any kind, each
+         * rounded on its own.
+         */
+        public Solid filletPartial(Collection<Edge> edges, double radius, double startOffset, double endOffset, double tolerance) {
+            return filletPartial(indicesOf(edges), radius, startOffset, endOffset, tolerance);
+        }
+
+        /** {@link #filletPartial(Collection, double, double, double, double)} at tolerance 1e-6. */
+        public Solid filletPartial(Collection<Edge> edges, double radius, double startOffset, double endOffset) {
+            return filletPartial(edges, radius, startOffset, endOffset, 1e-6);
+        }
+
+        /** {@link #filletPartial(Collection, double, double, double, double)} by edge index. */
+        public Solid filletPartial(int[] edges, double radius, double startOffset, double endOffset, double tolerance) {
+            int[] which = indices(edges);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = arena.allocateFrom(ValueLayout.JAVA_INT, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.FILLET_PARTIAL.invokeExact(h, list, count, radius, startOffset, endOffset, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #filletPartial(int[], double, double, double, double)} at tolerance 1e-6. */
+        public Solid filletPartial(int[] edges, double radius, double startOffset, double endOffset) {
+            return filletPartial(edges, radius, startOffset, endOffset, 1e-6);
+        }
+
+        /**
+         * {@link #filletPartial(Collection, double, double, double, double)} with run-out ends
+         * (FeatureScript's and Fusion's partial fillet tapering to the edge): where an offset is
+         * positive the fillet does not end square but runs out over the {@code runOut} of the edge
+         * before the stop, its width falling smoothly from the ball's at {@code radius} to nothing
+         * where both its rails meet the edge, which runs on sharp to the vertex. {@code runOut}
+         * must be positive, one offset at least positive, and some of the edge must stay at full
+         * width.
+         */
+        public Solid filletRunOut(Collection<Edge> edges, double radius, double startOffset, double endOffset, double runOut, double tolerance) {
+            return filletRunOut(indicesOf(edges), radius, startOffset, endOffset, runOut, tolerance);
+        }
+
+        /** {@link #filletRunOut(Collection, double, double, double, double, double)} at tolerance 1e-6. */
+        public Solid filletRunOut(Collection<Edge> edges, double radius, double startOffset, double endOffset, double runOut) {
+            return filletRunOut(edges, radius, startOffset, endOffset, runOut, 1e-6);
+        }
+
+        /** {@link #filletRunOut(Collection, double, double, double, double, double)} by edge index. */
+        public Solid filletRunOut(int[] edges, double radius, double startOffset, double endOffset, double runOut, double tolerance) {
+            int[] which = indices(edges);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = arena.allocateFrom(ValueLayout.JAVA_INT, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.FILLET_RUN_OUT.invokeExact(h, list, count, radius, startOffset, endOffset, runOut, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #filletRunOut(int[], double, double, double, double, double)} at tolerance 1e-6. */
+        public Solid filletRunOut(int[] edges, double radius, double startOffset, double endOffset, double runOut) {
+            return filletRunOut(edges, radius, startOffset, endOffset, runOut, 1e-6);
+        }
+
+        /**
          * The fillet with two set-backs: each straight edge cut back {@code distance} along
          * {@code face} (which every picked edge must border) and {@code distanceOther} along its
          * other face, the band the conic tangent to both -- the rolling ball's arc stretched, that
@@ -24293,6 +26290,77 @@ public final class Blacksmith {
         /** {@link #filletAsymmetric(int[], int, double, double, double)} at tolerance 1e-6. */
         public Solid filletAsymmetric(int[] edges, int face, double distance, double distanceOther) {
             return filletAsymmetric(edges, face, distance, distanceOther, 1e-6);
+        }
+
+        /**
+         * The fillet with an elliptical section sized by two set-backs (ACIS's elliptical blend):
+         * each picked edge cut back {@code distance} along {@code face} (which every picked edge
+         * must border) and {@code distanceOther} along its other face, the band the ellipse tangent
+         * to both faces there -- across perpendicular planes the quarter ellipse with those
+         * semi-axes. Edges of any kind, each on the general path; picked edges meeting at a corner
+         * are refused.
+         */
+        public Solid filletElliptical(Collection<Edge> edges, int face, double distance, double distanceOther, double tolerance) {
+            return filletElliptical(indicesOf(edges), face, distance, distanceOther, tolerance);
+        }
+
+        /** {@link #filletElliptical(Collection, int, double, double, double)} at tolerance 1e-6. */
+        public Solid filletElliptical(Collection<Edge> edges, int face, double distance, double distanceOther) {
+            return filletElliptical(edges, face, distance, distanceOther, 1e-6);
+        }
+
+        /** {@link #filletElliptical(Collection, int, double, double, double)} by edge index. */
+        public Solid filletElliptical(int[] edges, int face, double distance, double distanceOther, double tolerance) {
+            int[] which = indices(edges);
+            int f = index(face);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = arena.allocateFrom(ValueLayout.JAVA_INT, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.FILLET_ELLIPTICAL.invokeExact(h, list, count, f, distance, distanceOther, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #filletElliptical(int[], int, double, double, double)} at tolerance 1e-6. */
+        public Solid filletElliptical(int[] edges, int face, double distance, double distanceOther) {
+            return filletElliptical(edges, face, distance, distanceOther, 1e-6);
+        }
+
+        /**
+         * {@code filletLaw} with the radius an expression of {@code s}, the share of the chain's arc
+         * length from its start: {@code "=2 + 2 * s"}, {@code "1.5 + 0.5 * cos(2 * pi * s)"} in the
+         * document's expression language (angles radians, lengths in millimetres). The radius must
+         * be positive at every share; round a closed chain (a rim) the law must come back to
+         * itself, value and slope, or it is refused naming both.
+         */
+        public Solid filletLawExpr(Collection<Edge> edges, String expression, double tolerance) {
+            return filletLawExpr(indicesOf(edges), expression, tolerance);
+        }
+
+        /** {@link #filletLawExpr(Collection, String, double)} at tolerance 1e-6. */
+        public Solid filletLawExpr(Collection<Edge> edges, String expression) {
+            return filletLawExpr(edges, expression, 1e-6);
+        }
+
+        /** {@link #filletLawExpr(Collection, String, double)} by edge index. */
+        public Solid filletLawExpr(int[] edges, String expression, double tolerance) {
+            int[] which = indices(edges);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = arena.allocateFrom(ValueLayout.JAVA_INT, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                MemorySegment e = arena.allocateFrom(expression);
+                return new Solid(call(() -> (MemorySegment) Blends.FILLET_LAW_EXPR.invokeExact(h, list, count, e, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #filletLawExpr(int[], String, double)} at tolerance 1e-6. */
+        public Solid filletLawExpr(int[] edges, String expression) {
+            return filletLawExpr(edges, expression, 1e-6);
         }
 
         /**
@@ -24436,6 +26504,174 @@ public final class Blacksmith {
             return chamferAngle(edges, face, distance, angle, 1e-6);
         }
 
+        /**
+         * The chamfer with the distance running linearly in arc length along each picked edge
+         * (SOLIDWORKS's and ACIS's variable chamfer), from {@code distanceStart} where the edge's
+         * curve starts to {@code distanceEnd} where it ends, the same on both faces. Open edges of
+         * any kind, each cut on its own; each ends against the faces at its ends. Equal distances
+         * are the chamfer itself. Throws {@link BuildException} ({@code chamfer: ...}) for a
+         * distance not positive, picked edges meeting at a corner, or a closed edge.
+         */
+        public Solid chamferVarying(Collection<Edge> edges, double distanceStart, double distanceEnd, double tolerance) {
+            return chamferVarying(indicesOf(edges), distanceStart, distanceEnd, tolerance);
+        }
+
+        /** {@link #chamferVarying(Collection, double, double, double)} at tolerance 1e-6. */
+        public Solid chamferVarying(Collection<Edge> edges, double distanceStart, double distanceEnd) {
+            return chamferVarying(edges, distanceStart, distanceEnd, 1e-6);
+        }
+
+        /** {@link #chamferVarying(Collection, double, double, double)} by edge index. */
+        public Solid chamferVarying(int[] edges, double distanceStart, double distanceEnd, double tolerance) {
+            int[] which = indices(edges);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = intList(arena, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.CHAMFER_VARYING.invokeExact(h, list, count, distanceStart, distanceEnd, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #chamferVarying(int[], double, double, double)} at tolerance 1e-6. */
+        public Solid chamferVarying(int[] edges, double distanceStart, double distanceEnd) {
+            return chamferVarying(edges, distanceStart, distanceEnd, 1e-6);
+        }
+
+        /**
+         * The chamfer with the distance following a law along one run of edges: {@code law} is the
+         * distance at stations along the run, each {@code {share, distance}} -- the share of the
+         * run's arc length from the start of the first edge's curve, 0 to 1 -- run through smoothly
+         * by a monotone cubic, never swinging past its stations, and held flat before the first
+         * station and after the last; the same on both faces. The edges must lie between one pair
+         * of faces and run end to end, of any kind. One station is the chamfer at that distance.
+         * Throws {@link BuildException} ({@code chamfer: ...}) for no station, a share outside 0 to
+         * 1, two stations at one share, a distance not positive, edges between different faces, or
+         * a closed run.
+         */
+        public Solid chamferLaw(Collection<Edge> edges, double[][] law, double tolerance) {
+            return chamferLaw(indicesOf(edges), law, tolerance);
+        }
+
+        /** {@link #chamferLaw(Collection, double[][], double)} at tolerance 1e-6. */
+        public Solid chamferLaw(Collection<Edge> edges, double[][] law) {
+            return chamferLaw(edges, law, 1e-6);
+        }
+
+        /** {@link #chamferLaw(Collection, double[][], double)} by edge index. */
+        public Solid chamferLaw(int[] edges, double[][] law, double tolerance) {
+            int[] which = indices(edges);
+            double[] shares = new double[law.length], distances = new double[law.length];
+            for (int i = 0; i < law.length; i++) {
+                if (law[i].length != 2) throw new IllegalArgumentException("chamfer_law: station " + i + " is not a (share, distance) pair");
+                shares[i] = law[i][0];
+                distances[i] = law[i][1];
+            }
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = intList(arena, which);
+                MemorySegment s = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, shares);
+                MemorySegment d = arena.allocateFrom(ValueLayout.JAVA_DOUBLE, distances);
+                long count = which.length, stations = law.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.CHAMFER_LAW.invokeExact(h, list, count, s, d, stations, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #chamferLaw(int[], double[][], double)} at tolerance 1e-6. */
+        public Solid chamferLaw(int[] edges, double[][] law) {
+            return chamferLaw(edges, law, 1e-6);
+        }
+
+        /**
+         * The chamfer measured by offsetting the faces (SOLIDWORKS's offset-face chamfer): both
+         * faces of each picked edge offset by {@code offset} into the material meet on a line, and
+         * the bevel runs between that line's feet on the faces -- {@code offset * cot(theta / 2)}
+         * from the edge across faces opening at {@code theta} ({@code offset} on a box, more on a
+         * sharp edge, less on an obtuse one). Throws {@link BuildException} ({@code chamfer: ...})
+         * for an offset not positive, faces meeting tangent, or the chamfer's own refusals.
+         */
+        public Solid chamferOffset(Collection<Edge> edges, double offset, double tolerance) {
+            return chamferOffset(indicesOf(edges), offset, tolerance);
+        }
+
+        /** {@link #chamferOffset(Collection, double, double)} at tolerance 1e-6. */
+        public Solid chamferOffset(Collection<Edge> edges, double offset) {
+            return chamferOffset(edges, offset, 1e-6);
+        }
+
+        /** {@link #chamferOffset(Collection, double, double)} by edge index. */
+        public Solid chamferOffset(int[] edges, double offset, double tolerance) {
+            int[] which = indices(edges);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = intList(arena, which);
+                long count = which.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.CHAMFER_OFFSET.invokeExact(h, list, count, offset, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #chamferOffset(int[], double, double)} at tolerance 1e-6. */
+        public Solid chamferOffset(int[] edges, double offset) {
+            return chamferOffset(edges, offset, 1e-6);
+        }
+
+        /**
+         * This solid with the corner at vertex {@code vertex} (an index into {@link #vertexCount}'s
+         * list) cut off flat (SOLIDWORKS's vertex chamfer): the plane through the points {@code
+         * distances} along the vertex's three edges from it -- one distance for all three, or
+         * three, one per edge in the order of the edge list the fillet takes. Exact: a box corner
+         * loses the tetrahedron {@code d1 * d2 * d3 / 6}. Throws {@link BuildException} ({@code
+         * chamfer: ...}) for a vertex where other than three edges meet, a distance reaching past
+         * its edge, a concave corner, or a plane cutting past the corner's faces.
+         */
+        public Solid chamferVertex(int vertex, double[] distances, double tolerance) {
+            int v = index(vertex);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment d = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(distances.length, 1));
+                MemorySegment.copy(distances, 0, d, ValueLayout.JAVA_DOUBLE, 0, distances.length);
+                long count = distances.length;
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.CHAMFER_VERTEX.invokeExact(h, v, d, count, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #chamferVertex(int, double[], double)} at tolerance 1e-6. */
+        public Solid chamferVertex(int vertex, double[] distances) {
+            return chamferVertex(vertex, distances, 1e-6);
+        }
+
+        /**
+         * A bevel between faces {@code faceA} and {@code faceB} (SOLIDWORKS's face-face chamfer),
+         * {@code distanceA} back across {@code faceA} and {@code distanceB} across {@code faceB}
+         * from where they meet. Faces sharing edges: those edges chamfered with the two distances.
+         * Two planes apart: the plane through the lines the distances back from where the planes
+         * meet cuts away what lies between it and that line (a convex pair) or fills it (a concave
+         * pair). Exact. Throws {@link BuildException} ({@code chamfer: ...}) for a distance not
+         * positive, one face twice, curved faces apart, parallel faces, a face lying across the
+         * line the planes meet on, or a set-back falling short of its face or past its far side.
+         */
+        public Solid chamferFaces(int faceA, int faceB, double distanceA, double distanceB, double tolerance) {
+            int a = index(faceA), b = index(faceB);
+            try {
+                MemorySegment h = handle();
+                return new Solid(call(() -> (MemorySegment) Blends.CHAMFER_FACES.invokeExact(h, a, b, distanceA, distanceB, tolerance)));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #chamferFaces(int, int, double, double, double)} at tolerance 1e-6. */
+        public Solid chamferFaces(int faceA, int faceB, double distanceA, double distanceB) {
+            return chamferFaces(faceA, faceB, distanceA, distanceB, 1e-6);
+        }
+
         /** This body with faces {@code faces} (indices) turned the other side out -- every face
          *  when {@code faces} is null or empty: a sheet's normal flipped, some faces of it, or a
          *  solid turned inside out (which then measures as inverted). Each face's loops turn with
@@ -24560,6 +26796,12 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #pushPull}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid pushPull(int face, double distance, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> pushPull(face, distance, tolerance));
+        }
+
         /** {@link #pushPull(int[], double, double)} at tolerance 0.05. */
         public Solid pushPull(int[] faces, double distance) {
             return pushPull(faces, distance, 0.05);
@@ -24581,6 +26823,12 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** {@link #pushPull}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid pushPull(int[] faces, double distance, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> pushPull(faces, distance, tolerance));
         }
 
         /** Faces {@code faces} drafted to {@code angle} (radians) against the pull direction {@code
@@ -24611,6 +26859,12 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #draft}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid draft(int[] faces, double[] plane, double angle, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> draft(faces, plane, angle, tolerance));
+        }
+
         /** {@link #draft(int[], double[], double, double)} at the effective tolerance. */
         public Solid draft(int[] faces, double[] plane, double angle) {
             return draft(faces, plane, angle, Double.NaN);
@@ -24636,6 +26890,12 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** {@link #draftTwoSided}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid draftTwoSided(int[] faces, double[] plane, double above, double below, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> draftTwoSided(faces, plane, above, below, tolerance));
         }
 
         /** {@link #draftTwoSided(int[], double[], double, double, double)} at the effective tolerance. */
@@ -25594,6 +27854,18 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #split}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public List<Solid> split(Solid tool, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> split(tool, tolerance));
+        }
+
+        /** {@link #split} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<List<Solid>> splitAsync(Solid tool, double tolerance) {
+            return submit(c -> split(tool, tolerance, c));
+        }
+
         /** {@link #splitByPlane(double[], double)} at 0.05. */
         public List<Solid> splitByPlane(double[] plane) {
             return splitByPlane(plane, 0.05);
@@ -25614,6 +27886,12 @@ public final class Blacksmith {
             try (all) {
                 return all.lumps();
             }
+        }
+
+        /** {@link #splitByPlane}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public List<Solid> splitByPlane(double[] plane, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> splitByPlane(plane, tolerance));
         }
 
         /** {@link #splitByProfile(Profile, double[], double)} at 0.05. */
@@ -25639,6 +27917,12 @@ public final class Blacksmith {
             try (all) {
                 return all.lumps();
             }
+        }
+
+        /** {@link #splitByProfile}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public List<Solid> splitByProfile(Profile profile, double[] frame, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> splitByProfile(profile, frame, tolerance));
         }
 
         /** This solid's connected bodies, each a solid of its own -- faces sharing an edge are
@@ -25760,6 +28044,18 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #shell}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid shell(double thickness, int[] open, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> shell(thickness, open, tolerance));
+        }
+
+        /** {@link #shell} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> shellAsync(double thickness, int[] open, double tolerance) {
+            return submit(c -> shell(thickness, open, tolerance, c));
+        }
+
         /** {@link #shellVaried(double, int[], int[], double[], double)} at tolerance 1e-6. */
         public Solid shellVaried(double thickness, int[] open, int[] faces, double[] thicknesses) {
             return shellVaried(thickness, open, faces, thicknesses, 1e-6);
@@ -25789,6 +28085,12 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #shellVaried}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid shellVaried(double thickness, int[] open, int[] faces, double[] thicknesses, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> shellVaried(thickness, open, faces, thicknesses, tolerance));
+        }
+
         /** {@link #thicken(double, double)} at tolerance 1e-6. */
         public Solid thicken(double thickness) {
             return thicken(thickness, 1e-6);
@@ -25805,6 +28107,18 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** {@link #thicken}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Solid thicken(double thickness, double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> thicken(thickness, tolerance));
+        }
+
+        /** {@link #thicken} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<Solid> thickenAsync(double thickness, double tolerance) {
+            return submit(c -> thicken(thickness, tolerance, c));
         }
 
         // -- naming
@@ -26183,7 +28497,10 @@ public final class Blacksmith {
          * file's own units and axes. Needs the reader's library from the same release as this
          * one's: the brep is handed across by pointer and the two layouts are compared first.
          * The file's PMI items that annotate this node and no other come with it
-         * ({@link #pmi()}). What a solid from a file can then do: see {@link #open(String)}.
+         * ({@link #pmi()}). It is named the node's name and coloured its colour where the file
+         * gives them ({@link #name()}, {@link #colour()}; a face's own colour still wins), so an
+         * assembly built from such solids writes each product under the file's name rather than
+         * "part". What a solid from a file can then do: see {@link #open(String)}.
          */
         public static Solid fromNode(Cad.Scene scene, Cad.Node node, boolean placed) {
             String label = "from_node: node " + node.index() + " (" + label(node) + ")";
@@ -26193,6 +28510,7 @@ public final class Blacksmith {
                 throw new BuildException(label + " has no brep: only a B-rep body has one (STEP, ACIS, Rhino, "
                         + "OCCT .brep, IGES, IFC, OpenSCAD), not a mesh, a curve or a CSG body");
             }
+            solid = withNodeLook(solid, node);
             if (!placed) return solid;
             double[][] m = node.transform();
             if (scene.convention() != Cad.Convention.NATIVE && !isIdentity(m)) {
@@ -26205,10 +28523,12 @@ public final class Blacksmith {
 
         /**
          * The body a CAD file holds, as a solid: a STEP (AP203/214/242), ACIS {@code .sat},
-         * Rhino {@code .3dm}, OCCT {@code .brep}, IGES, IFC or OpenSCAD file, read where it draws, in the
+         * Parasolid {@code .x_t}/{@code .x_b}, Rhino {@code .3dm}, OCCT {@code .brep}, IGES, IFC or OpenSCAD file, read where it draws, in the
          * file's own units and axes. A file drawing several bodies opens as their
          * {@link #compound} (each body one of its {@link #lumps}); {@link #open(String, int)} picks
-         * one, {@link #openAll} gives them apart. Fillet and chamfer want line and circle edges; booleans
+         * one, {@link #openAll} gives them apart. Each body is named and coloured as its node is where
+         * the file gives them, as {@link #fromNode} gives it; the file's per-face colours are not
+         * carried. Fillet and chamfer want line and circle edges; booleans
          * take any surface, but the new edges they trace on a free-form (NURBS) face are not
          * always writable back to STEP; and every verb meshes its operands first, so its cost
          * grows with the body's face count.
@@ -26260,7 +28580,7 @@ public final class Blacksmith {
                     Cad.Node node = placement.geometry();
                     String what = "open: " + label(node);
                     Solid solid = fromBrep(node, what, pmi, views, placement.transform(), first);
-                    if (solid != null) solids.add(solid.placed(placement.transform(), what));
+                    if (solid != null) solids.add(withNodeLook(solid, node).placed(placement.transform(), what));
                 }
             } catch (RuntimeException e) {
                 for (Solid s : solids) s.close();
@@ -26310,6 +28630,25 @@ public final class Blacksmith {
                 for (int j = 0; j < 4; j++)
                     if (m[i][j] != (i == j ? 1.0 : 0.0)) return false;
             return true;
+        }
+
+        /** {@code solid} named {@code node}'s name and coloured its colour (rgb), each where the
+         *  file gives one: what {@link #fromNode(Cad.Scene, Cad.Node, boolean)} carries from the
+         *  node beside its brep. Closes {@code solid} once a new one replaces it. */
+        private static Solid withNodeLook(Solid solid, Cad.Node node) {
+            String name = node.name();
+            if (name != null && !name.isEmpty()) {
+                try (Solid old = solid) {
+                    solid = old.named(name);
+                }
+            }
+            float[] colour = node.colour();
+            if (colour != null) {
+                try (Solid old = solid) {
+                    solid = old.coloured(colour[0], colour[1], colour[2]);
+                }
+            }
+            return solid;
         }
 
         /** This solid moved by a row-major 4x4 placement: itself at the identity, a moved copy
@@ -26741,6 +29080,56 @@ public final class Blacksmith {
             } finally {
                 keep(this);
             }
+        }
+
+        /** A hole series through this assembly's parts (SOLIDWORKS' hole series as an assembly
+         *  feature): the axis from {@code point} along {@code direction}, both where the parts are
+         *  placed; the placed parts it enters, nearest first, drilled as {@link
+         *  Blacksmith#holeSeries(List, double[], double[], double, double, double, HoleHead, double, double, double, Double, double, Double)}
+         *  drills bodies (the same arguments; {@code thread}, null for none, taps the end,
+         *  modelled). Each part is drilled in its own coordinates, once for every placement of it
+         *  the axis enters, and put back in every placement of it in the whole tree. Returns each
+         *  part's path, role and entry. Throws {@link BuildException} for the plain series'
+         *  refusals, a cosmetic thread and a placement that is not rigid; the assembly is then
+         *  unchanged. */
+        public AssemblySeriesResult holeSeries(double[] point, double[] direction, double startDiameter, double middleDiameter,
+                                               double endDiameter, HoleHead head, double headDiameter, double headDepth,
+                                               double headAngle, Double endDepth, double tipAngle, String thread, Double threadDepth,
+                                               boolean leftHanded, Double tolerance) {
+            if (head == null) throw new NullPointerException("head");
+            double[] p = doubles(point, 3, "assembly_hole_series"), d = doubles(direction, 3, "assembly_hole_series");
+            List<String> names = parts();
+            int n = names.size(), kind = head.code;
+            double dep = endDepth == null ? Double.NaN : endDepth, tol = tolerance == null ? Double.NaN : tolerance;
+            double tdep = threadDepth == null ? Double.NaN : threadDepth;
+            int flags = leftHanded ? THREAD_LEFT_HANDED : 0;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle(), ps = doublesIn(arena, p), ds = doublesIn(arena, d);
+                MemorySegment t = thread == null ? MemorySegment.NULL : arena.allocateFrom(thread);
+                MemorySegment roles = arena.allocate(ValueLayout.JAVA_INT, Math.max(n, 1));
+                MemorySegment entries = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(n, 1));
+                boolean ok = call(() -> (boolean) ASSEMBLY_HOLE_SERIES.invokeExact(h, ps, ds, startDiameter, kind, headDiameter, headDepth,
+                        headAngle, middleDiameter, endDiameter, dep, tipAngle, t, tdep, flags, tol, roles, entries));
+                if (!ok) throw failure("assembly_hole_series");
+                List<SeriesRole> parts = new ArrayList<>(n);
+                List<Double> at = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    parts.add(SeriesRole.values()[roles.getAtIndex(ValueLayout.JAVA_INT, i)]);
+                    at.add(entries.getAtIndex(ValueLayout.JAVA_DOUBLE, i));
+                }
+                return new AssemblySeriesResult(names, parts, at);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #holeSeries(double[], double[], double, double, double, HoleHead, double, double, double, Double, double, String, Double, boolean, Double)}
+         *  with no head, the end through and untapped, a 118 degree drill point, at the parts'
+         *  effective tolerance. */
+        public AssemblySeriesResult holeSeries(double[] point, double[] direction, double startDiameter, double middleDiameter,
+                                               double endDiameter) {
+            return holeSeries(point, direction, startDiameter, middleDiameter, endDiameter, HoleHead.SIMPLE, 0.0, 0.0,
+                    Math.toRadians(90), null, Math.toRadians(118), null, null, false, null);
         }
 
         /** Set this assembly's own part property {@code key} to the text {@code value}, or
@@ -29777,7 +32166,8 @@ public final class Blacksmith {
      *  here and not in {@code Blacksmith}'s own static initializer, which is near the JVM's 64 KB
      *  limit on one. Loaded at the first face edit. */
     private static final class FaceEdits {
-        static final MethodHandle DELETE_FACES, MOVE_FACES, OFFSET_FACES, RESIZE_FACES, DETECT_FEATURES, REMOVE_FEATURES, PATTERN_FACES;
+        static final MethodHandle DELETE_FACES, MOVE_FACES, SCALE_FACES, OFFSET_FACES, RESIZE_FACES, DETECT_FEATURES, REMOVE_FEATURES, PATTERN_FACES,
+                LABEL_BLENDS, REORDER_BLENDS, RELATE_FACES, FACE_DIMENSION, DRIVE_DIMENSION, FACE_POLES, MOVE_FACE_POLES;
 
         static {
             SymbolLookup lib = library();
@@ -29788,11 +32178,63 @@ public final class Blacksmith {
             var A = ValueLayout.ADDRESS;
             DELETE_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_delete_faces", FunctionDescriptor.of(A, A, A, L, I, D));
             MOVE_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_move_faces", FunctionDescriptor.of(A, A, A, L, A, D));
+            SCALE_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_scale_faces", FunctionDescriptor.of(A, A, A, L, A, D));
             OFFSET_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_offset_faces", FunctionDescriptor.of(A, A, A, L, D, D));
             RESIZE_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_resize_faces", FunctionDescriptor.of(A, A, A, L, D, D));
             DETECT_FEATURES = bind(linker, lib, "cadaclysm_blacksmith_solid_detect_features", FunctionDescriptor.of(I, A, I, D, A, A, A));
             REMOVE_FEATURES = bind(linker, lib, "cadaclysm_blacksmith_solid_remove_features", FunctionDescriptor.of(A, A, I, D, D));
             PATTERN_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_pattern_faces", FunctionDescriptor.of(A, A, A, L, A, L, D));
+            LABEL_BLENDS = bind(linker, lib, "cadaclysm_blacksmith_solid_label_blends", FunctionDescriptor.of(A, A, I, D));
+            REORDER_BLENDS = bind(linker, lib, "cadaclysm_blacksmith_reorder_blends", FunctionDescriptor.of(A, A, I, I, D));
+            RELATE_FACES = bind(linker, lib, "cadaclysm_blacksmith_solid_relate_faces", FunctionDescriptor.of(A, A, A, L, I, I, D, A, D));
+            FACE_DIMENSION = bind(linker, lib, "cadaclysm_blacksmith_solid_face_dimension", FunctionDescriptor.of(D, A, I, I, I));
+            DRIVE_DIMENSION = bind(linker, lib, "cadaclysm_blacksmith_solid_drive_dimension", FunctionDescriptor.of(A, A, I, A, L, A, L, D, I, D));
+            FACE_POLES = bind(linker, lib, "cadaclysm_blacksmith_solid_face_poles", FunctionDescriptor.of(A, A, I, I, I, I, I));
+            MOVE_FACE_POLES = bind(linker, lib, "cadaclysm_blacksmith_solid_move_face_poles",
+                    FunctionDescriptor.of(A, A, I, I, I, I, I, A, A, A, L, I, D));
+        }
+    }
+
+    /** How {@link Solid#relateFaces} makes the moved face stand to its reference; {@link #code}
+     *  is the C ABI's relation: two planes made coplanar (facing either way), two planes'
+     *  normals or two axes made parallel (optionally at a distance) or perpendicular, two of
+     *  cylinder, cone and torus made coaxial, two faces slid until tangent, a face moved onto the
+     *  reference's mirror image across a plane, or each face given the reference's radius. */
+    public enum FaceRelation {
+        COPLANAR(0), PARALLEL(1), PERPENDICULAR(2), COAXIAL(3), TANGENT(4), SYMMETRIC(5), EQUAL_RADIUS(6);
+
+        /** The relation's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        FaceRelation(int code) {
+            this.code = code;
+        }
+    }
+
+    /** The dimension {@link Solid#faceDimension} reads and {@link Solid#driveDimension} sets;
+     *  {@link #code} is the C ABI's kind: linear (the distance between two parallel elements),
+     *  angular (between two planes' outward normals, radians) or radial (one face's radius). */
+    public enum DimensionKind {
+        LINEAR(0), ANGULAR(1), RADIAL(2);
+
+        /** The kind's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        DimensionKind(int code) {
+            this.code = code;
+        }
+    }
+
+    /** Which faces {@link Solid#driveDimension} moves: the first list, the second, or both, half
+     *  the change each the opposite ways; {@link #code} is the C ABI's side. */
+    public enum DimensionSide {
+        FIRST(0), SECOND(1), BOTH(2);
+
+        /** The side's {@code uint32_t} in the C ABI. */
+        public final int code;
+
+        DimensionSide(int code) {
+            this.code = code;
         }
     }
 
@@ -29812,10 +32254,11 @@ public final class Blacksmith {
 
     /** The kinds of feature {@link Solid#detectFeatures} and {@link Solid#removeFeatures} work
      *  on; {@link #code} is the C ABI's kind bit. An empty or null set as an argument means all
-     *  five. A hole's size is its diameter, a round's its radius, a chamfer's its distance, and a
-     *  boss's or pocket's its largest extent. */
+     *  six. A hole's size is its diameter, a round's or a notch blend's its radius, a chamfer's
+     *  its distance, and a boss's or pocket's its largest extent. A notch blend is a concave
+     *  round between two planes facing each other across it. */
     public enum FeatureKind {
-        HOLE(1), ROUND(2), CHAMFER(4), BOSS(8), POCKET(16);
+        HOLE(1), ROUND(2), CHAMFER(4), BOSS(8), POCKET(16), NOTCH(32);
 
         /** The kind's bit in the C ABI's kind mask. */
         public final int code;
@@ -30945,6 +33388,28 @@ public final class Blacksmith {
             cleanable.clean();
         }
 
+        /** This mesh's content checksum (Rhino's {@code DataCRC}): a 64-bit FNV-1a hash of its positions,
+         *  then its triangles, the same on every platform; equal for a copy, changed by any edit. The 64 bits are a Java {@code long}: compare across languages with
+         *  {@code String.format("%016x", c)} (or {@link Long#toHexString} / {@link Long#toUnsignedString}). */
+        public long checksum() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (long) TRIANGLE_MESH_CHECKSUM.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** About how many bytes this mesh holds (Rhino's {@code MemoryEstimate}): positions, triangles and its search tree. */
+        public long memoryEstimate() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (long) TRIANGLE_MESH_MEMORY_ESTIMATE.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
         /** How many vertices the mesh holds. */
         public int vertexCount() {
             try {
@@ -31972,6 +34437,117 @@ public final class Blacksmith {
             return unwrapped(null);
         }
 
+        /** Texture coordinates by projection (Rhino's plane, box, cylinder and sphere texture
+         *  mappings): each triangle's three corner (u, v)s, flat in triangle and corner order
+         *  ({@code 6 * triangleCount} numbers) -- the layout {@link MeshUnwrap#uvs} has and {@link
+         *  #vertexColours} samples. The frame is {@code origin} (null: 0), its {@code zAxis} (null:
+         *  +z) and its {@code xAxis} (null: +x; made square to z, y = z x x); {@code size} (null: 1,
+         *  1, 1) is how far along the frame's x, y and z one texture repeat reaches (see {@link
+         *  UvProjection}). A triangle across the cylinder's or sphere's seam keeps its coordinates
+         *  together. Throws {@link BuildException} ({@code triangle_mesh_project_uvs: ...}) for a
+         *  frame not finite, a z axis with no length or an x axis along it, or a size the
+         *  projection uses not positive and finite. */
+        public double[] projectedUvs(UvProjection projection, double[] origin, double[] zAxis, double[] xAxis, double[] size) {
+            if (projection == null) throw new NullPointerException("projection");
+            return projectedUvs(projection.code, origin, zAxis, xAxis, size);
+        }
+
+        /** {@link #projectedUvs(UvProjection, double[], double[], double[], double[])} in the
+         *  default frame (origin 0, z +z, x +x, size 1, 1, 1). */
+        public double[] projectedUvs(UvProjection projection) {
+            return projectedUvs(projection, null, null, null, null);
+        }
+
+        /** {@link #projectedUvs(UvProjection)} planar. */
+        public double[] projectedUvs() {
+            return projectedUvs(UvProjection.PLANAR);
+        }
+
+        /** {@link #projectedUvs(UvProjection, double[], double[], double[], double[])} by the
+         *  projection's C code (0 planar, 1 box, 2 cylindrical, 3 spherical); another code is
+         *  refused by the library ({@code triangle_mesh_project_uvs: projection ...}). */
+        public double[] projectedUvs(int projection, double[] origin, double[] zAxis, double[] xAxis, double[] size) {
+            final String what = "triangle_mesh_project_uvs";
+            double[] o = point3(origin == null ? new double[] {0, 0, 0} : origin, what);
+            double[] z = point3(zAxis == null ? new double[] {0, 0, 1} : zAxis, what);
+            double[] x = point3(xAxis == null ? new double[] {1, 0, 0} : xAxis, what);
+            double[] sz = point3(size == null ? new double[] {1, 1, 1} : size, what);
+            try (Arena arena = Arena.ofConfined()) {
+                int n = triangleCount();
+                MemorySegment uvs = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(6L * n, 1));
+                MemorySegment h = handle(), co = doublesIn(arena, o), cz = doublesIn(arena, z), cx = doublesIn(arena, x), cs = doublesIn(arena, sz);
+                boolean ok = call(() -> (boolean) TextureColourCalls.TRIANGLE_MESH_PROJECT_UVS.invokeExact(h, projection, co, cz, cx, cs, uvs));
+                if (!ok) throw failure(what);
+                return uvs.asSlice(0, 6L * n * Double.BYTES).toArray(ValueLayout.JAVA_DOUBLE);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** A colour per vertex, RGBA in 0..1, flat ({@code 4 * vertexCount} numbers), sampled from
+         *  {@code image} (a PNG or JPEG file's bytes) at {@code uvs} (Rhino's {@code
+         *  Mesh.CreateVertexColorsFromBitmap}). {@code uvs} is flat (u, v) pairs: three a triangle
+         *  in corner order (what {@link #projectedUvs} and {@link MeshUnwrap#uvs} give; each vertex
+         *  takes the mean of its corners' samples, a vertex no triangle names opaque white) or one
+         *  a vertex. The image covers 0..1, texel {@code i} of {@code n} centred on {@code (i +
+         *  0.5) / n}; its values are taken as stored (no colour-space conversion). Throws {@link
+         *  BuildException} ({@code triangle_mesh_vertex_colours: ...}) for an image that does not
+         *  decode, a pair count neither way or a coordinate not finite. */
+        public double[] vertexColours(byte[] image, double[] uvs, TextureFilter filter, TextureWrap wrap, TextureOrigin vOrigin) {
+            final String what = "triangle_mesh_vertex_colours";
+            if (image == null) throw new NullPointerException("image");
+            if (uvs == null) throw new NullPointerException("uvs");
+            int f = filter.code, w = wrap.code, v = vOrigin.code;
+            try (Arena arena = Arena.ofConfined()) {
+                int n = vertexCount();
+                MemorySegment colours = arena.allocate(ValueLayout.JAVA_DOUBLE, Math.max(4L * n, 1));
+                MemorySegment img = image.length == 0 ? arena.allocate(1) : arena.allocateFrom(ValueLayout.JAVA_BYTE, image);
+                MemorySegment cUvs = TextureColourCalls.doubles(arena, uvs), h = handle();
+                long imageLen = image.length, pairs = uvs.length / 2;
+                boolean ok = call(() -> (boolean) TextureColourCalls.TRIANGLE_MESH_VERTEX_COLOURS.invokeExact(h, img, imageLen, cUvs, pairs, f, w, v,
+                        colours));
+                if (!ok) throw failure(what);
+                return colours.asSlice(0, 4L * n * Double.BYTES).toArray(ValueLayout.JAVA_DOUBLE);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #vertexColours(byte[], double[], TextureFilter, TextureWrap, TextureOrigin)}
+         *  bilinear, repeating, {@code v = 0} the image's bottom row. */
+        public double[] vertexColours(byte[] image, double[] uvs) {
+            return vertexColours(image, uvs, TextureFilter.BILINEAR, TextureWrap.REPEAT, TextureOrigin.BOTTOM);
+        }
+
+        /** {@link #file(String, String)} with a colour per vertex ({@code colours}: RGBA in 0..1,
+         *  four numbers a vertex, as {@link #vertexColours} gives) in the formats that carry one:
+         *  PLY and OBJ per vertex, glTF as {@code COLOR_0} under a white material, 3MF as a colour
+         *  group; STL is written uncoloured. {@code name} the body's (null or empty: {@code Mesh}).
+         *  Throws {@link BuildException} ({@code triangle_mesh_coloured_file: ...}) for a colour
+         *  count not four a vertex, a colour not finite or an unknown format. */
+        public byte[] colouredFile(double[] colours, String format, String name) {
+            if (colours == null) throw new NullPointerException("colours");
+            if (format == null) throw new NullPointerException("format");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle();
+                MemorySegment cColours = TextureColourCalls.doubles(arena, colours);
+                long count = colours.length;
+                MemorySegment cFormat = arena.allocateFrom(format);
+                MemorySegment cName = EquationSolidCalls.text(arena, name);
+                MemorySegment len = arena.allocate(ValueLayout.JAVA_LONG);
+                MemorySegment raw = call(() -> (MemorySegment) TextureColourCalls.TRIANGLE_MESH_COLOURED_FILE.invokeExact(h, cColours, count, cFormat,
+                        cName, len));
+                return takenBytes(raw, len.get(ValueLayout.JAVA_LONG, 0), "triangle_mesh_coloured_file");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #colouredFile(double[], String, String)} as a binary PLY named {@code Mesh}. */
+        public byte[] colouredFile(double[] colours) {
+            return colouredFile(colours, "ply", null);
+        }
+
         @Override
         public String toString() {
             return closed() ? "TriangleMesh(closed)" : "TriangleMesh(" + vertexCount() + " vertices, " + triangleCount() + " triangles)";
@@ -32178,6 +34754,12 @@ public final class Blacksmith {
             }
         }
 
+        /** {@link #intersect}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public Intersection intersect(NurbsSurface other, Double tolerance, Cancel cancel) {
+            return cancellable(cancel, () -> intersect(other, tolerance));
+        }
+
         /** {@link #intersect(NurbsSurface, Double)} at the effective tolerance. */
         public Intersection intersect(NurbsSurface other) {
             return intersect(other, null);
@@ -32204,6 +34786,30 @@ public final class Blacksmith {
                 boolean ok = call(() -> (boolean) read.invokeExact(h, out));
                 if (!ok) throw failure(what);
                 return out.toArray(ValueLayout.JAVA_INT);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** This surface's content checksum (Rhino's {@code DataCRC}): a 64-bit FNV-1a hash of its degrees,
+         *  control counts, control net, weights and knots, the same on every platform; equal for a copy,
+         *  changed by any edit. The 64 bits are a Java {@code long}: compare across languages with
+         *  {@code String.format("%016x", c)} (or {@link Long#toHexString} / {@link Long#toUnsignedString}). */
+        public long checksum() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (long) NURBS_SURFACE_CHECKSUM.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** About how many bytes this surface holds (Rhino's {@code MemoryEstimate}): its control net,
+         *  weights and knots, and its kept Bezier patches once a closest-point query has cut them. */
+        public long memoryEstimate() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (long) NURBS_SURFACE_MEMORY_ESTIMATE.invokeExact(h));
             } finally {
                 keep(this);
             }
@@ -32487,6 +35093,31 @@ public final class Blacksmith {
             return offset(distance, Double.NaN);
         }
 
+        /** This surface lowered to {@code degree} along {@code direction} within {@code tolerance}
+         *  (OCCT's {@code BSplSLib} degree reduction; null: the effective tolerance): a non-rational
+         *  surface over the same domain, the other direction's degree, knots and parameters
+         *  untouched; {@link #fitError} bounds the distance between the two at equal
+         *  {@code (u, v)}. Throws ({@code nurbs_surface_reduce_degree: ...}) for a degree of 0 or
+         *  not below the surface's that way, a rational surface, or a tolerance no fit reaches. */
+        public NurbsSurface reduceDegree(SurfaceDirection direction, int degree, Double tolerance) {
+            final String what = "nurbs_surface_reduce_degree";
+            int d = direction(direction), deg = u32of(degree, what, "degree");
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment err = arena.allocate(ValueLayout.JAVA_DOUBLE);
+                MemorySegment h = handle();
+                MemorySegment raw = call(() -> (MemorySegment) NURBS_SURFACE_REDUCE_DEGREE.invokeExact(h, d, deg, tol, err));
+                return new NurbsSurface(raw, what, err.get(ValueLayout.JAVA_DOUBLE, 0));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #reduceDegree(SurfaceDirection, int, Double)} at the effective tolerance. */
+        public NurbsSurface reduceDegree(SurfaceDirection direction, int degree) {
+            return reduceDegree(direction, degree, null);
+        }
+
         /** {@code profile} revolved once about {@code axis} (six numbers: a point and a direction)
          *  while {@code rail} scales it (Rhino's {@code CreateRailRevolvedSurface}): at each angle
          *  the profile is scaled about the axis so that its end nearer the rail rides on the rail;
@@ -32534,11 +35165,92 @@ public final class Blacksmith {
         }
 
         /** {@code count} surfaces evenly between this surface and {@code other} (Rhino's {@code
-         *  CreateTweenSurfaces} on matched nets), surface {@code i} at the fraction
-         *  {@code (i + 1) / (count + 1)}: both reparametrised to {@code [0, 1]} each way and made
-         *  compatible exactly (degrees elevated, knots merged), their homogeneous nets blended;
-         *  {@code u} goes with {@code u} and {@code v} with {@code v}, as given. A count of 0
-         *  throws. */
+         *  CreateTweenSurfaces} family), surface {@code i} at the fraction {@code (i + 1) / (count + 1)}.
+         *  {@code method} is a string:
+         *  <ul>
+         *  <li>{@code "plain"}: control point by control point, points and weights each blended
+         *      linearly; the nets must share degrees, counts and knots;
+         *  <li>{@code "matching"}: both reparametrised to {@code [0, 1]} each way and made
+         *      compatible exactly (degrees elevated, knots merged), their homogeneous nets blended;
+         *  <li>{@code "sampling"}: both sampled {@code samples} pieces each way, evenly in
+         *      parameter, and a bicubic interpolated through each tween's blended grid, closed and
+         *      smooth along a direction both surfaces close in;
+         *  <li>{@code "arc_length"}: as sampling, the grid evenly spaced by arc length.
+         *  </ul>
+         *  {@code samples} is required by sampling and arc_length and refused otherwise.
+         *  {@code align} lays {@code other} over this surface first, as {@link #linedUpWith} does;
+         *  off, {@code u} goes with {@code u} and {@code v} with {@code v}, as given. A
+         *  {@code tolerance} of 0 or NaN asks for the two nets' effective one. Matching, not
+         *  aligned, at the effective tolerance is the plain {@code nurbs_surface_tween} call;
+         *  otherwise {@code nurbs_surface_tween_with}. A wrong method or samples throws {@link
+         *  BuildException} before the call; so do a count of 0, plain on nets that are not
+         *  compatible, and too few samples. */
+        public List<NurbsSurface> tween(NurbsSurface other, int count, String method, Integer samples, boolean align, double tolerance) {
+            int m = SURFACE_TWEEN_METHODS.indexOf(method);
+            if (m < 0) {
+                throw new BuildException("nurbs_surface_tween_with: method must be one of " + String.join(", ", SURFACE_TWEEN_METHODS)
+                                         + ", not '" + method + "'");
+            }
+            if (m >= 2) {
+                if (samples == null) throw new BuildException("nurbs_surface_tween_with: " + method + " needs samples");
+            } else if (samples != null) {
+                throw new BuildException("nurbs_surface_tween_with: samples is read only by sampling and arc_length, not " + method);
+            }
+            if (m == 1 && !align && (tolerance == 0.0 || Double.isNaN(tolerance))) return tween(other, count);
+            String what = "nurbs_surface_tween_with";
+            int n = u32of(count, what, "count");
+            int s = samples == null ? 0 : u32of(samples, what, "samples");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(ValueLayout.ADDRESS, Math.max(n, 1));
+                MemorySegment h = handle(), o = other.handle();
+                boolean ok = call(() -> (boolean) NURBS_SURFACE_TWEEN_WITH.invokeExact(h, o, n, m, s, align, tolerance, out));
+                if (!ok) throw failure(what);
+                List<NurbsSurface> made = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) made.add(new NurbsSurface(out.getAtIndex(ValueLayout.ADDRESS, i), what));
+                return made;
+            } finally {
+                keep(this, other);
+            }
+        }
+
+        /** {@link #tween(NurbsSurface, int, String, Integer, boolean, double)} not aligned, at the
+         *  nets' effective tolerance. */
+        public List<NurbsSurface> tween(NurbsSurface other, int count, String method, Integer samples) {
+            return tween(other, count, method, samples, false, 0.0);
+        }
+
+        /** A surface laid over another by {@link #linedUpWith}, and the orientation that did it:
+         *  1 {@code u} reversed, 2 {@code v} reversed, 4 swapped (applied before the reversals), 0
+         *  as given. */
+        public record LinedUp(NurbsSurface surface, int orientation) {
+        }
+
+        /** This surface laid over {@code other}, and how: of its eight orientations ({@code u} and
+         *  {@code v} swapped or not, each direction reversed or not) the one whose four corners and
+         *  two mid-iso curves lie nearest {@code other}'s, and along a direction both close in its
+         *  seam moved to line up too -- the same point set. A {@code tolerance} of 0 or NaN asks for
+         *  the two nets' effective one. */
+        public LinedUp linedUpWith(NurbsSurface other, double tolerance) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment orientation = arena.allocate(ValueLayout.JAVA_INT);
+                MemorySegment h = handle(), o = other.handle();
+                MemorySegment raw = call(() -> (MemorySegment) NURBS_SURFACE_LINED_UP.invokeExact(o, h, tolerance, orientation));
+                NurbsSurface s = new NurbsSurface(raw, "nurbs_surface_lined_up");
+                return new LinedUp(s, orientation.get(ValueLayout.JAVA_INT, 0));
+            } finally {
+                keep(this, other);
+            }
+        }
+
+        /** {@link #linedUpWith(NurbsSurface, double)} at the nets' effective tolerance. */
+        public LinedUp linedUpWith(NurbsSurface other) {
+            return linedUpWith(other, 0.0);
+        }
+
+        /** {@code count} surfaces evenly between this surface and {@code other}: {@link
+         *  #tween(NurbsSurface, int, String, Integer, boolean, double)} by {@code "matching"}, not
+         *  aligned ({@code u} goes with {@code u} and {@code v} with {@code v}, as given), at the
+         *  effective tolerance -- the plain {@code nurbs_surface_tween} call. A count of 0 throws. */
         public List<NurbsSurface> tween(NurbsSurface other, int count) {
             int n = u32of(count, "nurbs_surface_tween", "count");
             try (Arena arena = Arena.ofConfined()) {
@@ -33712,6 +36424,229 @@ public final class Blacksmith {
         }
     }
 
+    // ---- The expression language -------------------------------------------------------------
+
+    /**
+     * An {@link Expression} refused: the library's words ({@code expression_parse: ...},
+     * {@code expression_evaluate: ...}) and the place in the text it is about. {@link #start} and
+     * {@link #end} are character (Unicode code point, not UTF-16) indices -- the token or name,
+     * {@code start == end} at the end of the text -- both empty where the error is about no one
+     * place ({@code division by zero}, an environment that is not a JSON object).
+     */
+    public static final class ExpressionException extends BuildException {
+        private static final long serialVersionUID = 1L;
+        private final int start, end;
+
+        public ExpressionException(String message) {
+            this(message, -1, -1);
+        }
+
+        public ExpressionException(String message, int start, int end) {
+            super(message);
+            this.start = start;
+            this.end = end;
+        }
+
+        /** Where the part of the text the error is about starts; empty where it has no place. */
+        public OptionalInt start() {
+            return start < 0 ? OptionalInt.empty() : OptionalInt.of(start);
+        }
+
+        /** Where it ends (exclusive); empty where the error has no place. */
+        public OptionalInt end() {
+            return end < 0 ? OptionalInt.empty() : OptionalInt.of(end);
+        }
+
+        /** The library's reason and the span C wrote into {@code at}. */
+        static ExpressionException of(String what, MemorySegment at) {
+            String reason = lastError();
+            if (reason == null || reason.isEmpty()) reason = what;
+            int a = at.get(ValueLayout.JAVA_INT, 0), b = at.get(ValueLayout.JAVA_INT, 4);
+            return a == -1 || b == -1 ? new ExpressionException(reason) : new ExpressionException(reason, a, b);
+        }
+    }
+
+    /**
+     * A text in the kernel's expression language, parsed once and evaluated against many
+     * environments: {@code Expression.parse("u * 44.45 mm + base").evaluate("{\"u\": 2, \"base\": 100}")}
+     * is {@code "188.9"}. Lengths are read in {@code unit} ({@code mm}, {@code cm}, {@code m},
+     * {@code in}, {@code ft}): {@code 1 m} is {@code 1000} in mm and {@code 1} in m. Values come
+     * back as JSON text -- numbers in the parse's length unit, angles in radians, other quantities
+     * in base units. The environment's numbers are free (they count as lengths in the unit), its
+     * strings only text, its objects records; a path {@code rack.kw} walks records and maps over
+     * lists. It never changes after it is parsed and may be shared between threads. {@link #close}
+     * frees it (so does the garbage collector); a call after it throws {@code expression: closed}.
+     * Every failure throws {@link ExpressionException}, carrying the place it is about.
+     */
+    public static final class Expression implements AutoCloseable {
+        private final Handle handle;
+        private final Cleaner.Cleanable cleanable;
+
+        private Expression(MemorySegment raw) {
+            handle = new Handle(EXPRESSION_FREE, "expression: closed", raw);
+            cleanable = CLEANER.register(this, handle);
+        }
+
+        /** {@link #parse(String, String)} with lengths in mm. */
+        public static Expression parse(String text) {
+            return parse(text, "mm");
+        }
+
+        /** {@code text} (an {@code =} in front optional) parsed with lengths in {@code unit}.
+         *  Throws {@link ExpressionException}, with its span, for a text that does not parse and
+         *  an unknown unit. */
+        public static Expression parse(String text, String unit) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment t = arena.allocateFrom(text), u = unit == null ? MemorySegment.NULL : arena.allocateFrom(unit);
+                MemorySegment at = arena.allocate(ValueLayout.JAVA_INT, 2);
+                at.fill((byte) 0xFF);
+                MemorySegment raw = call(() -> (MemorySegment) EXPRESSION_PARSE.invokeExact(t, u, at));
+                if (raw.address() == 0) throw ExpressionException.of("expression_parse", at);
+                return new Expression(raw);
+            }
+        }
+
+        MemorySegment handle() {
+            return handle.live();
+        }
+
+        public boolean closed() {
+            return handle.closed();
+        }
+
+        /** Give the expression back. Idempotent. */
+        @Override
+        public void close() {
+            cleanable.clean();
+        }
+
+        /** {@link #evaluate(String)} with no environment. */
+        public String evaluate() {
+            return evaluate(null);
+        }
+
+        /** The value against {@code env} -- JSON text of an object, or null (or {@code ""}) for
+         *  none -- as JSON text. Throws {@link ExpressionException} for an unknown name or field
+         *  (with the span of where the text first reads it), an {@code env} that is not a JSON
+         *  object, and the language's own refusals ({@code division by zero}, with no span). */
+        public String evaluate(String env) {
+            MemorySegment h = handle();
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment e = env == null ? MemorySegment.NULL : arena.allocateFrom(env);
+                MemorySegment at = arena.allocate(ValueLayout.JAVA_INT, 2);
+                at.fill((byte) 0xFF);
+                MemorySegment raw = call(() -> (MemorySegment) EXPRESSION_EVALUATE.invokeExact(h, e, at));
+                if (raw.address() == 0) throw ExpressionException.of("expression_evaluate", at);
+                return ownedText(raw, "expression_evaluate");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The names the expression reads -- bare names and paths' heads ({@code rack} of
+         *  {@code rack.kw}) -- each once, in the order the text first reads them. */
+        public List<String> names() {
+            MemorySegment h = handle();
+            try {
+                String json = ownedText(call(() -> (MemorySegment) EXPRESSION_NAMES.invokeExact(h)), "expression_names");
+                List<String> out = new ArrayList<>();
+                for (Object o : (List<?>) JsonIn.parse(json)) out.add((String) o);
+                return Collections.unmodifiableList(out);
+            } finally {
+                keep(this);
+            }
+        }
+
+        @Override
+        public String toString() {
+            return closed() ? "Expression(closed)" : "Expression(" + names() + ")";
+        }
+    }
+
+    // ---- Part documents evaluated as parts -------------------------------------------------
+
+    /** A body of an evaluated part ({@link #evaluatePart}): its name (an included part's bodies
+     *  prefixed {@code prefix/}) and its solids (and sheets), each a {@link Solid} of the
+     *  caller's own to close. */
+    public record PartBody(String name, List<Solid> solids) {
+    }
+
+    /**
+     * A part document evaluated ({@link #evaluatePart}): its {@link #bodies} in the part's order,
+     * and the whole evaluation as {@link #json}: {@code {"bodies": [{"name", "solids": n}],
+     * "connectors": [{"name", "frame"}], "joints": [{"child", "type", "frame", "range"}], "params":
+     * {name: value}, "meta": {app: data}, "errors": [{"id", "state", "message"}]}}. A frame is 12
+     * numbers (origin, x, y, z axes) or null; a joint's {@code type} is {@code revolute} where the
+     * part gives none, its {@code range} in radians for an angle and the part's length unit for a
+     * travel. {@code errors} lists what did not evaluate. No handle is left to manage.
+     */
+    public record PartEvaluation(List<PartBody> bodies, String json) {
+    }
+
+    /** {@link #evaluatePart(String, String, String, List)} under the active configuration, with
+     *  no params laid over and none read back. */
+    public static PartEvaluation evaluatePart(String text) {
+        return evaluatePart(text, null, null, null);
+    }
+
+    /**
+     * Part document {@code text} (a saved document, its linked sub-parts embedded) evaluated as a
+     * part in one call, as a host document's {@code component.instance} of it would be: under
+     * {@code configuration} (null: the document's active one), with {@code params} laid over its
+     * own (null: none; else JSON text of an object as a {@code component.instance}'s {@code
+     * params} takes it: numbers, lists and expressions such as {@code "=w * 2"}, so a text is
+     * quoted, {@code "='white'"}), reading back the params {@code read} names (null or empty:
+     * none). Throws {@link BuildException} ({@code part_evaluate: ...}) for a text that does not
+     * load, an unknown configuration or param, and a part that does not evaluate.
+     */
+    public static PartEvaluation evaluatePart(String text, String configuration, String params, List<String> read) {
+        String names = null;
+        if (read != null && !read.isEmpty()) {
+            StringBuilder b = new StringBuilder("[");
+            for (String n : read) {
+                if (b.length() > 1) b.append(',');
+                b.append(jsonString(n));
+            }
+            names = b.append(']').toString();
+        }
+        MemorySegment h;
+        try (Arena arena = Arena.ofConfined()) {
+            MemorySegment t = arena.allocateFrom(text);
+            MemorySegment c = configuration == null ? MemorySegment.NULL : arena.allocateFrom(configuration);
+            MemorySegment p = params == null ? MemorySegment.NULL : arena.allocateFrom(params);
+            MemorySegment r = names == null ? MemorySegment.NULL : arena.allocateFrom(names);
+            h = call(() -> (MemorySegment) PART_EVALUATE.invokeExact(t, c, p, r));
+        }
+        if (h.address() == 0) throw failure("part_evaluate");
+        List<PartBody> bodies = new ArrayList<>();
+        try {
+            String json = ownedText(call(() -> (MemorySegment) PART_EVALUATION_JSON.invokeExact(h)), "part_evaluation_json");
+            int count = call(() -> (int) PART_EVALUATION_BODY_COUNT.invokeExact(h));
+            if (count == NONE) throw failure("part_evaluation_body_count");
+            for (int b = 0; b < count; b++) {
+                int body = b;
+                String name = ownedText(call(() -> (MemorySegment) PART_EVALUATION_BODY_NAME.invokeExact(h, body)), "part_evaluation_body_name");
+                int n = call(() -> (int) PART_EVALUATION_SOLID_COUNT.invokeExact(h, body));
+                if (n == NONE) throw failure("part_evaluation_solid_count");
+                List<Solid> solids = new ArrayList<>(n);
+                bodies.add(new PartBody(name, Collections.unmodifiableList(solids)));
+                for (int i = 0; i < n; i++) {
+                    int at = i;
+                    solids.add(new Solid(checked(call(() -> (MemorySegment) PART_EVALUATION_SOLID.invokeExact(h, body, at)), "part_evaluation_solid")));
+                }
+            }
+            return new PartEvaluation(Collections.unmodifiableList(bodies), json);
+        } catch (RuntimeException e) {
+            for (PartBody body : bodies) for (Solid s : body.solids()) s.close();
+            throw e;
+        } finally {
+            call(() -> {
+                PART_EVALUATION_FREE.invokeExact(h);
+                return null;
+            });
+        }
+    }
+
     // ---- The interpolator -------------------------------------------------------------------
 
     /** How {@link Interpolator#at} reads between two samples (Paul Bourke's formulas, {@code mu}
@@ -34329,6 +37264,189 @@ public final class Blacksmith {
         @Override
         public String toString() {
             return "AnimationCamera(eye " + Arrays.toString(eye) + ", look " + Arrays.toString(look) + ")";
+        }
+    }
+
+    /**
+     * A drawing file read whole: a DXF file (text or binary) or a .dwg file (reads .dwg files from
+     * R2000 to 2018), the reader chosen from the bytes, not the file name.
+     * Model space is drawn as it is read: frozen and off layers hidden, paper space left to the
+     * layouts. Each layout draws as its sheet: its own entities, and each viewport's view of
+     * model space placed, scaled and clipped to the viewport. {@link #read(java.nio.file.Path)} or {@link
+     * #fromBytes(byte[])}; {@link BuildException} for a file neither reader reads, naming the
+     * format and why. {@link #close} frees it; so does the garbage collector. A call after {@link
+     * #close} throws {@code drawing_file: closed}.
+     */
+    public static final class DrawingFile implements AutoCloseable {
+        private final Handle handle;
+        private final Cleaner.Cleanable cleanable;
+
+        private DrawingFile(MemorySegment raw) {
+            handle = new Handle(DRAWING_FILE_FREE, "drawing_file: closed", checked(raw, "drawing_file_read"));
+            cleanable = CLEANER.register(this, handle);
+        }
+
+        /** Reads a drawing file's bytes (.dxf or .dwg; the bytes decide which). */
+        public static DrawingFile fromBytes(byte[] data) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment b = arena.allocateFrom(ValueLayout.JAVA_BYTE, data.length == 0 ? new byte[] {0} : data);
+                long n = data.length;
+                return new DrawingFile(call(() -> (MemorySegment) DRAWING_FILE_READ.invokeExact(b, n)));
+            }
+        }
+
+        /** Reads the drawing file at {@code path} (.dxf or .dwg; the bytes decide which). */
+        public static DrawingFile read(java.nio.file.Path path) throws IOException {
+            return fromBytes(Files.readAllBytes(path));
+        }
+
+        MemorySegment handle() {
+            return handle.live();
+        }
+
+        public boolean closed() {
+            return handle.closed();
+        }
+
+        /** Give the file back. Idempotent. */
+        @Override
+        public void close() {
+            cleanable.clean();
+        }
+
+        private static String name(MemorySegment raw, String what) {
+            if (raw.address() == 0) throw failure(what);
+            return string(raw);
+        }
+
+        /** The entities model space draws. */
+        public int entityCount() {
+            try {
+                MemorySegment h = handle();
+                return call(() -> (int) DRAWING_FILE_ENTITY_COUNT.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The layers' names, in the file's order ({@code 0} first). */
+        public List<String> layers() {
+            try {
+                MemorySegment h = handle();
+                int n = call(() -> (int) DRAWING_FILE_LAYER_COUNT.invokeExact(h));
+                List<String> names = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    int at = i;
+                    names.add(name(call(() -> (MemorySegment) DRAWING_FILE_LAYER_NAME.invokeExact(h, at)), "drawing_file_layer_name"));
+                }
+                return names;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** What model space's read left out, by name ({@code POINT (not drawn)}, {@code on a
+         *  hidden layer}, ...), with how many of each, in the order the file met them. */
+        public Map<String, Integer> skipped() {
+            try {
+                MemorySegment h = handle();
+                int n = call(() -> (int) DRAWING_FILE_SKIPPED_COUNT.invokeExact(h));
+                Map<String, Integer> found = new LinkedHashMap<>();
+                for (int i = 0; i < n; i++) {
+                    int at = i;
+                    String what = name(call(() -> (MemorySegment) DRAWING_FILE_SKIPPED_NAME.invokeExact(h, at)), "drawing_file_skipped_name");
+                    found.put(what, call(() -> (int) DRAWING_FILE_SKIPPED_NUMBER.invokeExact(h, at)));
+                }
+                return found;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The layouts' names in tab order, {@code Model} first (a file without layouts has
+         *  {@code Model} alone). */
+        public List<String> layouts() {
+            try {
+                MemorySegment h = handle();
+                int n = call(() -> (int) DRAWING_FILE_LAYOUT_COUNT.invokeExact(h));
+                List<String> names = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    int at = i;
+                    names.add(name(call(() -> (MemorySegment) DRAWING_FILE_LAYOUT_NAME.invokeExact(h, at)), "drawing_file_layout_name"));
+                }
+                return names;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** Each raster image's file as the drawing names it (often relative to the drawing),
+         *  {@code ""} where it names none. Images are not drawn. */
+        public List<String> images() {
+            try {
+                MemorySegment h = handle();
+                int n = call(() -> (int) DRAWING_FILE_IMAGE_COUNT.invokeExact(h));
+                List<String> names = new ArrayList<>(n);
+                for (int i = 0; i < n; i++) {
+                    int at = i;
+                    names.add(name(call(() -> (MemorySegment) DRAWING_FILE_IMAGE_PATH.invokeExact(h, at)), "drawing_file_image_path"));
+                }
+                return names;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #svg(String)} of model space. */
+        public String svg() {
+            return svg(null);
+        }
+
+        /** The drawing of {@code layout} (any case) as an SVG document: model space for null or
+         *  {@code "Model"}, otherwise the layout's sheet. {@link BuildException} for a name that
+         *  is not a layout. */
+        public String svg(String layout) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle();
+                MemorySegment l = layout == null ? MemorySegment.NULL : arena.allocateFrom(layout);
+                return ownedText(call(() -> (MemorySegment) DRAWING_FILE_SVG.invokeExact(h, l)), "drawing_file_svg");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #dxf(String)} of model space. */
+        public String dxf() {
+            return dxf(null);
+        }
+
+        /** The drawing of {@code layout}, as {@link #svg(String)} chooses it, as DXF R2000 text. */
+        public String dxf(String layout) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle();
+                MemorySegment l = layout == null ? MemorySegment.NULL : arena.allocateFrom(layout);
+                return ownedText(call(() -> (MemorySegment) DRAWING_FILE_DXF.invokeExact(h, l)), "drawing_file_dxf");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #profiles(Double)} at the effective tolerance. */
+        public List<Profile> profiles() {
+            return profiles(null);
+        }
+
+        /** Model space's closed loops as profiles, chained and nested as {@link
+         *  Blacksmith#dxfProfiles(String, Double)} does (null or 0: the effective tolerance over
+         *  the drawing's extents). */
+        public List<Profile> profiles(Double tolerance) {
+            try {
+                MemorySegment h = handle();
+                double tol = tolerance == null ? Double.NaN : tolerance;
+                return Profile.profileList(call(() -> (MemorySegment) DRAWING_FILE_PROFILES.invokeExact(h, tol)), "drawing_file_profiles");
+            } finally {
+                keep(this);
+            }
         }
     }
 
@@ -35455,6 +38573,245 @@ public final class Blacksmith {
                 MemorySegment raw = call(() -> (MemorySegment) SUBD_TO_SOLID_WITH.invokeExact(h, tolerance, g1Angle, maxLevels, pack, report, packing));
                 Solid solid = new Solid(checked(raw, "subd_to_solid_with"));
                 return new SubdSolid(solid, SubdReport.of(report, packing));
+            } finally {
+                keep(this);
+            }
+        }
+    }
+
+    // ---- hatches as values ----------------------------------------------------------------
+
+    /** The hatch calls, bound on first use in a holder of their own, for the same 64 KB limit as
+     *  {@link PolygonSetCalls}. */
+    private static final class HatchCalls {
+        static final MethodHandle HATCH_NEW, HATCH_FREE, HATCH_SEGMENTS, HATCH_CURVES_3D, HATCH_EXPLODE, HATCH_TRANSFORM,
+                HATCH_AREA_PROPERTIES, HATCH_PROFILE, HATCH_FRAME, HATCH_INFO, HATCH_PATTERN_PAT, HATCH_PAT_NAMES,
+                HATCH_COUNT_3DM, HATCH_READ_3DM, PAGE_ADD_HATCH_VALUE, SKETCH_ADD_REGION_HATCH, SKETCH_ADD_BOUNDARY_HATCH,
+                SKETCH_HATCH_COUNT, SKETCH_HATCH, SKETCH_REMOVE_HATCH;
+        static {
+            Linker linker = LINKER;
+            SymbolLookup lib = LIB;
+            ValueLayout.OfInt I = ValueLayout.JAVA_INT;
+            ValueLayout.OfLong L = ValueLayout.JAVA_LONG;
+            ValueLayout.OfDouble D = ValueLayout.JAVA_DOUBLE;
+            ValueLayout.OfBoolean B = ValueLayout.JAVA_BOOLEAN;
+            var A = ValueLayout.ADDRESS;
+            HATCH_NEW = bind(linker, lib, "cadaclysm_blacksmith_hatch_new", FunctionDescriptor.of(A, A, A, A, D, D, A));
+            HATCH_FREE = bind(linker, lib, "cadaclysm_blacksmith_hatch_free", FunctionDescriptor.ofVoid(A));
+            HATCH_SEGMENTS = bind(linker, lib, "cadaclysm_blacksmith_hatch_segments", FunctionDescriptor.of(I, A, A));
+            HATCH_CURVES_3D = bind(linker, lib, "cadaclysm_blacksmith_hatch_curves_3d", FunctionDescriptor.of(A, A));
+            HATCH_EXPLODE = bind(linker, lib, "cadaclysm_blacksmith_hatch_explode", FunctionDescriptor.of(A, A));
+            HATCH_TRANSFORM = bind(linker, lib, "cadaclysm_blacksmith_hatch_transform", FunctionDescriptor.of(A, A, A));
+            HATCH_AREA_PROPERTIES = bind(linker, lib, "cadaclysm_blacksmith_hatch_area_properties", FunctionDescriptor.of(B, A, D, A));
+            HATCH_PROFILE = bind(linker, lib, "cadaclysm_blacksmith_hatch_profile", FunctionDescriptor.of(A, A));
+            HATCH_FRAME = bind(linker, lib, "cadaclysm_blacksmith_hatch_frame", FunctionDescriptor.of(B, A, A));
+            // owned: string_free
+            HATCH_INFO = bind(linker, lib, "cadaclysm_blacksmith_hatch_info", FunctionDescriptor.of(A, A));
+            HATCH_PATTERN_PAT = bind(linker, lib, "cadaclysm_blacksmith_hatch_pattern_pat", FunctionDescriptor.of(A, A));
+            HATCH_PAT_NAMES = bind(linker, lib, "cadaclysm_blacksmith_hatch_pat_names", FunctionDescriptor.of(A, A));
+            HATCH_COUNT_3DM = bind(linker, lib, "cadaclysm_blacksmith_hatch_count_3dm", FunctionDescriptor.of(I, A, L));
+            HATCH_READ_3DM = bind(linker, lib, "cadaclysm_blacksmith_hatch_read_3dm", FunctionDescriptor.of(A, A, L, I));
+            PAGE_ADD_HATCH_VALUE = bind(linker, lib, "cadaclysm_blacksmith_page_add_hatch_value", FunctionDescriptor.of(B, A, A, A, D, D));
+            SKETCH_ADD_REGION_HATCH = bind(linker, lib, "cadaclysm_blacksmith_sketch_add_region_hatch", FunctionDescriptor.of(I, A, D, D, A, A, D, D));
+            SKETCH_ADD_BOUNDARY_HATCH = bind(linker, lib, "cadaclysm_blacksmith_sketch_add_boundary_hatch", FunctionDescriptor.of(I, A, A, L, A, A, D, D));
+            SKETCH_HATCH_COUNT = bind(linker, lib, "cadaclysm_blacksmith_sketch_hatch_count", FunctionDescriptor.of(I, A));
+            SKETCH_HATCH = bind(linker, lib, "cadaclysm_blacksmith_sketch_hatch", FunctionDescriptor.of(A, A, I, D));
+            SKETCH_REMOVE_HATCH = bind(linker, lib, "cadaclysm_blacksmith_sketch_remove_hatch", FunctionDescriptor.of(B, A, I));
+        }
+
+        /** Text in {@code arena}, or NULL for null. */
+        static MemorySegment text(Arena arena, String s) {
+            return s == null ? MemorySegment.NULL : arena.allocateFrom(s);
+        }
+
+        /** Bytes in {@code arena}, never NULL (an empty file is one byte, length 0). */
+        static MemorySegment bytes(Arena arena, byte[] data) {
+            return arena.allocateFrom(ValueLayout.JAVA_BYTE, data.length == 0 ? new byte[] {0} : data);
+        }
+    }
+
+    /**
+     * A hatch as a value: boundary loops on a plane and the pattern that fills them (Rhino's
+     * {@code Hatch}). Immutable; every method returns a new one. {@link #close} frees it; so does
+     * the garbage collector. A call after {@link #close} throws {@code hatch: closed}.
+     */
+    public static final class Hatch implements AutoCloseable {
+        private final Handle handle;
+        private final Cleaner.Cleanable cleanable;
+
+        private Hatch(MemorySegment raw, String what) {
+            handle = new Handle(HatchCalls.HATCH_FREE, "hatch: closed", checked(raw, what));
+            cleanable = CLEANER.register(this, handle);
+        }
+
+        MemorySegment handle() {
+            return handle.live();
+        }
+
+        public boolean closed() {
+            return handle.closed();
+        }
+
+        /** Give the hatch back. Idempotent. */
+        @Override
+        public void close() {
+            cleanable.clean();
+        }
+
+        /** Hatch object {@code index} (file order) of a {@code .3dm} file's bytes, its pattern from
+         *  the file's hatch-pattern table. Throws for a file that does not read or an index past the last. */
+        public static Hatch read3dm(byte[] data, int index) {
+            sketchId(index, "hatch_read_3dm", "index");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment b = HatchCalls.bytes(arena, data);
+                long n = data.length;
+                return new Hatch(call(() -> (MemorySegment) HatchCalls.HATCH_READ_3DM.invokeExact(b, n, index)), "hatch_read_3dm");
+            }
+        }
+
+        /** How many hatch objects a {@code .3dm} file's bytes hold. Throws for a file that does not read. */
+        public static int count3dm(byte[] data) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment b = HatchCalls.bytes(arena, data);
+                long n = data.length;
+                int got = call(() -> (int) HatchCalls.HATCH_COUNT_3DM.invokeExact(b, n));
+                if (got == 0 && !lastError().isEmpty()) throw failure("hatch_count_3dm");
+                return got;
+            }
+        }
+
+        /** The names of the patterns in {@code .pat} text, in its order. Throws ({@code
+         *  hatch_pat_names: ...}, naming the line) for text that does not read. */
+        public static List<String> patNames(String pat) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment p = arena.allocateFrom(pat);
+                String text = ownedText(call(() -> (MemorySegment) HatchCalls.HATCH_PAT_NAMES.invokeExact(p)), "hatch_pat_names");
+                List<String> out = new ArrayList<>();
+                for (Object name : (List<?>) JsonIn.parse(text)) out.add((String) name);
+                return out;
+            }
+        }
+
+        /** The pattern segments clipped to the boundary, in the world: each segment as {@code
+         *  {{x0, y0, z0}, {x1, y1, z1}}}. None for a solid fill. */
+        public List<double[][]> segments() {
+            final String what = "hatch_segments";
+            try {
+                MemorySegment h = handle();
+                double[] r = rowsOf(what, 6, out -> (int) HatchCalls.HATCH_SEGMENTS.invokeExact(h, out));
+                List<double[][]> rows = new ArrayList<>(r.length / 6);
+                for (int b = 0; b + 6 <= r.length; b += 6)
+                    rows.add(new double[][] {{r[b], r[b + 1], r[b + 2]}, {r[b + 3], r[b + 4], r[b + 5]}});
+                return rows;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The boundary loops as closed curves in the world, outer loops first then holes (Rhino's
+         *  {@code Get3dCurves}). */
+        public List<NurbsCurve> curves3d() {
+            try {
+                MemorySegment h = handle();
+                return NurbsCurve.curvesOf(curveList(call(() -> (MemorySegment) HatchCalls.HATCH_CURVES_3D.invokeExact(h)), "hatch_curves_3d", false));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The hatch taken apart (Rhino's {@code Explode}, the boundary kept): each pattern segment as
+         *  a straight curve, then the boundary loops as {@link #curves3d} gives them. */
+        public List<NurbsCurve> explode() {
+            try {
+                MemorySegment h = handle();
+                return NurbsCurve.curvesOf(curveList(call(() -> (MemorySegment) HatchCalls.HATCH_EXPLODE.invokeExact(h)), "hatch_explode", false));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** This hatch carried by the affine map {@code t}: its plane moved, its loops mapped exactly,
+         *  its pattern scaled with a similarity. A map that flattens the plane throws. */
+        public Hatch transform(Transform t) {
+            return transform(t.rows());
+        }
+
+        /** {@link #transform(Transform)} for 16 numbers, row-major. */
+        public Hatch transform(double[] matrix) {
+            double[] m = doubles(matrix, 16, "hatch_transform");
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment ms = doublesIn(arena, m);
+                MemorySegment h = handle();
+                return new Hatch(call(() -> (MemorySegment) HatchCalls.HATCH_TRANSFORM.invokeExact(h, ms)), "hatch_transform");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The hatch's area properties in its plane's coordinates (Rhino's {@code AreaMassProperties}
+         *  of a hatch), as {@link Profile#areaProperties(Double)} gives a profile's; {@code accuracy}
+         *  null is 1e-9. */
+        public AreaProperties areaProperties(Double accuracy) {
+            double acc = accuracy == null ? Double.NaN : accuracy;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(AREA_PROPERTIES_LAYOUT);
+                MemorySegment h = handle();
+                boolean ok = call(() -> (boolean) HatchCalls.HATCH_AREA_PROPERTIES.invokeExact(h, acc, out));
+                if (!ok) throw failure("hatch_area_properties");
+                return AreaProperties.of(out);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #areaProperties(Double)} at the default accuracy, 1e-9. */
+        public AreaProperties areaProperties() {
+            return areaProperties(null);
+        }
+
+        /** The hatch's region as a profile in its plane's coordinates. Throws for a hatch of more
+         *  than one outer loop. */
+        public Profile profile() {
+            try {
+                MemorySegment h = handle();
+                MemorySegment raw = call(() -> (MemorySegment) HatchCalls.HATCH_PROFILE.invokeExact(h));
+                return new Profile(checked(raw, "hatch_profile"));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** Twelve doubles: origin, x, y, z of the hatch's plane. */
+        public double[] frame() {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment out = arena.allocate(ValueLayout.JAVA_DOUBLE, 12);
+                MemorySegment h = handle();
+                boolean ok = call(() -> (boolean) HatchCalls.HATCH_FRAME.invokeExact(h, out));
+                if (!ok) throw failure("hatch_frame");
+                return out.toArray(ValueLayout.JAVA_DOUBLE);
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The hatch's facts: {@code pattern}, {@code description}, {@code solid}, {@code angle},
+         *  {@code scale}, {@code base}, {@code loops}, {@code outer_loops}, {@code segments} and
+         *  {@code lines} (the pattern's families); numbers as Doubles, arrays as Lists. */
+        @SuppressWarnings("unchecked")
+        public Map<String, Object> info() {
+            try {
+                MemorySegment h = handle();
+                return (Map<String, Object>) JsonIn.parse(ownedText(call(() -> (MemorySegment) HatchCalls.HATCH_INFO.invokeExact(h)), "hatch_info"));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** The hatch's pattern as {@code .pat} text, its numbers in their shortest exact form. */
+        public String patternPat() {
+            try {
+                MemorySegment h = handle();
+                return ownedText(call(() -> (MemorySegment) HatchCalls.HATCH_PATTERN_PAT.invokeExact(h)), "hatch_pattern_pat");
             } finally {
                 keep(this);
             }
@@ -38440,6 +41797,92 @@ public final class Blacksmith {
             }
         }
 
+        // -- hatches
+
+        /** Hatches the closed region round ({@code x}, {@code y}) (SOLIDWORKS {@code CreateRegionHatch}) with
+         *  {@code pattern} (with {@code pat} the pattern of that name in that {@code .pat} text) turned {@code angle}
+         *  radians, its spacing times {@code scale}. Its index among the sketch's hatches; the region is found when
+         *  the hatch is read, so it follows the sketch through edits. */
+        public int addRegionHatch(double x, double y, String pattern, double angle, double scale, String pat) {
+            MemorySegment h = handle();
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment p = arena.allocateFrom(pattern);
+                MemorySegment t = HatchCalls.text(arena, pat);
+                return idOrFail(call(() -> (int) HatchCalls.SKETCH_ADD_REGION_HATCH.invokeExact(h, x, y, p, t, angle, scale)),
+                        "sketch_add_region_hatch");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #addRegionHatch(double, double, String, double, double, String)} unturned at scale 1. */
+        public int addRegionHatch(double x, double y, String pattern) {
+            return addRegionHatch(x, y, pattern, 0.0, 1.0, null);
+        }
+
+        /** Hatches the region the closed loops of {@code curves} make (SOLIDWORKS {@code CreateBoundaryHatch}), as
+         *  {@link #addRegionHatch(double, double, String, double, double, String)} otherwise. Its index among the
+         *  sketch's hatches. */
+        public int addBoundaryHatch(int[] curves, String pattern, double angle, double scale, String pat) {
+            liveIds(curves, "sketch_add_boundary_hatch", "curve id");
+            long n = curves.length;
+            MemorySegment h = handle();
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment list = arena.allocateFrom(ValueLayout.JAVA_INT, curves.length == 0 ? new int[] {0} : curves);
+                MemorySegment p = arena.allocateFrom(pattern);
+                MemorySegment t = HatchCalls.text(arena, pat);
+                return idOrFail(call(() -> (int) HatchCalls.SKETCH_ADD_BOUNDARY_HATCH.invokeExact(h, list, n, p, t, angle, scale)),
+                        "sketch_add_boundary_hatch");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #addBoundaryHatch(int[], String, double, double, String)} unturned at scale 1. */
+        public int addBoundaryHatch(int[] curves, String pattern) {
+            return addBoundaryHatch(curves, pattern, 0.0, 1.0, null);
+        }
+
+        /** How many hatches the sketch holds. */
+        public int hatchCount() {
+            MemorySegment h = handle();
+            try {
+                return call(() -> (int) HatchCalls.SKETCH_HATCH_COUNT.invokeExact(h));
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** Sketch hatch {@code index} as it stands now, a hatch in the sketch plane; curves join within
+         *  {@code tolerance} (null: the sketch's own). Throws for an index past the last, a point in no
+         *  region or boundary curves that close no loop. */
+        public Hatch hatch(int index, Double tolerance) {
+            sketchId(index, "sketch_hatch", "index");
+            double tol = tolerance == null ? Double.NaN : tolerance;
+            MemorySegment h = handle();
+            try {
+                return new Hatch(call(() -> (MemorySegment) HatchCalls.SKETCH_HATCH.invokeExact(h, index, tol)), "sketch_hatch");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #hatch(int, Double)} at the sketch's own tolerance. */
+        public Hatch hatch(int index) {
+            return hatch(index, null);
+        }
+
+        /** Takes sketch hatch {@code index} away; the ones after it move down one. */
+        public void removeHatch(int index) {
+            sketchId(index, "sketch_remove_hatch", "index");
+            MemorySegment h = handle();
+            try {
+                if (!call(() -> (boolean) HatchCalls.SKETCH_REMOVE_HATCH.invokeExact(h, index))) throw failure("sketch_remove_hatch");
+            } finally {
+                keep(this);
+            }
+        }
+
         /** {@link #openChains(double)} at a tolerance of 1e-6. */
         public List<Profile> openChains() {
             return openChains(1e-6);
@@ -41047,6 +44490,164 @@ public final class Blacksmith {
             int n = Math.max(0, number);
             return new Tool(call(() -> (MemorySegment) TOOL_DRILL.invokeExact(n, diameter, fluteLength, feed, rpm)), "tool_drill");
         }
+
+        /** {@link #vbit(int, double, double, double, double, double, double, double)} at a ramp
+         *  angle of 3 degrees ({@link #DEFAULT_RAMP_ANGLE}). */
+        public static Tool vbit(int number, double diameter, double angle, double fluteLength, double feed, double plunge,
+                                double rpm) {
+            return vbit(number, diameter, angle, fluteLength, feed, plunge, rpm, DEFAULT_RAMP_ANGLE);
+        }
+
+        /** A V-bit (a chamfer mill), its tip a cone of full included {@code angle} radians, in
+         *  (0, π) -- π/2 for a 90° V. A job takes it for {@link Job#chamfer} only. Throws {@link
+         *  BuildException} for an angle outside (0, π) or what {@link #flat} refuses. */
+        public static Tool vbit(int number, double diameter, double angle, double fluteLength, double feed, double plunge,
+                                double rpm, double rampAngle) {
+            int n = Math.max(0, number);
+            return ramped(call(() -> (MemorySegment) TOOL_VBIT.invokeExact(n, diameter, angle, fluteLength, feed, plunge, rpm)),
+                          rampAngle, "tool_vbit");
+        }
+    }
+
+    /**
+     * Cutting data keyed by stock material and tool material ("hss" or "carbide"): a surface
+     * speed Vc in m/min and a chip load per tooth fz in mm. A tool of diameter D with z flutes
+     * spins at rpm = Vc * 1000 / (pi * D) and feeds at rpm * fz * z, the speed capped at {@code
+     * maxRpm} first and the feed, from the capped speed, at {@code maxFeed} -- each null for none.
+     * {@code new CuttingTable()} holds the built-in starting values for "aluminium",
+     * "mild_steel", "stainless", "brass", "plastic" and "wood", each for both tool materials --
+     * starting values for a tool of about 6 mm, to tune on the machine, not handbook data;
+     * {@code new CuttingTable(false)} is empty. {@link #set} adds a row or replaces one, a
+     * starter row included. Mutable. Owns a handle: close it, or let the {@link Cleaner}.
+     */
+    public static final class CuttingTable implements AutoCloseable {
+        /** What the kernel says of a name with a control character in it -- a NUL, which the
+         *  UTF-8 marshalling would otherwise cut the name short at, is refused here with it. */
+        private static final String NUL_NAME_ERROR =
+                "job: a name must be non-empty and without brackets, slashes, quotes, control characters, or : * ? < > |";
+
+        private final Handle handle;
+        private final Cleaner.Cleanable cleanable;
+
+        /** The starter table. */
+        public CuttingTable() {
+            this(true);
+        }
+
+        /** The starter table ({@code starter} true) or an empty one. */
+        public CuttingTable(boolean starter) {
+            handle = new Handle(CUTTING_TABLE_FREE, "cutting table: closed",
+                                checked(call(() -> (MemorySegment) CUTTING_TABLE_NEW.invokeExact(starter)), "cutting_table_new"));
+            cleanable = CLEANER.register(this, handle);
+        }
+
+        MemorySegment handle() {
+            return handle.live();
+        }
+
+        /** Whether the table has been closed. */
+        public boolean closed() {
+            return handle.closed();
+        }
+
+        /** Give the table back. Idempotent. */
+        @Override
+        public void close() {
+            cleanable.clean();
+        }
+
+        private static void names(String material, String toolMaterial) {
+            if (material.indexOf('\0') >= 0 || toolMaterial.indexOf('\0') >= 0) throw new BuildException(NUL_NAME_ERROR);
+        }
+
+        /** Set the row for {@code material} and {@code toolMaterial}: {@code surfaceSpeed} in
+         *  m/min, {@code chipLoad} per tooth in mm. Throws {@link BuildException} for an empty
+         *  material, an unknown tool material, or a speed or chip load not positive and finite;
+         *  the table is then unchanged. */
+        public void set(String material, String toolMaterial, double surfaceSpeed, double chipLoad) {
+            names(material, toolMaterial);
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment m = arena.allocateFrom(material);
+                MemorySegment tm = arena.allocateFrom(toolMaterial);
+                MemorySegment t = handle();
+                boolean done = call(() -> (boolean) CUTTING_TABLE_SET.invokeExact(t, m, tm, surfaceSpeed, chipLoad));
+                if (!done) throw failure("cutting_table_set");
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #rpm(String, String, double, Double)} with no spindle limit. */
+        public double rpm(String material, String toolMaterial, double diameter) {
+            return rpm(material, toolMaterial, diameter, null);
+        }
+
+        /** The spindle speed, in rev/min, for a tool of {@code diameter} mm, capped at {@code
+         *  maxRpm} (null for none). Throws {@link BuildException} for no row for the pair, an
+         *  unknown tool material, or a diameter not positive. */
+        public double rpm(String material, String toolMaterial, double diameter, Double maxRpm) {
+            names(material, toolMaterial);
+            double cap = maxRpm == null ? Double.NaN : maxRpm;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment m = arena.allocateFrom(material);
+                MemorySegment tm = arena.allocateFrom(toolMaterial);
+                MemorySegment t = handle();
+                double v = call(() -> (double) CUTTING_TABLE_RPM.invokeExact(t, m, tm, diameter, cap));
+                if (Double.isNaN(v)) throw failure("cutting_table_rpm");
+                return v;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #feed(String, String, double, int, Double, Double)} with no limits. */
+        public double feed(String material, String toolMaterial, double diameter, int flutes) {
+            return feed(material, toolMaterial, diameter, flutes, null, null);
+        }
+
+        /** The feed, in mm/min, for a tool of {@code diameter} mm with {@code flutes} teeth: the
+         *  capped speed times the chip load times {@code flutes}, capped at {@code maxFeed}
+         *  (each limit null for none). Throws {@link BuildException} for what {@link #rpm}
+         *  refuses, or no flutes. */
+        public double feed(String material, String toolMaterial, double diameter, int flutes, Double maxRpm, Double maxFeed) {
+            names(material, toolMaterial);
+            int z = Math.max(0, flutes);
+            double rpmCap = maxRpm == null ? Double.NaN : maxRpm, feedCap = maxFeed == null ? Double.NaN : maxFeed;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment m = arena.allocateFrom(material);
+                MemorySegment tm = arena.allocateFrom(toolMaterial);
+                MemorySegment t = handle();
+                double v = call(() -> (double) CUTTING_TABLE_FEED.invokeExact(t, m, tm, diameter, z, rpmCap, feedCap));
+                if (Double.isNaN(v)) throw failure("cutting_table_feed");
+                return v;
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #tool(Tool, String, String, int, Double, Double)} with no limits. */
+        public Tool tool(Tool tool, String material, String toolMaterial, int flutes) {
+            return tool(tool, material, toolMaterial, flutes, null, null);
+        }
+
+        /** A new tool: {@code tool} with its spindle speed and feed from the table for its own
+         *  diameter, and its plunge half the feed (a drill's is its feed). Throws {@link
+         *  BuildException} for what {@link #feed} refuses. */
+        public Tool tool(Tool tool, String material, String toolMaterial, int flutes, Double maxRpm, Double maxFeed) {
+            names(material, toolMaterial);
+            int z = Math.max(0, flutes);
+            double rpmCap = maxRpm == null ? Double.NaN : maxRpm, feedCap = maxFeed == null ? Double.NaN : maxFeed;
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment m = arena.allocateFrom(material);
+                MemorySegment tm = arena.allocateFrom(toolMaterial);
+                MemorySegment t = handle();
+                MemorySegment base = tool.handle();
+                return new Tool(call(() -> (MemorySegment) CUTTING_TABLE_TOOL.invokeExact(t, base, m, tm, z, rpmCap, feedCap)),
+                                "cutting_table_tool");
+            } finally {
+                keep(this, tool);
+            }
+        }
     }
 
     /**
@@ -41128,6 +44729,47 @@ public final class Blacksmith {
         @Override
         public String toString() {
             return "Operation(kind=" + kind + ", tool=" + tool + ", params=" + params + ")";
+        }
+    }
+
+    /** One operation's figures in a {@link MachiningTime}, for a setup sheet: {@code kind},
+     *  {@code tool} (its Grbl T number) and {@code figures}, name to value in the library's
+     *  fixed order -- {@code diameter} (mm), {@code rpm}, {@code feed} and {@code plunge}
+     *  (mm/min, capped at the machine's), {@code cutting_length} and {@code rapid_length} (mm),
+     *  {@code cutting_seconds}, {@code rapid_seconds}, {@code change_seconds} (tool change and
+     *  spindle dwell) and {@code seconds} (all of them). Read-only: {@code figures} is an
+     *  unmodifiable map in that order (a copy). */
+    public record OperationTime(String kind, int tool, Map<String, Double> figures) {
+        public OperationTime {
+            figures = Collections.unmodifiableMap(new LinkedHashMap<>(figures));
+        }
+
+        /** The figure called {@code name}. Throws {@link IllegalArgumentException} for a name it
+         *  has not. */
+        public double figure(String name) {
+            Double v = figures.get(name);
+            if (v == null) throw new IllegalArgumentException("OperationTime has no figure '" + name + "'");
+            return v;
+        }
+
+        @Override
+        public String toString() {
+            return "OperationTime(kind=" + kind + ", tool=" + tool + ", figures=" + figures + ")";
+        }
+    }
+
+    /** A job's estimated machining time, read by {@link Job#machiningTime}: {@code operations}
+     *  (an {@link OperationTime} per operation, in job order), {@code total} seconds, how many
+     *  {@code toolChanges} it counts, and {@code sheet} -- the kernel's setup sheet, one line per
+     *  operation then the total, which {@code toString()} also gives. Read-only. */
+    public record MachiningTime(List<OperationTime> operations, double total, int toolChanges, String sheet) {
+        public MachiningTime {
+            operations = List.copyOf(operations);
+        }
+
+        @Override
+        public String toString() {
+            return sheet;
         }
     }
 
@@ -41331,6 +44973,39 @@ public final class Blacksmith {
                 MemorySegment p = profile.handle();
                 int c = code;
                 ok(call(() -> (boolean) JOB_CONTOUR.invokeExact(j, t, p, top, bottom, c, stepdown, climb, open)), "job_contour");
+            } finally {
+                keep(this, tool, profile);
+            }
+        }
+
+        /** {@link #chamfer(Tool, Profile, double, double, double, String, double, boolean, boolean)}
+         *  outside the profile, the tip at the bevel, climb milling, closed, passes 1 deep. */
+        public void chamfer(Tool tool, Profile profile, double top, double width) {
+            chamfer(tool, profile, top, width, 0.0, "outside", 1.0, true, false);
+        }
+
+        /** Bevel {@code profile}'s top edge at {@code top} with the V-bit {@code tool}: a 2D
+         *  chamfer {@code width} wide across the top face, the tip {@code tipOffset} below the
+         *  bevel so the V's point never forms it. With the V's half angle {@code a} the tip runs
+         *  at {@code top - width / tan(a) - tipOffset} (in passes at most {@code stepdown} deep)
+         *  and the tool's centre {@code tipOffset * tan(a)} beside the profile. {@code side}
+         *  "outside" bevels a part inside the profile, "inside" the rim of a hole or pocket it
+         *  bounds; {@code open} reads the outline as an open chain with the part on its left.
+         *  Throws {@link IllegalArgumentException} for any other {@code side}, {@link
+         *  BuildException} for what the job refuses (a tool that is not a V-bit, a width not
+         *  positive or past what the cone cuts, a negative tip offset, ...). */
+        public void chamfer(Tool tool, Profile profile, double top, double width, double tipOffset, String side,
+                            double stepdown, boolean climb, boolean open) {
+            int c;
+            if ("outside".equals(side)) c = 0;
+            else if ("inside".equals(side)) c = 1;
+            else throw new IllegalArgumentException("side must be 'outside' or 'inside'");
+            try {
+                MemorySegment j = handle();
+                MemorySegment t = tool.handle();
+                MemorySegment p = profile.handle();
+                ok(call(() -> (boolean) JOB_CHAMFER.invokeExact(j, t, p, top, width, tipOffset, c, stepdown, climb, open)),
+                   "job_chamfer");
             } finally {
                 keep(this, tool, profile);
             }
@@ -41541,6 +45216,65 @@ public final class Blacksmith {
                 } finally {
                     call(() -> {
                         OPERATIONS_FREE.invokeExact(list);
+                        return null;
+                    });
+                }
+            } finally {
+                keep(this);
+            }
+        }
+
+        /** {@link #machiningTime(double, Double, Double, double, Double)} with no machine limits
+         *  and no tool change time. */
+        public MachiningTime machiningTime(double rapidRate) {
+            return machiningTime(rapidRate, null, null, 0.0, null);
+        }
+
+        /** How long the job takes, per operation and in all, on a machine rapiding at {@code
+         *  rapidRate} mm/min whose tool changes take {@code toolChange} seconds (charged to every
+         *  program after the first), with feeds capped at {@code maxFeed} mm/min, the spindle at
+         *  {@code maxRpm} and axes accelerating at {@code acceleration} mm/s^2 -- each null for
+         *  none. Feed moves run at their feed, rapids at the rapid rate, every program waits the
+         *  job's spindle dwell; with an acceleration every move ramps from and to its junctions,
+         *  passing at full speed only where moves meet tangentially at one rate. Throws {@link
+         *  BuildException} for a rate or limit not positive, a negative tool change time, or what
+         *  {@link #gcode} refuses. */
+        public MachiningTime machiningTime(double rapidRate, Double maxFeed, Double maxRpm, double toolChange,
+                                           Double acceleration) {
+            double feedCap = maxFeed == null ? Double.NaN : maxFeed, rpmCap = maxRpm == null ? Double.NaN : maxRpm;
+            double accel = acceleration == null ? Double.NaN : acceleration;
+            try {
+                MemorySegment j = handle();
+                MemorySegment list = checked(call(() -> (MemorySegment) JOB_MACHINING_TIME.invokeExact(j, rapidRate, feedCap,
+                                                                                                         rpmCap, toolChange, accel)),
+                                             "job_machining_time");
+                try {
+                    int n = call(() -> (int) MACHINING_TIME_COUNT.invokeExact(list));
+                    if (n == -1) throw failure("machining_time_count");
+                    List<OperationTime> found = new ArrayList<>(n);
+                    for (int i = 0; i < n; i++) {
+                        int at = i;
+                        MemorySegment kind = call(() -> (MemorySegment) MACHINING_TIME_KIND.invokeExact(list, at));
+                        int tool = call(() -> (int) MACHINING_TIME_TOOL.invokeExact(list, at));
+                        int count = call(() -> (int) MACHINING_TIME_FIGURE_COUNT.invokeExact(list, at));
+                        if (kind.address() == 0 || tool == -1 || count == -1) throw failure("machining_time");
+                        Map<String, Double> figures = new LinkedHashMap<>();
+                        for (int k = 0; k < count; k++) {
+                            int kk = k;
+                            MemorySegment name = call(() -> (MemorySegment) MACHINING_TIME_FIGURE_NAME.invokeExact(list, at, kk));
+                            if (name.address() == 0) throw failure("machining_time_figure_name");
+                            figures.put(string(name), call(() -> (double) MACHINING_TIME_FIGURE_VALUE.invokeExact(list, at, kk)));
+                        }
+                        found.add(new OperationTime(string(kind), tool, figures));
+                    }
+                    double total = call(() -> (double) MACHINING_TIME_TOTAL.invokeExact(list));
+                    int changes = call(() -> (int) MACHINING_TIME_TOOL_CHANGES.invokeExact(list));
+                    MemorySegment sheet = call(() -> (MemorySegment) MACHINING_TIME_SHEET.invokeExact(list));
+                    if (Double.isNaN(total) || changes == -1 || sheet.address() == 0) throw failure("machining_time");
+                    return new MachiningTime(found, total, changes, string(sheet));
+                } finally {
+                    call(() -> {
+                        MACHINING_TIME_FREE.invokeExact(list);
                         return null;
                     });
                 }
@@ -42124,6 +45858,25 @@ public final class Blacksmith {
             }
         }
 
+        /** {@code hatch} on {@code layer} (null: {@code hatch}), moved by {@code (x, y)}: its boundary and
+         *  its pattern in its plane's coordinates. A pattern not built in goes to DXF with its definition. */
+        public Page addHatchValue(Hatch hatch, double x, double y, String layer) {
+            try (Arena arena = Arena.ofConfined()) {
+                MemorySegment h = handle();
+                MemorySegment v = hatch.handle();
+                MemorySegment l = text(arena, layer);
+                if (!call(() -> (boolean) HatchCalls.PAGE_ADD_HATCH_VALUE.invokeExact(h, v, l, x, y))) throw failure("page_add_hatch_value");
+                return this;
+            } finally {
+                keep(this, hatch);
+            }
+        }
+
+        /** {@link #addHatchValue(Hatch, double, double, String)} unmoved, on layer {@code hatch}. */
+        public Page addHatchValue(Hatch hatch) {
+            return addHatchValue(hatch, 0.0, 0.0, null);
+        }
+
         /** {@link #addText(String, double, double, double, double, String, String, String)}
          *  unturned, left on the baseline, on layer {@code text}. */
         public Page addText(String text, double x, double y, double height) {
@@ -42500,6 +46253,72 @@ public final class Blacksmith {
         return i;
     }
 
+    /** A custom table as the model filled it ({@link Document#table}): its {@code title}, its
+     *  {@code columns} (names, {@code qty} last where it groups) and its {@code rows}, one list of
+     *  cells per row in column order -- a {@link Double} for a number (document units: lengths in
+     *  its unit, angles in radians, masses in kg), a {@link String} for text, a {@link Boolean},
+     *  or a {@code double[]} for a point. */
+    public record Table(String title, List<String> columns, List<List<Object>> rows) {
+        /** Column {@code name}'s cells, row by row. Throws {@link IllegalArgumentException} for no
+         *  such column. */
+        public List<Object> column(String name) {
+            int k = columns.indexOf(name);
+            if (k < 0) throw new IllegalArgumentException("no column '" + name + "' (the columns: " + String.join(", ", columns) + ")");
+            List<Object> out = new ArrayList<>();
+            for (List<Object> r : rows) out.add(r.get(k));
+            return out;
+        }
+    }
+
+    /** {@link Document#addTable}'s optional arguments -- Python's add_table keywords. The rows are
+     *  one per node of {@code solids}, or one per face, edge or vertex {@code rows} picks: a
+     *  selection's name ({@link Document#addSelection(String, String, String)}; its body is the
+     *  table's unless {@code body} is given), or a query's JSON text ({@link Query#toJson()},
+     *  starting <code>{</code>) run on {@code body}. {@code group} merges identical rows and
+     *  counts them in a {@code qty} column appended last; {@code sort} orders the rows by a column
+     *  ("" keeps their order). Null {@code solids}, {@code rows} or {@code body} is unset. */
+    public record TableOptions(List<String> solids, String rows, String body, String title, boolean group, String sort) {
+        /** Every field unset: no rows, no title, ungrouped, unsorted. */
+        public static TableOptions defaults() {
+            return new TableOptions(null, null, null, "", false, "");
+        }
+
+        /** These options with one row per solid node of {@code solids}, in order. */
+        public TableOptions withSolids(List<String> solids) {
+            return new TableOptions(solids, rows, body, title, group, sort);
+        }
+
+        /** These options with their rows a selection's name, or a query's JSON text. */
+        public TableOptions withRows(String rows) {
+            return new TableOptions(solids, rows, body, title, group, sort);
+        }
+
+        /** These options with their rows the faces, edges or vertices {@code query} picks. */
+        public TableOptions withRows(Query query) {
+            return withRows(query.toJson());
+        }
+
+        /** These options with {@code body}, the node the rows are read on. */
+        public TableOptions withBody(String body) {
+            return new TableOptions(solids, rows, body, title, group, sort);
+        }
+
+        /** These options with {@code title}. */
+        public TableOptions withTitle(String title) {
+            return new TableOptions(solids, rows, body, title, group, sort);
+        }
+
+        /** These options with identical rows merged ({@code group}) or not. */
+        public TableOptions withGroup(boolean group) {
+            return new TableOptions(solids, rows, body, title, group, sort);
+        }
+
+        /** These options with the rows ordered by column {@code sort}. */
+        public TableOptions withSort(String sort) {
+            return new TableOptions(solids, rows, body, title, group, sort);
+        }
+    }
+
     /**
      * A model as data: a graph of nodes ({@code profile.rect}, {@code solid.extrude}, {@code
      * measure.mass}, ...), each a blacksmith verb reading other nodes by id, with named
@@ -42529,6 +46348,92 @@ public final class Blacksmith {
      * IllegalStateException} ("document: closed"). One thread at a time.
      */
     public static final class Document implements AutoCloseable {
+        /** One item of a document's feature tree ({@link Document#tree()}): a node ({@link
+         *  #isFolder()} false: {@link #id()}, {@link #kind()}) or a folder ({@link #folder()} its name,
+         *  {@link #collapsed()}, {@link #entries()} its items, nodes and sub-folders). {@link
+         *  #suppressed()} is the node's own flag, or the folder's. */
+        public static final class FeatureTreeItem {
+            private final boolean folderItem;
+            private final String id, kind, folder;
+            private final boolean collapsed, suppressed;
+            private final List<FeatureTreeItem> entries;
+
+            private FeatureTreeItem(Map<?, ?> json) {
+                suppressed = Boolean.TRUE.equals(json.get("suppressed"));
+                if (json.containsKey("folder")) {
+                    folderItem = true;
+                    folder = (String) json.get("folder");
+                    id = null;
+                    kind = null;
+                    collapsed = Boolean.TRUE.equals(json.get("collapsed"));
+                    List<FeatureTreeItem> items = new java.util.ArrayList<>();
+                    for (Object e : (List<?>) json.get("entries")) items.add(new FeatureTreeItem((Map<?, ?>) e));
+                    entries = java.util.Collections.unmodifiableList(items);
+                } else {
+                    folderItem = false;
+                    folder = null;
+                    id = (String) json.get("id");
+                    kind = (String) json.get("kind");
+                    collapsed = false;
+                    entries = List.of();
+                }
+            }
+
+            /** True for a folder, false for a node. */
+            public boolean isFolder() {
+                return folderItem;
+            }
+
+            /** The node's id (null for a folder). */
+            public String id() {
+                return id;
+            }
+
+            /** The node's kind, such as {@code solid.cut} (null for a folder). */
+            public String kind() {
+                return kind;
+            }
+
+            /** The folder's name (null for a node). */
+            public String folder() {
+                return folder;
+            }
+
+            /** Whether the folder is shown closed (false for a node). */
+            public boolean collapsed() {
+                return collapsed;
+            }
+
+            /** Whether the node, or the folder (and so everything in it), is out of evaluation. */
+            public boolean suppressed() {
+                return suppressed;
+            }
+
+            /** The folder's items, in order (empty for a node). */
+            public List<FeatureTreeItem> entries() {
+                return entries;
+            }
+
+            @Override
+            public boolean equals(Object other) {
+                return other instanceof FeatureTreeItem o && folderItem == o.folderItem && java.util.Objects.equals(id, o.id)
+                        && java.util.Objects.equals(kind, o.kind) && java.util.Objects.equals(folder, o.folder)
+                        && collapsed == o.collapsed && suppressed == o.suppressed && entries.equals(o.entries);
+            }
+
+            @Override
+            public int hashCode() {
+                return java.util.Objects.hash(folderItem, id, folder, collapsed, suppressed, entries);
+            }
+
+            @Override
+            public String toString() {
+                return folderItem
+                        ? "folder " + folder + (collapsed ? " (collapsed)" : "") + (suppressed ? " (suppressed)" : "") + " " + entries
+                        : id + " (" + kind + ")" + (suppressed ? " (suppressed)" : "");
+            }
+        }
+
         private final Handle handle;
         private final Cleaner.Cleanable cleanable;
 
@@ -42713,6 +46618,125 @@ public final class Blacksmith {
          *  this document's units. Its id is returned. */
         public String addProfile(Profile profile) {
             return addHolding("{\"op\": \"add\", \"node\": {\"kind\": \"profile.path\", \"path\": " + profile.documentPath() + "}}");
+        }
+
+        /** A named selection: a {@code selection} node {@code name} holding {@code queryJson} -- a
+         *  query of faces, edges or vertices as its JSON ({@link Query#toJson()}) -- on node {@code
+         *  body}. A face, edge or vertex field of a feature written as the name ({@code "edges":
+         *  "rim"}) takes the query, resolved afresh on the feature's own solid each time it
+         *  evaluates, so it follows upstream edits; that solid must be the body or built from it.
+         *  Its id (the name) is returned. */
+        public String addSelection(String name, String body, String queryJson) {
+            return addHolding("{\"op\": \"add\", \"node\": {\"id\": " + jsonString(name) + ", \"kind\": \"selection\", \"body\": " + jsonString(body)
+                    + ", \"query\": " + queryJson + "}}");
+        }
+
+        /** {@link #addSelection(String, String, String)} with a {@link Query}. */
+        public String addSelection(String name, String body, Query query) {
+            return addSelection(name, body, query.toJson());
+        }
+
+        /** The faces, edges or vertices selection {@code name} picks on its body, by index,
+         *  ascending (empty where it picks none). Evaluates first; throws {@link BuildException}
+         *  where the node has no value. */
+        public int[] selection(String name) {
+            List<?> records = (List<?>) JsonIn.parse(value(name));
+            int[] out = new int[records.size()];
+            for (int i = 0; i < out.length; i++) out[i] = ((Number) ((Map<?, ?>) records.get(i)).get("index")).intValue();
+            return out;
+        }
+
+        /** A custom table: a {@code table} node {@code name}, a list the model fills and rebuilds
+         *  with it (a cut list, a hole table, part weights, an order list). Its rows are as {@code
+         *  options} says ({@link TableOptions}); {@code columns} gives each column's name and
+         *  entry, in order: an expression ({@code "=diameter"}, {@code "=length + kerf"}), a
+         *  {@link Number} or text. An expression reads the row's values -- {@code row} (from 1),
+         *  {@code index}, {@code kind}, {@code center}; a solid's {@code volume}, {@code area},
+         *  {@code mass}, {@code density}, {@code material}, {@code name}, {@code props}, {@code
+         *  size}, {@code length}, {@code width}, {@code thickness}; a face's {@code area}, {@code
+         *  normal}, {@code radius}, {@code diameter}, {@code axis}, {@code depth}; an edge's {@code
+         *  length}, {@code start}, {@code end}, {@code direction}, {@code radius}, {@code
+         *  diameter}; a vertex's {@code position} -- and the document's parameters. Refused by
+         *  column, row and entity ({@code `columns`: `diameter`: row 1 (face 4): a plane face has
+         *  no `diameter`}). {@link #table} reads it back, {@link #tableCsv} as CSV. Its id (the
+         *  name) is returned. */
+        public String addTable(String name, List<? extends Map.Entry<String, ?>> columns, TableOptions options) {
+            StringBuilder cols = new StringBuilder("{");
+            for (Map.Entry<String, ?> column : columns) {
+                if (cols.length() > 1) cols.append(", ");
+                cols.append(jsonString(column.getKey())).append(": ");
+                Object entry = column.getValue();
+                if (entry instanceof String text) {
+                    cols.append(jsonString(text));
+                } else if (entry instanceof Integer || entry instanceof Long || entry instanceof Short || entry instanceof Byte) {
+                    cols.append(entry);
+                } else if (entry instanceof Number n && Double.isFinite(n.doubleValue())) {
+                    cols.append(n.doubleValue());
+                } else {
+                    throw new BuildException("add_table: column `" + column.getKey() + "`: an entry is an expression, a finite number or text");
+                }
+            }
+            cols.append('}');
+            StringBuilder node = new StringBuilder("{\"id\": ").append(jsonString(name)).append(", \"kind\": \"table\", \"title\": ")
+                    .append(jsonString(options.title() == null ? "" : options.title())).append(", \"columns\": ").append(cols)
+                    .append(", \"group\": ").append(options.group()).append(", \"sort\": ").append(jsonString(options.sort() == null ? "" : options.sort()));
+            if (options.solids() != null) {
+                StringBuilder solids = new StringBuilder("[");
+                for (String solid : options.solids()) solids.append(solids.length() > 1 ? ", " : "").append(jsonString(solid));
+                node.append(", \"solids\": ").append(solids).append(']');
+            }
+            if (options.rows() != null) node.append(", \"rows\": ").append(options.rows().strip().startsWith("{") ? options.rows() : jsonString(options.rows()));
+            if (options.body() != null) node.append(", \"body\": ").append(jsonString(options.body()));
+            return addHolding("{\"op\": \"add\", \"node\": " + node.append('}') + "}");
+        }
+
+        /** {@link #addTable(String, List, TableOptions)} with its columns an ordered map ({@code
+         *  LinkedHashMap}, say) of name to entry. */
+        public String addTable(String name, java.util.SequencedMap<String, ?> columns, TableOptions options) {
+            return addTable(name, new ArrayList<>(columns.entrySet()), options);
+        }
+
+        /** Table {@code name} as the model filled it. Evaluates first; throws {@link
+         *  BuildException} where the node has no value (a refused column, a missing body) or its
+         *  value is no table. */
+        public Table table(String name) {
+            BuildException noTable = new BuildException("document_table: `" + name + "` is no table");
+            if (!(JsonIn.parse(value(name)) instanceof Map<?, ?> v) || !(v.get("title") instanceof String title)
+                    || !(v.get("columns") instanceof List<?> names) || !(v.get("rows") instanceof List<?> rows)) {
+                throw noTable;
+            }
+            List<String> columns = new ArrayList<>();
+            for (Object c : names) columns.add(String.valueOf(c));
+            List<List<Object>> out = new ArrayList<>();
+            for (Object r : rows) {
+                if (!(r instanceof List<?> row)) throw noTable;
+                List<Object> cells = new ArrayList<>();
+                for (Object c : row) {
+                    if (c instanceof List<?> point) {
+                        double[] xs = new double[point.size()];
+                        for (int i = 0; i < xs.length; i++) {
+                            if (!(point.get(i) instanceof Number x)) throw noTable;
+                            xs[i] = x.doubleValue();
+                        }
+                        cells.add(xs);
+                    } else if (c instanceof Double || c instanceof String || c instanceof Boolean) {
+                        cells.add(c);
+                    } else {
+                        throw noTable;
+                    }
+                }
+                out.add(Collections.unmodifiableList(cells));
+            }
+            return new Table(title, List.copyOf(columns), List.copyOf(out));
+        }
+
+        /** Table {@code name} as CSV: the column names, then a line per row, each ended CRLF (a
+         *  cell holding a comma, a quote or a line break quoted); numbers in document units, a
+         *  point as its numbers between spaces. Evaluates first; throws {@link BuildException}
+         *  ({@code document_table_csv: ...}) for a node with no value or one that is no table. */
+        public String tableCsv(String name) {
+            evaluate();
+            return text("table_csv", (h, a) -> (MemorySegment) DOCUMENT_TABLE_CSV.invokeExact(h, a.allocateFrom(name)));
         }
 
         private String addHolding(String op) {
@@ -42906,6 +46930,18 @@ public final class Blacksmith {
             return text("evaluate", (h, a) -> (MemorySegment) DOCUMENT_EVALUATE.invokeExact(h, cheapOnly));
         }
 
+        /** {@link #evaluate}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public String evaluate(boolean cheapOnly, Cancel cancel) {
+            return cancellable(cancel, () -> evaluate(cheapOnly));
+        }
+
+        /** {@link #evaluate} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<String> evaluateAsync(boolean cheapOnly) {
+            return submit(c -> evaluate(cheapOnly, c));
+        }
+
         /** Where {@link #evaluateWith} reports: the id of the node being built, the phase, done
          *  of total. */
         @FunctionalInterface
@@ -42958,6 +46994,18 @@ public final class Blacksmith {
             return out;
         }
 
+        /** {@link #evaluateWith}, cancellable by {@code cancel} (null: not cancellable): see {@link Cancel}.
+         *  Throws {@link Cancelled} where {@code cancel} stopped it, the inputs unchanged. */
+        public String evaluateWith(Progress progress, boolean cheapOnly, Cancel cancel) {
+            return cancellable(cancel, () -> evaluateWith(progress, cheapOnly));
+        }
+
+        /** {@link #evaluateWith} on the kernel executor: {@code cancel(true)} on the future stops the
+         *  call where it is (see {@link KernelFuture}). */
+        public KernelFuture<String> evaluateWithAsync(Progress progress, boolean cheapOnly) {
+            return submit(c -> evaluateWith(progress, cheapOnly, c));
+        }
+
         /** {@link #evaluateWith(Progress, boolean)} of every stale node. */
         public String evaluateWith(Progress progress) {
             return evaluateWith(progress, false);
@@ -42968,6 +47016,22 @@ public final class Blacksmith {
         public String errors() {
             evaluate();
             return text("errors", (h, a) -> (MemorySegment) DOCUMENT_ERRORS.invokeExact(h));
+        }
+
+        /** The last evaluation as {@link Diagnostics}, in document order, each naming its node in
+         *  {@code nodes}: a failed node an error {@code node_error} (the refusal; {@code faces}
+         *  and {@code edges} those it names), a node blocked by a failed one an error
+         *  {@code node_blocked} ({@code nodes} it, then the blocking one), a suppressed node info
+         *  {@code node_suppressed}, one past the rollback marker info {@code node_rolled_back};
+         *  an evaluation a cancel stopped ends with an error {@code cancelled} naming the node.
+         *  Does not evaluate: a document never evaluated has none. */
+        public Diagnostics diagnostics() {
+            try {
+                MemorySegment h = handle();
+                return diagnosticsOf(call(() -> (MemorySegment) DOCUMENT_DIAGNOSTICS.invokeExact(h)), "document_diagnostics");
+            } finally {
+                keep(this);
+            }
         }
 
         /** Node {@code id}'s value as JSON text: a number, a point or list, a record, text. Throws
@@ -43110,6 +47174,71 @@ public final class Blacksmith {
         /** Moves the rollback marker to just after node {@code after}. One undoable commit. */
         public String rollToAfter(String after) {
             return apply("{\"op\": \"rollback\", \"after\": " + jsonString(after) + "}");
+        }
+
+        // -- feature tree
+
+        /** Makes folder {@code name} holding the nodes {@code entries} (each leaves the folder it was
+         *  in). The changed set's JSON text, as {@link #apply(String)}. */
+        public String addFolder(String name, List<String> entries) {
+            return apply("{\"op\": \"folder\", \"name\": " + jsonString(name) + ", \"folder\": {\"entries\": " + idList(entries) + "}}");
+        }
+
+        /** {@link #addFolder(String, List)} inside folder {@code parent} (null: at the top). */
+        public String addFolder(String name, List<String> entries, String parent) {
+            return apply("{\"op\": \"folder\", \"name\": " + jsonString(name) + ", \"folder\": {\"entries\": " + idList(entries)
+                    + (parent == null ? "" : ", \"parent\": " + jsonString(parent)) + "}}");
+        }
+
+        /** Leaves the nodes of folder {@code name} (and its sub-folders) out of evaluation, or puts them
+         *  back with false. Their own flags stay. */
+        public String suppressFolder(String name, boolean suppressed) {
+            return apply("{\"op\": \"folder\", \"name\": " + jsonString(name) + ", \"folder\": {\"suppressed\": " + suppressed + "}}");
+        }
+
+        /** {@link #suppressFolder(String, boolean)} with true. */
+        public String suppressFolder(String name) {
+            return suppressFolder(name, true);
+        }
+
+        /** Shows folder {@code name} closed, or open with false. */
+        public String collapseFolder(String name, boolean collapsed) {
+            return apply("{\"op\": \"folder\", \"name\": " + jsonString(name) + ", \"folder\": {\"collapsed\": " + collapsed + "}}");
+        }
+
+        /** {@link #collapseFolder(String, boolean)} with true. */
+        public String collapseFolder(String name) {
+            return collapseFolder(name, true);
+        }
+
+        /** Removes folder {@code name}; its nodes and sub-folders go to its parent. */
+        public String removeFolder(String name) {
+            return apply("{\"op\": \"folder\", \"name\": " + jsonString(name) + ", \"folder\": null}");
+        }
+
+        /** Moves node {@code id} to just before node {@code other}. Throws, naming the dependency,
+         *  where it would go above a node it reads. */
+        public String moveBefore(String id, String other) {
+            return apply("{\"op\": \"move\", \"id\": " + jsonString(id) + ", \"before\": " + jsonString(other) + "}");
+        }
+
+        /** Moves node {@code id} to just after node {@code other}. Throws, naming the dependency,
+         *  where it would go below a node reading it. */
+        public String moveAfter(String id, String other) {
+            return apply("{\"op\": \"move\", \"id\": " + jsonString(id) + ", \"after\": " + jsonString(other) + "}");
+        }
+
+        /** Moves node {@code id} to position {@code at} in the document order. */
+        public String moveTo(String id, long at) {
+            return apply("{\"op\": \"move\", \"id\": " + jsonString(id) + ", \"at\": " + at + "}");
+        }
+
+        /** The feature tree in document order: nodes and folders (a folder holds its own items). */
+        public List<FeatureTreeItem> tree() {
+            String text = text("tree", (h, a) -> (MemorySegment) DOCUMENT_TREE.invokeExact(h));
+            List<FeatureTreeItem> out = new java.util.ArrayList<>();
+            for (Object e : (List<?>) JsonIn.parse(text)) out.add(new FeatureTreeItem((Map<?, ?>) e));
+            return java.util.Collections.unmodifiableList(out);
         }
 
         /** {@code ids} as the JSON text of an array of strings. */
@@ -43339,6 +47468,24 @@ public final class Blacksmith {
         public String updateLinksFrom(String sources, String name, boolean autoOnly, String message) {
             return text("update_links_from", (h, a) -> (MemorySegment) DOCUMENT_UPDATE_LINKS_FROM.invokeExact(h, a.allocateFrom(sources),
                     orNull(a, name), autoOnly, orNull(a, message)));
+        }
+
+        /** {@link #updateLinks} through nested components too, bottom up: each nested link (with
+         *  {@code auto_update} when {@code autoOnly}) takes its source, read relative to its host's
+         *  source file, the hosts above rehashed, then their own links; one commit. A source
+         *  reaching back to a file on the path being updated is refused as a cycle. Nested entries
+         *  carry {@code "at"} (the component's path from the top) and {@code "resolved"} (the path
+         *  its source was read at). */
+        public String updateLinksDeep(String baseDir, String name, boolean autoOnly, String message) {
+            return text("update_links_deep", (h, a) -> (MemorySegment) DOCUMENT_UPDATE_LINKS_DEEP.invokeExact(h, orNull(a, baseDir),
+                    orNull(a, name), autoOnly, true, orNull(a, message)));
+        }
+
+        /** {@link #updateLinksDeep} with the sources handed in: a nested link's source keyed by its
+         *  {@code "resolved"} path, a top link's by its own path. */
+        public String updateLinksDeepFrom(String sources, String name, boolean autoOnly, String message) {
+            return text("update_links_deep_from", (h, a) -> (MemorySegment) DOCUMENT_UPDATE_LINKS_DEEP_FROM.invokeExact(h, a.allocateFrom(sources),
+                    orNull(a, name), autoOnly, true, orNull(a, message)));
         }
 
         // -- feature introspection

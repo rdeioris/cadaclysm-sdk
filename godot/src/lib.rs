@@ -19,6 +19,7 @@ use std::path::PathBuf;
 use godot::prelude::*;
 
 mod blacksmith;
+mod cancel;
 mod drawing;
 mod importer;
 mod meshes;
@@ -45,14 +46,27 @@ unsafe impl ExtensionLibrary for CadaclysmExtension {
 
 thread_local! {
     static LAST_ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+    static LAST_CANCELLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Record `message` as the last error, report it, and return `None`.
+/// Record `message` as the last error, report it, and return `None`. A cancellation (the
+/// kernel's `cancelled: ...`) is what the caller asked for: printed as a warning, not an error.
 pub(crate) fn fail<T>(message: impl Display) -> Option<T> {
     let message = message.to_string();
-    godot_error!("cadaclysm: {message}");
+    let cancelled = message.starts_with("cancelled");
+    if cancelled {
+        godot_warn!("cadaclysm: {message}");
+    } else {
+        godot_error!("cadaclysm: {message}");
+    }
+    LAST_CANCELLED.with(|c| c.set(cancelled));
     LAST_ERROR.with(|last| *last.borrow_mut() = message);
     None
+}
+
+/// Whether the last failure recorded on this thread was a cancellation.
+pub(crate) fn last_error_cancelled() -> bool {
+    LAST_CANCELLED.with(|c| c.get())
 }
 
 /// A result as an option: `Err` is reported and recorded, `Ok` clears the last error.
@@ -67,6 +81,7 @@ pub(crate) fn ok<T, E: Display>(result: Result<T, E>) -> Option<T> {
 }
 
 pub(crate) fn clear_error() {
+    LAST_CANCELLED.with(|c| c.set(false));
     LAST_ERROR.with(|last| last.borrow_mut().clear());
 }
 

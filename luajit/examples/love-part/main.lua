@@ -1,5 +1,5 @@
 -- A CAD part turning on its stand, in LÖVE: `love love-part part.step`,
--- or drop a STEP, IGES, SAT, 3DM, BREP or IFC file on the window.
+-- or drop a STEP, IGES, SAT, X_T, 3DM, BREP or IFC file on the window.
 -- The wrapper sits two folders up here; in your own game, keep its files beside
 -- main.lua and leave this line out.
 package.path = love.filesystem.getSource() .. "/../../?.lua;" .. package.path

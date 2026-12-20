@@ -81,6 +81,20 @@ function (one per line). `CADACLYSM_TRY_VOID(expr)` does the same for a `Result<
 The builders (`Path`, `SweepPath`) keep the first refused step and skip the rest;
 `end()`, `end_open()` or the call taking the path report it, and `err()` shows it early.
 
+A kernel call a `blacksmith::Cancel` stopped fails like any other, its `Error::cancelled`
+true (`is_cancelled()`, message `cancelled`). The heavy calls -- `join`, `cut`, `common`,
+`fillet`, `shell`, `thicken`, `mesh`, `mass`, `check`, `closest`, `Document::evaluate` and
+`evaluate_with` -- take a `const Cancel&` after their required arguments
+(`a.join(b, cancel)`), and `cancel.run(f)` arms one around any calls; `cancel.trigger()` works
+from any thread, a timer or the call's own progress callback. With C++20's `<stop_token>`
+each also takes a `std::stop_token` there (`a.join(b, stop_source.get_token())`).
+
+Structured diagnostics: `Solid::check_diagnostics` (check()'s arguments) and
+`Document::diagnostics()` give a `blacksmith::Diagnostics` -- its `entries`, each a
+`cadaclysm::Diagnostic` (`level`, `code`, `message`, `faces`, `edges`, `nodes`), and the
+library's `json`. A reader scene's `diagnostic_entries()` are the same type, one per
+`diagnostics()` line; `cadaclysm::parse_diagnostics` reads the JSON back.
+
 ## Drawing SVG
 
 `Scene::svg_text`/`Scene::svg` (and `Node`'s own, in its own frame) draw the library's
@@ -115,7 +129,7 @@ other with `cadaclysm::view::use(path)` or `CADACLYSM_VIEW`. Link `cadaclysm::vi
 **and** `cadaclysm::blacksmith` (the view library is not linked: `view_loader` compiles in
 where to look). `cadaclysm::view` is the linked C library itself, for a host that calls
 `cadaclysm_view.h` directly. A missing library is refused with "no view library: ...", naming
-where it looked, and the view library must speak ABI 1.41.
+where it looked, and the view library must speak ABI 1.44.
 
 ```cpp
 #include <cadaclysm/view.hpp>

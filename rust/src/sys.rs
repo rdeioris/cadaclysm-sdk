@@ -560,6 +560,7 @@ entry_points! {
     fn cadaclysm_node_generator(scene: *const CadaclysmScene, node: u32) -> *const c_char;
     fn cadaclysm_diagnostic_count(scene: *const CadaclysmScene) -> u32;
     fn cadaclysm_diagnostic(scene: *const CadaclysmScene, index: u32) -> *const c_char;
+    fn cadaclysm_diagnostics_json(scene: *const CadaclysmScene) -> *const c_char;
     fn cadaclysm_geometry_diagnostic_count(scene: *const CadaclysmScene) -> u32;
     fn cadaclysm_geometry_diagnostic(scene: *const CadaclysmScene, index: u32) -> *const c_char;
     fn cadaclysm_node_edges(scene: *const CadaclysmScene, node: u32) -> CadaclysmPolylines;

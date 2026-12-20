@@ -73,6 +73,31 @@ final class KernelFileTests: XCTestCase {
         XCTAssertTrue(try cut.stepText().hasPrefix("ISO-10303-21;"))
     }
 
+    func testFromNodeKeepsTheNodesNameAndColour() throws {
+        let plate = try Solid.cuboid(40, 20, 6).named("bracket").coloured(SIMD3(0.75, 0.125, 0.25))
+        let path = directory.appendingPathComponent("bracket.stp").path
+        try plate.step(path)
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let scene = try Cadaclysm.open(path)
+        defer { scene.close() }
+        let node = try XCTUnwrap(scene.placements.map { $0.geometry }.first { $0.brep != nil })
+        XCTAssertEqual(node.name, "bracket")
+        let colour = try XCTUnwrap(node.colour, "the node has no colour")
+        var part: Solid?
+        for placed in [true, false] {
+            let solid = try Solid.fromNode(scene, node, placed: placed)
+            XCTAssertEqual(try solid.name, "bracket", "placed: \(placed)")
+            let got = try XCTUnwrap(try solid.colour, "placed: \(placed): the solid has no colour")
+            for i in 0..<3 {
+                XCTAssertEqual(got[i], Double(colour[i]), accuracy: 1e-6, "placed: \(placed)")
+            }
+            part = solid
+        }
+        // An assembly of it names the product after the file's part, not "part".
+        let rig = try Assembly("rig")
+        XCTAssertEqual(try rig.place(try XCTUnwrap(part), try Frame.xy()), "bracket")
+    }
+
     func testANodeWithNoBrepOrNoSuchIndexIsRefused() throws {
         // A flat OpenSCAD sheet is drawn as a mesh, and has no brep.
         let scene = try Cadaclysm.openMemory(Array("square(10);".utf8), format: "scad")

@@ -462,6 +462,199 @@ struct Tolerances {
 inline bool operator==(const Tolerances& l, const Tolerances& r) { return l.absolute == r.absolute && l.angular == r.angular; }
 inline bool operator!=(const Tolerances& l, const Tolerances& r) { return !(l == r); }
 
+// One structured diagnostic: `level` ("info", "warning" or "error"), `code` (a stable short
+// snake_case name to match on), `message` (for people), and the `faces`, `edges` and document
+// `nodes` it is about. A reader scene's (Scene::diagnostic_entries) and the kernel's
+// (blacksmith::Solid::check_diagnostics, blacksmith::Document::diagnostics) are this one type.
+struct Diagnostic {
+    std::string level;
+    std::string code;
+    std::string message;
+    std::vector<std::uint32_t> faces;
+    std::vector<std::uint32_t> edges;
+    std::vector<std::string> nodes;
+};
+inline bool operator==(const Diagnostic& l, const Diagnostic& r) {
+    return l.level == r.level && l.code == r.code && l.message == r.message && l.faces == r.faces && l.edges == r.edges &&
+           l.nodes == r.nodes;
+}
+inline bool operator!=(const Diagnostic& l, const Diagnostic& r) { return !(l == r); }
+
+namespace detail {
+
+// The libraries' diagnostics JSON, `[{"level", "code", "message", "faces", "edges", "nodes"}]`,
+// read into Diagnostic values; a key it does not know is skipped.
+struct DiagnosticsJson {
+    std::string_view s;
+    std::size_t i = 0;
+    std::string why;
+
+    bool bad(const char* what) {
+        if (why.empty()) why = std::string(what) + " at byte " + std::to_string(i);
+        return false;
+    }
+    void ws() {
+        while (i < s.size() && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r')) ++i;
+    }
+    bool eat(char c) {
+        ws();
+        if (i < s.size() && s[i] == c) {
+            ++i;
+            return true;
+        }
+        return false;
+    }
+    static void utf8(std::string& out, std::uint32_t cp) {
+        if (cp < 0x80) {
+            out += static_cast<char>(cp);
+        } else if (cp < 0x800) {
+            out += static_cast<char>(0xC0 | (cp >> 6));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else if (cp < 0x10000) {
+            out += static_cast<char>(0xE0 | (cp >> 12));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        } else {
+            out += static_cast<char>(0xF0 | (cp >> 18));
+            out += static_cast<char>(0x80 | ((cp >> 12) & 0x3F));
+            out += static_cast<char>(0x80 | ((cp >> 6) & 0x3F));
+            out += static_cast<char>(0x80 | (cp & 0x3F));
+        }
+    }
+    bool hex4(std::uint32_t& cp) {
+        if (i + 4 > s.size()) return bad("a short \\u escape");
+        cp = 0;
+        for (int k = 0; k < 4; ++k) {
+            char c = s[i++];
+            cp <<= 4;
+            if (c >= '0' && c <= '9') cp |= static_cast<std::uint32_t>(c - '0');
+            else if (c >= 'a' && c <= 'f') cp |= static_cast<std::uint32_t>(c - 'a' + 10);
+            else if (c >= 'A' && c <= 'F') cp |= static_cast<std::uint32_t>(c - 'A' + 10);
+            else return bad("a bad \\u escape");
+        }
+        return true;
+    }
+    bool string(std::string& out) {
+        if (!eat('"')) return bad("expected text");
+        out.clear();
+        while (i < s.size()) {
+            char c = s[i++];
+            if (c == '"') return true;
+            if (c != '\\') {
+                out += c;
+                continue;
+            }
+            if (i >= s.size()) break;
+            char e = s[i++];
+            switch (e) {
+                case '"': out += '"'; break;
+                case '\\': out += '\\'; break;
+                case '/': out += '/'; break;
+                case 'b': out += '\b'; break;
+                case 'f': out += '\f'; break;
+                case 'n': out += '\n'; break;
+                case 'r': out += '\r'; break;
+                case 't': out += '\t'; break;
+                case 'u': {
+                    std::uint32_t cp = 0;
+                    if (!hex4(cp)) return false;
+                    if (cp >= 0xD800 && cp < 0xDC00 && i + 1 < s.size() && s[i] == '\\' && s[i + 1] == 'u') {
+                        std::size_t back = i;
+                        i += 2;
+                        std::uint32_t lo = 0;
+                        if (!hex4(lo)) return false;
+                        if (lo >= 0xDC00 && lo < 0xE000) cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        else i = back;
+                    }
+                    utf8(out, cp);
+                    break;
+                }
+                default: return bad("a bad escape");
+            }
+        }
+        return bad("unterminated text");
+    }
+    bool index(std::uint32_t& out) {
+        ws();
+        std::size_t start = i;
+        std::uint64_t v = 0;
+        while (i < s.size() && s[i] >= '0' && s[i] <= '9') {
+            v = v * 10 + static_cast<std::uint64_t>(s[i++] - '0');
+            if (v > 0xFFFFFFFFull) return bad("an index past 32 bits");
+        }
+        if (i == start) return bad("expected an index");
+        out = static_cast<std::uint32_t>(v);
+        return true;
+    }
+    template <class F>
+    bool list(F&& item) {
+        if (!eat('[')) return bad("expected `[`");
+        if (eat(']')) return true;
+        do {
+            if (!item()) return false;
+        } while (eat(','));
+        return eat(']') || bad("expected `,` or `]`");
+    }
+    bool skip(int depth) {
+        if (depth > 64) return bad("nested too deep");
+        ws();
+        if (i >= s.size()) return bad("the text ends");
+        char c = s[i];
+        std::string ignored;
+        if (c == '"') return string(ignored);
+        if (c == '[') return list([&] { return skip(depth + 1); });
+        if (c == '{') {
+            ++i;
+            if (eat('}')) return true;
+            do {
+                if (!string(ignored) || !eat(':') || !skip(depth + 1)) return bad("a bad object");
+            } while (eat(','));
+            return eat('}') || bad("expected `,` or `}`");
+        }
+        std::size_t start = i;
+        while (i < s.size() && s[i] != '\0' && std::strchr("+-.0123456789eEtruefalsn", s[i]) != nullptr) ++i;
+        return i > start || bad("an unexpected character");
+    }
+    bool entry(Diagnostic& d) {
+        if (!eat('{')) return bad("expected `{`");
+        if (eat('}')) return true;
+        do {
+            std::string key;
+            if (!string(key) || !eat(':')) return bad("expected a key");
+            bool ok;
+            if (key == "level") ok = string(d.level);
+            else if (key == "code") ok = string(d.code);
+            else if (key == "message") ok = string(d.message);
+            else if (key == "faces") ok = list([&] { std::uint32_t v = 0; return index(v) && (d.faces.push_back(v), true); });
+            else if (key == "edges") ok = list([&] { std::uint32_t v = 0; return index(v) && (d.edges.push_back(v), true); });
+            else if (key == "nodes") ok = list([&] { std::string v; return string(v) && (d.nodes.push_back(std::move(v)), true); });
+            else ok = skip(0);
+            if (!ok) return false;
+        } while (eat(','));
+        return eat('}') || bad("expected `,` or `}`");
+    }
+};
+
+}  // namespace detail
+
+// The entries of the libraries' diagnostics JSON (Scene::diagnostics_json,
+// blacksmith::Diagnostics::json), `[{"level", "code", "message", "faces", "edges", "nodes"}]`.
+// Refused, naming the byte, for text that is not that.
+inline Result<std::vector<Diagnostic>> parse_diagnostics(std::string_view json) {
+    detail::DiagnosticsJson p{json};
+    std::vector<Diagnostic> out;
+    bool ok = p.list([&] {
+        Diagnostic d;
+        if (!p.entry(d)) return false;
+        out.push_back(std::move(d));
+        return true;
+    });
+    p.ws();
+    if (ok && p.i != json.size()) ok = p.bad("trailing text");
+    if (!ok) return Error{"diagnostics: not valid JSON (" + p.why + ")", Origin::reader};
+    return out;
+}
+
 // An axis-aligned box, or all zeros where there was nothing to bound.
 struct Bounds {
     std::array<float, 3> min{};
@@ -3942,6 +4135,20 @@ public:
         out.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) out.push_back(detail::text(::cadaclysm_diagnostic(scene, i)));
         return out;
+    }
+
+    // diagnostics() as structured JSON, `[{"level", "code", "message", "faces", "edges",
+    // "nodes"}]`, one entry per line, in order (cadaclysm_diagnostics_json).
+    std::string diagnostics_json() const { return detail::text(::cadaclysm_diagnostics_json(h())); }
+
+    // diagnostics() structured: one Diagnostic per line, in order, `message` the line
+    // unchanged. The readers write prose, so `level` ("info" or "warning") and `code`
+    // ("assumed_unit", "unread", "dropped", "unbuilt", "schema", "assumed" or "note") are read
+    // off its words; `faces`, `edges` and `nodes` are empty.
+    Result<std::vector<Diagnostic>> diagnostic_entries() const {
+        const char* raw = ::cadaclysm_diagnostics_json(h());
+        if (!raw) return detail::reader_error("diagnostics_json");
+        return parse_diagnostics(raw);
     }
 
     // What the reader built but the geometry stage could not finish -- a face that

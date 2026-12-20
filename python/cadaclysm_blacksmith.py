@@ -77,8 +77,8 @@ they need not be typed out -- `Frame.xy((0, 0, 5))` is the XY plane at z = 5,
 
 ## Solids from files
 
-`Solid.open("housing.step")` reads a STEP, ACIS, Rhino, OCCT `.brep`, IGES, IFC or OpenSCAD
-file's body as a solid to cut, fillet, join with parts built here and write back
+`Solid.open("housing.step")` reads a STEP, ACIS, Parasolid, Rhino, OCCT `.brep`, IGES, IFC or
+OpenSCAD file's body as a solid to cut, fillet, join with parts built here and write back
 out (`Solid.open_all` for every body; a file that holds only meshes has none).
 On the desktop it goes through the reader module, `cadaclysm.py`, and
 `Solid.from_node(scene, node)` takes one node of a scene you already have open:
@@ -92,6 +92,33 @@ its geometry allows -- see `Solid.open`.
 solids at its tolerance, and a curved solid at `1e-6` is hundreds of thousands
 of triangles. `0.05` is what the crate's own boolean tests run at; a tighter one
 is as correct, only slower.
+
+## Cancelling, futures and async
+
+Every call that takes `progress=` also takes `cancel=`, a `Cancel` token, and so does
+`Document.evaluate`. `trigger()` the token -- from another thread, a timer, the call's
+own progress callback -- or give it a `timeout`, and the call stops at its next
+checkpoint and raises `Cancelled` (a `BuildError`): nothing half-built comes back, and
+the inputs are unchanged.
+
+    stop = Cancel(timeout=2.0)
+    part = plate.join(pin, cancel=stop)
+
+`submit(fn, ...)` (and `Solid.submit("join", pin)`) runs a call on a small kernel thread
+pool as a `concurrent.futures.Future` whose `cancel()` stops it even while it runs. The
+heavy calls have `_async` twins for asyncio -- `join_async`, `cut_async`, `fillet_async`,
+`shell_async`, `mesh_async`, `mass_async`, `Document.evaluate_async`, ... --
+which run on a thread and, when the awaiting task is cancelled, stop the call and wait
+for its thread before `CancelledError` goes on, so `asyncio.timeout` and `TaskGroup`
+just work:
+
+    async with asyncio.timeout(5):
+        part = await plate.join_async(pin)
+
+`run_async(fn, ...)` does the same for any call. In the notebook (Pyodide) there are no
+threads: a twin runs in place, and yields to the page at its progress reports. The wasm
+kernel there has no clock either, so a `timeout` is checked at the call's progress reports
+(and before and after it): it takes effect at the next progress report, not between them.
 
 ## Tolerances
 
@@ -110,10 +137,12 @@ declares an angle.
 
 from __future__ import annotations
 
+import concurrent.futures
 import contextlib
 import ctypes
 import dataclasses
 import enum
+import functools
 import json
 import math
 import numbers
@@ -121,11 +150,13 @@ import operator
 import os
 import platform
 import sys
+import threading
 import time
 import types
 import warnings
 from ctypes import (POINTER, c_bool, c_char_p, c_double, c_float, c_int32, c_int64, c_size_t, c_uint8, c_uint32, c_uint64, c_void_p)
 import collections.abc as _abc
+from concurrent.futures import _base as _futures_base   # the Future states `_KernelFuture` sets
 from dataclasses import dataclass, field
 from pathlib import Path as _FsPath   # `Path` here is the outline builder
 from typing import TYPE_CHECKING, NamedTuple
@@ -174,8 +205,8 @@ __all__ = [
     "shell", "outer_loop", "inner_loops", "cap",
     "within", "contains_point", "intersects_line", "on_axis", "intersects_plane", "on_plane", "in_front_of", "matching",
     "has_attribute", "has_attribute_matching",
-    "Animation", "AnimationTrack", "Assembly", "At", "Box", "BuildError", "Chain", "Clash", "Classifier", "Closest", "Collider", "CollisionHit", "Commit", "Continuity", "Cracks", "Curvature", "CurvatureTurns", "Curve", "CurveBodyFoot", "CurveMeshFoot", "CompositeCurve", "CompositeFoot", "CurvePair", "CurveSurfaceFoot", "Document", "Dof", "DraftPoint", "Edge", "FaceDraft", "MedialBranch", "FaceSide", "FaceThickness", "FemEdge",
-    "FemMesh", "FemVertex", "Finding", "Frame", "FromMeshReport", "FreeEdge", "FreeWire", "Cloth", "ClothStatus", "Garment", "GarmentSeam", "HealFix", "HealRefusal", "HealReport", "HealthReport", "HighlightKink", "History", "Hit", "HoleReport", "HoleElement", "EmbossReport", "IndentReport", "StackReport", "WrapReport", "Interpolator", "Intersection", "Issue", "Job", "JoinReport", "KnotContinuity", "AreaMass", "Length", "LengthMass", "Manifold", "Mass", "MeshPoint", "MeshThickness", "Morph", "NurbsCurve", "NurbsSurface", "Operation",
+    "Animation", "AnimationTrack", "Assembly", "At", "Box", "BuildError", "Cancel", "Cancelled", "Chain", "Clash", "Classifier", "Closest", "Collider", "CollisionHit", "Commit", "Table", "Continuity", "Cracks", "Curvature", "CurvatureTurns", "Curve", "CurveBodyFoot", "CurveMeshFoot", "CompositeCurve", "CompositeFoot", "CurvePair", "CurveJoint", "CurveReach", "CurveSurfaceFoot", "Document", "Dof", "DraftPoint", "Edge", "FaceDraft", "MedialBranch", "FaceSide", "FaceThickness", "FemEdge",
+    "FemMesh", "FemVertex", "Diagnostic", "Diagnostics", "Finding", "Frame", "FromMeshReport", "FreeEdge", "FreeWire", "Cloth", "ClothStatus", "Garment", "GarmentSeam", "HealFix", "HealRefusal", "HealReport", "HealthReport", "HighlightKink", "History", "Hit", "HoleReport", "HoleElement", "EmbossReport", "IndentReport", "StackReport", "WrapReport", "Interpolator", "Expression", "ExpressionError", "PartBody", "PartConnector", "PartJoint", "PartEvaluation", "evaluate_part", "Intersection", "Issue", "Job", "JoinReport", "KnotContinuity", "AreaMass", "Length", "LengthMass", "Manifold", "Mass", "MeshPoint", "MeshThickness", "Morph", "NurbsCurve", "NurbsSurface", "Operation", "OperationTime", "MachiningTime", "CuttingTable",
     "NearestObject", "OrientedBox", "Overlap", "PartDof", "PatchReport", "Path", "Pattern", "PatternReport", "Pmi", "PmiView", "Piece", "PointFoot", "Profile", "Deviation", "DetectedFeature", "Program", "ProjectedCurve", "Projector", "PolygonSet", "Quaternion", "RTree", "RecognizeRefusal", "RecognizeReport", "RecognizedEdge", "RecognizedFace", "Region", "Report", "ReportItem", "SectionCurve", "Sketch", "Slant", "SmallFeature", "SmallSolidsHealed", "RestrictReport", "Solid", "SolidHits", "MeshCheck", "MeshCrossing", "MeshRepairReport", "MeshUnwrap",
     "SolveReport", "Spot", "Stock", "Subd", "SubdMesh", "Polygon", "Chamfer", "SketchFillet", "SketchPattern", "SketchMirror",
     "SubdReport", "SurfaceCurvature", "SurfacePoint", "SweepPath", "SweptClash", "SymmetryReport", "Thickness", "ThicknessGauge", "ThicknessMesh", "ThreadRecord", "ThreadReport", "ThreadSize", "Tolerances", "Tool", "Transform", "TriangleMesh",
@@ -195,20 +226,20 @@ __all__ = [
     "angle",
     "boxes_apart", "clash", "closest_points", "effective_tolerance", "k_neighbors", "mesh_thickness", "swept_clash", "thickness",
     "thread_size", "thread_sizes",
-    "CloudPoint", "EdgeDeviation", "FillReport", "HoleSeriesResult", "hole_series",
+    "CloudPoint", "EdgeDeviation", "FillReport", "HoleSeriesResult", "TappedSeriesResult", "AssemblySeriesResult", "hole_series",
     "ContiguousPair", "MidPatch", "MidSurface", "contiguous_edges",
     "FeatureBound", "FeatureSpec",
     "CurveCurveHit", "CurveDeviation", "FaceHit", "MeshHit", "MeshSection", "RayBounce", "ray_shoot",
     "ProjectedPoint", "project_points_to_solids", "project_points_to_meshes", "MeshSample", "CurveRecognition", "Quantity",
     "MeshClash", "mesh_clash", "wrap",
     "brep_layout_id", "build", "build_date", "default_schema", "library_path", "license", "license_info", "license_notice_count",
-    "option", "pair_freedom_count", "set_option", "version",
-    "Hlr", "HlrLine", "Page", "HLR_KINDS", "PAGE_UNITS", "dxf_profiles", "svg_profiles", "pages_pdf", "hlr", "hlr_mesh", "projected_outline", "SpunProfile", "spun_profile",
+    "option", "pair_freedom_count", "run_async", "set_option", "set_thread_count", "submit", "thread_count", "version",
+    "Hlr", "HlrLine", "Hatch", "Page", "HLR_KINDS", "PAGE_UNITS", "DrawingFile", "dxf_profiles", "svg_profiles", "pages_pdf", "hlr", "hlr_mesh", "projected_outline", "SpunProfile", "spun_profile",
     "mesh_file", "rhino3dm_bytes", "svg", "write_3dm", "write_brep", "write_brep_text", "write_sat", "write_sat_text", "write_step", "write_step_assembly", "write_step_assembly_text", "write_step_text", "__version__",
 ]
 
 # This file's own version (the workspace's); `version()` is the loaded library's.
-__version__ = "0.17.0"
+__version__ = "0.17.1"
 
 NONE = 0xFFFFFFFF
 UNITS = {"m": 0, "mm": 1, "in": 2}
@@ -875,8 +906,8 @@ class OrientedBox:
     The axes are the inertia's, so the box is tight for a body with a clear long direction but not
     the minimal box in general -- and where two moments are equal (a cube, a cylinder about its
     axis) any axes in that plane are as principal as the others, so which ones come back is a free
-    choice. The `half` extents are grown by the tolerance the measurement settled on, so they hold
-    the body and may exceed its own extent by about that much. `centre` is the box's middle, not
+    choice. The `half` extents are the body's exact extents along the axes, grown by a billionth
+    of the box's diagonal, so they hold the body. `centre` is the box's middle, not
     the centroid. An open body has no oriented box.
     """
 
@@ -1061,6 +1092,24 @@ class HoleSeriesResult(NamedTuple):
     each one's role (``"start"``, ``"middle"``, ``"end"`` or ``"missed"``) and its entry distance
     along the axis from the point (NaN for a body missed)."""
     bodies: "list[Solid]"
+    roles: "list[str]"
+    entries: "list[float]"
+
+
+class TappedSeriesResult(NamedTuple):
+    """What :func:`hole_series` with a `thread` did: :class:`HoleSeriesResult`'s three, and each
+    body's thread length along the axis (NaN but for the end)."""
+    bodies: "list[Solid]"
+    roles: "list[str]"
+    entries: "list[float]"
+    thread_depths: "list[float]"
+
+
+class AssemblySeriesResult(NamedTuple):
+    """What :meth:`Assembly.hole_series` did, per part (:meth:`Assembly.parts`' order): its
+    path, its role (``"start"``, ``"middle"``, ``"end"`` or ``"missed"``) and its entry distance
+    along the axis (NaN for a part missed)."""
+    parts: "list[str]"
     roles: "list[str]"
     entries: "list[float]"
 
@@ -2330,6 +2379,7 @@ _SWEEP_PATH = c_void_p
 _HITS = c_void_p
 _INTERSECTION = c_void_p
 _CHECK = c_void_p
+_DIAGNOSTICS = c_void_p
 _FEM = c_void_p
 _PROFILE_LIST = c_void_p
 _ASSEMBLY = c_void_p
@@ -2351,8 +2401,12 @@ _RTREE = c_void_p
 _POLYGON_SET = c_void_p
 _POLYGON_SET_LINES = c_void_p
 _INTERPOLATOR = c_void_p
+_EXPRESSION = c_void_p
+_PART_EVALUATION = c_void_p
 _MORPH = c_void_p
 _ANIMATION = c_void_p
+_CANCEL = c_void_p
+_DRAWING_FILE = c_void_p
 _RTREE_HITS = c_void_p
 _RTREE_PAIRS = c_void_p
 _REGIONS = c_void_p
@@ -2373,6 +2427,8 @@ _JOB = c_void_p
 _PROGRAMS = c_void_p
 _REPORT = c_void_p
 _OPERATIONS = c_void_p
+_CUTTING_TABLE = c_void_p
+_MACHINING_TIME = c_void_p
 _SUBD = c_void_p
 _NURBS_CURVE = c_void_p
 _CURVE_LIST = c_void_p
@@ -2381,11 +2437,21 @@ _TRIANGLE_MESH = c_void_p
 _NURBS_SURFACE = c_void_p
 _HLR = c_void_p
 _PAGE = c_void_p
+_HATCH = c_void_p
 _DOCUMENT = c_void_p
 _HISTORY = c_void_p
 
 _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_last_error", c_char_p, []),
+    ("cadaclysm_blacksmith_last_error_cancelled", c_bool, []),
+    ("cadaclysm_blacksmith_cancel_new", _CANCEL, [c_double]),
+    ("cadaclysm_blacksmith_cancel_trigger", None, [_CANCEL]),
+    ("cadaclysm_blacksmith_cancel_triggered", c_bool, [_CANCEL]),
+    ("cadaclysm_blacksmith_cancel_free", None, [_CANCEL]),
+    ("cadaclysm_blacksmith_cancel_arm", None, [_CANCEL]),
+    ("cadaclysm_blacksmith_cancel_disarm", None, []),
+    ("cadaclysm_blacksmith_set_thread_count", None, [c_uint32]),
+    ("cadaclysm_blacksmith_thread_count", c_uint32, []),
     ("cadaclysm_blacksmith_license_set", ctypes.c_bool, [c_char_p]),
     ("cadaclysm_blacksmith_license_info", c_char_p, []),
     ("cadaclysm_blacksmith_license_notice_count", c_uint64, []),
@@ -2429,6 +2495,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_profile_rect", _PROFILE, [c_double, c_double]),
     ("cadaclysm_blacksmith_profile_circle", _PROFILE, [c_double]),
     ("cadaclysm_blacksmith_profile_slot", _PROFILE, [c_double, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_profile_coil_section", _PROFILE, [c_uint32, c_double, c_double, c_uint32]),
     ("cadaclysm_blacksmith_profile_regular_polygon", _PROFILE, [c_double, c_double, c_double, c_uint32, c_double]),
     ("cadaclysm_blacksmith_profile_circumscribed_polygon", _PROFILE, [c_double, c_double, c_double, c_uint32, c_double]),
     ("cadaclysm_blacksmith_profile_star", _PROFILE, [c_double, c_double, c_double, c_double, c_uint32, c_double]),
@@ -2527,6 +2594,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_revolve", _SOLID, [_PROFILE, _D, c_double]),
     ("cadaclysm_blacksmith_revolve_open", _SOLID, [_PROFILE, _D, c_double]),
     ("cadaclysm_blacksmith_coil", _SOLID, [_PROFILE, _D, c_double, c_double]),
+    ("cadaclysm_blacksmith_coil_shaped", _SOLID, [_PROFILE, _D, c_double, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_revolve_in_plane", _SOLID, [_PROFILE, _D, _D, c_double]),
     ("cadaclysm_blacksmith_revolve_open_in_plane", _SOLID, [_PROFILE, _D, _D, c_double]),
     ("cadaclysm_blacksmith_sweep_path_begin", _SWEEP_PATH, [c_double, c_double, c_double]),
@@ -2558,6 +2626,11 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_solid_extend_faces_to_connect", _SOLID, [_SOLID, c_uint32, c_uint32, c_double]),
     ("cadaclysm_blacksmith_solid_delete_faces", _SOLID, [_SOLID, _U, c_size_t, c_uint32, c_double]),
     ("cadaclysm_blacksmith_solid_move_faces", _SOLID, [_SOLID, _U, c_size_t, POINTER(c_double), c_double]),
+    ("cadaclysm_blacksmith_solid_scale_faces", _SOLID, [_SOLID, _U, c_size_t, POINTER(c_double), c_double]),
+    ("cadaclysm_blacksmith_solid_move_face_poles", _SOLID, [_SOLID, c_uint32, c_uint32, c_uint32, c_uint32, c_uint32, _U, POINTER(c_double), POINTER(c_double), c_size_t, c_uint32, c_double]),
+    ("cadaclysm_blacksmith_solid_relate_faces", _SOLID, [_SOLID, _U, c_size_t, c_uint32, c_uint32, c_double, POINTER(c_double), c_double]),
+    ("cadaclysm_blacksmith_solid_face_dimension", c_double, [_SOLID, c_uint32, c_uint32, c_uint32]),
+    ("cadaclysm_blacksmith_solid_drive_dimension", _SOLID, [_SOLID, c_uint32, _U, c_size_t, _U, c_size_t, c_double, c_uint32, c_double]),
     ("cadaclysm_blacksmith_solid_offset_faces", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double]),
     ("cadaclysm_blacksmith_solid_resize_faces", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double]),
     ("cadaclysm_blacksmith_solid_detect_features", c_int32, [_SOLID, c_uint32, c_double, POINTER(c_uint32), POINTER(c_uint32), POINTER(c_double)]),
@@ -2613,9 +2686,19 @@ _ENTRY_POINTS = [
     # bodies into `out`, their roles and entries into the two arrays); a half-space; a point cloud
     # and the edge deviations (the two-call convention, seven and five doubles a row)
     ("cadaclysm_blacksmith_dome", _SOLID, [_SOLID, c_uint32, c_double, c_uint32, c_bool, c_double]),
+    ("cadaclysm_blacksmith_dome_with", _SOLID, [_SOLID, c_uint32, c_double, c_uint32, c_bool, c_bool, c_double]),
+    # a slot (thru with two faces) and a groove: the section's kind and its four dimensions
+    ("cadaclysm_blacksmith_slot", _SOLID, [_SOLID, c_uint32, _D, _D, c_double, c_uint32, c_uint32, c_uint32, _D, c_double]),
+    ("cadaclysm_blacksmith_groove", _SOLID, [_SOLID, c_uint32, _D, c_uint32, _D, c_double]),
     ("cadaclysm_blacksmith_fill_pattern", _SOLID, [_SOLID, c_uint32, _SOLID, c_uint32, c_uint32, c_double, c_double, c_double, _D, c_double, _U]),
     ("cadaclysm_blacksmith_hole_series", c_bool, [POINTER(c_void_p), c_size_t, _D, _D, c_double, c_uint32, c_double, c_double, c_double,
                                                   c_double, c_double, c_double, c_double, c_double, POINTER(c_void_p), _U, _D]),
+    # the series with a tapped end (its thread lengths into a fourth array), and through an assembly
+    ("cadaclysm_blacksmith_hole_series_threaded", c_bool, [POINTER(c_void_p), c_size_t, _D, _D, c_double, c_uint32, c_double, c_double, c_double,
+                                                           c_double, c_double, c_double, c_double, c_char_p, c_double, c_uint32, c_double,
+                                                           POINTER(c_void_p), _U, _D, _D]),
+    ("cadaclysm_blacksmith_assembly_hole_series", c_bool, [_ASSEMBLY, _D, _D, c_double, c_uint32, c_double, c_double, c_double,
+                                                           c_double, c_double, c_double, c_double, c_char_p, c_double, c_uint32, c_double, _U, _D]),
     ("cadaclysm_blacksmith_half_space", _SOLID, [_SOLID, c_uint32, _D, _SOLID, c_double]),
     ("cadaclysm_blacksmith_solid_point_cloud", c_uint32, [_SOLID, c_uint32, c_double, c_uint64, c_double, _D]),
     ("cadaclysm_blacksmith_solid_edge_deviations", c_uint32, [_SOLID, _D]),
@@ -2668,14 +2751,24 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_fillet_varying", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_fillet_each", _SOLID, [_SOLID, _U, _D, c_size_t, c_double]),
     ("cadaclysm_blacksmith_fillet_law", _SOLID, [_SOLID, _U, c_size_t, _D, _D, c_size_t, c_double]),
+    ("cadaclysm_blacksmith_fillet_law_expr", _SOLID, [_SOLID, _U, c_size_t, c_char_p, c_double]),
     ("cadaclysm_blacksmith_fillet_chord", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double]),
     ("cadaclysm_blacksmith_fillet_shaped", _SOLID, [_SOLID, _U, c_size_t, c_double, c_uint32, c_double, c_double]),
+    ("cadaclysm_blacksmith_fillet_setback", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_fillet_partial", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_fillet_run_out", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_fillet_elliptical", _SOLID, [_SOLID, _U, c_size_t, c_uint32, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_fillet_asymmetric", _SOLID, [_SOLID, _U, c_size_t, c_uint32, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_fillet_full_round", _SOLID, [_SOLID, c_uint32, c_uint32, c_uint32, c_double]),
     ("cadaclysm_blacksmith_fillet_rule", _SOLID, [_SOLID, _U, c_size_t, _U, c_size_t, c_uint32, c_double, c_double]),
     ("cadaclysm_blacksmith_chamfer", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double]),
     ("cadaclysm_blacksmith_chamfer_two_distances", _SOLID, [_SOLID, _U, c_size_t, c_uint32, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_chamfer_angle", _SOLID, [_SOLID, _U, c_size_t, c_uint32, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_chamfer_varying", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_chamfer_law", _SOLID, [_SOLID, _U, c_size_t, _D, _D, c_size_t, c_double]),
+    ("cadaclysm_blacksmith_chamfer_offset", _SOLID, [_SOLID, _U, c_size_t, c_double, c_double]),
+    ("cadaclysm_blacksmith_chamfer_vertex", _SOLID, [_SOLID, c_uint32, _D, c_size_t, c_double]),
+    ("cadaclysm_blacksmith_chamfer_faces", _SOLID, [_SOLID, c_uint32, c_uint32, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_flip_faces", _SOLID, [_SOLID, _U, c_size_t]),
     ("cadaclysm_blacksmith_reset_tolerances", _SOLID, [_SOLID]),
     ("cadaclysm_blacksmith_edge_is_tolerant", c_int32, [_SOLID, c_uint32, c_double]),
@@ -2922,6 +3015,16 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_nurbs_curve_reversed", _NURBS_CURVE, [_NURBS_CURVE]),
     ("cadaclysm_blacksmith_nurbs_curve_trimmed", _NURBS_CURVE, [_NURBS_CURVE, c_double, c_double]),
     ("cadaclysm_blacksmith_nurbs_curve_extended", _NURBS_CURVE, [_NURBS_CURVE, c_bool, c_double]),
+    ("cadaclysm_blacksmith_nurbs_curve_split", _CURVE_LIST, [_NURBS_CURVE, _D, c_size_t]),
+    ("cadaclysm_blacksmith_nurbs_curve_extended_kind", _NURBS_CURVE, [_NURBS_CURVE, c_bool, c_uint32, c_double, c_double, c_double, _D]),
+    ("cadaclysm_blacksmith_nurbs_curve_extended_to", _NURBS_CURVE, [_NURBS_CURVE, c_bool, c_uint32, c_double, POINTER(_NURBS_CURVE), c_size_t,
+                                                                  POINTER(_NURBS_SURFACE), c_size_t, POINTER(_SOLID), POINTER(c_int32), c_size_t,
+                                                                  c_double, c_double, _D, _D]),
+    ("cadaclysm_blacksmith_nurbs_curve_trimmed_by", _CURVE_LIST, [_NURBS_CURVE, POINTER(_NURBS_CURVE), c_size_t, POINTER(_NURBS_SURFACE), c_size_t,
+                                                                POINTER(_SOLID), POINTER(c_int32), c_size_t, c_double, _D, c_size_t,
+                                                                POINTER(c_uint32), c_size_t, c_bool]),
+    ("cadaclysm_blacksmith_nurbs_curve_extended_on_face", _NURBS_CURVE, [_NURBS_CURVE, _SOLID, c_uint32, c_bool, c_uint32, c_double, c_double,
+                                                                       c_double, _D, _D]),
     ("cadaclysm_blacksmith_nurbs_curve_elevated", _NURBS_CURVE, [_NURBS_CURVE, c_uint32]),
     ("cadaclysm_blacksmith_nurbs_curve_joined", _NURBS_CURVE, [POINTER(_NURBS_CURVE), c_size_t, c_double]),
     ("cadaclysm_blacksmith_nurbs_curve_tween", c_bool, [_NURBS_CURVE, _NURBS_CURVE, c_uint32, c_uint32, c_uint32, c_bool, c_double,
@@ -2946,6 +3049,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_nurbs_curve_hermite", _NURBS_CURVE, [_D, _D, c_size_t]),
     ("cadaclysm_blacksmith_nurbs_curve_recognize", c_bool, [_NURBS_CURVE, c_double, _D]),
     ("cadaclysm_blacksmith_nurbs_curve_reduce_degree", _NURBS_CURVE, [_NURBS_CURVE, c_uint32, c_double, _D]),
+    ("cadaclysm_blacksmith_nurbs_curve_set_end_condition", _NURBS_CURVE, [_NURBS_CURVE, c_uint32, _D, c_uint32]),
     ("cadaclysm_blacksmith_nurbs_curve_length", c_bool, [_NURBS_CURVE, c_double, POINTER(_Length)]),
     ("cadaclysm_blacksmith_nurbs_curve_point_at_length", c_bool, [_NURBS_CURVE, c_double, c_double, POINTER(_At)]),
     ("cadaclysm_blacksmith_nurbs_curve_divide_by_count", _SAMPLES, [_NURBS_CURVE, c_uint32, c_double]),
@@ -3048,6 +3152,15 @@ _ENTRY_POINTS = [
     # surface fillets: the rails come back through out-pointers, owned. Native only.
     ("cadaclysm_blacksmith_fillet_surfaces", _SOLID, [_SOLID, c_uint32, _SOLID, c_uint32, c_double, c_double, c_bool, c_bool, c_double,
                                                       POINTER(_NURBS_CURVE), POINTER(_NURBS_CURVE), _D]),
+    # face blends between face sets, hold-line and styled blends: the rails and error through out-pointers
+    ("cadaclysm_blacksmith_face_blend", _SOLID, [_SOLID, _U, c_size_t, c_bool, _SOLID, _U, c_size_t, c_bool, _D, _D, c_size_t,
+                                                 c_int32, _D, c_double, POINTER(_NURBS_CURVE), POINTER(_NURBS_CURVE), _D]),
+    ("cadaclysm_blacksmith_hold_line_blend", _SOLID, [_SOLID, _U, c_size_t, c_bool, _NURBS_CURVE, _SOLID, _U, c_size_t, c_bool,
+                                                      c_double, POINTER(_NURBS_CURVE), POINTER(_NURBS_CURVE), _D]),
+    ("cadaclysm_blacksmith_styled_blend", _SOLID, [_SOLID, _U, c_size_t, _NURBS_CURVE, _SOLID, _U, c_size_t, _NURBS_CURVE,
+                                                   c_uint32, c_double, c_double, _D]),
+    ("cadaclysm_blacksmith_reorder_blends", _SOLID, [_SOLID, c_uint32, c_uint32, c_double]),
+    ("cadaclysm_blacksmith_solid_label_blends", _SOLID, [_SOLID, c_uint32, c_double]),
     ("cadaclysm_blacksmith_classifier_new", _CLASSIFIER, [_SOLID, c_double]),
     ("cadaclysm_blacksmith_classifier_contains", c_bool, [_CLASSIFIER, _D, _U]),
     ("cadaclysm_blacksmith_classifier_free", None, [_CLASSIFIER]),
@@ -3152,6 +3265,14 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_point_centre", c_bool, [_SOLID, c_uint32, _D]),
     # topology: shells, loops, coedges, incidence and flags; the B-rep builder verbs
     ("cadaclysm_blacksmith_solid_shell_count", c_uint32, [_SOLID]),
+    ("cadaclysm_blacksmith_solid_checksum", c_uint64, [_SOLID]),
+    ("cadaclysm_blacksmith_solid_memory_estimate", c_uint64, [_SOLID]),
+    ("cadaclysm_blacksmith_nurbs_curve_checksum", c_uint64, [_NURBS_CURVE]),
+    ("cadaclysm_blacksmith_nurbs_curve_memory_estimate", c_uint64, [_NURBS_CURVE]),
+    ("cadaclysm_blacksmith_nurbs_surface_checksum", c_uint64, [_NURBS_SURFACE]),
+    ("cadaclysm_blacksmith_nurbs_surface_memory_estimate", c_uint64, [_NURBS_SURFACE]),
+    ("cadaclysm_blacksmith_triangle_mesh_checksum", c_uint64, [_TRIANGLE_MESH]),
+    ("cadaclysm_blacksmith_triangle_mesh_memory_estimate", c_uint64, [_TRIANGLE_MESH]),
     ("cadaclysm_blacksmith_solid_shell", c_bool, [_SOLID, c_uint32, _D]),
     ("cadaclysm_blacksmith_solid_shell_faces", c_uint32, [_SOLID, c_uint32, _D]),
     ("cadaclysm_blacksmith_face_shell", c_uint32, [_SOLID, c_uint32]),
@@ -3212,12 +3333,15 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_triangle_mesh_point_at", c_bool, [_TRIANGLE_MESH, c_uint32, _D, _D]),
     ("cadaclysm_blacksmith_triangle_mesh_normal_at", c_bool, [_TRIANGLE_MESH, c_uint32, _D, _D]),
     ("cadaclysm_blacksmith_triangle_mesh_unwrap", c_bool, [_TRIANGLE_MESH, c_double, _D, POINTER(c_uint32), POINTER(c_uint32)]),
+    ("cadaclysm_blacksmith_triangle_mesh_project_uvs", c_bool, [_TRIANGLE_MESH, c_uint32, _D, _D, _D, _D, _D]),
+    ("cadaclysm_blacksmith_triangle_mesh_vertex_colours", c_bool, [_TRIANGLE_MESH, POINTER(c_uint8), c_size_t, _D, c_size_t, c_uint32, c_uint32, c_uint32, _D]),
     # closest points against an untrimmed NURBS surface: the handle (points, n_u, n_v, degrees,
     # weights, knots_u and its count, knots_v and its count), its readers, its sheet, and the two
     # queries (1 found, 0 beyond max_distance, -1 a refusal: test `< 0`)
     ("cadaclysm_blacksmith_nurbs_surface_new", _NURBS_SURFACE, [_D, c_uint32, c_uint32, c_uint32, c_uint32, _D, _D, c_uint32,
                                                                 _D, c_uint32]),
     ("cadaclysm_blacksmith_solid_face_surface", _NURBS_SURFACE, [_SOLID, c_uint32]),
+    ("cadaclysm_blacksmith_solid_face_poles", _NURBS_SURFACE, [_SOLID, c_uint32, c_uint32, c_uint32, c_uint32, c_uint32]),
     ("cadaclysm_blacksmith_nurbs_surface_free", None, [_NURBS_SURFACE]),
     ("cadaclysm_blacksmith_nurbs_surface_degrees", c_bool, [_NURBS_SURFACE, POINTER(c_uint32)]),
     ("cadaclysm_blacksmith_nurbs_surface_counts", c_bool, [_NURBS_SURFACE, POINTER(c_uint32)]),
@@ -3242,9 +3366,13 @@ _ENTRY_POINTS = [
                                                                          POINTER(c_uint32)]),
     ("cadaclysm_blacksmith_nurbs_surface_extended", _NURBS_SURFACE, [_NURBS_SURFACE, c_uint32, c_double]),
     ("cadaclysm_blacksmith_nurbs_surface_offset", _NURBS_SURFACE, [_NURBS_SURFACE, c_double, c_double, _D]),
+    ("cadaclysm_blacksmith_nurbs_surface_reduce_degree", _NURBS_SURFACE, [_NURBS_SURFACE, c_uint32, c_uint32, c_double, _D]),
     ("cadaclysm_blacksmith_nurbs_surface_rail_revolve", _NURBS_SURFACE, [_NURBS_CURVE, _NURBS_CURVE, _D, c_bool]),
     ("cadaclysm_blacksmith_nurbs_surface_merge", _NURBS_SURFACE, [_NURBS_SURFACE, _NURBS_SURFACE, c_double]),
     ("cadaclysm_blacksmith_nurbs_surface_tween", c_bool, [_NURBS_SURFACE, _NURBS_SURFACE, c_uint32, POINTER(_NURBS_SURFACE)]),
+    ("cadaclysm_blacksmith_nurbs_surface_tween_with", c_bool, [_NURBS_SURFACE, _NURBS_SURFACE, c_uint32, c_uint32, c_uint32, c_bool, c_double,
+                                                                POINTER(_NURBS_SURFACE)]),
+    ("cadaclysm_blacksmith_nurbs_surface_lined_up", _NURBS_SURFACE, [_NURBS_SURFACE, _NURBS_SURFACE, c_double, POINTER(c_uint32)]),
     ("cadaclysm_blacksmith_nurbs_surface_second_derivatives", c_bool, [_NURBS_SURFACE, c_double, c_double, _D]),
     ("cadaclysm_blacksmith_nurbs_surface_curvature", c_bool, [_NURBS_SURFACE, c_double, c_double, POINTER(_SurfaceCurvature)]),
     ("cadaclysm_blacksmith_nurbs_surface_third_derivatives", c_bool, [_NURBS_SURFACE, c_double, c_double, _D]),
@@ -3450,6 +3578,20 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_check_free", None, [_CHECK]),
     ("cadaclysm_blacksmith_check_count", c_uint32, [_CHECK]),
     ("cadaclysm_blacksmith_check_finding", c_bool, [_CHECK, c_uint32, POINTER(_Finding)]),
+    # structured diagnostics: a check's findings or a document's last evaluation, read here
+    # through `diagnostics_json`; the per-entry readers are declared for a direct `_lib()` call
+    ("cadaclysm_blacksmith_check_diagnostics", _DIAGNOSTICS, [_CHECK]),
+    ("cadaclysm_blacksmith_document_diagnostics", _DIAGNOSTICS, [_DOCUMENT]),
+    ("cadaclysm_blacksmith_diagnostics_free", None, [_DIAGNOSTICS]),
+    ("cadaclysm_blacksmith_diagnostics_count", c_uint32, [_DIAGNOSTICS]),
+    ("cadaclysm_blacksmith_diagnostics_level", c_char_p, [_DIAGNOSTICS, c_uint32]),
+    ("cadaclysm_blacksmith_diagnostics_code", c_char_p, [_DIAGNOSTICS, c_uint32]),
+    ("cadaclysm_blacksmith_diagnostics_message", c_char_p, [_DIAGNOSTICS, c_uint32]),
+    ("cadaclysm_blacksmith_diagnostics_faces", c_uint32, [_DIAGNOSTICS, c_uint32, POINTER(c_uint32)]),
+    ("cadaclysm_blacksmith_diagnostics_edges", c_uint32, [_DIAGNOSTICS, c_uint32, POINTER(c_uint32)]),
+    ("cadaclysm_blacksmith_diagnostics_node_count", c_uint32, [_DIAGNOSTICS, c_uint32]),
+    ("cadaclysm_blacksmith_diagnostics_node", c_char_p, [_DIAGNOSTICS, c_uint32, c_uint32]),
+    ("cadaclysm_blacksmith_diagnostics_json", c_void_p, [_DIAGNOSTICS]),
     # The collider: `_D`/`_D` for a `Box` in and out of `box_moved`/`box_overlaps`/
     # `boxes_apart` -- six contiguous doubles, bit-compatible with `CadaclysmBlacksmithBox`
     # (see `_box_words`) -- and `POINTER(_Box)` only where the C ABI writes one out.
@@ -3575,6 +3717,20 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_interpolator_at", c_bool, [_INTERPOLATOR, c_double, c_uint32, _D, c_uint32]),
     ("cadaclysm_blacksmith_interpolator_sample", c_bool, [_INTERPOLATOR, _D, c_uint32, c_uint32, _D, c_uint32]),
     ("cadaclysm_blacksmith_interpolator_free", None, [_INTERPOLATOR]),
+    # the expression language on its own: parsed once, evaluated against JSON environments;
+    # each failure writes its character span (NONE twice where it has none) into `at`
+    ("cadaclysm_blacksmith_expression_parse", _EXPRESSION, [c_char_p, c_char_p, _U]),
+    ("cadaclysm_blacksmith_expression_evaluate", c_void_p, [_EXPRESSION, c_char_p, _U]),
+    ("cadaclysm_blacksmith_expression_names", c_void_p, [_EXPRESSION]),
+    ("cadaclysm_blacksmith_expression_free", None, [_EXPRESSION]),
+    # a part document evaluated as a part: read as JSON, each body's solids taken as handles
+    ("cadaclysm_blacksmith_part_evaluate", _PART_EVALUATION, [c_char_p, c_char_p, c_char_p, c_char_p]),
+    ("cadaclysm_blacksmith_part_evaluation_json", c_void_p, [_PART_EVALUATION]),
+    ("cadaclysm_blacksmith_part_evaluation_solid", _SOLID, [_PART_EVALUATION, c_uint32, c_uint32]),
+    ("cadaclysm_blacksmith_part_evaluation_body_count", c_uint32, [_PART_EVALUATION]),
+    ("cadaclysm_blacksmith_part_evaluation_body_name", c_void_p, [_PART_EVALUATION, c_uint32]),
+    ("cadaclysm_blacksmith_part_evaluation_solid_count", c_uint32, [_PART_EVALUATION, c_uint32]),
+    ("cadaclysm_blacksmith_part_evaluation_free", None, [_PART_EVALUATION]),
     ("cadaclysm_blacksmith_morph_twist", _MORPH, [_D, _D, c_double, c_bool]),
     ("cadaclysm_blacksmith_morph_bend", _MORPH, [_D, _D, _D, c_double, c_bool, c_bool]),
     ("cadaclysm_blacksmith_morph_taper", _MORPH, [_D, _D, c_double, c_double, _D, c_bool]),
@@ -3641,6 +3797,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_isocurve_beziers", c_bool, [_SOLID, c_uint32, c_double, _D]),
     ("cadaclysm_blacksmith_mesh_file", c_void_p, [POINTER(c_void_p), c_size_t, c_char_p, POINTER(c_char_p), _D, c_double, POINTER(c_size_t)]),
     ("cadaclysm_blacksmith_triangle_mesh_file", c_void_p, [_TRIANGLE_MESH, c_char_p, c_char_p, POINTER(c_size_t)]),
+    ("cadaclysm_blacksmith_triangle_mesh_coloured_file", c_void_p, [_TRIANGLE_MESH, _D, c_size_t, c_char_p, c_char_p, POINTER(c_size_t)]),
     ("cadaclysm_blacksmith_step", c_void_p, [POINTER(c_void_p), c_size_t, c_char_p, c_uint32]),
     ("cadaclysm_blacksmith_step_assembly", c_void_p, [POINTER(c_void_p), POINTER(c_char_p), c_size_t, POINTER(c_uint32), POINTER(c_double), c_size_t, c_char_p, c_uint32]),
     ("cadaclysm_blacksmith_sat_text", c_void_p, [POINTER(c_void_p), c_size_t, c_uint32]),
@@ -3676,6 +3833,28 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_page_add_view", c_bool, [_PAGE, _HLR, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_page_add_profile", c_bool, [_PAGE, _PROFILE, c_char_p, c_double, c_double]),
     ("cadaclysm_blacksmith_page_add_hatch", c_bool, [_PAGE, _PROFILE, c_char_p, c_char_p, c_double, c_double, c_double, c_double]),
+    # hatches as values: a boundary on a plane and the pattern that fills it (owned texts:
+    # `c_void_p`, then `string_free`)
+    ("cadaclysm_blacksmith_hatch_new", _HATCH, [_PROFILE, c_char_p, c_char_p, c_double, c_double, _D]),
+    ("cadaclysm_blacksmith_hatch_free", None, [_HATCH]),
+    ("cadaclysm_blacksmith_hatch_segments", c_uint32, [_HATCH, _D]),
+    ("cadaclysm_blacksmith_hatch_curves_3d", _CURVE_LIST, [_HATCH]),
+    ("cadaclysm_blacksmith_hatch_explode", _CURVE_LIST, [_HATCH]),
+    ("cadaclysm_blacksmith_hatch_transform", _HATCH, [_HATCH, _D]),
+    ("cadaclysm_blacksmith_hatch_area_properties", c_bool, [_HATCH, c_double, POINTER(_AreaProperties)]),
+    ("cadaclysm_blacksmith_hatch_profile", _PROFILE, [_HATCH]),
+    ("cadaclysm_blacksmith_hatch_frame", c_bool, [_HATCH, _D]),
+    ("cadaclysm_blacksmith_hatch_info", c_void_p, [_HATCH]),
+    ("cadaclysm_blacksmith_hatch_pattern_pat", c_void_p, [_HATCH]),
+    ("cadaclysm_blacksmith_hatch_pat_names", c_void_p, [c_char_p]),
+    ("cadaclysm_blacksmith_hatch_count_3dm", c_uint32, [POINTER(c_uint8), c_size_t]),
+    ("cadaclysm_blacksmith_hatch_read_3dm", _HATCH, [POINTER(c_uint8), c_size_t, c_uint32]),
+    ("cadaclysm_blacksmith_page_add_hatch_value", c_bool, [_PAGE, _HATCH, c_char_p, c_double, c_double]),
+    ("cadaclysm_blacksmith_sketch_add_region_hatch", c_uint32, [_SKETCH, c_double, c_double, c_char_p, c_char_p, c_double, c_double]),
+    ("cadaclysm_blacksmith_sketch_add_boundary_hatch", c_uint32, [_SKETCH, _U, c_size_t, c_char_p, c_char_p, c_double, c_double]),
+    ("cadaclysm_blacksmith_sketch_hatch_count", c_uint32, [_SKETCH]),
+    ("cadaclysm_blacksmith_sketch_hatch", _HATCH, [_SKETCH, c_uint32, c_double]),
+    ("cadaclysm_blacksmith_sketch_remove_hatch", c_bool, [_SKETCH, c_uint32]),
     ("cadaclysm_blacksmith_page_add_text", c_bool, [_PAGE, c_char_p, c_char_p, c_double, c_double, c_double, c_double, c_char_p, c_char_p]),
     ("cadaclysm_blacksmith_page_entity_count", c_uint32, [_PAGE]),
     ("cadaclysm_blacksmith_page_svg_text", c_void_p, [_PAGE]),
@@ -3697,6 +3876,21 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_pages_pdf", c_void_p, [POINTER(_PAGE), c_size_t, POINTER(c_size_t)]),
     ("cadaclysm_blacksmith_dxf_profiles", _PROFILE_LIST, [c_char_p, c_double]),
     ("cadaclysm_blacksmith_svg_profiles", _PROFILE_LIST, [c_char_p, c_double]),
+    ("cadaclysm_blacksmith_drawing_file_read", _DRAWING_FILE, [POINTER(c_uint8), c_size_t]),
+    ("cadaclysm_blacksmith_drawing_file_free", None, [_DRAWING_FILE]),
+    ("cadaclysm_blacksmith_drawing_file_entity_count", c_uint32, [_DRAWING_FILE]),
+    ("cadaclysm_blacksmith_drawing_file_layer_count", c_uint32, [_DRAWING_FILE]),
+    ("cadaclysm_blacksmith_drawing_file_layer_name", c_char_p, [_DRAWING_FILE, c_uint32]),
+    ("cadaclysm_blacksmith_drawing_file_skipped_count", c_uint32, [_DRAWING_FILE]),
+    ("cadaclysm_blacksmith_drawing_file_skipped_name", c_char_p, [_DRAWING_FILE, c_uint32]),
+    ("cadaclysm_blacksmith_drawing_file_skipped_number", c_uint32, [_DRAWING_FILE, c_uint32]),
+    ("cadaclysm_blacksmith_drawing_file_layout_count", c_uint32, [_DRAWING_FILE]),
+    ("cadaclysm_blacksmith_drawing_file_layout_name", c_char_p, [_DRAWING_FILE, c_uint32]),
+    ("cadaclysm_blacksmith_drawing_file_svg", c_void_p, [_DRAWING_FILE, c_char_p]),
+    ("cadaclysm_blacksmith_drawing_file_dxf", c_void_p, [_DRAWING_FILE, c_char_p]),
+    ("cadaclysm_blacksmith_drawing_file_profiles", _PROFILE_LIST, [_DRAWING_FILE, c_double]),
+    ("cadaclysm_blacksmith_drawing_file_image_count", c_uint32, [_DRAWING_FILE]),
+    ("cadaclysm_blacksmith_drawing_file_image_path", c_char_p, [_DRAWING_FILE, c_uint32]),
     ("cadaclysm_blacksmith_from_brep", _SOLID, [c_void_p, c_char_p]),
     ("cadaclysm_blacksmith_brep_layout_id", c_char_p, []),
     ("cadaclysm_blacksmith_assembly_new", _ASSEMBLY, [c_char_p]),
@@ -3777,6 +3971,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_tool_flat", _TOOL, [c_uint32, c_double, c_double, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_tool_ball", _TOOL, [c_uint32, c_double, c_double, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_tool_drill", _TOOL, [c_uint32, c_double, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_tool_vbit", _TOOL, [c_uint32, c_double, c_double, c_double, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_tool_with_ramp_angle", _TOOL, [_TOOL, c_double]),
     ("cadaclysm_blacksmith_tool_free", None, [_TOOL]),
     ("cadaclysm_blacksmith_stock_box", _STOCK, [c_double, c_double, c_double, c_double, c_double, c_double]),
@@ -3790,6 +3985,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_job_set_name", c_bool, [_JOB, c_char_p]),
     ("cadaclysm_blacksmith_job_face", c_bool, [_JOB, _TOOL, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_job_contour", c_bool, [_JOB, _TOOL, _PROFILE, c_double, c_double, c_uint32, c_double, c_bool, c_bool]),
+    ("cadaclysm_blacksmith_job_chamfer", c_bool, [_JOB, _TOOL, _PROFILE, c_double, c_double, c_double, c_uint32, c_double, c_bool, c_bool]),
     ("cadaclysm_blacksmith_job_pocket", c_bool, [_JOB, _TOOL, _PROFILE, c_double, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_job_drill", c_bool, [_JOB, _TOOL, _D, c_size_t, c_double, c_double, c_double]),
     ("cadaclysm_blacksmith_job_gcode", _PROGRAMS, [_JOB]),
@@ -3832,6 +4028,24 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_operations_param_name", c_char_p, [_OPERATIONS, c_uint32, c_uint32]),
     ("cadaclysm_blacksmith_operations_param_value", c_double, [_OPERATIONS, c_uint32, c_uint32]),
     ("cadaclysm_blacksmith_operations_free", None, [_OPERATIONS]),
+    # feeds and speeds from a cutting table, and a job's machining time per operation
+    ("cadaclysm_blacksmith_cutting_table_new", _CUTTING_TABLE, [c_bool]),
+    ("cadaclysm_blacksmith_cutting_table_set", c_bool, [_CUTTING_TABLE, c_char_p, c_char_p, c_double, c_double]),
+    ("cadaclysm_blacksmith_cutting_table_rpm", c_double, [_CUTTING_TABLE, c_char_p, c_char_p, c_double, c_double]),
+    ("cadaclysm_blacksmith_cutting_table_feed", c_double, [_CUTTING_TABLE, c_char_p, c_char_p, c_double, c_uint32, c_double, c_double]),
+    ("cadaclysm_blacksmith_cutting_table_tool", _TOOL, [_CUTTING_TABLE, _TOOL, c_char_p, c_char_p, c_uint32, c_double, c_double]),
+    ("cadaclysm_blacksmith_cutting_table_free", None, [_CUTTING_TABLE]),
+    ("cadaclysm_blacksmith_job_machining_time", _MACHINING_TIME, [_JOB, c_double, c_double, c_double, c_double, c_double]),
+    ("cadaclysm_blacksmith_machining_time_count", c_uint32, [_MACHINING_TIME]),
+    ("cadaclysm_blacksmith_machining_time_kind", c_char_p, [_MACHINING_TIME, c_uint32]),
+    ("cadaclysm_blacksmith_machining_time_tool", c_uint32, [_MACHINING_TIME, c_uint32]),
+    ("cadaclysm_blacksmith_machining_time_figure_count", c_uint32, [_MACHINING_TIME, c_uint32]),
+    ("cadaclysm_blacksmith_machining_time_figure_name", c_char_p, [_MACHINING_TIME, c_uint32, c_uint32]),
+    ("cadaclysm_blacksmith_machining_time_figure_value", c_double, [_MACHINING_TIME, c_uint32, c_uint32]),
+    ("cadaclysm_blacksmith_machining_time_total", c_double, [_MACHINING_TIME]),
+    ("cadaclysm_blacksmith_machining_time_tool_changes", c_uint32, [_MACHINING_TIME]),
+    ("cadaclysm_blacksmith_machining_time_sheet", c_char_p, [_MACHINING_TIME]),
+    ("cadaclysm_blacksmith_machining_time_free", None, [_MACHINING_TIME]),
     # The Kiln's SubD cage. Every count counts elements: an edge selection passes 2 * count ids.
     ("cadaclysm_blacksmith_subd_cuboid", _SUBD, [c_double, c_double, c_double, c_uint32, c_uint32, c_uint32]),
     ("cadaclysm_blacksmith_subd_cylinder", _SUBD, [c_double, c_double, c_uint32, c_uint32, c_bool]),
@@ -4137,10 +4351,15 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_cloth_skipped_trim_reason", c_void_p, [_CLOTH, c_uint32]),
     ("cadaclysm_blacksmith_document_result_garment", _GARMENT, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_value", c_void_p, [_DOCUMENT, c_char_p]),
+    ("cadaclysm_blacksmith_document_table_csv", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_eval", c_void_p, [_DOCUMENT, c_char_p, c_char_p]),
     ("cadaclysm_blacksmith_document_revision", c_uint64, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_rollback", c_int64, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_clear_history", c_bool, [_DOCUMENT]),
+    ("cadaclysm_blacksmith_document_set_author", c_bool, [_DOCUMENT, c_char_p]),
+    ("cadaclysm_blacksmith_document_save_state", c_void_p, [_DOCUMENT]),
+    ("cadaclysm_blacksmith_document_provide_blob", c_bool, [_DOCUMENT, c_char_p, c_char_p]),
+    ("cadaclysm_blacksmith_document_missing_blobs", c_void_p, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_head", c_void_p, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_nodes", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_inputs", c_void_p, [_DOCUMENT, c_char_p, c_bool]),
@@ -4151,12 +4370,15 @@ _ENTRY_POINTS = [
     ("cadaclysm_blacksmith_document_result_beziers", c_bool, [_DOCUMENT, c_char_p, _D, _D]),
     ("cadaclysm_blacksmith_document_meta", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_materials", c_void_p, [_DOCUMENT]),
+    ("cadaclysm_blacksmith_document_tree", c_void_p, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_configurations", c_void_p, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_configuration", c_void_p, [_DOCUMENT]),
     ("cadaclysm_blacksmith_document_check_links", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_update_links", c_void_p, [_DOCUMENT, c_char_p, c_char_p, c_bool, c_char_p]),
     ("cadaclysm_blacksmith_document_check_links_from", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_update_links_from", c_void_p, [_DOCUMENT, c_char_p, c_char_p, c_bool, c_char_p]),
+    ("cadaclysm_blacksmith_document_update_links_deep", c_void_p, [_DOCUMENT, c_char_p, c_char_p, c_bool, c_bool, c_char_p]),
+    ("cadaclysm_blacksmith_document_update_links_deep_from", c_void_p, [_DOCUMENT, c_char_p, c_char_p, c_bool, c_bool, c_char_p]),
     ("cadaclysm_blacksmith_document_feature", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_owners", c_void_p, [_DOCUMENT, c_char_p]),
     ("cadaclysm_blacksmith_document_definition", c_void_p, [_DOCUMENT, c_char_p]),
@@ -4248,7 +4470,7 @@ def _samples(what: str, list_: "Any") -> "list[At]":
 # back a `CadaclysmBlacksmithCurveList *` read curve by curve (each an owned copy) with its facts
 # and freed, the wasm `{ curves, info }` -- the curves' new handles and 4 doubles a curve, `plane,
 # closed, exact, error` -- with no list handle, so `curve_list_*` are native only.
-_CURVE_LISTS = ("curves_boolean", "nurbs_curve_face_isocurves", "solid_section_curves", "nurbs_curve_from_two_views", "solid_contour_curves", "composite_curve_projected", "isoclines", "mesh_silhouette", "triangle_mesh_plane_section")
+_CURVE_LISTS = ("nurbs_curve_split", "nurbs_curve_trimmed_by", "curves_boolean", "nurbs_curve_face_isocurves", "solid_section_curves", "nurbs_curve_from_two_views", "solid_contour_curves", "composite_curve_projected", "isoclines", "mesh_silhouette", "triangle_mesh_plane_section", "hatch_curves_3d", "hatch_explode")
 
 
 class _WasmCurveList:
@@ -4487,7 +4709,9 @@ _INSPECT_FIGURES = {"face_point": 7, "face_inner_point": 7, "edge_point": 6, "ed
                     "edge_convexity": 10, "edges_convexity": None, "tangent_faces": None, "tangent_edges": None,
                     "tangent_face_groups": None, "angle_points": 1, "angle_between": 8, "face_minimum_radius": 11,
                     "profile_area_properties": 17,
-                    "query_faces": None, "query_edges": None, "query_vertices": None}
+                    "query_faces": None, "query_edges": None, "query_vertices": None,
+                    # a hatch's area properties: the same 17 numbers, into the same struct at the same place
+                    "hatch_area_properties": 17}
 
 
 # The gear profiles' wasm returns: the profile's handle, then C's `CadaclysmBlacksmithGearReport`
@@ -4863,7 +5087,9 @@ _ROW_CALLS = {"nurbs_curve_curve_hits": ((3,), 3, 19), "solid_curve_hits": ((4,)
               # a triangle mesh's topology: a point, a vertex, an edge (a, b, triangle count), a triangle
               "triangle_mesh_topology_vertices": ((1,), 1, 3), "triangle_mesh_topology_vertex_of": ((1,), 1, 1),
               "triangle_mesh_topology_edges": ((1,), 1, 3), "triangle_mesh_edge_triangles": ((2,), 2, 1),
-              "triangle_mesh_naked_edges": ((1,), 1, 1)}
+              "triangle_mesh_naked_edges": ((1,), 1, 1),
+              # a hatch's clipped pattern segments: two world points a segment
+              "hatch_segments": ((1,), 1, 6)}
 
 
 def _row_width(short: str, args) -> int:
@@ -4939,7 +5165,7 @@ class _WasmLibrary:
               "triangle_closest_point", "triangle_edge", "ray_point_at", "ray_closest_point",
               # a job's settings and operations change it in place, true or a refusal
               "job_set_clearance", "job_set_tolerance", "job_set_spindle_dwell", "job_set_resolution",
-              "job_set_name", "job_face", "job_contour", "job_pocket", "job_drill",
+              "job_set_name", "job_face", "job_contour", "job_chamfer", "job_pocket", "job_drill",
               # `mass_properties` writes a `CadaclysmBlacksmithMassProperties` out-param and
               # returns a plain success flag, as `solid_bounds_box` writes a `Box`
               "mass_properties",
@@ -4987,11 +5213,14 @@ class _WasmLibrary:
               "sketch_solve", "sketch_drag", "sketch_diagnose", "sketch_dof_part",
               "sketch_set_dimension_name", "sketch_set_expression", "sketch_param_set", "sketch_param_remove",
               "sketch_rename", "sketch_set_count", "sketch_set_text",
+              # hatches as values: the plane into the out-array (`_OUT`), the area record
+              # (`_inspect_back`), and the mutators' `Js<()>`
+              "hatch_frame", "hatch_area_properties", "page_add_hatch_value", "sketch_remove_hatch",
               # an image's size and corners: a success flag, the numbers in the out-array (`_OUT`)
               "sketch_image_size", "sketch_image_corners",
-              # the document: the five calls whose export returns nothing and C a success flag
+              # the document: the calls whose export returns nothing and C a success flag
               "document_preview_begin", "document_batch_begin", "document_branch_rename", "document_branch_delete",
-              "document_clear_history",
+              "document_clear_history", "document_set_author", "document_provide_blob",
               # identity: an origin C writes through two out-pointers (the export returns
               # `[operand, id]`, see `_back`), and the edge and vertex references' out-arrays
               "face_origin_at", "edge_origin_at", "edge_ref", "vertex_ref",
@@ -5017,8 +5246,9 @@ class _WasmLibrary:
               "panel_gap",
               # the mutual trim and the imprint: a success flag, the two bodies' handles in `_back`
               "mutual_trim", "imprint_bodies",
-              # the hole series: a success flag, the bodies, roles and entries in `_back`
-              "hole_series",
+              # the hole series: a success flag, the bodies, roles and entries in `_back` (and the
+              # tapped series' thread lengths; an assembly's series its roles and entries)
+              "hole_series", "hole_series_threaded", "assembly_hole_series",
               # the sheets' continuity, an edge's and a curve's knots': a success flag, the record in `_back`
               "continuity", "edge_continuity", "nurbs_curve_knot_continuity",
               # a face's curvature turns and an edge's highlight kink: a success flag, the record in `_back`
@@ -5032,6 +5262,8 @@ class _WasmLibrary:
               # the mesh toolbox: split's and unwrap's success flag (`_mesh_toolbox_back`), the
               # evaluations' flag and out-array (`_OUT`)
               "triangle_mesh_split", "triangle_mesh_unwrap", "triangle_mesh_point_at", "triangle_mesh_normal_at",
+              # texture coordinates by projection and colours from an image: the out-array (`_OUT`)
+              "triangle_mesh_project_uvs", "triangle_mesh_vertex_colours",
               # the point, edge and face queries: a success flag, the record or the out-array in `_back`
               "face_inner_point", "edge_inner_point", "face_size", "edge_convexity", "edges_convexity",
               "angle_points", "angle_between", "face_minimum_radius", "profile_area_properties",
@@ -5050,7 +5282,7 @@ class _WasmLibrary:
               # a face set's and an edge set's mass: C's success flag, the record (`_back`)
               "faces_mass", "edges_mass",
               # the surface tweens' handles, into the caller's `out` array (`_back`)
-              "nurbs_surface_tween",
+              "nurbs_surface_tween", "nurbs_surface_tween_with",
               # sheet metal and unroll: a success flag, the record or the out-array in `_sheet_back`
               "sheet_rule_default", "sheet_info", "flat_pattern_frame", "flat_pattern_bend", "flat_pattern_fold_bend",
               "gauge_rule", "bend_table_lookup", "flat_pattern_form", "flat_pattern_form_outline", "unrolled_faces", "unrolled_not_developable", "unrolled_cuts", "squished_faces", "squished_exact",
@@ -5130,6 +5362,11 @@ class _WasmLibrary:
               # `_report`/`_operations` check these against `NONE` before indexing, the same
               # precedent `programs_count`/`programs_tool` set
               "report_count": NONE, "operations_count": NONE, "operations_tool": NONE, "operations_param_count": NONE,
+              # feeds and speeds and machining time: C's NaN and NONE, as `_machining_time` checks
+              "cutting_table_rpm": float("nan"), "cutting_table_feed": float("nan"),
+              "machining_time_count": NONE, "machining_time_tool": NONE, "machining_time_figure_count": NONE,
+              "machining_time_tool_changes": NONE, "machining_time_total": float("nan"),
+              "machining_time_figure_value": float("nan"),
               # the sketch's ids start at 0, so a refused id-returning call must come back
               # as C's `NONE`, not the generic 0; its double readers as C's NaN; its lists
               # as C's null (`None`, what a null `c_void_p` reads as natively)
@@ -5137,6 +5374,7 @@ class _WasmLibrary:
               "sketch_add_bezier": NONE, "sketch_add_conic": NONE, "sketch_add_nurbs": NONE, "sketch_kind": NONE,
               "sketch_add_ellipse": NONE, "sketch_add_elliptical_arc": NONE, "sketch_add_fitted_spline": NONE,
               "sketch_add_text": NONE,
+              "sketch_add_region_hatch": NONE, "sketch_add_boundary_hatch": NONE,
               "sketch_reference_face": NONE, "sketch_add_parabola": NONE, "sketch_add_text_box": NONE,
               "sketch_add_text_path": NONE, "sketch_add_image": NONE, "sketch_define_block": NONE,
               "sketch_block_instance_count": NONE,
@@ -5163,6 +5401,15 @@ class _WasmLibrary:
               "find_face": -2, "thread_size_find": -1, "thread_size_at": None, "thread_size_size": None, "find_edge": -2, "find_vertex": -2, "attribute": None, "face_attribute": None,
               # tolerances: C's NaN for a refusal, never the generic 0 (0 is an effective tolerance)
               "effective_tolerance": float("nan"), "vertex_tolerance": float("nan"),
+              # an edge's tolerance and a face dimension: C's NaN for a refusal (0 is a tolerance, and
+              # `face_dimension` raises only on NaN)
+              "edge_tolerance": float("nan"), "solid_face_dimension": float("nan"),
+              # a report item's figures and an operation's parameter: C's NaN; a document's rollback
+              # mark and an assembly's expansion: C's -1 (0 is a commit and a count); a part
+              # evaluation's counts: C's NONE
+              "report_size": float("nan"), "report_top": float("nan"), "report_bottom": float("nan"),
+              "operations_param_value": float("nan"), "document_rollback": -1, "assembly_expand": -1,
+              "part_evaluation_body_count": NONE, "part_evaluation_solid_count": NONE,
               # closest point from a point: C's int32 -1 for a refusal (0 is "beyond max_distance")
               "closest_point": -1, "projector_closest_point": -1, "face_closest_point": -1,
               "edge_closest_point": -1, "nurbs_curve_closest_point": -1, "composite_curve_closest_point": -1,
@@ -5225,7 +5472,7 @@ class _WasmLibrary:
               **{short: None for short in _LISTS}, **{short: None for short in _DLISTS}}
     # results that C writes into an out-array of doubles at this position, and the
     # wasm returns as a typed array (`bounds` fills two, `edge` a record: see `_back`)
-    _OUT = {"edge_beziers": 2, "profile_bounds": 1, "isocurve_beziers": 3, "profile_beziers": 2, "profile_bezier_segments": 1, "slant_of_plane": 3, "face_frame": 2, "face_ref": 2, "frame_midplane": 2, "frame_through": 3,
+    _OUT = {"edge_beziers": 2, "profile_bounds": 1, "isocurve_beziers": 3, "profile_beziers": 2, "profile_bezier_segments": 1, "slant_of_plane": 3, "face_frame": 2, "hatch_frame": 1, "face_ref": 2, "frame_midplane": 2, "frame_through": 3,
             # face geometry, entity distance and the reference geometry: a success flag, the
             # numbers in the out-array
             "face_geometry": 2, "entity_distance": 7, "frame_at_angle": 4, "frame_tangent": 3, "frame_through_edges": 3, "frame_normal_to_edge": 3, "axis_of_face": 2, "axis_of_edge": 2, "axis_of_planes": 2, "axis_normal": 3, "point_edge_edge": 4, "point_edge_plane": 3, "point_three_planes": 3, "point_centre": 2,
@@ -5241,6 +5488,8 @@ class _WasmLibrary:
             "triangle_mesh_positions": 1, "triangle_mesh_indices": 1, "triangle_mesh_check": 1,
             # the mesh toolbox's evaluations: the point or normal
             "triangle_mesh_point_at": 3, "triangle_mesh_normal_at": 3,
+            # texture coordinates by projection (six a triangle) and colours from an image (four a vertex)
+            "triangle_mesh_project_uvs": 6, "triangle_mesh_vertex_colours": 8,
             # kernel animation tracks: their one out-array
             "profile_deviation": 3, "nurbs_curve_deviation": 3, "solid_point_inside": 2,
             "animation_track_pivot": 2, "animation_track_value_at": 3, "animation_values_at": 2, "animation_placement_at": 3,
@@ -5296,6 +5545,11 @@ class _WasmLibrary:
     # count (a typed array knows its length), the progress `user` pointer, and
     # the out-arguments above
     _DROP = {
+             # a drawing file's bytes: one `Uint8Array`, which knows its length
+             "drawing_file_read": (1,),
+             # hatches as values: a `.3dm` file's count, the boundary curves' count, the outs
+             "hatch_count_3dm": (1,), "hatch_read_3dm": (1,), "sketch_add_boundary_hatch": (2,),
+             "hatch_area_properties": (2,), "hatch_frame": (1,),
              # surface continuity: the reports and outs the exports return (`_back`), the counts
              # (a typed array knows its length); the three hand-shaped calls count the tuple
              # `call` rewrites them into
@@ -5332,7 +5586,7 @@ class _WasmLibrary:
              "structure_member_info": (2,), "structure_member_tag": (2,), "structure_corner": (2,), "structure_corner_members": (2,),
              "nest": (1,), "nest_placement": (2,), "nest_unplaced": (2,),
              "profile_polygon": (1,), "path_nurbs_to": (2, 5), "join": (4,), "document_evaluate_with": (3,), "merge": (4,), "cut": (4,), "common": (4,),
-             "split_sheet": (4,), "trim": (5,), "drop_faces": (2,), "solid_split_faces": (3,), "solid_unstitch": (2,), "solid_replace_faces": (2,), "solid_ruled_from_edges": (2,), "nurbs_surface_tween": (3,), "profile_round": (3,), "profile_spline": (1,), "profile_chain": (1,), "profile_from_loops": (1,), "profile_piece_count": (2,), "profile_piece": (2,), "profile_trim_count": (2,), "profile_trim_chain": (2,), "loft_through": (2,), "loft_through_open": (2,), "fillet": (2, 6), "chamfer": (2,), "shell": (3, 6), "shell_varied": (3, 6, 9), "thicken": (4,), "push_pull": (5,), "push_pull_faces": (2, 6), "split": (4,), "split_by_plane": (4,), "split_by_profile": (5,), "step": (1,), "step_assembly": (2, 5), "assembly_link": (3,), "assembly_state": (5,), "assembly_sequence": (5,), "assembly_posed": (4,), "assembly_part_placements": (2,), "assembly_posed_placements": (4, 8), "sat_text": (1,), "3dm_bytes": (1, 3), "assembly_3dm_bytes": (2,), "brep_text": (1,), "profile_text": (4,),
+             "split_sheet": (4,), "trim": (5,), "drop_faces": (2,), "solid_split_faces": (3,), "solid_unstitch": (2,), "solid_replace_faces": (2,), "solid_ruled_from_edges": (2,), "nurbs_surface_tween": (3,), "nurbs_surface_tween_with": (7,), "nurbs_surface_lined_up": (3,), "profile_round": (3,), "profile_spline": (1,), "profile_chain": (1,), "profile_from_loops": (1,), "profile_piece_count": (2,), "profile_piece": (2,), "profile_trim_count": (2,), "profile_trim_chain": (2,), "loft_through": (2,), "loft_through_open": (2,), "fillet": (2, 6), "chamfer": (2,), "shell": (3, 6), "shell_varied": (3, 6, 9), "thicken": (4,), "push_pull": (5,), "push_pull_faces": (2, 6), "split": (4,), "split_by_plane": (4,), "split_by_profile": (5,), "step": (1,), "step_assembly": (2, 5), "assembly_link": (3,), "assembly_state": (5,), "assembly_sequence": (5,), "assembly_posed": (4,), "assembly_part_placements": (2,), "assembly_posed_placements": (4, 8), "sat_text": (1,), "3dm_bytes": (1, 3), "assembly_3dm_bytes": (2,), "brep_text": (1,), "profile_text": (4,),
              "slant_of_plane": (3,), "face_frame": (2,), "face_ref": (2,), "bounds": (2, 3), "bounds64": (2, 3), "box": (1, 2), "job_stock": (1, 2), "edge": (2,), "colour": (2,), "profile_colour": (1,), "edges_coloured": (2,), "edge_colour": (2,), "parse_colour": (1,), "manifold": (1,), "edge_beziers": (2,), "isocurve_beziers": (3,), "mesh_file": (1, 6), "triangle_mesh_file": (3,), "bim_sheet_pdf": (2,), "bim_sheets_pdf": (2,), "hit": (2,), "edge_curve": (2,), "report_at": (2,),
              "intersect": (4,), "self_intersect": (3,), "check": (5,), "check_finding": (2,), "intersection_chain": (2,), "intersection_curve": (2,), "intersection_overlap": (2,), "svg_text": (1,), "drawing_svg_text": (1, 3),
              # the count out-param: the export returns the curves' own array (see `_back`)
@@ -5389,8 +5643,9 @@ class _WasmLibrary:
              "minimal_box": (2,), "flip_faces": (2,),
              # the face edits: the face counts (a typed array knows its length), the transforms'
              # count, and `detect_features`' three out-arrays, which the export returns instead
-             "solid_delete_faces": (2,), "solid_move_faces": (2,), "solid_offset_faces": (2,), "solid_resize_faces": (2,),
+             "solid_delete_faces": (2,), "solid_move_faces": (2,), "solid_scale_faces": (2,), "solid_move_face_poles": (9,), "solid_relate_faces": (2,), "solid_drive_dimension": (3, 5), "solid_offset_faces": (2,), "solid_resize_faces": (2,),
              "solid_pattern_faces": (2, 4), "solid_detect_features": (3, 4, 5), "chamfer_two_distances": (2,), "chamfer_angle": (2,),
+             "chamfer_varying": (2,), "chamfer_law": (2, 5), "chamfer_offset": (2,), "chamfer_vertex": (3,),
              # wrap, emboss, indent and the advanced hole: the profile and element counts, and the
              # reports the exports return after the handle (`_HANDLE_OUTS`); the thread record's
              # form, which the export returns (`_back`)
@@ -5437,6 +5692,8 @@ class _WasmLibrary:
              # out-arrays), a lowered curve's deviation: the exports return them instead
              "units_convert": (3,), "units_evaluate": (2,), "units_parse_value": (1,), "nurbs_curve_recognize": (2,),
              "triangle_mesh_sample_points": (3,), "nurbs_curve_reduce_degree": (3,),
+             # an end condition's value count (a typed array knows its length)
+             "nurbs_curve_set_end_condition": (3,),
              "triangle_mesh_closest_point": (3,),
              "triangle_mesh_curve_closest_points": (3,),
              # mesh repair: the arrays' and the check's out-array (`_OUT`), repair's report and
@@ -5450,6 +5707,10 @@ class _WasmLibrary:
              "triangle_mesh_from_polylines": (2,), "triangle_mesh_split": (2, 3),
              "triangle_mesh_collapse_short_edges": (2,), "triangle_mesh_heal_naked_edges": (2,),
              "triangle_mesh_point_at": (3,), "triangle_mesh_normal_at": (3,), "triangle_mesh_unwrap": (2, 3, 4),
+             # texture colours: the counts (a typed array knows its length), the out-arrays the
+             # exports return instead (`_OUT`) and the coloured file's length (`_back`)
+             "triangle_mesh_project_uvs": (6,), "triangle_mesh_vertex_colours": (2, 4, 8),
+             "triangle_mesh_coloured_file": (2, 5),
              # closest points against a NURBS surface: the constructor's two knot counts (a typed
              # array knows its length), the readers' out-arrays and the queries' out-params, which
              # the exports return instead (null beyond the limit: `_back`)
@@ -5504,6 +5765,9 @@ class _WasmLibrary:
              "nurbs_surface_from_equation": (16,), "nurbs_surface_from_height": (9,), "solid_from_equation": (17,), "solid_from_height": (10,),
              "triangle_mesh_from_implicit": (5,), "solid_from_implicit": (6,), "triangle_mesh_lattice_infill": (7,), "solid_lattice_infill": (8,),
              "nurbs_curve_projected_to_face": (5,), "nurbs_curve_pulled_to_face": (4,), "nurbs_curve_joined": (1,),
+             # curve ends: the counts (a typed array knows its length) and the out-arrays the exports return after the handle
+             "nurbs_curve_split": (2,), "nurbs_curve_extended_kind": (6,), "nurbs_curve_extended_to": (5, 7, 10, 13, 14),
+             "nurbs_curve_trimmed_by": (2, 4, 7, 10, 12), "nurbs_curve_extended_on_face": (8, 9),
              "nurbs_curve_pulled_back": (4,), "nurbs_curve_pushed_up": (4,), "nurbs_curve_fitted_to_face": (5, 7), "nurbs_curve_through_on_face": (3, 6),
              "nurbs_curve_through_uv_on_face": (3, 6), "nurbs_curve_short_path_on_face": (5,),
              "nurbs_curve_tween": (7,), "nurbs_curve_control_points": (1,), "nurbs_curve_weights": (1,),
@@ -5543,8 +5807,8 @@ class _WasmLibrary:
              # edge count (a typed array knows its length), and the error, rails and report C
              # writes through an out-argument, which the exports return after the solid (`_back`)
              "loft_curves": (1,), "sweep_rail": (2, 6), "sweep_two_rails": (3, 5), "sweep_along": (2, 6), "pipe_along": (5,), "loft_along": (1, 3, 7), "varsweep": (3, 6), "edge_surface": (1, 3),
-             "network_surface": (1, 3, 5), "continuity": (7,), "fillet_surfaces": (9, 10, 11), "fillet_varying": (2,),
-             "fillet_law": (2, 5), "fillet_chord": (2,), "fillet_shaped": (2,), "fillet_asymmetric": (2,), "fillet_rule": (2, 4),
+             "network_surface": (1, 3, 5), "continuity": (7,), "fillet_surfaces": (9, 10, 11), "face_blend": (2, 6, 10, 14, 15, 16), "hold_line_blend": (2, 7, 10, 11, 12), "styled_blend": (2, 6, 11), "fillet_varying": (2,),
+             "fillet_law": (2, 5), "fillet_chord": (2,), "fillet_shaped": (2,), "fillet_setback": (2,), "fillet_partial": (2,), "fillet_run_out": (2,), "fillet_elliptical": (2,), "fillet_law_expr": (2,), "fillet_asymmetric": (2,), "fillet_rule": (2, 4),
              "join_sheets": (1, 3), "fill_cells": (1, 3), "glue": (1,), "compound": (1,), "compsolid": (1,), "curves_boolean": (2,), "flange": (2, 6), "extrude_to": (2, 7), "recess": (7,), "mirror_join": (4,),
              # holes, ribs and webs, patterns: every count (a typed array knows its length), the
              # reports and bottoms C writes, which the exports return after the solid, and the
@@ -5561,7 +5825,7 @@ class _WasmLibrary:
              "nurbs_curve_offset_on_sheet": (4,), "panel_gap": (5,), "mutual_trim": (7,), "imprint_bodies": (3,),
              # the fill pattern's counts, the hole series' count and three outs, the point cloud's
              # and the edge deviations' `out` (the exports return them instead, see `_back`)
-             "fill_pattern": (10,), "hole_series": (1, 14, 15, 16), "solid_point_cloud": (5,), "solid_edge_deviations": (1,),
+             "fill_pattern": (10,), "hole_series": (1, 14, 15, 16), "hole_series_threaded": (1, 17, 18, 19, 20), "assembly_hole_series": (16, 17), "solid_point_cloud": (5,), "solid_edge_deviations": (1,),
              # the B-rep builder: each loop count and curve or sheet count (a typed array knows its length)
              "face_from_surface": (4,), "face_from_nurbs": (3,), "face_from_face": (4,), "wire_from": (1,), "solid_from_faces": (1,),
              # a holder's typed attribute: the type and the numbers C writes through two outs, which the
@@ -5575,7 +5839,7 @@ class _WasmLibrary:
              "nurbs_curve_deviation": (3,), "solid_point_inside": (2,), "triangle_mesh_contains": (3,), "nurbs_surface_intersect": (4,),
              # the offsets: each `error_out`, which the exports return after the curve or surface
              "nurbs_curve_offset": (4,), "nurbs_curve_offset_normal_to_sheet": (4,), "nurbs_curve_offset_tangent_to_sheet": (4,),
-             "nurbs_surface_offset": (3,),
+             "nurbs_surface_offset": (3,), "nurbs_surface_reduce_degree": (4,),
              # the spun profile: the solids' count, and the deviation and fitted count, which the
              # export returns after the list
              "spun_profile": (1, 5, 6),
@@ -5620,16 +5884,19 @@ class _WasmLibrary:
                        "nurbs_curve_points_at_normalized_lengths": (1, 2, 1)}
     # `[handle, out..., out...]`: the out-arguments (index, numbers; None for the rest) the
     # export returns after the handle, written back where C would have written them
-    _HANDLE_OUTS = {"wrap_curve": ((8, 5),), "wrap_profiles": ((9, 5),), "scribe": ((9, 5),), "emboss": ((11, 6),),
+    _HANDLE_OUTS = {"nurbs_curve_extended_kind": ((6, 5),), "nurbs_curve_extended_to": ((13, 7), (14, 5)),
+                    "nurbs_curve_extended_on_face": ((8, 5), (9, None)),
+                    "wrap_curve": ((8, 5),), "wrap_profiles": ((9, 5),), "scribe": ((9, 5),), "emboss": ((11, 6),),
                     "emboss_tool": ((11, 5),), "indent": ((6, 5),), "hole_stack": ((13, 2), (14, None))}
 
     # arrays the module pads to one entry for ctypes, cut to `per` times their dropped count:
     # (array, count, per); the element type is kept
-    _CUT = {"points_deviation": ((2, 3, 3),), "flip_faces": ((1, 2, 1),), "hole_stack": ((1, 2, 3), (8, 9, 7), (10, 11, 7)),
+    _CUT = {"points_deviation": ((2, 3, 3),), "nurbs_curve_trimmed_by": ((9, 10, 3), (11, 12, 1)), "nurbs_curve_split": ((1, 2, 1),), "flip_faces": ((1, 2, 1),), "hole_stack": ((1, 2, 3), (8, 9, 7), (10, 11, 7)),
             "hole_stack_tool": ((1, 2, 3), (8, 9, 7), (10, 11, 7)),
             "wrap_profiles": ((2, 3, 1),), "scribe": ((2, 3, 1),), "emboss": ((2, 3, 1),), "emboss_tool": ((2, 3, 1),)}
 
-    _PADDED = {"nurbs_curve_joined": ((0, 1),), "composite_curve_new": ((0, 1),), "nurbs_curve_compatible": ((0, 1),), "loft_curves": ((0, 1),), "sweep_rail": ((1, 2),), "sweep_two_rails": ((2, 3),), "sweep_along": ((1, 2),), "loft_along": ((0, 1), (2, 3)), "varsweep": ((2, 3),),
+    _PADDED = {"nurbs_curve_joined": ((0, 1),), "nurbs_curve_extended_to": ((4, 5), (6, 7), (8, 10)),
+               "nurbs_curve_trimmed_by": ((1, 2), (3, 4), (5, 7)), "composite_curve_new": ((0, 1),), "nurbs_curve_compatible": ((0, 1),), "loft_curves": ((0, 1),), "sweep_rail": ((1, 2),), "sweep_two_rails": ((2, 3),), "sweep_along": ((1, 2),), "loft_along": ((0, 1), (2, 3)), "varsweep": ((2, 3),),
                "edge_surface": ((0, 1),), "network_surface": ((0, 1), (2, 3)), "join_sheets": ((0, 1),), "fill_cells": ((0, 1),), "glue": ((0, 1),), "compound": ((0, 1),), "compsolid": ((0, 1),), "curves_boolean": ((1, 2),),
                "boolean_many": ((0, 1), (2, 3)),
                "web": ((1, 2),), "web_tool": ((1, 2),), "solid_split_faces": ((2, 3),),
@@ -5643,7 +5910,8 @@ class _WasmLibrary:
     _TEXTS = {"tool_shape", "version", "build", "build_date", "face_kind", "license_info", "brep_layout_id", "assembly_name", "solid_name",
               "thread_size_size", "solid_material", "solid_style_location", "solid_style_identification",
               "programs_name", "programs_text", "report_kind", "report_reason", "report_text",
-              "operations_kind", "operations_param_name", "animation_target", "animation_track_target", "morph_kind"}
+              "operations_kind", "operations_param_name", "machining_time_kind", "machining_time_figure_name",
+              "machining_time_sheet", "animation_target", "animation_track_target", "morph_kind"}
 
     def __init__(self):
         import js
@@ -5655,6 +5923,10 @@ class _WasmLibrary:
         # `None` when no call failed; an empty `str` encodes to `b""`, as C's empty
         # `last_error` reads over ctypes (`subd_pick`'s "nothing near": `_nothing_near`)
         return self._error.encode() if self._error is not None else None
+
+    def cadaclysm_blacksmith_last_error_cancelled(self):
+        # no export for it: a cancelled call throws an `Error` whose message starts "cancelled"
+        return self._error is not None and self._error.startswith("cancelled")
 
     def cadaclysm_blacksmith_string_free(self, _text):
         pass
@@ -5695,6 +5967,49 @@ class _WasmLibrary:
     def cadaclysm_blacksmith_polygon_set_free(self, h):
         if h:
             self._js.cadaclysm_blacksmith_polygon_set_free(int(h))
+
+    # -- the expression language: each export throws an `Error` carrying `start` and `end`
+    # where the failure has a place; C writes those (NONE twice where there is none, and on
+    # success) into its `at`, so this does the same. `evaluate` and `names` return the JSON
+    # string itself, as `_owned_text` reads under Pyodide.
+    def _spanned(self, short: str, at, *args):
+        from pyodide.ffi import JsException
+        self._error = None
+        span = (NONE, NONE)
+        try:
+            return getattr(self._js, "cadaclysm_blacksmith_" + short)(*args)
+        except JsException as e:
+            if self._trapped(e):
+                raise
+            self._error = self._message(e)
+            error = getattr(e, "js_error", None)
+            start, end = getattr(error, "start", None), getattr(error, "end", None)
+            if isinstance(start, numbers.Real) and isinstance(end, numbers.Real):
+                span = (int(start), int(end))
+            return None
+        finally:
+            if at is not None:
+                at[0], at[1] = span
+
+    @staticmethod
+    def _optional_text(text):
+        return None if text is None else text.decode("utf-8")
+
+    def cadaclysm_blacksmith_expression_parse(self, text, unit, at):
+        h = self._spanned("expression_parse", at, text.decode("utf-8"), self._optional_text(unit))
+        return 0 if h is None else int(h)
+
+    def cadaclysm_blacksmith_expression_evaluate(self, h, env, at):
+        value = self._spanned("expression_evaluate", at, int(h), self._optional_text(env))
+        return None if value is None else str(value)
+
+    def cadaclysm_blacksmith_expression_names(self, h):
+        value = self._spanned("expression_names", None, int(h))
+        return None if value is None else str(value)
+
+    def cadaclysm_blacksmith_expression_free(self, h):
+        if h:
+            self._js.cadaclysm_blacksmith_expression_free(int(h))
 
     def cadaclysm_blacksmith_polygon_set_lines_free(self, h):
         if h:
@@ -6492,7 +6807,7 @@ class _WasmLibrary:
             if args[5] is not None:
                 args[5][0:3] = values[1:4]
             return values[0]
-        if short in ("mesh_file", "triangle_mesh_file", "bim_sheet_pdf", "bim_sheets_pdf", "sketch_image_rgba"):
+        if short in ("mesh_file", "triangle_mesh_file", "triangle_mesh_coloured_file", "bim_sheet_pdf", "bim_sheets_pdf", "sketch_image_rgba"):
             # the bytes themselves (a `Uint8Array`); the length into the `c_size_t` behind `ctypes.byref`
             data = bytes(result.to_py())
             args[-1]._obj.value = len(data)
@@ -6630,8 +6945,9 @@ class _WasmLibrary:
             return int(v[0])
         if short in ("profile_fit", "profile_equation", "nurbs_curve_fit", "nurbs_curve_reduce_degree", "nurbs_curve_fair", "nurbs_curve_faired", "nurbs_curve_projected_to_face", "nurbs_curve_pulled_to_face",
                      "nurbs_curve_offset_on_sheet", "nurbs_curve_pulled_back", "nurbs_curve_pushed_up", "nurbs_curve_fitted_to_face", "nurbs_curve_through_on_face",
-                     "nurbs_curve_offset", "nurbs_curve_offset_normal_to_sheet", "nurbs_curve_offset_tangent_to_sheet", "nurbs_surface_offset",
+                     "nurbs_curve_offset", "nurbs_curve_offset_normal_to_sheet", "nurbs_curve_offset_tangent_to_sheet", "nurbs_surface_offset", "nurbs_surface_reduce_degree",
                      "solid_middle_path", "nurbs_curve_through_uv_on_face", "nurbs_curve_short_path_on_face", "sweep_rail", "sweep_two_rails", "sweep_along", "pipe_along", "loft_along", "varsweep", "edge_surface", "network_surface", "flange", "extrude_to",
+                     "styled_blend",
                      "surface_faired", "morph_curve", "morph_surface", "morph_solid"):
             # `[curve or sheet, error]`: the error into the `c_double` behind `ctypes.byref`, last
             v = [float(x) for x in result]
@@ -6644,6 +6960,10 @@ class _WasmLibrary:
         if short == "fillet_surfaces":   # `[sheet, rail_a, rail_b, error]`: each behind its `ctypes.byref`
             v = [float(x) for x in result]
             args[9]._obj.value, args[10]._obj.value, args[11]._obj.value = int(v[1]), int(v[2]), v[3]
+            return int(v[0])
+        if short in ("face_blend", "hold_line_blend"):   # `[sheet, rail_a, rail_b, error]`, the last three out-pointers
+            v = [float(x) for x in result]
+            args[-3]._obj.value, args[-2]._obj.value, args[-1]._obj.value = int(v[1]), int(v[2]), v[3]
             return int(v[0])
         if short == "from_mesh":   # `[solid, 14 report numbers]`, the numbers into the `uint32_t[14]`
             v = [int(x) for x in result]
@@ -6694,6 +7014,25 @@ class _WasmLibrary:
             v = [int(x) for x in result]
             args[6][0:len(v)] = v
             return len(v)
+        if short == "hole_series_threaded":   # `4 n`: the handles, roles, entries and thread lengths
+            v = [float(x) for x in result]
+            n = len(v) // 4
+            args[17][0:n] = [int(x) for x in v[:n]]
+            if args[18] is not None:
+                args[18][0:n] = [int(x) for x in v[n:2 * n]]
+            if args[19] is not None:
+                args[19][0:n] = v[2 * n:3 * n]
+            if args[20] is not None:
+                args[20][0:n] = v[3 * n:]
+            return True
+        if short == "assembly_hole_series":   # `2 n`: each part's role and entry
+            v = [float(x) for x in result]
+            n = len(v) // 2
+            if args[16] is not None:
+                args[16][0:n] = [int(x) for x in v[:n]]
+            if args[17] is not None:
+                args[17][0:n] = v[n:]
+            return True
         if short == "hole_series":   # `3 n`: the handles into `out`, the roles and entries into theirs
             v = [float(x) for x in result]
             n = len(v) // 3
@@ -6846,6 +7185,15 @@ class _WasmLibrary:
             handles = [int(v) for v in result]
             args[3][0:len(handles)] = handles
             return True
+        if short == "nurbs_surface_tween_with":   # the tweens' handles, into the caller's `out` array
+            handles = [int(v) for v in result]
+            args[7][0:len(handles)] = handles
+            return True
+        if short == "nurbs_surface_lined_up":   # `[surface, orientation]`: the orientation behind `ctypes.byref`
+            v = [int(x) for x in result]
+            if args[3] is not None:
+                args[3]._obj.value = v[1]
+            return v[0]
         if short == "nurbs_curve_compatible":   # the compatible curves' handles, into the caller's `out` array
             handles = [int(v) for v in result]
             args[2][0:len(handles)] = handles
@@ -7627,9 +7975,18 @@ def _text(raw) -> str:
     return raw.decode("utf-8", "replace") if raw else ""
 
 
+def _refusal(reason: str) -> BuildError:
+    """The error for the library's `reason`: `Cancelled` when the call failed because its
+    cancel token was triggered (`cadaclysm_blacksmith_last_error_cancelled`), else
+    `BuildError`."""
+    if _lib().cadaclysm_blacksmith_last_error_cancelled():
+        return Cancelled(reason)
+    return BuildError(reason)
+
+
 def _fail(what: str) -> NoReturn:
     """Raise the library's own reason, or `what` if it left none."""
-    raise BuildError(_text(_lib().cadaclysm_blacksmith_last_error()) or what)
+    raise _refusal(_text(_lib().cadaclysm_blacksmith_last_error()) or what)
 
 
 def _fail_if_error(what: str) -> None:
@@ -7637,7 +7994,7 @@ def _fail_if_error(what: str) -> None:
     reason when it left one, as `_fail` does; an empty `last_error` is the answer."""
     reason = _text(_lib().cadaclysm_blacksmith_last_error())
     if reason:
-        raise BuildError(reason)
+        raise _refusal(reason)
 
 
 def _fail_tessellation(what: str) -> NoReturn:
@@ -7650,7 +8007,367 @@ def _fail_tessellation(what: str) -> NoReturn:
     prefix = "tessellation:"
     if reason.startswith(prefix):
         reason = what + ":" + reason[len(prefix):]
-    raise BuildError(reason or what)
+    raise _refusal(reason or what)
+
+
+# ---- cancelling, futures and async -------------------------------------------
+
+
+class Cancelled(BuildError):
+    """A call stopped by its `Cancel`, in the library's own words (they start with
+    "cancelled"). A `BuildError`, so what catches those catches this too. Nothing
+    half-built comes back, and the inputs are as they were before the call."""
+
+
+class Cancel:
+    """A cancel token. Hand it to a call as `cancel=`, then `trigger()` it -- from another
+    thread, a timer, or that call's own `progress` callback -- and the call stops at its
+    next checkpoint and raises `Cancelled`:
+
+        with Cancel(timeout=2.0) as stop:
+            part = plate.join(pin, cancel=stop)    # Cancelled after two seconds
+
+    `timeout` (seconds) triggers it by itself once that long has passed since it was made;
+    None or 0 never does. A token stays triggered: one can stop several calls, in turn or
+    at once on several threads, and every later call handed a triggered one fails at once.
+    `trigger()` is safe from any thread, and `close()` (or leaving the `with` block) frees
+    it, safely even while a call on another thread still holds it; a closed token's
+    `trigger()` does nothing.
+
+    Under Pyodide a call runs on the page's one thread, so only something that runs while
+    it does can trigger the token: its `progress` callback, or -- where Pyodide can switch
+    stacks -- a timer or another task, which get their turn at the progress reports (see
+    `run_async`). The wasm kernel has no clock, so a `timeout` there is a deadline this
+    side keeps and checks at each progress report of the call the token is armed on, and
+    before and after it: it takes effect at the next progress report, not between them."""
+
+    def __init__(self, timeout: "float | None" = None) -> None:
+        self._lock = threading.Lock()
+        self._handle = None
+        self._deadline = None   # under Pyodide: the `time.monotonic()` the timeout passes at
+        self._fired = False
+        seconds = float(timeout) if timeout else 0.0
+        if not seconds >= 0.0:
+            raise BuildError(f"Cancel: timeout must be a number of seconds, 0 or more, not {timeout!r}")
+        lib = _lib()
+        if _WASM:   # no clock in the wasm: the deadline is kept here (`_expire`)
+            if seconds > 0.0 and not seconds < 18446744073709551616.0:
+                raise BuildError(f"cancel_new: timeout {seconds} is out of range")
+            self._handle = _checked(lib.cadaclysm_blacksmith_cancel_new(0.0), "cancel_new")
+            if seconds > 0.0:
+                self._deadline = time.monotonic() + seconds
+        else:
+            self._handle = _checked(lib.cadaclysm_blacksmith_cancel_new(seconds), "cancel_new")
+
+    def _expire(self) -> bool:
+        """Under Pyodide: triggers the token once its deadline has passed; whether it has."""
+        deadline = self._deadline
+        if deadline is None or time.monotonic() < deadline:
+            return False
+        self.trigger()
+        return True
+
+    def trigger(self) -> None:
+        """Stops every call this token is armed on at its next checkpoint, and every later
+        call handed it. Lasting and idempotent; safe from any thread."""
+        with self._lock:
+            self._fired = True
+            if self._handle:
+                _lib().cadaclysm_blacksmith_cancel_trigger(self._handle)
+
+    @property
+    def triggered(self) -> bool:
+        """Whether `trigger()` was called or the `timeout` has passed."""
+        self._expire()
+        with self._lock:
+            if self._handle:
+                return bool(_lib().cadaclysm_blacksmith_cancel_triggered(self._handle))
+            return self._fired
+
+    def close(self) -> None:
+        """Frees the token; safe while a call still holds it (that call keeps its own
+        reference). Calling it again does nothing."""
+        with self._lock:
+            h, self._handle = getattr(self, "_handle", None), None
+            if h:
+                self._fired = self._fired or bool(_library.cadaclysm_blacksmith_cancel_triggered(h))
+                _library.cadaclysm_blacksmith_cancel_free(h)
+
+    def _h(self):
+        if not self._handle:
+            raise BuildError("cancel: closed")
+        return self._handle
+
+    def __enter__(self) -> "Cancel":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        if getattr(self, "_lock", None) is not None and _library is not None:
+            self.close()
+
+    def __repr__(self) -> str:
+        if not self._handle:
+            return "Cancel(closed)"
+        return f"Cancel(triggered={self.triggered})"
+
+
+# The token armed on each thread (the C side keeps its own slot per thread; this is the
+# Python view of it, so a nested `_armed` can put the outer one back).
+_arming = threading.local()
+
+
+@contextlib.contextmanager
+def _armed(cancel: "Cancel | None"):
+    """Arms `cancel` on this thread for the calls inside, then puts back what was armed
+    before (nothing: disarms). None leaves things as they are, so a call with no `cancel=`
+    inside `submit` or an `_async` twin runs under that one's token. A `BuildError` out of
+    the block once the token is triggered is a cancellation however the call reported it,
+    so it comes out as `Cancelled`.
+
+    Under Pyodide a `timeout`'s deadline (`Cancel._expire`) is checked here before the block
+    and after it -- one passed by the time the block returns fails it as `Cancelled`, the
+    sticky rule -- and at each progress report in between (`_wasm_checkpoint`)."""
+    if cancel is None:
+        yield
+        return
+    if not isinstance(cancel, Cancel):
+        raise TypeError(f"cancel must be a Cancel, not {type(cancel).__name__}")
+    lib = _lib()
+    previous = getattr(_arming, "token", None)
+    cancel._expire()
+    lib.cadaclysm_blacksmith_cancel_arm(cancel._h())
+    _arming.token = cancel
+    try:
+        yield
+        if cancel._expire():   # passed after the last checkpoint: fails the call all the same
+            raise Cancelled("cancelled")
+    except Cancelled:
+        raise
+    except BuildError as e:
+        if not cancel.triggered:
+            raise
+        text = str(e)
+        raise Cancelled(text if text.startswith("cancelled") else f"cancelled: {text}") from e
+    finally:
+        _arming.token = previous
+        if previous is not None and previous._handle:
+            lib.cadaclysm_blacksmith_cancel_arm(previous._handle)
+        else:
+            lib.cadaclysm_blacksmith_cancel_disarm()
+
+
+def _cancellable(method):
+    """A method taking `cancel=`: the token armed on this thread for the whole call."""
+    @functools.wraps(method)
+    def call(*args, **kw):
+        with _armed(kw.get("cancel")):
+            return method(*args, **kw)
+    call._cancellable = True
+    return call
+
+
+def _wasm_checkpoint(callback):
+    """Under Pyodide with a token armed: `callback` (or nothing) as a progress callback that
+    also yields to the event loop, at most every 10 ms, where Pyodide can switch stacks
+    (`pyodide.ffi.can_run_sync`) -- so a JS timer or another task can trigger the token,
+    and the kernel sees it at its next checkpoint -- and, for a token with a `timeout`, checks
+    its deadline (`Cancel._expire`), the wasm kernel having no clock. Anything else:
+    `callback` as it is."""
+    token = getattr(_arming, "token", None) if _WASM else None
+    if token is None:
+        return callback
+    try:
+        from pyodide.ffi import can_run_sync, run_sync
+    except ImportError:   # an older Pyodide: no stack switching, so no yielding
+        can_run_sync = run_sync = None
+        if token._deadline is None:
+            return callback
+    last = [time.monotonic()]
+
+    def checkpoint(*report):
+        if callback is not None:
+            callback(*report)
+        if run_sync is not None:
+            now = time.monotonic()
+            if now - last[0] >= 0.01 and can_run_sync():
+                import asyncio
+                run_sync(asyncio.sleep(0))
+                last[0] = time.monotonic()
+        token._expire()
+    return checkpoint
+
+
+class _KernelFuture(concurrent.futures.Future):
+    """`submit`'s future: `cancel()` on a running call triggers its token and returns True;
+    the future ends `cancelled()` once the call has returned on its thread."""
+
+    def __init__(self, token: Cancel) -> None:
+        super().__init__()
+        self._token = token
+        self._stop = False       # cancel() reached the running call
+        self._settling = False   # the call has returned: too late to cancel
+
+    def cancel(self) -> bool:
+        with self._condition:
+            if self._state == _futures_base.RUNNING and not self._settling:
+                self._stop = True
+                self._token.trigger()
+                return True
+        return super().cancel()
+
+    def _settle(self, result=None, error=None) -> None:
+        with self._condition:
+            self._settling = True
+            stop = self._stop
+        if not stop:
+            if error is not None:
+                self.set_exception(error)
+            else:
+                self.set_result(result)
+            return
+        with self._condition:   # as `Future.cancel` then `set_running_or_notify_cancel` do
+            self._state = _futures_base.CANCELLED_AND_NOTIFIED
+            for waiter in self._waiters:
+                waiter.add_cancelled(self)
+            self._condition.notify_all()
+        self._invoke_callbacks()
+
+
+_executor_lock = threading.Lock()
+_kernel_executor = None
+
+
+def _executor() -> "concurrent.futures.ThreadPoolExecutor":
+    global _kernel_executor
+    with _executor_lock:
+        if _kernel_executor is None:
+            _kernel_executor = concurrent.futures.ThreadPoolExecutor(
+                max_workers=max(2, min(8, os.cpu_count() or 2)), thread_name_prefix="cadaclysm-kernel")
+        return _kernel_executor
+
+
+def submit(fn: "Callable[..., Any]", *args: "Any", **kw: "Any") -> "concurrent.futures.Future":
+    """`fn(*args, **kw)` on the module's kernel thread pool, as a `concurrent.futures.Future`:
+
+        future = submit(plate.join, pin)
+        ...
+        future.cancel()     # stops the join, running or not
+
+    Each call runs with a `Cancel` of its own armed, so every kernel call it makes is
+    cancellable, those without a `cancel=` of their own included. `future.cancel()` on a
+    call still waiting cancels it as usual; on a running one it triggers the token and
+    returns True, and the future ends `cancelled()` (`result()` raising
+    `concurrent.futures.CancelledError`) once the call has returned on its thread -- so
+    `result()` and `concurrent.futures.wait` never return before the thread is done.
+    Under Pyodide there are no threads: the call runs here, before `submit` returns."""
+    token = Cancel()
+    future = _KernelFuture(token)
+
+    def work() -> None:
+        try:
+            if not future.set_running_or_notify_cancel():
+                return
+            try:
+                with _armed(token):
+                    result = fn(*args, **kw)
+            except BaseException as e:   # as `ThreadPoolExecutor`'s own work item
+                future._settle(error=e)
+            else:
+                future._settle(result=result)
+        finally:
+            token.close()
+
+    if _WASM:
+        work()
+    else:
+        _executor().submit(work)
+    return future
+
+
+def _run_armed(token: Cancel, fn, args, kw):
+    with _armed(token):
+        return fn(*args, **kw)
+
+
+async def _run_async(token: "Cancel | None", fn, args, kw):
+    own = token is None
+    if own:
+        token = Cancel()
+    try:
+        if _WASM:   # no threads: in place, the progress reports yielding (`_wasm_checkpoint`)
+            return _run_armed(token, fn, args, kw)
+        import asyncio
+        if hasattr(asyncio, "to_thread"):
+            work = asyncio.ensure_future(asyncio.to_thread(_run_armed, token, fn, args, kw))
+        else:   # Python 3.8
+            work = asyncio.get_running_loop().run_in_executor(None, _run_armed, token, fn, args, kw)
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError as stop:
+            # Stop the call, and wait -- whatever else cancels this task meanwhile -- until
+            # its thread is done, so `await` never returns with the kernel still running.
+            token.trigger()
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            if not work.cancelled():
+                work.exception()   # retrieved: asyncio would log it as never retrieved
+            raise stop
+    finally:
+        if own:
+            token.close()
+
+
+async def run_async(fn: "Callable[..., Any]", *args: "Any", **kw: "Any") -> "Any":
+    """`fn(*args, **kw)` awaited: run on a thread (`asyncio.to_thread`) with a fresh
+    `Cancel` armed, so every kernel call it makes is cancellable. When the awaiting task is
+    cancelled -- `task.cancel()`, `asyncio.timeout`, a failing sibling in a `TaskGroup` --
+    the token is triggered and the task waits for the thread to finish before it re-raises
+    `CancelledError`: once `await` is over, the kernel is no longer running.
+
+        async with asyncio.timeout(5):
+            part = await run_async(plate.join, pin)
+
+    The heavy calls have this built in as `_async` twins (`Solid.join_async`,
+    `Solid.fillet_async`, `Solid.mesh_async`, `Document.evaluate_async`, ...), which take
+    the call's own arguments and, as `cancel=`, a token of the caller's own to use instead
+    of a fresh one. Under Pyodide there are no threads: the call runs in place, and its
+    progress reports yield to the event loop every 10 ms or so where Pyodide can switch
+    stacks, which is when a timer or another task can trigger the token."""
+    return await _run_async(None, fn, args, kw)
+
+
+def _async_twin(name: str, attribute: bool):
+    async def twin(self, *args, **kw):
+        token = kw.pop("cancel", None)
+        if attribute:
+            return await _run_async(token, getattr, (self, name), {})
+        return await _run_async(token, getattr(self, name), args, kw)
+    twin.__name__ = twin.__qualname__ = name + "_async"
+    twin.__doc__ = (f"`{name}` awaited, on a thread with a cancel token of its own (`run_async`): "
+                    f"cancelling the awaiting task stops it, and `await` ends once the thread is done.")
+    return twin
+
+
+def _async_twins(cls, extra: "Iterable[str]" = (), prefixes: "tuple[str, ...]" = ()) -> None:
+    """Gives `cls` an `<name>_async` twin of each method taking `cancel=`, each name in
+    `extra`, and each public method or property whose name starts with one of `prefixes`."""
+    for name, member in list(vars(cls).items()):
+        if name.startswith("_") or name.endswith("_async") or hasattr(cls, name + "_async"):
+            continue
+        if isinstance(member, (staticmethod, classmethod)):
+            continue
+        attribute = isinstance(member, property)
+        if (getattr(member, "_cancellable", False) or name in extra
+                or ((callable(member) or attribute) and name.startswith(prefixes))):
+            setattr(cls, name + "_async", _async_twin(name, attribute))
 
 
 # A NUL truncates silently going through ctypes (a native call never sees what
@@ -7945,6 +8662,51 @@ def _operations(handle, what: str) -> "list[Operation]":
         lib.cadaclysm_blacksmith_operations_free(handle)
 
 
+def _machining_time(handle, what: str) -> "MachiningTime":
+    """The estimate the library handed back (null: raise), read eagerly into a
+    `MachiningTime`, and freed: no handle from this call outlives it."""
+    if not handle:
+        _fail(what)
+    lib = _lib()
+    try:
+        n = lib.cadaclysm_blacksmith_machining_time_count(handle)
+        if n == NONE:
+            _fail("machining_time_count")
+        ops = []
+        for i in range(n):
+            kind = lib.cadaclysm_blacksmith_machining_time_kind(handle, i)
+            tool = lib.cadaclysm_blacksmith_machining_time_tool(handle, i)
+            count = lib.cadaclysm_blacksmith_machining_time_figure_count(handle, i)
+            if not kind or tool == NONE or count == NONE:
+                _fail("machining_time")
+            figures = {}
+            for k in range(count):
+                name = lib.cadaclysm_blacksmith_machining_time_figure_name(handle, i, k)
+                if not name:
+                    _fail("machining_time_figure_name")
+                figures[name.decode("utf-8")] = float(lib.cadaclysm_blacksmith_machining_time_figure_value(handle, i, k))
+            ops.append(OperationTime(kind.decode("utf-8"), int(tool), figures))
+        total = float(lib.cadaclysm_blacksmith_machining_time_total(handle))
+        changes = lib.cadaclysm_blacksmith_machining_time_tool_changes(handle)
+        sheet = lib.cadaclysm_blacksmith_machining_time_sheet(handle)
+        if math.isnan(total) or changes == NONE or not sheet:
+            _fail("machining_time")
+        return MachiningTime(ops, total, int(changes), sheet.decode("utf-8"))
+    finally:
+        lib.cadaclysm_blacksmith_machining_time_free(handle)
+
+
+def _limit(x) -> float:
+    """An optional machine limit as the C ABI spells "none": NaN."""
+    return float("nan") if x is None else float(x)
+
+
+def _material(s: str) -> bytes:
+    s = str(s)
+    _reject_nul(s)
+    return s.encode("utf-8")
+
+
 def _doubles(values, count: int, what: str):
     values = [float(v) for v in values]
     if len(values) != count:
@@ -8010,6 +8772,21 @@ def _from_brep(node, what: str, missing_ok=False, pmi=(), views=(), matrix=None,
     pairs = _file_part_pairs(node)
     if pairs:
         solid = Solid(_lib().cadaclysm_blacksmith_solid_with_file_properties(solid._h(), json.dumps(pairs).encode("utf-8")))
+    return solid
+
+
+def _with_node_look(solid: "Solid", node) -> "Solid":
+    """`solid` named `node.name` and coloured `node.colour` (its rgb), each where the
+    file gives one: what `Solid.from_node` carries from the node beside its brep."""
+    name, colour = node.name, node.colour
+    if name:
+        named = solid.named(name)
+        solid.close()
+        solid = named
+    if colour is not None:
+        coloured = solid.coloured(tuple(float(v) for v in colour[:3]))
+        solid.close()
+        solid = coloured
     return solid
 
 
@@ -8121,6 +8898,25 @@ def license_notice_count() -> int:
     return int(_lib().cadaclysm_blacksmith_license_notice_count())
 
 
+def set_thread_count(count: "int | None" = None) -> None:
+    """Set how many threads the kernel may work on, for the whole process: ``None`` or 0 for
+    every core the machine offers (the default), 1 to keep every call on the calling thread
+    (no thread is started), ``n`` for at most ``n`` at once. Safe at any time from any
+    thread: a call already running keeps the count it started with. The answers are the same
+    on any count. In Pyodide, which has no threads, the call is accepted and every call runs
+    on one. Raises `ValueError` for a negative count."""
+    n = 0 if count is None else int(count)
+    if n < 0 or n > 0xFFFFFFFF:
+        raise ValueError(f"set_thread_count: {count} is not a thread count (0 or more)")
+    _lib().cadaclysm_blacksmith_set_thread_count(n)
+
+
+def thread_count() -> int:
+    """How many threads the kernel may work on now: the count `set_thread_count` set, or every
+    core the machine offers where it set none. Always 1 in Pyodide."""
+    return int(_lib().cadaclysm_blacksmith_thread_count())
+
+
 def set_option(name: str, value: float) -> None:
     """Set a kernel option, by its name, for the whole process from the next call on.
 
@@ -8128,7 +8924,7 @@ def set_option(name: str, value: float) -> None:
     ``"boolean.finest_tolerance"``, ``"profile_boolean.point_budget"``,
     ``"measure.default_accuracy"``, ``"tolerance.relative"``, ``"tolerance.angular"``,
     ``"step.validation_properties"``, ``"step.validation_accuracy"``,
-    ``"intersect.free_form_exact"``, ``"boolean.free_form_exact"`` and ``"boolean.fuzzy_value"`` (the module's
+    ``"intersect.free_form_exact"``, ``"boolean.free_form_exact"``, ``"boolean.fuzzy_value"`` and ``"document.nested_budget"`` (the module's
     tolerances section says what the tolerance pair does; the STEP pair is described at
     `Solid.step`). Raises `BuildError` -- and changes nothing -- for
     a name that is not an option or a value it does not take, saying which and what
@@ -8158,7 +8954,12 @@ def set_option(name: str, value: float) -> None:
     ``boolean.fuzzy_value`` (a length, default 0, off) is OpenCascade's fuzzy value: join, cut,
     common, split and `Solid.intersect` work at the larger of their tolerance and it, so the two
     solids' faces, edges and vertices within it are taken as one -- two boxes a hair apart fuse
-    into one solid."""
+    into one solid.
+
+    ``document.nested_budget`` (a whole number of evaluations, default 100000, or infinity for no limit)
+    caps the nested evaluations one evaluation of a blacksmith document runs: component
+    instances, derives and jig instances at any depth. Past it the instance that would run
+    one more fails in words, naming the instances it sits in, and the document stays open."""
     if not _lib().cadaclysm_blacksmith_option_set(str(name).encode("utf-8"), float(value)):
         _fail(f"option {name!r} refused")
 
@@ -8705,6 +9506,18 @@ class Profile:
     def slot(centre: Point2, length: float, r: float) -> "Profile":
         cx, cy = centre
         return Profile(_lib().cadaclysm_blacksmith_profile_slot(cx, cy, length, r))
+
+    @staticmethod
+    def coil_section(kind: str, size: float, diameter: float, placement: str = "on") -> "Profile":
+        """Fusion's coil section, drawn as :meth:`Solid.coil` reads a profile -- x the distance
+        from the axis, y along it, centred on y 0: `kind` ``"circle"`` (`size` its diameter),
+        ``"square"``, ``"triangle_out"`` or ``"triangle_in"`` (`size` the side; an equilateral
+        triangle pointing away from or at the axis), placed ``"inside"``, ``"on"`` or
+        ``"outside"`` the coil's `diameter`. Raises `ValueError` for another kind or placement,
+        `BuildError` for a size or diameter not positive and a section reaching the axis."""
+        k = _choice(_COIL_SECTIONS, kind, "profile_coil_section", "kind")
+        at = _choice(_COIL_PLACEMENTS, placement, "profile_coil_section", "placement")
+        return Profile(_lib().cadaclysm_blacksmith_profile_coil_section(k, float(size), float(diameter), at))
 
     @staticmethod
     def polygon(points: Iterable[Point2]) -> "Profile":
@@ -9435,11 +10248,19 @@ class Profile:
         `accuracy` (relative, in (0, 1)) None is 1e-9."""
         out = _AreaProperties()
         _ok(_lib().cadaclysm_blacksmith_profile_area_properties(self._handle, _tolerance(accuracy), ctypes.byref(out)), "profile_area_properties")
-        axes = out.principal_axes
-        return AreaProperties(float(out.area), float(out.area_error), float(out.perimeter), (float(out.centroid[0]), float(out.centroid[1])),
-                              float(out.centroid_error), (float(out.second_moments[0]), float(out.second_moments[1]), float(out.second_moments[2])),
-                              float(out.moments_error), (float(out.principal_moments[0]), float(out.principal_moments[1])),
-                              ((float(axes[0]), float(axes[1])), (float(axes[2]), float(axes[3]))), bool(out.accuracy_met))
+        return _area_properties(out)
+
+    def hatch(self, pattern: str = "ANSI31", angle: float = 0.0, scale: float = 1.0, pat: "str | None" = None,
+              frame: "FrameLike | None" = None) -> "Hatch":
+        """This profile hatched as a value (Rhino's `Hatch.Create`): `pattern` a built-in
+        (``"SOLID"``, ``"ANSI31"``, ``"ANSI37"``, ``"ANSI32"`` / ``"STEEL"``, any case) or, with
+        `pat` (``.pat`` text), the pattern of that name in it, turned `angle` radians and its
+        spacing times `scale`, on `frame` (None: the world's XY). Raises `BuildError`
+        (`hatch_new: ...`) for a pattern not found, `.pat` text that does not read, or a scale not
+        positive."""
+        what = "hatch_new"
+        return Hatch(_lib().cadaclysm_blacksmith_hatch_new(self._handle, _hatch_text(pattern), _hatch_pat(pat), float(angle), float(scale),
+                                                           None if frame is None else _frame(frame)), what)
 
     def point_at_length(self, s: float, accuracy: float = 0.0) -> "At":
         """The point at arc length `s` along the outer loop from its start, `s` in
@@ -9487,7 +10308,7 @@ class Profile:
 
     def show(self, tolerance: float = 0.05, **options: Any) -> None:
         """Draw the outline and holes with the viewer in use, from the top by default --
-        with the GPU library (`cadaclysm.view.wgpu`), into one shared window that stays
+        with the GPU library (`cadaclysm.view.gpu`), into one shared window that stays
         open; with the terminal, a still. Keywords as `Solid.show`; `edges=` is accepted
         and ignored, the lines being the whole picture."""
         _present(self, "show", tolerance, "top", _lines_only(options))
@@ -9738,7 +10559,7 @@ def _slant(value) -> Slant:
 def _progress(callback):
     """The C trampoline for a Python `callback(phase, done, total)`, or None."""
     if _WASM:
-        return callback, None   # the wasm takes the Python callable itself
+        return _wasm_checkpoint(callback), None   # the wasm takes the Python callable itself
     if callback is None:
         return _PROGRESS(), None
     def trampoline(phase, done, total, _user):
@@ -10637,6 +11458,68 @@ class Solid:
         return sheet, NurbsCurve._of(ra.value, "fillet_surfaces"), NurbsCurve._of(rb.value, "fillet_surfaces")
 
     @staticmethod
+    def face_blend(a: "Solid", faces_a: Iterable[int], b: "Solid", faces_b: Iterable[int],
+                   radius: "float | Iterable[tuple[float, float]]", flip_a: bool = False, flip_b: bool = False,
+                   cliff_edge: "int | None" = None, help: "Point3 | None" = None,
+                   tolerance: "float | None" = 1e-3) -> "tuple[Solid, NurbsCurve, NurbsCurve]":
+        """The rolling-ball blend between face sets (NX's face blend): the ball tangent to `a`'s
+        faces `faces_a` and `b`'s faces `faces_b` (NURBS faces; `a` and `b` may be the same
+        body), rolling across the boundaries between each set's faces, on the side each face's
+        normal points to (`flip_a`/`flip_b`: the other side). `radius` is a number, or a law:
+        `(share, radius)` stations along the blend, shares rising from 0 to 1. `cliff_edge`, an
+        edge of `a`, holds that side to the edge instead of faces. `help` picks which of several
+        places the ball can sit: the one nearest the point. Returns the blend sheet (its
+        `sheet_error` set) and the contact curves on each side."""
+        law = [(0.0, float(radius))] if isinstance(radius, (int, float)) else [(float(s), float(r)) for s, r in radius]
+        ka = [] if cliff_edge is not None else _indices(faces_a, "face_blend", "faces_a")
+        kb = _indices(faces_b, "face_blend", "faces_b")
+        shares = (c_double * max(len(law), 1))(*[s for s, _ in law])
+        radii = (c_double * max(len(law), 1))(*[r for _, r in law])
+        ra, rb, err = c_void_p(), c_void_p(), c_double(0.0)
+        h = _lib().cadaclysm_blacksmith_face_blend(a._handle, (c_uint32 * len(ka))(*ka), len(ka), bool(flip_a), b._handle,
+                                                   (c_uint32 * len(kb))(*kb), len(kb), bool(flip_b), shares, radii, len(law),
+                                                   -1 if cliff_edge is None else _u32(cliff_edge, "face_blend: cliff_edge"),
+                                                   None if help is None else (c_double * 3)(*_p3(help)), _tolerance(tolerance),
+                                                   ctypes.byref(ra), ctypes.byref(rb), ctypes.byref(err))
+        sheet = Solid(h)
+        sheet.sheet_error = err.value
+        return sheet, NurbsCurve._of(ra.value, "face_blend"), NurbsCurve._of(rb.value, "face_blend")
+
+    @staticmethod
+    def hold_line_blend(a: "Solid", faces_a: Iterable[int], hold: "NurbsCurve", b: "Solid", faces_b: Iterable[int],
+                        flip_a: bool = False, flip_b: bool = False,
+                        tolerance: "float | None" = 1e-3) -> "tuple[Solid, NurbsCurve, NurbsCurve]":
+        """The hold-line blend (ACIS's holdline blend): the rolling ball touching `a`'s faces
+        `faces_a` exactly along `hold` (a curve on them) and tangent to `b`'s faces `faces_b`,
+        its radius whatever puts it there. Sides and returns as :meth:`face_blend`; the first
+        rail is the hold line."""
+        ka, kb = _indices(faces_a, "hold_line_blend", "faces_a"), _indices(faces_b, "hold_line_blend", "faces_b")
+        ra, rb, err = c_void_p(), c_void_p(), c_double(0.0)
+        h = _lib().cadaclysm_blacksmith_hold_line_blend(a._handle, (c_uint32 * len(ka))(*ka), len(ka), bool(flip_a), hold._handle,
+                                                        b._handle, (c_uint32 * len(kb))(*kb), len(kb), bool(flip_b), _tolerance(tolerance),
+                                                        ctypes.byref(ra), ctypes.byref(rb), ctypes.byref(err))
+        sheet = Solid(h)
+        sheet.sheet_error = err.value
+        return sheet, NurbsCurve._of(ra.value, "hold_line_blend"), NurbsCurve._of(rb.value, "hold_line_blend")
+
+    @staticmethod
+    def styled_blend(a: "Solid", faces_a: Iterable[int], hold_a: "NurbsCurve", b: "Solid", faces_b: Iterable[int],
+                     hold_b: "NurbsCurve", level: int = 2, bulge: float = 1.0, tolerance: "float | None" = 1e-3) -> "Solid":
+        """The styled blend between two tangent hold-lines (NX's styled blend): a sheet from
+        `hold_a` on `a`'s faces `faces_a` to `hold_b` on `b`'s faces `faces_b`, each section
+        leaving its face square to the hold line, tangent (`level` 1) or curvature matched too
+        (`level` 2); `bulge` scales how far the sections run along the faces. The sheet's `u`
+        runs across from `a` to `b`, `v` along the hold lines; its `sheet_error` is set."""
+        ka, kb = _indices(faces_a, "styled_blend", "faces_a"), _indices(faces_b, "styled_blend", "faces_b")
+        err = c_double(0.0)
+        sheet = Solid(_lib().cadaclysm_blacksmith_styled_blend(a._handle, (c_uint32 * len(ka))(*ka), len(ka), hold_a._handle, b._handle,
+                                                               (c_uint32 * len(kb))(*kb), len(kb), hold_b._handle,
+                                                               _u32(level, "styled_blend: level"), float(bulge), _tolerance(tolerance),
+                                                               ctypes.byref(err)))
+        sheet.sheet_error = err.value
+        return sheet
+
+    @staticmethod
     def blend_sides(a: "Solid", side_a: str, b: "Solid", side_b: str, level: int = 2, bulge: float = 1.0,
                     face_a: int = 0, face_b: int = 0) -> "Solid":
         """A sheet spanning from `a`'s side to `b`'s, meeting each at G`level` (1 or 2); `bulge`
@@ -10980,14 +11863,21 @@ class Solid:
                                                                None if bound is None else bound._h(), _tolerance(tolerance)))
 
     @staticmethod
-    def coil(profile: Profile, axis: AxisLike, pitch: float, turns: float) -> "Solid":
+    def coil(profile: Profile, axis: AxisLike, pitch: float, turns: float, taper: float = 0.0, spiral: float = 0.0) -> "Solid":
         """`profile` coiled about `axis` (a point and a direction): read as
         `revolve` reads it -- x the distance from the axis, y along it -- and
         turned `turns` times while climbing `pitch` along the axis each turn:
         a spring, a thread. The walls follow the helix to a few millionths of
         the radius; the two ends are the profile itself, flat. From a full turn
-        up the pitch must be taller than the profile."""
-        return Solid(_lib().cadaclysm_blacksmith_coil(profile._handle, _axis(axis), pitch, turns))
+        up the pitch must be taller than the profile (or the step a turn wider).
+
+        `taper` (radians, inside +-pi/2) and `spiral` (Fusion's taper angle and spiral coil):
+        every turn the profile also moves out from the axis by `pitch * tan(taper)` plus
+        `spiral` (negative: in) -- a conical helix; a `pitch` of 0 with a `spiral` step is a
+        flat spiral, every turn in one plane."""
+        if taper == 0.0 and spiral == 0.0:
+            return Solid(_lib().cadaclysm_blacksmith_coil(profile._handle, _axis(axis), pitch, turns))
+        return Solid(_lib().cadaclysm_blacksmith_coil_shaped(profile._handle, _axis(axis), float(pitch), float(turns), float(taper), float(spiral)))
 
     @staticmethod
     def pipe(path: SweepPath, radius: float, thickness: float = 0.0) -> "Solid":
@@ -11010,6 +11900,11 @@ class Solid:
         The scene can be closed before the solid is: the brep lives on. The file's PMI
         items that annotate this node and no other come with it (`Solid.pmi`).
 
+        It is named the node's `name` and coloured its `colour` where the file gives
+        them (`Solid.name`, `Solid.colour`; a face's own colour still wins), so an
+        assembly built from such solids writes each product under the file's name
+        rather than `"part"`.
+
         `placed` puts it where the node's `transform` does, which is where its
         mesh draws; a node at the identity (a part file's one body) stays shared,
         a moved one is a moved copy. `placed=False` keeps the node's own frame.
@@ -11028,6 +11923,7 @@ class Solid:
         views = scene.pmi_views
         solid = _from_brep(node, f"from_node: node {node.index} ({node.name or node.kind or '?'})", pmi=scene.pmi,
                            views=views, matrix=node.transform, first=_first_body(scene) if views else None)
+        solid = _with_node_look(solid, node)
         if not placed:
             return solid
         if scene.convention != cadaclysm.Convention.NATIVE and not _is_identity(node.transform):
@@ -11174,10 +12070,13 @@ class Solid:
     @staticmethod
     def open(path: FilePath, body: int | None = None) -> "Solid":  # noqa: A003 - `Solid.open`, the verb
         """The body a CAD file holds, as a solid: a STEP (AP203/214/242), ACIS
-        `.sat`, Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD file, read where it
+        `.sat`, Parasolid `.x_t`/`.x_b`, Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD file, read where it
         draws, in the file's own units and axes. A file drawing several bodies
         opens as their `Solid.compound` (each body one of its `lumps()`); `body=`
         (0-based, in drawing order) picks one, `Solid.open_all` gives them apart.
+        Each body is named and coloured as its node is where the file gives them
+        (`name`, `colour`), as `Solid.from_node` gives it; the file's per-face
+        colours are not carried.
 
         What such a solid can do is what its geometry allows: fillet and chamfer
         want line and circle edges; booleans take any surface, but the new edges
@@ -11231,7 +12130,7 @@ class Solid:
                 what = f"open: {node.name or node.kind or node.index}"
                 solid = _from_brep(node, what, missing_ok=True, pmi=pmi, views=views, matrix=placement.transform, first=first)
                 if solid is not None:
-                    solids.append(solid._placed(placement.transform, what))
+                    solids.append(_with_node_look(solid, node)._placed(placement.transform, what))
         except BuildError:
             _close_all(solids)
             raise
@@ -11610,6 +12509,83 @@ class Solid:
         ks = _indices(faces, "move_faces", "faces")
         return Solid(_lib().cadaclysm_blacksmith_solid_move_faces(self._h(), (c_uint32 * len(ks))(*ks), len(ks), _matrix(t, "move_faces"), _tolerance(tolerance)))
 
+    def scale_faces(self, faces: Iterable[int], t: "Transform | Sequence[float]", tolerance: "float | None" = None) -> "Solid":
+        """This body with `faces` scaled in place by `t` -- a scale about a point, uniform
+        (`Transform.scale`) or by its own positive factor along each of three square axes
+        (`Transform.scale_xyz`), as a `Transform` or 16 numbers row-major -- and the faces round
+        them following, each grown or cut back on its own surface (NX's local scale): a boss made
+        larger, wider or taller on its base, a hole widened, a pocket stretched in place. Under a
+        uniform scale every surface keeps its kind; under an uneven one a plane stays a plane, a
+        free-form face moves with its control points, and a cylinder or a cone keeps its kind with
+        its axis along one of the scale's axes and the two across it alike. Every face keeps its
+        index, colour, id and attributes. Raises `BuildError` for no faces or one the body has
+        not, a map that is not a scale (a rotation, shear or mirror in it), a face with no exact
+        image under an uneven scale (a cylinder off its axes, a sphere, a torus), and a scale the
+        faces round them cannot absorb."""
+        ks = _indices(faces, "scale_faces", "faces")
+        return Solid(_lib().cadaclysm_blacksmith_solid_scale_faces(self._h(), (c_uint32 * len(ks))(*ks), len(ks), _matrix(t, "scale_faces"), _tolerance(tolerance)))
+
+    def relate_faces(self, faces: Iterable[int], reference: int, relation: str, distance: "float | None" = None, plane: "FrameLike | None" = None, tolerance: "float | None" = None) -> "Solid":
+        """This body with `faces` moved so that the first of them stands in `relation` to the
+        face `reference` -- the shortest turn and slide that does it, the rest of `faces`
+        riding with the first, the faces round them following, each grown or cut back on its
+        own surface (NX's relate commands): `"coplanar"` (two planes: onto the reference's
+        plane, facing either way), `"parallel"` (two planes' normals or two axes; with
+        `distance`, a moved plane or axis then set that far from a reference plane, out along
+        its outward normal where positive, or an axis that far from a reference axis),
+        `"perpendicular"` (two planes' normals or two axes made square), `"coaxial"` (two of
+        cylinder, cone and torus: the axis onto the reference's), `"tangent"` (a plane and a
+        cylinder along it or a sphere, two cylinders on parallel axes, two spheres: slid until
+        they touch, outside or inside whichever is nearer), `"symmetric"` (onto the reference's
+        mirror image across `plane`, a frame whose z is the normal) and `"equal_radius"` (each
+        face, a cylinder, a sphere or a torus, given the reference's radius). A turn is made
+        about the moved face's centre; faces already related come back as they are. Every face
+        keeps its index, colour, id and attributes. Raises `BuildError` for no faces or one the
+        body has not, the reference among the moved faces, a relation the faces' kinds cannot
+        take, a distance with any relation but parallel, and a move the faces round them
+        cannot absorb; `ValueError` for an unknown relation."""
+        code = _choice(_RELATIONS, relation, "relate_faces", "relation")
+        ks = _indices(faces, "relate_faces", "faces")
+        d = math.nan if distance is None else float(distance)
+        f = None if plane is None else (c_double * 12)(*_frame(plane))
+        return Solid(_lib().cadaclysm_blacksmith_solid_relate_faces(self._h(), (c_uint32 * len(ks))(*ks), len(ks), int(reference), code, d, f, _tolerance(tolerance)))
+
+    def face_dimension(self, kind: str, a: int, b: "int | None" = None) -> float:
+        """The dimension `kind` between faces `a` and `b`: `"linear"` (the distance between
+        two parallel elements -- planes, a cylinder's, cone's or torus's axis, a sphere's
+        centre -- along their common square), `"angular"` (the angle between two planes'
+        outward normals, radians, 0 to pi) or `"radial"` (face `a`'s radius -- a cylinder's, a
+        sphere's, a torus's tube -- `b` left out). Raises `BuildError` for a face the body has
+        not and faces the kind does not take (a linear one across faces that are not parallel,
+        an angular one off two planes, a radial one on a plane or a cone)."""
+        code = _choice(_DIMENSION_KINDS, kind, "face_dimension", "kind")
+        v = _lib().cadaclysm_blacksmith_solid_face_dimension(self._h(), code, int(a), NONE if b is None else int(b))
+        if math.isnan(v):
+            _fail("face_dimension")
+        return v
+
+    def drive_dimension(self, kind: str, a: "int | Iterable[int]", b: "int | Iterable[int] | None", value: float, side: str = "first", tolerance: "float | None" = None) -> "Solid":
+        """This body with the dimension `kind` (as `face_dimension`) between face `a` and face
+        `b` set to `value`, the faces moving to make it so (NX's dimensions that drive faces).
+        `a` and `b` are a face each, or a list whose first is the dimensioned face and the rest
+        faces riding with it; `side` `"first"` moves `a`'s faces, `"second"` `b`'s, `"both"`
+        each half the change the opposite ways. The faces round them follow, each grown or cut
+        back on its own surface. A linear dimension slides along its common square; an angular
+        one (radians) turns about the line the two planes meet on; a radial one gives each face
+        of `a` the radius `value` (`b` `None`). A value it already has gives the body back as it
+        is. Every face keeps its index, colour, id and attributes. Raises `BuildError` for a
+        face on both sides, a value that is not finite (negative for a distance, outside 0 to
+        pi for an angle, not positive for a radius), the measure's refusals, elements that
+        coincide, parallel planes for an angle, and a move the faces round them cannot absorb."""
+        code = _choice(_DIMENSION_KINDS, kind, "drive_dimension", "kind")
+        which = _choice(_DIMENSION_SIDES, side, "drive_dimension", "side")
+        def side_faces(v, name):
+            if v is None:
+                return []
+            return _indices([v] if isinstance(v, int) else v, "drive_dimension", name)
+        ka, kb = side_faces(a, "a"), side_faces(b, "b")
+        return Solid(_lib().cadaclysm_blacksmith_solid_drive_dimension(self._h(), code, (c_uint32 * len(ka))(*ka), len(ka), (c_uint32 * len(kb))(*kb), len(kb), float(value), which, _tolerance(tolerance)))
+
     def offset_faces(self, faces: Iterable[int], distance: float, tolerance: "float | None" = None) -> "Solid":
         """This body with each of `faces` moved `distance` out along its own normal (in where
         negative) and the faces round them following (FeatureScript's `opOffsetFace`, Fusion's
@@ -11637,7 +12613,8 @@ class Solid:
         `api_detect_features`, FeatureScript's `qFilletFaces`) of `kinds` -- any of `"hole"`
         (a round hole, blind or through; its size the diameter), `"round"` (its radius),
         `"chamfer"` (its distance), `"boss"` (faces standing out of one face; its largest
-        extent) and `"pocket"` (faces sunk into one; its largest extent), None for all -- no
+        extent), `"pocket"` (faces sunk into one; its largest extent) and `"notch"` (a round at
+        the root of a notch, between two planes facing each other; its radius), None for all -- no
         larger than `max_size` (0 for any size). A face belongs to one feature at most. Holes,
         bosses and pockets come first, then rounds and chamfers by face. Raises `ValueError` for
         an unknown kind, `BuildError` for a size negative or not finite."""
@@ -11662,6 +12639,16 @@ class Solid:
         faces left keep their colour, id and attributes. Raises as `detect_features`."""
         mask = _feature_mask(kinds, "remove_features")
         return Solid(_lib().cadaclysm_blacksmith_solid_remove_features(self._h(), mask, float(max_size), _tolerance(tolerance)))
+
+    def label_blends(self, kinds: "Iterable[str] | None" = None, max_size: float = 0.0) -> "Solid":
+        """This body with its blends labelled (NX's label chamfer and label notch blend): every
+        round, chamfer and notch blend :meth:`detect_features` finds of `kinds` (any of
+        `"round"`, `"chamfer"`, `"notch"`; None for all three), no larger than `max_size`, gets
+        the face attributes `blend` (`"round"`, `"chamfer"` or `"notch"`) and `blend_size` (its
+        radius or distance). The labels ride with their faces through later edits. Raises
+        `ValueError` for an unknown kind, `BuildError` for a kind that is not a blend."""
+        mask = _feature_mask(kinds, "label_blends")
+        return Solid(_lib().cadaclysm_blacksmith_solid_label_blends(self._h(), mask, float(max_size)))
 
     def pattern_faces(self, faces: Iterable[int], transforms: "Iterable[Transform | Iterable[float]]", tolerance: "float | None" = None) -> "Solid":
         """This body with the feature `faces` make -- a boss, a rib, a pocket, a hole: faces
@@ -11811,6 +12798,14 @@ class Solid:
         out.inexact_trims = lost.value
         return out, Transform([float(v) for v in rigid])
 
+    def submit(self, method: "str | Callable[..., Any]", *args: "Any", **kw: "Any") -> "concurrent.futures.Future":
+        """`method` run on this solid in the background, as the module's `submit` runs a call:
+        a method's name (`solid.submit("join", pin, tolerance=0.01)`) or a function called as
+        `method(self, *args, **kw)`. The `concurrent.futures.Future`'s `cancel()` stops the
+        call even while it runs."""
+        fn = getattr(self, method) if isinstance(method, str) else functools.partial(method, self)
+        return submit(fn, *args, **kw)
+
     # -- combining
     def _combine(self, f, other: "Solid", tolerance, progress, merge=False) -> "Solid":
         cb, _keep = _progress(progress)
@@ -11822,7 +12817,8 @@ class Solid:
         merged = out.merge_flush()
         return Solid(_lib().cadaclysm_blacksmith_origins_through(merged._h(), out._h())) if out.is_tracked else merged
 
-    def join(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, merge: bool = False) -> "Solid":
+    @_cancellable
+    def join(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, merge: bool = False, *, cancel: "Cancel | None" = None) -> "Solid":
         """This solid and `other` as one. `merge=True` merges the flush faces the
         join leaves where the two meet in a plane or on one cylinder (`merge_flush`),
         off by default, so face and edge numbers stay as they were. Merged or not, a
@@ -11839,16 +12835,19 @@ class Solid:
         larger of `tolerance` and it, faces, edges and vertices within it taken as one."""
         return self._combine(_lib().cadaclysm_blacksmith_join, other, tolerance, progress, merge)
 
-    def cut(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, merge: bool = False) -> "Solid":
+    @_cancellable
+    def cut(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, merge: bool = False, *, cancel: "Cancel | None" = None) -> "Solid":
         """This solid with `other` removed; `merge` as `join`'s."""
         return self._combine(_lib().cadaclysm_blacksmith_cut, other, tolerance, progress, merge)
 
-    def common(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, merge: bool = False) -> "Solid":
+    @_cancellable
+    def common(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, merge: bool = False, *, cancel: "Cancel | None" = None) -> "Solid":
         """What this solid and `other` share; `merge` as `join`'s."""
         return self._combine(_lib().cadaclysm_blacksmith_common, other, tolerance, progress, merge)
 
+    @_cancellable
     def trim(self, tool: "Solid", keep: Literal["outside", "inside"] = "outside", tolerance: "float | None" = 0.05,
-             progress: Progress = None) -> "Solid":
+             progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """`self` (a sheet or a solid) cut along the closed `tool`'s boundary and
         the pieces on one side thrown away: `keep="outside"` keeps what lies
         outside the tool -- a hole punched through the sheet -- and
@@ -12272,18 +13271,61 @@ class Solid:
                                                                     args[-1]))
 
     def dome(self, face: int, height: float, shape: str = "spherical", inward: bool = False,
-             tolerance: "float | None" = None) -> "Solid":
+             tolerance: "float | None" = None, continuous: bool = False) -> "Solid":
         """This body with a dome `height` high on planar face `face` (SOLIDWORKS `InsertDome`). The
         face's outer loop gives a centre (its area centroid) and a reach (its furthest point from
         the centre); `shape` ``"spherical"`` is the sphere through that furthest point whose top
         stands `height` above the centre, ``"elliptical"`` the half ellipsoid of revolution with
         the reach across and `height` up -- both exact. On a disc the cap's rim is the face's edge;
         on any other face the cap is cut back to the face's prism, rising straight from its edges.
-        `inward` cuts the same cap into the body (a dish) instead of joining it. Raises
-        `ValueError` for another `shape`, `BuildError` for a height not positive or a face that is
-        not planar."""
+        `inward` cuts the same cap into the body (a dish) instead of joining it.
+
+        `continuous` (SOLIDWORKS' continuous dome): on a convex polygon face, the outline's own
+        shape carried smoothly up to the top -- a square face a square dome, each section from
+        the centre to an edge the same curve scaled to reach it. A band of a cylinder or cone (a
+        face all the way round its axis between two circles) is domed along its normal: a barrel,
+        or inward a waist. Raises `ValueError` for another `shape`, `BuildError` for a height not
+        positive, a face neither planar nor such a band, and (continuous) a face that is not a
+        convex polygon or has holes."""
         code = _choice(_DOME_SHAPES, shape, "dome", "shape")
+        if continuous:
+            return Solid(_lib().cadaclysm_blacksmith_dome_with(self._h(), int(face), float(height), code, bool(inward), True, _tolerance(tolerance)))
         return Solid(_lib().cadaclysm_blacksmith_dome(self._h(), int(face), float(height), code, bool(inward), _tolerance(tolerance)))
+
+    def slot(self, face: int, centre: "Point3", direction: "Point3", length: float, kind: str,
+             dims: "Sequence[float]", tolerance: "float | None" = None) -> "Solid":
+        """This body with a slot (NX's slot) cut into planar face `face`: a cutter of section
+        `kind` run along a straight line on the face through `centre` in `direction` (both laid
+        onto the face), `length` long overall at the face. `kind` and its `dims`, as NX names
+        them: ``"rectangular"`` (width, depth), ``"ball_end"`` (ball diameter, depth), ``"u"``
+        (width, depth, corner radius), ``"t"`` (top width, top depth, bottom width, bottom
+        depth), ``"dovetail"`` (width at the face, depth, the flanks' angle to the face in
+        radians). Each end is half the cutter; every face exact. Raises `ValueError` for another
+        kind or more than four dims, `BuildError` for a dimension not positive, a section that
+        cannot be, a face not planar, a direction along its normal or a length no longer than
+        the width."""
+        return self._slot(face, centre, direction, float(length), NONE, NONE, kind, dims, tolerance)
+
+    def slot_through(self, face: int, centre: "Point3", direction: "Point3", start_face: int, end_face: int, kind: str,
+                     dims: "Sequence[float]", tolerance: "float | None" = None) -> "Solid":
+        """:meth:`slot` run from where its line crosses planar face `start_face` to where it
+        crosses `end_face`, out through both (NX's thru slot). Raises `BuildError` besides for a
+        thru face the line runs along or the two faces the same."""
+        return self._slot(face, centre, direction, float("nan"), int(start_face), int(end_face), kind, dims, tolerance)
+
+    def _slot(self, face, centre, direction, length, start_face, end_face, kind, dims, tolerance) -> "Solid":
+        k = _choice(_SLOT_KINDS, kind, "slot", "kind")
+        return Solid(_lib().cadaclysm_blacksmith_slot(self._h(), int(face), _vec3(centre), _vec3(direction), length, start_face, end_face,
+                                                      k, _slot_dims(dims, "slot"), _tolerance(tolerance)))
+
+    def groove(self, face: int, at: "Point3", kind: str, dims: "Sequence[float]", tolerance: "float | None" = None) -> "Solid":
+        """This body with a groove (NX's groove) turned round cylindrical face `face`, centred
+        on the station `at` (laid onto the axis): section `kind` and `dims` as :meth:`slot` reads
+        them, the width along the axis, the depth in from a shaft's face (out from a bore's).
+        Raises `ValueError` for another kind, `BuildError` for :meth:`slot`'s section refusals,
+        a face that is not a cylinder and a groove reaching the axis."""
+        k = _choice(_SLOT_KINDS, kind, "groove", "kind")
+        return Solid(_lib().cadaclysm_blacksmith_groove(self._h(), int(face), _vec3(at), k, _slot_dims(dims, "groove"), _tolerance(tolerance)))
 
     def fill_pattern(self, face: int, tool: "Solid", op: str, spacing: float, *, layout: str = "square", margin: float = 0.0,
                      angle: float = 0.0, origin: "Point3 | None" = None,
@@ -12664,7 +13706,8 @@ class Solid:
                                                        bool(pane), _tolerance(tolerance), faces))
         return out, (faces[0], faces[1], faces[2], faces[3])
 
-    def split_sheet(self, tool: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None) -> "Solid":
+    @_cancellable
+    def split_sheet(self, tool: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """`self` (a sheet or a solid) cut along `tool`'s boundary, nothing
         removed: every face of `self` comes back in its pieces outside `tool`
         and its pieces inside, each piece a face -- a surface trim starts
@@ -12681,7 +13724,8 @@ class Solid:
         side dropped, in one call."""
         return self._combine(_lib().cadaclysm_blacksmith_split_sheet, tool, tolerance, progress)
 
-    def intersect(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None) -> "Intersection":
+    @_cancellable
+    def intersect(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Intersection":
         """Where this solid's faces cross or coincide with `other`'s, at `tolerance`,
         as an :class:`Intersection`: `chains` along the curves the faces meet on and
         `overlaps` where a face pair coincides. Neither solid is changed; either may
@@ -12715,7 +13759,8 @@ class Solid:
         finally:
             lib.cadaclysm_blacksmith_intersection_free(h)
 
-    def self_intersections(self, tolerance: "float | None" = 0.05, progress: Progress = None) -> "Intersection":
+    @_cancellable
+    def self_intersections(self, tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Intersection":
         """Where this solid passes through itself, at `tolerance`, as an
         :class:`Intersection` -- :meth:`intersect`'s result with this solid on both
         sides, so each :class:`Chain` and :class:`Overlap` names two faces of this
@@ -12742,8 +13787,9 @@ class Solid:
         finally:
             lib.cadaclysm_blacksmith_intersection_free(h)
 
+    @_cancellable
     def check(self, other: "Solid | None" = None, operation: "str | None" = None, tolerance: "float | None" = 0.05,
-              progress: Progress = None) -> "list[Finding]":
+              progress: Progress = None, *, cancel: "Cancel | None" = None) -> "list[Finding]":
         """What is wrong with this solid (and `other`, if given) as the arguments of
         `operation`, at `tolerance`, as a list of :class:`Finding` -- OCCT's
         `BRepAlgoAPI_Check`, gathered from what the kernel already measures. An empty
@@ -12798,6 +13844,26 @@ class Solid:
         finally:
             lib.cadaclysm_blacksmith_check_free(h)
 
+    @_cancellable
+    def check_diagnostics(self, other: "Solid | None" = None, operation: "str | None" = None, tolerance: "float | None" = 0.05,
+                          progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Diagnostics":
+        """:meth:`check` as :class:`Diagnostics`: one entry per finding, in order, its `code` the
+        finding's kind. `no_faces`, `open`, `region_wall`, `non_manifold`, `face_kind`,
+        `self_intersection`, `self_overlap` and `unmeshable` are errors, the rest warnings;
+        `faces` and `edges` are the faces and edges the finding names (a pair's finding: the
+        first solid's, the second's in the message). Same arguments and refusals as :meth:`check`."""
+        lib = _lib()
+        cb, _keep = _progress(progress)
+        b = None if other is None else other._h()
+        op = None if operation is None else str(operation).encode("utf-8")
+        h = lib.cadaclysm_blacksmith_check(self._h(), b, op, _tolerance(tolerance), cb, None)
+        if not h:
+            _fail("check")
+        try:
+            return _diagnostics_of(lib.cadaclysm_blacksmith_check_diagnostics(h), "check_diagnostics")
+        finally:
+            lib.cadaclysm_blacksmith_check_free(h)
+
     def section(self, z: float, tolerance: "float | None" = 0.05) -> "list[Profile]":
         """This solid cut by the plane `Z = z`: its closed outlines there, in XY,
         nested into profiles with holes (boundaries counter-clockwise, holes
@@ -12808,8 +13874,9 @@ class Solid:
         a crossing that does not close."""
         return _profile_list(_lib().cadaclysm_blacksmith_solid_section(self._h(), z, _tolerance(tolerance)), "solid_section")
 
+    @_cancellable
     def hits(self, profile: "Profile", frame: FrameLike, tolerance: "float | None" = 0.05,
-             progress: Progress = None) -> "SolidHits":
+             progress: Progress = None, *, cancel: "Cancel | None" = None) -> "SolidHits":
         """Where `profile`, placed on `frame`, pierces this solid's faces, and the
         pieces its loops cut into, as a :class:`SolidHits`. Neither is changed.
 
@@ -13142,6 +14209,22 @@ class Solid:
             _fail("solid_tolerances")
         return Tolerances(_declared(absolute.value), _declared(angular.value))
 
+    def checksum(self) -> int:
+        """This solid's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its geometry and topology -- every surface, curve, trim, loop and face, in order, as an
+        `int` in `0 .. 2**64`. The same on every platform, in the web build and at any thread count;
+        equal for a copy, changed by any edit.
+        A transform or a modelling edit changes it; a name, colours, ids, attributes, part
+        properties and declared tolerances are not geometry and leave it alone, and so does a save
+        and reload of a document that builds it. Format it as `f"{c:016x}"` to compare across
+        languages."""
+        return int(_lib().cadaclysm_blacksmith_solid_checksum(self._h()))
+
+    def memory_estimate(self) -> int:
+        """About how many bytes this solid holds (Rhino's `MemoryEstimate`): the solid, its
+        whole brep -- counted in full even where a copy shares it, as each Rhino object counts its own
+        -- its name and ids, and its cached mesh and edge table once a query has filled them."""
+        return int(_lib().cadaclysm_blacksmith_solid_memory_estimate(self._h()))
+
     def with_tolerances(self, absolute: "float | None" = None, angular: "float | None" = None) -> "Solid":
         """A new solid: this one declaring `absolute` (a length) and `angular` (radians)
         instead of what it declared, its name, paint and marks kept. None (or 0) declares
@@ -13245,8 +14328,9 @@ class Solid:
         offsets = [p.offsets[i] for i in range(p.polyline_count + 1)]
         return [points[a:b] for a, b in zip(offsets, offsets[1:])]
 
+    @_cancellable
     def fem_mesh(self, tolerance: float = 0.01, max_size: float = 0.0, placement: FrameLike | None = None,
-                 progress: Progress = None) -> "FemMesh":
+                 progress: Progress = None, *, cancel: "Cancel | None" = None) -> "FemMesh":
         """This solid meshed for a solver, as a `FemMesh`: nodes welded by bits,
         triangles wound outward, each node tagged with the lowest-dimension B-rep
         entity it lies on, and every crack reported rather than closed.
@@ -13312,7 +14396,7 @@ class Solid:
 
     def show(self, tolerance: float = 0.05, **options: Any) -> None:
         """Draw the solid with the viewer in use -- with the GPU library
-        (`cadaclysm.view.wgpu`), into one shared window that stays open; with the
+        (`cadaclysm.view.gpu`), into one shared window that stays open; with the
         terminal, a still, left in the scrollback. Each face is drawn in its own colour
         (`face_colour`: a colour of its own, else the solid's). Keywords: view= (front
         back left right top bottom iso), az=, el=, zoom=, up=, edges=, width=, height=, hint=."""
@@ -13490,10 +14574,11 @@ class Solid:
         clear long direction, not the minimal box in general. `accuracy` is the relative accuracy
         of the inertia the axes come from; 0 or less asks for the box's own default, 1e-5 (not
         `measure.default_accuracy`). The box costs a mass integration at `accuracy` -- tens of
-        seconds at 1e-7 on free-form bodies read from files -- and a finer one buys little box:
-        the half extents are grown by `diag * max(accuracy, tau/16)`, `tau` the integration's
-        tolerance, which starts at 5e-4 of the diagonal, so a body that settles at once (planes,
-        cylinders, cones) is grown by about 3.1e-5 of its diagonal however fine `accuracy` is.
+        seconds at 1e-7 on free-form bodies read from files -- for the axes alone: the half
+        extents are the body's exact extents along them, grown by a billionth of the box's
+        diagonal, whatever `accuracy` is (sampled at the integration's tolerance, and grown by
+        it, where a curved face's trims cannot be drawn in its parameters). The integration is
+        kept on the solid: after `mass` at the same `accuracy` the box costs the exact box alone.
         Raises `BuildError` for an open body, which has no inside to take moments of, or an
         `accuracy` that is NaN or infinite."""
         out = _OrientedBox()
@@ -13505,10 +14590,11 @@ class Solid:
         """The box of least volume found holding this body, in any orientation (OCCT's optimal
         `Bnd_OBB`, Rhino's `Box`, Fusion's minimum oriented box), as an `OrientedBox`: axes
         largest extent first, right-handed; volume `8 * hx * hy * hz`. Searched on the convex hull
-        of a sample meshed at a share `accuracy` of the diagonal (0 or less: 1e-4), and grown by
-        that much. A numerical optimum: exact when the minimal box has a face flush with a face of
+        of a sample meshed at a share `accuracy` of the diagonal (0 or less: 1e-4), the extents along the axes found then taken
+        exact, grown by a billionth of the diagonal (the sample's, grown by `accuracy`, where a
+        curved face's trims cannot be drawn). A numerical optimum: exact when the minimal box has a face flush with a face of
         the hull (boxes, prisms, cylinders, most machined parts), else a local optimum near the
-        best such box; never larger than the box on the hull's principal axes. Open bodies too,
+        best such box; never larger than the box on the sample hull's principal axes. Open bodies too,
         unlike `oriented_box`. Raises `BuildError` for an `accuracy` that is NaN, infinite or 1
         or more."""
         out = _OrientedBox()
@@ -13642,7 +14728,8 @@ class Solid:
         reference to the body, so it goes on answering after this solid is closed."""
         return Classifier(self, tolerance)
 
-    def closest(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None) -> "Closest":
+    @_cancellable
+    def closest(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Closest":
         """The closest points between this solid's boundary and `other`'s, to `tolerance` --
         absolute, in model units (default 0.05) -- as a `Closest`; this solid is side `a`.
         Boundaries are measured, not volumes: a solid inside another is its gap to the outer
@@ -13701,6 +14788,57 @@ class Solid:
         surface with no exact NURBS form."""
         what = "solid_face_surface"
         return NurbsSurface._adopt(_lib().cadaclysm_blacksmith_solid_face_surface(self._h(), _u32(face, f"{what}: face")), what)
+
+    def face_poles(self, face: int, degree_u: int = 0, degree_v: int = 0, spans_u: int = 0, spans_v: int = 0) -> "NurbsSurface":
+        """The net `move_face_poles` moves on face `face` with the same grid, as a
+        `NurbsSurface`: the face's exact NURBS (a plane, cylinder, cone, sphere, torus or swept
+        face converted exactly, a NURBS face as it is) over its own trims' parameter box with no
+        margin, its degree raised to at least `degree_u`, `degree_v` and its knot spans split to
+        at least `spans_u`, `spans_v` (0 leaves one as it is) -- the same surface, a finer net.
+        Pole `(i, j)` is `control_points[i * count_v + j]`. Raises `BuildError` for a face out
+        of range, a surface with no exact NURBS form, a degree above 9 or more than 256 spans."""
+        what = "solid_face_poles"
+        grid = [_u32(g, f"{what}: {n}") for g, n in ((degree_u, "degree_u"), (degree_v, "degree_v"), (spans_u, "spans_u"), (spans_v, "spans_v"))]
+        return NurbsSurface._adopt(_lib().cadaclysm_blacksmith_solid_face_poles(self._h(), _u32(face, f"{what}: face"), *grid), what)
+
+    def move_face_poles(self, face: int, poles: "Iterable[Sequence[int | None]]", offsets: "Iterable[Sequence[float]]",
+                        weights: "Iterable[float | None] | None" = None, degree_u: int = 0, degree_v: int = 0,
+                        spans_u: int = 0, spans_v: int = 0, free: bool = False, absolute: bool = False,
+                        tolerance: "float | None" = None) -> "Solid":
+        """This body with face `face` edited by its control points (SOLIDWORKS'
+        `InsertFreeform2`, NX's X-form): the face read as the net `face_poles` gives with the
+        same grid, and each pole `(i, j)` of `poles` (`None` for every pole that way: a whole
+        row or column) moved by its `offsets` entry (or to it, `absolute`), its weight set to
+        its `weights` entry where given (None keeps it). Offsets on one pole add up.
+
+        A pole whose basis reaches one of the face's edges shapes that edge and is held: the
+        edges, corners and faces round it stay exactly as they were, so the body stays closed
+        -- a box's top pushed into a dome by its interior poles. With `free` held poles move
+        too, and the faces round it grow or shrink on their own surfaces to meet the new one.
+        Every face keeps its index, colour, id and attributes. Raises `BuildError` for a face
+        out of range, no poles, a pole outside the net, an offset or weight not finite (a
+        weight not positive), a position for a whole row or column, a held pole moved without
+        `free` (naming the pole, the edge, the face across it and how far the edge would
+        move), faces round it that cannot follow a free edit, and a face that would fold over."""
+        what = "move_face_poles"
+        pairs = []
+        for k, p in enumerate(poles):
+            p = tuple(p)
+            if len(p) != 2:
+                raise BuildError(f"{what}: pole {k} is not a (u, v) pair")
+            pairs += [0xFFFFFFFF if i is None else _u32(i, f"{what}: pole {k}") for i in p]
+        n = len(pairs) // 2
+        xyz = [float(c) for o in offsets for c in _point3(o, what)]
+        if len(xyz) != 3 * n:
+            raise BuildError(f"{what}: {n} poles but {len(xyz) // 3} offsets")
+        w = [float("nan")] * n if weights is None else [float("nan") if x is None else float(x) for x in weights]
+        if len(w) != n:
+            raise BuildError(f"{what}: {n} poles but {len(w)} weights")
+        grid = [_u32(g, f"{what}: {name}") for g, name in ((degree_u, "degree_u"), (degree_v, "degree_v"), (spans_u, "spans_u"), (spans_v, "spans_v"))]
+        flags = (1 if free else 0) | (2 if absolute else 0)
+        return Solid(_lib().cadaclysm_blacksmith_solid_move_face_poles(
+            self._h(), _u32(face, f"{what}: face"), *grid, (c_uint32 * len(pairs))(*pairs), (c_double * len(xyz))(*xyz),
+            (c_double * n)(*w), n, flags, _tolerance(tolerance)))
 
     def face_geometry(self, face: int) -> "Surface":
         """Face `face`'s surface as data (Fusion's `BRepFace.geometry`, FeatureScript's
@@ -14700,15 +15838,18 @@ class Solid:
             return None
         _fail("edge_curve")
 
+    @_cancellable
     def fillet(self, edges: Iterable[Edge | int], radius: "float | Sequence[float]", tolerance: "float | None" = 1e-6,
-               progress: Progress = None, radius_end: "float | None" = None) -> "Solid":
+               progress: Progress = None, radius_end: "float | None" = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """`edges`: `Edge` objects or their indices. A spline edge -- the crease between two
         faces on NURBS surfaces, as between a fender patch and a door patch -- is rounded by a
         ball rolled along it, in a call of its own (not with straight or circular edges);
         `tolerance` is then the fillet surface's fit, floored at a millionth of the body. Its ends
         lie on the shell's free edges, or at a corner where three or more creases meet, every one
         of them picked in the same call: the corner between their fillets is blended. `radius`
-        a list (spline edges only) gives each edge its own, in the order of `edges`. `radius_end`
+        a list gives each edge its own, in the order of `edges`, edges of any kind: the edges
+        meeting at a corner are rounded together and the corner between them blended, set back by
+        itself (as `fillet_setback` sets it) where their ends would close a sliver. `radius_end`
         (spline edges only) runs the radius linearly from `radius` to it in arc length along the
         edge, `radius` at the end where the edge's curve starts."""
         which = _indices(self._ids(edges, "edges", "fillet"), "fillet", "edges", edges=True)
@@ -14733,17 +15874,34 @@ class Solid:
         length from its start, 0 to 1 -- run through smoothly by a monotone cubic, so the radius
         never swings past its stations, and held flat before the first station and after the last.
         A shoulder fillet growing from 4 at one end to 12 at the other is `[(0, 4), (1, 12)]`.
-        `edges` (`Edge` objects or indices) must run end to end into one open chain, each running
+        `edges` (`Edge` objects or indices) must run end to end into one chain, each running
         on tangent into the next; the chain runs the way the first edge's curve does. Where the
         faces either side change from one edge to the next they must meet smooth along a seam
-        through the vertex between. One edge is a chain of one. `tolerance` is the fillet
-        surfaces' fit, floored at a millionth of the body."""
+        through the vertex between. One edge is a chain of one. Round a closed chain (a rim) the
+        cubic wraps from the last station to the first; a station at 1 is the one at 0 and must
+        agree with it. `tolerance` is the fillet surfaces' fit, floored at a millionth of the
+        body."""
         which = _indices(self._ids(edges, "edges", "fillet_law"), "fillet_law", "edges", edges=True)
         stations = [(float(f), float(r)) for f, r in law]
         arr = (c_uint32 * len(which))(*which)
         shares = (c_double * len(stations))(*[f for f, _ in stations])
         radii = (c_double * len(stations))(*[r for _, r in stations])
         return Solid(_lib().cadaclysm_blacksmith_fillet_law(self._h(), arr, len(which), shares, radii, len(stations), _tolerance(tolerance)))
+
+    def fillet_law_expr(self, edges: Iterable[Edge | int], expression: str, tolerance: "float | None" = 1e-6) -> "Solid":
+        """`fillet_law` with the radius an expression of `s`, the share of the chain's arc length
+        from its start (0 to 1, the way the chain runs), in the document's expression language:
+        `"=2 + 2 * s"`, `"1.5 + 0.5 * cos(2 * pi * s)"` (a leading `=` optional, angles radians, a
+        length with a unit read in millimetres). The radius must come out positive at every share
+        (a failure names the share); on an open chain it runs straight on past either end at its
+        slope there. Round a closed chain (a rim) the law must come back to itself -- its value
+        and slope at `s = 1` those at `s = 0` -- or it is refused naming both. The same edges as
+        `fillet_law`."""
+        which = _indices(self._ids(edges, "edges", "fillet_law_expr"), "fillet_law_expr", "edges", edges=True)
+        if not isinstance(expression, str):
+            raise TypeError(f"fillet_law_expr: the expression is a str, not {type(expression).__name__}")
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_fillet_law_expr(self._h(), arr, len(which), expression.encode("utf-8"), _tolerance(tolerance)))
 
     def fillet_chord(self, edges: Iterable[Edge | int], chord: float, tolerance: "float | None" = 1e-6) -> "Solid":
         """`fillet` sized by the chord -- the straight distance between the two lines where the
@@ -14773,6 +15931,52 @@ class Solid:
         arr = (c_uint32 * len(which))(*which)
         return Solid(_lib().cadaclysm_blacksmith_fillet_shaped(self._h(), arr, len(which), radius, shapes[shape], rho, _tolerance(tolerance)))
 
+    def fillet_setback(self, edges: Iterable[Edge | int], radius: float, setback: float,
+                       tolerance: "float | None" = 1e-6) -> "Solid":
+        """`fillet` with every corner set back (SOLIDWORKS's setback fillet, NX's corner setback):
+        where three or more picked edges meet at a corner (every shared edge into it picked) each
+        fillet stops `setback` short of the vertex, measured straight from the vertex to the point
+        of the edge it stops at, ending square across itself; the hole between the fillets' ends
+        and, on each face, a curve from one fillet's rail to the next is filled by one N-sided
+        patch meeting the fillets and the faces tangent. Edges of any kind, rounded by the general
+        rolling ball at `radius`. `setback` must reach past where the fillets' rails cross at each
+        corner (`radius` on a box's corner; the error names the least) and leave each edge long
+        enough. Picked edges meeting no corner are rounded as `fillet` rounds them. `edges`:
+        `Edge` objects or their indices."""
+        which = _indices(self._ids(edges, "edges", "fillet_setback"), "fillet_setback", "edges", edges=True)
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_fillet_setback(self._h(), arr, len(which), radius, setback, _tolerance(tolerance)))
+
+    def fillet_partial(self, edges: Iterable[Edge | int], radius: float, start_offset: float, end_offset: float,
+                       tolerance: "float | None" = 1e-6) -> "Solid":
+        """`fillet` over part of each picked edge (NX's stop-short fillet, SOLIDWORKS's partial
+        edge fillet): the ball of `radius` rolled from `start_offset` past the start of the edge's
+        curve to `end_offset` short of its end, both measured along the edge. A positive offset
+        stops the fillet short of that vertex, ending square across itself on the plane square to
+        the edge there, against a flat cap between its end section and the edge, which runs on
+        sharp to the vertex; an offset of zero runs it to the vertex as `fillet` does (both zero is
+        `fillet` itself). Each picked edge is rounded on its own by the general rolling ball,
+        between faces of any kind: open edges only, and the offsets must leave some of the edge.
+        `edges`: `Edge` objects or their indices."""
+        which = _indices(self._ids(edges, "edges", "fillet_partial"), "fillet_partial", "edges", edges=True)
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_fillet_partial(self._h(), arr, len(which), radius, start_offset, end_offset,
+                                                                _tolerance(tolerance)))
+
+    def fillet_run_out(self, edges: Iterable[Edge | int], radius: float, start_offset: float, end_offset: float,
+                       run_out: float, tolerance: "float | None" = 1e-6) -> "Solid":
+        """`fillet_partial` with run-out ends (FeatureScript's and Fusion's partial fillet tapering
+        to the edge): where an offset is positive the fillet does not end square but runs out over
+        the `run_out` of the edge before the stop, its width falling smoothly (a smoothstep of the
+        share along the run-out) from the ball's at `radius` to nothing where both its rails meet
+        the edge, which runs on sharp to the vertex. `run_out` must be positive, one offset at
+        least positive, and some of the edge must stay at full width. `edges`: `Edge` objects or
+        their indices."""
+        which = _indices(self._ids(edges, "edges", "fillet_run_out"), "fillet_run_out", "edges", edges=True)
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_fillet_run_out(self._h(), arr, len(which), radius, start_offset, end_offset,
+                                                                run_out, _tolerance(tolerance)))
+
     def fillet_asymmetric(self, edges: Iterable[Edge | int], face: "int | Query", distance: float, distance_other: float,
                           tolerance: "float | None" = 1e-6) -> "Solid":
         """`fillet` with two set-backs: each straight edge cut back `distance` along `face` (an
@@ -14786,6 +15990,21 @@ class Solid:
         face = self._one(face, "faces", "fillet_asymmetric")
         arr = (c_uint32 * len(which))(*which)
         return Solid(_lib().cadaclysm_blacksmith_fillet_asymmetric(self._h(), arr, len(which), _u32(face, "fillet_asymmetric: face"),
+                                                                    distance, distance_other, _tolerance(tolerance)))
+
+    def fillet_elliptical(self, edges: Iterable[Edge | int], face: "int | Query", distance: float, distance_other: float,
+                          tolerance: "float | None" = 1e-6) -> "Solid":
+        """`fillet` with an elliptical cross-section sized by two set-backs (ACIS's elliptical
+        blend): each picked edge cut back `distance` along `face` (an index, which every picked
+        edge must border) and `distance_other` along its other face, the band the ellipse tangent
+        to both faces there -- the quarter circle's affine image. Across perpendicular planes it is
+        exactly the quarter ellipse with semi-axes `distance` and `distance_other`. Edges of any
+        kind between any two faces, each on the general path; picked edges meeting at a corner are
+        refused. `edges`: `Edge` objects or their indices."""
+        which = _indices(self._ids(edges, "edges", "fillet_elliptical"), "fillet_elliptical", "edges", edges=True)
+        face = self._one(face, "faces", "fillet_elliptical")
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_fillet_elliptical(self._h(), arr, len(which), _u32(face, "fillet_elliptical: face"),
                                                                     distance, distance_other, _tolerance(tolerance)))
 
     def fillet_full_round(self, side: int, centre: int, other_side: int, tolerance: "float | None" = 1e-6) -> "Solid":
@@ -14849,8 +16068,68 @@ class Solid:
         return Solid(_lib().cadaclysm_blacksmith_chamfer_angle(self._h(), arr, len(which), int(face), float(distance),
                                                                float(angle), _tolerance(tolerance)))
 
+    def chamfer_varying(self, edges: Iterable[Edge | int], distance_start: float, distance_end: float,
+                        tolerance: "float | None" = 1e-6) -> "Solid":
+        """`chamfer` with the distance running linearly in arc length along each edge (SOLIDWORKS's
+        and ACIS's variable chamfer), from `distance_start` where the edge's curve starts to
+        `distance_end` where it ends, the same on both faces. Open edges of any kind, each cut on
+        its own and ending against the faces at its ends; edges meeting at a corner are refused (a
+        varying chamfer does not mitre one). Equal distances are `chamfer`. Raises `BuildError`
+        (`chamfer: ...`) with the reason. `edges`: `Edge` objects or their indices."""
+        which = _indices(self._ids(edges, "edges", "chamfer"), "chamfer", "edges", edges=True)
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_chamfer_varying(self._h(), arr, len(which), float(distance_start), float(distance_end),
+                                                                 _tolerance(tolerance)))
+
+    def chamfer_law(self, edges: Iterable[Edge | int], law: "Sequence[tuple[float, float]]", tolerance: "float | None" = 1e-6) -> "Solid":
+        """`chamfer` with the distance following a law along one run of edges between two faces:
+        `law` is the distance at stations, each `(share, distance)` -- the share of the run's arc
+        length from the start of the first edge's curve, 0 to 1 -- run through smoothly by a
+        monotone cubic and held flat before the first station and after the last, the same on both
+        faces. One station is `chamfer` at that distance. `edges`: `Edge` objects or indices."""
+        which = _indices(self._ids(edges, "edges", "chamfer"), "chamfer", "edges", edges=True)
+        stations = [(float(f), float(d)) for f, d in law]
+        arr = (c_uint32 * len(which))(*which)
+        shares = (c_double * len(stations))(*[f for f, _ in stations])
+        distances = (c_double * len(stations))(*[d for _, d in stations])
+        return Solid(_lib().cadaclysm_blacksmith_chamfer_law(self._h(), arr, len(which), shares, distances, len(stations), _tolerance(tolerance)))
+
+    def chamfer_offset(self, edges: Iterable[Edge | int], offset: float, tolerance: "float | None" = 1e-6) -> "Solid":
+        """`chamfer` measured by offsetting the faces (SOLIDWORKS's offset-face chamfer,
+        FeatureScript's `RAW_OFFSET`): both faces of each edge offset by `offset` into the material
+        meet on a line, and the bevel runs between that line's feet on the faces --
+        `offset * cot(theta / 2)` back across faces opening at `theta` (`offset` on a box, more on a
+        sharp edge, less on an obtuse one). Raises `BuildError` (`chamfer: ...`)."""
+        which = _indices(self._ids(edges, "edges", "chamfer"), "chamfer", "edges", edges=True)
+        arr = (c_uint32 * len(which))(*which)
+        return Solid(_lib().cadaclysm_blacksmith_chamfer_offset(self._h(), arr, len(which), float(offset), _tolerance(tolerance)))
+
+    def chamfer_vertex(self, vertex: int, distances: "float | Sequence[float]", tolerance: "float | None" = 1e-6) -> "Solid":
+        """The corner at vertex `vertex` (an index into the `vertex_count` list) cut off flat
+        (SOLIDWORKS's vertex chamfer) by the plane through the points `distances` along its three
+        edges: one distance for all three, or three, one per edge in the order of `edge_rows`. A
+        box corner loses `d1 * d2 * d3 / 6`. Refused for a vertex where other than three edges
+        meet, a distance past its edge, a concave corner, or a plane cutting past the corner's
+        faces. Raises `BuildError` (`chamfer: ...`)."""
+        ds = [float(distances)] if isinstance(distances, (int, float)) else [float(d) for d in distances]
+        arr = (c_double * len(ds))(*ds)
+        return Solid(_lib().cadaclysm_blacksmith_chamfer_vertex(self._h(), int(vertex), arr, len(ds), _tolerance(tolerance)))
+
+    def chamfer_faces(self, face_a: int, face_b: int, distance_a: float, distance_b: float,
+                      tolerance: "float | None" = 1e-6) -> "Solid":
+        """A bevel between faces `face_a` and `face_b` (SOLIDWORKS's face-face chamfer),
+        `distance_a` back across `face_a` and `distance_b` across `face_b` from where they meet:
+        their shared edges' two-distance chamfer, or -- two planes apart, a narrower bevel or round
+        or a step between them -- the plane through the lines the distances back from where the
+        planes meet, cutting away what lies between (a convex pair) or filling it (a concave
+        pair). Raises `BuildError` (`chamfer: ...`) for curved faces apart, parallel faces, or a
+        set-back off its face."""
+        return Solid(_lib().cadaclysm_blacksmith_chamfer_faces(self._h(), int(face_a), int(face_b), float(distance_a), float(distance_b),
+                                                               _tolerance(tolerance)))
+
+    @_cancellable
     def push_pull(self, face: int | Iterable[int], distance: float, tolerance: "float | None" = 0.05,
-                  progress: Progress = None) -> "Solid":
+                  progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """Face `face` pushed out by `distance` along its outward normal (pulled in,
         negative) as a face extrude does it: the prism over it joined on
         (cut out), and the flush faces merged -- a box's top raised is one taller box
@@ -14880,7 +16159,8 @@ class Solid:
         arr = (c_uint32 * len(which))(*which)
         return Solid(_lib().cadaclysm_blacksmith_push_pull_faces(self._h(), arr, len(which), distance, _tolerance(tolerance), cb, None))
 
-    def split(self, tool: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None) -> "list[Solid]":
+    @_cancellable
+    def split(self, tool: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "list[Solid]":
         """This solid split by `tool` into bodies: a
         closed `tool` gives the parts outside it, then the parts inside; a flat
         sheet (a `face`) splits by the whole plane it lies on. Each connected
@@ -14891,7 +16171,8 @@ class Solid:
         cb, _keep = _progress(progress)
         return Solid(_lib().cadaclysm_blacksmith_split(self._h(), tool._h(), _tolerance(tolerance), cb, None)).lumps()
 
-    def split_by_plane(self, plane: FrameLike, tolerance: "float | None" = 0.05, progress: Progress = None) -> "list[Solid]":
+    @_cancellable
+    def split_by_plane(self, plane: FrameLike, tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "list[Solid]":
         """This solid split by the plane through `plane`'s origin, square to its
         z: the bodies in front of it (on z's side) first, then those behind. On a tracked
         solid each body's faces name this solid as operand 0: a face cut in two is a piece
@@ -14899,7 +16180,8 @@ class Solid:
         cb, _keep = _progress(progress)
         return Solid(_lib().cadaclysm_blacksmith_split_by_plane(self._h(), _frame(plane), _tolerance(tolerance), cb, None)).lumps()
 
-    def split_by_profile(self, profile: "Profile", frame: FrameLike, tolerance: "float | None" = 0.05, progress: Progress = None) -> "list[Solid]":
+    @_cancellable
+    def split_by_profile(self, profile: "Profile", frame: FrameLike, tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "list[Solid]":
         """This solid split by the closed `profile` drawn on `frame`, pushed straight
         through it along the frame's z both ways -- a split by a sketch
         profile: the bodies outside the profile first, then those inside. Where the
@@ -14919,7 +16201,8 @@ class Solid:
             _fail("lump_count")
         return [Solid(_lib().cadaclysm_blacksmith_lump(h, i)) for i in range(n)]
 
-    def merge(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None) -> "Solid":
+    @_cancellable
+    def merge(self, other: "Solid", tolerance: "float | None" = 0.05, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """This solid and `other` as one body that keeps every piece -- a union that keeps the
         inside pieces: its regions are this solid less `other`, the two together, and `other`
         less this one (those that are not empty), and the walls between them are faces of both.
@@ -15070,8 +16353,9 @@ class Solid:
             raise BuildError(f"{what}: counts are 3 numbers, got {counts!r}")
         return Solid(_lib().cadaclysm_blacksmith_repeat(self._h(), _point3(period, what), (c_uint32 * 3)(*c), _tolerance(tolerance)))
 
+    @_cancellable
     def draft(self, faces: "int | Iterable[int]", plane: FrameLike, angle: float, tolerance: "float | None" = None,
-              progress: Progress = None) -> "Solid":
+              progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """Faces `faces` drafted to `angle` (radians) against the pull direction `plane`'s z, about
         the neutral plane through `plane`'s origin square to it: each face's new draft angle,
         absolute, in (-pi/2, pi/2) -- positive where it looks partly along the pull, so an outer
@@ -15089,8 +16373,9 @@ class Solid:
         arr = (c_uint32 * len(which))(*which)
         return Solid(_lib().cadaclysm_blacksmith_draft(self._h(), arr, len(which), _frame(plane), float(angle), _tolerance(tolerance), cb, None))
 
+    @_cancellable
     def draft_two_sided(self, faces: "int | Iterable[int]", plane: FrameLike, above: float, below: float,
-                        tolerance: "float | None" = None, progress: Progress = None) -> "Solid":
+                        tolerance: "float | None" = None, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """Faces `faces` drafted both ways from the neutral plane `plane` -- a parting line: above it
         (along its z) to `above` against `+z`, below it to `below` against `-z`, so for positive
         angles both halves narrow away from the plane; `above == below` is a symmetric draft. A face
@@ -15501,6 +16786,15 @@ class Solid:
         Rounds of straight edges between planes and of circular rims beside a plane."""
         return Solid(_lib().cadaclysm_blacksmith_refillet(self._h(), face, radius, _tolerance(tolerance)))
 
+    def reorder_blends(self, first: int, second: int, tolerance: "float | None" = None) -> "Solid":
+        """Two rounds made again in the other order (NX's reorder blends): `first` a face of the
+        round made first, `second` one of the round made after it. Both are taken back as
+        :meth:`unfillet` takes a round back and their edges rounded again at their own radii,
+        `second`'s first. Raises `BuildError` for the same round twice, a face that is not a round
+        :meth:`unfillet` takes back, or two rounds crossing at a corner."""
+        return Solid(_lib().cadaclysm_blacksmith_reorder_blends(self._h(), _u32(first, "reorder_blends: first"),
+                                                                _u32(second, "reorder_blends: second"), _tolerance(tolerance)))
+
     def unfillet(self, face: int) -> "Solid":
         """The round `face` belongs to taken off, the faces beside it sharp again --
         the delete of a fillet face. The same rounds as `refillet`."""
@@ -15523,17 +16817,19 @@ class Solid:
         edge taken out -- the seams a `join` leaves where two parts are flush."""
         return Solid(_lib().cadaclysm_blacksmith_merge_flush(self._h()))
 
+    @_cancellable
     def shell(self, thickness: float, open: Iterable[int] = (), tolerance: "float | None" = 1e-6,  # noqa: A002
-              progress: Progress = None) -> "Solid":
+              progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """`open`: face indices removed so the hollow is reachable."""
         which = _indices(self._ids(open, "faces", "shell"), "shell", "open")
         arr = (c_uint32 * len(which))(*which)
         cb, _keep = _progress(progress)
         return Solid(_lib().cadaclysm_blacksmith_shell(self._h(), thickness, arr, len(which), _tolerance(tolerance), cb, None))
 
+    @_cancellable
     def shell_varied(self, thickness: float, open: Iterable[int] = (),  # noqa: A002
                      thicknesses: "Mapping[int, float] | Iterable[tuple[int, float]]" = (),
-                     tolerance: "float | None" = 1e-6, progress: Progress = None) -> "Solid":
+                     tolerance: "float | None" = 1e-6, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """`shell` with walls of more than one thickness: `thicknesses` maps a face index to
         its own wall (a dict, or (face, thickness) pairs), every other face `thickness` thick.
         Each goes the same way as `thickness` (inward positive, outward negative) and names a
@@ -15550,7 +16846,8 @@ class Solid:
         return Solid(_lib().cadaclysm_blacksmith_shell_varied(self._h(), thickness, arr, len(which), fs, ts, len(faces),
                                                               _tolerance(tolerance), cb, None))
 
-    def thicken(self, thickness: float, tolerance: "float | None" = 1e-6, progress: Progress = None) -> "Solid":
+    @_cancellable
+    def thicken(self, thickness: float, tolerance: "float | None" = 1e-6, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Solid":
         """This sheet made a solid `thickness` thick: its faces,
         their twins moved `thickness` along the faces' normals (against them for a
         negative thickness), and a wall round every open edge. A closed sheet thickens
@@ -15670,7 +16967,15 @@ class Assembly:
         with either side `None`; omitted entirely for a kind that allows none), and `pitch`
         (required and non-zero for `screw`, refused for any other kind). Raises
         `BuildError` with the kernel's own text when a rule refuses it; the assembly is
-        then unchanged."""
+        then unchanged.
+
+        Each freedom moves along or about an axis of the pair frame, `frame`: a
+        `revolute` (and a `screw`) turns about its z, but a **`prismatic` slides along
+        its x** -- so a slide's frame wants its x along the slide, not its z, which is
+        `cylindrical`'s slide (then its turn, both on z). `planar`: x and y, then a
+        turn about z; `spherical`: roll, pitch and yaw about x, y and z;
+        `universal`/`homokinetic`: about x, then z. A range entry bounds the freedom at
+        the same position, in model units for a slide and radians for a turn."""
         frame = _frame(frame)  # pyright: ignore[reportAssignmentType]
         end_frame_arg = _frame(end_frame) if end_frame is not None else None
         if ranges is None:
@@ -15787,6 +17092,31 @@ class Assembly:
         assembly is then unchanged."""
         if not _lib().cadaclysm_blacksmith_assembly_rescale(self._h(), float(factor)):
             _fail("assembly_rescale")
+
+    def hole_series(self, point: "Point3", direction: "Point3", start_diameter: float, middle_diameter: float,
+                    end_diameter: float, *, head: "str | None" = None, head_diameter: float = 0.0, head_depth: float = 0.0,
+                    head_angle: float = math.radians(90), end_depth: "float | None" = None, tip_angle: float = math.radians(118),
+                    thread: "str | ThreadSize | None" = None, thread_depth: "float | None" = None, left_handed: bool = False,
+                    tolerance: "float | None" = None) -> "AssemblySeriesResult":
+        """A hole series through this assembly's parts (SOLIDWORKS' hole series as an assembly
+        feature): the axis from `point` along `direction`, both where the parts are placed; the
+        placed parts it enters, nearest first, drilled as :func:`hole_series` drills bodies (the
+        same arguments; `thread` taps the end, modelled). Each part is drilled in its own
+        coordinates, once for every placement of it the axis enters, and put back in every
+        placement of it in the whole tree. Returns each part's path, role and entry. Raises
+        `BuildError` for :func:`hole_series`' refusals and a placement that is not rigid; the
+        assembly is then unchanged."""
+        kind = _choice(_HOLE_HEADS, head, "assembly_hole_series", "head")
+        designation, depth, flags = (None, float("nan"), 0) if thread is None else _hole_thread(thread, thread_depth, True, left_handed)
+        names = self.parts()
+        n = max(len(names), 1)
+        roles, entries = (c_uint32 * n)(), (c_double * n)()
+        if not _lib().cadaclysm_blacksmith_assembly_hole_series(self._h(), _vec3(point), _vec3(direction), float(start_diameter), kind,
+                                                                float(head_diameter), float(head_depth), float(head_angle), float(middle_diameter),
+                                                                float(end_diameter), float("nan") if end_depth is None else float(end_depth),
+                                                                float(tip_angle), designation, depth, flags, _tolerance(tolerance), roles, entries):
+            _fail("assembly_hole_series")
+        return AssemblySeriesResult(names, [_SERIES_ROLES[roles[i]] for i in range(len(names))], [entries[i] for i in range(len(names))])
 
     def pose(self,
               values: Mapping[JointKey, float | Sequence[float]] | Iterable[tuple[JointKey, float | Sequence[float]]] | None = None,
@@ -17344,8 +18674,13 @@ _FEATURE_OPS = {"cut": 0, "join": 1}
 # `Solid.delete_faces`' modes, as C's `mode`.
 _DELETE_MODES = {"heal": 0, "patch": 1, "open": 2}
 
+# `Solid.relate_faces`' relations, `face_dimension`'s and `drive_dimension`'s kinds and sides, as C's codes.
+_RELATIONS = {"coplanar": 0, "parallel": 1, "perpendicular": 2, "coaxial": 3, "tangent": 4, "symmetric": 5, "equal_radius": 6}
+_DIMENSION_KINDS = {"linear": 0, "angular": 1, "radial": 2}
+_DIMENSION_SIDES = {"first": 0, "second": 1, "both": 2}
+
 # `Solid.detect_features`' kinds, as C's mask bits, and back.
-_FEATURE_KINDS = {"hole": 1, "round": 2, "chamfer": 4, "boss": 8, "pocket": 16}
+_FEATURE_KINDS = {"hole": 1, "round": 2, "chamfer": 4, "boss": 8, "pocket": 16, "notch": 32}
 _FEATURE_KIND_NAMES = {bit: name for name, bit in _FEATURE_KINDS.items()}
 
 
@@ -17382,6 +18717,18 @@ _RIB_SIDES = {"both": 0, "front": 1, "back": 2}
 _WEB_SIDES = {"both": 0, "left": 1, "right": 2}
 _ORIENTS = {"fixed": 0, "path": 1}
 _DOME_SHAPES = {"spherical": 0, "elliptical": 1}
+
+_COIL_SECTIONS = {"circle": 0, "square": 1, "triangle_out": 2, "triangle_in": 3}
+_COIL_PLACEMENTS = {"inside": 0, "on": 1, "outside": 2}
+_SLOT_KINDS = {"rectangular": 0, "ball_end": 1, "u": 2, "t": 3, "dovetail": 4}
+
+
+def _slot_dims(dims: "Sequence[float]", what: str):
+    """A slot's or groove's dimensions as the four doubles C reads (the unread ones 0)."""
+    d = [float(v) for v in dims]
+    if len(d) > 4:
+        raise ValueError(f"{what}: at most four dims, not {len(d)}")
+    return (c_double * 4)(*(d + [0.0] * (4 - len(d))))
 _FILL_LAYOUTS = {"square": 0, "hexagonal": 1, "circular": 2}
 _SERIES_ROLES = ("missed", "start", "middle", "end")
 
@@ -17389,7 +18736,8 @@ _SERIES_ROLES = ("missed", "start", "middle", "end")
 def hole_series(bodies: "Iterable[Solid]", point: "Point3", direction: "Point3", start_diameter: float, middle_diameter: float,
                 end_diameter: float, *, head: "str | None" = None, head_diameter: float = 0.0, head_depth: float = 0.0,
                 head_angle: float = math.radians(90), end_depth: "float | None" = None, tip_angle: float = math.radians(118),
-                tolerance: "float | None" = None) -> HoleSeriesResult:
+                tolerance: "float | None" = None, thread: "str | ThreadSize | None" = None, thread_depth: "float | None" = None,
+                thread_modelled: bool = True, left_handed: bool = False) -> "HoleSeriesResult | TappedSeriesResult":
     """`bodies` drilled along one axis by one hole series (SOLIDWORKS' hole series): the axis from
     `point` along `direction`; the bodies it enters, nearest first, are the series -- the first
     (the start) drilled through with `start_diameter` and the head (`head` None, ``"counterbore"``
@@ -17398,9 +18746,28 @@ def hole_series(bodies: "Iterable[Solid]", point: "Point3", direction: "Point3",
     `end_diameter`, through, or blind `end_depth` deep from its entry with a drill point of
     `tip_angle`. Bodies the axis misses come back as they were. Raises `ValueError` for another
     `head`, `BuildError` for a zero direction, a diameter not positive, fewer than two bodies on
-    the axis, or a body's own hole refusals."""
+    the axis, or a body's own hole refusals.
+
+    `thread` (a size in the thread table) taps the end as :meth:`Solid.hole` taps a hole: an
+    `end_diameter` of 0 the tap drill, the thread `thread_depth` long from the end's entry (None:
+    the bore's), modelled, or with `thread_modelled` False the bore alone and a thread record on
+    its face; the result is then a :class:`TappedSeriesResult`, each body's thread length beside."""
     bodies = list(bodies)
     kind = _choice(_HOLE_HEADS, head, "hole_series", "head")
+    if thread is not None:
+        handles = (c_void_p * len(bodies))(*[b._h() for b in bodies])
+        n = max(len(bodies), 1)
+        out, roles, entries, depths = (c_void_p * n)(), (c_uint32 * n)(), (c_double * n)(), (c_double * n)()
+        designation, depth, flags = _hole_thread(thread, thread_depth, thread_modelled, left_handed)
+        if not _lib().cadaclysm_blacksmith_hole_series_threaded(handles, len(bodies), _vec3(point), _vec3(direction), float(start_diameter), kind,
+                                                                float(head_diameter), float(head_depth), float(head_angle), float(middle_diameter),
+                                                                float(end_diameter), float("nan") if end_depth is None else float(end_depth),
+                                                                float(tip_angle), designation, depth, flags, _tolerance(tolerance),
+                                                                out, roles, entries, depths):
+            _fail("hole_series_threaded")
+        n = len(bodies)
+        return TappedSeriesResult([Solid(out[i]) for i in range(n)], [_SERIES_ROLES[roles[i]] for i in range(n)],
+                                  [entries[i] for i in range(n)], [depths[i] for i in range(n)])
     handles = (c_void_p * len(bodies))(*[b._h() for b in bodies])   # zero-length with none: the wasm takes an array, never None
     out = (c_void_p * max(len(bodies), 1))()
     roles = (c_uint32 * max(len(bodies), 1))()
@@ -18611,6 +19978,7 @@ def _curve_array(curves: "Iterable[NurbsCurve]") -> "tuple[Any, int]":
 # `NurbsCurve.tween`'s methods, as `cadaclysm_blacksmith_nurbs_curve_tween` numbers them.
 _TWEEN_METHODS = {"plain": 0, "matching": 1, "sampling": 2, "corresponded": 3, "rigid": 4}
 _TWEEN_SAMPLED = ("sampling", "corresponded", "rigid")
+_SURFACE_TWEEN_METHODS = {"plain": 0, "matching": 1, "sampling": 2, "arc_length": 3}
 
 # `NurbsCurve.conic_type`'s answers, by `CADACLYSM_BLACKSMITH_CONIC_*` (0, none, is None).
 _CONIC_TYPES = {1: "circle", 2: "ellipse", 3: "hyperbola", 4: "parabola"}
@@ -18655,6 +20023,74 @@ def _native(what: str) -> None:
         raise BuildError(f"{what}: not in the web build yet (native Python only)")
 
 
+# `NurbsCurve.extend_kind`'s kinds, as `cadaclysm_blacksmith_nurbs_curve_extended_kind` numbers them.
+_EXTEND_KINDS = {"smooth": 0, "line": 1, "arc": 2}
+
+
+def _extend_kind(kind: str, what: str) -> int:
+    if kind not in _EXTEND_KINDS:
+        raise ValueError(f"{what}: kind {kind!r} is not one of {', '.join(_EXTEND_KINDS)}")
+    return _EXTEND_KINDS[kind]
+
+
+def _radius(radius: "float | None") -> float:
+    """An arc's radius, or 0 (the C ABI's curvature-matched) for None."""
+    return 0.0 if radius is None else float(radius)
+
+
+def _nan(value: "float | None") -> float:
+    """A number the C ABI reads as unset when NaN."""
+    return math.nan if value is None else float(value)
+
+
+def _cutters(curves, surfaces, solids) -> tuple:
+    """The cutters as the C ABI takes them: the curve handles and count, the surface handles
+    and count, the solid handles, a face per solid (-1 every face; None with no solid) and
+    their count."""
+    cs, nc = _curve_array(curves)
+    ss = [s._h() for s in surfaces]
+    handles, faces = [], []
+    for item in solids:
+        solid, face = item if isinstance(item, tuple) else (item, -1)
+        handles.append(solid._handle)
+        faces.append(-1 if face is None else int(face))
+    return (cs, nc, (c_void_p * max(len(ss), 1))(*ss), len(ss), (c_void_p * max(len(handles), 1))(*handles),
+            (c_int32 * len(faces))(*faces) if faces else None, len(handles))
+
+
+@dataclass(frozen=True)
+class CurveJoint:
+    """How a curve meets what an extension added to it: the parameter `at` of the joint, the
+    `gap` between the two sides, the `angle` between their tangents (radians), the size of the
+    jump of the curvature vector (`curvature`) and the continuity reached (`level`: 0, 1 for
+    G1, 2 for G2)."""
+    at: float
+    gap: float
+    angle: float
+    curvature: float
+    level: int
+
+    @staticmethod
+    def _of(v) -> "CurveJoint":
+        return CurveJoint(float(v[0]), float(v[1]), float(v[2]), float(v[3]), int(v[4]))
+
+
+@dataclass(frozen=True)
+class CurveReach:
+    """What :meth:`NurbsCurve.extend_to` met: `kind` ``"curve"``, ``"surface"`` or ``"solid"``,
+    its `index` in that list, the `point`, the result's parameter `at` there (its new end) and
+    the `length` added."""
+    kind: str
+    index: int
+    point: "tuple[float, float, float]"
+    at: float
+    length: float
+
+    @staticmethod
+    def _of(v) -> "CurveReach":
+        return CurveReach(("curve", "surface", "solid")[int(v[0])], int(v[1]), (float(v[2]), float(v[3]), float(v[4])), float(v[5]), float(v[6]))
+
+
 class NurbsCurve:
     """A curve in space -- always a NURBS, so a line, an arc or a conic is an exact rational
     one -- to model with: built through points, read off an edge or a face, projected onto a
@@ -18667,9 +20103,14 @@ class NurbsCurve:
     A face here is its whole surface: projecting onto, pulling to and crossing a face ignore
     its trims."""
 
-    __slots__ = ("_handle", "fit_error", "samples")
+    __slots__ = ("_handle", "fit_error", "samples", "joint", "reached")
 
     fit_error: "float | None"
+    #: How the curve meets what an extension added to it (:meth:`extend_kind`, :meth:`extend_to`,
+    #: :meth:`extend_on_face`); None on any other curve.
+    joint: "CurveJoint | None"
+    #: What :meth:`extend_to` reached; None on any other curve.
+    reached: "CurveReach | None"
     #: How many samples :meth:`from_equation` fitted the curve to; None on any other curve.
     samples: "int | None"
 
@@ -18681,6 +20122,8 @@ class NurbsCurve:
         self._handle = None
         self.fit_error = None
         self.samples = None
+        self.joint = None
+        self.reached = None
         xyz, n = _xyz(points, "nurbs_curve_new")
         w = None if weights is None else [float(x) for x in weights]
         k = None if knots is None else [float(x) for x in knots]
@@ -18697,6 +20140,8 @@ class NurbsCurve:
         c._handle = _checked(handle, what)
         c.fit_error = fit_error
         c.samples = None
+        c.joint = None
+        c.reached = None
         return c
 
     def __del__(self) -> None:
@@ -18761,6 +20206,11 @@ class NurbsCurve:
         tolerance (periodic where the seam is smooth), False never, True always. `max_points`
         (None: 5000) caps the samples; `frame` (twelve numbers or a `Frame`) is where the
         formulas' coordinates are read.
+
+        The default fit targets position, not its derivatives: on a helix (cos t, sin t, 0.2 t
+        over two turns) it lies 6e-5 off but its curvature is 2.3% off and its torsion 4%. For
+        curvature or torsion work ask for `degree=5` and `tolerance=1e-6`: 0.02% and 0.14% off,
+        37 control points against 31 and about twice the time.
 
         Raises `BuildError` (`nurbs_curve_from_equation: ...`) for a formula that does not parse
         or reads an unknown name, one that fails or is not finite at some `t` (named: "y at t =
@@ -18835,7 +20285,7 @@ class NurbsCurve:
         arr, n = _curve_array(curves)
         return cls._of(_lib().cadaclysm_blacksmith_nurbs_curve_joined(arr, n, float(tolerance)), "nurbs_curve_joined")
 
-    def tween(self, other: "NurbsCurve", count: int, method: str = "matching", samples: "int | None" = None,
+    def tween(self, other: "NurbsCurve", count: int, method: str = "rigid", samples: "int | None" = None,
               align: bool = True, tolerance: "float | None" = None) -> "list[NurbsCurve]":
         """`count` curves blending evenly from this curve to `other` (Rhino's CreateTweenCurves
         family), tween `i` at the fraction `(i + 1) / (count + 1)`. `method`:
@@ -18845,15 +20295,19 @@ class NurbsCurve:
         - ``"matching"``: the curves made compatible exactly (degree elevation, knot merging),
           then blended in homogeneous coordinates -- rational curves stay rational.
         - ``"sampling"``: both divided by arc length into `samples` pieces (required here and
-          by the two below, refused otherwise), and a cubic interpolated through the blended
-          samples.
+          by corresponded, optional for rigid, refused otherwise), and a cubic interpolated
+          through the blended samples.
         - ``"corresponded"``: `other`'s start and direction searched first (64 starts on a
           closed curve, each both ways round; an open one both ways) for the blend that bends
           least, then blended as sampling.
-        - ``"rigid"``: the same search, then each piece between the samples turned and scaled
-          rather than moved straight, so the tweens keep their length. Both avoid the pinch a
-          mismatched start or direction causes; flat curves that wind differently (a circle
-          into a figure-eight) still pass through a cusp.
+        - ``"rigid"`` (the default): the same search, then each piece between the samples
+          turned and scaled rather than moved straight, so the tweens keep their length. Both
+          avoid the pinch a mismatched start or direction causes (matching pinches a circle
+          into a trefoil); flat curves that wind differently (a circle into a figure-eight)
+          still pass through a cusp. `samples` None: 64, and where rigid cannot make the
+          tweens (curves of no length) matching's instead, so the default tweens every pair
+          matching does. Ask for ``"matching"`` where the exact structure matters more than
+          the shape.
 
         `align` turns `other`, and moves a closed curve's seam, to line it up with this one
         first (Rhino's calls leave that to the caller); corresponded and rigid ignore it. `tolerance` None: the inputs' effective
@@ -18862,7 +20316,7 @@ class NurbsCurve:
         if method not in _TWEEN_METHODS:
             raise ValueError(f"nurbs_curve_tween: method must be one of {', '.join(_TWEEN_METHODS)}, not {method!r}")
         if method in _TWEEN_SAMPLED:
-            if samples is None:
+            if samples is None and method != "rigid":
                 raise ValueError(f"nurbs_curve_tween: {method} needs samples")
         elif samples is not None:
             raise ValueError(f"nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not {method}")
@@ -19062,6 +20516,101 @@ class NurbsCurve:
         return NurbsCurve._of(_lib().cadaclysm_blacksmith_nurbs_curve_extended(self._handle, bool(at_start), float(length)),
                               "nurbs_curve_extended")
 
+    def split(self, params: "Iterable[float]") -> "list[NurbsCurve]":
+        """This curve cut at every parameter of `params` (any order; each strictly inside the
+        domain), the pieces in order along it: each the curve itself over its own range, ending
+        on the very control point the next starts on, so they join back exactly. No parameter
+        gives the curve alone. Raises `BuildError` for a parameter outside the domain."""
+        what = "nurbs_curve_split"
+        ts = [float(t) for t in params]
+        rows = _curve_list(what, _lib().cadaclysm_blacksmith_nurbs_curve_split(self._handle, (c_double * max(len(ts), 1))(*ts), len(ts)))
+        return [r[0] for r in rows]
+
+    def extend_kind(self, kind: str = "line", length: "float | None" = None, *, at_start: bool = False,
+                    radius: "float | None" = None, to_parameter: "float | None" = None) -> "NurbsCurve":
+        """This curve carried on past its end (or start) as `kind` says, by `length` or to the
+        parameter `to_parameter` (one of the two): ``"smooth"`` its own end polynomial (G2, as
+        :meth:`extend`), ``"line"`` the tangent line (G1), ``"arc"`` a circular arc leaving
+        along the tangent and bending toward the end's curvature -- at `radius` (G1), or the
+        osculating circle (G2) where `radius` is None. One curve; every old parameter keeps its
+        point, and the line or arc runs on at the end's own parameter speed (so to the
+        parameter `T` is the length `(T - hi) |C'(hi)|`). The joint is the result's
+        :attr:`joint`. Raises `BuildError` for an arc at a straight end, an arc coming round a
+        whole turn, or a joint missing the kind's continuity."""
+        what = "nurbs_curve_extended_kind"
+        joint = (c_double * 5)()
+        h = _lib().cadaclysm_blacksmith_nurbs_curve_extended_kind(
+            self._handle, bool(at_start), _extend_kind(kind, what), _radius(radius), _nan(length), _nan(to_parameter), joint)
+        c = NurbsCurve._of(h, what)
+        c.joint = CurveJoint._of(joint)
+        return c
+
+    def extend_to(self, curves: "Iterable[NurbsCurve]" = (), surfaces: "Iterable[NurbsSurface]" = (),
+                  solids: "Iterable[Solid | tuple[Solid, int]]" = (), *, max_length: float, kind: str = "line",
+                  radius: "float | None" = None, at_start: bool = False, tolerance: "float | None" = None) -> "NurbsCurve":
+        """This curve carried on past its end (or start), as :meth:`extend_kind`'s `kind` and
+        `radius` say, until it first meets one of `curves`, the untrimmed `surfaces`, or
+        `solids` (a solid, all its faces; ``(solid, face)``, that face) -- the nearest along the
+        extension winning -- looking no farther than `max_length` (Rhino's Extend to boundary
+        objects, FeatureScript's opMoveCurveBoundary). Meetings within `tolerance` (None: the
+        inputs' effective tolerance) count, tangent touches and near misses included; one at the
+        end being extended is passed over. What it met is the result's :attr:`reached`, the
+        joint its :attr:`joint`. Raises `BuildError`, naming what was tried, when nothing is met
+        within `max_length`."""
+        what = "nurbs_curve_extended_to"
+        k = _cutters(curves, surfaces, solids)
+        reached, joint = (c_double * 7)(), (c_double * 5)()
+        h = _lib().cadaclysm_blacksmith_nurbs_curve_extended_to(
+            self._handle, bool(at_start), _extend_kind(kind, what), _radius(radius), *k, float(max_length), _tolerance(tolerance), reached, joint)
+        c = NurbsCurve._of(h, what)
+        c.reached = CurveReach._of(reached)
+        c.joint = CurveJoint._of(joint)
+        return c
+
+    def trim_by(self, curves: "Iterable[NurbsCurve]" = (), surfaces: "Iterable[NurbsSurface]" = (),
+                solids: "Iterable[Solid | tuple[Solid, int]]" = (), *, picks: "Iterable[int | Point3]" = (), keep: bool = True,
+                tolerance: "float | None" = None) -> "list[NurbsCurve]":
+        """This curve cut wherever `curves`, the untrimmed `surfaces` or `solids` (as
+        :meth:`extend_to` takes them) cross it, and the pieces in order along it (Rhino's Trim,
+        FeatureScript's trimCurve). Within `tolerance` (None: the inputs' effective tolerance) a
+        tangent touch and a near miss cut too, an overlap cuts at both its ends, cuts closer
+        than the tolerance are one and none falls within it of the curve's own ends; a closed
+        curve's two pieces either side of its seam are one piece. `picks` -- a piece's place in
+        order, or a point (the piece nearest it) -- keeps only the picked pieces, or with `keep`
+        False every other piece (Rhino's Trim deletes what is picked). Raises `BuildError` when
+        nothing cuts the curve or a pick is past the pieces."""
+        what = "nurbs_curve_trimmed_by"
+        k = _cutters(curves, surfaces, solids)
+        points, indices = [], []
+        for p in picks:
+            if isinstance(p, numbers.Integral):
+                indices.append(_u32(p, f"{what}: pick"))
+            else:
+                points.append(p)
+        xyz, n = _xyz(points, what)
+        rows = _curve_list(what, _lib().cadaclysm_blacksmith_nurbs_curve_trimmed_by(
+            self._handle, *k, _tolerance(tolerance), xyz, n, (c_uint32 * max(len(indices), 1))(*indices), len(indices), bool(keep)))
+        return [r[0] for r in rows]
+
+    def extend_on_face(self, solid: "Solid", face: int, length: float, *, kind: str = "smooth", radius: "float | None" = None,
+                       at_start: bool = False, tolerance: "float | None" = None) -> "NurbsCurve":
+        """This curve, lying on face `face`'s surface of `solid` within `tolerance` (None: the
+        solid's effective tolerance), carried on `length` along the surface past its end (or
+        start) -- Rhino's ExtendCrvOnSrf: its uv trace extended as `kind` says (``"smooth"``,
+        ``"line"`` or ``"arc"``, as :meth:`extend_kind`; an arc's `radius` is in uv units) and
+        carried back out through the surface, this curve itself unchanged. The face is its whole
+        surface (its trims are not read). The result's `fit_error` is its deviation from the
+        surface, its :attr:`joint` the joint. Raises `BuildError` for a curve off the surface,
+        or an extension leaving the domain of a surface that does not wrap there."""
+        what = "nurbs_curve_extended_on_face"
+        joint, error = (c_double * 5)(), (c_double * 1)()
+        h = _lib().cadaclysm_blacksmith_nurbs_curve_extended_on_face(
+            self._handle, solid._handle, _u32(face, f"{what}: face"), bool(at_start), _extend_kind(kind, what), _radius(radius), float(length),
+            _tolerance(tolerance), joint, error)
+        c = NurbsCurve._of(h, what, float(error[0]))
+        c.joint = CurveJoint._of(joint)
+        return c
+
     def elevate(self, by: int = 1) -> "NurbsCurve":
         """The same curve at degree `degree + by` (at most 12)."""
         return NurbsCurve._of(_lib().cadaclysm_blacksmith_nurbs_curve_elevated(self._handle, _u32(by, "nurbs_curve_elevated: by")),
@@ -19194,6 +20743,17 @@ class NurbsCurve:
 
     # ---- reading --------------------------------------------------------------------------
 
+    def checksum(self) -> int:
+        """This curve's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degree, control points, weights and knots, as an
+        `int` in `0 .. 2**64`. The same on every platform, in the web build and at any thread count;
+        equal for a copy, changed by any edit. Format it as `f"{c:016x}"` to compare across
+        languages."""
+        return int(_lib().cadaclysm_blacksmith_nurbs_curve_checksum(self._handle))
+
+    def memory_estimate(self) -> int:
+        """About how many bytes this curve holds (Rhino's `MemoryEstimate`): its control points, weights and knots."""
+        return int(_lib().cadaclysm_blacksmith_nurbs_curve_memory_estimate(self._handle))
+
     @property
     def degree(self) -> int:
         return int(_lib().cadaclysm_blacksmith_nurbs_curve_degree(self._handle))
@@ -19275,6 +20835,29 @@ class NurbsCurve:
         err = c_double(0.0)
         h = _lib().cadaclysm_blacksmith_nurbs_curve_reduce_degree(self._handle, _u32(degree, f"{what}: degree"), _tolerance(tolerance), ctypes.byref(err))
         return type(self)._of(h, what, err.value)
+
+    def set_end_condition(self, end: str, point, tangent=None, curvature=None) -> "NurbsCurve":
+        """This curve with one end set (Rhino's `NurbsCurve.SetEndCondition`): `end` ``"start"``
+        or ``"end"``; that end moved to `point`; with `tangent`, its tangent turned to that
+        direction (the way the curve runs; the first derivative keeps its length); with
+        `curvature` too, its curvature vector made that (its part along the tangent dropped).
+        Only the first one, two or three control points from that end move, the weights staying;
+        where the curve has too few control points for them to stay clear of the other end, knots
+        are inserted mid-span at this end first -- the other end's point, tangent and curvature
+        never change. Raises `BuildError` (`nurbs_curve_set_end_condition: ...`) for a
+        curvature without a tangent or on a degree-1 curve, a tangent with no direction, or
+        numbers not finite."""
+        what = "nurbs_curve_set_end_condition"
+        if end not in ("start", "end"):
+            raise BuildError(f"{what}: end {end!r} is not 'start' or 'end'")
+        if curvature is not None and tangent is None:
+            raise BuildError(f"{what}: a curvature needs a tangent")
+        values = [*_point3(point, what)]
+        for v in (tangent, curvature):
+            if v is not None:
+                values += [*_point3(v, what)]
+        h = _lib().cadaclysm_blacksmith_nurbs_curve_set_end_condition(self._handle, 0 if end == "start" else 1, (c_double * len(values))(*values), len(values))
+        return NurbsCurve._of(h, what)
 
     def torsion(self, t: float) -> float:
         """The torsion at `t` (OCCT's `GeomLProp_CLProps::Torsion`-style figure, Rhino's
@@ -19769,6 +21352,55 @@ class Finding:
     index: "int | None"
     other: "int | None"
     size: float
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """One entry of :class:`Diagnostics`: `level` (`"info"`, `"warning"` or `"error"`), `code` (a
+    stable short snake_case name to match on), `message` (for people), and the `faces`, `edges`
+    and document `nodes` it is about."""
+
+    level: str
+    code: str
+    message: str
+    faces: "tuple[int, ...]" = ()
+    edges: "tuple[int, ...]" = ()
+    nodes: "tuple[str, ...]" = ()
+
+
+class Diagnostics:
+    """Structured diagnostics -- :meth:`Solid.check_diagnostics`, :meth:`Document.diagnostics`:
+    a sequence of :class:`Diagnostic`, in their source's order. `json` is the library's own
+    JSON text, `[{"level", "code", "message", "faces", "edges", "nodes"}]`."""
+
+    def __init__(self, json_text: str):
+        self.json = json_text
+        self.entries = [Diagnostic(str(e["level"]), str(e["code"]), str(e["message"]), tuple(int(v) for v in e["faces"]),
+                                   tuple(int(v) for v in e["edges"]), tuple(str(n) for n in e["nodes"]))
+                        for e in json.loads(json_text)]
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def __iter__(self):
+        return iter(self.entries)
+
+    def __getitem__(self, i: int) -> Diagnostic:
+        return self.entries[i]
+
+    def __repr__(self) -> str:
+        return f"Diagnostics({self.entries!r})"
+
+
+def _diagnostics_of(handle, what: str) -> Diagnostics:
+    """A diagnostics handle read out through its JSON, then freed (null: raise the library's reason)."""
+    if not handle:
+        _fail(what)
+    lib = _lib()
+    try:
+        return Diagnostics(_owned_text(lib.cadaclysm_blacksmith_diagnostics_json(handle), "diagnostics_json"))
+    finally:
+        lib.cadaclysm_blacksmith_diagnostics_free(handle)
 
 
 def _points_of(raw, count):
@@ -20659,6 +22291,17 @@ class TriangleMesh:
             return "TriangleMesh(closed)"
         return f"TriangleMesh({self.vertex_count} vertices, {self.triangle_count} triangles)"
 
+    def checksum(self) -> int:
+        """This mesh's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its positions, then its triangles, as an
+        `int` in `0 .. 2**64`. The same on every platform, in the web build and at any thread count;
+        equal for a copy, changed by any edit. Format it as `f"{c:016x}"` to compare across
+        languages."""
+        return int(_lib().cadaclysm_blacksmith_triangle_mesh_checksum(self._h()))
+
+    def memory_estimate(self) -> int:
+        """About how many bytes this mesh holds (Rhino's `MemoryEstimate`): positions, triangles and its search tree."""
+        return int(_lib().cadaclysm_blacksmith_triangle_mesh_memory_estimate(self._h()))
+
     @property
     def vertex_count(self) -> int:
         """How many vertices the mesh holds."""
@@ -21178,6 +22821,80 @@ class TriangleMesh:
         return MeshUnwrap([tuple((uvs[6 * t + 2 * k], uvs[6 * t + 2 * k + 1]) for k in range(3)) for t in range(n)],
                           [int(charts[t]) for t in range(n)], int(count.value))
 
+    def projected_uvs(self, projection: "str | int" = "planar", origin: "Point3" = (0.0, 0.0, 0.0),
+                      z_axis: "Point3" = (0.0, 0.0, 1.0), x_axis: "Point3" = (1.0, 0.0, 0.0),
+                      size: "Point3" = (1.0, 1.0, 1.0)) -> "list[tuple[tuple[float, float], ...]]":
+        """Texture coordinates by projection (Rhino's plane, box, cylinder and sphere texture
+        mappings): three (u, v) pairs a triangle, corners in index order -- the shape
+        `unwrapped().uvs` has and :meth:`vertex_colours` samples.
+
+        The frame is `origin`, its `z_axis` and its `x_axis` (made square to z; y = z × x), local
+        coordinates (x, y, z); `size` is how far along the frame's x, y and z one texture repeat
+        reaches. `projection`: `"planar"` (0) `(x / sx, y / sy)`; `"box"` (1) each triangle onto
+        the face its normal points most along, read from outside, upright; `"cylindrical"` (2)
+        about z, `u` the angle from x in turns and `v = z / sz`; `"spherical"` (3) about the
+        origin, `u` as the cylinder's and `v` the latitude from the -z pole (0) to the +z pole (1).
+        A triangle across the cylinder's or sphere's seam keeps its coordinates together (its low
+        side moved up a turn)."""
+        what = "triangle_mesh_project_uvs"
+        kinds = {"planar": 0, "box": 1, "cylindrical": 2, "spherical": 3}
+        p = kinds.get(projection, projection) if isinstance(projection, str) else projection
+        if isinstance(p, str):
+            raise BuildError(f"{what}: projection {projection!r} is not one of {', '.join(kinds)}")
+        n = self.triangle_count
+        out = (c_double * max(6 * n, 1))()
+        if not _lib().cadaclysm_blacksmith_triangle_mesh_project_uvs(self._h(), _u32(p, f"{what}: projection"), _point3(origin, what),
+                                                                      _point3(z_axis, what), _point3(x_axis, what), _point3(size, what), out):
+            _fail(what)
+        return [tuple((out[6 * t + 2 * k], out[6 * t + 2 * k + 1]) for k in range(3)) for t in range(n)]
+
+    def vertex_colours(self, image: "bytes | FilePath", uvs, filter: str = "bilinear", wrap: str = "repeat",  # noqa: A002
+                       v_origin: str = "bottom") -> "list[tuple[float, float, float, float]]":
+        """A colour per vertex, RGBA in 0..1, sampled from `image` (a PNG or JPEG: its bytes or its
+        path) at `uvs` (Rhino's `Mesh.CreateVertexColorsFromBitmap`). `uvs` are (u, v) pairs, three a
+        triangle (nested per triangle, as :meth:`projected_uvs` and `unwrapped().uvs` give, or flat;
+        each vertex takes the mean of its corners' samples) or one a vertex. The image covers 0..1,
+        texel centres at (i + 0.5) / n; `filter` `"bilinear"` or `"nearest"`; `wrap` `"repeat"` or
+        `"clamp"`; `v_origin` `"bottom"` (v = 0 is the image's bottom row, Rhino and OpenGL) or
+        `"top"` (glTF). The image's values are taken as stored (no colour-space conversion)."""
+        what = "triangle_mesh_vertex_colours"
+        if not isinstance(image, (bytes, bytearray, memoryview)):
+            with open(image, "rb") as fh:
+                image = fh.read()
+        data = bytes(image)
+        flat = []
+        for item in uvs:
+            if isinstance(item, (tuple, list)) and item and isinstance(item[0], (tuple, list)):
+                for pair in item:
+                    flat.extend((float(pair[0]), float(pair[1])))
+            else:
+                flat.extend((float(item[0]), float(item[1])))
+        options = {"filter": ({"bilinear": 0, "nearest": 1}, filter), "wrap": ({"repeat": 0, "clamp": 1}, wrap),
+                   "v_origin": ({"bottom": 0, "top": 1}, v_origin)}
+        codes = []
+        for name, (table, value) in options.items():
+            if value not in table:
+                raise BuildError(f"{what}: {name} {value!r} is not one of {', '.join(table)}")
+            codes.append(table[value])
+        nv = self.vertex_count
+        out = (c_double * max(4 * nv, 1))()
+        if not _lib().cadaclysm_blacksmith_triangle_mesh_vertex_colours(self._h(), (c_uint8 * max(len(data), 1)).from_buffer_copy(data or b"\0"),
+                                                                         len(data), (c_double * max(len(flat), 1))(*flat), len(flat) // 2,
+                                                                         codes[0], codes[1], codes[2], out):
+            _fail(what)
+        return [(out[4 * i], out[4 * i + 1], out[4 * i + 2], out[4 * i + 3]) for i in range(nv)]
+
+    def coloured_file(self, colours, format: str = "ply", name: "str | None" = None) -> bytes:  # noqa: A002
+        """:meth:`file` with a colour per vertex (`colours`: (r, g, b, a) in 0..1, one a vertex, as
+        :meth:`vertex_colours` gives) in the formats that carry one: PLY and OBJ per vertex, glTF as
+        `COLOR_0` under a white material, 3MF as a colour group; STL is written uncoloured."""
+        flat = [float(x) for c in colours for x in c]
+        length = c_size_t(0)
+        raw = _lib().cadaclysm_blacksmith_triangle_mesh_coloured_file(self._h(), (c_double * max(len(flat), 1))(*flat), len(flat),
+                                                                      str(format).encode("utf-8"),
+                                                                      None if name is None else str(name).encode("utf-8"), ctypes.byref(length))
+        return _taken_bytes(raw, length, "triangle_mesh_coloured_file")
+
 
 def _surface_numbers(values, what: str, name: str) -> "list[float]":
     """A surface's weights or knots -- a sequence or a numpy array -- as a list of floats,
@@ -21338,6 +23055,18 @@ class NurbsSurface:
         (n_u, n_v) = self.counts
         return f"NurbsSurface(degrees {self.degree_u} x {self.degree_v}, {n_u} x {n_v} points)"
 
+    def checksum(self) -> int:
+        """This surface's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degrees, control counts, control net, weights and knots, as an
+        `int` in `0 .. 2**64`. The same on every platform, in the web build and at any thread count;
+        equal for a copy, changed by any edit. Format it as `f"{c:016x}"` to compare across
+        languages."""
+        return int(_lib().cadaclysm_blacksmith_nurbs_surface_checksum(self._h()))
+
+    def memory_estimate(self) -> int:
+        """About how many bytes this surface holds (Rhino's `MemoryEstimate`): its control net,
+        weights and knots, and its kept Bezier patches once a closest-point query has cut them."""
+        return int(_lib().cadaclysm_blacksmith_nurbs_surface_memory_estimate(self._h()))
+
     def _pair(self, short: str) -> "tuple[int, int]":
         out = (c_uint32 * 2)()
         _ok(getattr(_lib(), "cadaclysm_blacksmith_" + short)(self._h(), out), short)
@@ -21399,7 +23128,8 @@ class NurbsSurface:
             _fail(what)
         return _surface_point(out) if found else None
 
-    def intersect(self, other: "NurbsSurface", tolerance: "float | None" = None, progress: Progress = None) -> "Intersection":
+    @_cancellable
+    def intersect(self, other: "NurbsSurface", tolerance: "float | None" = None, progress: Progress = None, *, cancel: "Cancel | None" = None) -> "Intersection":
         """Where this untrimmed surface and `other` meet (Rhino's `Intersection.SurfaceSurface`): each
         as its one-face sheet (:meth:`to_sheet`), intersected as :meth:`Solid.intersect` intersects
         two bodies, as an :class:`Intersection` (every chain's faces 0). A body against a surface is
@@ -21512,6 +23242,21 @@ class NurbsSurface:
         h = _lib().cadaclysm_blacksmith_nurbs_surface_offset(self._h(), float(distance), _tolerance(tolerance), ctypes.byref(err))
         return NurbsSurface._adopt(h, what, err.value)
 
+    def reduce_degree(self, direction: str, degree: int, tolerance: "float | None" = None) -> "NurbsSurface":
+        """This surface lowered to `degree` along `direction` (``"u"`` or ``"v"``) within
+        `tolerance` (OCCT's `BSplSLib` degree reduction; None: the effective tolerance): a
+        non-rational surface over the same domain, the other direction's degree, knots and
+        parameters untouched. Each row of the net that way is lowered over one shared knot
+        vector, a span split wherever any row misses; `fit_error` is the worst row's deviation,
+        a bound on the distance between the two surfaces at equal `(u, v)`. Raises `BuildError`
+        (`nurbs_surface_reduce_degree: ...`) for a degree of 0 or not below the surface's that
+        way, a rational surface (weights not all equal), or a tolerance no fit reaches."""
+        what = "nurbs_surface_reduce_degree"
+        d = _surface_choice(direction, _SURFACE_DIRECTIONS, what, "direction")
+        err = c_double(0.0)
+        h = _lib().cadaclysm_blacksmith_nurbs_surface_reduce_degree(self._h(), d, _u32(degree, f"{what}: degree"), _tolerance(tolerance), ctypes.byref(err))
+        return NurbsSurface._adopt(h, what, err.value)
+
     @staticmethod
     def rail_revolve(profile: "NurbsCurve", rail: "NurbsCurve", axis, scale_height: bool = False) -> "NurbsSurface":
         """`profile` revolved once about `axis` (six numbers, or a point and a direction) while
@@ -21536,18 +23281,65 @@ class NurbsSurface:
         what = "nurbs_surface_merge"
         return NurbsSurface._adopt(_lib().cadaclysm_blacksmith_nurbs_surface_merge(self._h(), other._h(), _tolerance(tolerance)), what)
 
-    def tween(self, other: "NurbsSurface", count: int) -> "list[NurbsSurface]":
+    def tween(self, other: "NurbsSurface", count: int, method: str = "matching", samples: "int | None" = None,
+              align: bool = False, tolerance: "float | None" = None) -> "list[NurbsSurface]":
         """`count` surfaces evenly between this surface and `other` (Rhino's
-        `CreateTweenSurfaces` on matched nets), surface `i` at the fraction
-        `(i + 1) / (count + 1)`: both reparametrised to `[0, 1]` each way and made compatible
-        exactly (degrees elevated, knots merged), their homogeneous nets blended; `u` goes with
-        `u` and `v` with `v`, as given. Raises `BuildError` for a count of 0."""
-        what = "nurbs_surface_tween"
+        `CreateTweenSurfaces` family), surface `i` at the fraction `(i + 1) / (count + 1)`.
+        `method`:
+
+        - ``"plain"``: control point by control point, points and weights each blended
+          linearly; the nets must share degrees, counts and knots (Rhino's
+          `CreateTweenSurfaces`).
+        - ``"matching"`` (the default): both reparametrised to `[0, 1]` each way and made
+          compatible exactly (degrees elevated, knots merged), their homogeneous nets blended
+          -- rational surfaces stay rational.
+        - ``"sampling"``: both sampled `samples` pieces each way, evenly in parameter as Rhino's
+          `CreateTweenSurfacesWithSampling` samples, and a bicubic interpolated through each
+          tween's blended grid, closed and smooth along a direction both surfaces close in; any
+          structure.
+        - ``"arc_length"``: as sampling, the grid evenly spaced by arc length.
+
+        `samples` is required by sampling and arc_length and refused otherwise. `align` lays
+        `other` over this surface first, as `lined_up_with` does (Rhino's calls leave that to
+        the caller); off, `u` goes with `u` and `v` with `v`, as given. `tolerance` None: the
+        two nets' effective tolerance (how far apart opposite sides may be and still close a
+        surface). With the defaults this is the plain `nurbs_surface_tween` call; otherwise
+        `nurbs_surface_tween_with`. Raises `BuildError` for a count of 0, plain on nets that are
+        not compatible, or too few samples."""
+        if method not in _SURFACE_TWEEN_METHODS:
+            raise ValueError(f"nurbs_surface_tween_with: method must be one of {', '.join(_SURFACE_TWEEN_METHODS)}, not {method!r}")
+        if method in ("sampling", "arc_length"):
+            if samples is None:
+                raise ValueError(f"nurbs_surface_tween_with: {method} needs samples")
+        elif samples is not None:
+            raise ValueError(f"nurbs_surface_tween_with: samples is read only by sampling and arc_length, not {method}")
+        if method == "matching" and not align and tolerance is None:
+            what = "nurbs_surface_tween"
+            n = _u32(count, f"{what}: count")
+            out = (c_void_p * max(n, 1))()
+            if not _lib().cadaclysm_blacksmith_nurbs_surface_tween(self._h(), other._h(), n, out):
+                _fail(what)
+            return [NurbsSurface._adopt(out[i], what) for i in range(n)]
+        what = "nurbs_surface_tween_with"
         n = _u32(count, f"{what}: count")
         out = (c_void_p * max(n, 1))()
-        if not _lib().cadaclysm_blacksmith_nurbs_surface_tween(self._h(), other._h(), n, out):
+        if not _lib().cadaclysm_blacksmith_nurbs_surface_tween_with(
+                self._h(), other._h(), n, _SURFACE_TWEEN_METHODS[method], _u32(samples or 0, f"{what}: samples"),
+                bool(align), _tolerance(tolerance), out):
             _fail(what)
         return [NurbsSurface._adopt(out[i], what) for i in range(n)]
+
+    def lined_up_with(self, other: "NurbsSurface", tolerance: "float | None" = None) -> "tuple[NurbsSurface, int]":
+        """This surface laid over `other`, and how: of its eight orientations (`u` and `v`
+        swapped or not, each direction reversed or not) the one whose four corners and two
+        mid-iso curves lie nearest `other`'s, and along a direction both close in its seam moved
+        to line up too -- the same point set. The orientation is 1 `u` reversed, 2 `v` reversed,
+        4 swapped (applied before the reversals), 0 as given. `tolerance` None: the two nets'
+        effective tolerance (how far apart opposite sides may be and still close a surface)."""
+        what = "nurbs_surface_lined_up"
+        o = c_uint32(0)
+        s = NurbsSurface._adopt(_lib().cadaclysm_blacksmith_nurbs_surface_lined_up(other._h(), self._h(), _tolerance(tolerance), ctypes.byref(o)), what)
+        return s, int(o.value)
 
     def second_derivatives(self, u: float, v: float) -> "tuple[tuple[float, float, float], ...]":
         """The point and its partial derivatives to second order at `(u, v)`: `(S, Su, Sv, Suu,
@@ -23651,6 +25443,43 @@ class Sketch:
         """The paths that do not close, as profiles; ends within `tolerance` join."""
         return _profile_list(_lib().cadaclysm_blacksmith_sketch_open_chains(self._h(), _tolerance(tolerance)), "sketch_open_chains")
 
+    # -- hatches
+
+    def add_region_hatch(self, at: Point2, pattern: str = "ANSI31", angle: float = 0.0, scale: float = 1.0,
+                         pat: "str | None" = None) -> int:
+        """Hatches the closed region round `at` (SOLIDWORKS `CreateRegionHatch`) with `pattern`
+        (a built-in, or with `pat` the pattern of that name in that ``.pat`` text) turned `angle`
+        radians, its spacing times `scale`; its index among the sketch's hatches. The region is
+        found when the hatch is read (:meth:`hatch`), so it follows the sketch through edits."""
+        x, y = at
+        return _sketch_id(_lib().cadaclysm_blacksmith_sketch_add_region_hatch(self._h(), float(x), float(y), _hatch_text(pattern),
+                                                                              _hatch_pat(pat), float(angle), float(scale)),
+                          "sketch_add_region_hatch")
+
+    def add_boundary_hatch(self, curves: "Iterable[int]", pattern: str = "ANSI31", angle: float = 0.0, scale: float = 1.0,
+                           pat: "str | None" = None) -> int:
+        """Hatches the region the closed loops of `curves` make (SOLIDWORKS `CreateBoundaryHatch`),
+        as :meth:`add_region_hatch` does otherwise; its index among the sketch's hatches."""
+        ids = [int(c) for c in curves]
+        return _sketch_id(_lib().cadaclysm_blacksmith_sketch_add_boundary_hatch(self._h(), (c_uint32 * len(ids))(*ids), len(ids),
+                                                                                _hatch_text(pattern), _hatch_pat(pat), float(angle),
+                                                                                float(scale)),
+                          "sketch_add_boundary_hatch")
+
+    def hatch_count(self) -> int:
+        """How many hatches the sketch holds."""
+        return int(_lib().cadaclysm_blacksmith_sketch_hatch_count(self._h()))
+
+    def hatch(self, index: int, tolerance: "float | None" = None) -> "Hatch":
+        """Hatch `index` as the sketch stands now, in the sketch plane (the world's XY): its
+        region found again, curve ends within `tolerance` (None: the sketch's own) joined. Raises
+        `BuildError` for an index past the last or a region that no longer closes."""
+        return Hatch(_lib().cadaclysm_blacksmith_sketch_hatch(self._h(), index, _tolerance(tolerance)), "sketch_hatch")
+
+    def remove_hatch(self, index: int) -> None:
+        """Takes hatch `index` away; the ones after it move down one."""
+        _ok(_lib().cadaclysm_blacksmith_sketch_remove_hatch(self._h(), index), "sketch_remove_hatch")
+
 
 def _rtree_number(v) -> bool:
     """A number as the R-tree calls take one: any real (numpy's included), never a `bool` or a
@@ -24606,6 +26435,175 @@ class Interpolator:
         return self.at(t, "catmull_rom")
 
 
+class ExpressionError(BuildError):
+    """An `Expression` refused: the library's words (`expression_parse: ...`,
+    `expression_evaluate: ...`) and the place in the text it is about. `start` and `end` are
+    character (not byte) indices, `text[start:end]` the token or name -- `start == end` at the
+    end of the text -- and both `None` where the error is about no one place
+    (`division by zero`, an environment that is not a JSON object)."""
+
+    start: "int | None"
+    end: "int | None"
+
+    def __init__(self, message: str, start: "int | None" = None, end: "int | None" = None) -> None:
+        super().__init__(message)
+        self.start, self.end = start, end
+
+    @property
+    def span(self) -> "tuple[int, int] | None":
+        """`(start, end)`, or `None` where the error has no place."""
+        return None if self.start is None else (self.start, self.end)
+
+
+def _expression_fail(what: str, at) -> NoReturn:
+    """Raise `ExpressionError` with the library's reason and the span C wrote into `at`."""
+    start, end = int(at[0]), int(at[1])
+    reason = _text(_lib().cadaclysm_blacksmith_last_error()) or what
+    if start == NONE or end == NONE:
+        raise ExpressionError(reason)
+    raise ExpressionError(reason, start, end)
+
+
+class Expression:
+    """A text in the kernel's expression language, parsed once and evaluated against many
+    environments: `Expression("u * 44.45 mm + base").evaluate({"u": 2, "base": 100})` is
+    `"188.9"`. Lengths are read in `unit` (`"mm"`, `"cm"`, `"m"`, `"in"`, `"ft"`): `"1 m"` is
+    `"1000"` in mm and `"1"` in m. Values come back as JSON text -- numbers in the parse's
+    length unit, angles in radians, other quantities in base units.
+
+    The environment's numbers are free (they count as lengths in the unit), its texts only
+    text, its objects records; a path `rack.kw` walks records and maps over lists. An
+    expression never changes after it is parsed, and may be shared between threads.
+    `close()` frees it; so does leaving a `with` block or the garbage collector. Every
+    failure raises `ExpressionError`, carrying the place in the text it is about."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, text: str, unit: str = "mm") -> None:
+        self._handle = None
+        at = (c_uint32 * 2)(NONE, NONE)
+        handle = _lib().cadaclysm_blacksmith_expression_parse(str(text).encode("utf-8"), str(unit).encode("utf-8"), at)
+        if not handle:
+            _expression_fail("expression_parse", at)
+        self._handle = handle
+
+    @classmethod
+    def parse(cls, text: str, unit: str = "mm") -> "Expression":
+        """`text` (an `=` in front optional) parsed with lengths in `unit`: as the constructor."""
+        return cls(text, unit)
+
+    def __enter__(self) -> "Expression":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def close(self) -> None:
+        h, self._handle = getattr(self, "_handle", None), None
+        if h and _library is not None:
+            _library.cadaclysm_blacksmith_expression_free(h)
+
+    def _h(self):
+        if not self._handle:
+            raise BuildError("expression: closed")
+        return self._handle
+
+    def __repr__(self) -> str:
+        return "Expression(closed)" if not self._handle else f"Expression(names={self.names()!r})"
+
+    def evaluate(self, env: "str | Mapping[str, object] | None" = None) -> str:
+        """The value against `env` -- JSON text of an object, a mapping (written as JSON), or
+        `None` for none -- as JSON text. Raises `ExpressionError` for an unknown name or field
+        (with the span of where the text first reads it), an `env` that is not a JSON object,
+        and the language's own refusals (`division by zero`, with no span)."""
+        h = self._h()
+        if env is not None and not isinstance(env, str):
+            env = json.dumps(env, default=_json_default, ensure_ascii=False)
+        at = (c_uint32 * 2)(NONE, NONE)
+        raw = _lib().cadaclysm_blacksmith_expression_evaluate(h, None if env is None else env.encode("utf-8"), at)
+        if not raw and not (_WASM and raw == ""):
+            _expression_fail("expression_evaluate", at)
+        return _owned_text(raw, "expression_evaluate")
+
+    def names(self) -> "list[str]":
+        """The names the expression reads -- bare names and paths' heads (`rack` of
+        `rack.kw`) -- each once, in the order the text first reads them."""
+        return [str(n) for n in json.loads(_owned_text(_lib().cadaclysm_blacksmith_expression_names(self._h()), "expression_names"))]
+
+
+class PartBody(NamedTuple):
+    """A body of an evaluated part: its name (an included part's bodies prefixed `prefix/`) and
+    its solids (and sheets), each a `Solid` of the caller's own."""
+    name: str
+    solids: "list[Solid]"
+
+
+class PartConnector(NamedTuple):
+    """A connector of an evaluated part: its name and its first member's frame, 12 numbers
+    (origin, x, y, z axes), or `None` for a connector with no frame."""
+    name: str
+    frame: "list[float] | None"
+
+
+class PartJoint(NamedTuple):
+    """A joint of an evaluated part: its child body's name, its type (`"revolute"`,
+    `"prismatic"`, `"fixed"`, ...; `"revolute"` where the part gives none), its frame (12
+    numbers, or `None`) and its range (radians for an angle, the part's length unit for a
+    travel; empty for none)."""
+    child: str
+    type: str
+    frame: "list[float] | None"
+    range: "list[float]"
+
+
+class PartEvaluation(NamedTuple):
+    """A part document evaluated as a part (`evaluate_part`): its bodies with their solids,
+    its connectors and joints, the params asked for as evaluated, the document's `meta` (every
+    app's, by app name) and `errors`, what did not evaluate (`{"id", "state", "message"}`; a
+    known param that did not evaluate is there, not raised)."""
+    bodies: "list[PartBody]"
+    connectors: "list[PartConnector]"
+    joints: "list[PartJoint]"
+    params: "dict[str, Any]"
+    meta: "dict[str, Any]"
+    errors: "list[dict[str, str]]"
+    #: All of the above but the solids as the library wrote it, JSON text.
+    json: str
+
+
+def evaluate_part(text: str, configuration: "str | None" = None, params: "str | Mapping[str, object] | None" = None,
+                  read: "Sequence[str] | None" = None) -> PartEvaluation:
+    """Part document `text` (a saved document, its linked sub-parts embedded) evaluated as a
+    part in one call, as a host document's `component.instance` of it would be: under
+    `configuration` (`None`: the document's active one), with `params` laid over its own (a
+    mapping or its JSON text, as a `component.instance`'s `params`: numbers, lists and
+    expressions such as `"=w * 2"`, so a text is quoted, `"='white'"`), reading back the params
+    `read` names. Raises `BuildError` (`part_evaluate: ...`) for a text that does not load, an
+    unknown configuration or param, and a part that does not evaluate."""
+    if params is not None and not isinstance(params, str):
+        params = json.dumps(dict(params), default=_json_default, ensure_ascii=False)
+    names = None if not read else json.dumps([str(n) for n in read], ensure_ascii=False)
+    lib = _lib()
+    h = lib.cadaclysm_blacksmith_part_evaluate(str(text).encode("utf-8"), None if configuration is None else str(configuration).encode("utf-8"),
+                                                None if params is None else params.encode("utf-8"), None if names is None else names.encode("utf-8"))
+    if not h:
+        _fail("part_evaluate")
+    try:
+        text = _owned_text(lib.cadaclysm_blacksmith_part_evaluation_json(h), "part_evaluation_json")
+        record = json.loads(text)
+        bodies = [PartBody(str(b["name"]), [Solid(lib.cadaclysm_blacksmith_part_evaluation_solid(h, i, k)) for k in range(int(b["solids"]))])
+                  for i, b in enumerate(record["bodies"])]
+    finally:
+        lib.cadaclysm_blacksmith_part_evaluation_free(h)
+    return PartEvaluation(bodies,
+                          [PartConnector(str(c["name"]), c["frame"]) for c in record["connectors"]],
+                          [PartJoint(str(j["child"]), str(j["type"]), j["frame"], list(j["range"])) for j in record["joints"]],
+                          dict(record["params"]), dict(record["meta"]), list(record["errors"]), text)
+
+
 #: The animation's channels by name, in the order of their C constants (`CADACLYSM_BLACKSMITH_CHANNEL_*`).
 _ANIMATION_CHANNELS = ("translate", "rotate", "scale", "visible", "colour", "ghost", "value", "eye", "look")
 #: How many numbers a key of each channel has, in that order; `None` for value (any).
@@ -25129,7 +27127,10 @@ def _options_json(options: dict) -> bytes:
 
 def _json_default(value: object) -> object:
     """`json.dumps` for what a field may hold beyond JSON's own: a tuple is a list already,
-    numpy's arrays and scalars are theirs by `tolist`."""
+    numpy's arrays and scalars are theirs by `tolist`, a `Query` its JSON (a face, edge or vertex
+    field, or a selection's `query`)."""
+    if isinstance(value, Query):
+        return json.loads(value.to_json())
     tolist = getattr(value, "tolist", None)
     if callable(tolist):
         return tolist()
@@ -25148,6 +27149,29 @@ def _document_value(value: object) -> object:
     if isinstance(value, dict):
         return {k: _document_value(v) for k, v in value.items()}
     return value
+
+
+@dataclass(frozen=True)
+class Table:
+    """A custom table as the model filled it (`Document.table`): its `title`, its `columns`
+    (names, `qty` last where it groups) and its `rows`, one tuple of cells per row in column
+    order -- a float for a number (document units: lengths in its unit, angles in radians,
+    masses in kg), text as is, a tuple for a point. `records()` gives the rows as dicts."""
+
+    title: str
+    columns: "tuple[str, ...]"
+    rows: "tuple[tuple[Any, ...], ...]"
+
+    def records(self) -> "list[dict[str, Any]]":
+        """Each row as a dict of column name to cell."""
+        return [dict(zip(self.columns, r)) for r in self.rows]
+
+    def column(self, name: str) -> "list[Any]":
+        """Column `name`'s cells, row by row. Raises `KeyError` for no such column."""
+        if name not in self.columns:
+            raise KeyError(f"no column {name!r} (the columns: {', '.join(self.columns)})")
+        k = self.columns.index(name)
+        return [r[k] for r in self.rows]
 
 
 @dataclass(frozen=True)
@@ -26795,6 +28819,73 @@ class Document:
         `name=` and `message=` as for `add`."""
         return self.add("profile.path", path=profile.document_path(), **fields)
 
+    def add_selection(self, name: str, body: str, query: "Query | dict[str, Any] | str", **fields: "Any") -> str:
+        """A named selection: a `selection` node `name` holding `query` -- a `Query`
+        (`Query.edges().of(Query.faces().planar().facing(Z)).linear()`), its dict or its JSON text
+        -- on node `body`. A face, edge or vertex field of a feature written as `name`
+        (`add("solid.fillet", solid=..., edges="rim", radius=1)`) takes the query, resolved afresh on
+        the feature's own solid each time it evaluates, so it follows upstream edits; that solid
+        must be `body` or built from it. Refused by name: a feature it gives nothing, a field of
+        another entity, a body the feature does not read. `selection(name)` reads back what it
+        picks. Its id (`name`) is returned; `message=` as for `add`."""
+        if isinstance(query, str):
+            query = Query.from_json(query)
+        return self.add("selection", id=name, body=body, query=query, **fields)
+
+    def selection(self, name: str) -> "list[int]":
+        """The faces, edges or vertices selection `name` picks on its body, by index, ascending
+        (empty where it picks none): what a feature naming it gets on that body. Evaluates
+        first; raises `BuildError` where the selection has no value."""
+        return [int(r["index"]) for r in self.value(name)]
+
+    def add_table(self, name: str, columns: "Mapping[str, Any] | Iterable[tuple[str, Any]]", *, solids: "Iterable[str] | None" = None,
+                  rows: "str | Query | dict[str, Any] | None" = None, body: "str | None" = None, title: str = "", group: bool = False,
+                  sort: str = "", **fields: "Any") -> str:
+        """A custom table: a `table` node `name`, a list the model fills and rebuilds with it (a
+        cut list, a hole table, part weights, an order list). Its rows: one per node of `solids`,
+        or one per face, edge or vertex `rows` picks -- a selection's name (`add_selection`; its
+        body is the table's unless `body` is given), or a `Query` (its dict or JSON text) run on
+        `body`. `columns` maps each column's name to an expression (`"=diameter"`,
+        `"=length + kerf"`), a number or text, in order. An expression reads the row's values --
+        `row` (from 1), `index`, `kind`, `center`; a solid's `volume`, `area`, `mass`, `density`,
+        `material`, `name`, `props`, `size`, `length`, `width`, `thickness`; a face's `area`,
+        `normal`, `radius`, `diameter`, `axis`, `depth`; an edge's `length`, `start`, `end`,
+        `direction`, `radius`, `diameter`; a vertex's `position` -- and the document's parameters
+        (no parameter may share a row value's name). `group` merges identical rows and counts them
+        in a `qty` column; `sort` orders the rows by a column. Refused by column, row and entity
+        (`` `columns`: `diameter`: row 1 (face 4): a plane face has no `diameter` ``). `table(name)`
+        reads it back, `table_csv(name)` as CSV. Its id (`name`) is returned; `message=` as for
+        `add`."""
+        columns = dict(columns.items() if hasattr(columns, "items") else columns)
+        node: "dict[str, Any]" = {"title": title, "columns": columns, "group": group, "sort": sort}
+        if solids is not None:
+            node["solids"] = [solids] if isinstance(solids, str) else list(solids)
+        if rows is not None:
+            if isinstance(rows, str) and rows.lstrip().startswith("{"):
+                rows = Query.from_json(rows)
+            node["rows"] = rows
+        if body is not None:
+            node["body"] = body
+        return self.add("table", id=name, **node, **fields)
+
+    def table(self, name: str) -> "Table":
+        """Table `name` as the model filled it: a `Table` of its title, column names and rows.
+        Evaluates first; raises `BuildError` where the table has no value (a refused column, a
+        missing body)."""
+        v = self.value(name)
+        if not isinstance(v, dict) or not {"title", "columns", "rows"} <= set(v):
+            raise BuildError(f"document_table: `{name}` is no table")
+        return Table(str(v["title"]), tuple(str(c) for c in v["columns"]), tuple(tuple(r) for r in v["rows"]))
+
+    def table_csv(self, name: str) -> str:
+        """Table `name` as CSV: the column names, then a line per row, each ended CRLF (a cell
+        holding a comma, a quote or a line break quoted); numbers in document units, a point as
+        its numbers between spaces. Write it with `newline=""` to keep the line ends. Evaluates
+        first; raises `BuildError` (`document_table_csv: ...`) for a node with no value or one
+        that is no table."""
+        self.evaluate()
+        return self._text("table_csv", lambda lib, h: lib.cadaclysm_blacksmith_document_table_csv(h, name.encode("utf-8")))
+
     def set(self, id: str, **fields: "Any") -> "dict[str, Any]":
         """Sets `fields` of node `id`, one commit; returns the changed set. `message=` is the
         commit's message, not a field."""
@@ -26927,18 +29018,25 @@ class Document:
         return self.log()[0]
 
     # -- evaluating and reading back
-    def evaluate(self, cheap_only: bool = False) -> "list[dict[str, Any]]":
+    @_cancellable
+    def evaluate(self, cheap_only: bool = False, *, cancel: "Cancel | None" = None) -> "list[dict[str, Any]]":
         """Evaluates the nodes that are stale (only the cheap kinds with `cheap_only`); the
-        status of every node, `{"id", "state": "ok"|"error"|"blocked"|"pending", ...}`."""
+        status of every node, `{"id", "state": "ok"|"error"|"blocked"|"pending", ...}`.
+        `cancel` stops it before the next node, raising `Cancelled` whose text names that node:
+        the nodes already rebuilt stay rebuilt and the rest stale, so a later call resumes."""
+        if _WASM and cancel is not None:   # the export with a progress callback, to yield at
+            return self.evaluate_with(None, cheap_only)
         return self._json("evaluate", lambda lib, h: lib.cadaclysm_blacksmith_document_evaluate(h, bool(cheap_only)))
 
-    def evaluate_with(self, progress: "Callable[[str, str, int, int], None] | None", cheap_only: bool = False) -> "list[dict[str, Any]]":
+    @_cancellable
+    def evaluate_with(self, progress: "Callable[[str, str, int, int], None] | None", cheap_only: bool = False, *,
+                      cancel: "Cancel | None" = None) -> "list[dict[str, Any]]":
         """`evaluate`, every kernel call's progress heard by `progress(node, phase, done,
         total)`: `node` the id of the node being built (a progress bar, or a note of which node
         was being built when the process died). The same statuses; a cheap-only pass reports
         nothing. `progress` runs on this thread, often, and must not touch the document."""
         if _WASM:
-            cb = progress   # the wasm takes the Python callable itself
+            cb = _wasm_checkpoint(progress)   # the wasm takes the Python callable itself
         elif progress is None:
             cb = _DOCUMENT_PROGRESS()
         else:
@@ -26951,6 +29049,15 @@ class Document:
         """The nodes the evaluation left in error or blocked, `{"id", "state", "message"}`."""
         self.evaluate()
         return self._json("errors", lambda lib, h: lib.cadaclysm_blacksmith_document_errors(h))
+
+    def diagnostics(self) -> "Diagnostics":
+        """The last evaluation as :class:`Diagnostics`, in document order, each naming its node in
+        `nodes`: a failed node an error `node_error` (the refusal; `faces` and `edges` those it
+        names), a node blocked by a failed one an error `node_blocked` (`nodes` it, then the
+        blocking one), a suppressed node info `node_suppressed`, one past the rollback marker info
+        `node_rolled_back`; an evaluation a cancel stopped ends with an error `cancelled` naming
+        the node. Does not evaluate: a document never evaluated has none."""
+        return _diagnostics_of(_lib().cadaclysm_blacksmith_document_diagnostics(self._h()), "document_diagnostics")
 
     def value(self, id: str) -> "Any":
         """Node `id`'s value: a float for a number, a tuple for a point or a list, a dict for a
@@ -27052,6 +29159,35 @@ class Document:
         if not _lib().cadaclysm_blacksmith_document_clear_history(self._h()):
             _fail("document_clear_history")
 
+    def set_author(self, author: "str | None") -> None:
+        """Who the commits made from now on are by: each commit an apply, a batch's end or a
+        definition set records carries it as its `author`, as `log` and `save` write it. `None`
+        or empty: none, as before. Changes no state, records nothing and moves no `revision`;
+        not saved, but the commits it stamped are."""
+        if not _lib().cadaclysm_blacksmith_document_set_author(self._h(), _text_or_none(author or None)):
+            _fail("document_set_author")
+
+    def save_state(self) -> str:
+        """The document as it stands without its history, as JSON text: what `save` would write
+        after `clear_history`, written from a copy (this document's history and revision are
+        untouched). A replica `load`ed from it holds the same nodes, parameters and `meta`, with
+        nothing to undo."""
+        return self._text("save_state", lambda lib, h: lib.cadaclysm_blacksmith_document_save_state(h))
+
+    def provide_blob(self, hash: str, text: str) -> None:
+        """Gives the `solid.blob` nodes naming `hash` their body: `text` is the body's JSON, as
+        `Solid.document_body` writes it; `hash` is 64 lowercase hex digits (a BLAKE3 hash you have
+        checked: the document hashes nothing). Not state: never saved or undone, and it moves no
+        revision; the next evaluation computes what was pending on it. Raises `BuildError` for a
+        bad hash or text that is not a body, the document unchanged."""
+        if not _lib().cadaclysm_blacksmith_document_provide_blob(self._h(), hash.encode("utf-8"), text.encode("utf-8")):
+            _fail("document_provide_blob")
+
+    def missing_blobs(self) -> "list[str]":
+        """The hashes `solid.blob` nodes name that the document has not been given yet
+        (`provide_blob`), in document order, each once."""
+        return json.loads(self._text("missing_blobs", lambda lib, h: lib.cadaclysm_blacksmith_document_missing_blobs(h)))
+
     def nodes(self, ids: "Sequence[str] | None" = None) -> "list[dict[str, Any]]":
         """The nodes as `save` writes them: all of them in document order, or those `ids` names,
         in that order. The live state: an open batch's or preview's applies are in it. Raises
@@ -27134,6 +29270,56 @@ class Document:
         built-in table."""
         return json.loads(_owned_text(_lib().cadaclysm_blacksmith_document_materials(self._h()), "document_materials"))
 
+    # -- feature tree
+    def add_folder(self, name: str, entries: "Iterable[str]" = (), parent: "str | None" = None, message: "str | None" = None) -> "dict[str, Any]":
+        """Feature-tree folder `name`, made if new, holding the nodes `entries` names besides
+        those it holds (a node sits in one folder at most: each leaves the folder it was in),
+        inside folder `parent` when given. Organisation only: what the document builds does not
+        change. One undoable commit; saved with the document. Returns the changed set."""
+        folder: "dict[str, Any]" = {"entries": [entries] if isinstance(entries, str) else list(entries)}
+        if parent is not None:
+            folder["parent"] = parent
+        return self.apply({"op": "folder", "name": name, "folder": folder}, message)
+
+    def suppress_folder(self, name: str, suppressed: bool = True, message: "str | None" = None) -> "dict[str, Any]":
+        """Suppresses folder `name` (or, `suppressed=False`, brings it back): evaluation leaves
+        out every node in it and in the folders inside it, as if each were suppressed; the nodes'
+        own flags are untouched. One undoable commit."""
+        return self.apply({"op": "folder", "name": name, "folder": {"suppressed": bool(suppressed)}}, message)
+
+    def collapse_folder(self, name: str, collapsed: bool = True, message: "str | None" = None) -> "dict[str, Any]":
+        """Marks folder `name` shown closed (or open): a flag for the application, saved with
+        the document, never read by evaluation. One undoable commit."""
+        return self.apply({"op": "folder", "name": name, "folder": {"collapsed": bool(collapsed)}}, message)
+
+    def remove_folder(self, name: str, message: "str | None" = None) -> "dict[str, Any]":
+        """Removes folder `name`; its nodes and folders go to the folder it sat in (the top of
+        the tree when none). One undoable commit."""
+        return self.apply({"op": "folder", "name": name, "folder": None}, message)
+
+    def move(self, id: str, before: "str | None" = None, after: "str | None" = None, at: "int | None" = None, message: "str | None" = None) -> "dict[str, Any]":
+        """Moves node `id` just before node `before`, just after node `after`, or to position
+        `at` -- give one. Document order changes no result. Refused, naming the dependency, when
+        it would put the node above something it reads (a node it names, a variable reading one,
+        a selection, a relation, a driving dimension) or below a node reading it:
+        `move: `p2` reads `c2`, so it cannot go above it`. One undoable commit."""
+        op: "dict[str, Any]" = {"op": "move", "id": id}
+        if before is not None:
+            op["before"] = before
+        if after is not None:
+            op["after"] = after
+        if at is not None:
+            op["at"] = int(at)
+        return self.apply(op, message)
+
+    def tree(self) -> "list[dict[str, Any]]":
+        """The feature tree in document order: each item a node `{"id", "kind", "suppressed"}` or
+        a folder `{"folder", "collapsed", "suppressed", "entries": [items]}`. A folder stands
+        where its first node is (an empty one after the rest); a node's `suppressed` is whether
+        evaluation leaves it out (its own flag, the configuration's or a suppressed folder's), a
+        folder's its own flag."""
+        return json.loads(_owned_text(_lib().cadaclysm_blacksmith_document_tree(self._h()), "document_tree"))
+
     # -- features
     def feature(self, id: str) -> "dict[str, Any]":
         """Node `id` as a feature: `{"id", "kind", "name"?, "health", "state", "message"?, "by"?,
@@ -27195,8 +29381,10 @@ class Document:
     # -- links
     def _sources(self, base_dir: "FilePath | None") -> "dict[str, str | None]":
         """Every link's source read from `base_dir` by Python itself, as the `_from` calls take
-        them: the web build's route, where the library has no files."""
-        paths = [r["path"] for r in self.check_links_from({})]
+        them: the web build's route, where the library has no files. A nested link's source is
+        keyed by its `resolved` path (relative to `base_dir`), a top link's by its own; the links
+        the copies hold, so a link a new source adds reads as missing."""
+        paths = [r.get("resolved", r["path"]) for r in self.check_links_from({})]
         found: "dict[str, str | None]" = {}
         for p in paths:
             try:
@@ -27245,6 +29433,29 @@ class Document:
         who = name.encode("utf-8") if name else None
         return self._json("update_links_from", lambda lib, h: lib.cadaclysm_blacksmith_document_update_links_from(
             h, text, who, bool(auto_only), self._message(message)))
+
+    def update_links_deep(self, base_dir: "FilePath | None" = None, name: "str | None" = None, auto_only: bool = False,
+                          message: "str | None" = None) -> "dict[str, Any]":
+        """`update_links` through nested components too, bottom up: each nested link (with
+        `auto_update` when `auto_only`) takes its source, read relative to its host's source
+        file, the hosts above rehashed, then their own links; one commit. A source reaching back
+        to a file on the path being updated is refused (`BuildError`) as a cycle. The entries
+        of nested links carry `"at"` (the component's path from the top) and `"resolved"`."""
+        if _WASM:
+            return self.update_links_deep_from(self._sources(base_dir), name, auto_only, message)
+        base = os.fspath(base_dir).encode("utf-8") if base_dir else None
+        who = name.encode("utf-8") if name else None
+        return self._json("update_links_deep", lambda lib, h: lib.cadaclysm_blacksmith_document_update_links_deep(
+            h, base, who, bool(auto_only), True, self._message(message)))
+
+    def update_links_deep_from(self, sources: "dict[str, str | None] | str", name: "str | None" = None,
+                               auto_only: bool = False, message: "str | None" = None) -> "dict[str, Any]":
+        """`update_links_deep` with the sources handed in: `{path: text or None}`, a nested
+        link's source keyed by its `resolved` path, a top link's by its own path."""
+        text = (sources if isinstance(sources, str) else json.dumps(sources)).encode("utf-8")
+        who = name.encode("utf-8") if name else None
+        return self._json("update_links_deep_from", lambda lib, h: lib.cadaclysm_blacksmith_document_update_links_deep_from(
+            h, text, who, bool(auto_only), True, self._message(message)))
 
 
 class SubdMesh:
@@ -28050,6 +30261,15 @@ class Tool:
         """A drill, plunging at `feed`. A job takes it for `Job.drill` only."""
         return Tool(_lib().cadaclysm_blacksmith_tool_drill(number, diameter, flute_length, feed, rpm))
 
+    @staticmethod
+    def vbit(number: int, diameter: float, angle: float, flute_length: float, feed: float, plunge: float, rpm: float,
+             ramp_angle: float = _RAMP_ANGLE) -> "Tool":
+        """A V-bit (a chamfer mill), its tip a cone of full included `angle` radians,
+        in (0, pi) -- pi/2 for a 90-degree V. A job takes it for `Job.chamfer` only.
+        Raises `BuildError` for an angle outside (0, pi) or what `flat` refuses."""
+        return Tool._ramped(_lib().cadaclysm_blacksmith_tool_vbit(number, diameter, angle, flute_length, feed, plunge, rpm),
+                            ramp_angle, "tool_vbit")
+
     @property
     def number(self) -> int:
         """The Grbl tool number, 1 to 255 (the `T` word)."""
@@ -28157,7 +30377,7 @@ def _tool_key(t: "Tool"):
 
 class Operation:
     """One operation of a `Job`, read back by `Job.operations`: `kind` ("face",
-    "contour", "pocket" or "drill"), `tool` (its Grbl T number) and `params` -- a
+    "contour", "pocket", "drill" or "chamfer"), `tool` (its Grbl T number) and `params` -- a
     dict, in the kind-specific order the operation stores. In `params`: `side`
     reads as `"outside"`/`"inside"`/`"on"`; `climb` and `open` as `bool`; `points`
     as `int`; a `NaN` `peck` as `None`; every other value stays a `float`.
@@ -28182,6 +30402,136 @@ class Operation:
 
     def __repr__(self) -> str:
         return f"Operation(kind={self.kind!r}, tool={self.tool}, params={self.params!r})"
+
+
+class OperationTime:
+    """One operation's figures in a `MachiningTime`, for a setup sheet: `kind`,
+    `tool` (its Grbl T number) and `figures` -- a dict in a fixed order:
+    `diameter` (mm), `rpm`, `feed` and `plunge` (mm/min, capped at the machine's),
+    `cutting_length` and `rapid_length` (mm), `cutting_seconds`, `rapid_seconds`,
+    `change_seconds` (tool change and spindle dwell) and `seconds` (all of them).
+    Each figure also reads as an attribute (`op.rpm`). Read-only."""
+
+    __slots__ = ("kind", "tool", "figures")
+
+    kind: str
+    tool: int
+    figures: dict[str, float]
+
+    def __init__(self, kind: str, tool: int, figures: "dict[str, float]"):
+        object.__setattr__(self, "kind", kind)
+        object.__setattr__(self, "tool", tool)
+        object.__setattr__(self, "figures", figures)
+
+    def __getattr__(self, key: str) -> float:
+        figures = object.__getattribute__(self, "figures")
+        if key in figures:
+            return figures[key]
+        raise AttributeError(f"OperationTime has no figure {key!r}")
+
+    def __setattr__(self, key: str, value: object) -> None:
+        raise AttributeError(f"OperationTime.{key} is read-only")
+
+    def __delattr__(self, key: str) -> None:
+        raise AttributeError(f"OperationTime.{key} is read-only")
+
+    def __repr__(self) -> str:
+        return f"OperationTime(kind={self.kind!r}, tool={self.tool}, figures={self.figures!r})"
+
+
+class MachiningTime:
+    """A job's estimated machining time, read by `Job.machining_time`: `operations`
+    (an `OperationTime` per operation, in job order), `total` seconds, how many
+    `tool_changes` it counts, and `sheet` -- the kernel's setup sheet, one line per
+    operation then the total, which `str()` also gives. Read-only."""
+
+    __slots__ = ("operations", "total", "tool_changes", "sheet")
+
+    operations: list[OperationTime]
+    total: float
+    tool_changes: int
+    sheet: str
+
+    def __init__(self, operations: "list[OperationTime]", total: float, tool_changes: int, sheet: str):
+        object.__setattr__(self, "operations", operations)
+        object.__setattr__(self, "total", total)
+        object.__setattr__(self, "tool_changes", tool_changes)
+        object.__setattr__(self, "sheet", sheet)
+
+    def __setattr__(self, key: str, value: object) -> None:
+        raise AttributeError(f"MachiningTime.{key} is read-only")
+
+    def __delattr__(self, key: str) -> None:
+        raise AttributeError(f"MachiningTime.{key} is read-only")
+
+    def __str__(self) -> str:
+        return self.sheet
+
+    def __repr__(self) -> str:
+        return f"MachiningTime({len(self.operations)} operation(s), total={self.total!r}, tool_changes={self.tool_changes})"
+
+
+class CuttingTable:
+    """Cutting data keyed by stock material and tool material (`"hss"` or
+    `"carbide"`): a surface speed `Vc` in m/min and a chip load per tooth `fz` in
+    mm per pair. A tool of diameter `D` with `z` flutes spins at
+    `rpm = Vc * 1000 / (pi * D)` and feeds at `rpm * fz * z`, the speed capped at
+    `max_rpm` first and the feed, from the capped speed, at `max_feed`.
+
+    `CuttingTable()` holds the built-in starting values for `"aluminium"`,
+    `"mild_steel"`, `"stainless"`, `"brass"`, `"plastic"` and `"wood"`, each for
+    both tool materials -- starting values for a tool of about 6 mm, to tune on
+    the machine, not handbook data; `CuttingTable(starter=False)` is empty.
+    `set` adds a row or replaces one, a starter row included. Mutable."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, starter: bool = True):
+        self._handle = _checked(_lib().cadaclysm_blacksmith_cutting_table_new(bool(starter)), "cutting_table_new")
+
+    def __del__(self) -> None:
+        h, self._handle = getattr(self, "_handle", None), None
+        if h and _library is not None:
+            _library.cadaclysm_blacksmith_cutting_table_free(h)
+
+    def set(self, material: str, tool_material: str, surface_speed: float, chip_load: float) -> None:
+        """Set the row for `material` and `tool_material`: `surface_speed` in m/min,
+        `chip_load` per tooth in mm. Raises `BuildError` for an empty material, an
+        unknown tool material, or a speed or chip load not positive and finite;
+        the table is then unchanged."""
+        if not _lib().cadaclysm_blacksmith_cutting_table_set(self._handle, _material(material), _material(tool_material),
+                                                             surface_speed, chip_load):
+            _fail("cutting_table_set")
+
+    def rpm(self, material: str, tool_material: str, diameter: float, max_rpm: "float | None" = None) -> float:
+        """The spindle speed, in rev/min, for a tool of `diameter` mm, capped at
+        `max_rpm`. Raises `BuildError` for no row for the pair, an unknown tool
+        material, or a diameter not positive."""
+        v = float(_lib().cadaclysm_blacksmith_cutting_table_rpm(self._handle, _material(material), _material(tool_material),
+                                                                diameter, _limit(max_rpm)))
+        if math.isnan(v):
+            _fail("cutting_table_rpm")
+        return v
+
+    def feed(self, material: str, tool_material: str, diameter: float, flutes: int,
+             max_rpm: "float | None" = None, max_feed: "float | None" = None) -> float:
+        """The feed, in mm/min, for a tool of `diameter` mm with `flutes` teeth: the
+        capped speed times the chip load times `flutes`, capped at `max_feed`.
+        Raises `BuildError` for what `rpm` refuses, or no flutes."""
+        v = float(_lib().cadaclysm_blacksmith_cutting_table_feed(self._handle, _material(material), _material(tool_material),
+                                                                 diameter, flutes, _limit(max_rpm), _limit(max_feed)))
+        if math.isnan(v):
+            _fail("cutting_table_feed")
+        return v
+
+    def tool(self, tool: Tool, material: str, tool_material: str, flutes: int,
+             max_rpm: "float | None" = None, max_feed: "float | None" = None) -> Tool:
+        """A new `Tool`: `tool` with its spindle speed and feed from the table for its
+        own diameter, and its plunge half the feed (a drill's is its feed). Raises
+        `BuildError` for what `feed` refuses."""
+        return Tool(_checked(_lib().cadaclysm_blacksmith_cutting_table_tool(self._handle, tool._handle, _material(material),
+                                                                            _material(tool_material), flutes, _limit(max_rpm),
+                                                                            _limit(max_feed)), "cutting_table_tool"))
 
 
 class ReportItem:
@@ -28327,6 +30677,26 @@ class Job:
                                                     stepdown, bool(climb), bool(open)), "job_contour")
         self._keep(tool)
 
+    def chamfer(self, tool: Tool, profile: Profile, top: float, width: float, tip_offset: float = 0.0,  # noqa: A002
+                side: Literal["outside", "inside"] = "outside", stepdown: float = 1.0, climb: bool = True,
+                open: bool = False) -> None:
+        """Bevel `profile`'s top edge at `top` with the V-bit `tool`: a 2D chamfer
+        `width` wide across the top face, the tip `tip_offset` below the bevel so the
+        V's point never forms it. With the V's half angle `a`, the tip runs at
+        `top - width / tan(a) - tip_offset` (in passes at most `stepdown` deep) and the
+        tool's centre `tip_offset * tan(a)` beside the profile. `side` "outside"
+        bevels a part inside the profile, "inside" the rim of a hole or pocket it
+        bounds; `open` reads the outline as an open chain with the part on its left.
+        Raises `ValueError` for any other `side`, `BuildError` for what the job
+        refuses (a tool that is not a V-bit, a width not positive or past what the
+        cone cuts, a negative tip offset, ...)."""
+        code = {"outside": 0, "inside": 1}.get(side) if isinstance(side, str) else None
+        if code is None:
+            raise ValueError("side must be 'outside' or 'inside'")
+        _ok(_lib().cadaclysm_blacksmith_job_chamfer(self._handle, tool._handle, profile._handle, top, width, tip_offset,
+                                                    code, stepdown, bool(climb), bool(open)), "job_chamfer")
+        self._keep(tool)
+
     def pocket(self, tool: Tool, profile: Profile, top: float, bottom: float, stepover: float, stepdown: float) -> None:
         """Clear `profile` -- its holes left standing as islands -- from `top` to
         `bottom`, in rings `stepover` apart (at most the tool's radius) and passes at
@@ -28440,8 +30810,23 @@ class Job:
 
     def operations(self) -> "list[Operation]":
         """Every operation added to this job so far, in order -- whether added by
-        `face`/`contour`/`pocket`/`drill` or by `machine`."""
+        `face`/`contour`/`pocket`/`drill`/`chamfer` or by `machine`."""
         return _operations(_lib().cadaclysm_blacksmith_job_operations(self._handle), "job_operations")
+
+    def machining_time(self, rapid_rate: float, max_feed: "float | None" = None, max_rpm: "float | None" = None,
+                       tool_change: float = 0.0, acceleration: "float | None" = None) -> MachiningTime:
+        """How long the job takes, per operation and in all, on a machine rapiding at
+        `rapid_rate` mm/min whose tool changes take `tool_change` seconds (charged
+        to every program after the first), with feeds capped at `max_feed` mm/min,
+        the spindle at `max_rpm` and axes accelerating at `acceleration` mm/s² --
+        each `None` for none. Feed moves run at their feed, rapids at the rapid rate,
+        every program waits the job's `spindle_dwell`; with an acceleration every
+        move ramps from and to its junctions, passing at full speed only where moves
+        meet tangentially at one rate. Raises `BuildError` for a rate or limit not
+        positive, a negative tool change time, or what `gcode()` refuses."""
+        return _machining_time(_lib().cadaclysm_blacksmith_job_machining_time(self._handle, rapid_rate, _limit(max_feed),
+                                                                              _limit(max_rpm), tool_change, _limit(acceleration)),
+                               "job_machining_time")
 
     def gcode(self) -> "list[Program]":
         """The job as Grbl 1.1 programs, one per run of consecutive operations
@@ -28488,7 +30873,7 @@ class Job:
         return {"programs": programs, "stock": _job_stock_box(self), "part": mesh}
 
     def show(self, part: Optional[Solid] = None, tolerance: float = 0.05, **options: Any) -> None:
-        """Play the job on its stock with the GPU view library (`import cadaclysm.view.wgpu`),
+        """Play the job on its stock with the GPU view library (`import cadaclysm.view.gpu`),
         in the one shared window, from its start at real time, and return at once: space
         plays or pauses, left and right step a move, up and down multiply the speed by 4 or
         divide it, Home and End seek the start and the end, L loops; the title is the status
@@ -30245,8 +32630,11 @@ def write_sat_text(solids: Sequence[Solid], unit: Unit = "mm") -> str:
 
 def write_sat(path: FilePath, solids: Sequence[Solid], unit: Unit = "mm") -> None:
     """`write_sat_text` written to `path` by the library itself, which names the
-    file in its refusal when it cannot."""
+    file in its refusal when it cannot. A path ending `.sab` is written as binary
+    ACIS: the same records, tagged."""
     if _WASM:
+        if str(path).lower().endswith(".sab"):
+            raise BuildError(f"sat: {path}: binary ACIS (.sab) is written by the native library only")
         # The notebook has Pyodide's own filesystem and no C file writer; the
         # refusal is worded as the C writer words its own (`sat: <path>: <why>`).
         text = write_sat_text(solids, unit)
@@ -31048,6 +33436,130 @@ class Unrolled:
             lib.cadaclysm_blacksmith_unrolled_free(h)
 
 
+def _area_properties(out: "_AreaProperties") -> "AreaProperties":
+    """A filled `CadaclysmBlacksmithAreaProperties` as an `AreaProperties`."""
+    axes = out.principal_axes
+    return AreaProperties(float(out.area), float(out.area_error), float(out.perimeter), (float(out.centroid[0]), float(out.centroid[1])),
+                          float(out.centroid_error), (float(out.second_moments[0]), float(out.second_moments[1]), float(out.second_moments[2])),
+                          float(out.moments_error), (float(out.principal_moments[0]), float(out.principal_moments[1])),
+                          ((float(axes[0]), float(axes[1])), (float(axes[2]), float(axes[3]))), bool(out.accuracy_met))
+
+
+def _hatch_text(pattern: str) -> bytes:
+    """A pattern name as the hatch calls take it (a NUL would cut it short in C)."""
+    s = str(pattern)
+    if "\0" in s:
+        raise BuildError("hatch: a pattern name or .pat text holds a NUL")
+    return s.encode("utf-8")
+
+
+def _hatch_pat(pat: "str | None") -> "bytes | None":
+    """`.pat` text as the hatch calls take it; None for the built-in patterns."""
+    return None if pat is None else _hatch_text(pat)
+
+
+class Hatch:
+    """A hatch as a value (Rhino's `Hatch`): boundary loops on a plane and the pattern that fills
+    them, built by :meth:`Profile.hatch`, :meth:`Sketch.hatch` or :meth:`read_3dm`. Immutable;
+    `transform` returns a new one. Placed on a drawing by :meth:`Page.add_hatch_value`."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, handle: "int | None", what: str = "hatch"):
+        self._handle = _checked(handle, what)
+
+    def __del__(self) -> None:
+        h, self._handle = getattr(self, "_handle", None), None
+        if h and _library is not None:
+            _library.cadaclysm_blacksmith_hatch_free(h)
+
+    def _h(self):
+        return self._handle
+
+    @staticmethod
+    def count_3dm(data: bytes) -> int:
+        """How many hatch objects the `.3dm` file `data` holds, in file order. Raises
+        `BuildError` (`hatch_count_3dm: ...`) for a file that does not read."""
+        data = bytes(data)
+        n = _lib().cadaclysm_blacksmith_hatch_count_3dm((c_uint8 * len(data)).from_buffer_copy(data), len(data))
+        if n == 0:
+            _fail_if_error("hatch_count_3dm")
+        return int(n)
+
+    @staticmethod
+    def read_3dm(data: bytes, index: int) -> "Hatch":
+        """Hatch object `index` (file order) of the `.3dm` file `data`, its pattern from the
+        file's hatch-pattern table, in the file's units. Raises `BuildError` (`hatch_read_3dm:
+        ...`) for a file that does not read or an index past the last."""
+        data = bytes(data)
+        return Hatch(_lib().cadaclysm_blacksmith_hatch_read_3dm((c_uint8 * len(data)).from_buffer_copy(data), len(data), index),
+                     "hatch_read_3dm")
+
+    @staticmethod
+    def pat_names(pat: str) -> "list[str]":
+        """The names of the patterns in the ``.pat`` text `pat`, in its order. Raises `BuildError`
+        (`hatch_pat_names: ...`, naming the line) for text that does not read."""
+        return json.loads(_owned_text(_lib().cadaclysm_blacksmith_hatch_pat_names(_hatch_text(pat)), "hatch_pat_names"))
+
+    def segments(self) -> "list[tuple[tuple[float, float, float], tuple[float, float, float]]]":
+        """The pattern's segments clipped to the boundary, in the world (Rhino's display lines):
+        each segment's two ends. None for a solid fill."""
+        what = "hatch_segments"
+        lib = _lib()
+        buf, n = _two_call(what, 6, lambda b: lib.cadaclysm_blacksmith_hatch_segments(self._handle, b))
+        return [(tuple(buf[6 * i:6 * i + 3]), tuple(buf[6 * i + 3:6 * i + 6])) for i in range(n)]
+
+    def curves_3d(self) -> "list[NurbsCurve]":
+        """The boundary loops as closed curves in the world, outer loops first then holes
+        (Rhino's `Get3dCurves`), each exact."""
+        what = "hatch_curves_3d"
+        return [r[0] for r in _curve_list(what, _lib().cadaclysm_blacksmith_hatch_curves_3d(self._handle))]
+
+    def explode(self) -> "list[NurbsCurve]":
+        """The hatch taken apart (Rhino's `Explode`, the boundary kept): each pattern segment as a
+        straight curve, then the boundary loops as :meth:`curves_3d` gives them."""
+        what = "hatch_explode"
+        return [r[0] for r in _curve_list(what, _lib().cadaclysm_blacksmith_hatch_explode(self._handle))]
+
+    def transform(self, t: "Transform | Sequence[float]") -> "Hatch":
+        """This hatch carried by the affine map `t`: its plane moved, its loops mapped exactly,
+        its pattern scaled with a similarity. Raises `BuildError` for a map that flattens the
+        plane."""
+        what = "hatch_transform"
+        return Hatch(_lib().cadaclysm_blacksmith_hatch_transform(self._handle, _matrix(t, what)), what)
+
+    def area_properties(self, accuracy: "float | None" = None) -> "AreaProperties":
+        """The region's area properties in the hatch's plane, as :meth:`Profile.area_properties`
+        gives a profile's; several outer loops add up. `accuracy` None is 1e-9."""
+        out = _AreaProperties()
+        _ok(_lib().cadaclysm_blacksmith_hatch_area_properties(self._handle, _tolerance(accuracy), ctypes.byref(out)), "hatch_area_properties")
+        return _area_properties(out)
+
+    def profile(self) -> "Profile":
+        """The region as a profile in the hatch's plane coordinates, lines and arcs recognised.
+        Raises `BuildError` for a hatch of more than one outer loop."""
+        return Profile(_checked(_lib().cadaclysm_blacksmith_hatch_profile(self._handle), "hatch_profile"))
+
+    def frame(self) -> "Frame":
+        """The hatch's plane."""
+        out = (c_double * 12)()
+        _ok(_lib().cadaclysm_blacksmith_hatch_frame(self._handle, out), "hatch_frame")
+        return Frame.of(tuple(out))
+
+    def info(self) -> "dict[str, Any]":
+        """The hatch's facts: `pattern`, `description`, `solid`, `angle` (radians), `scale`,
+        `base`, `loops`, `outer_loops`, `segments` and the pattern's `lines` as defined."""
+        return json.loads(_owned_text(_lib().cadaclysm_blacksmith_hatch_info(self._handle), "hatch_info"))
+
+    def pattern_pat(self) -> str:
+        """The hatch's pattern as ``.pat`` text, numbers in their shortest exact form, so it
+        reads back bit for bit."""
+        return _owned_text(_lib().cadaclysm_blacksmith_hatch_pattern_pat(self._handle), "hatch_pattern_pat")
+
+    def __repr__(self) -> str:
+        return "Hatch()" if not self._handle else f"Hatch(pattern={self.info().get('pattern')!r})"
+
+
 class Page:
     """A flat drawing page in `units` (`"mm"`, `"cm"`, `"m"`, `"in"`, `"ft"` or `"unitless"`):
     hidden-line views, profiles, hatches and text placed on it, written as SVG (`svg()`) or DXF
@@ -31094,6 +33606,15 @@ class Page:
         x, y = at
         _ok(_lib().cadaclysm_blacksmith_page_add_hatch(self._handle, profile._handle, _layer(layer), str(pattern).encode("utf-8"),
                                                        float(angle), float(scale), float(x), float(y)), "page_add_hatch")
+        return self
+
+    def add_hatch_value(self, hatch: "Hatch", at: "Point2" = (0.0, 0.0), layer: "str | None" = None) -> "Page":
+        """`hatch` on `layer` (None: `hatch`), moved by `at`: its boundary and pattern as placed in
+        its plane's coordinates, the page standing for the plane. A pattern not built in goes to
+        DXF with its definition."""
+        x, y = at
+        _ok(_lib().cadaclysm_blacksmith_page_add_hatch_value(self._handle, hatch._h(), _layer(layer), float(x), float(y)),
+            "page_add_hatch_value")
         return self
 
     def add_text(self, text: str, at: "Point2", height: float, angle: float = 0.0, halign: str = "left",
@@ -31296,6 +33817,120 @@ def dxf_profiles(text: str, tolerance: "float | None" = None) -> "list[Profile]"
     them. `BuildError` for text that is not DXF, naming the line it stopped at."""
     _native("dxf_profiles")
     return _profile_list(_lib().cadaclysm_blacksmith_dxf_profiles(str(text).encode("utf-8"), _tolerance(tolerance)), "dxf_profiles")
+
+
+class DrawingFile:
+    """A drawing file read whole: a DXF file (text or binary) or a .dwg file (reads .dwg files
+    from R2000 to 2018), the reader chosen from the bytes, not the file
+    name. Model space is drawn as it is read: frozen and off layers hidden, paper space left
+    to the layouts. Each layout draws as its sheet: its own entities, and each viewport's view
+    of model space placed, scaled and clipped to the viewport.
+
+    ``DrawingFile.read(path)`` or ``DrawingFile.from_bytes(data)``; ``BuildError`` for a file
+    neither reader reads, naming the format and why. ``close()`` frees it; so does leaving a
+    ``with`` block or the garbage collector."""
+
+    __slots__ = ("_handle",)
+
+    def __init__(self, _handle) -> None:
+        self._handle = None
+        self._handle = _checked(_handle, "drawing_file_read")
+
+    @classmethod
+    def from_bytes(cls, data: bytes) -> "DrawingFile":
+        """Reads a drawing file's bytes."""
+        # As a `c_uint8` array, not `bytes`: the web build hands `bytes` to the wasm as UTF-8
+        # text, and an array as the `Uint8Array` a binary file needs.
+        data = bytes(data)
+        return cls(_lib().cadaclysm_blacksmith_drawing_file_read((c_uint8 * len(data)).from_buffer_copy(data), len(data)))
+
+    @classmethod
+    def read(cls, path: "FilePath") -> "DrawingFile":
+        """Reads the drawing file at ``path`` (.dxf or .dwg; the bytes decide which)."""
+        with open(os.fspath(path), "rb") as f:
+            return cls.from_bytes(f.read())
+
+    def __enter__(self) -> "DrawingFile":
+        return self
+
+    def __exit__(self, *_: object) -> None:
+        self.close()
+
+    def __del__(self) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Free the file; a second call is a no-op, any other call after it raises."""
+        h, self._handle = getattr(self, "_handle", None), None
+        if h and _library is not None:
+            _library.cadaclysm_blacksmith_drawing_file_free(h)
+
+    def _h(self):
+        if not self._handle:
+            raise BuildError("drawing_file: closed")
+        return self._handle
+
+    def __repr__(self) -> str:
+        if not self._handle:
+            return "DrawingFile(closed)"
+        return f"DrawingFile({self.entity_count} entities, layouts {', '.join(self.layouts)})"
+
+    def _names(self, count: str, name: str) -> "list[str]":
+        h, lib = self._h(), _lib()
+        out = []
+        for i in range(int(getattr(lib, f"cadaclysm_blacksmith_drawing_file_{count}")(h))):
+            raw = getattr(lib, f"cadaclysm_blacksmith_drawing_file_{name}")(h, i)
+            if raw is None:
+                _fail(f"drawing_file_{name}")
+            out.append(raw if isinstance(raw, str) else _text(raw))   # the web build returns the str itself
+        return out
+
+    @property
+    def entity_count(self) -> int:
+        """The entities model space draws."""
+        return int(_lib().cadaclysm_blacksmith_drawing_file_entity_count(self._h()))
+
+    @property
+    def layers(self) -> "list[str]":
+        """The layers' names, in the file's order (``0`` first)."""
+        return self._names("layer_count", "layer_name")
+
+    @property
+    def skipped(self) -> "dict[str, int]":
+        """What model space's read left out, by name (``POINT (not drawn)``, ``on a hidden
+        layer``, ...), with how many of each."""
+        h, lib = self._h(), _lib()
+        names = self._names("skipped_count", "skipped_name")
+        return {n: int(lib.cadaclysm_blacksmith_drawing_file_skipped_number(h, i)) for i, n in enumerate(names)}
+
+    @property
+    def layouts(self) -> "list[str]":
+        """The layouts' names in tab order, ``Model`` first (a file without layouts has
+        ``Model`` alone)."""
+        return self._names("layout_count", "layout_name")
+
+    @property
+    def images(self) -> "list[str]":
+        """Each raster image's file as the drawing names it (often relative to the drawing),
+        ``""`` where it names none. Images are not drawn."""
+        return self._names("image_count", "image_path")
+
+    def svg(self, layout: "str | None" = None) -> str:
+        """The drawing of ``layout`` (any case) as an SVG document: model space for None or
+        ``"Model"``, otherwise the layout's sheet. ``BuildError`` for a name that is not a
+        layout."""
+        arg = None if layout is None else str(layout).encode("utf-8")
+        return _owned_text(_lib().cadaclysm_blacksmith_drawing_file_svg(self._h(), arg), "drawing_file_svg")
+
+    def dxf(self, layout: "str | None" = None) -> str:
+        """The drawing of ``layout``, as :meth:`svg` chooses it, as DXF R2000 text."""
+        arg = None if layout is None else str(layout).encode("utf-8")
+        return _owned_text(_lib().cadaclysm_blacksmith_drawing_file_dxf(self._h(), arg), "drawing_file_dxf")
+
+    def profiles(self, tolerance: "float | None" = None) -> "list[Profile]":
+        """Model space's closed loops as profiles, chained and nested as :func:`dxf_profiles`
+        does (None: the effective tolerance over the drawing's extents)."""
+        return _profile_list(_lib().cadaclysm_blacksmith_drawing_file_profiles(self._h(), _tolerance(tolerance)), "drawing_file_profiles")
 
 
 def svg_profiles(text: str, tolerance: "float | None" = None) -> "list[Profile]":
@@ -31898,3 +34533,12 @@ def nest(profiles: "Iterable[Profile]", sheet: "Point2", quantities: "Iterable[i
     finally:
         lib.cadaclysm_blacksmith_nest_free(handle)
     return Nest(placements, unplaced, sheets, per_sheet, overall)
+
+
+# The `_async` twins of the heavy calls (`run_async`): every call taking `cancel=`, and on a
+# solid the fillets, chamfers, offsets, meshing and measuring that take none of their own.
+_async_twins(Solid, extra=("mesh", "mesh64", "mass", "health", "heal", "offset", "offset_faces",
+                           "triangle_mesh"),
+             prefixes=("fillet_", "chamfer"))
+_async_twins(NurbsSurface)
+_async_twins(Document)

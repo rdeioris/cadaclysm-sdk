@@ -1234,6 +1234,7 @@ internal static class Native
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_node_generator(SceneHandle scene, uint node);
     [DllImport(Lib)] internal static extern uint cadaclysm_diagnostic_count(SceneHandle scene);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_diagnostic(SceneHandle scene, uint index);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_diagnostics_json(SceneHandle scene);
     [DllImport(Lib)] internal static extern uint cadaclysm_geometry_diagnostic_count(SceneHandle scene);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_geometry_diagnostic(SceneHandle scene, uint index);
     [DllImport(Lib)] internal static extern uint cadaclysm_link_count(SceneHandle scene);
@@ -1540,6 +1541,42 @@ public readonly struct Bounds64
 /// precision: <c>Absolute</c>, a length in the model's own units, and <c>Angular</c>, in radians --
 /// each null where the source said nothing.</summary>
 public readonly record struct Tolerances(double? Absolute, double? Angular);
+
+/// <summary>One structured diagnostic: <c>Level</c> ("info", "warning" or "error"), <c>Code</c> (a
+/// stable short snake_case name to match on), <c>Message</c> (for people), and the <c>Faces</c>,
+/// <c>Edges</c> and document <c>Nodes</c> it is about. A reader scene's
+/// (<see cref="Scene.DiagnosticEntries"/>) and the kernel's
+/// (<see cref="Cadaclysm.Blacksmith.Diagnostics"/>) are the same type. Two are equal when every
+/// field is, the lists compared item by item.</summary>
+public sealed record Diagnostic(string Level, string Code, string Message, IReadOnlyList<uint> Faces,
+                                IReadOnlyList<uint> Edges, IReadOnlyList<string> Nodes)
+{
+    /// <summary>The entries of the library's diagnostics JSON, `[{"level", "code", "message",
+    /// "faces", "edges", "nodes"}]`, in order.</summary>
+    public static IReadOnlyList<Diagnostic> ParseList(string json)
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var found = new List<Diagnostic>();
+        foreach (var e in doc.RootElement.EnumerateArray())
+            found.Add(new Diagnostic(
+                e.GetProperty("level").GetString() ?? "",
+                e.GetProperty("code").GetString() ?? "",
+                e.GetProperty("message").GetString() ?? "",
+                e.GetProperty("faces").EnumerateArray().Select(v => v.GetUInt32()).ToArray(),
+                e.GetProperty("edges").EnumerateArray().Select(v => v.GetUInt32()).ToArray(),
+                e.GetProperty("nodes").EnumerateArray().Select(v => v.GetString() ?? "").ToArray()));
+        return found;
+    }
+
+    public bool Equals(Diagnostic? other) =>
+        other is not null && Level == other.Level && Code == other.Code && Message == other.Message &&
+        Faces.SequenceEqual(other.Faces) && Edges.SequenceEqual(other.Edges) && Nodes.SequenceEqual(other.Nodes);
+
+    public override int GetHashCode() => HashCode.Combine(Level, Code, Message, Faces.Count, Edges.Count, Nodes.Count);
+
+    public override string ToString() =>
+        $"Diagnostic({Level}, {Code}, \"{Message}\", faces [{string.Join(", ", Faces)}], edges [{string.Join(", ", Edges)}], nodes [{string.Join(", ", Nodes)}])";
+}
 
 /// <summary>One thing the file said about a node.</summary>
 /// <remarks><see cref="Value"/> is this value in .NET's own natural rendering — the nearest
@@ -4914,6 +4951,20 @@ public sealed class Scene : IDisposable
             for (uint i = 0; i < count; i++)
                 found.Add(Marshal.PtrToStringUTF8(Native.cadaclysm_diagnostic(Handle, i)) ?? "");
             return found;
+        }
+    }
+
+    /// <summary><see cref="Diagnostics"/> structured: one <see cref="Diagnostic"/> per line, in
+    /// order, its <c>Message</c> the line unchanged. The readers write prose, so <c>Level</c>
+    /// ("info" or "warning") and <c>Code</c> ("assumed_unit", "unread", "dropped", "unbuilt",
+    /// "schema", "assumed" or "note") are read off its words.</summary>
+    public IReadOnlyList<Diagnostic> DiagnosticEntries
+    {
+        get
+        {
+            var raw = Native.cadaclysm_diagnostics_json(Handle);
+            if (raw == IntPtr.Zero) throw new InvalidOperationException("diagnostics_json: no diagnostics");
+            return Diagnostic.ParseList(Marshal.PtrToStringUTF8(raw) ?? "[]");
         }
     }
 

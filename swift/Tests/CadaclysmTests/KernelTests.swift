@@ -2527,4 +2527,26 @@ extension KernelTests {
         page.close()
         XCTAssertTrue(page.isClosed)
     }
+
+    // Python's test_drawing_file: a DXF the test writes itself, read whole.
+    func testDrawingFileReadsADrawing() throws {
+        let text = "0 SECTION 2 ENTITIES 0 LWPOLYLINE 8 WALLS 90 4 70 1 10 0 20 0 10 2 20 0 10 2 20 2 10 0 20 2 0 POINT 8 Defpoints 10 1 20 1 0 ENDSEC 0 EOF"
+            .split(separator: " ").joined(separator: "\n")
+        let file = try DrawingFile(bytes: Array(text.utf8))
+        XCTAssertEqual(try file.entityCount, 1)
+        XCTAssertEqual(try file.layers, ["0", "WALLS"])
+        XCTAssertEqual(try file.skipped, ["on a layer that does not plot": 1])
+        XCTAssertEqual(try file.layouts, ["Model"])
+        XCTAssertEqual(try file.images, [])
+        XCTAssertEqual(try file.profiles().count, 1)
+        let svg = try file.svg()
+        XCTAssertEqual(svg, try file.svg(layout: "Model"))
+        XCTAssertTrue(svg.contains("<svg"))
+        XCTAssertTrue(try file.dxf().contains("LWPOLYLINE"))
+        XCTAssertTrue(refusal { _ = try file.svg(layout: "Sheet9") }?.hasPrefix("drawing_file_svg: no layout \"Sheet9\"") ?? false)
+        XCTAssertTrue(refusal { _ = try DrawingFile(bytes: Array("not a drawing".utf8)) }?.hasPrefix("drawing_file_read: DXF") ?? false)
+        file.close()
+        XCTAssertTrue(file.isClosed)
+        XCTAssertEqual(refusal { _ = try file.layers }, "drawing_file: closed")
+    }
 }

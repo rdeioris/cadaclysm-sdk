@@ -81,6 +81,19 @@
 // here, as is the freeing Python's `Job.__del__` does. The progress callbacks Python's
 // `join`/`cut`/`common`/`split_sheet`/`fillet`/`shell` accept are not offered: a C# delegate
 // over the C callback is out of this binding's scope, and every call runs silent.
+//
+// ## Cancellation
+//
+// Every heavy call -- each one whose C entry point takes a progress callback (the booleans,
+// splits, fillet, shell, thicken, push-pull, draft, merge, intersect, check, closest, hits, the
+// FEM mesh), plus `Mesh`, `Mass` and `Document.Evaluate`/`EvaluateWith` -- takes a trailing
+// `CancellationToken`. Cancelling it (from any thread, a timer, `CancelAfter`) triggers a library
+// cancel token armed around that one call: the call stops at its next checkpoint and throws
+// `OperationCanceledException` carrying the token; its inputs are unchanged. The common ones
+// also have `...Async` twins (`JoinAsync`, `CutAsync`, `CommonAsync`, `SplitAsync`,
+// `FilletAsync`, `ShellAsync`, `ThickenAsync`, `MeshAsync`, `MassAsync`,
+// `Document.EvaluateAsync`/`EvaluateWithAsync`) that run the call through `Task.Run`; a
+// cancelled one ends `Canceled`.
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -89,7 +102,7 @@ namespace Cadaclysm.Blacksmith;
 
 /// <summary>What the library refused, in its own words (`cadaclysm_blacksmith_last_error`).
 /// </summary>
-public sealed class BuildException : Exception
+public class BuildException : Exception
 {
     public BuildException(string message, IEnumerable<uint>? ids = null) : base(message)
     {
@@ -727,9 +740,8 @@ internal unsafe struct RawBlacksmithOrientedBox
 
 /// <summary>A closed solid's box on its principal axes: <see cref="Solid.OrientedBox"/>. Not the
 /// minimal box in general; where two moments are equal (a cube, a cylinder about its axis) any axes
-/// in that plane are as principal as the others. The half extents are grown by
-/// diag * max(accuracy, tau/16), about 3.1e-5 of the diagonal on a body that settles at once
-/// (planes, cylinders, cones), so they hold the body.</summary>
+/// in that plane are as principal as the others. The half extents are the body's exact extents
+/// along the axes, grown by a billionth of the box's diagonal, so they hold the body.</summary>
 public sealed class OrientedBox
 {
     /// <summary>The box's centre.</summary>
@@ -2845,6 +2857,49 @@ public enum DomeShape : uint
     Elliptical = 1,
 }
 
+/// <summary>The section <see cref="Profile.CoilSection"/> draws: the C constants
+/// `CADACLYSM_BLACKSMITH_COIL_CIRCLE`, `_SQUARE`, `_TRIANGLE_OUT`, `_TRIANGLE_IN`.</summary>
+public enum CoilSectionKind : uint
+{
+    /// <summary>A circle, `size` its diameter.</summary>
+    Circle = 0,
+    /// <summary>A square, `size` its side.</summary>
+    Square = 1,
+    /// <summary>An equilateral triangle of side `size` pointing away from the axis.</summary>
+    TriangleOut = 2,
+    /// <summary>An equilateral triangle of side `size` pointing at the axis.</summary>
+    TriangleIn = 3,
+}
+
+/// <summary>Where <see cref="Profile.CoilSection"/>'s section sits against the coil's diameter: the C
+/// constants `CADACLYSM_BLACKSMITH_COIL_INSIDE`, `_ON`, `_OUTSIDE`.</summary>
+public enum CoilPlacement : uint
+{
+    /// <summary>Wholly inside the coil's diameter.</summary>
+    Inside = 0,
+    /// <summary>Centred on the coil's diameter.</summary>
+    On = 1,
+    /// <summary>Wholly outside the coil's diameter.</summary>
+    Outside = 2,
+}
+
+/// <summary>The section <see cref="Solid.Slot"/>, <see cref="Solid.SlotThrough"/> and
+/// <see cref="Solid.Groove"/> cut, with the `dims` each reads: the C constants
+/// `CADACLYSM_BLACKSMITH_SLOT_RECTANGULAR` .. `_DOVETAIL`.</summary>
+public enum SlotKind : uint
+{
+    /// <summary>Square sides and floor; dims width, depth.</summary>
+    Rectangular = 0,
+    /// <summary>A ball floor; dims ball diameter, depth.</summary>
+    BallEnd = 1,
+    /// <summary>A flat floor with rounded corners; dims width, depth, corner radius.</summary>
+    U = 2,
+    /// <summary>A neck over a wider bottom; dims top width, top depth, bottom width, bottom depth.</summary>
+    T = 3,
+    /// <summary>Widening down; dims width at the face, depth, the flanks' angle to the face (radians).</summary>
+    Dovetail = 4,
+}
+
 /// <summary>The cross-section <see cref="Solid.FilletShaped(IEnumerable{int}, double, FilletShape, double, double?)"/> rolls.</summary>
 public enum FilletShape : uint
 {
@@ -2892,6 +2947,15 @@ public sealed record FillReport(int Instances, int Skipped, int Booleans, int Mi
 /// point (NaN for a body missed).</summary>
 public sealed record HoleSeriesResult(IReadOnlyList<Solid> Bodies, IReadOnlyList<SeriesRole> Roles, IReadOnlyList<double> Entries);
 
+/// <summary>What <see cref="Blacksmith.HoleSeriesThreaded"/> did: <see cref="HoleSeriesResult"/>'s three, and
+/// each body's thread length along the axis (NaN but for the end).</summary>
+public sealed record TappedSeriesResult(IReadOnlyList<Solid> Bodies, IReadOnlyList<SeriesRole> Roles, IReadOnlyList<double> Entries,
+                                        IReadOnlyList<double> ThreadDepths);
+
+/// <summary>What <see cref="Assembly.HoleSeries"/> did, per part (<see cref="Assembly.Parts"/>' order): its
+/// path, its role and its entry distance along the axis (NaN for a part missed).</summary>
+public sealed record AssemblySeriesResult(IReadOnlyList<string> Parts, IReadOnlyList<SeriesRole> Roles, IReadOnlyList<double> Entries);
+
 /// <summary>A point of <see cref="Solid.PointCloud"/>: on face <see cref="Face"/>, with that face's
 /// outward unit <see cref="Normal"/> there.</summary>
 public sealed record CloudPoint((double X, double Y, double Z) Point, (double X, double Y, double Z) Normal, int Face);
@@ -2933,6 +2997,37 @@ public sealed record CurveCurveHit(bool Overlap, bool Touch, double A0, double A
 public sealed record CurveDeviation(double MaxDistance, double MaxTA, double MaxTB, (double X, double Y, double Z) MaxA,
     (double X, double Y, double Z) MaxB, double MinDistance, double MinTA, double MinTB, (double X, double Y, double Z) MinA,
     (double X, double Y, double Z) MinB);
+
+/// <summary>How a curve meets what an extension added to it (<see cref="NurbsCurve.Joint"/>): the
+/// parameter <see cref="At"/> of the joint, the <see cref="Gap"/> between the two sides, the
+/// <see cref="Angle"/> between their tangents (radians), the size of the jump of the curvature vector
+/// (<see cref="Curvature"/>) and the continuity reached (<see cref="Level"/>: 0, 1 for G1, 2 for
+/// G2).</summary>
+public sealed record CurveJoint(double At, double Gap, double Angle, double Curvature, int Level)
+{
+    internal static CurveJoint Of(double[] v) => new(v[0], v[1], v[2], v[3], (int)v[4]);
+}
+
+/// <summary>What <see cref="NurbsCurve.ExtendTo"/> met (<see cref="NurbsCurve.Reached"/>):
+/// <see cref="Kind"/> <c>"curve"</c>, <c>"surface"</c> or <c>"solid"</c>, its <see cref="Index"/> in
+/// that list, the <see cref="Point"/>, the result's parameter <see cref="At"/> there (its new end)
+/// and the <see cref="Length"/> added.</summary>
+public sealed record CurveReach(string Kind, int Index, (double X, double Y, double Z) Point, double At, double Length)
+{
+    private static readonly string[] Kinds = { "curve", "surface", "solid" };
+
+    internal static CurveReach Of(double[] v) => new(Kinds[(int)v[0]], (int)v[1], (v[2], v[3], v[4]), v[5], v[6]);
+}
+
+/// <summary>A solid a curve is extended to or trimmed by (<see cref="NurbsCurve.ExtendTo"/>,
+/// <see cref="NurbsCurve.TrimBy"/>): all its faces (<see cref="Face"/> -1, what a bare
+/// <see cref="Solid"/> converts to) or the one face <see cref="Face"/> (what a
+/// <c>(solid, face)</c> pair converts to).</summary>
+public readonly record struct SolidTarget(Solid Solid, int Face = -1)
+{
+    public static implicit operator SolidTarget(Solid solid) => new(solid);
+    public static implicit operator SolidTarget((Solid Solid, int Face) pair) => new(pair.Solid, pair.Face);
+}
 
 /// <summary>One place a curve or a ray meets a solid's face (<see cref="Solid.CurveHits"/>,
 /// <see cref="Solid.RayHits"/>): the <see cref="Kind"/>, the <see cref="Face"/>, the curve's points
@@ -4290,6 +4385,17 @@ public sealed class Page : IDisposable
         return this;
     }
 
+    /// <summary><paramref name="hatch"/> on <paramref name="layer"/> (null: `hatch`), moved by
+    /// <paramref name="at"/>: its boundary and its pattern in its plane's coordinates. A pattern not
+    /// built in goes to DXF with its definition.</summary>
+    public Page AddHatchValue(Hatch hatch, (double X, double Y) at = default, string? layer = null)
+    {
+        ArgumentNullException.ThrowIfNull(hatch);
+        if (!BlacksmithNative.cadaclysm_blacksmith_page_add_hatch_value(Handle, hatch.Handle, layer, at.X, at.Y))
+            throw Blacksmith.Failure("page_add_hatch_value");
+        return this;
+    }
+
     /// <summary>One line of <paramref name="text"/> on <paramref name="layer"/> (null: `text`) at
     /// <paramref name="at"/>, <paramref name="height"/> tall, turned <paramref name="angle"/>
     /// radians; <paramref name="halign"/> `left`/`center`/`right`, <paramref name="valign"/>
@@ -4538,6 +4644,47 @@ public enum MeshShellDirection : uint
     Both = 2,
 }
 
+/// <summary><see cref="TriangleMesh.ProjectedUvs"/>'s projection, its C code (Rhino's plane, box,
+/// cylinder and sphere texture mappings).</summary>
+public enum UvProjection : uint
+{
+    /// <summary><c>(x / sx, y / sy)</c> in the frame.</summary>
+    Planar = 0,
+    /// <summary>Each triangle onto the box face its normal points most along, read from outside, upright.</summary>
+    Box = 1,
+    /// <summary>About z: <c>u</c> the angle from x towards y in turns, <c>v = z / sz</c>.</summary>
+    Cylindrical = 2,
+    /// <summary>About the origin: <c>u</c> as the cylinder's, <c>v</c> the latitude from the -z pole (0) to the +z pole (1).</summary>
+    Spherical = 3,
+}
+
+/// <summary>How <see cref="TriangleMesh.VertexColours"/> reads the image between texel centres, its C code.</summary>
+public enum TextureFilter : uint
+{
+    /// <summary>The four texels around the point, blended.</summary>
+    Bilinear = 0,
+    /// <summary>The nearest texel.</summary>
+    Nearest = 1,
+}
+
+/// <summary>What <see cref="TriangleMesh.VertexColours"/> reads outside 0..1, its C code.</summary>
+public enum TextureWrap : uint
+{
+    /// <summary>The image tiled.</summary>
+    Repeat = 0,
+    /// <summary>The edge texels carried outward.</summary>
+    Clamp = 1,
+}
+
+/// <summary>Which image row <see cref="TriangleMesh.VertexColours"/> puts at <c>v = 0</c>, its C code.</summary>
+public enum TextureOrigin : uint
+{
+    /// <summary>The bottom row (Rhino, OpenGL).</summary>
+    Bottom = 0,
+    /// <summary>The top row (glTF, DirectX).</summary>
+    Top = 1,
+}
+
 /// <summary>The nearest point of a <see cref="TriangleMesh"/> to a query point
 /// (<see cref="TriangleMesh.ClosestPoint"/>). Exact: no tolerance, no `Refined` figure.</summary>
 public sealed class MeshPoint
@@ -4711,9 +4858,52 @@ public enum DeleteFacesMode : uint
     Open = 2,
 }
 
+/// <summary>How <see cref="Solid.RelateFaces"/> makes the moved face stand to its reference
+/// (`cadaclysm_blacksmith_solid_relate_faces`'s relation).</summary>
+public enum FaceRelation : uint
+{
+    /// <summary>Two planes: onto the reference's plane, facing either way.</summary>
+    Coplanar = 0,
+    /// <summary>Two planes' normals or two axes made parallel, optionally at a distance.</summary>
+    Parallel = 1,
+    /// <summary>Two planes' normals or two axes made square.</summary>
+    Perpendicular = 2,
+    /// <summary>Two of cylinder, cone and torus: the axis onto the reference's.</summary>
+    Coaxial = 3,
+    /// <summary>Slid until they touch, outside or inside whichever is nearer.</summary>
+    Tangent = 4,
+    /// <summary>Onto the reference's mirror image across a plane.</summary>
+    Symmetric = 5,
+    /// <summary>Each face given the reference's radius.</summary>
+    EqualRadius = 6,
+}
+
+/// <summary>The dimension <see cref="Solid.FaceDimension"/> reads and
+/// <see cref="Solid.DriveDimension"/> sets.</summary>
+public enum DimensionKind : uint
+{
+    /// <summary>The distance between two parallel elements along their common square.</summary>
+    Linear = 0,
+    /// <summary>The angle between two planes' outward normals, radians, 0 to pi.</summary>
+    Angular = 1,
+    /// <summary>One face's radius.</summary>
+    Radial = 2,
+}
+
+/// <summary>Which faces <see cref="Solid.DriveDimension"/> moves.</summary>
+public enum DimensionSide : uint
+{
+    /// <summary>The first list.</summary>
+    First = 0,
+    /// <summary>The second list.</summary>
+    Second = 1,
+    /// <summary>Both, half the change each the opposite ways.</summary>
+    Both = 2,
+}
+
 /// <summary>The kinds of feature <see cref="Solid.DetectFeatures"/> and
 /// <see cref="Solid.RemoveFeatures"/> work on. A mask of the C ABI's kind bits; <c>None</c>
-/// (0) as an argument means all five.</summary>
+/// (0) as an argument means all six.</summary>
 [Flags]
 public enum FeatureKind : uint
 {
@@ -4729,12 +4919,15 @@ public enum FeatureKind : uint
     Boss = 8,
     /// <summary>Faces sunk into one face; its size the largest extent.</summary>
     Pocket = 16,
+    /// <summary>A notch blend: a concave round between two planes facing each other across it;
+    /// its size the radius.</summary>
+    Notch = 32,
 }
 
 /// <summary>One feature <see cref="Solid.DetectFeatures"/> found: its <paramref name="Kind"/>
-/// (one of <see cref="FeatureKind"/>'s five), its <paramref name="Faces"/> (ascending) and its
-/// <paramref name="Size"/> (a hole's diameter, a round's radius, a chamfer's distance, a boss's
-/// or a pocket's largest extent).</summary>
+/// (one of <see cref="FeatureKind"/>'s six), its <paramref name="Faces"/> (ascending) and its
+/// <paramref name="Size"/> (a hole's diameter, a round's or a notch blend's radius, a chamfer's
+/// distance, a boss's or a pocket's largest extent).</summary>
 public sealed record DetectedFeature(FeatureKind Kind, IReadOnlyList<int> Faces, double Size);
 
 /// <summary>What <see cref="Solid.HealSmallSolids"/> did: the healed <paramref name="Solid"/>, and
@@ -5831,6 +6024,20 @@ internal sealed class PolygonSetHandle : CadaclysmHandle
     }
 }
 
+/// <summary>`CadaclysmBlacksmithExpression *`.</summary>
+internal sealed class ExpressionHandle : CadaclysmHandle
+{
+    public ExpressionHandle()
+    {
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        BlacksmithNative.cadaclysm_blacksmith_expression_free(handle);
+        return true;
+    }
+}
+
 /// <summary>`CadaclysmBlacksmithInterpolator *`.</summary>
 internal sealed class InterpolatorHandle : CadaclysmHandle
 {
@@ -5869,6 +6076,20 @@ internal sealed class AnimationHandle : CadaclysmHandle
     protected override bool ReleaseHandle()
     {
         BlacksmithNative.cadaclysm_blacksmith_animation_free(handle);
+        return true;
+    }
+}
+
+/// <summary>`CadaclysmBlacksmithDrawingFile *`.</summary>
+internal sealed class DrawingFileHandle : CadaclysmHandle
+{
+    public DrawingFileHandle()
+    {
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        BlacksmithNative.cadaclysm_blacksmith_drawing_file_free(handle);
         return true;
     }
 }
@@ -6246,6 +6467,35 @@ internal sealed class OperationsHandle : CadaclysmHandle
     }
 }
 
+/// <summary>`CadaclysmBlacksmithMachiningTime *`: as <see cref="ProgramsHandle"/>, its strings
+/// are copied before it is freed.</summary>
+internal sealed class MachiningTimeHandle : CadaclysmHandle
+{
+    public MachiningTimeHandle()
+    {
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        BlacksmithNative.cadaclysm_blacksmith_machining_time_free(handle);
+        return true;
+    }
+}
+
+/// <summary>`CadaclysmBlacksmithCuttingTable *`, freed by `cadaclysm_blacksmith_cutting_table_free`.</summary>
+internal sealed class CuttingTableHandle : CadaclysmHandle
+{
+    public CuttingTableHandle()
+    {
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        BlacksmithNative.cadaclysm_blacksmith_cutting_table_free(handle);
+        return true;
+    }
+}
+
 // ---- the library ----------------------------------------------------------------------
 
 /// <summary>`CadaclysmBlacksmithDocument *`, freed by `cadaclysm_blacksmith_document_free`.</summary>
@@ -6388,6 +6638,18 @@ internal static class BlacksmithNative
     }
 
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_last_error();
+    // The cancel token: `Blacksmith.Cancellable` makes one per call that takes a
+    // `CancellationToken`, arms it on the calling thread around the call and triggers it from the
+    // token's registration (any thread).
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_cancel_new(double timeoutSeconds);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_cancel_trigger(IntPtr cancel);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_cancel_triggered(IntPtr cancel);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_cancel_free(IntPtr cancel);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_cancel_arm(IntPtr cancel);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_cancel_disarm();
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_last_error_cancelled();
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_license_set([MarshalAs(UnmanagedType.LPUTF8Str)] string textOrPath);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_license_info();
@@ -6395,6 +6657,9 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_build_date();
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_build();
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_version();
+    // The kernel's thread count, process-wide: 0 every core, 1 the calling thread only, n at most n.
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_set_thread_count(uint count);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_thread_count();
     // The frees take the raw pointer: they are what each handle's `ReleaseHandle` calls.
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_solid_free(IntPtr solid);
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_profile_free(IntPtr profile);
@@ -6416,6 +6681,7 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_profile_rect(double w, double h);
     [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_profile_circle(double r);
     [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_profile_slot(double cx, double cy, double length, double r);
+    [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_profile_coil_section(uint kind, double size, double diameter, uint placement);
     [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_profile_polygon(double[] xy, nuint count);
     [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_profile_regular_polygon(double cx, double cy, double radius, uint sides,
         double angle);
@@ -6752,6 +7018,7 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_revolve(ProfileHandle profile, double[] axis, double angle);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_revolve_open(ProfileHandle profile, double[] axis, double angle);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_coil(ProfileHandle profile, double[] axis, double pitch, double turns);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_coil_shaped(ProfileHandle profile, double[] axis, double pitch, double turns, double taper, double spiral);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_revolve_in_plane(ProfileHandle profile, double[] frame,
         double[] axis, double angle);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_revolve_open_in_plane(ProfileHandle profile, double[] frame,
@@ -6814,6 +7081,11 @@ internal static class BlacksmithNative
         uint face, double distance, double distanceOther, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_chamfer_angle(SolidHandle solid, uint[] edges, nuint count,
         uint face, double distance, double angle, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_chamfer_varying(SolidHandle solid, uint[] edges, nuint count, double distanceStart, double distanceEnd, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_chamfer_law(SolidHandle solid, uint[] edges, nuint count, double[] shares, double[] distances, nuint stationCount, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_chamfer_offset(SolidHandle solid, uint[] edges, nuint count, double offset, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_chamfer_vertex(SolidHandle solid, uint vertex, double[] distances, nuint distanceCount, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_chamfer_faces(SolidHandle solid, uint faceA, uint faceB, double distanceA, double distanceB, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_flip_faces(SolidHandle solid, uint[] faces, nuint count);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_reset_tolerances(SolidHandle solid);
     [DllImport(Lib)] internal static extern int cadaclysm_blacksmith_edge_is_tolerant(SolidHandle solid, uint edge, double threshold);
@@ -6832,6 +7104,7 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_merge_flush(SolidHandle solid);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_refillet(SolidHandle solid, uint face, double radius, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_unfillet(SolidHandle solid, uint face);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_reorder_blends(SolidHandle solid, uint first, uint second, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_rechamfer(SolidHandle solid, uint face, double distance, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_unchamfer(SolidHandle solid, uint face);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_split(SolidHandle solid, SolidHandle tool, double tolerance,
@@ -6984,6 +7257,18 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_reversed(NurbsCurveHandle curve);
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_trimmed(NurbsCurveHandle curve, double t0, double t1);
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_extended(NurbsCurveHandle curve, [MarshalAs(UnmanagedType.I1)] bool atStart, double length);
+    // ---- curve ends: split, extend as a kind, extend to and trim by objects, extend on a face ----
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_nurbs_curve_split(NurbsCurveHandle curve, double[] parameters, nuint count);
+    [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_extended_kind(NurbsCurveHandle curve, [MarshalAs(UnmanagedType.I1)] bool atStart,
+        uint kind, double radius, double length, double parameter, [Out] double[] jointOut);
+    [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_extended_to(NurbsCurveHandle curve, [MarshalAs(UnmanagedType.I1)] bool atStart,
+        uint kind, double radius, IntPtr[] curves, nuint curveCount, IntPtr[] surfaces, nuint surfaceCount, IntPtr[] solids, int[]? faces, nuint solidCount,
+        double maxLength, double tolerance, [Out] double[] reachedOut, [Out] double[] jointOut);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_nurbs_curve_trimmed_by(NurbsCurveHandle curve, IntPtr[] curves, nuint curveCount,
+        IntPtr[] surfaces, nuint surfaceCount, IntPtr[] solids, int[]? faces, nuint solidCount, double tolerance, double[] pickPoints, nuint pickPointCount,
+        uint[] pickIndices, nuint pickIndexCount, [MarshalAs(UnmanagedType.I1)] bool keep);
+    [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_extended_on_face(NurbsCurveHandle curve, SolidHandle solid, uint face,
+        [MarshalAs(UnmanagedType.I1)] bool atStart, uint kind, double radius, double length, double tolerance, [Out] double[] jointOut, out double errorOut);
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_elevated(NurbsCurveHandle curve, uint by);
     // ---- the NURBS toolbox: knots, forms, greville, periodic, mean, conics ----
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_knot_inserted(NurbsCurveHandle curve, double t, uint times);
@@ -7030,6 +7315,7 @@ internal static class BlacksmithNative
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_nurbs_curve_recognize(NurbsCurveHandle curve, double tolerance, [Out] double[] output);
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_reduce_degree(NurbsCurveHandle curve, uint degree, double tolerance, out double deviationOut);
+    [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_set_end_condition(NurbsCurveHandle curve, uint end, double[] values, uint count);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_nurbs_curve_perpendicular_frames(NurbsCurveHandle curve, double[] ts, nuint count, [Out] double[] output);
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_hermite(double[] points, double[] tangents, nuint count);
@@ -7415,11 +7701,25 @@ internal static class BlacksmithNative
     internal static extern bool cadaclysm_blacksmith_face_tangent_plane_at_edge(SolidHandle solid, uint face, uint edge, double t, out RawBlacksmithEdgeTangentPlane output);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_surfaces(SolidHandle a, uint faceA, SolidHandle b, uint faceB, double radiusStart, double radiusEnd,
         [MarshalAs(UnmanagedType.I1)] bool flipA, [MarshalAs(UnmanagedType.I1)] bool flipB, double tolerance, out IntPtr railA, out IntPtr railB, out double errorOut);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_face_blend(SolidHandle a, uint[] facesA, nuint faceCountA, [MarshalAs(UnmanagedType.I1)] bool flipA,
+        SolidHandle b, uint[] facesB, nuint faceCountB, [MarshalAs(UnmanagedType.I1)] bool flipB, double[] shares, double[] radii, nuint stationCount, int cliffEdge,
+        double[]? help, double tolerance, out IntPtr railA, out IntPtr railB, out double errorOut);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_hold_line_blend(SolidHandle a, uint[] facesA, nuint faceCountA, [MarshalAs(UnmanagedType.I1)] bool flipA,
+        NurbsCurveHandle hold, SolidHandle b, uint[] facesB, nuint faceCountB, [MarshalAs(UnmanagedType.I1)] bool flipB, double tolerance, out IntPtr railA, out IntPtr railB, out double errorOut);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_styled_blend(SolidHandle a, uint[] facesA, nuint faceCountA, NurbsCurveHandle holdA,
+        SolidHandle b, uint[] facesB, nuint faceCountB, NurbsCurveHandle holdB, uint level, double bulge, double tolerance, out double errorOut);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_varying(SolidHandle solid, uint[] edges, nuint count, double radiusStart, double radiusEnd, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_law(SolidHandle solid, uint[] edges, nuint count, double[] shares, double[] radii, nuint stationCount, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_law_expr(SolidHandle solid, uint[] edges, nuint count,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string expression, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_chord(SolidHandle solid, uint[] edges, nuint count, double chord, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_shaped(SolidHandle solid, uint[] edges, nuint count, double radius, uint shape, double rho, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_setback(SolidHandle solid, uint[] edges, nuint count, double radius, double setback, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_partial(SolidHandle solid, uint[] edges, nuint count, double radius, double startOffset, double endOffset, double tolerance);
+
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_run_out(SolidHandle solid, uint[] edges, nuint count, double radius, double startOffset, double endOffset, double runOut, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_asymmetric(SolidHandle solid, uint[] edges, nuint count, uint face, double distance, double distanceOther, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_elliptical(SolidHandle solid, uint[] edges, nuint count, uint face, double distance, double distanceOther, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_full_round(SolidHandle solid, uint side, uint centre, uint otherSide, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fillet_rule(SolidHandle solid, uint[] faces, nuint faceCount, uint[]? between, nuint betweenCount, uint rule, double radius, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_split_by_curve(SolidHandle sheet, NurbsCurveHandle curve, double[]? direction, double tolerance);
@@ -7450,6 +7750,7 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_offset_normal_to_sheet(NurbsCurveHandle curve, SolidHandle solid, double distance, double tolerance, out double errorOut);
     [DllImport(Lib)] internal static extern NurbsCurveHandle cadaclysm_blacksmith_nurbs_curve_offset_tangent_to_sheet(NurbsCurveHandle curve, SolidHandle solid, double distance, double tolerance, out double errorOut);
     [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_nurbs_surface_offset(NurbsSurfaceHandle surface, double distance, double tolerance, out double errorOut);
+    [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_nurbs_surface_reduce_degree(NurbsSurfaceHandle surface, uint dir, uint degree, double tolerance, out double deviationOut);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_offset(SolidHandle solid, double distance, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_offset_face(SolidHandle solid, uint face, double distance, double tolerance);
     [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_nurbs_surface_rail_revolve(NurbsCurveHandle profile, NurbsCurveHandle rail, double[] axis, [MarshalAs(UnmanagedType.I1)] bool scaleHeight);
@@ -7463,11 +7764,24 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_change_seam(SolidHandle solid, uint face, [MarshalAs(UnmanagedType.I1)] bool alongU, double parameter, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_merge_surfaces(SolidHandle a, SolidHandle b, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_dome(SolidHandle solid, uint face, double height, uint shape, [MarshalAs(UnmanagedType.I1)] bool inward, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_dome_with(SolidHandle solid, uint face, double height, uint shape, [MarshalAs(UnmanagedType.I1)] bool inward, [MarshalAs(UnmanagedType.I1)] bool continuous, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_slot(SolidHandle solid, uint face, double[] centre, double[] direction, double length, uint startFace, uint endFace, uint kind, double[] dims, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_groove(SolidHandle solid, uint face, double[] at, uint kind, double[] dims, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_fill_pattern(SolidHandle solid, uint face, SolidHandle tool, uint op, uint layout, double spacing, double margin, double angle, double[]? origin, double tolerance, [Out] uint[] counts);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_hole_series(IntPtr[] solids, nuint count, double[] point, double[] direction, double startDiameter, uint head,
         double headDiameter, double headDepth, double headAngle, double middleDiameter, double endDiameter, double endDepth, double tipAngle, double tolerance,
         [Out] IntPtr[] outSolids, [Out] uint[] roles, [Out] double[] entries);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_hole_series_threaded(IntPtr[] solids, nuint count, double[] point, double[] direction, double startDiameter, uint head,
+        double headDiameter, double headDepth, double headAngle, double middleDiameter, double endDiameter, double endDepth, double tipAngle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string designation, double threadDepth, uint flags, double tolerance,
+        [Out] IntPtr[] outSolids, [Out] uint[] roles, [Out] double[] entries, [Out] double[] threadDepths);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_assembly_hole_series(AssemblyHandle assembly, double[] point, double[] direction, double startDiameter, uint head,
+        double headDiameter, double headDepth, double headAngle, double middleDiameter, double endDiameter, double endDepth, double tipAngle,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? designation, double threadDepth, uint flags, double tolerance,
+        [Out] uint[] roles, [Out] double[] entries);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_half_space(SolidHandle solid, uint face, double[] point, SolidHandle reach, double tolerance);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_solid_point_cloud(SolidHandle solid, uint count, double density, ulong seed, double tolerance, [Out] double[]? outPoints);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_solid_edge_deviations(SolidHandle solid, [Out] double[]? outRows);
@@ -7487,6 +7801,35 @@ internal static class BlacksmithNative
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_triangle_mesh_sample_points(TriangleMeshHandle mesh, uint count, uint seed, [Out] double[] output);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_profile_hatch_lines(ProfileHandle profile, [MarshalAs(UnmanagedType.LPUTF8Str)] string pattern, double angle, double scale, [Out] double[]? outRows);
+    // ---- hatches as values ----
+    [DllImport(Lib)] internal static extern HatchHandle cadaclysm_blacksmith_hatch_new(ProfileHandle profile, [MarshalAs(UnmanagedType.LPUTF8Str)] string pattern,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? pat, double angle, double scale, double[]? frame);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_hatch_free(IntPtr hatch);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_hatch_segments(HatchHandle hatch, [Out] double[]? outRows);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_hatch_curves_3d(HatchHandle hatch);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_hatch_explode(HatchHandle hatch);
+    [DllImport(Lib)] internal static extern HatchHandle cadaclysm_blacksmith_hatch_transform(HatchHandle hatch, double[] matrix);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_hatch_area_properties(HatchHandle hatch, double accuracy, out RawBlacksmithAreaProperties outProperties);
+    [DllImport(Lib)] internal static extern ProfileHandle cadaclysm_blacksmith_hatch_profile(HatchHandle hatch);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_hatch_frame(HatchHandle hatch, [Out] double[] outFrame);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_hatch_info(HatchHandle hatch);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_hatch_pattern_pat(HatchHandle hatch);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_hatch_pat_names([MarshalAs(UnmanagedType.LPUTF8Str)] string pat);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_hatch_count_3dm(byte[] bytes, nuint len);
+    [DllImport(Lib)] internal static extern HatchHandle cadaclysm_blacksmith_hatch_read_3dm(byte[] bytes, nuint len, uint index);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_page_add_hatch_value(PageHandle page, HatchHandle hatch,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? layer, double x, double y);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_sketch_add_region_hatch(SketchHandle s, double x, double y,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string pattern, [MarshalAs(UnmanagedType.LPUTF8Str)] string? pat, double angle, double scale);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_sketch_add_boundary_hatch(SketchHandle s, uint[] curves, nuint count,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string pattern, [MarshalAs(UnmanagedType.LPUTF8Str)] string? pat, double angle, double scale);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_sketch_hatch_count(SketchHandle s);
+    [DllImport(Lib)] internal static extern HatchHandle cadaclysm_blacksmith_sketch_hatch(SketchHandle s, uint index, double tolerance);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_sketch_remove_hatch(SketchHandle s, uint index);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_triangle_mesh_polyline_hits(TriangleMeshHandle mesh, double[] points, nuint count, [Out] double[]? outRows);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_triangle_mesh_plane_section(TriangleMeshHandle mesh, double[] plane);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
@@ -7506,15 +7849,24 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_replace_faces(SolidHandle solid, uint[] faces, nuint count, SolidHandle target, uint targetFace, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_delete_faces(SolidHandle solid, uint[] faces, nuint count, uint mode, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_move_faces(SolidHandle solid, uint[] faces, nuint count, double[] matrix, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_scale_faces(SolidHandle solid, uint[] faces, nuint count, double[] matrix, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_move_face_poles(SolidHandle solid, uint face, uint degreeU, uint degreeV, uint spansU, uint spansV, uint[] poles, double[] offsets, double[] weights, nuint count, uint flags, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_relate_faces(SolidHandle solid, uint[] faces, nuint count, uint reference, uint relation, double distance, double[]? plane, double tolerance);
+    [DllImport(Lib)] internal static extern double cadaclysm_blacksmith_solid_face_dimension(SolidHandle solid, uint kind, uint a, uint b);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_drive_dimension(SolidHandle solid, uint kind, uint[] facesA, nuint countA, uint[] facesB, nuint countB, double value, uint side, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_offset_faces(SolidHandle solid, uint[] faces, nuint count, double distance, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_resize_faces(SolidHandle solid, uint[] faces, nuint count, double radius, double tolerance);
     [DllImport(Lib)] internal static extern int cadaclysm_blacksmith_solid_detect_features(SolidHandle solid, uint kinds, double maxSize, [Out] uint[] faceFeature, [Out] uint[] featureKinds, [Out] double[] featureSizes);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_remove_features(SolidHandle solid, uint kinds, double maxSize, double tolerance);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_label_blends(SolidHandle solid, uint kinds, double maxSize);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_pattern_faces(SolidHandle solid, uint[] faces, nuint count, double[] transforms, nuint transformCount, double tolerance);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_solid_extend_faces_to_connect(SolidHandle solid, uint faceA, uint faceB, double tolerance);
     [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_nurbs_surface_merge(NurbsSurfaceHandle a, NurbsSurfaceHandle b, double tolerance);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_nurbs_surface_tween(NurbsSurfaceHandle a, NurbsSurfaceHandle b, uint count, [Out] IntPtr[] outSurfaces);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_nurbs_surface_tween_with(NurbsSurfaceHandle a, NurbsSurfaceHandle b, uint count, uint method, uint samples, [MarshalAs(UnmanagedType.I1)] bool align, double tolerance, [Out] IntPtr[] outSurfaces);
+    [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_nurbs_surface_lined_up(NurbsSurfaceHandle a, NurbsSurfaceHandle b, double tolerance, out uint orientationOut);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_recess(SolidHandle sheet, NurbsCurveHandle outline, double depth, double draft, double fillet, [MarshalAs(UnmanagedType.I1)] bool pane, double tolerance, [Out] uint[] facesOut);
     [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_mirror_join(SolidHandle half, double[] plane, double snap, double tolerance, [Out] double[] reportOut);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_pattern_rectangular(double[] direction1, uint count1, double spacing1, double[]? direction2, uint count2, double spacing2, [MarshalAs(UnmanagedType.I1)] bool symmetric, uint[] skip, uint skipCount, [Out] double[]? output);
@@ -7629,6 +7981,26 @@ internal static class BlacksmithNative
     internal static extern bool cadaclysm_blacksmith_interpolator_sample(InterpolatorHandle interpolator, double[] ts, uint n, uint mode,
         [Out] double[] outValues, uint outLen);
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_interpolator_free(IntPtr interpolator);
+    // The expression language on its own: `evaluate`/`names` answer owned text (`string_free`),
+    // null with `last_error`; a failure writes its character span into `at` (NONE twice where it
+    // has none, and on success).
+    [DllImport(Lib)] internal static extern ExpressionHandle cadaclysm_blacksmith_expression_parse(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string text, [MarshalAs(UnmanagedType.LPUTF8Str)] string? unit, [Out] uint[] at);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_expression_evaluate(ExpressionHandle expression,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? env, [Out] uint[] at);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_expression_names(ExpressionHandle expression);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_expression_free(IntPtr expression);
+    // A part document evaluated as a part: null with `last_error` (`part_evaluate: ...`); the
+    // evaluation is read through and freed at once (`EvaluatePart`), so it stays a raw pointer.
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_part_evaluate([MarshalAs(UnmanagedType.LPUTF8Str)] string text,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? configuration, [MarshalAs(UnmanagedType.LPUTF8Str)] string? @params,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? read);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_part_evaluation_json(IntPtr evaluation);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_part_evaluation_body_count(IntPtr evaluation);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_part_evaluation_body_name(IntPtr evaluation, uint body);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_part_evaluation_solid_count(IntPtr evaluation, uint body);
+    [DllImport(Lib)] internal static extern SolidHandle cadaclysm_blacksmith_part_evaluation_solid(IntPtr evaluation, uint body, uint i);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_part_evaluation_free(IntPtr evaluation);
     [DllImport(Lib)] internal static extern MorphHandle cadaclysm_blacksmith_morph_twist(double[] start, double[] end, double angle,
         [MarshalAs(UnmanagedType.I1)] bool infinite);
     [DllImport(Lib)] internal static extern MorphHandle cadaclysm_blacksmith_morph_bend(double[] start, double[] end, double[] point, double angle,
@@ -7823,9 +8195,16 @@ internal static class BlacksmithNative
     internal static extern bool cadaclysm_blacksmith_triangle_mesh_normal_at(TriangleMeshHandle mesh, uint triangle, double[] barycentric, [Out] double[] outNormal);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_triangle_mesh_unwrap(TriangleMeshHandle mesh, double maxAngle, [Out] double[] uvs, [Out] uint[] charts, out uint chartCount);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_triangle_mesh_project_uvs(TriangleMeshHandle mesh, uint projection, double[] origin,
+        double[] zAxis, double[] xAxis, double[] size, [Out] double[] uvs);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_triangle_mesh_vertex_colours(TriangleMeshHandle mesh, byte[] image, nuint imageLen,
+        double[] uvs, nuint uvCount, uint filter, uint wrap, uint vOrigin, [Out] double[] colours);
     [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_nurbs_surface_new(double[] points, uint nU, uint nV, uint degreeU, uint degreeV,
         double[]? weights, double[]? knotsU, uint nKnotsU, double[]? knotsV, uint nKnotsV);
     [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_solid_face_surface(SolidHandle solid, uint face);
+    [DllImport(Lib)] internal static extern NurbsSurfaceHandle cadaclysm_blacksmith_solid_face_poles(SolidHandle solid, uint face, uint degreeU, uint degreeV, uint spansU, uint spansV);
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_nurbs_surface_free(IntPtr surface);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_nurbs_surface_degrees(NurbsSurfaceHandle surface, [Out] uint[] outDegrees);
@@ -7899,6 +8278,25 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_page_free(IntPtr page);
     [DllImport(Lib)] internal static extern ProfileListHandle cadaclysm_blacksmith_dxf_profiles(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string text, double tolerance);
+    // A drawing file (reads .dxf and .dwg files) read whole. Names are borrowed (valid until the
+    // file is freed, never `string_free`); `svg` and `dxf` answer owned text (`string_free`).
+    [DllImport(Lib)] internal static extern DrawingFileHandle cadaclysm_blacksmith_drawing_file_read(byte[] bytes, nuint len);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_drawing_file_free(IntPtr file);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_drawing_file_entity_count(DrawingFileHandle file);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_drawing_file_layer_count(DrawingFileHandle file);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_drawing_file_layer_name(DrawingFileHandle file, uint i);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_drawing_file_skipped_count(DrawingFileHandle file);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_drawing_file_skipped_name(DrawingFileHandle file, uint i);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_drawing_file_skipped_number(DrawingFileHandle file, uint i);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_drawing_file_layout_count(DrawingFileHandle file);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_drawing_file_layout_name(DrawingFileHandle file, uint i);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_drawing_file_svg(DrawingFileHandle file,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? layout);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_drawing_file_dxf(DrawingFileHandle file,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? layout);
+    [DllImport(Lib)] internal static extern ProfileListHandle cadaclysm_blacksmith_drawing_file_profiles(DrawingFileHandle file, double tolerance);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_drawing_file_image_count(DrawingFileHandle file);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_drawing_file_image_path(DrawingFileHandle file, uint i);
     [DllImport(Lib)] internal static extern ProfileListHandle cadaclysm_blacksmith_svg_profiles(
         [MarshalAs(UnmanagedType.LPUTF8Str)] string text, double tolerance);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
@@ -7916,6 +8314,14 @@ internal static class BlacksmithNative
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_solid_is_tracked(SolidHandle solid);
     [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_face_id(SolidHandle solid, uint face);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_solid_checksum(SolidHandle solid);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_solid_memory_estimate(SolidHandle solid);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_nurbs_curve_checksum(NurbsCurveHandle curve);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_nurbs_curve_memory_estimate(NurbsCurveHandle curve);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_nurbs_surface_checksum(NurbsSurfaceHandle surface);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_nurbs_surface_memory_estimate(NurbsSurfaceHandle surface);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_triangle_mesh_checksum(TriangleMeshHandle mesh);
+    [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_triangle_mesh_memory_estimate(TriangleMeshHandle mesh);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_face_with_id(SolidHandle solid, ulong id);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_face_origin_count(SolidHandle solid, uint face);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
@@ -8043,6 +8449,20 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_check_count(IntPtr check);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_check_finding(IntPtr check, uint i, out RawBlacksmithFinding outFinding);
+    // Structured diagnostics: a check's findings or a document's last evaluation, read entry by
+    // entry into a `Diagnostics` (see `Blacksmith.DiagnosticsOf`), then freed.
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_check_diagnostics(IntPtr check);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_diagnostics(DocumentHandle doc);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_diagnostics_free(IntPtr diagnostics);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_diagnostics_count(IntPtr diagnostics);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_diagnostics_level(IntPtr diagnostics, uint i);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_diagnostics_code(IntPtr diagnostics, uint i);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_diagnostics_message(IntPtr diagnostics, uint i);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_diagnostics_faces(IntPtr diagnostics, uint i, [Out] uint[]? outFaces);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_diagnostics_edges(IntPtr diagnostics, uint i, [Out] uint[]? outEdges);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_diagnostics_node_count(IntPtr diagnostics, uint i);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_diagnostics_node(IntPtr diagnostics, uint i, uint k);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_diagnostics_json(IntPtr diagnostics);
     [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_intersection_chain_count(IntersectionHandle intersection);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_intersection_chain(IntersectionHandle intersection, uint i, out RawBlacksmithChain outChain);
@@ -8537,6 +8957,9 @@ internal static class BlacksmithNative
     // A triangle mesh's file, owned the same way.
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_triangle_mesh_file(TriangleMeshHandle mesh,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string format, [MarshalAs(UnmanagedType.LPUTF8Str)] string? name, out nuint len);
+    // A triangle mesh's file with a colour per vertex (four doubles each), owned the same way.
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_triangle_mesh_coloured_file(TriangleMeshHandle mesh, double[] colours,
+        nuint colourCount, [MarshalAs(UnmanagedType.LPUTF8Str)] string format, [MarshalAs(UnmanagedType.LPUTF8Str)] string? name, out nuint len);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_3dm(IntPtr[] solids, nuint count,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint unit);
@@ -8687,6 +9110,7 @@ internal static class BlacksmithNative
         [MarshalAs(UnmanagedType.LPUTF8Str)] string mode, [MarshalAs(UnmanagedType.LPUTF8Str)] string? groupBy,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string? columnsJson, [MarshalAs(UnmanagedType.I1)] bool csv);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_materials(DocumentHandle doc);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_tree(DocumentHandle doc);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_units_list();
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_units_simplify([MarshalAs(UnmanagedType.LPUTF8Str)] string unit);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
@@ -8728,6 +9152,8 @@ internal static class BlacksmithNative
         double feed, double plunge, double rpm);
     [DllImport(Lib)] internal static extern ToolHandle cadaclysm_blacksmith_tool_drill(uint number, double diameter, double fluteLength,
         double feed, double rpm);
+    [DllImport(Lib)] internal static extern ToolHandle cadaclysm_blacksmith_tool_vbit(uint number, double diameter, double angle,
+        double fluteLength, double feed, double plunge, double rpm);
     [DllImport(Lib)] internal static extern ToolHandle cadaclysm_blacksmith_tool_with_ramp_angle(ToolHandle t, double angle);
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_tool_free(IntPtr t);
     [DllImport(Lib)] internal static extern StockHandle cadaclysm_blacksmith_stock_box(double minX, double minY, double minZ,
@@ -8750,6 +9176,9 @@ internal static class BlacksmithNative
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_job_contour(JobHandle j, ToolHandle t, ProfileHandle p, double top, double bottom,
         uint side, double stepdown, [MarshalAs(UnmanagedType.I1)] bool climb, [MarshalAs(UnmanagedType.I1)] bool open);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_job_chamfer(JobHandle j, ToolHandle t, ProfileHandle p, double top, double width,
+        double tipOffset, uint side, double stepdown, [MarshalAs(UnmanagedType.I1)] bool climb, [MarshalAs(UnmanagedType.I1)] bool open);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_blacksmith_job_pocket(JobHandle j, ToolHandle t, ProfileHandle p, double top, double bottom,
         double stepover, double stepdown);
@@ -8792,6 +9221,36 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_operations_param_name(OperationsHandle l, uint i, uint k);
     [DllImport(Lib)] internal static extern double cadaclysm_blacksmith_operations_param_value(OperationsHandle l, uint i, uint k);
     [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_operations_free(IntPtr l);
+    // Feeds and speeds: a cutting table is a handle of its own; NaN is "no limit" for max_rpm,
+    // max_feed and acceleration, and a NaN answer from rpm/feed is a refusal with `last_error`.
+    // `job_machining_time` hands back a list shaped as `job_operations`'s, read the same way.
+    [DllImport(Lib)] internal static extern CuttingTableHandle cadaclysm_blacksmith_cutting_table_new([MarshalAs(UnmanagedType.I1)] bool starter);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_blacksmith_cutting_table_set(CuttingTableHandle t,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string material, [MarshalAs(UnmanagedType.LPUTF8Str)] string toolMaterial,
+        double surfaceSpeed, double chipLoad);
+    [DllImport(Lib)] internal static extern double cadaclysm_blacksmith_cutting_table_rpm(CuttingTableHandle t,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string material, [MarshalAs(UnmanagedType.LPUTF8Str)] string toolMaterial,
+        double diameter, double maxRpm);
+    [DllImport(Lib)] internal static extern double cadaclysm_blacksmith_cutting_table_feed(CuttingTableHandle t,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string material, [MarshalAs(UnmanagedType.LPUTF8Str)] string toolMaterial,
+        double diameter, uint flutes, double maxRpm, double maxFeed);
+    [DllImport(Lib)] internal static extern ToolHandle cadaclysm_blacksmith_cutting_table_tool(CuttingTableHandle t, ToolHandle tool,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string material, [MarshalAs(UnmanagedType.LPUTF8Str)] string toolMaterial,
+        uint flutes, double maxRpm, double maxFeed);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_cutting_table_free(IntPtr t);
+    [DllImport(Lib)] internal static extern MachiningTimeHandle cadaclysm_blacksmith_job_machining_time(JobHandle j, double rapidRate,
+        double maxFeed, double maxRpm, double toolChange, double acceleration);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_machining_time_count(MachiningTimeHandle l);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_machining_time_kind(MachiningTimeHandle l, uint i);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_machining_time_tool(MachiningTimeHandle l, uint i);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_machining_time_figure_count(MachiningTimeHandle l, uint i);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_machining_time_figure_name(MachiningTimeHandle l, uint i, uint k);
+    [DllImport(Lib)] internal static extern double cadaclysm_blacksmith_machining_time_figure_value(MachiningTimeHandle l, uint i, uint k);
+    [DllImport(Lib)] internal static extern double cadaclysm_blacksmith_machining_time_total(MachiningTimeHandle l);
+    [DllImport(Lib)] internal static extern uint cadaclysm_blacksmith_machining_time_tool_changes(MachiningTimeHandle l);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_machining_time_sheet(MachiningTimeHandle l);
+    [DllImport(Lib)] internal static extern void cadaclysm_blacksmith_machining_time_free(IntPtr l);
     // The document: every `char *` answer is owned, read then given to `string_free`; null is a
     // refusal with `last_error`. Results are new handles of the caller's own.
     [DllImport(Lib)] internal static extern DocumentHandle cadaclysm_blacksmith_document_new([MarshalAs(UnmanagedType.LPUTF8Str)] string? units);
@@ -8835,6 +9294,8 @@ internal static class BlacksmithNative
         [MarshalAs(UnmanagedType.LPUTF8Str)] string id);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_value(DocumentHandle doc,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string id);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_table_csv(DocumentHandle doc,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string id);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_eval(DocumentHandle doc,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string text, [MarshalAs(UnmanagedType.LPUTF8Str)] string? parameters);
     [DllImport(Lib)] internal static extern ulong cadaclysm_blacksmith_document_revision(DocumentHandle doc);
@@ -8867,6 +9328,12 @@ internal static class BlacksmithNative
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_update_links_from(DocumentHandle doc,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string sources, [MarshalAs(UnmanagedType.LPUTF8Str)] string? name,
         [MarshalAs(UnmanagedType.I1)] bool autoOnly, [MarshalAs(UnmanagedType.LPUTF8Str)] string? message);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_update_links_deep(DocumentHandle doc,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? baseDir, [MarshalAs(UnmanagedType.LPUTF8Str)] string? name,
+        [MarshalAs(UnmanagedType.I1)] bool autoOnly, [MarshalAs(UnmanagedType.I1)] bool deep, [MarshalAs(UnmanagedType.LPUTF8Str)] string? message);
+    [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_update_links_deep_from(DocumentHandle doc,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string sources, [MarshalAs(UnmanagedType.LPUTF8Str)] string? name,
+        [MarshalAs(UnmanagedType.I1)] bool autoOnly, [MarshalAs(UnmanagedType.I1)] bool deep, [MarshalAs(UnmanagedType.LPUTF8Str)] string? message);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_feature(DocumentHandle doc,
         [MarshalAs(UnmanagedType.LPUTF8Str)] string id);
     [DllImport(Lib)] internal static extern IntPtr cadaclysm_blacksmith_document_owners(DocumentHandle doc,
@@ -8993,6 +9460,43 @@ public static class Blacksmith
         var solids = new List<Solid>(n);
         for (var i = 0; i < n; i++) solids.Add(new Solid(new SolidHandle(outSolids[i])));
         return new HoleSeriesResult(solids, roles.Take(n).Select(r => (SeriesRole)r).ToArray(), entries.Take(n).ToArray());
+    }
+
+    /// <summary><see cref="HoleSeries"/> with a tapped end: the end body's hole tapped with the thread table's
+    /// <paramref name="thread"/> (a designation such as `"M5"`) as <see cref="Solid.Hole(IEnumerable{ValueTuple{double, double, double}}, double, ValueTuple{double, double, double}?, HoleExtent, double?, double, FaceId?, HoleHead, double, double, double, string?, double?, bool, bool, double?)"/>
+    /// taps one -- an <paramref name="endDiameter"/> of 0 the tap drill (`major - pitch`), a given one in the
+    /// thread's internal band; the thread from the end body's entry for <paramref name="threadDepth"/> (null: the
+    /// bore's length), cut, or with <paramref name="threadModelled"/> false the bore alone and a thread record on
+    /// its face. <paramref name="leftHanded"/> climbs the other way, <paramref name="starts"/> is the thread's
+    /// start count. The result carries each body's thread length (NaN but for the end). Throws
+    /// <see cref="BuildException"/> (<c>hole_series_threaded: ...</c>) for an unknown size, a tapered pipe thread
+    /// and <see cref="HoleSeries"/>' refusals.</summary>
+    public static TappedSeriesResult HoleSeriesThreaded(IEnumerable<Solid> bodies, (double X, double Y, double Z) point,
+                                                        (double X, double Y, double Z) direction, double startDiameter, double middleDiameter,
+                                                        double endDiameter, string thread, HoleHead head = HoleHead.Simple,
+                                                        double headDiameter = 0.0, double headDepth = 0.0, double headAngle = 90 * Math.PI / 180,
+                                                        double? endDepth = null, double tipAngle = 118 * Math.PI / 180, double? threadDepth = null,
+                                                        bool threadModelled = true, bool leftHanded = false, int starts = 1, double? tolerance = null)
+    {
+        ArgumentNullException.ThrowIfNull(bodies);
+        ArgumentNullException.ThrowIfNull(thread);
+        var owners = bodies.Select(s => s ?? throw new ArgumentNullException(nameof(bodies), "a body is null")).ToArray();
+        var raw = owners.Select(s => s.Handle.DangerousGetHandle()).ToArray();
+        var n = owners.Length;
+        var outSolids = new IntPtr[Math.Max(n, 1)];
+        var roles = new uint[Math.Max(n, 1)];
+        var entries = new double[Math.Max(n, 1)];
+        var depths = new double[Math.Max(n, 1)];
+        var flags = (leftHanded ? 1u : 0u) | (threadModelled ? 0u : 4u) | Solid.StartsFlags(starts, "hole_series_threaded");
+        var ok = BlacksmithNative.cadaclysm_blacksmith_hole_series_threaded(raw, (nuint)n, new[] { point.X, point.Y, point.Z },
+            new[] { direction.X, direction.Y, direction.Z }, startDiameter, (uint)head, headDiameter, headDepth, headAngle, middleDiameter,
+            endDiameter, endDepth ?? double.NaN, tipAngle, thread, threadDepth ?? double.NaN, flags, Tol(tolerance), outSolids, roles, entries, depths);
+        GC.KeepAlive(owners);
+        if (!ok) throw Failure("hole_series_threaded");
+        var solids = new List<Solid>(n);
+        for (var i = 0; i < n; i++) solids.Add(new Solid(new SolidHandle(outSolids[i])));
+        return new TappedSeriesResult(solids, roles.Take(n).Select(r => (SeriesRole)r).ToArray(), entries.Take(n).ToArray(),
+                                      depths.Take(n).ToArray());
     }
 
     /// <summary>A two-call rows query: <paramref name="call"/> with null counts the rows (0 with a
@@ -9175,6 +9679,21 @@ public static class Blacksmith
     /// </summary>
     public static string Version() => Text(BlacksmithNative.cadaclysm_blacksmith_version());
 
+    /// <summary>Set how many threads the kernel may work on, for the whole process: 0 for every
+    /// core the machine offers (the default), 1 to keep every call on the calling thread, n for at
+    /// most n at once. Safe at any time from any thread: a call already running keeps the count it
+    /// started with, and the answers are the same on any count. Throws
+    /// <see cref="ArgumentOutOfRangeException"/> for a negative count.</summary>
+    public static void SetThreadCount(int count)
+    {
+        if (count < 0) throw new ArgumentOutOfRangeException(nameof(count), $"set_thread_count: {count} is not a thread count (0 or more)");
+        BlacksmithNative.cadaclysm_blacksmith_set_thread_count((uint)count);
+    }
+
+    /// <summary>How many threads the kernel may work on now: the count <see cref="SetThreadCount"/>
+    /// set, or every core the machine offers where it set none.</summary>
+    public static int ThreadCount() => (int)BlacksmithNative.cadaclysm_blacksmith_thread_count();
+
     private static ThreadSize ThreadRow(uint index)
     {
         var numbers = new double[9];
@@ -9288,7 +9807,7 @@ public static class Blacksmith
     /// "boolean.mesh_budget", "boolean.finest_tolerance", "profile_boolean.point_budget",
     /// "measure.default_accuracy", "step.validation_properties",
     /// "step.validation_accuracy", "tolerance.relative", "tolerance.angular",
-    /// "intersect.free_form_exact", "boolean.free_form_exact" or "boolean.fuzzy_value". Throws -- and changes nothing -- for a name that is not an
+    /// "intersect.free_form_exact", "boolean.free_form_exact", "boolean.fuzzy_value" or "document.nested_budget". Throws -- and changes nothing -- for a name that is not an
     /// option or a value it does not take, saying which and what it takes. The step pair stamps
     /// a written STEP part file with each body's measured area, volume and centroid, there for
     /// the kernel that reads the file to check the transfer against; off by default, since it
@@ -9303,7 +9822,11 @@ public static class Blacksmith
     /// costs time on a free-form body.
     /// "boolean.fuzzy_value" (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
     /// section work at the larger of their tolerance and it, so faces, edges and vertices
-    /// within it of one another are taken as one.</summary>
+    /// within it of one another are taken as one.
+    /// "document.nested_budget" (a whole number of evaluations, default 100000, or infinity for no limit)
+    /// caps the nested evaluations one evaluation of a blacksmith document runs: component
+    /// instances, derives and jig instances at any depth. Past it the instance that would run
+    /// one more fails in words, naming the instances it sits in, and the document stays open.</summary>
     public static void SetOption(string name, double value)
     {
         if (!BlacksmithNative.cadaclysm_blacksmith_option_set(name, value)) throw Failure($"option '{name}' refused");
@@ -10042,6 +10565,63 @@ public static class Blacksmith
         return schema;
     }
 
+    /// <summary>Part document <paramref name="text"/> (a saved document, its linked sub-parts
+    /// embedded) evaluated as a part in one call, as a host document's `component.instance` of it
+    /// would be: under <paramref name="configuration"/> (null: the document's active one), with
+    /// <paramref name="params"/> laid over its own (null: none; else a JSON object as a
+    /// `component.instance`'s `params` takes it: numbers, lists and expressions such as
+    /// `"=w * 2"`, so a text is quoted, `"='white'"`), reading back the params
+    /// <paramref name="read"/> names. Throws <see cref="BuildException"/> (`part_evaluate: ...`)
+    /// for a text that does not load, an unknown configuration or param, and a part that does
+    /// not evaluate.</summary>
+    public static PartEvaluation EvaluatePart(string text, string? configuration = null, string? @params = null,
+        IEnumerable<string>? read = null)
+    {
+        string? names = null;
+        var list = read?.ToList();
+        if (list is { Count: > 0 })
+        {
+            var buffer = new System.IO.MemoryStream();
+            using (var w = new System.Text.Json.Utf8JsonWriter(buffer))
+            {
+                w.WriteStartArray();
+                foreach (var n in list) w.WriteStringValue(n);
+                w.WriteEndArray();
+            }
+            names = System.Text.Encoding.UTF8.GetString(buffer.ToArray());
+        }
+        var h = BlacksmithNative.cadaclysm_blacksmith_part_evaluate(text, configuration, @params, names);
+        if (h == IntPtr.Zero) throw Failure("part_evaluate");
+        var bodies = new List<PartBody>();
+        try
+        {
+            var json = OwnedText(BlacksmithNative.cadaclysm_blacksmith_part_evaluation_json(h), "part_evaluation_json");
+            var count = BlacksmithNative.cadaclysm_blacksmith_part_evaluation_body_count(h);
+            if (count == None) throw Failure("part_evaluation_body_count");
+            for (uint b = 0; b < count; b++)
+            {
+                var name = OwnedText(BlacksmithNative.cadaclysm_blacksmith_part_evaluation_body_name(h, b), "part_evaluation_body_name");
+                var n = BlacksmithNative.cadaclysm_blacksmith_part_evaluation_solid_count(h, b);
+                if (n == None) throw Failure("part_evaluation_solid_count");
+                var solids = new List<Solid>((int)n);
+                bodies.Add(new PartBody(name, solids));
+                for (uint i = 0; i < n; i++)
+                    solids.Add(new Solid(Checked(BlacksmithNative.cadaclysm_blacksmith_part_evaluation_solid(h, b, i), "part_evaluation_solid")));
+            }
+            return new PartEvaluation(bodies, json);
+        }
+        catch
+        {
+            foreach (var body in bodies)
+                foreach (var s in body.Solids) s.Dispose();
+            throw;
+        }
+        finally
+        {
+            BlacksmithNative.cadaclysm_blacksmith_part_evaluation_free(h);
+        }
+    }
+
     // ---- shared helpers ------------------------------------------------------------------
 
     internal static string Text(IntPtr raw) => raw == IntPtr.Zero ? "" : Marshal.PtrToStringUTF8(raw) ?? "";
@@ -10061,6 +10641,47 @@ public static class Blacksmith
         finally
         {
             BlacksmithNative.cadaclysm_blacksmith_string_free(raw);
+        }
+    }
+
+    /// <summary>A diagnostics handle read out entry by entry, with its JSON, into a
+    /// <see cref="Diagnostics"/>, then freed; a null one is the refusal named
+    /// <paramref name="what"/>.</summary>
+    internal static Diagnostics DiagnosticsOf(IntPtr handle, string what)
+    {
+        if (handle == IntPtr.Zero) throw Failure(what);
+        try
+        {
+            string Borrowed(IntPtr raw, string call) =>
+                raw == IntPtr.Zero ? throw Failure(call) : Marshal.PtrToStringUTF8(raw) ?? "";
+            uint[] Indices(Func<IntPtr, uint, uint[]?, uint> read, uint i)
+            {
+                var n = read(handle, i, null);
+                var found = new uint[n];
+                if (n > 0) read(handle, i, found);
+                return found;
+            }
+            var count = BlacksmithNative.cadaclysm_blacksmith_diagnostics_count(handle);
+            var entries = new List<Diagnostic>((int)count);
+            for (uint i = 0; i < count; i++)
+            {
+                var nodes = new string[BlacksmithNative.cadaclysm_blacksmith_diagnostics_node_count(handle, i)];
+                for (uint k = 0; k < nodes.Length; k++)
+                    nodes[k] = Borrowed(BlacksmithNative.cadaclysm_blacksmith_diagnostics_node(handle, i, k), "diagnostics_node");
+                entries.Add(new Diagnostic(
+                    Borrowed(BlacksmithNative.cadaclysm_blacksmith_diagnostics_level(handle, i), "diagnostics_level"),
+                    Borrowed(BlacksmithNative.cadaclysm_blacksmith_diagnostics_code(handle, i), "diagnostics_code"),
+                    Borrowed(BlacksmithNative.cadaclysm_blacksmith_diagnostics_message(handle, i), "diagnostics_message"),
+                    Indices(BlacksmithNative.cadaclysm_blacksmith_diagnostics_faces, i),
+                    Indices(BlacksmithNative.cadaclysm_blacksmith_diagnostics_edges, i),
+                    nodes));
+            }
+            var json = OwnedText(BlacksmithNative.cadaclysm_blacksmith_diagnostics_json(handle), "diagnostics_json");
+            return new Diagnostics(entries, json);
+        }
+        finally
+        {
+            BlacksmithNative.cadaclysm_blacksmith_diagnostics_free(handle);
         }
     }
 
@@ -10485,6 +11106,53 @@ public static class Blacksmith
     internal static T Checked<T>(T handle, string what) where T : CadaclysmHandle =>
         !handle.IsInvalid ? handle : throw Failure(what);
 
+    /// <summary><paramref name="call"/>, cancellable by <paramref name="token"/>: a library cancel
+    /// token armed on this thread around it and triggered by the token's registration (from
+    /// whichever thread cancels). A call the token cancelled throws
+    /// <see cref="OperationCanceledException"/> carrying <paramref name="token"/>, whatever it had
+    /// computed by then; its inputs are untouched. A token already cancelled still makes the
+    /// call, which stops at its first checkpoint. A token that cannot be cancelled costs
+    /// nothing.</summary>
+    internal static T Cancellable<T>(CancellationToken token, Func<T> call)
+    {
+        if (!token.CanBeCanceled) return call();
+        var cancel = BlacksmithNative.cadaclysm_blacksmith_cancel_new(0.0);
+        if (cancel == IntPtr.Zero) throw Failure("cancel_new");
+        try
+        {
+            // Disposing the registration waits for a trigger already running, so the token is
+            // never freed under it.
+            using (token.Register(() => BlacksmithNative.cadaclysm_blacksmith_cancel_trigger(cancel)))
+            {
+                BlacksmithNative.cadaclysm_blacksmith_cancel_arm(cancel);
+                try
+                {
+                    return call();
+                }
+                // The filter runs before any other call on this thread, while the failure is still
+                // the last one; a triggered token is the sticky rule's cancelled call.
+                catch (BuildException e) when (BlacksmithNative.cadaclysm_blacksmith_last_error_cancelled()
+                                               || BlacksmithNative.cadaclysm_blacksmith_cancel_triggered(cancel))
+                {
+                    throw new OperationCanceledException(e.Message, e, token);
+                }
+                finally
+                {
+                    BlacksmithNative.cadaclysm_blacksmith_cancel_disarm();
+                }
+            }
+        }
+        finally
+        {
+            BlacksmithNative.cadaclysm_blacksmith_cancel_free(cancel);
+        }
+    }
+
+    /// <summary><paramref name="call"/> on the thread pool, given <paramref name="token"/>: the
+    /// task ends cancelled when the token cancels the call (or before it starts).</summary>
+    internal static Task<T> Run<T>(CancellationToken token, Func<CancellationToken, T> call) =>
+        Task.Run(() => call(token), token);
+
     /// <summary><see cref="Checked{T}"/> for a `cadaclysm_blacksmith_tessellation` handle: see
     /// <see cref="TessellationFailure"/>.</summary>
     internal static T TessellationChecked<T>(T handle, string what) where T : CadaclysmHandle =>
@@ -10846,6 +11514,14 @@ public sealed class Profile : IDisposable
     /// running along x.</summary>
     public static Profile Slot((double X, double Y) centre, double length, double r) =>
         new(BlacksmithNative.cadaclysm_blacksmith_profile_slot(centre.X, centre.Y, length, r));
+
+    /// <summary>Fusion's coil section, drawn as <see cref="Solid.Coil"/> reads a profile -- x the distance from
+    /// the axis, y along it, centred on y 0: <paramref name="kind"/> (<see cref="CoilSectionKind.Circle"/>:
+    /// <paramref name="size"/> its diameter; the others its side), placed <paramref name="placement"/> the coil's
+    /// <paramref name="diameter"/>. Throws <see cref="BuildException"/> (<c>profile_coil_section: ...</c>) for a size
+    /// or diameter not positive and a section that would reach the axis.</summary>
+    public static Profile CoilSection(CoilSectionKind kind, double size, double diameter, CoilPlacement placement = CoilPlacement.On) =>
+        new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_profile_coil_section((uint)kind, size, diameter, (uint)placement), "profile_coil_section"));
 
     /// <summary>A closed polygon through `points`, in order, its side back to the first
     /// point a segment of its own.</summary>
@@ -11325,6 +12001,18 @@ public sealed class Profile : IDisposable
             "profile_regions");
         GC.KeepAlive(owners);
         return found;
+    }
+
+    /// <summary>This profile hatched with <paramref name="pattern"/> -- a built-in (<c>SOLID</c>, <c>ANSI31</c>,
+    /// <c>ANSI37</c>, <c>ANSI32</c>/<c>STEEL</c>) or, with <paramref name="pat"/>, the pattern of that name in that
+    /// <c>.pat</c> text -- turned <paramref name="angle"/> radians, its spacing times <paramref name="scale"/>, on
+    /// <paramref name="frame"/> (twelve numbers; null: the world's xy). Throws <see cref="BuildException"/>
+    /// (<c>hatch_new: ...</c>) for an unknown pattern or a scale not positive.</summary>
+    public Hatch Hatch(string pattern = "ANSI31", double angle = 0.0, double scale = 1.0, string? pat = null, double[]? frame = null)
+    {
+        ArgumentNullException.ThrowIfNull(pattern);
+        var f = frame is null ? null : Blacksmith.Numbers(frame, 12, "hatch_new");
+        return new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_hatch_new(Handle, pattern, pat, angle, scale, f), "hatch_new"));
     }
 
     /// <summary>The segments a pattern hatch of this profile draws (OCCT's <c>Hatch_Hatcher</c> /
@@ -12601,7 +13289,12 @@ public sealed class NurbsCurve : IDisposable
     /// <paramref name="maxPoints"/> 0 is 5000. <paramref name="frame"/> is where the formulas' coordinates are read.
     /// Throws <see cref="BuildException"/> (<c>nurbs_curve_from_equation: ...</c>) for a formula that does not parse,
     /// fails or is not finite at some t ("y at t = 0.5: sqrt of a negative number"), a coordinate that is not a
-    /// length, and a tolerance not reached within <paramref name="maxPoints"/>.</summary>
+    /// length, and a tolerance not reached within <paramref name="maxPoints"/>.
+    /// The default fit targets position, not its derivatives: on a helix (cos t, sin t, 0.2 t
+    /// over two turns) it lies 6e-5 off but its curvature is 2.3% off and its torsion 4%. For
+    /// curvature or torsion work ask for <paramref name="degree"/> 5 and <paramref
+    /// name="tolerance"/> 1e-6: 0.02% and 0.14% off, 37 control points against 31 and about
+    /// twice the time.</summary>
     public static NurbsCurve FromEquation(string x, string y = "0", string z = "0", (double T0, double T1)? t = null,
         IReadOnlyDictionary<string, double>? parameters = null, double? tolerance = 1e-4, int degree = 3, bool? closed = null,
         int maxPoints = 0, Frame? frame = null, string var = "t")
@@ -12686,20 +13379,23 @@ public sealed class NurbsCurve : IDisposable
     /// (i + 1) / (count + 1). <paramref name="method"/> is a string: "plain" (control point by
     /// control point; the curves must share one structure), "matching" (made compatible exactly,
     /// blended in homogeneous coordinates), "sampling" (both divided by arc length into
-    /// <paramref name="samples"/> pieces, required here and by the two below and refused
-    /// otherwise, and a cubic interpolated through the blended samples), "corresponded"
+    /// <paramref name="samples"/> pieces, required here and by corresponded, optional for rigid
+    /// and refused otherwise, and a cubic interpolated through the blended samples), "corresponded"
     /// (<paramref name="other"/>'s start and direction searched first -- 64 starts on a closed
     /// curve, each both ways round; an open one both ways -- for the blend that bends least, then
-    /// blended as sampling) or "rigid" (the same search, then each piece between the samples
-    /// turned and scaled, so the tweens keep their length). Both avoid the pinch a mismatched
-    /// start or direction causes; flat curves that wind differently (a circle into a
-    /// figure-eight) still pass through a cusp. <paramref name="align"/> turns <paramref name="other"/>, and moves a closed
+    /// blended as sampling) or "rigid", the default (the same search, then each piece between the
+    /// samples turned and scaled, so the tweens keep their length). Both avoid the pinch a
+    /// mismatched start or direction causes (matching pinches a circle into a trefoil); flat
+    /// curves that wind differently (a circle into a figure-eight) still pass through a cusp.
+    /// Rigid with <paramref name="samples"/> null: 64, and where rigid cannot make the tweens
+    /// (curves of no length) matching's instead, so the default tweens every pair matching does.
+    /// Ask for "matching" where the exact structure matters more than the shape. <paramref name="align"/> turns <paramref name="other"/>, and moves a closed
     /// curve's seam, to line it up first; corresponded and rigid ignore it.
     /// <paramref name="tolerance"/> null: the inputs' effective tolerance. A wrong method or
     /// samples throws <see cref="BuildException"/> before the call; so do a count of 0, one curve
     /// closed and the other open, plain on curves that are not compatible and too few
     /// samples.</summary>
-    public List<NurbsCurve> Tween(NurbsCurve other, uint count, string method = "matching", uint? samples = null,
+    public List<NurbsCurve> Tween(NurbsCurve other, uint count, string method = "rigid", uint? samples = null,
                                   bool align = true, double? tolerance = null)
     {
         var code = Array.IndexOf(TweenMethods, method);
@@ -12707,7 +13403,7 @@ public sealed class NurbsCurve : IDisposable
             throw new BuildException($"nurbs_curve_tween: method must be one of {string.Join(", ", TweenMethods)}, not '{method}'");
         if (code >= 2)
         {
-            if (samples is null) throw new BuildException($"nurbs_curve_tween: {method} needs samples");
+            if (samples is null && code != 4) throw new BuildException($"nurbs_curve_tween: {method} needs samples");
         }
         else if (samples is not null)
             throw new BuildException($"nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not {method}");
@@ -12930,6 +13626,151 @@ public sealed class NurbsCurve : IDisposable
     public NurbsCurve Extend(double length, bool atStart = false) =>
         Of(BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_extended(Handle, atStart, length), "nurbs_curve_extended");
 
+    /// <summary>How this curve meets what <see cref="ExtendKind"/>, <see cref="ExtendTo"/> or
+    /// <see cref="ExtendOnFace"/> added to it; null on every other curve.</summary>
+    public CurveJoint? Joint { get; private set; }
+
+    /// <summary>What <see cref="ExtendTo"/> met; null on every other curve.</summary>
+    public CurveReach? Reached { get; private set; }
+
+    private static readonly string[] ExtendKinds = { "smooth", "line", "arc" };
+
+    private static uint ExtendKindCode(string kind, string what)
+    {
+        var code = Array.IndexOf(ExtendKinds, kind);
+        return code >= 0 ? (uint)code : throw new BuildException($"{what}: kind '{kind}' is not one of smooth, line, arc");
+    }
+
+    /// <summary>The cutters as the C ABI takes them: curve, surface and solid handles (at least one
+    /// slot each) and a face per solid (-1 every face; null with no solid).</summary>
+    private static (NurbsCurve[] Curves, NurbsSurface[] Surfaces, SolidTarget[] Solids, IntPtr[] C, IntPtr[] S, IntPtr[] B, int[]? F) Cutters(
+        IEnumerable<NurbsCurve>? curves, IEnumerable<NurbsSurface>? surfaces, IEnumerable<SolidTarget>? solids)
+    {
+        var cs = (curves ?? Array.Empty<NurbsCurve>()).Select(c => c ?? throw new ArgumentNullException(nameof(curves), "a curve is null")).ToArray();
+        var ss = (surfaces ?? Array.Empty<NurbsSurface>()).Select(s => s ?? throw new ArgumentNullException(nameof(surfaces), "a surface is null")).ToArray();
+        var bs = (solids ?? Array.Empty<SolidTarget>()).Select(t => t.Solid is null ? throw new ArgumentNullException(nameof(solids), "a solid is null") : t).ToArray();
+        IntPtr[] Slots(IEnumerable<IntPtr> h) { var a = h.ToArray(); return a.Length > 0 ? a : new IntPtr[1]; }
+        return (cs, ss, bs, Slots(cs.Select(c => c.Handle.DangerousGetHandle())), Slots(ss.Select(s => s.Handle.DangerousGetHandle())),
+            Slots(bs.Select(t => t.Solid.Handle.DangerousGetHandle())), bs.Length > 0 ? bs.Select(t => t.Face).ToArray() : null);
+    }
+
+    /// <summary>This curve cut at every parameter of <paramref name="parameters"/> (any order; each
+    /// strictly inside the domain), the pieces in order along it: each the curve itself over its own
+    /// range, ending on the very control point the next starts on, so they join back exactly. No
+    /// parameter gives the curve alone. Throws <see cref="BuildException"/>
+    /// (<c>nurbs_curve_split: ...</c>) for a parameter outside the domain.</summary>
+    public List<NurbsCurve> Split(IEnumerable<double> parameters)
+    {
+        ArgumentNullException.ThrowIfNull(parameters);
+        var ts = parameters.ToArray();
+        var list = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_split(Handle, ts.Length > 0 ? ts : new double[1], (nuint)ts.Length);
+        return Blacksmith.CurveList(list, "nurbs_curve_split").Select(r => r.Curve).ToList();
+    }
+
+    /// <summary>This curve carried on past its end (or start, with <paramref name="atStart"/>) as
+    /// <paramref name="kind"/> says, by <paramref name="length"/> or to the parameter
+    /// <paramref name="toParameter"/> (one of the two): <c>"smooth"</c> its own end polynomial (G2, as
+    /// <see cref="Extend"/>), <c>"line"</c> the tangent line (G1), <c>"arc"</c> a circular arc leaving
+    /// along the tangent and bending toward the end's curvature -- at <paramref name="radius"/> (G1),
+    /// or the osculating circle (G2) where it is null. One curve; every old parameter keeps its point,
+    /// and the line or arc runs on at the end's own parameter speed. The joint is the result's
+    /// <see cref="Joint"/>. Throws <see cref="BuildException"/> (<c>nurbs_curve_extended_kind: ...</c>)
+    /// for an arc at a straight end, an arc coming round a whole turn, or a joint missing the kind's
+    /// continuity.</summary>
+    public NurbsCurve ExtendKind(string kind = "line", double? length = null, bool atStart = false, double? radius = null, double? toParameter = null)
+    {
+        const string what = "nurbs_curve_extended_kind";
+        var joint = new double[5];
+        var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_extended_kind(Handle, atStart, ExtendKindCode(kind, what), radius ?? 0.0,
+            length ?? double.NaN, toParameter ?? double.NaN, joint);
+        var c = Of(h, what);
+        c.Joint = CurveJoint.Of(joint);
+        return c;
+    }
+
+    /// <summary>This curve carried on past its end (or start), as <see cref="ExtendKind"/>'s
+    /// <paramref name="kind"/> and <paramref name="radius"/> say, until it first meets one of
+    /// <paramref name="curves"/>, the untrimmed <paramref name="surfaces"/>, or
+    /// <paramref name="solids"/> (a solid, all its faces; <c>(solid, face)</c>, that face) -- the
+    /// nearest along the extension winning -- looking no farther than <paramref name="maxLength"/>
+    /// (Rhino's Extend to boundary objects, FeatureScript's opMoveCurveBoundary). Meetings within
+    /// <paramref name="tolerance"/> (null: the inputs' effective tolerance) count, tangent touches and
+    /// near misses included; one at the end being extended is passed over. What it met is the
+    /// result's <see cref="Reached"/>, the joint its <see cref="Joint"/>. Throws
+    /// <see cref="BuildException"/> (<c>nurbs_curve_extended_to: ...</c>), naming what was tried, when
+    /// nothing is met within <paramref name="maxLength"/>.</summary>
+    public NurbsCurve ExtendTo(double maxLength, IEnumerable<NurbsCurve>? curves = null, IEnumerable<NurbsSurface>? surfaces = null,
+                               IEnumerable<SolidTarget>? solids = null, string kind = "line", double? radius = null, bool atStart = false,
+                               double? tolerance = null)
+    {
+        const string what = "nurbs_curve_extended_to";
+        var code = ExtendKindCode(kind, what);
+        var k = Cutters(curves, surfaces, solids);
+        var reached = new double[7];
+        var joint = new double[5];
+        var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_extended_to(Handle, atStart, code, radius ?? 0.0,
+            k.C, (nuint)k.Curves.Length, k.S, (nuint)k.Surfaces.Length, k.B, k.F, (nuint)k.Solids.Length, maxLength, Blacksmith.Tol(tolerance), reached, joint);
+        GC.KeepAlive(k.Curves);
+        GC.KeepAlive(k.Surfaces);
+        GC.KeepAlive(k.Solids);
+        var c = Of(h, what);
+        c.Reached = CurveReach.Of(reached);
+        c.Joint = CurveJoint.Of(joint);
+        return c;
+    }
+
+    /// <summary>This curve cut wherever <paramref name="curves"/>, the untrimmed
+    /// <paramref name="surfaces"/> or <paramref name="solids"/> (as <see cref="ExtendTo"/> takes them)
+    /// cross it, and the pieces in order along it (Rhino's Trim, FeatureScript's trimCurve). Within
+    /// <paramref name="tolerance"/> (null: the inputs' effective tolerance) a tangent touch and a near
+    /// miss cut too, an overlap cuts at both its ends, cuts closer than the tolerance are one and none
+    /// falls within it of the curve's own ends; a closed curve's two pieces either side of its seam
+    /// are one piece. <paramref name="pickIndices"/> (a piece's place in order) and
+    /// <paramref name="pickPoints"/> (the piece nearest each point) keep only the picked pieces, or
+    /// with <paramref name="keep"/> false every other piece (Rhino's Trim deletes what is picked); no
+    /// picks: every piece. Throws <see cref="BuildException"/> (<c>nurbs_curve_trimmed_by: ...</c>) when
+    /// nothing cuts the curve or a pick is past the pieces.</summary>
+    public List<NurbsCurve> TrimBy(IEnumerable<NurbsCurve>? curves = null, IEnumerable<NurbsSurface>? surfaces = null,
+                                   IEnumerable<SolidTarget>? solids = null, IEnumerable<int>? pickIndices = null,
+                                   IEnumerable<(double X, double Y, double Z)>? pickPoints = null, bool keep = true, double? tolerance = null)
+    {
+        const string what = "nurbs_curve_trimmed_by";
+        var indices = (pickIndices ?? Array.Empty<int>()).Select(i => Whole(i, $"{what}: pick")).ToArray();
+        var xyz = pickPoints is null ? Array.Empty<double>() : Flat(pickPoints);
+        var k = Cutters(curves, surfaces, solids);
+        var list = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_trimmed_by(Handle, k.C, (nuint)k.Curves.Length, k.S, (nuint)k.Surfaces.Length,
+            k.B, k.F, (nuint)k.Solids.Length, Blacksmith.Tol(tolerance), xyz.Length > 0 ? xyz : new double[3], (nuint)(xyz.Length / 3),
+            indices.Length > 0 ? indices : new uint[1], (nuint)indices.Length, keep);
+        GC.KeepAlive(k.Curves);
+        GC.KeepAlive(k.Surfaces);
+        GC.KeepAlive(k.Solids);
+        return Blacksmith.CurveList(list, what).Select(r => r.Curve).ToList();
+    }
+
+    /// <summary>This curve, lying on face <paramref name="face"/>'s surface of
+    /// <paramref name="solid"/> within <paramref name="tolerance"/> (null: the solid's effective
+    /// tolerance), carried on <paramref name="length"/> along the surface past its end (or start) --
+    /// Rhino's ExtendCrvOnSrf: its uv trace extended as <paramref name="kind"/> says (as
+    /// <see cref="ExtendKind"/>; an arc's <paramref name="radius"/> is in uv units) and carried back
+    /// out through the surface, this curve itself unchanged. The face is its whole surface (its trims
+    /// are not read). The result's <see cref="FitError"/> is its deviation from the surface, its
+    /// <see cref="Joint"/> the joint. Throws <see cref="BuildException"/>
+    /// (<c>nurbs_curve_extended_on_face: ...</c>) for a curve off the surface, or an extension leaving
+    /// the domain of a surface that does not wrap there.</summary>
+    public NurbsCurve ExtendOnFace(Solid solid, int face, double length, string kind = "smooth", double? radius = null, bool atStart = false,
+                                   double? tolerance = null)
+    {
+        ArgumentNullException.ThrowIfNull(solid);
+        const string what = "nurbs_curve_extended_on_face";
+        var joint = new double[5];
+        var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_extended_on_face(Handle, solid.Handle, Whole(face, $"{what}: face"), atStart,
+            ExtendKindCode(kind, what), radius ?? 0.0, length, Blacksmith.Tol(tolerance), joint, out var error);
+        GC.KeepAlive(solid);
+        var c = Of(h, what, error);
+        c.Joint = CurveJoint.Of(joint);
+        return c;
+    }
+
     /// <summary>The same curve at degree <c>Degree + by</c> (at most 12).</summary>
     public NurbsCurve Elevate(int by = 1) =>
         Of(BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_elevated(Handle, Whole(by, "nurbs_curve_elevated: by")), "nurbs_curve_elevated");
@@ -13096,6 +13937,15 @@ public sealed class NurbsCurve : IDisposable
 
     // -- reading
 
+    /// <summary>This curve's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degree,
+    /// control points, weights and knots, the same on every platform; equal for a copy, changed by any
+    /// edit. Format it as <c>c.ToString("x16")</c> to compare across languages.</summary>
+    public ulong Checksum() => BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_checksum(Handle);
+
+    /// <summary>About how many bytes this curve holds (Rhino's `MemoryEstimate`): its control points,
+    /// weights and knots.</summary>
+    public ulong MemoryEstimate() => BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_memory_estimate(Handle);
+
     public int Degree => (int)BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_degree(Handle);
 
     /// <summary>The control points.</summary>
@@ -13220,6 +14070,26 @@ public sealed class NurbsCurve : IDisposable
         const string what = "nurbs_curve_reduce_degree";
         var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_reduce_degree(Handle, Whole(degree, $"{what}: degree"), Blacksmith.Tol(tolerance), out var error);
         return Of(h, what, error);
+    }
+
+    /// <summary>This curve with one end set (Rhino's <c>NurbsCurve.SetEndCondition</c>), the start
+    /// if <paramref name="atStart"/> else the end: that end moved to <paramref name="point"/>; with
+    /// <paramref name="tangent"/>, its tangent turned that way (the first derivative keeps its
+    /// length); with <paramref name="curvature"/> too, its curvature vector made that. Only the
+    /// first one to three control points from that end move; knots are inserted at that end first
+    /// where needed, so the other end's point, tangent and curvature never change. Throws
+    /// (<c>nurbs_curve_set_end_condition: ...</c>) for a curvature on a degree-1 curve or without a
+    /// tangent, a tangent with no direction, or numbers not finite.</summary>
+    public NurbsCurve SetEndCondition(bool atStart, (double X, double Y, double Z) point,
+                                      (double X, double Y, double Z)? tangent = null, (double X, double Y, double Z)? curvature = null)
+    {
+        const string what = "nurbs_curve_set_end_condition";
+        if (curvature is not null && tangent is null) throw new BuildException($"{what}: a curvature needs a tangent");
+        var values = new List<double> { point.X, point.Y, point.Z };
+        if (tangent is { } t) values.AddRange(new[] { t.X, t.Y, t.Z });
+        if (curvature is { } k) values.AddRange(new[] { k.X, k.Y, k.Z });
+        var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_curve_set_end_condition(Handle, atStart ? 0u : 1u, values.ToArray(), (uint)values.Count);
+        return Of(h, what);
     }
 
     /// <summary>Rotation-minimising frames at the parameters <paramref name="ts"/> (Rhino's
@@ -13928,6 +14798,18 @@ public sealed class Solid : IDisposable
     public static Solid Coil(Profile profile, double[] axis, double pitch, double turns) =>
         new(BlacksmithNative.cadaclysm_blacksmith_coil(profile.Handle, Blacksmith.AxisOf(axis), pitch, turns));
 
+    /// <summary><see cref="Coil"/> with Fusion's taper angle and spiral: every turn the profile also moves out from
+    /// the axis by <c>pitch * tan(taper)</c> plus <paramref name="spiral"/> (negative: in) -- a conical helix;
+    /// a <paramref name="pitch"/> of 0 with a spiral step is a flat spiral, every turn in one plane.
+    /// <paramref name="taper"/> is in radians, inside +-pi/2. Throws <see cref="BuildException"/>
+    /// (<c>coil_shaped: ...</c>) for <see cref="Coil"/>'s refusals and a taper not finite and inside.</summary>
+    public static Solid CoilShaped(Profile profile, double[] axis, double pitch, double turns, double taper = 0.0, double spiral = 0.0)
+    {
+        var h = BlacksmithNative.cadaclysm_blacksmith_coil_shaped(profile.Handle, Blacksmith.AxisOf(axis), pitch, turns, taper, spiral);
+        GC.KeepAlive(profile);
+        return new(Blacksmith.Checked(h, "coil_shaped"));
+    }
+
     /// <summary>`profile`, drawn on `frame`, swung `angle` radians about the axis through the
     /// sketch points `a` and `b` (on the frame) -- the profile and its axis drawn together,
     /// where <see cref="Revolve"/> reads the profile as (radius, height). The profile may lie
@@ -14381,6 +15263,121 @@ public sealed class Solid : IDisposable
         return new Solid(Blacksmith.Checked(h, "move_faces"));
     }
 
+    /// <summary>This solid with the faces at <paramref name="faces"/> scaled in place by
+    /// <paramref name="transform"/> -- a scale about a point, uniform or by its own positive factor
+    /// along each of three square axes -- the faces beside them grown or cut back to follow (NX's
+    /// local scale). Throws <see cref="BuildException"/> for no faces or one the body has not, a
+    /// map that is not a scale, a face with no exact image under an uneven scale, and a scale the
+    /// neighbours cannot absorb.</summary>
+    public Solid ScaleFaces(IEnumerable<int> faces, Transform transform, double? tolerance = null)
+    {
+        ArgumentNullException.ThrowIfNull(transform);
+        var which = Indices(faces);
+        var h = BlacksmithNative.cadaclysm_blacksmith_solid_scale_faces(Handle, which, (nuint)which.Length, transform.Rows, Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, "scale_faces"));
+    }
+
+    /// <summary>This solid with face <paramref name="face"/> edited by its control points
+    /// (SOLIDWORKS' freeform, NX's X-form): the face read as its exact NURBS over its own edges,
+    /// raised to at least <paramref name="degreeU"/>, <paramref name="degreeV"/> and split to at
+    /// least <paramref name="spansU"/>, <paramref name="spansV"/> knot spans (0 leaves one as it is;
+    /// the net <see cref="FacePoles"/> gives with the same grid), and each pole <c>(U, V)</c> of
+    /// <paramref name="poles"/> (null for every pole that way: a whole row or column) moved by its
+    /// <paramref name="offsets"/> entry (or to it, <paramref name="absolute"/>), its weight set to its
+    /// <paramref name="weights"/> entry where given (null keeps it). Offsets on one pole add up. A
+    /// pole whose basis reaches one of the face's edges is held: the edges, corners and faces round
+    /// it stay exactly as they were, so the body stays closed -- a box's top pushed into a dome by
+    /// its interior poles. With <paramref name="free"/> held poles move too, and the faces round it
+    /// grow or shrink on their own surfaces to meet the new one. Every face keeps its index, colour,
+    /// id and attributes. Throws <see cref="BuildException"/> ("move_face_poles: ...") for a face out
+    /// of range, no poles, a pole outside the net, an offset or weight not finite (a weight not
+    /// positive), a position for a whole row or column, a held pole moved without
+    /// <paramref name="free"/> (naming the pole, the edge, the face across it and how far the edge
+    /// would move), faces round it that cannot follow a free edit, and a face that would fold
+    /// over.</summary>
+    public Solid MoveFacePoles(int face, IEnumerable<(int? U, int? V)> poles, IEnumerable<(double X, double Y, double Z)> offsets,
+                               IEnumerable<double?>? weights = null, int degreeU = 0, int degreeV = 0, int spansU = 0, int spansV = 0,
+                               bool free = false, bool absolute = false, double? tolerance = null)
+    {
+        ArgumentNullException.ThrowIfNull(poles);
+        ArgumentNullException.ThrowIfNull(offsets);
+        const string what = "move_face_poles";
+        var pairs = poles.SelectMany(p => new[] { p.U is int u ? GridIndex(u, what) : uint.MaxValue, p.V is int v ? GridIndex(v, what) : uint.MaxValue }).ToArray();
+        int n = pairs.Length / 2;
+        var xyz = offsets.SelectMany(o => new[] { o.X, o.Y, o.Z }).ToArray();
+        if (xyz.Length != 3 * n) throw new BuildException($"{what}: {n} poles but {xyz.Length / 3} offsets");
+        var w = weights is null ? Enumerable.Repeat(double.NaN, n).ToArray() : weights.Select(x => x ?? double.NaN).ToArray();
+        if (w.Length != n) throw new BuildException($"{what}: {n} poles but {w.Length} weights");
+        uint flags = (free ? 1u : 0u) | (absolute ? 2u : 0u);
+        var h = BlacksmithNative.cadaclysm_blacksmith_solid_move_face_poles(Handle, Index(face), GridIndex(degreeU, what), GridIndex(degreeV, what),
+            GridIndex(spansU, what), GridIndex(spansV, what), pairs, xyz, w, (nuint)n, flags, Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, what));
+    }
+
+    private static uint GridIndex(int value, string what) =>
+        value >= 0 ? (uint)value : throw new BuildException($"{what}: {value} is negative");
+
+    /// <summary>This solid with the faces at <paramref name="faces"/> moved so that the first of
+    /// them stands in <paramref name="relation"/> to the face <paramref name="reference"/> -- the
+    /// shortest turn and slide that does it, the rest riding with the first, the faces beside them
+    /// grown or cut back to follow (NX's relate commands). <paramref name="distance"/> (parallel
+    /// only) sets a moved plane or axis that far from the reference, out along its outward normal
+    /// where positive; <paramref name="plane"/> (symmetric only, and needed there) is the mirror
+    /// plane, a frame whose z is the normal. A turn is made about the moved face's centre; faces
+    /// already related come back as they are. Every face keeps its index, colour, id and
+    /// attributes. <paramref name="tolerance"/> null is the body's effective tolerance. Throws
+    /// <see cref="BuildException"/> for no faces or one the body has not, the reference among the
+    /// moved faces, a relation the faces' kinds cannot take, a distance with any relation but
+    /// parallel, a plane with any but symmetric (or none with symmetric), and a move the
+    /// neighbours cannot absorb.</summary>
+    public Solid RelateFaces(IEnumerable<int> faces, int reference, FaceRelation relation, double? distance = null,
+        double[]? plane = null, double? tolerance = null)
+    {
+        var which = Indices(faces);
+        var h = BlacksmithNative.cadaclysm_blacksmith_solid_relate_faces(Handle, which, (nuint)which.Length, Index(reference), (uint)relation,
+            distance ?? double.NaN, plane is null ? null : Blacksmith.Frame(plane), Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, "relate_faces"));
+    }
+
+    /// <summary>The dimension <paramref name="kind"/> between faces <paramref name="a"/> and
+    /// <paramref name="b"/>: linear (the distance between two parallel elements -- planes, a
+    /// cylinder's, cone's or torus's axis, a sphere's centre -- along their common square),
+    /// angular (the angle between two planes' outward normals, radians, 0 to pi) or radial (face
+    /// <paramref name="a"/>'s radius -- a cylinder's, a sphere's, a torus's tube --
+    /// <paramref name="b"/> null). Throws <see cref="BuildException"/> for a face the body has
+    /// not and faces the kind does not take (a linear one across faces that are not parallel, an
+    /// angular one off two planes, a radial one on a plane or a cone).</summary>
+    public double FaceDimension(DimensionKind kind, int a, int? b = null)
+    {
+        var v = BlacksmithNative.cadaclysm_blacksmith_solid_face_dimension(Handle, (uint)kind, Index(a), b is null ? uint.MaxValue : Index(b.Value));
+        if (double.IsNaN(v)) throw Blacksmith.Failure("face_dimension");
+        return v;
+    }
+
+    /// <summary>This solid with the dimension <paramref name="kind"/> (as
+    /// <see cref="FaceDimension"/>) between the first of <paramref name="a"/> and the first of
+    /// <paramref name="b"/> set to <paramref name="value"/>, the faces moving to make it so (NX's
+    /// dimensions that drive faces); the rest of each list ride with its first.
+    /// <paramref name="side"/> moves the first list, the second, or both, half the change each the
+    /// opposite ways; the faces beside them follow. A linear dimension slides along its common
+    /// square; an angular one (radians) turns about the line the two planes meet on; a radial one
+    /// gives each face of <paramref name="a"/> the radius <paramref name="value"/>
+    /// (<paramref name="b"/> empty or null). A value it already has gives the body back as it is.
+    /// Every face keeps its index, colour, id and attributes. Throws <see cref="BuildException"/>
+    /// for no faces on a side that needs them, a face on both sides, a value that is not finite
+    /// (negative for a distance, outside 0 to pi for an angle, not positive for a radius), the
+    /// measure's refusals, elements that coincide, parallel planes for an angle, and a move the
+    /// neighbours cannot absorb.</summary>
+    public Solid DriveDimension(DimensionKind kind, IEnumerable<int> a, IEnumerable<int>? b, double value,
+        DimensionSide side = DimensionSide.First, double? tolerance = null)
+    {
+        var first = Indices(a);
+        var second = b is null ? Array.Empty<uint>() : Indices(b);
+        var h = BlacksmithNative.cadaclysm_blacksmith_solid_drive_dimension(Handle, (uint)kind, first, (nuint)first.Length, second,
+            (nuint)second.Length, value, (uint)side, Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, "drive_dimension"));
+    }
+
     /// <summary>This solid with the faces at <paramref name="faces"/> offset by
     /// <paramref name="distance"/> along their normals (negative inward), the faces beside them
     /// grown or cut back to follow. Throws <see cref="BuildException"/> for no faces or one the
@@ -14404,7 +15401,7 @@ public sealed class Solid : IDisposable
         return new Solid(Blacksmith.Checked(h, "resize_faces"));
     }
 
-    /// <summary>The holes, rounds, chamfers, bosses and pockets of this body of
+    /// <summary>The holes, rounds, chamfers, bosses, pockets and notch blends of this body of
     /// <paramref name="kinds"/> (<see cref="FeatureKind.None"/> for all), no larger than
     /// <paramref name="maxSize"/> (0 for any size). A face belongs to one feature at most. Holes,
     /// bosses and pockets come first, then rounds and chamfers by face. Throws
@@ -14431,6 +15428,21 @@ public sealed class Solid : IDisposable
     {
         var h = BlacksmithNative.cadaclysm_blacksmith_solid_remove_features(Handle, (uint)kinds, maxSize, Blacksmith.Tol(tolerance));
         return new Solid(Blacksmith.Checked(h, "remove_features"));
+    }
+
+    /// <summary>This body with its blends labelled (NX's label chamfer and label notch blend):
+    /// every round, chamfer and notch blend <see cref="DetectFeatures"/> finds of
+    /// <paramref name="kinds"/> (<see cref="FeatureKind.Round"/>, <see cref="FeatureKind.Chamfer"/>,
+    /// <see cref="FeatureKind.Notch"/>; <see cref="FeatureKind.None"/> for all three), no larger
+    /// than <paramref name="maxSize"/> (0 for any size), gets the face attributes <c>blend</c>
+    /// (<c>round</c>, <c>chamfer</c> or <c>notch</c>) and <c>blend_size</c> (its radius or
+    /// distance). The labels ride with their faces through later edits. Throws
+    /// <see cref="BuildException"/> (<c>label_blends: </c>) for a kind that is not a blend, or a
+    /// size negative or not finite.</summary>
+    public Solid LabelBlends(FeatureKind kinds = FeatureKind.None, double maxSize = 0)
+    {
+        var h = BlacksmithNative.cadaclysm_blacksmith_solid_label_blends(Handle, (uint)kinds, maxSize);
+        return new Solid(Blacksmith.Checked(h, "label_blends"));
     }
 
     /// <summary>This body with the feature <paramref name="faces"/> make -- a boss, a rib, a pocket,
@@ -14603,16 +15615,67 @@ public sealed class Solid : IDisposable
     /// <summary>This solid and `other` as one. `merge` merges the flush faces the join leaves
     /// (<see cref="MergeFlush"/>), off by default, so face and edge numbers
     /// stay as they were.</summary>
-    public Solid Join(Solid other, double? tolerance = 0.05, bool merge = false) =>
-        Merged(new(BlacksmithNative.cadaclysm_blacksmith_join(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)), merge);
+    public Solid Join(Solid other, double? tolerance = 0.05, bool merge = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => Merged(new(BlacksmithNative.cadaclysm_blacksmith_join(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)), merge));
 
     /// <summary>This solid with `other` removed; `merge` as <see cref="Join"/>'s.</summary>
-    public Solid Cut(Solid other, double? tolerance = 0.05, bool merge = false) =>
-        Merged(new(BlacksmithNative.cadaclysm_blacksmith_cut(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)), merge);
+    public Solid Cut(Solid other, double? tolerance = 0.05, bool merge = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => Merged(new(BlacksmithNative.cadaclysm_blacksmith_cut(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)), merge));
 
     /// <summary>What this solid and `other` share; `merge` as <see cref="Join"/>'s.</summary>
-    public Solid Common(Solid other, double? tolerance = 0.05, bool merge = false) =>
-        Merged(new(BlacksmithNative.cadaclysm_blacksmith_common(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)), merge);
+    public Solid Common(Solid other, double? tolerance = 0.05, bool merge = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => Merged(new(BlacksmithNative.cadaclysm_blacksmith_common(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)), merge));
+
+    // -- the heavy calls on the thread pool: each `...Async` runs its verb through `Task.Run`,
+    // and `cancellationToken` cancels it where it is (the task then ends Canceled, its
+    // `OperationCanceledException` carrying the token). Both solids must stay undisposed until
+    // the task ends.
+
+    /// <summary><see cref="Join"/> on the thread pool, cancellable.</summary>
+    public Task<Solid> JoinAsync(Solid other, double? tolerance = 0.05, bool merge = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Join(other, tolerance, merge, t));
+
+    /// <summary><see cref="Cut"/> on the thread pool, cancellable.</summary>
+    public Task<Solid> CutAsync(Solid other, double? tolerance = 0.05, bool merge = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Cut(other, tolerance, merge, t));
+
+    /// <summary><see cref="Common"/> on the thread pool, cancellable.</summary>
+    public Task<Solid> CommonAsync(Solid other, double? tolerance = 0.05, bool merge = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Common(other, tolerance, merge, t));
+
+    /// <summary><see cref="Split"/> on the thread pool, cancellable.</summary>
+    public Task<IReadOnlyList<Solid>> SplitAsync(Solid tool, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Split(tool, tolerance, t));
+
+    /// <summary><see cref="Fillet(IEnumerable{int}, double, double?, double?, CancellationToken)"/> on
+    /// the thread pool, cancellable.</summary>
+    public Task<Solid> FilletAsync(IEnumerable<int> edges, double radius, double? tolerance = 1e-6, double? radiusEnd = null,
+        CancellationToken cancellationToken = default)
+    {
+        var which = edges.ToArray();
+        return Blacksmith.Run(cancellationToken, t => Fillet(which, radius, tolerance, radiusEnd, t));
+    }
+
+    /// <summary><see cref="Shell(double, IEnumerable{int}?, double?, CancellationToken)"/> on the
+    /// thread pool, cancellable.</summary>
+    public Task<Solid> ShellAsync(double thickness, IEnumerable<int>? open = null, double? tolerance = 1e-6,
+        CancellationToken cancellationToken = default)
+    {
+        var which = open?.ToArray();
+        return Blacksmith.Run(cancellationToken, t => Shell(thickness, which, tolerance, t));
+    }
+
+    /// <summary><see cref="Thicken"/> on the thread pool, cancellable.</summary>
+    public Task<Solid> ThickenAsync(double thickness, double? tolerance = 1e-6, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Thicken(thickness, tolerance, t));
+
+    /// <summary><see cref="Mesh"/> on the thread pool, cancellable.</summary>
+    public Task<BlacksmithMesh> MeshAsync(double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Mesh(tolerance, t));
+
+    /// <summary><see cref="Mass"/> on the thread pool, cancellable.</summary>
+    public Task<Mass> MassAsync(double accuracy = 0.0, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Mass(accuracy, t));
 
     /// <summary>`solid`, its flush faces merged when `merge`; the unmerged one disposed. One verb
     /// to the caller: a tracked result's origins are read back through the boolean's
@@ -14634,19 +15697,20 @@ public sealed class Solid : IDisposable
     /// face, in this solid's own face order with each face's outside pieces before its inside
     /// pieces. `tool` must be a closed solid. Keep or discard pieces with
     /// <see cref="DropFaces"/>; <see cref="Trim"/> is the split with one side dropped.</summary>
-    public Solid SplitSheet(Solid tool, double? tolerance = 0.05) =>
-        new(BlacksmithNative.cadaclysm_blacksmith_split_sheet(Handle, tool.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+    public Solid SplitSheet(Solid tool, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => new Solid(BlacksmithNative.cadaclysm_blacksmith_split_sheet(Handle, tool.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)));
 
     /// <summary>This sheet (or solid) cut along the closed `tool`'s boundary and the pieces on
     /// one side thrown away: `keep` "outside" keeps what lies outside the tool (a hole punched
     /// through), "inside" what lies within it.</summary>
-    public Solid Trim(Solid tool, string keep = "outside", double? tolerance = 0.05)
-    {
-        if (keep != "outside" && keep != "inside")
-            throw new BuildException($"trim: keep must be 'outside' or 'inside', not '{keep}'");
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_trim(Handle, tool.Handle, keep == "inside", Blacksmith.Tol(tolerance),
-            IntPtr.Zero, IntPtr.Zero));
-    }
+    public Solid Trim(Solid tool, string keep = "outside", double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            if (keep != "outside" && keep != "inside")
+                throw new BuildException($"trim: keep must be 'outside' or 'inside', not '{keep}'");
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_trim(Handle, tool.Handle, keep == "inside", Blacksmith.Tol(tolerance),
+                IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>Where this solid's faces cross or coincide with `other`'s, at `tolerance`, as an
     /// <see cref="Intersection"/>: <see cref="Intersection.Chains"/> along the curves the faces
@@ -14669,12 +15733,13 @@ public sealed class Solid : IDisposable
     ///
     /// Throws <see cref="BuildException"/> for a `tolerance` not positive and finite, a solid
     /// with no faces, or one that meshes to nothing.</summary>
-    public Intersection Intersect(Solid other, double? tolerance = 0.05)
-    {
-        using var found = Blacksmith.Checked(
-            BlacksmithNative.cadaclysm_blacksmith_intersect(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero), "intersect");
-        return Intersection.Read(found);
-    }
+    public Intersection Intersect(Solid other, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            using var found = Blacksmith.Checked(
+                BlacksmithNative.cadaclysm_blacksmith_intersect(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero), "intersect");
+            return Intersection.Read(found);
+        });
 
     /// <summary>Where this solid passes through itself, at `tolerance`, as an
     /// <see cref="Intersection"/> -- <see cref="Intersect"/>'s result with this solid on both
@@ -14691,12 +15756,13 @@ public sealed class Solid : IDisposable
     ///
     /// Throws <see cref="BuildException"/> for a `tolerance` not positive and finite, a solid
     /// with no faces, or one that meshes to nothing.</summary>
-    public Intersection SelfIntersections(double? tolerance = 0.05)
-    {
-        using var found = Blacksmith.Checked(
-            BlacksmithNative.cadaclysm_blacksmith_self_intersect(Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero), "self_intersect");
-        return Intersection.Read(found);
-    }
+    public Intersection SelfIntersections(double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            using var found = Blacksmith.Checked(
+                BlacksmithNative.cadaclysm_blacksmith_self_intersect(Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero), "self_intersect");
+            return Intersection.Read(found);
+        });
 
     /// <summary>What is wrong with this solid (and `other`, if given) as the arguments of
     /// `operation`, at `tolerance`, as a list of <see cref="Finding"/> -- OCCT's
@@ -14731,29 +15797,54 @@ public sealed class Solid : IDisposable
     ///
     /// Throws <see cref="BuildException"/> for an unknown operation or a `tolerance` not
     /// positive and finite.</summary>
-    public IReadOnlyList<Finding> Check(Solid? other = null, string? operation = null, double? tolerance = 0.05)
-    {
-        var b = other is null ? IntPtr.Zero : other.Handle.DangerousGetHandle();
-        var check = BlacksmithNative.cadaclysm_blacksmith_check(Handle, b, operation, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero);
-        GC.KeepAlive(other);
-        if (check == IntPtr.Zero) throw Blacksmith.Failure("check");
-        try
+    public IReadOnlyList<Finding> Check(Solid? other = null, string? operation = null, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
         {
-            var n = BlacksmithNative.cadaclysm_blacksmith_check_count(check);
-            var found = new List<Finding>((int)n);
-            for (uint i = 0; i < n; i++)
+            var b = other is null ? IntPtr.Zero : other.Handle.DangerousGetHandle();
+            var check = BlacksmithNative.cadaclysm_blacksmith_check(Handle, b, operation, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero);
+            GC.KeepAlive(other);
+            if (check == IntPtr.Zero) throw Blacksmith.Failure("check");
+            try
             {
-                if (!BlacksmithNative.cadaclysm_blacksmith_check_finding(check, i, out var raw)) throw Blacksmith.Failure("check_finding");
-                found.Add(new Finding(Blacksmith.Text(raw.Kind), raw.Argument, raw.Index == uint.MaxValue ? null : raw.Index,
-                                      raw.Other == uint.MaxValue ? null : raw.Other, raw.Size));
+                var n = BlacksmithNative.cadaclysm_blacksmith_check_count(check);
+                var found = new List<Finding>((int)n);
+                for (uint i = 0; i < n; i++)
+                {
+                    if (!BlacksmithNative.cadaclysm_blacksmith_check_finding(check, i, out var raw)) throw Blacksmith.Failure("check_finding");
+                    found.Add(new Finding(Blacksmith.Text(raw.Kind), raw.Argument, raw.Index == uint.MaxValue ? null : raw.Index,
+                                          raw.Other == uint.MaxValue ? null : raw.Other, raw.Size));
+                }
+                return found;
             }
-            return found;
-        }
-        finally
+            finally
+            {
+                BlacksmithNative.cadaclysm_blacksmith_check_free(check);
+            }
+        });
+
+    /// <summary><see cref="Check"/> as <see cref="Diagnostics"/>: one entry per finding, in
+    /// order, its `Code` the finding's kind. `no_faces`, `open`, `region_wall`, `non_manifold`,
+    /// `face_kind`, `self_intersection`, `self_overlap` and `unmeshable` are errors, the rest
+    /// warnings; `Faces` and `Edges` are the faces and edges the finding names (a pair's finding:
+    /// the first solid's, the second's in the message). Same arguments and refusals as
+    /// <see cref="Check"/>.</summary>
+    public Diagnostics CheckDiagnostics(Solid? other = null, string? operation = null, double? tolerance = 0.05,
+                                        CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
         {
-            BlacksmithNative.cadaclysm_blacksmith_check_free(check);
-        }
-    }
+            var b = other is null ? IntPtr.Zero : other.Handle.DangerousGetHandle();
+            var check = BlacksmithNative.cadaclysm_blacksmith_check(Handle, b, operation, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero);
+            GC.KeepAlive(other);
+            if (check == IntPtr.Zero) throw Blacksmith.Failure("check");
+            try
+            {
+                return Blacksmith.DiagnosticsOf(BlacksmithNative.cadaclysm_blacksmith_check_diagnostics(check), "check_diagnostics");
+            }
+            finally
+            {
+                BlacksmithNative.cadaclysm_blacksmith_check_free(check);
+            }
+        });
 
     /// <summary>This solid cut by the plane `Z = z`: its closed outlines there, in XY, nested
     /// into profiles with holes (boundaries counter-clockwise, holes clockwise), a line or a
@@ -14788,29 +15879,30 @@ public sealed class Solid : IDisposable
     /// Throws <see cref="BuildException"/> for a `tolerance` not positive and finite, a solid with
     /// no faces or that meshes to nothing, a profile with no segments, or a free-form segment that
     /// is not an evaluable NURBS curve.</summary>
-    public SolidHits Hits(Profile profile, double[] frame, double? tolerance = 0.05)
-    {
-        using var found = Blacksmith.Checked(
-            BlacksmithNative.cadaclysm_blacksmith_solid_profile_hits(Handle, profile.Handle, Blacksmith.Frame(frame), Blacksmith.Tol(tolerance),
-                IntPtr.Zero, IntPtr.Zero), "solid_profile_hits");
-        var n = BlacksmithNative.cadaclysm_blacksmith_hit_count(found);
-        var hits = new List<Hit>((int)n);
-        for (uint i = 0; i < n; i++)
+    public SolidHits Hits(Profile profile, double[] frame, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
         {
-            if (!BlacksmithNative.cadaclysm_blacksmith_hit(found, i, out var raw)) throw Blacksmith.Failure("hit");
-            hits.Add(new Hit(raw));
-        }
-        n = BlacksmithNative.cadaclysm_blacksmith_hits_piece_count(found);
-        var pieces = new List<Piece>((int)n);
-        for (uint i = 0; i < n; i++)
-        {
-            if (!BlacksmithNative.cadaclysm_blacksmith_hits_piece(found, i, out var inside, out var start, out var end))
-                throw Blacksmith.Failure("hits_piece");
-            var own = new Profile(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_hits_piece_profile(found, i), "hits_piece_profile"));
-            pieces.Add(new Piece(inside, new Spot(start), new Spot(end), own));
-        }
-        return new SolidHits(hits, pieces);
-    }
+            using var found = Blacksmith.Checked(
+                BlacksmithNative.cadaclysm_blacksmith_solid_profile_hits(Handle, profile.Handle, Blacksmith.Frame(frame), Blacksmith.Tol(tolerance),
+                    IntPtr.Zero, IntPtr.Zero), "solid_profile_hits");
+            var n = BlacksmithNative.cadaclysm_blacksmith_hit_count(found);
+            var hits = new List<Hit>((int)n);
+            for (uint i = 0; i < n; i++)
+            {
+                if (!BlacksmithNative.cadaclysm_blacksmith_hit(found, i, out var raw)) throw Blacksmith.Failure("hit");
+                hits.Add(new Hit(raw));
+            }
+            n = BlacksmithNative.cadaclysm_blacksmith_hits_piece_count(found);
+            var pieces = new List<Piece>((int)n);
+            for (uint i = 0; i < n; i++)
+            {
+                if (!BlacksmithNative.cadaclysm_blacksmith_hits_piece(found, i, out var inside, out var start, out var end))
+                    throw Blacksmith.Failure("hits_piece");
+                var own = new Profile(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_hits_piece_profile(found, i), "hits_piece_profile"));
+                pieces.Add(new Piece(inside, new Spot(start), new Spot(end), own));
+            }
+            return new SolidHits(hits, pieces);
+        });
 
     // -- asking
 
@@ -15124,14 +16216,15 @@ public sealed class Solid : IDisposable
     /// volume-side figures mean something only where <c>Closed</c>; where <c>AccuracyMet</c> is
     /// false the refinement stopped early and the figures are honest but less certain, which the
     /// errors say.</summary>
-    public Mass Mass(double accuracy = 0.0)
-    {
-        if (!BlacksmithNative.cadaclysm_blacksmith_mass_properties(Handle, accuracy, out var raw))
+    public Mass Mass(double accuracy = 0.0, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
         {
-            throw Blacksmith.Failure("mass_properties");
-        }
-        return new Mass(raw);
-    }
+            if (!BlacksmithNative.cadaclysm_blacksmith_mass_properties(Handle, accuracy, out var raw))
+            {
+                throw Blacksmith.Failure("mass_properties");
+            }
+            return new Mass(raw);
+        });
 
     /// <summary>This closed solid's box on its principal axes (see <see
     /// cref="OrientedBox"/>): tight along a clear long direction, not the minimal box in general. To the relative <paramref name="accuracy"/> (0, or below, asking for
@@ -15147,7 +16240,9 @@ public sealed class Solid : IDisposable
     /// optimal Bnd_OBB, Rhino's Box, Fusion's minimum oriented box), as an <see cref="OrientedBox"/>:
     /// axes largest extent first, right-handed; volume 8 * hx * hy * hz. Searched on the convex
     /// hull of a sample meshed at a share <paramref name="accuracy"/> of the diagonal (0 or less:
-    /// 1e-4), and grown by that much. A numerical optimum: exact when the minimal box has a face
+    /// 1e-4), the extents along the axes found then taken
+    /// exact, grown by a billionth of the diagonal (the sample's, grown by `accuracy`, where a
+    /// curved face's trims cannot be drawn). A numerical optimum: exact when the minimal box has a face
     /// flush with a face of the hull, else a local optimum near the best such box. Open bodies
     /// too, unlike <see cref="OrientedBox(double)"/>. Throws <see cref="BuildException"/>
     /// (<c>minimal_box: ...</c>) for an accuracy NaN, infinite or 1 or more.</summary>
@@ -15296,13 +16391,14 @@ public sealed class Solid : IDisposable
     /// <summary>The closest points between this solid's boundary and <paramref name="other"/>'s,
     /// to <paramref name="tolerance"/> (absolute, model units); this solid is side <c>a</c>.
     /// Boundaries are measured, not volumes. No progress callback is offered here.</summary>
-    public Closest Closest(Solid other, double? tolerance = 0.05)
-    {
-        var ok = BlacksmithNative.cadaclysm_blacksmith_closest(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero, out var raw);
-        GC.KeepAlive(other);
-        if (!ok) throw Blacksmith.Failure("closest");
-        return new Closest(raw);
-    }
+    public Closest Closest(Solid other, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var ok = BlacksmithNative.cadaclysm_blacksmith_closest(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero, out var raw);
+            GC.KeepAlive(other);
+            if (!ok) throw Blacksmith.Failure("closest");
+            return new Closest(raw);
+        });
 
     /// <summary>The nearest point of this solid's boundary to <paramref name="p"/>, as a
     /// <see cref="PointFoot"/>, or null where it lies beyond <paramref name="maxDistance"/> (null,
@@ -15346,6 +16442,22 @@ public sealed class Solid : IDisposable
     /// surface with no exact NURBS form throws.</summary>
     public NurbsSurface FaceSurface(int face) =>
         new(BlacksmithNative.cadaclysm_blacksmith_solid_face_surface(Handle, Index(face)), "solid_face_surface");
+
+    /// <summary>The net <see cref="MoveFacePoles"/> moves on face <paramref name="face"/> with the
+    /// same grid, as a <see cref="NurbsSurface"/>: the face read as its exact NURBS over its own
+    /// edges (a plane, cylinder, cone, sphere, torus or swept face converted exactly, a NURBS face as
+    /// it is) over its trims' parameter box with no margin, its degree raised to at least
+    /// <paramref name="degreeU"/>, <paramref name="degreeV"/> and its knot spans split to at least
+    /// <paramref name="spansU"/>, <paramref name="spansV"/> (0 leaves one as it is) -- the same
+    /// surface, a finer net. Pole <c>(i, j)</c> is control point <c>i * Counts.V + j</c>. The surface
+    /// is a copy. Throws <see cref="BuildException"/> ("solid_face_poles: ...") for a face out of
+    /// range, a surface with no exact NURBS form, a degree above 9 or more than 256 spans.</summary>
+    public NurbsSurface FacePoles(int face, int degreeU = 0, int degreeV = 0, int spansU = 0, int spansV = 0)
+    {
+        const string what = "solid_face_poles";
+        return new(BlacksmithNative.cadaclysm_blacksmith_solid_face_poles(Handle, Index(face), GridIndex(degreeU, what), GridIndex(degreeV, what),
+            GridIndex(spansU, what), GridIndex(spansV, what)), what);
+    }
 
     /// <summary>The nearest points of <paramref name="curve"/> and this solid's boundary, as a
     /// <see cref="CurveBodyFoot"/> -- <c>Crossing</c> true, distance 0, where the curve passes
@@ -15470,11 +16582,12 @@ public sealed class Solid : IDisposable
 
     /// <summary>The triangles at `tolerance`, as views over a tessellation held of their own.
     /// See the file header for the lifetime this gives them.</summary>
-    public BlacksmithMesh Mesh(double? tolerance = 0.05)
-    {
-        var held = Blacksmith.TessellationChecked(BlacksmithNative.cadaclysm_blacksmith_tessellation(Handle, Blacksmith.Tol(tolerance)), "mesh");
-        return new BlacksmithMesh(this, held, Blacksmith.Tol(tolerance), BlacksmithNative.cadaclysm_blacksmith_tessellation_mesh(held));
-    }
+    public BlacksmithMesh Mesh(double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var held = Blacksmith.TessellationChecked(BlacksmithNative.cadaclysm_blacksmith_tessellation(Handle, Blacksmith.Tol(tolerance)), "mesh");
+            return new BlacksmithMesh(this, held, Blacksmith.Tol(tolerance), BlacksmithNative.cadaclysm_blacksmith_tessellation_mesh(held));
+        });
 
     /// <summary><see cref="Mesh"/> in `double`, from the same held tessellation this solid's
     /// cache would give at `tolerance` -- and, once held, untouched by anything done to the
@@ -15525,21 +16638,22 @@ public sealed class Solid : IDisposable
     /// cref="Cadaclysm.Blacksmith.FemMesh.SaveMsh"/> print it, this library noticing on its writers
     /// rather than on its builders -- where the reader library notices in its own builder and on
     /// neither `.msh` call.</para></remarks>
-    public FemMesh FemMesh(double tolerance = 0.01, double maxSize = 0.0, double[]? placement = null)
-    {
-        var frame = placement is null ? null : Blacksmith.Frame(placement);
-        var options = new RawBlacksmithFemOptions();
-        // `init` writes `sizeof(CadaclysmBlacksmithFemOptions)` bytes as the *library* knows that
-        // type, into the struct `RawBlacksmithFemOptions` declares -- which is why
-        // `cadaclysm-capi/tests/bindings.rs` pins the two field for field. `Size` is then this
-        // binding's own sizeof, which is what the growth rule asks of a caller.
-        BlacksmithNative.cadaclysm_blacksmith_fem_options_init(ref options);
-        options.Size = (nuint)Marshal.SizeOf<RawBlacksmithFemOptions>();
-        options.Tolerance = tolerance;
-        options.MaxSize = maxSize;
-        return new FemMesh(BlacksmithNative.cadaclysm_blacksmith_fem_mesh(Handle, frame, ref options,
-            IntPtr.Zero, IntPtr.Zero));
-    }
+    public FemMesh FemMesh(double tolerance = 0.01, double maxSize = 0.0, double[]? placement = null, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var frame = placement is null ? null : Blacksmith.Frame(placement);
+            var options = new RawBlacksmithFemOptions();
+            // `init` writes `sizeof(CadaclysmBlacksmithFemOptions)` bytes as the *library* knows that
+            // type, into the struct `RawBlacksmithFemOptions` declares -- which is why
+            // `cadaclysm-capi/tests/bindings.rs` pins the two field for field. `Size` is then this
+            // binding's own sizeof, which is what the growth rule asks of a caller.
+            BlacksmithNative.cadaclysm_blacksmith_fem_options_init(ref options);
+            options.Size = (nuint)Marshal.SizeOf<RawBlacksmithFemOptions>();
+            options.Tolerance = tolerance;
+            options.MaxSize = maxSize;
+            return new FemMesh(BlacksmithNative.cadaclysm_blacksmith_fem_mesh(Handle, frame, ref options,
+                IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>The feature edges as polylines, views over a tessellation held the same way
     /// as <see cref="Mesh"/>'s.</summary>
@@ -15636,11 +16750,23 @@ public sealed class Solid : IDisposable
     public Solid FilletLaw(Query edges, IEnumerable<(double Share, double Radius)> law, double? tolerance = 1e-6) =>
         FilletLaw(EdgesOf(edges, "fillet_law"), law, tolerance);
 
+    public Solid FilletLawExpr(Query edges, string expression, double? tolerance = 1e-6) =>
+        FilletLawExpr(EdgesOf(edges, "fillet_law_expr"), expression, tolerance);
+
     public Solid FilletChord(Query edges, double chord, double? tolerance = 1e-6) =>
         FilletChord(EdgesOf(edges, "fillet_chord"), chord, tolerance);
 
     public Solid FilletShaped(Query edges, double radius, FilletShape shape = FilletShape.Circular, double rho = 0.5, double? tolerance = 1e-6) =>
         FilletShaped(EdgesOf(edges, "fillet_shaped"), radius, shape, rho, tolerance);
+
+    public Solid FilletSetback(Query edges, double radius, double setback, double? tolerance = 1e-6) =>
+        FilletSetback(EdgesOf(edges, "fillet_setback"), radius, setback, tolerance);
+
+    public Solid FilletPartial(Query edges, double radius, double startOffset, double endOffset, double? tolerance = 1e-6) =>
+        FilletPartial(EdgesOf(edges, "fillet_partial"), radius, startOffset, endOffset, tolerance);
+
+    public Solid FilletRunOut(Query edges, double radius, double startOffset, double endOffset, double runOut, double? tolerance = 1e-6) =>
+        FilletRunOut(EdgesOf(edges, "fillet_run_out"), radius, startOffset, endOffset, runOut, tolerance);
 
     public Solid FilletAsymmetric(Query edges, int face, double distance, double distanceOther, double? tolerance = 1e-6) =>
         FilletAsymmetric(EdgesOf(edges, "fillet_asymmetric"), face, distance, distanceOther, tolerance);
@@ -15651,8 +16777,23 @@ public sealed class Solid : IDisposable
     public Solid FilletAsymmetric(IEnumerable<int> edges, Query face, double distance, double distanceOther, double? tolerance = 1e-6) =>
         FilletAsymmetric(edges, FaceOf(face, "fillet_asymmetric"), distance, distanceOther, tolerance);
 
+    public Solid FilletElliptical(Query edges, int face, double distance, double distanceOther, double? tolerance = 1e-6) =>
+        FilletElliptical(EdgesOf(edges, "fillet_elliptical"), face, distance, distanceOther, tolerance);
+
+    public Solid FilletElliptical(Query edges, Query face, double distance, double distanceOther, double? tolerance = 1e-6) =>
+        FilletElliptical(EdgesOf(edges, "fillet_elliptical"), FaceOf(face, "fillet_elliptical"), distance, distanceOther, tolerance);
+
     public Solid Chamfer(Query edges, double distance, double? tolerance = 1e-6) =>
         Chamfer(EdgesOf(edges, "chamfer"), distance, tolerance);
+
+    public Solid ChamferVarying(Query edges, double distanceStart, double distanceEnd, double? tolerance = 1e-6) =>
+        ChamferVarying(EdgesOf(edges, "chamfer_varying"), distanceStart, distanceEnd, tolerance);
+
+    public Solid ChamferLaw(Query edges, IEnumerable<(double Share, double Distance)> law, double? tolerance = 1e-6) =>
+        ChamferLaw(EdgesOf(edges, "chamfer_law"), law, tolerance);
+
+    public Solid ChamferOffset(Query edges, double offset, double? tolerance = 1e-6) =>
+        ChamferOffset(EdgesOf(edges, "chamfer_offset"), offset, tolerance);
 
     public Solid EdgesColoured(double r, double g, double b, Query edges) =>
         EdgesColoured(r, g, b, EdgesOf(edges, "edges_coloured"));
@@ -16322,6 +17463,17 @@ public sealed class Solid : IDisposable
         return null;
     }
 
+    /// <summary>This solid's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its geometry and
+    /// topology, the same on every platform, in the web build and at any thread count; equal for a copy,
+    /// changed by any edit. A name, colours, ids, attributes, part properties and declared tolerances
+    /// are not geometry and leave it alone. Format it as <c>c.ToString("x16")</c> to compare across languages.</summary>
+    public ulong Checksum() => BlacksmithNative.cadaclysm_blacksmith_solid_checksum(Handle);
+
+    /// <summary>About how many bytes this solid holds (Rhino's `MemoryEstimate`): the solid, its whole
+    /// brep -- counted in full even where a copy shares it -- its name and ids, and its cached mesh and
+    /// edge table once a query has filled them.</summary>
+    public ulong MemoryEstimate() => BlacksmithNative.cadaclysm_blacksmith_solid_memory_estimate(Handle);
+
     /// <summary>Face `face`'s id, null where this solid is untracked. An id stays with its face
     /// through every verb that keeps the face -- a move, a boolean, a fillet of another edge --
     /// so it names "the same face, through my edits" within a session; a piece split off, a
@@ -16975,18 +18127,19 @@ public sealed class Solid : IDisposable
     /// <summary>This solid with `edges` rounded to `radius`. `radiusEnd` (spline edges only), given
     /// and different from `radius`, runs the radius linearly from `radius` to it in arc length
     /// along the edge, `radius` at the end where the edge's curve starts.</summary>
-    public Solid Fillet(IEnumerable<Edge> edges, double radius, double? tolerance = 1e-6, double? radiusEnd = null) =>
-        Fillet(edges.Select(e => e.Index), radius, Blacksmith.Tol(tolerance), radiusEnd);
+    public Solid Fillet(IEnumerable<Edge> edges, double radius, double? tolerance = 1e-6, double? radiusEnd = null, CancellationToken cancellationToken = default) =>
+        Fillet(edges.Select(e => e.Index), radius, Blacksmith.Tol(tolerance), radiusEnd, cancellationToken);
 
     /// <summary><see cref="Fillet(IEnumerable{Edge}, double, double)"/> by edge index.</summary>
-    public Solid Fillet(IEnumerable<int> edges, double radius, double? tolerance = 1e-6, double? radiusEnd = null)
-    {
-        var which = Indices(edges);
-        if (radiusEnd is { } end && end != radius)
-            return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_varying(Handle, which, (nuint)which.Length, radius, end, Blacksmith.Tol(tolerance)));
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet(Handle, which, (nuint)which.Length, radius, Blacksmith.Tol(tolerance),
-            IntPtr.Zero, IntPtr.Zero));
-    }
+    public Solid Fillet(IEnumerable<int> edges, double radius, double? tolerance = 1e-6, double? radiusEnd = null, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var which = Indices(edges);
+            if (radiusEnd is { } end && end != radius)
+                return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_varying(Handle, which, (nuint)which.Length, radius, end, Blacksmith.Tol(tolerance)));
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet(Handle, which, (nuint)which.Length, radius, Blacksmith.Tol(tolerance),
+                IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>A chain of spline edges rounded with the radius following a law along it: `law`
     /// is the radius at stations along the chain, each `(Share, Radius)` -- the share of the
@@ -17006,6 +18159,21 @@ public sealed class Solid : IDisposable
         var shares = stations.Select(s => s.Share).ToArray();
         var radii = stations.Select(s => s.Radius).ToArray();
         return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_law(Handle, which, (nuint)which.Length, shares, radii, (nuint)stations.Length, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary><c>FilletLaw</c> with the radius an expression of `s`, the share of the chain's arc
+    /// length from its start: `"=2 + 2 * s"`, `"1.5 + 0.5 * cos(2 * pi * s)"` in the document's
+    /// expression language (angles radians, lengths in millimetres). The radius must be positive at
+    /// every share; round a closed chain (a rim) the law must come back to itself, value and slope,
+    /// or it is refused naming both.</summary>
+    public Solid FilletLawExpr(IEnumerable<Edge> edges, string expression, double? tolerance = 1e-6) =>
+        FilletLawExpr(edges.Select(e => e.Index), expression, tolerance);
+
+    /// <summary><c>FilletLawExpr</c> by edge index.</summary>
+    public Solid FilletLawExpr(IEnumerable<int> edges, string expression, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_law_expr(Handle, which, (nuint)which.Length, expression, Blacksmith.Tol(tolerance)));
     }
 
     /// <summary>The fillet sized by the chord -- the straight distance between the two lines where
@@ -17038,6 +18206,56 @@ public sealed class Solid : IDisposable
         return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_shaped(Handle, which, (nuint)which.Length, radius, (uint)shape, rho, Blacksmith.Tol(tolerance)));
     }
 
+    /// <summary>The fillet with every corner set back (SOLIDWORKS's setback fillet, NX's corner
+    /// setback): where three or more picked edges meet at a corner each fillet stops `setback` short
+    /// of the vertex, ending square across itself, and one N-sided patch fills the corner, tangent
+    /// to fillets and faces. Edges of any kind, rounded by the rolling ball at `radius`; `setback`
+    /// must reach past where the fillets' rails cross (`radius` on a box's corner) and leave each
+    /// edge long enough.</summary>
+    public Solid FilletSetback(IEnumerable<Edge> edges, double radius, double setback, double? tolerance = 1e-6) =>
+        FilletSetback(edges.Select(e => e.Index), radius, setback, tolerance);
+
+    /// <summary><c>FilletSetback</c> by edge index.</summary>
+    public Solid FilletSetback(IEnumerable<int> edges, double radius, double setback, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_setback(Handle, which, (nuint)which.Length, radius, setback, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary>The fillet over part of each picked edge (NX's stop-short fillet, SOLIDWORKS's
+    /// partial edge fillet): the ball of `radius` rolled from `startOffset` past the start of the
+    /// edge's curve to `endOffset` short of its end, both along the edge. A positive offset stops
+    /// the fillet short of that vertex against a flat cap, the edge running on sharp to the vertex;
+    /// zero runs it to the vertex as the fillet does. Open edges of any kind, each rounded on its
+    /// own.</summary>
+    public Solid FilletPartial(IEnumerable<Edge> edges, double radius, double startOffset, double endOffset, double? tolerance = 1e-6) =>
+        FilletPartial(edges.Select(e => e.Index), radius, startOffset, endOffset, tolerance);
+
+    /// <summary><c>FilletPartial</c> by edge index.</summary>
+    public Solid FilletPartial(IEnumerable<int> edges, double radius, double startOffset, double endOffset, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_partial(Handle, which, (nuint)which.Length, radius, startOffset, endOffset, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary>
+    /// <c>FilletPartial</c> with run-out ends (FeatureScript's and Fusion's partial fillet tapering
+    /// to the edge): where an offset is positive the fillet does not end square but runs out over
+    /// the <c>runOut</c> of the edge before the stop, its width falling smoothly from the ball's at
+    /// <c>radius</c> to nothing where both its rails meet the edge, which runs on sharp to the
+    /// vertex. <c>runOut</c> must be positive, one offset at least positive, and some of the edge
+    /// must stay at full width.
+    /// </summary>
+    public Solid FilletRunOut(IEnumerable<Edge> edges, double radius, double startOffset, double endOffset, double runOut, double? tolerance = 1e-6) =>
+        FilletRunOut(edges.Select(e => e.Index), radius, startOffset, endOffset, runOut, tolerance);
+
+    /// <summary><c>FilletRunOut</c> by edge index.</summary>
+    public Solid FilletRunOut(IEnumerable<int> edges, double radius, double startOffset, double endOffset, double runOut, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_run_out(Handle, which, (nuint)which.Length, radius, startOffset, endOffset, runOut, Blacksmith.Tol(tolerance)));
+    }
+
     /// <summary>The fillet with two set-backs: each straight edge cut back `distance` along `face`
     /// (which every picked edge must border) and `distanceOther` along its other face, the band the
     /// conic tangent to both -- the rolling ball's arc stretched, that arc when the two agree.
@@ -17052,6 +18270,22 @@ public sealed class Solid : IDisposable
     {
         var which = Indices(edges);
         return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_asymmetric(Handle, which, (nuint)which.Length, Index(face), distance, distanceOther,
+            Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary>The fillet with an elliptical section sized by two set-backs (ACIS's elliptical
+    /// blend): each picked edge cut back `distance` along `face` (which every picked edge must
+    /// border) and `distanceOther` along its other face, the band the ellipse tangent to both faces
+    /// there -- across perpendicular planes the quarter ellipse with those semi-axes. Edges of any
+    /// kind, each on the general path; picked edges meeting at a corner are refused.</summary>
+    public Solid FilletElliptical(IEnumerable<Edge> edges, int face, double distance, double distanceOther, double? tolerance = 1e-6) =>
+        FilletElliptical(edges.Select(e => e.Index), face, distance, distanceOther, tolerance);
+
+    /// <summary><c>FilletElliptical</c> by edge index.</summary>
+    public Solid FilletElliptical(IEnumerable<int> edges, int face, double distance, double distanceOther, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_fillet_elliptical(Handle, which, (nuint)which.Length, Index(face), distance, distanceOther,
             Blacksmith.Tol(tolerance)));
     }
 
@@ -17123,6 +18357,87 @@ public sealed class Solid : IDisposable
 
     public Solid ChamferAngle(IEnumerable<Edge> edges, int face, double distance, double angle, double? tolerance = 1e-6) =>
         ChamferAngle(edges.Select(e => e.Index), face, distance, angle, tolerance);
+
+    /// <summary>The chamfer with the distance running linearly in arc length along each picked edge
+    /// (SOLIDWORKS's and ACIS's variable chamfer), from `distanceStart` where the edge's curve starts
+    /// to `distanceEnd` where it ends, the same on both faces. Open edges of any kind, each cut on its
+    /// own; each ends against the faces at its ends. Equal distances are the chamfer itself. Throws
+    /// <see cref="BuildException"/> (<c>chamfer: ...</c>) for a distance not positive, picked edges
+    /// meeting at a corner, or a closed edge.</summary>
+    public Solid ChamferVarying(IEnumerable<Edge> edges, double distanceStart, double distanceEnd, double? tolerance = 1e-6) =>
+        ChamferVarying(edges.Select(e => e.Index), distanceStart, distanceEnd, tolerance);
+
+    /// <summary><c>ChamferVarying</c> by edge index.</summary>
+    public Solid ChamferVarying(IEnumerable<int> edges, double distanceStart, double distanceEnd, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_chamfer_varying(Handle, which, (nuint)which.Length, distanceStart, distanceEnd, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary>The chamfer with the distance following a law along one run of edges: `law` is the
+    /// distance at stations along the run, each `(Share, Distance)` -- the share of the run's arc
+    /// length from the start of the first edge's curve, 0 to 1 -- run through smoothly by a monotone
+    /// cubic, never swinging past its stations, and held flat before the first station and after the
+    /// last; the same on both faces. The edges must lie between one pair of faces and run end to end,
+    /// of any kind. One station is the chamfer at that distance. Throws <see cref="BuildException"/>
+    /// (<c>chamfer: ...</c>) for no station, a share outside 0 to 1, two stations at one share, a
+    /// distance not positive, edges between different faces, or a closed run.</summary>
+    public Solid ChamferLaw(IEnumerable<Edge> edges, IEnumerable<(double Share, double Distance)> law, double? tolerance = 1e-6) =>
+        ChamferLaw(edges.Select(e => e.Index), law, tolerance);
+
+    /// <summary><see cref="ChamferLaw(IEnumerable{Edge}, IEnumerable{ValueTuple{double, double}}, double?)"/> by edge index.</summary>
+    public Solid ChamferLaw(IEnumerable<int> edges, IEnumerable<(double Share, double Distance)> law, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        var stations = law.ToArray();
+        var shares = stations.Select(s => s.Share).ToArray();
+        var distances = stations.Select(s => s.Distance).ToArray();
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_chamfer_law(Handle, which, (nuint)which.Length, shares, distances, (nuint)stations.Length, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary>The chamfer measured by offsetting the faces (SOLIDWORKS's offset-face chamfer): both
+    /// faces of each picked edge offset by `offset` into the material meet on a line, and the bevel
+    /// runs between that line's feet on the faces -- `offset * cot(theta / 2)` from the edge across
+    /// faces opening at `theta` (`offset` on a box, more on a sharp edge, less on an obtuse one).
+    /// Throws <see cref="BuildException"/> (<c>chamfer: ...</c>) for an offset not positive, faces
+    /// meeting tangent, or the chamfer's own refusals.</summary>
+    public Solid ChamferOffset(IEnumerable<Edge> edges, double offset, double? tolerance = 1e-6) =>
+        ChamferOffset(edges.Select(e => e.Index), offset, tolerance);
+
+    /// <summary><c>ChamferOffset</c> by edge index.</summary>
+    public Solid ChamferOffset(IEnumerable<int> edges, double offset, double? tolerance = 1e-6)
+    {
+        var which = Indices(edges);
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_chamfer_offset(Handle, which, (nuint)which.Length, offset, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary>This solid with the corner at vertex `vertex` (an index into
+    /// <see cref="VertexCount"/>'s list) cut off flat (SOLIDWORKS's vertex chamfer): the plane
+    /// through the points `distances` along the vertex's three edges from it -- one distance for all
+    /// three, or three, one per edge in the order of the edge list the fillet takes. Exact: a box
+    /// corner loses the tetrahedron `d1 * d2 * d3 / 6`. Throws <see cref="BuildException"/>
+    /// (<c>chamfer: ...</c>) for a vertex where other than three edges meet, a distance reaching past
+    /// its edge, a concave corner, or a plane cutting past the corner's faces.</summary>
+    public Solid ChamferVertex(int vertex, IEnumerable<double> distances, double? tolerance = 1e-6)
+    {
+        var d = distances.ToArray();
+        return new Solid(BlacksmithNative.cadaclysm_blacksmith_chamfer_vertex(Handle, Index(vertex), d, (nuint)d.Length, Blacksmith.Tol(tolerance)));
+    }
+
+    /// <summary><see cref="ChamferVertex(int, IEnumerable{double}, double?)"/> with one distance on all three edges.</summary>
+    public Solid ChamferVertex(int vertex, double distance, double? tolerance = 1e-6) =>
+        ChamferVertex(vertex, new[] { distance }, tolerance);
+
+    /// <summary>A bevel between faces `faceA` and `faceB` (SOLIDWORKS's face-face chamfer),
+    /// `distanceA` back across `faceA` and `distanceB` across `faceB` from where they meet. Faces
+    /// sharing edges: those edges chamfered with the two distances. Two planes apart: the plane
+    /// through the lines the distances back from where the planes meet cuts away what lies between it
+    /// and that line (a convex pair) or fills it (a concave pair). Exact. Throws
+    /// <see cref="BuildException"/> (<c>chamfer: ...</c>) for a distance not positive, one face twice,
+    /// curved faces apart, parallel faces, a face lying across the line the planes meet on, or a
+    /// set-back falling short of its face or past its far side.</summary>
+    public Solid ChamferFaces(int faceA, int faceB, double distanceA, double distanceB, double? tolerance = 1e-6) =>
+        new Solid(BlacksmithNative.cadaclysm_blacksmith_chamfer_faces(Handle, Index(faceA), Index(faceB), distanceA, distanceB, Blacksmith.Tol(tolerance)));
 
     /// <summary>This body with faces <paramref name="faces"/> (indices) turned the other side out --
     /// every face when <paramref name="faces"/> is null or empty: a sheet's normal flipped, some
@@ -17949,6 +19264,84 @@ public sealed class Solid : IDisposable
         return (sheet, NurbsCurve.Of(railA, "fillet_surfaces"), NurbsCurve.Of(railB, "fillet_surfaces"));
     }
 
+    /// <summary>The rolling-ball blend between face sets (NX's face blend): the ball tangent to
+    /// <paramref name="a"/>'s faces <paramref name="facesA"/> and <paramref name="b"/>'s faces
+    /// <paramref name="facesB"/> (NURBS faces; <paramref name="a"/> and <paramref name="b"/> may
+    /// be the same body), rolling across the boundaries between each set's faces, on the side
+    /// each face's normal points to (<paramref name="flipA"/>, <paramref name="flipB"/>: the
+    /// other side). Its radius follows <paramref name="law"/>: (share, radius) stations along the
+    /// blend, shares rising from 0 to 1; one station is a constant radius.
+    /// <paramref name="cliffEdge"/>, an edge of <paramref name="a"/>, holds that side to the edge
+    /// instead of faces (<paramref name="facesA"/> then unused). <paramref name="help"/> picks
+    /// which of several places the ball can sit: the one nearest the point. Returns the blend
+    /// sheet (its <see cref="SheetError"/> set) and the contact curves on each side, the
+    /// caller's to dispose. Throws <see cref="BuildException"/> (<c>face_blend: </c>) for a face
+    /// that is not a NURBS face, a law out of order or not positive, or no place both sides hold
+    /// the ball.</summary>
+    public static (Solid Sheet, NurbsCurve RailA, NurbsCurve RailB) FaceBlend(Solid a, IEnumerable<int> facesA, Solid b, IEnumerable<int> facesB,
+        IEnumerable<(double Share, double Radius)> law, bool flipA = false, bool flipB = false, int? cliffEdge = null,
+        (double X, double Y, double Z)? help = null, double? tolerance = 1e-3)
+    {
+        var ka = cliffEdge is null ? Indices(facesA) : Array.Empty<uint>();
+        var kb = Indices(facesB);
+        var stations = law.ToArray();
+        var shares = stations.Select(s => s.Share).ToArray();
+        var radii = stations.Select(s => s.Radius).ToArray();
+        var cliff = cliffEdge is { } c ? (int)Index(c) : -1;
+        var at = help is { } p ? new[] { p.X, p.Y, p.Z } : null;
+        var h = BlacksmithNative.cadaclysm_blacksmith_face_blend(a.Handle, ka, (nuint)ka.Length, flipA, b.Handle, kb, (nuint)kb.Length, flipB,
+            shares, radii, (nuint)stations.Length, cliff, at, Blacksmith.Tol(tolerance), out var ra, out var rb, out var error);
+        var railA = new NurbsCurveHandle(ra);
+        var railB = new NurbsCurveHandle(rb);
+        var sheet = new Solid(Blacksmith.Checked(h, "face_blend")) { SheetError = error };
+        return (sheet, NurbsCurve.Of(railA, "face_blend"), NurbsCurve.Of(railB, "face_blend"));
+    }
+
+    /// <summary><see cref="FaceBlend(Solid, IEnumerable{int}, Solid, IEnumerable{int}, IEnumerable{ValueTuple{double, double}}, bool, bool, int?, ValueTuple{double, double, double}?, double?)"/>
+    /// at the constant <paramref name="radius"/>.</summary>
+    public static (Solid Sheet, NurbsCurve RailA, NurbsCurve RailB) FaceBlend(Solid a, IEnumerable<int> facesA, Solid b, IEnumerable<int> facesB,
+        double radius, bool flipA = false, bool flipB = false, int? cliffEdge = null, (double X, double Y, double Z)? help = null, double? tolerance = 1e-3) =>
+        FaceBlend(a, facesA, b, facesB, new[] { (0.0, radius) }, flipA, flipB, cliffEdge, help, tolerance);
+
+    /// <summary>The hold-line blend (ACIS's holdline blend): the rolling ball touching
+    /// <paramref name="a"/>'s faces <paramref name="facesA"/> exactly along <paramref name="hold"/>
+    /// (a curve on them) and tangent to <paramref name="b"/>'s faces <paramref name="facesB"/>,
+    /// its radius whatever puts it there. Sides and returns as
+    /// <see cref="FaceBlend(Solid, IEnumerable{int}, Solid, IEnumerable{int}, double, bool, bool, int?, ValueTuple{double, double, double}?, double?)"/>;
+    /// the first rail is the hold line. Throws <see cref="BuildException"/>
+    /// (<c>hold_line_blend: </c>).</summary>
+    public static (Solid Sheet, NurbsCurve RailA, NurbsCurve RailB) HoldLineBlend(Solid a, IEnumerable<int> facesA, NurbsCurve hold, Solid b,
+        IEnumerable<int> facesB, bool flipA = false, bool flipB = false, double? tolerance = 1e-3)
+    {
+        var ka = Indices(facesA);
+        var kb = Indices(facesB);
+        var h = BlacksmithNative.cadaclysm_blacksmith_hold_line_blend(a.Handle, ka, (nuint)ka.Length, flipA, hold.Handle, b.Handle, kb, (nuint)kb.Length, flipB,
+            Blacksmith.Tol(tolerance), out var ra, out var rb, out var error);
+        var railA = new NurbsCurveHandle(ra);
+        var railB = new NurbsCurveHandle(rb);
+        var sheet = new Solid(Blacksmith.Checked(h, "hold_line_blend")) { SheetError = error };
+        return (sheet, NurbsCurve.Of(railA, "hold_line_blend"), NurbsCurve.Of(railB, "hold_line_blend"));
+    }
+
+    /// <summary>The styled blend between two tangent hold-lines (NX's styled blend): a sheet from
+    /// <paramref name="holdA"/> on <paramref name="a"/>'s faces <paramref name="facesA"/> to
+    /// <paramref name="holdB"/> on <paramref name="b"/>'s faces <paramref name="facesB"/>, each
+    /// section leaving its face square to the hold line, tangent (<paramref name="level"/> 1) or
+    /// curvature matched too (2); <paramref name="bulge"/> scales how far the sections run along
+    /// the faces. The sheet's u runs across from a to b, v along the hold lines; its
+    /// <see cref="SheetError"/> is set. Throws <see cref="BuildException"/>
+    /// (<c>styled_blend: </c>) for a level not 1 or 2, a bulge not positive, a face not a NURBS
+    /// face, or hold lines that touch.</summary>
+    public static Solid StyledBlend(Solid a, IEnumerable<int> facesA, NurbsCurve holdA, Solid b, IEnumerable<int> facesB, NurbsCurve holdB,
+        int level = 2, double bulge = 1.0, double? tolerance = 1e-3)
+    {
+        var ka = Indices(facesA);
+        var kb = Indices(facesB);
+        var h = BlacksmithNative.cadaclysm_blacksmith_styled_blend(a.Handle, ka, (nuint)ka.Length, holdA.Handle, b.Handle, kb, (nuint)kb.Length, holdB.Handle,
+            Index(level), bulge, Blacksmith.Tol(tolerance), out var error);
+        return new Solid(Blacksmith.Checked(h, "styled_blend")) { SheetError = error };
+    }
+
     /// <summary>This sheet cut along <paramref name="curve"/> -- one lying on it, say projected or
     /// pulled onto it -- and nothing removed: every face comes back in its pieces outside the
     /// cutter, then its pieces inside, each a face. The cutter is <paramref name="curve"/> run
@@ -18502,10 +19895,67 @@ public sealed class Solid : IDisposable
     /// face's prism, rising straight from its edges. <paramref name="inward"/> cuts the same cap into
     /// the body (a dish) instead of joining it. Throws <see cref="BuildException"/> for a height not
     /// positive or a face that is not planar.</summary>
-    public Solid Dome(int face, double height, DomeShape shape = DomeShape.Spherical, bool inward = false, double? tolerance = null)
+    public Solid Dome(int face, double height, DomeShape shape = DomeShape.Spherical, bool inward = false, double? tolerance = null,
+                      bool continuous = false)
     {
+        if (continuous)
+        {
+            var w = BlacksmithNative.cadaclysm_blacksmith_dome_with(Handle, Index(face), height, (uint)shape, inward, true, Blacksmith.Tol(tolerance));
+            return new Solid(Blacksmith.Checked(w, "dome_with"));
+        }
         var h = BlacksmithNative.cadaclysm_blacksmith_dome(Handle, Index(face), height, (uint)shape, inward, Blacksmith.Tol(tolerance));
         return new Solid(Blacksmith.Checked(h, "dome"));
+    }
+
+    private static double[] SlotDims(double[] dims, string what)
+    {
+        ArgumentNullException.ThrowIfNull(dims);
+        if (dims.Length > 4) throw new ArgumentException($"{what}: {dims.Length} dims, at most four", nameof(dims));
+        var padded = new double[4];
+        dims.CopyTo(padded, 0);
+        return padded;
+    }
+
+    /// <summary>This body with a slot (NX's slot) cut into planar face <paramref name="face"/>: a cutter of section
+    /// <paramref name="kind"/> run along a straight line on the face through <paramref name="centre"/> in
+    /// <paramref name="direction"/> (both laid onto the face), <paramref name="length"/> long overall at the face.
+    /// <paramref name="dims"/> (one to four numbers; the rest 0) as <see cref="SlotKind"/> names them. Each end is
+    /// half the cutter; every face exact. Throws <see cref="BuildException"/> (<c>slot: ...</c>) for a dimension not
+    /// positive, a section that cannot be, a face not planar, a direction along its normal or a length no longer
+    /// than the width at the face.</summary>
+    public Solid Slot(int face, (double X, double Y, double Z) centre, (double X, double Y, double Z) direction, double length,
+                      SlotKind kind, double[] dims, double? tolerance = null)
+    {
+        var h = BlacksmithNative.cadaclysm_blacksmith_slot(Handle, Index(face), new[] { centre.X, centre.Y, centre.Z },
+            new[] { direction.X, direction.Y, direction.Z }, length, Blacksmith.None, Blacksmith.None, (uint)kind, SlotDims(dims, "slot"),
+            Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, "slot"));
+    }
+
+    /// <summary><see cref="Slot"/> as a thru slot: from where its line crosses planar face
+    /// <paramref name="startFace"/> to where it crosses <paramref name="endFace"/>, out through both (no length).
+    /// Throws <see cref="BuildException"/> (<c>slot: ...</c>) as <see cref="Slot"/> does, and for a thru face the line
+    /// runs along.</summary>
+    public Solid SlotThrough(int face, (double X, double Y, double Z) centre, (double X, double Y, double Z) direction, int startFace,
+                             int endFace, SlotKind kind, double[] dims, double? tolerance = null)
+    {
+        var h = BlacksmithNative.cadaclysm_blacksmith_slot(Handle, Index(face), new[] { centre.X, centre.Y, centre.Z },
+            new[] { direction.X, direction.Y, direction.Z }, 0.0, Index(startFace), Index(endFace), (uint)kind, SlotDims(dims, "slot"),
+            Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, "slot"));
+    }
+
+    /// <summary>This body with a groove (NX's groove) of section <paramref name="kind"/> and
+    /// <paramref name="dims"/> (as <see cref="Slot"/> reads them: the width along the axis, the depth in from the
+    /// face) turned round cylindrical face <paramref name="face"/>, centred on the station <paramref name="at"/>
+    /// (laid onto the axis): in from a shaft's face, out from a bore's. Throws <see cref="BuildException"/>
+    /// (<c>groove: ...</c>) for <see cref="Slot"/>'s section refusals, a face not a cylinder and a groove reaching
+    /// the axis.</summary>
+    public Solid Groove(int face, (double X, double Y, double Z) at, SlotKind kind, double[] dims, double? tolerance = null)
+    {
+        var h = BlacksmithNative.cadaclysm_blacksmith_groove(Handle, Index(face), new[] { at.X, at.Y, at.Z }, (uint)kind,
+            SlotDims(dims, "groove"), Blacksmith.Tol(tolerance));
+        return new Solid(Blacksmith.Checked(h, "groove"));
     }
 
     /// <summary><paramref name="tool"/> (a closed solid) copied over planar face
@@ -19190,20 +20640,21 @@ public sealed class Solid : IDisposable
     /// A face on a cylinder, a cone, a sphere or a torus moves out along its normal instead,
     /// the surface a step out (a boss fatter, a bore or a countersink narrower, a dome fuller),
     /// the flat faces beside it carried along; any other curved face is refused.</summary>
-    public Solid PushPull(int face, double distance, double? tolerance = 0.05) =>
-        new(BlacksmithNative.cadaclysm_blacksmith_push_pull(Handle, Index(face), distance, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+    public Solid PushPull(int face, double distance, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => new Solid(BlacksmithNative.cadaclysm_blacksmith_push_pull(Handle, Index(face), distance, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)));
 
     /// <summary>Faces `faces` pushed out by `distance` together -- a press-pull on a
     /// selection: each by <see cref="PushPull(int, double, double)"/>'s rule for it, one after
     /// another, each found again after the pushes before it renumbered the faces. A box's top
     /// and a side pushed 5 is the box 5 taller and 5 wider; a face on the same curved surface
     /// as one before it, and joined to it, moved with that one and is not pushed twice.</summary>
-    public Solid PushPull(IEnumerable<int> faces, double distance, double? tolerance = 0.05)
-    {
-        var which = Indices(faces);
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_push_pull_faces(Handle, which, (nuint)which.Length, distance, Blacksmith.Tol(tolerance),
-            IntPtr.Zero, IntPtr.Zero));
-    }
+    public Solid PushPull(IEnumerable<int> faces, double distance, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var which = Indices(faces);
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_push_pull_faces(Handle, which, (nuint)which.Length, distance, Blacksmith.Tol(tolerance),
+                IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>Faces <paramref name="faces"/> drafted to <paramref name="angle"/> (radians) against the
     /// pull direction <paramref name="plane"/>'s z (a frame, twelve numbers), about the neutral plane
@@ -19218,12 +20669,13 @@ public sealed class Solid : IDisposable
     /// plane, a cylinder across the pull, a sphere, torus or free-form face, a curved neighbour not
     /// drafted with it, a hole through a drafted plane, a face that closes up at the angle asked, and
     /// a result that does not close. <paramref name="tolerance"/> null: the effective tolerance.</summary>
-    public Solid Draft(IEnumerable<int> faces, double[] plane, double angle, double? tolerance = null)
-    {
-        var which = Indices(faces);
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_draft(Handle, which, (nuint)which.Length, Blacksmith.Frame(plane), angle,
-            Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
-    }
+    public Solid Draft(IEnumerable<int> faces, double[] plane, double angle, double? tolerance = null, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var which = Indices(faces);
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_draft(Handle, which, (nuint)which.Length, Blacksmith.Frame(plane), angle,
+                Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>Faces <paramref name="faces"/> drafted both ways from the neutral plane
     /// <paramref name="plane"/> -- a parting line: above it (along its z) to <paramref name="above"/>
@@ -19232,12 +20684,13 @@ public sealed class Solid : IDisposable
     /// drafted as <see cref="Draft"/> drafts it; otherwise the solid is split by the plane, each side
     /// drafted and the halves joined back, the faces the plane cut in two made one again. The faces
     /// come back in the join's order, each keeping its colour. Throws as <see cref="Draft"/> does.</summary>
-    public Solid DraftTwoSided(IEnumerable<int> faces, double[] plane, double above, double below, double? tolerance = null)
-    {
-        var which = Indices(faces);
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_draft_two_sided(Handle, which, (nuint)which.Length, Blacksmith.Frame(plane), above, below,
-            Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
-    }
+    public Solid DraftTwoSided(IEnumerable<int> faces, double[] plane, double above, double below, double? tolerance = null, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var which = Indices(faces);
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_draft_two_sided(Handle, which, (nuint)which.Length, Blacksmith.Frame(plane), above, below,
+                Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>The whole body drafted about a planar parting line (Onshape's <c>opBodyDraft</c>):
     /// the parting <paramref name="edges"/> (indices into <see cref="Edges"/>) must lie in one plane
@@ -19715,28 +21168,31 @@ public sealed class Solid : IDisposable
     /// <summary>This solid split by `tool` into bodies: a closed
     /// `tool` gives the parts outside it, then the parts inside; a flat sheet splits by the
     /// whole plane it lies on. Each connected part is a body of its own.</summary>
-    public IReadOnlyList<Solid> Split(Solid tool, double? tolerance = 0.05)
-    {
-        using var all = new Solid(BlacksmithNative.cadaclysm_blacksmith_split(Handle, tool.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
-        return all.Lumps();
-    }
+    public IReadOnlyList<Solid> Split(Solid tool, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            using var all = new Solid(BlacksmithNative.cadaclysm_blacksmith_split(Handle, tool.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+            return all.Lumps();
+        });
 
     /// <summary>This solid split by the plane through `plane`'s origin, square to its z (a
     /// frame, twelve numbers): the bodies in front of it first, then those behind.</summary>
-    public IReadOnlyList<Solid> SplitByPlane(double[] plane, double? tolerance = 0.05)
-    {
-        using var all = new Solid(BlacksmithNative.cadaclysm_blacksmith_split_by_plane(Handle, Blacksmith.Frame(plane), Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
-        return all.Lumps();
-    }
+    public IReadOnlyList<Solid> SplitByPlane(double[] plane, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            using var all = new Solid(BlacksmithNative.cadaclysm_blacksmith_split_by_plane(Handle, Blacksmith.Frame(plane), Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+            return all.Lumps();
+        });
 
     /// <summary>This solid split by the closed `profile` drawn on `frame` (twelve numbers),
     /// pushed straight through it along the frame's z both ways: the bodies outside the
     /// profile first, then those inside. Where the plane lies along z does not matter.</summary>
-    public IReadOnlyList<Solid> SplitByProfile(Profile profile, double[] frame, double? tolerance = 0.05)
-    {
-        using var all = new Solid(BlacksmithNative.cadaclysm_blacksmith_split_by_profile(Handle, profile.Handle, Blacksmith.Frame(frame), Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
-        return all.Lumps();
-    }
+    public IReadOnlyList<Solid> SplitByProfile(Profile profile, double[] frame, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            using var all = new Solid(BlacksmithNative.cadaclysm_blacksmith_split_by_profile(Handle, profile.Handle, Blacksmith.Frame(frame), Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+            return all.Lumps();
+        });
 
     /// <summary>This solid's connected bodies, each a solid of its own -- faces sharing an
     /// edge are one body -- in the order of their first faces.</summary>
@@ -19762,8 +21218,8 @@ public sealed class Solid : IDisposable
     /// refuse it; take its cells with <see cref="Regions"/> and <see cref="RegionSolid"/>. Built
     /// exactly: both solids closed, every face a plane, cylinder, cone, sphere or torus. Walls of
     /// the two lying on one another in part are a case it refuses, in words.</summary>
-    public Solid Merge(Solid other, double? tolerance = 0.05) =>
-        new(BlacksmithNative.cadaclysm_blacksmith_merge(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+    public Solid Merge(Solid other, double? tolerance = 0.05, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => new Solid(BlacksmithNative.cadaclysm_blacksmith_merge(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)));
 
     /// <summary>The regions of space this solid's faces bound, region 0 the infinite one: two for
     /// an ordinary solid (outside, inside), one per cell for a <see cref="Merge"/>'s body, one more
@@ -19818,6 +21274,16 @@ public sealed class Solid : IDisposable
     /// the delete of a fillet face.</summary>
     public Solid Unfillet(int face) => new(BlacksmithNative.cadaclysm_blacksmith_unfillet(Handle, Index(face)));
 
+    /// <summary>Two rounds made again in the other order (NX's reorder blends):
+    /// <paramref name="first"/> a face of the round made first, <paramref name="second"/> one of
+    /// the round made after it. Both are taken back as <see cref="Unfillet"/> takes a round back
+    /// and their edges rounded again at their own radii, <paramref name="second"/>'s first.
+    /// Throws <see cref="BuildException"/> (<c>reorder_blends: </c>) for the same round twice, a
+    /// face that is not a round <see cref="Unfillet"/> takes back, or a radius that no longer
+    /// fits.</summary>
+    public Solid ReorderBlends(int first, int second, double? tolerance = null) =>
+        new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_reorder_blends(Handle, Index(first), Index(second), Blacksmith.Tol(tolerance)), "reorder_blends"));
+
     /// <summary>The chamfer `face` belongs to -- its bevels, flat or round a rim, and the corner
     /// triangles joined to that face -- cut again at `distance`, as a press-pull on a chamfer
     /// face: taken back to the sharp edges it cut, and those bevelled again.</summary>
@@ -19831,12 +21297,13 @@ public sealed class Solid : IDisposable
     /// <summary>This solid hollowed to a wall `thickness` thick (inward for a positive
     /// thickness, outward for a negative one), with the faces at `open` removed so the hollow
     /// is reachable.</summary>
-    public Solid Shell(double thickness, IEnumerable<int>? open = null, double? tolerance = 1e-6)
-    {
-        var which = Indices(open ?? Array.Empty<int>());
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_shell(Handle, thickness, which, (nuint)which.Length, Blacksmith.Tol(tolerance),
-            IntPtr.Zero, IntPtr.Zero));
-    }
+    public Solid Shell(double thickness, IEnumerable<int>? open = null, double? tolerance = 1e-6, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var which = Indices(open ?? Array.Empty<int>());
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_shell(Handle, thickness, which, (nuint)which.Length, Blacksmith.Tol(tolerance),
+                IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary><see cref="Shell(double, IEnumerable{int}?, double?)"/> with walls of more than one
     /// thickness: face `faces[i]` gets a wall `thicknesses[i]` thick, every other face `thickness`.
@@ -19844,21 +21311,22 @@ public sealed class Solid : IDisposable
     /// not open, once. Faces tangent along an edge (a fillet and the walls it rounds) must share
     /// one thickness.</summary>
     public Solid ShellVaried(double thickness, IEnumerable<int>? open, IEnumerable<int> faces, IEnumerable<double> thicknesses,
-        double? tolerance = 1e-6)
-    {
-        var which = Indices(open ?? Array.Empty<int>());
-        var fs = Indices(faces);
-        var ts = thicknesses.ToArray();
-        if (fs.Length != ts.Length) throw new BuildException($"shell_varied: {fs.Length} faces but {ts.Length} thicknesses");
-        return new Solid(BlacksmithNative.cadaclysm_blacksmith_shell_varied(Handle, thickness, which, (nuint)which.Length, fs, ts,
-            (nuint)fs.Length, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
-    }
+        double? tolerance = 1e-6, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            var which = Indices(open ?? Array.Empty<int>());
+            var fs = Indices(faces);
+            var ts = thicknesses.ToArray();
+            if (fs.Length != ts.Length) throw new BuildException($"shell_varied: {fs.Length} faces but {ts.Length} thicknesses");
+            return new Solid(BlacksmithNative.cadaclysm_blacksmith_shell_varied(Handle, thickness, which, (nuint)which.Length, fs, ts,
+                (nuint)fs.Length, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+        });
 
     /// <summary>This sheet made a solid `thickness` thick: its faces, their
     /// twins moved `thickness` along the faces' normals (against them for a negative thickness),
     /// and a wall round every open edge. A closed sheet thickens to a hollow.</summary>
-    public Solid Thicken(double thickness, double? tolerance = 1e-6) =>
-        new(BlacksmithNative.cadaclysm_blacksmith_thicken(Handle, thickness, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero));
+    public Solid Thicken(double thickness, double? tolerance = 1e-6, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => new Solid(BlacksmithNative.cadaclysm_blacksmith_thicken(Handle, thickness, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero)));
 
     // -- from files
 
@@ -19869,7 +21337,11 @@ public sealed class Solid : IDisposable
     /// the file's own units and axes. Needs the reader's library from the same release as
     /// this one's: the brep is handed across by pointer and the two layouts are compared
     /// first. The file's PMI items that annotate this node and no other come with it
-    /// (<see cref="Pmi"/>). What a solid from a file can then do: see <see cref="Open"/>.</summary>
+    /// (<see cref="Pmi"/>). What a solid from a file can then do: see <see cref="Open"/>.
+    /// It is named the node's <see cref="Node.Name"/> and coloured its <see cref="Node.Colour"/>
+    /// where the file gives them (<see cref="Name"/>, <see cref="Colour"/>; a face's own colour
+    /// still wins), so an assembly built from such solids writes each product under the file's
+    /// name rather than "part".</summary>
     public static Solid FromNode(Scene scene, Node node, bool placed = true)
     {
         var views = scene.PmiViews;
@@ -19877,11 +21349,33 @@ public sealed class Solid : IDisposable
                 views.Count == 0 ? IntPtr.Zero : FirstBody(scene))
             ?? throw new BuildException($"from_node: node {node.Index} ({Label(node)}) has no brep: only a B-rep body " +
                 "has one (STEP, ACIS, Rhino, OCCT .brep, IGES, IFC, OpenSCAD), not a mesh, a curve or a CSG body");
+        solid = WithNodeLook(solid, node);
         if (!placed) return solid;
         if (scene.Convention != Convention.Native && !IsIdentity(node.Transform))
             throw new BuildException("from_node: placed=True needs the scene opened with Convention.Native -- the " +
                 "brep is in the file's own axes and the node's transform is not; open Native, or pass placed: false");
         return solid.Placed(node.Transform, "from_node");
+    }
+
+    /// <summary>`solid` named `node`'s name and coloured its colour (rgb), each where the file
+    /// gives one: what <see cref="FromNode(Scene, Node, bool)"/> carries from the node beside
+    /// its brep. Disposes `solid` when it makes a new one.</summary>
+    static Solid WithNodeLook(Solid solid, Node node)
+    {
+        var name = node.Name;
+        if (name.Length > 0)
+        {
+            var named = solid.Named(name);
+            solid.Dispose();
+            solid = named;
+        }
+        if (node.Colour is float[] colour)
+        {
+            var coloured = solid.Coloured(colour[0], colour[1], colour[2]);
+            solid.Dispose();
+            solid = coloured;
+        }
+        return solid;
     }
 
     /// <summary><see cref="FromNode(Scene, Node, bool)"/> by node index.</summary>
@@ -20034,10 +21528,12 @@ public sealed class Solid : IDisposable
     }
 
     /// <summary>The body a CAD file holds, as a solid: a STEP (AP203/214/242), ACIS `.sat`,
-    /// Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD file, read where it draws, in the file's own
+    /// Parasolid `.x_t`/`.x_b`, Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD file, read where it draws, in the file's own
     /// units and axes. A file drawing several bodies opens as their <see cref="Compound"/> (each
     /// body one of its <see cref="Lumps"/>); `body` (0-based, in drawing order) picks one,
-    /// <see cref="OpenAll"/> gives them apart. Fillet and chamfer want line and circle edges; booleans take
+    /// <see cref="OpenAll"/> gives them apart. Each body is named and coloured as its node is where the
+    /// file gives them, as <see cref="FromNode(Scene, Node, bool)"/> gives it; the file's per-face colours
+    /// are not carried. Fillet and chamfer want line and circle edges; booleans take
     /// any surface, but the new edges they trace on a free-form (NURBS) face are not always
     /// writable back to STEP; and every verb meshes its operands first, so its cost grows with
     /// the body's face count.</summary>
@@ -20087,7 +21583,7 @@ public sealed class Solid : IDisposable
                     var node = placement.Geometry;
                     var what = $"open: {Label(node)}";
                     var solid = FromBrep(node, what, pmi, views, placement.Transform, first);
-                    if (solid is not null) solids.Add(solid.Placed(placement.Transform, what));
+                    if (solid is not null) solids.Add(WithNodeLook(solid, node).Placed(placement.Transform, what));
                 }
             }
             catch
@@ -20443,6 +21939,33 @@ public sealed class Assembly : IDisposable
         {
             if (joints is not null) foreach (var p in joints) if (p != IntPtr.Zero) Marshal.FreeCoTaskMem(p);
         }
+    }
+
+    /// <summary>A hole series through this assembly's parts (SOLIDWORKS' hole series as an assembly feature): the
+    /// axis from <paramref name="point"/> along <paramref name="direction"/>, both where the parts are placed; the
+    /// placed parts it enters, nearest first, drilled as <see cref="Blacksmith.HoleSeries"/> drills bodies (the same
+    /// arguments); <paramref name="thread"/> (a designation such as `"M5"`) taps the end, modelled. Each part is
+    /// drilled in its own coordinates, once for every placement of it the axis enters, and put back in every
+    /// placement of it in the whole tree. Returns each part's path (<see cref="Parts"/>' order), role and entry.
+    /// Throws <see cref="BuildException"/> (<c>assembly_hole_series: ...</c>) for <see cref="Blacksmith.HoleSeries"/>'
+    /// refusals and a placement that is not rigid; the assembly is then unchanged.</summary>
+    public AssemblySeriesResult HoleSeries((double X, double Y, double Z) point, (double X, double Y, double Z) direction,
+                                           double startDiameter, double middleDiameter, double endDiameter, HoleHead head = HoleHead.Simple,
+                                           double headDiameter = 0.0, double headDepth = 0.0, double headAngle = 90 * Math.PI / 180,
+                                           double? endDepth = null, double tipAngle = 118 * Math.PI / 180, string? thread = null,
+                                           double? threadDepth = null, bool leftHanded = false, int starts = 1, double? tolerance = null)
+    {
+        var names = Parts();
+        var n = Math.Max(names.Count, 1);
+        var roles = new uint[n];
+        var entries = new double[n];
+        var flags = thread is null ? 0u : (leftHanded ? 1u : 0u) | Solid.StartsFlags(starts, "assembly_hole_series");
+        var ok = BlacksmithNative.cadaclysm_blacksmith_assembly_hole_series(Handle, new[] { point.X, point.Y, point.Z },
+            new[] { direction.X, direction.Y, direction.Z }, startDiameter, (uint)head, headDiameter, headDepth, headAngle, middleDiameter,
+            endDiameter, endDepth ?? double.NaN, tipAngle, thread, threadDepth ?? double.NaN, flags, Blacksmith.Tol(tolerance), roles, entries);
+        GC.KeepAlive(this);
+        if (!ok) throw Blacksmith.Failure("assembly_hole_series");
+        return new AssemblySeriesResult(names, roles.Take(names.Count).Select(r => (SeriesRole)r).ToArray(), entries.Take(names.Count).ToArray());
     }
 
     /// <summary>The placement path of every solid under this assembly, at any depth: depth first,
@@ -23293,6 +24816,15 @@ public sealed class TriangleMesh : IDisposable
 
     public void Dispose() => _handle.Dispose();
 
+    /// <summary>This mesh's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its positions,
+    /// then its triangles, the same on every platform; equal for a copy, changed by any edit. Format it
+    /// as <c>c.ToString("x16")</c> to compare across languages.</summary>
+    public ulong Checksum() => BlacksmithNative.cadaclysm_blacksmith_triangle_mesh_checksum(Handle);
+
+    /// <summary>About how many bytes this mesh holds (Rhino's `MemoryEstimate`): positions, triangles
+    /// and its search tree.</summary>
+    public ulong MemoryEstimate() => BlacksmithNative.cadaclysm_blacksmith_triangle_mesh_memory_estimate(Handle);
+
     /// <summary>How many vertices the mesh holds.</summary>
     public uint VertexCount => BlacksmithNative.cadaclysm_blacksmith_triangle_mesh_vertex_count(Handle);
 
@@ -23774,6 +25306,82 @@ public sealed class TriangleMesh : IDisposable
         return new MeshUnwrap(uvs.Take(6 * n).ToArray(), charts.Take(n).ToArray(), count);
     }
 
+    /// <summary>Texture coordinates by projection (Rhino's plane, box, cylinder and sphere texture
+    /// mappings): each triangle's three corner <c>u, v</c> pairs, flat in triangle and corner order
+    /// (<c>6 * TriangleCount</c> numbers) -- the layout <see cref="MeshUnwrap.Uvs"/> has and
+    /// <see cref="VertexColours"/> samples. The frame is <paramref name="origin"/> (null: 0), its
+    /// <paramref name="zAxis"/> (null: +z) and its <paramref name="xAxis"/> (null: +x; made square to
+    /// z, y = z × x); <paramref name="size"/> (null: 1, 1, 1) is how far along the frame's x, y and
+    /// z one texture repeat reaches (see <see cref="UvProjection"/>). A triangle across the
+    /// cylinder's or sphere's seam keeps its coordinates together. Throws
+    /// <see cref="BuildException"/> (<c>triangle_mesh_project_uvs: ...</c>) for a projection out of
+    /// range, a frame not finite, a z axis with no length or an x axis along it, or a size the
+    /// projection uses not positive and finite.</summary>
+    public double[] ProjectedUvs(UvProjection projection = UvProjection.Planar, double[]? origin = null, double[]? zAxis = null,
+        double[]? xAxis = null, double[]? size = null)
+    {
+        const string what = "triangle_mesh_project_uvs";
+        BlacksmithLoader.Require("cadaclysm_blacksmith_" + what);
+        var n = (int)TriangleCount;
+        var uvs = new double[Math.Max(6 * n, 1)];
+        if (!BlacksmithNative.cadaclysm_blacksmith_triangle_mesh_project_uvs(Handle, (uint)projection,
+                Blacksmith.Point(origin ?? new double[] { 0, 0, 0 }, what), Blacksmith.Point(zAxis ?? new double[] { 0, 0, 1 }, what),
+                Blacksmith.Point(xAxis ?? new double[] { 1, 0, 0 }, what), Blacksmith.Point(size ?? new double[] { 1, 1, 1 }, what), uvs))
+            throw Blacksmith.Failure(what);
+        return uvs.Take(6 * n).ToArray();
+    }
+
+    /// <summary>A colour per vertex, RGBA in 0..1 flat (<c>4 * VertexCount</c> numbers), sampled
+    /// from <paramref name="image"/> (a PNG or JPEG file's bytes) at <paramref name="uvs"/> (Rhino's
+    /// <c>Mesh.CreateVertexColorsFromBitmap</c>). <paramref name="uvs"/> is flat <c>u, v</c> pairs:
+    /// three a triangle in corner order (what <see cref="ProjectedUvs"/> and
+    /// <see cref="MeshUnwrap.Uvs"/> give; each vertex takes the mean of its corners' samples, a
+    /// vertex no triangle names opaque white) or one a vertex. The image covers 0..1, texel
+    /// <c>i</c> of <c>n</c> centred on <c>(i + 0.5) / n</c>; its values are taken as stored (no
+    /// colour-space conversion). Throws <see cref="BuildException"/>
+    /// (<c>triangle_mesh_vertex_colours: ...</c>) for an image that does not decode, a pair count
+    /// neither way, a coordinate not finite or an option out of range.</summary>
+    public double[] VertexColours(byte[] image, double[] uvs, TextureFilter filter = TextureFilter.Bilinear,
+        TextureWrap wrap = TextureWrap.Repeat, TextureOrigin vOrigin = TextureOrigin.Bottom)
+    {
+        const string what = "triangle_mesh_vertex_colours";
+        BlacksmithLoader.Require("cadaclysm_blacksmith_" + what);
+        var n = (int)VertexCount;
+        var colours = new double[Math.Max(4 * n, 1)];
+        // never a null pointer for an empty array
+        var data = image.Length > 0 ? image : new byte[1];
+        var pairs = uvs.Length > 0 ? uvs : new double[1];
+        if (!BlacksmithNative.cadaclysm_blacksmith_triangle_mesh_vertex_colours(Handle, data, (nuint)image.Length, pairs, (nuint)(uvs.Length / 2),
+                (uint)filter, (uint)wrap, (uint)vOrigin, colours))
+            throw Blacksmith.Failure(what);
+        return colours.Take(4 * n).ToArray();
+    }
+
+    /// <summary><see cref="File"/> with a colour per vertex (<paramref name="colours"/>: RGBA in
+    /// 0..1, four numbers a vertex, as <see cref="VertexColours"/> gives) in the formats that carry
+    /// one: PLY and OBJ per vertex, glTF as <c>COLOR_0</c> under a white material, 3MF as a colour
+    /// group; STL is written uncoloured. <paramref name="name"/> the body's (null or empty:
+    /// "Mesh"). Throws <see cref="BuildException"/> (<c>triangle_mesh_coloured_file: ...</c>) for a
+    /// colour count not four a vertex, a colour not finite or an unknown format.</summary>
+    public byte[] ColouredFile(double[] colours, string format = "ply", string? name = null)
+    {
+        const string what = "triangle_mesh_coloured_file";
+        BlacksmithLoader.Require("cadaclysm_blacksmith_" + what);
+        var raw = BlacksmithNative.cadaclysm_blacksmith_triangle_mesh_coloured_file(Handle, colours.Length > 0 ? colours : new double[1],
+            (nuint)colours.Length, format, name, out var len);
+        if (raw == IntPtr.Zero) throw Blacksmith.Failure(what);
+        try
+        {
+            var bytes = new byte[checked((int)len)];
+            Marshal.Copy(raw, bytes, 0, bytes.Length);
+            return bytes;
+        }
+        finally
+        {
+            BlacksmithNative.cadaclysm_blacksmith_bytes_free(raw, len);
+        }
+    }
+
     /// <summary>Where the line <c>origin + t direction</c>, <c>t</c> in
     /// [<paramref name="t0"/>, <paramref name="t1"/>], passes through this mesh's triangles, in
     /// increasing <c>t</c>: the default range is a ray (Rhino's <c>Intersection.MeshRay</c>),
@@ -24024,6 +25632,15 @@ public sealed class NurbsSurface : IDisposable
 
     public void Dispose() => _handle.Dispose();
 
+    /// <summary>This surface's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degrees,
+    /// control counts, control net, weights and knots, the same on every platform; equal for a copy,
+    /// changed by any edit. Format it as <c>c.ToString("x16")</c> to compare across languages.</summary>
+    public ulong Checksum() => BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_checksum(Handle);
+
+    /// <summary>About how many bytes this surface holds (Rhino's `MemoryEstimate`): its control net,
+    /// weights and knots, and its kept Bezier patches once a closest-point query has cut them.</summary>
+    public ulong MemoryEstimate() => BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_memory_estimate(Handle);
+
     /// <summary>The degree along `u`.</summary>
     public int DegreeU => (int)Pair(BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_degrees, "nurbs_surface_degrees")[0];
 
@@ -24199,6 +25816,21 @@ public sealed class NurbsSurface : IDisposable
         return new NurbsSurface(h, "nurbs_surface_offset", error);
     }
 
+    /// <summary>This surface lowered to <paramref name="degree"/> along <paramref name="direction"/>
+    /// within <paramref name="tolerance"/> (OCCT's <c>BSplSLib</c> degree reduction; null: the
+    /// effective tolerance): a non-rational surface over the same domain, the other direction's
+    /// degree, knots and parameters untouched; <see cref="FitError"/> bounds the distance between
+    /// the two at equal (u, v). Throws (<c>nurbs_surface_reduce_degree: ...</c>) for a degree of 0
+    /// or not below the surface's that way, a rational surface, or a tolerance no fit
+    /// reaches.</summary>
+    public NurbsSurface ReduceDegree(SurfaceDirection direction, int degree, double? tolerance = null)
+    {
+        const string what = "nurbs_surface_reduce_degree";
+        var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_reduce_degree(Handle, (uint)direction, Whole(degree, $"{what}: degree"),
+            Blacksmith.Tol(tolerance), out var error);
+        return new NurbsSurface(h, what, error);
+    }
+
     /// <summary><paramref name="profile"/> revolved once about <paramref name="axis"/> (six
     /// numbers: a point and a direction) while <paramref name="rail"/> scales it (Rhino's
     /// <c>CreateRailRevolvedSurface</c>): at each angle the profile is scaled about the axis so
@@ -24231,20 +25863,62 @@ public sealed class NurbsSurface : IDisposable
         return new NurbsSurface(h, "nurbs_surface_merge");
     }
 
+    private static readonly string[] TweenMethods = { "plain", "matching", "sampling", "arc_length" };
+
     /// <summary><paramref name="count"/> surfaces evenly between this surface and
-    /// <paramref name="other"/> (Rhino's <c>CreateTweenSurfaces</c> on matched nets), surface
-    /// <c>i</c> at the fraction (i + 1) / (count + 1): both reparametrised to [0, 1] each way and
-    /// made compatible exactly (degrees elevated, knots merged), their homogeneous nets blended;
-    /// `u` goes with `u` and `v` with `v`, as given. A count of 0 throws.</summary>
-    public List<NurbsSurface> Tween(NurbsSurface other, uint count)
+    /// <paramref name="other"/> (Rhino's <c>CreateTweenSurfaces</c> family), surface <c>i</c> at
+    /// the fraction (i + 1) / (count + 1). <paramref name="method"/> is a string: "plain" (control
+    /// point by control point, points and weights each blended linearly; the nets must share
+    /// degrees, counts and knots), "matching", the default (both reparametrised to [0, 1] each way
+    /// and made compatible exactly -- degrees elevated, knots merged -- their homogeneous nets
+    /// blended), "sampling" (both sampled <paramref name="samples"/> pieces each way, evenly in
+    /// parameter, and a bicubic interpolated through each tween's blended grid, closed and smooth
+    /// along a direction both surfaces close in) or "arc_length" (as sampling, the grid evenly
+    /// spaced by arc length). <paramref name="samples"/> is required by sampling and arc_length
+    /// and refused otherwise. <paramref name="align"/> lays <paramref name="other"/> over this
+    /// surface first, as <see cref="LinedUpWith"/> does; off, `u` goes with `u` and `v` with `v`,
+    /// as given. <paramref name="tolerance"/> null: the two nets' effective tolerance. With the
+    /// defaults this is the plain <c>nurbs_surface_tween</c> call; otherwise
+    /// <c>nurbs_surface_tween_with</c>. A wrong method or samples throws
+    /// <see cref="BuildException"/> before the call; so do a count of 0, plain on nets that are
+    /// not compatible and too few samples.</summary>
+    public List<NurbsSurface> Tween(NurbsSurface other, uint count, string method = "matching", uint? samples = null,
+                                    bool align = false, double? tolerance = null)
     {
+        var code = Array.IndexOf(TweenMethods, method);
+        if (code < 0)
+            throw new BuildException($"nurbs_surface_tween_with: method must be one of {string.Join(", ", TweenMethods)}, not '{method}'");
+        if (code >= 2)
+        {
+            if (samples is null) throw new BuildException($"nurbs_surface_tween_with: {method} needs samples");
+        }
+        else if (samples is not null)
+            throw new BuildException($"nurbs_surface_tween_with: samples is read only by sampling and arc_length, not {method}");
+        var plain = code == 1 && !align && tolerance is null;
+        var what = plain ? "nurbs_surface_tween" : "nurbs_surface_tween_with";
         var raw = new IntPtr[Math.Max(count, 1u)];
-        var ok = BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_tween(Handle, other.Handle, count, raw);
+        var ok = plain
+            ? BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_tween(Handle, other.Handle, count, raw)
+            : BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_tween_with(
+                Handle, other.Handle, count, (uint)code, samples ?? 0u, align, Blacksmith.Tol(tolerance), raw);
         GC.KeepAlive(other);
-        if (!ok) throw Blacksmith.Failure("nurbs_surface_tween");
+        if (!ok) throw Blacksmith.Failure(what);
         var made = new List<NurbsSurface>((int)Math.Min(count, 1024u));
-        for (var i = 0; i < count; i++) made.Add(new NurbsSurface(new NurbsSurfaceHandle(raw[i]), "nurbs_surface_tween"));
+        for (var i = 0; i < count; i++) made.Add(new NurbsSurface(new NurbsSurfaceHandle(raw[i]), what));
         return made;
+    }
+
+    /// <summary>This surface laid over <paramref name="other"/>, and how: of its eight
+    /// orientations (`u` and `v` swapped or not, each direction reversed or not) the one whose
+    /// four corners and two mid-iso curves lie nearest <paramref name="other"/>'s, and along a
+    /// direction both close in its seam moved to line up too -- the same point set. The
+    /// orientation is 1 `u` reversed, 2 `v` reversed, 4 swapped (applied before the reversals),
+    /// 0 as given. <paramref name="tolerance"/> null: the two nets' effective tolerance.</summary>
+    public (NurbsSurface Surface, uint Orientation) LinedUpWith(NurbsSurface other, double? tolerance = null)
+    {
+        var h = BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_lined_up(other.Handle, Handle, Blacksmith.Tol(tolerance), out var orientation);
+        GC.KeepAlive(other);
+        return (new NurbsSurface(h, "nurbs_surface_lined_up"), orientation);
     }
 
     /// <summary>The point and its partial derivatives to second order at (<paramref name="u"/>,
@@ -24335,14 +26009,15 @@ public sealed class NurbsSurface : IDisposable
     /// chain's faces 0). Null tolerance: the effective tolerance. Throws
     /// <see cref="BuildException"/> (<c>nurbs_surface_intersect: ...</c>) for what the sheet or the
     /// intersection refuse.</summary>
-    public Intersection Intersect(NurbsSurface other, double? tolerance = null)
-    {
-        ArgumentNullException.ThrowIfNull(other);
-        using var found = Blacksmith.Checked(
-            BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_intersect(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero),
-            "nurbs_surface_intersect");
-        return Intersection.Read(found);
-    }
+    public Intersection Intersect(NurbsSurface other, double? tolerance = null, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
+        {
+            ArgumentNullException.ThrowIfNull(other);
+            using var found = Blacksmith.Checked(
+                BlacksmithNative.cadaclysm_blacksmith_nurbs_surface_intersect(Handle, other.Handle, Blacksmith.Tol(tolerance), IntPtr.Zero, IntPtr.Zero),
+                "nurbs_surface_intersect");
+            return Intersection.Read(found);
+        });
 
     public override string ToString()
     {
@@ -25067,6 +26742,115 @@ public sealed class Interpolator : IDisposable
         _handle.IsClosed ? "Interpolator(closed)" : $"Interpolator({Count} samples of {_dimension}{(Cyclic ? ", cyclic" : "")})";
 }
 
+// ---- The expression language ----------------------------------------------------------------
+
+/// <summary>An <see cref="Expression"/> refused: the library's words (`expression_parse: ...`,
+/// `expression_evaluate: ...`) and the place in the text it is about. <see cref="Start"/> and
+/// <see cref="End"/> are character (Unicode scalar, not UTF-16) indices -- the token or name,
+/// `Start == End` at the end of the text -- both null where the error is about no one place
+/// (`division by zero`, an environment that is not a JSON object).</summary>
+public sealed class ExpressionException : BuildException
+{
+    public ExpressionException(string message, int? start = null, int? end = null) : base(message)
+    {
+        Start = start;
+        End = end;
+    }
+
+    /// <summary>Where the part of the text the error is about starts; null where it has no place.</summary>
+    public int? Start { get; }
+
+    /// <summary>Where it ends (exclusive); null where the error has no place.</summary>
+    public int? End { get; }
+
+    /// <summary>The library's reason and the span C wrote into <paramref name="at"/>.</summary>
+    internal static ExpressionException From(string what, uint[] at)
+    {
+        var reason = Blacksmith.LastError();
+        if (reason.Length == 0) reason = what;
+        return at[0] == uint.MaxValue || at[1] == uint.MaxValue
+            ? new ExpressionException(reason)
+            : new ExpressionException(reason, (int)at[0], (int)at[1]);
+    }
+}
+
+/// <summary>A text in the kernel's expression language, parsed once and evaluated against many
+/// environments: `Expression.Parse("u * 44.45 mm + base").Evaluate("{\"u\": 2, \"base\": 100}")`
+/// is `"188.9"`. Lengths are read in `unit` (`mm`, `cm`, `m`, `in`, `ft`): `1 m` is `1000` in mm
+/// and `1` in m. Values come back as JSON text -- numbers in the parse's length unit, angles in
+/// radians, other quantities in base units. The environment's numbers are free (they count as
+/// lengths in the unit), its strings only text, its objects records; a path `rack.kw` walks records
+/// and maps over lists. It never changes after it is parsed and may be shared between threads.
+/// <see cref="Dispose"/> frees it; so does the garbage collector. A call after it throws
+/// <see cref="ObjectDisposedException"/> ("expression: closed"); every failure throws
+/// <see cref="ExpressionException"/>, carrying the place in the text it is about.</summary>
+public sealed class Expression : IDisposable
+{
+    private readonly ExpressionHandle _handle;
+
+    /// <summary>`text` (an `=` in front optional) parsed with lengths in `unit`.</summary>
+    public Expression(string text, string unit = "mm")
+    {
+        var at = new uint[] { uint.MaxValue, uint.MaxValue };
+        var h = BlacksmithNative.cadaclysm_blacksmith_expression_parse(text, unit, at);
+        if (h.IsInvalid)
+        {
+            h.Dispose();
+            throw ExpressionException.From("expression_parse", at);
+        }
+        _handle = h;
+    }
+
+    /// <summary>`text` parsed with lengths in `unit`: as the constructor.</summary>
+    public static Expression Parse(string text, string unit = "mm") => new(text, unit);
+
+    private ExpressionHandle Live =>
+        !_handle.IsClosed ? _handle : throw new ObjectDisposedException(nameof(Expression), "expression: closed");
+
+    public void Dispose() => _handle.Dispose();
+
+    /// <summary>The value against `env` -- JSON text of an object, or null (or "") for none -- as
+    /// JSON text. Throws <see cref="ExpressionException"/> for an unknown name or field (with the
+    /// span of where the text first reads it), an `env` that is not a JSON object, and the
+    /// language's own refusals (`division by zero`, with no span).</summary>
+    public string Evaluate(string? env = null)
+    {
+        var h = Live;
+        var at = new uint[] { uint.MaxValue, uint.MaxValue };
+        var raw = BlacksmithNative.cadaclysm_blacksmith_expression_evaluate(h, env, at);
+        if (raw == IntPtr.Zero) throw ExpressionException.From("expression_evaluate", at);
+        return Blacksmith.OwnedText(raw, "expression_evaluate");
+    }
+
+    /// <summary>The names the expression reads -- bare names and paths' heads (`rack` of `rack.kw`)
+    /// -- each once, in the order the text first reads them.</summary>
+    public string[] Names()
+    {
+        var json = Blacksmith.OwnedText(BlacksmithNative.cadaclysm_blacksmith_expression_names(Live), "expression_names");
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        return doc.RootElement.EnumerateArray().Select(e => e.GetString() ?? "").ToArray();
+    }
+
+    public override string ToString() => _handle.IsClosed ? "Expression(closed)" : $"Expression([{string.Join(", ", Names())}])";
+}
+
+// ---- Part documents evaluated as parts ------------------------------------------------------
+
+/// <summary>A body of an evaluated part (<see cref="Blacksmith.EvaluatePart"/>): its name (an
+/// included part's bodies prefixed `prefix/`) and its solids (and sheets), each a
+/// <see cref="Solid"/> of the caller's own to dispose.</summary>
+public sealed record PartBody(string Name, IReadOnlyList<Solid> Solids);
+
+/// <summary>A part document evaluated (<see cref="Blacksmith.EvaluatePart"/>): its
+/// <see cref="Bodies"/> in the part's order, and the whole evaluation as <see cref="Json"/>:
+/// `{"bodies": [{"name", "solids": n}], "connectors": [{"name", "frame"}], "joints": [{"child",
+/// "type", "frame", "range"}], "params": {name: value}, "meta": {app: data}, "errors": [{"id",
+/// "state", "message"}]}`. A frame is 12 numbers (origin, x, y, z axes) or null; a joint's
+/// `type` is `revolute` where the part gives none, its `range` in radians for an angle and the
+/// part's length unit for a travel. `errors` lists what did not evaluate. No handle is left to
+/// manage: the bodies' solids are the caller's own.</summary>
+public sealed record PartEvaluation(IReadOnlyList<PartBody> Bodies, string Json);
+
 // ---- Space morphs ---------------------------------------------------------------------------
 
 /// <summary>A space morph, as Rhino's `Rhino.Geometry.Morphs`: a map of space applied to points,
@@ -25286,6 +27070,138 @@ public sealed record AnimationTrack(string Target, AnimationChannel Channel, Int
     public override int GetHashCode() => HashCode.Combine(Target, Channel, Mode, Dimension, Times.Length);
 
     public override string ToString() => $"AnimationTrack({Target}, {Channel}, {Mode}, {Times.Length} keys of {Dimension})";
+}
+
+/// <summary>A drawing file read whole: a DXF file (text or binary) or a .dwg file (reads .dwg files
+/// from R2000 to 2018), the reader chosen from the bytes, not the file
+/// name. Model space is drawn as it is read: frozen and off layers hidden, paper space left to
+/// the layouts. Each layout draws as its sheet: its own entities, and each viewport's view of
+/// model space placed, scaled and clipped to the viewport. <see cref="Read"/> or
+/// <see cref="FromBytes"/>; <see cref="BuildException"/> for a file neither reader reads, naming
+/// the format and why. <see cref="Dispose"/> frees it; so does the garbage collector. A call
+/// after it throws <see cref="ObjectDisposedException"/> ("drawing_file: closed").</summary>
+public sealed class DrawingFile : IDisposable
+{
+    private readonly DrawingFileHandle _handle;
+
+    private DrawingFile(DrawingFileHandle handle)
+    {
+        _handle = handle;
+    }
+
+    /// <summary>Reads a drawing file's bytes (.dxf or .dwg; the bytes decide which).</summary>
+    public static DrawingFile FromBytes(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        return new DrawingFile(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_drawing_file_read(data, (nuint)data.Length), "drawing_file_read"));
+    }
+
+    /// <summary>Reads the drawing file at <paramref name="path"/> (.dxf or .dwg; the bytes decide
+    /// which).</summary>
+    public static DrawingFile Read(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        return FromBytes(File.ReadAllBytes(path));
+    }
+
+    private DrawingFileHandle Live =>
+        !_handle.IsClosed ? _handle : throw new ObjectDisposedException(nameof(DrawingFile), "drawing_file: closed");
+
+    public void Dispose() => _handle.Dispose();
+
+    private static string Name(IntPtr raw, string what) =>
+        raw != IntPtr.Zero ? Blacksmith.Text(raw) : throw Blacksmith.Failure(what);
+
+    /// <summary>The entities model space draws.</summary>
+    public int EntityCount => (int)BlacksmithNative.cadaclysm_blacksmith_drawing_file_entity_count(Live);
+
+    /// <summary>The layers' names, in the file's order (`0` first).</summary>
+    public IReadOnlyList<string> Layers
+    {
+        get
+        {
+            var h = Live;
+            var n = BlacksmithNative.cadaclysm_blacksmith_drawing_file_layer_count(h);
+            var names = new List<string>((int)n);
+            for (uint i = 0; i < n; i++) names.Add(Name(BlacksmithNative.cadaclysm_blacksmith_drawing_file_layer_name(h, i), "drawing_file_layer_name"));
+            return names;
+        }
+    }
+
+    /// <summary>What model space's read left out, by name (`POINT (not drawn)`, `on a hidden
+    /// layer`, ...), with how many of each, in the order the file met them.</summary>
+    public IReadOnlyDictionary<string, int> Skipped
+    {
+        get
+        {
+            var h = Live;
+            var n = BlacksmithNative.cadaclysm_blacksmith_drawing_file_skipped_count(h);
+            var found = new Dictionary<string, int>((int)n);
+            for (uint i = 0; i < n; i++)
+                found[Name(BlacksmithNative.cadaclysm_blacksmith_drawing_file_skipped_name(h, i), "drawing_file_skipped_name")] =
+                    (int)BlacksmithNative.cadaclysm_blacksmith_drawing_file_skipped_number(h, i);
+            return found;
+        }
+    }
+
+    /// <summary>The layouts' names in tab order, `Model` first (a file without layouts has
+    /// `Model` alone).</summary>
+    public IReadOnlyList<string> Layouts
+    {
+        get
+        {
+            var h = Live;
+            var n = BlacksmithNative.cadaclysm_blacksmith_drawing_file_layout_count(h);
+            var names = new List<string>((int)n);
+            for (uint i = 0; i < n; i++) names.Add(Name(BlacksmithNative.cadaclysm_blacksmith_drawing_file_layout_name(h, i), "drawing_file_layout_name"));
+            return names;
+        }
+    }
+
+    /// <summary>Each raster image's file as the drawing names it (often relative to the drawing),
+    /// "" where it names none. Images are not drawn.</summary>
+    public IReadOnlyList<string> Images
+    {
+        get
+        {
+            var h = Live;
+            var n = BlacksmithNative.cadaclysm_blacksmith_drawing_file_image_count(h);
+            var names = new List<string>((int)n);
+            for (uint i = 0; i < n; i++) names.Add(Name(BlacksmithNative.cadaclysm_blacksmith_drawing_file_image_path(h, i), "drawing_file_image_path"));
+            return names;
+        }
+    }
+
+    /// <summary>The drawing of <paramref name="layout"/> (any case) as an SVG document: model
+    /// space for null or "Model", otherwise the layout's sheet. Throws
+    /// <see cref="BuildException"/> for a name that is not a layout.</summary>
+    public string Svg(string? layout = null)
+    {
+        var h = Live;
+        var raw = BlacksmithNative.cadaclysm_blacksmith_drawing_file_svg(h, layout);
+        GC.KeepAlive(this);
+        return Blacksmith.OwnedText(raw, "drawing_file_svg");
+    }
+
+    /// <summary>The drawing of <paramref name="layout"/>, as <see cref="Svg"/> chooses it, as DXF
+    /// R2000 text.</summary>
+    public string Dxf(string? layout = null)
+    {
+        var h = Live;
+        var raw = BlacksmithNative.cadaclysm_blacksmith_drawing_file_dxf(h, layout);
+        GC.KeepAlive(this);
+        return Blacksmith.OwnedText(raw, "drawing_file_dxf");
+    }
+
+    /// <summary>Model space's closed loops as profiles, chained and nested as
+    /// <see cref="Blacksmith.DxfProfiles"/> does (null or 0: the effective tolerance over the
+    /// drawing's extents).</summary>
+    public IReadOnlyList<Profile> Profiles(double? tolerance = null)
+    {
+        var list = BlacksmithNative.cadaclysm_blacksmith_drawing_file_profiles(Live, Blacksmith.Tol(tolerance));
+        GC.KeepAlive(this);
+        return Profile.ProfileList(list, "drawing_file_profiles");
+    }
 }
 
 /// <summary>Keyframe tracks over named targets: what moves, turns, scales, shows, tints or ghosts,
@@ -27693,6 +29609,47 @@ public sealed class Sketch : IDisposable
         return Profile.ProfileList(list, "sketch_profiles");
     }
 
+    // -- hatches
+
+    /// <summary>Hatches the closed region round <paramref name="at"/> (SOLIDWORKS <c>CreateRegionHatch</c>) with
+    /// <paramref name="pattern"/> (with <paramref name="pat"/> the pattern of that name in that <c>.pat</c> text)
+    /// turned <paramref name="angle"/> radians, its spacing times <paramref name="scale"/>. Its index among the
+    /// sketch's hatches; the region is found when the hatch is read, so it follows the sketch through edits.</summary>
+    public uint AddRegionHatch((double X, double Y) at, string pattern = "ANSI31", double angle = 0.0, double scale = 1.0, string? pat = null)
+    {
+        ArgumentNullException.ThrowIfNull(pattern);
+        var got = BlacksmithNative.cadaclysm_blacksmith_sketch_add_region_hatch(Handle, at.X, at.Y, pattern, pat, angle, scale);
+        GC.KeepAlive(_handle);
+        return Id(got, "sketch_add_region_hatch");
+    }
+
+    /// <summary>Hatches the region the closed loops of <paramref name="curves"/> make (SOLIDWORKS
+    /// <c>CreateBoundaryHatch</c>), as <see cref="AddRegionHatch"/> otherwise. Its index among the sketch's hatches.</summary>
+    public uint AddBoundaryHatch(IEnumerable<uint> curves, string pattern = "ANSI31", double angle = 0.0, double scale = 1.0, string? pat = null)
+    {
+        ArgumentNullException.ThrowIfNull(curves);
+        ArgumentNullException.ThrowIfNull(pattern);
+        var ids = curves.ToArray();
+        var got = BlacksmithNative.cadaclysm_blacksmith_sketch_add_boundary_hatch(Handle, ids.Length > 0 ? ids : new uint[1], (nuint)ids.Length, pattern, pat, angle, scale);
+        GC.KeepAlive(_handle);
+        return Id(got, "sketch_add_boundary_hatch");
+    }
+
+    /// <summary>How many hatches the sketch holds.</summary>
+    public int HatchCount() => (int)BlacksmithNative.cadaclysm_blacksmith_sketch_hatch_count(Handle);
+
+    /// <summary>Sketch hatch <paramref name="index"/> as it stands now, a hatch in the sketch plane; curves join
+    /// within <paramref name="tolerance"/> (null: the sketch's own). Throws for an index past the last, a point in
+    /// no region or boundary curves that close no loop.</summary>
+    public Hatch Hatch(uint index, double? tolerance = null) =>
+        new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_sketch_hatch(Handle, index, Blacksmith.Tol(tolerance)), "sketch_hatch"));
+
+    /// <summary>Takes sketch hatch <paramref name="index"/> away; the ones after it move down one.</summary>
+    public void RemoveHatch(uint index)
+    {
+        if (!BlacksmithNative.cadaclysm_blacksmith_sketch_remove_hatch(Handle, index)) throw Blacksmith.Failure("sketch_remove_hatch");
+    }
+
     /// <summary>The paths that do not close, as profiles; ends within <paramref name="tolerance"/> join.</summary>
     public IReadOnlyList<Profile> OpenChains(double? tolerance = 1e-6)
     {
@@ -29438,6 +31395,100 @@ public sealed class Tool : IDisposable
     /// <see cref="Job.Machine"/>'s holes) only.</summary>
     public static Tool Drill(int number, double diameter, double fluteLength, double feed, double rpm) =>
         new(BlacksmithNative.cadaclysm_blacksmith_tool_drill((uint)Math.Max(0, number), diameter, fluteLength, feed, rpm), "tool_drill");
+
+    /// <summary>A V-bit (a chamfer mill), its tip a cone of full included `angle` radians, in
+    /// (0, π) -- π/2 for a 90° V. A job takes it for <see cref="Job.Chamfer"/> only. Throws
+    /// <see cref="BuildException"/> for an angle outside (0, π) or what <see cref="Flat"/>
+    /// refuses.</summary>
+    public static Tool VBit(int number, double diameter, double angle, double fluteLength, double feed, double plunge, double rpm,
+                            double rampAngle = DefaultRampAngle) =>
+        Ramped(BlacksmithNative.cadaclysm_blacksmith_tool_vbit((uint)Math.Max(0, number), diameter, angle, fluteLength, feed, plunge,
+               rpm), rampAngle, "tool_vbit");
+
+    /// <summary>A tool the library made elsewhere (<see cref="CuttingTable.Tool"/>), or the
+    /// refusal for a null handle.</summary>
+    internal static Tool Made(ToolHandle handle, string what) => new(handle, what);
+}
+
+/// <summary>Cutting data keyed by stock material and tool material ("hss" or "carbide"): a
+/// surface speed Vc in m/min and a chip load per tooth fz in mm. A tool of diameter D with z
+/// flutes spins at rpm = Vc * 1000 / (π * D) and feeds at rpm * fz * z, the speed capped at
+/// `maxRpm` first and the feed, from the capped speed, at `maxFeed` -- each null for none.
+/// `new CuttingTable()` holds the built-in starting values for "aluminium", "mild_steel",
+/// "stainless", "brass", "plastic" and "wood", each for both tool materials -- starting values
+/// for a tool of about 6 mm, to tune on the machine, not handbook data;
+/// `new CuttingTable(false)` is empty. <see cref="Set"/> adds a row or replaces one, a starter
+/// row included. Mutable. Owns a handle: dispose it, or let the runtime.</summary>
+public sealed class CuttingTable : IDisposable
+{
+    /// <summary>What the kernel says of a name with a control character in it -- a NUL, which
+    /// the UTF-8 marshaller would otherwise cut the name short at, is refused here with it.
+    /// </summary>
+    private const string NulName =
+        "job: a name must be non-empty and without brackets, slashes, quotes, control characters, or : * ? < > |";
+
+    private readonly CuttingTableHandle _handle;
+
+    public CuttingTable(bool starter = true)
+    {
+        _handle = Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_cutting_table_new(starter), "cutting_table_new");
+    }
+
+    internal CuttingTableHandle Handle =>
+        !_handle.IsClosed ? _handle : throw new ObjectDisposedException(nameof(CuttingTable), "cutting table: closed");
+
+    public bool Closed => _handle.IsClosed;
+
+    /// <summary>Give the table back. Idempotent.</summary>
+    public void Dispose() => _handle.Dispose();
+
+    private static void Names(string material, string toolMaterial)
+    {
+        if (material.Contains('\0') || toolMaterial.Contains('\0')) throw new BuildException(NulName);
+    }
+
+    /// <summary>Set the row for `material` and `toolMaterial`: `surfaceSpeed` in m/min,
+    /// `chipLoad` per tooth in mm. Throws <see cref="BuildException"/> for an empty material, an
+    /// unknown tool material, or a speed or chip load not positive and finite; the table is then
+    /// unchanged.</summary>
+    public void Set(string material, string toolMaterial, double surfaceSpeed, double chipLoad)
+    {
+        Names(material, toolMaterial);
+        if (!BlacksmithNative.cadaclysm_blacksmith_cutting_table_set(Handle, material, toolMaterial, surfaceSpeed, chipLoad))
+            throw Blacksmith.Failure("cutting_table_set");
+    }
+
+    /// <summary>The spindle speed, in rev/min, for a tool of `diameter` mm, capped at `maxRpm`.
+    /// Throws <see cref="BuildException"/> for no row for the pair, an unknown tool material, or
+    /// a diameter not positive.</summary>
+    public double Rpm(string material, string toolMaterial, double diameter, double? maxRpm = null)
+    {
+        Names(material, toolMaterial);
+        var v = BlacksmithNative.cadaclysm_blacksmith_cutting_table_rpm(Handle, material, toolMaterial, diameter, maxRpm ?? double.NaN);
+        return !double.IsNaN(v) ? v : throw Blacksmith.Failure("cutting_table_rpm");
+    }
+
+    /// <summary>The feed, in mm/min, for a tool of `diameter` mm with `flutes` teeth: the capped
+    /// speed times the chip load times `flutes`, capped at `maxFeed`. Throws
+    /// <see cref="BuildException"/> for what <see cref="Rpm"/> refuses, or no flutes.</summary>
+    public double Feed(string material, string toolMaterial, double diameter, int flutes, double? maxRpm = null,
+                       double? maxFeed = null)
+    {
+        Names(material, toolMaterial);
+        var v = BlacksmithNative.cadaclysm_blacksmith_cutting_table_feed(Handle, material, toolMaterial, diameter,
+            (uint)Math.Max(0, flutes), maxRpm ?? double.NaN, maxFeed ?? double.NaN);
+        return !double.IsNaN(v) ? v : throw Blacksmith.Failure("cutting_table_feed");
+    }
+
+    /// <summary>A new tool: `tool` with its spindle speed and feed from the table for its own
+    /// diameter, and its plunge half the feed (a drill's is its feed). Throws
+    /// <see cref="BuildException"/> for what <see cref="Feed"/> refuses.</summary>
+    public Tool Tool(Tool tool, string material, string toolMaterial, int flutes, double? maxRpm = null, double? maxFeed = null)
+    {
+        Names(material, toolMaterial);
+        return global::Cadaclysm.Blacksmith.Tool.Made(BlacksmithNative.cadaclysm_blacksmith_cutting_table_tool(Handle, tool.Handle,
+            material, toolMaterial, (uint)Math.Max(0, flutes), maxRpm ?? double.NaN, maxFeed ?? double.NaN), "cutting_table_tool");
+    }
 }
 
 /// <summary>The block of material a job cuts, an axis-aligned box. Immutable; a job keeps its
@@ -29493,6 +31544,38 @@ public sealed record Operation(string Kind, int Tool, IReadOnlyDictionary<string
 {
     public override string ToString() =>
         $"Operation(kind={Kind}, tool={Tool}, params={{{string.Join(", ", Params.Select(p => $"{p.Key}: {p.Value?.ToString() ?? "null"}"))}}})";
+}
+
+/// <summary>One operation's figures in a <see cref="MachiningTime"/>, for a setup sheet:
+/// `Kind`, `Tool` (its Grbl T number) and `Figures`, name and value in the library's fixed
+/// order -- `diameter` (mm), `rpm`, `feed` and `plunge` (mm/min, capped at the machine's),
+/// `cutting_length` and `rapid_length` (mm), `cutting_seconds`, `rapid_seconds`,
+/// `change_seconds` (tool change and spindle dwell) and `seconds` (all of them). The indexer
+/// reads one by name (`op["rpm"]`). Read-only.</summary>
+public sealed record OperationTime(string Kind, int Tool, IReadOnlyList<(string Name, double Value)> Figures)
+{
+    /// <summary>The figure called `name`. Throws `KeyNotFoundException` for a name it has not.</summary>
+    public double this[string name]
+    {
+        get
+        {
+            foreach (var (key, value) in Figures)
+                if (key == name) return value;
+            throw new KeyNotFoundException($"OperationTime has no figure '{name}'");
+        }
+    }
+
+    public override string ToString() =>
+        $"OperationTime(kind={Kind}, tool={Tool}, figures={{{string.Join(", ", Figures.Select(f => $"{f.Name}: {f.Value}"))}}})";
+}
+
+/// <summary>A job's estimated machining time, read by <see cref="Job.MachiningTime"/>:
+/// `Operations` (an <see cref="OperationTime"/> per operation, in job order), `Total` seconds,
+/// how many `ToolChanges` it counts, and `Sheet` -- the kernel's setup sheet, one line per
+/// operation then the total, which `ToString()` also gives. Read-only.</summary>
+public sealed record MachiningTime(IReadOnlyList<OperationTime> Operations, double Total, int ToolChanges, string Sheet)
+{
+    public override string ToString() => Sheet;
 }
 
 /// <summary>One thing <see cref="Job.Machine"/> left uncut: `Kind` ("corner", "hole", "slope",
@@ -29618,6 +31701,28 @@ public sealed class Job : IDisposable
             climb, open), "job_contour");
     }
 
+    /// <summary>Bevel `profile`'s top edge at `top` with the V-bit `tool`: a 2D chamfer `width`
+    /// wide across the top face, the tip `tipOffset` below the bevel so the V's point never
+    /// forms it. With the V's half angle `a` the tip runs at `top - width / tan(a) - tipOffset`
+    /// (in passes at most `stepdown` deep) and the tool's centre `tipOffset * tan(a)` beside
+    /// the profile. `side` "outside" bevels a part inside the profile, "inside" the rim of a
+    /// hole or pocket it bounds; `open` reads the outline as an open chain with the part on its
+    /// left. Throws `ArgumentException` for any other `side`, <see cref="BuildException"/> for
+    /// what the job refuses (a tool that is not a V-bit, a width not positive or past what the
+    /// cone cuts, a negative tip offset, ...).</summary>
+    public void Chamfer(Tool tool, Profile profile, double top, double width, double tipOffset = 0.0, string side = "outside",
+                        double stepdown = 1.0, bool climb = true, bool open = false)
+    {
+        uint code = side switch
+        {
+            "outside" => 0,
+            "inside" => 1,
+            _ => throw new ArgumentException("side must be 'outside' or 'inside'"),
+        };
+        Ok(BlacksmithNative.cadaclysm_blacksmith_job_chamfer(Handle, tool.Handle, profile.Handle, top, width, tipOffset, code,
+            stepdown, climb, open), "job_chamfer");
+    }
+
     /// <summary>Clear `profile` -- its holes left standing as islands -- from `top` to `bottom`,
     /// in rings `stepover` apart (at most the tool's radius) and passes at most `stepdown` deep.
     /// Throws <see cref="BuildException"/> for what the job refuses; a pocket too small for the
@@ -29739,6 +31844,46 @@ public sealed class Job : IDisposable
         return found;
     }
 
+    /// <summary>How long the job takes, per operation and in all, on a machine rapiding at
+    /// `rapidRate` mm/min whose tool changes take `toolChange` seconds (charged to every program
+    /// after the first), with feeds capped at `maxFeed` mm/min, the spindle at `maxRpm` and axes
+    /// accelerating at `acceleration` mm/s² -- each null for none. Feed moves run at their feed,
+    /// rapids at the rapid rate, every program waits the job's `spindleDwell`; with an
+    /// acceleration every move ramps from and to its junctions, passing at full speed only where
+    /// moves meet tangentially at one rate. Throws <see cref="BuildException"/> for a rate or
+    /// limit not positive, a negative tool change time, or what <see cref="Gcode"/>
+    /// refuses.</summary>
+    public MachiningTime MachiningTime(double rapidRate, double? maxFeed = null, double? maxRpm = null, double toolChange = 0.0,
+                                       double? acceleration = null)
+    {
+        using var list = Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_job_machining_time(Handle, rapidRate,
+            maxFeed ?? double.NaN, maxRpm ?? double.NaN, toolChange, acceleration ?? double.NaN), "job_machining_time");
+        const uint none = uint.MaxValue;
+        var n = BlacksmithNative.cadaclysm_blacksmith_machining_time_count(list);
+        if (n == none) throw Blacksmith.Failure("machining_time_count");
+        var found = new List<OperationTime>((int)n);
+        for (uint i = 0; i < n; i++)
+        {
+            var kind = BlacksmithNative.cadaclysm_blacksmith_machining_time_kind(list, i);
+            var tool = BlacksmithNative.cadaclysm_blacksmith_machining_time_tool(list, i);
+            var count = BlacksmithNative.cadaclysm_blacksmith_machining_time_figure_count(list, i);
+            if (kind == IntPtr.Zero || tool == none || count == none) throw Blacksmith.Failure("machining_time");
+            var figures = new List<(string Name, double Value)>((int)count);
+            for (uint k = 0; k < count; k++)
+            {
+                var name = BlacksmithNative.cadaclysm_blacksmith_machining_time_figure_name(list, i, k);
+                if (name == IntPtr.Zero) throw Blacksmith.Failure("machining_time_figure_name");
+                figures.Add((Blacksmith.Text(name), BlacksmithNative.cadaclysm_blacksmith_machining_time_figure_value(list, i, k)));
+            }
+            found.Add(new OperationTime(Blacksmith.Text(kind), (int)tool, figures));
+        }
+        var total = BlacksmithNative.cadaclysm_blacksmith_machining_time_total(list);
+        var changes = BlacksmithNative.cadaclysm_blacksmith_machining_time_tool_changes(list);
+        var sheet = BlacksmithNative.cadaclysm_blacksmith_machining_time_sheet(list);
+        if (double.IsNaN(total) || changes == none || sheet == IntPtr.Zero) throw Blacksmith.Failure("machining_time");
+        return new MachiningTime(found, total, (int)changes, Blacksmith.Text(sheet));
+    }
+
     /// <summary>The job as Grbl 1.1 programs, one per run of consecutive operations sharing a
     /// tool (T1, T2, T1 gives three), each named `&lt;name&gt;-T&lt;n&gt;` (or
     /// `&lt;name&gt;-&lt;k&gt;-T&lt;n&gt;` for run `k` of a repeated tool); an empty list for a
@@ -29811,6 +31956,34 @@ public sealed class Job : IDisposable
 /// largest gap; "merge_face" -- the two faces, the largest separation; "tangent_face" --
 /// the two faces, the tangent stretch's length.</summary>
 public sealed record Finding(string Kind, uint Argument, uint? Index, uint? Other, double Size);
+
+/// <summary>Structured diagnostics -- <see cref="Solid.CheckDiagnostics"/>,
+/// <see cref="Document.Diagnostics"/>: a list of <see cref="Diagnostic"/>, in their source's
+/// order. <see cref="Json"/> is the library's own JSON text, `[{"level", "code", "message",
+/// "faces", "edges", "nodes"}]`, which <see cref="Diagnostic.ParseList"/> reads back to the same
+/// entries.</summary>
+public sealed class Diagnostics : IReadOnlyList<Diagnostic>
+{
+    private readonly IReadOnlyList<Diagnostic> _entries;
+
+    internal Diagnostics(IReadOnlyList<Diagnostic> entries, string json)
+    {
+        _entries = entries;
+        Json = json;
+    }
+
+    /// <summary>The library's own JSON text for these entries.</summary>
+    public string Json { get; }
+
+    /// <summary>The entries, in order.</summary>
+    public IReadOnlyList<Diagnostic> Entries => _entries;
+
+    public Diagnostic this[int index] => _entries[index];
+    public int Count => _entries.Count;
+    public IEnumerator<Diagnostic> GetEnumerator() => _entries.GetEnumerator();
+    System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    public override string ToString() => $"Diagnostics([{string.Join(", ", _entries)}])";
+}
 
 /// <summary>One free edge, as plain data (<see cref="HealthReport.FreeEdges"/>): a side only one
 /// face bounds -- its <c>Trim</c> (the face's side), the <c>Edge</c> it lies on (null for a side
@@ -30030,6 +32203,73 @@ public sealed record RecognizeReport(double Tolerance, IReadOnlyList<RecognizedF
 
 // ---- documents ---------------------------------------------------------------------------
 
+/// <summary>A custom table as the model filled it (<see cref="Document.Table"/>): its title, its
+/// column names (`qty` last where it groups) and its rows, one cell per column in column order --
+/// a <see cref="double"/> for a number (document units: lengths in its unit, angles in radians,
+/// masses in kg), a <see cref="string"/> for text, a <see cref="bool"/>, or a
+/// <c>double[]</c> for a point.</summary>
+public sealed record Table(string Title, string[] Columns, object[][] Rows)
+{
+    /// <summary>Column <paramref name="name"/>'s cells, row by row. Throws
+    /// <see cref="KeyNotFoundException"/> for no such column.</summary>
+    public object[] Column(string name)
+    {
+        var k = Array.IndexOf(Columns, name);
+        if (k < 0) throw new KeyNotFoundException($"no column '{name}' (the columns: {string.Join(", ", Columns)})");
+        return Rows.Select(r => r[k]).ToArray();
+    }
+}
+
+/// <summary>One item of a document's feature tree (<see cref="Document.Tree"/>): a node
+/// (<see cref="IsFolder"/> false: <see cref="Id"/>, <see cref="Kind"/>) or a folder
+/// (<see cref="Folder"/> its name, <see cref="Collapsed"/>, <see cref="Entries"/> its items,
+/// nodes and sub-folders). <see cref="Suppressed"/> is the node's own flag, or the folder's.</summary>
+public sealed class FeatureTreeItem : IEquatable<FeatureTreeItem>
+{
+    /// <summary>True for a folder, false for a node.</summary>
+    public bool IsFolder { get; }
+    /// <summary>The node's id (null for a folder).</summary>
+    public string? Id { get; }
+    /// <summary>The node's kind, such as `solid.cut` (null for a folder).</summary>
+    public string? Kind { get; }
+    /// <summary>The folder's name (null for a node).</summary>
+    public string? Folder { get; }
+    /// <summary>Whether the folder is shown closed (false for a node).</summary>
+    public bool Collapsed { get; }
+    /// <summary>Whether the node, or the folder (and so everything in it), is out of evaluation.</summary>
+    public bool Suppressed { get; }
+    /// <summary>The folder's items, in order (empty for a node).</summary>
+    public IReadOnlyList<FeatureTreeItem> Entries { get; }
+
+    internal FeatureTreeItem(System.Text.Json.JsonElement json)
+    {
+        Suppressed = json.TryGetProperty("suppressed", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.True;
+        if (json.TryGetProperty("folder", out var name))
+        {
+            IsFolder = true;
+            Folder = name.GetString();
+            Collapsed = json.TryGetProperty("collapsed", out var c) && c.ValueKind == System.Text.Json.JsonValueKind.True;
+            Entries = json.GetProperty("entries").EnumerateArray().Select(e => new FeatureTreeItem(e)).ToArray();
+        }
+        else
+        {
+            Id = json.GetProperty("id").GetString();
+            Kind = json.GetProperty("kind").GetString();
+            Entries = Array.Empty<FeatureTreeItem>();
+        }
+    }
+
+    /// <summary>Same shape and values, entries included.</summary>
+    public bool Equals(FeatureTreeItem? other) =>
+        other is not null && IsFolder == other.IsFolder && Id == other.Id && Kind == other.Kind && Folder == other.Folder
+        && Collapsed == other.Collapsed && Suppressed == other.Suppressed && Entries.SequenceEqual(other.Entries);
+    public override bool Equals(object? obj) => Equals(obj as FeatureTreeItem);
+    public override int GetHashCode() => HashCode.Combine(IsFolder, Id, Folder, Suppressed, Entries.Count);
+    public override string ToString() => IsFolder
+        ? $"folder {Folder}{(Collapsed ? " (collapsed)" : "")}{(Suppressed ? " (suppressed)" : "")} [{string.Join(", ", Entries)}]"
+        : $"{Id} ({Kind}){(Suppressed ? " (suppressed)" : "")}";
+}
+
 /// <summary>A model as data: a graph of nodes (`profile.rect`, `solid.extrude`,
 /// `measure.mass`, ...), each a blacksmith verb reading other nodes by id, with named parameters
 /// any number can be an `"=expression"` of, evaluated incrementally, and edited by ops that are
@@ -30161,6 +32401,119 @@ public sealed class Document : IDisposable
     public string AddProfile(Profile profile) =>
         AddHolding("{\"op\": \"add\", \"node\": {\"kind\": \"profile.path\", \"path\": " + profile.DocumentPath() + "}}");
 
+    /// <summary>A named selection: a `selection` node <paramref name="name"/> holding
+    /// <paramref name="queryJson"/> -- a query of faces, edges or vertices as its JSON
+    /// (<see cref="Query.ToJson"/>) -- on node <paramref name="body"/>. A face, edge or vertex field
+    /// of a feature written as the name (`"edges": "rim"`) takes the query, resolved afresh on the
+    /// feature's own solid each time it evaluates, so it follows upstream edits; that solid must
+    /// be the body or built from it. Its id (the name).</summary>
+    public string AddSelection(string name, string body, string queryJson) =>
+        AddHolding("{\"op\": \"add\", \"node\": {\"id\": " + System.Text.Json.JsonSerializer.Serialize(name) + ", \"kind\": \"selection\", \"body\": "
+            + System.Text.Json.JsonSerializer.Serialize(body) + ", \"query\": " + queryJson + "}}");
+
+    /// <summary><see cref="AddSelection(string, string, string)"/> with a <see cref="Query"/>.</summary>
+    public string AddSelection(string name, string body, Query query) => AddSelection(name, body, query.ToJson());
+
+    /// <summary>The faces, edges or vertices selection <paramref name="name"/> picks on its body,
+    /// by index, ascending (empty where it picks none). Evaluates first; throws where the node has
+    /// no value.</summary>
+    public int[] Selection(string name)
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(Value(name));
+        var picked = new List<int>();
+        foreach (var record in json.RootElement.EnumerateArray())
+            picked.Add((int)record.GetProperty("index").GetDouble());
+        return picked.ToArray();
+    }
+
+    /// <summary>A custom table: a `table` node <paramref name="name"/>, a list the model fills and
+    /// rebuilds with it (a cut list, a hole table, part weights, an order list). Its rows: one per
+    /// node of <paramref name="solids"/>, or one per face, edge or vertex <paramref name="rows"/>
+    /// picks -- a selection's name (<see cref="AddSelection(string, string, string)"/>; its body is
+    /// the table's unless <paramref name="body"/> is given), or a query's JSON text
+    /// (<see cref="Query.ToJson"/>, starting `{`) run on <paramref name="body"/>.
+    /// <paramref name="columns"/> gives each column's name and entry, in order: an expression
+    /// (`"=diameter"`, `"=length + kerf"`), a number or text. An expression reads the row's values
+    /// -- `row` (from 1), `index`, `kind`, `center`; a solid's `volume`, `area`, `mass`, `density`,
+    /// `material`, `name`, `props`, `size`, `length`, `width`, `thickness`; a face's `area`,
+    /// `normal`, `radius`, `diameter`, `axis`, `depth`; an edge's `length`, `start`, `end`,
+    /// `direction`, `radius`, `diameter`; a vertex's `position` -- and the document's parameters.
+    /// <paramref name="group"/> merges identical rows and counts them in a `qty` column;
+    /// <paramref name="sort"/> orders the rows by a column. Refused by column, row and entity
+    /// (`` `columns`: `diameter`: row 1 (face 4): a plane face has no `diameter` ``).
+    /// <see cref="Table"/> reads it back, <see cref="TableCsv"/> as CSV. Its id (the name).</summary>
+    public string AddTable(string name, IEnumerable<(string Name, object Entry)> columns, IEnumerable<string>? solids = null,
+        string? rows = null, string? body = null, string title = "", bool group = false, string sort = "")
+    {
+        var cols = new StringBuilder("{");
+        foreach (var (column, entry) in columns)
+        {
+            if (cols.Length > 1) cols.Append(", ");
+            cols.Append(System.Text.Json.JsonSerializer.Serialize(column)).Append(": ").Append(entry switch
+            {
+                string text => System.Text.Json.JsonSerializer.Serialize(text),
+                double or float or int or long or uint or ulong or short or ushort or byte or sbyte or decimal =>
+                    Convert.ToDouble(entry, System.Globalization.CultureInfo.InvariantCulture) is var x && double.IsFinite(x)
+                        ? x.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+                        : throw new BuildException($"add_table: column `{column}`: a number is finite"),
+                _ => throw new BuildException($"add_table: column `{column}`: an entry is an expression, a number or text"),
+            });
+        }
+        cols.Append('}');
+        var node = new StringBuilder("{\"id\": ").Append(System.Text.Json.JsonSerializer.Serialize(name))
+            .Append(", \"kind\": \"table\", \"title\": ").Append(System.Text.Json.JsonSerializer.Serialize(title))
+            .Append(", \"columns\": ").Append(cols)
+            .Append(", \"group\": ").Append(group ? "true" : "false")
+            .Append(", \"sort\": ").Append(System.Text.Json.JsonSerializer.Serialize(sort));
+        if (solids is not null) node.Append(", \"solids\": ").Append(System.Text.Json.JsonSerializer.Serialize(solids.ToArray()));
+        if (rows is not null) node.Append(", \"rows\": ").Append(rows.TrimStart().StartsWith('{') ? rows : System.Text.Json.JsonSerializer.Serialize(rows));
+        if (body is not null) node.Append(", \"body\": ").Append(System.Text.Json.JsonSerializer.Serialize(body));
+        return AddHolding("{\"op\": \"add\", \"node\": " + node.Append('}') + "}");
+    }
+
+    /// <summary>AddTable with its rows the faces, edges or vertices a <see cref="Query"/> picks on
+    /// <paramref name="body"/>.</summary>
+    public string AddTable(string name, IEnumerable<(string Name, object Entry)> columns, Query rows, string body, string title = "",
+        bool group = false, string sort = "") =>
+        AddTable(name, columns, rows: rows.ToJson(), body: body, title: title, group: group, sort: sort);
+
+    /// <summary>Table <paramref name="name"/> as the model filled it. Evaluates first; throws
+    /// <see cref="BuildException"/> where the node has no value (a refused column, a missing body)
+    /// or its value is no table.</summary>
+    public Table Table(string name)
+    {
+        using var json = System.Text.Json.JsonDocument.Parse(Value(name));
+        var v = json.RootElement;
+        var noTable = new BuildException($"document_table: `{name}` is no table");
+        if (v.ValueKind != System.Text.Json.JsonValueKind.Object || !v.TryGetProperty("title", out var title)
+            || !v.TryGetProperty("columns", out var columns) || !v.TryGetProperty("rows", out var rows)
+            || columns.ValueKind != System.Text.Json.JsonValueKind.Array || rows.ValueKind != System.Text.Json.JsonValueKind.Array)
+            throw noTable;
+        object Cell(System.Text.Json.JsonElement c) => c.ValueKind switch
+        {
+            System.Text.Json.JsonValueKind.Number => c.GetDouble(),
+            System.Text.Json.JsonValueKind.String => c.GetString()!,
+            System.Text.Json.JsonValueKind.True => true,
+            System.Text.Json.JsonValueKind.False => false,
+            System.Text.Json.JsonValueKind.Array => c.EnumerateArray().Select(x => x.GetDouble()).ToArray(),
+            _ => throw noTable,
+        };
+        return new Table(title.ToString(),
+            columns.EnumerateArray().Select(c => c.ToString()).ToArray(),
+            rows.EnumerateArray().Select(r => r.EnumerateArray().Select(Cell).ToArray()).ToArray());
+    }
+
+    /// <summary>Table <paramref name="name"/> as CSV: the column names, then a line per row, each
+    /// ended CRLF (a cell holding a comma, a quote or a line break quoted); numbers in document
+    /// units, a point as its numbers between spaces. Evaluates first; throws
+    /// <see cref="BuildException"/> (`document_table_csv: ...`) for a node with no value or one
+    /// that is no table.</summary>
+    public string TableCsv(string name)
+    {
+        UpToDate();
+        return Text(BlacksmithNative.cadaclysm_blacksmith_document_table_csv(Live, name), "table_csv");
+    }
+
     private string AddHolding(string op)
     {
         var changed = Apply(op);
@@ -30184,6 +32537,52 @@ public sealed class Document : IDisposable
         return doc.RootElement.EnumerateObject().ToDictionary(p => p.Name, p => PhysicalMaterial.From(p.Value, p.Name), StringComparer.Ordinal);
     }
 
+
+    // -- feature tree
+
+    private static string Quote(string text) => System.Text.Json.JsonSerializer.Serialize(text);
+
+    /// <summary>Makes folder <paramref name="name"/> holding the nodes <paramref name="entries"/>
+    /// (each leaves the folder it was in), inside folder <paramref name="parent"/> when given.
+    /// The changed set's JSON text, as <see cref="Apply"/>.</summary>
+    public string AddFolder(string name, IEnumerable<string>? entries = null, string? parent = null, string? message = null) =>
+        Apply("{\"op\": \"folder\", \"name\": " + Quote(name) + ", \"folder\": {\"entries\": " + IdList(entries ?? Array.Empty<string>())
+            + (parent is null ? "" : ", \"parent\": " + Quote(parent)) + "}}", message);
+
+    /// <summary>Leaves the nodes of folder <paramref name="name"/> (and its sub-folders) out of
+    /// evaluation, or puts them back with false. Their own flags stay.</summary>
+    public string SuppressFolder(string name, bool suppressed = true, string? message = null) =>
+        Apply("{\"op\": \"folder\", \"name\": " + Quote(name) + ", \"folder\": {\"suppressed\": " + (suppressed ? "true" : "false") + "}}", message);
+
+    /// <summary>Shows folder <paramref name="name"/> closed, or open with false.</summary>
+    public string CollapseFolder(string name, bool collapsed = true, string? message = null) =>
+        Apply("{\"op\": \"folder\", \"name\": " + Quote(name) + ", \"folder\": {\"collapsed\": " + (collapsed ? "true" : "false") + "}}", message);
+
+    /// <summary>Removes folder <paramref name="name"/>; its nodes and sub-folders go to its parent.</summary>
+    public string RemoveFolder(string name, string? message = null) =>
+        Apply("{\"op\": \"folder\", \"name\": " + Quote(name) + ", \"folder\": null}", message);
+
+    /// <summary>Reorders node <paramref name="id"/>: before node <paramref name="before"/>, after
+    /// <paramref name="after"/>, or to position <paramref name="at"/> -- the one given. Throws
+    /// naming the dependency where it would move above a node it reads (or below one reading it).</summary>
+    public string Move(string id, string? before = null, string? after = null, long? at = null, string? message = null)
+    {
+        var given = (before is null ? 0 : 1) + (after is null ? 0 : 1) + (at is null ? 0 : 1);
+        if (given != 1) throw new ArgumentException("Move: give exactly one of before, after, at");
+        var where = before is not null ? "\"before\": " + Quote(before)
+            : after is not null ? "\"after\": " + Quote(after)
+            : "\"at\": " + at!.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        return Apply("{\"op\": \"move\", \"id\": " + Quote(id) + ", " + where + "}", message);
+    }
+
+    /// <summary>The feature tree in document order: nodes and folders (folders hold their own
+    /// items), each a <see cref="FeatureTreeItem"/>.</summary>
+    public IReadOnlyList<FeatureTreeItem> Tree()
+    {
+        var text = Text(BlacksmithNative.cadaclysm_blacksmith_document_tree(Live), "tree");
+        using var doc = System.Text.Json.JsonDocument.Parse(text);
+        return doc.RootElement.EnumerateArray().Select(e => new FeatureTreeItem(e)).ToArray();
+    }
 
     /// <summary>Runs <paramref name="body"/> with a batch open: the ops it applies are live and
     /// recorded as one commit with <paramref name="message"/> (nothing for none). An exception
@@ -30297,8 +32696,8 @@ public sealed class Document : IDisposable
     /// <summary>Evaluates the nodes that are stale (only the cheap kinds with
     /// <paramref name="cheapOnly"/>); the statuses' JSON text, `[{"id", "state":
     /// "ok"|"error"|"blocked"|"pending", ...}]`.</summary>
-    public string Evaluate(bool cheapOnly = false) =>
-        Text(BlacksmithNative.cadaclysm_blacksmith_document_evaluate(Live, cheapOnly), "evaluate");
+    public string Evaluate(bool cheapOnly = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () => Text(BlacksmithNative.cadaclysm_blacksmith_document_evaluate(Live, cheapOnly), "evaluate"));
 
     /// <summary><see cref="Evaluate"/>, every kernel call's progress heard by
     /// <paramref name="progress"/>(node, phase, done, total): node the id of the node being
@@ -30306,26 +32705,39 @@ public sealed class Document : IDisposable
     /// The same statuses; a cheap-only pass reports nothing. <paramref name="progress"/> runs on
     /// this thread, often, and must not touch the document; null is silent. An exception it
     /// throws is rethrown once the call has returned, never through the library's frames.</summary>
-    public string EvaluateWith(Action<string, string, long, long>? progress, bool cheapOnly = false)
-    {
-        if (progress is null)
-            return Text(BlacksmithNative.cadaclysm_blacksmith_document_evaluate_with(Live, cheapOnly, null, IntPtr.Zero), "evaluate_with");
-        Exception? thrown = null;
-        BlacksmithNative.DocumentProgress heard = (node, phase, done, total, _) =>
+    public string EvaluateWith(Action<string, string, long, long>? progress, bool cheapOnly = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Cancellable(cancellationToken, () =>
         {
-            if (thrown is not null) return;
-            try { progress(Blacksmith.Text(node), Blacksmith.Text(phase), (long)done.ToUInt64(), (long)total.ToUInt64()); }
-            catch (Exception e) { thrown = e; }
-        };
-        var raw = BlacksmithNative.cadaclysm_blacksmith_document_evaluate_with(Live, cheapOnly, heard, IntPtr.Zero);
-        GC.KeepAlive(heard);
-        if (thrown is not null)
-        {
-            if (raw != IntPtr.Zero) BlacksmithNative.cadaclysm_blacksmith_string_free(raw);
-            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(thrown).Throw();
-        }
-        return Text(raw, "evaluate_with");
-    }
+            if (progress is null)
+                return Text(BlacksmithNative.cadaclysm_blacksmith_document_evaluate_with(Live, cheapOnly, null, IntPtr.Zero), "evaluate_with");
+            Exception? thrown = null;
+            BlacksmithNative.DocumentProgress heard = (node, phase, done, total, _) =>
+            {
+                if (thrown is not null) return;
+                try { progress(Blacksmith.Text(node), Blacksmith.Text(phase), (long)done.ToUInt64(), (long)total.ToUInt64()); }
+                catch (Exception e) { thrown = e; }
+            };
+            var raw = BlacksmithNative.cadaclysm_blacksmith_document_evaluate_with(Live, cheapOnly, heard, IntPtr.Zero);
+            GC.KeepAlive(heard);
+            if (thrown is not null)
+            {
+                if (raw != IntPtr.Zero) BlacksmithNative.cadaclysm_blacksmith_string_free(raw);
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(thrown).Throw();
+            }
+            return Text(raw, "evaluate_with");
+        });
+
+    /// <summary><see cref="Evaluate"/> on the thread pool, cancellable: a cancel stops before the
+    /// next node, the nodes already rebuilt stay rebuilt and the rest stale, so a later evaluate
+    /// resumes. Leave the document alone until the task ends.</summary>
+    public Task<string> EvaluateAsync(bool cheapOnly = false, CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => Evaluate(cheapOnly, t));
+
+    /// <summary><see cref="EvaluateWith"/> on the thread pool, cancellable as
+    /// <see cref="EvaluateAsync"/>; <paramref name="progress"/> runs on the pool thread.</summary>
+    public Task<string> EvaluateWithAsync(Action<string, string, long, long>? progress, bool cheapOnly = false,
+        CancellationToken cancellationToken = default) =>
+        Blacksmith.Run(cancellationToken, t => EvaluateWith(progress, cheapOnly, t));
 
     private void UpToDate() => Evaluate();
 
@@ -30336,6 +32748,16 @@ public sealed class Document : IDisposable
         UpToDate();
         return Text(BlacksmithNative.cadaclysm_blacksmith_document_errors(Live), "errors");
     }
+
+    /// <summary>The last evaluation as <see cref="Cadaclysm.Blacksmith.Diagnostics"/>, in document order,
+    /// each naming its node in `Nodes`: a failed node an error `node_error` (the refusal; `Faces`
+    /// and `Edges` those it names), a node blocked by a failed one an error `node_blocked`
+    /// (`Nodes` it, then the blocking one), a suppressed node info `node_suppressed`, one past
+    /// the rollback marker info `node_rolled_back`; an evaluation a cancel stopped ends with an
+    /// error `cancelled` naming the node. Does not evaluate: a document never evaluated has
+    /// none.</summary>
+    public Diagnostics Diagnostics() =>
+        Blacksmith.DiagnosticsOf(BlacksmithNative.cadaclysm_blacksmith_document_diagnostics(Live), "document_diagnostics");
 
     /// <summary>Node <paramref name="id"/>'s value as JSON text: a number, a point or list, a
     /// record, text. Throws for a node with none (missing, or in error).</summary>
@@ -30586,6 +33008,22 @@ public sealed class Document : IDisposable
         Text(BlacksmithNative.cadaclysm_blacksmith_document_update_links_from(Live, sources,
             string.IsNullOrEmpty(name) ? null : name, autoOnly, string.IsNullOrEmpty(message) ? null : message), "update_links_from");
 
+    /// <summary><see cref="UpdateLinks"/> through nested components too, bottom up: each nested
+    /// link (with `auto_update` when <paramref name="autoOnly"/>) takes its source, read relative
+    /// to its host's source file, the hosts above rehashed, then their own links; one commit. A
+    /// source reaching back to a file on the path being updated is refused as a cycle. Nested
+    /// entries carry "at" (the component's path from the top) and "resolved" (the path its source
+    /// was read at).</summary>
+    public string UpdateLinksDeep(string? baseDir = null, string? name = null, bool autoOnly = false, string? message = null) =>
+        Text(BlacksmithNative.cadaclysm_blacksmith_document_update_links_deep(Live, string.IsNullOrEmpty(baseDir) ? null : baseDir,
+            string.IsNullOrEmpty(name) ? null : name, autoOnly, true, string.IsNullOrEmpty(message) ? null : message), "update_links_deep");
+
+    /// <summary><see cref="UpdateLinksDeep"/> with the sources handed in: a nested link's source
+    /// keyed by its "resolved" path, a top link's by its own path.</summary>
+    public string UpdateLinksDeepFrom(string sources, string? name = null, bool autoOnly = false, string? message = null) =>
+        Text(BlacksmithNative.cadaclysm_blacksmith_document_update_links_deep_from(Live, sources,
+            string.IsNullOrEmpty(name) ? null : name, autoOnly, true, string.IsNullOrEmpty(message) ? null : message), "update_links_deep_from");
+
     // -- feature introspection
 
     /// <summary>What one node of the document is, as JSON text: `{"id", "kind", "name"?, "health",
@@ -30640,4 +33078,124 @@ public sealed class DocumentProbe : IDisposable
     }
 
     public void Dispose() => End();
+}
+
+/// <summary>`CadaclysmBlacksmithHatch *`, freed by `cadaclysm_blacksmith_hatch_free`.</summary>
+internal sealed class HatchHandle : CadaclysmHandle
+{
+    public HatchHandle()
+    {
+    }
+
+    protected override bool ReleaseHandle()
+    {
+        BlacksmithNative.cadaclysm_blacksmith_hatch_free(handle);
+        return true;
+    }
+}
+
+/// <summary>A hatch as a value: boundary loops on a plane and the pattern that fills them (Rhino's
+/// <c>Hatch</c>). Immutable; every method returns a new one. Dispose it, or let the runtime.</summary>
+public sealed class Hatch : IDisposable
+{
+    private readonly HatchHandle _handle;
+
+    internal Hatch(HatchHandle handle)
+    {
+        _handle = Blacksmith.Checked(handle, "hatch");
+    }
+
+    internal HatchHandle Handle => !_handle.IsClosed ? _handle : throw new ObjectDisposedException(nameof(Hatch));
+
+    public bool Closed => _handle.IsClosed;
+
+    /// <summary>Give the hatch back. Idempotent; the runtime does it for a hatch never disposed.</summary>
+    public void Dispose() => _handle.Dispose();
+
+    /// <summary>Hatch object <paramref name="index"/> (file order) of a <c>.3dm</c> file's bytes, its
+    /// pattern from the file's hatch-pattern table. Throws for a file that does not read or an index past the last.</summary>
+    public static Hatch Read3dm(byte[] data, uint index)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        return new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_hatch_read_3dm(data, (nuint)data.Length, index), "hatch_read_3dm"));
+    }
+
+    /// <summary>How many hatch objects a <c>.3dm</c> file's bytes hold. Throws for a file that does not read.</summary>
+    public static int Count3dm(byte[] data)
+    {
+        ArgumentNullException.ThrowIfNull(data);
+        var n = BlacksmithNative.cadaclysm_blacksmith_hatch_count_3dm(data, (nuint)data.Length);
+        if (n == 0 && Blacksmith.LastError().Length > 0) throw Blacksmith.Failure("hatch_count_3dm");
+        return (int)n;
+    }
+
+    /// <summary>The names of the patterns in <c>.pat</c> text, in its order. Throws
+    /// (<c>hatch_pat_names: ...</c>, naming the line) for text that does not read.</summary>
+    public static List<string> PatNames(string pat)
+    {
+        ArgumentNullException.ThrowIfNull(pat);
+        var text = Blacksmith.OwnedText(BlacksmithNative.cadaclysm_blacksmith_hatch_pat_names(pat), "hatch_pat_names");
+        return System.Text.Json.JsonSerializer.Deserialize<List<string>>(text) ?? new List<string>();
+    }
+
+    /// <summary>The pattern segments clipped to the boundary, in the world: each segment's two ends. None
+    /// for a solid fill.</summary>
+    public IReadOnlyList<((double X, double Y, double Z) Start, (double X, double Y, double Z) End)> Segments()
+    {
+        const string what = "hatch_segments";
+        var (raw, n) = Blacksmith.Rows(what, 6, b => BlacksmithNative.cadaclysm_blacksmith_hatch_segments(Handle, b));
+        var rows = new ((double, double, double), (double, double, double))[n];
+        for (var i = 0; i < n; i++)
+            rows[i] = ((raw![6 * i], raw[6 * i + 1], raw[6 * i + 2]), (raw[6 * i + 3], raw[6 * i + 4], raw[6 * i + 5]));
+        return rows;
+    }
+
+    /// <summary>The boundary loops as closed curves in the world, outer loops first then holes (Rhino's
+    /// <c>Get3dCurves</c>).</summary>
+    public List<NurbsCurve> Curves3d() =>
+        Blacksmith.CurveList(BlacksmithNative.cadaclysm_blacksmith_hatch_curves_3d(Handle), "hatch_curves_3d").Select(r => r.Curve).ToList();
+
+    /// <summary>The hatch taken apart (Rhino's <c>Explode</c>, the boundary kept): each pattern segment as a
+    /// straight curve, then the boundary loops as <see cref="Curves3d"/> gives them.</summary>
+    public List<NurbsCurve> Explode() =>
+        Blacksmith.CurveList(BlacksmithNative.cadaclysm_blacksmith_hatch_explode(Handle), "hatch_explode").Select(r => r.Curve).ToList();
+
+    /// <summary>This hatch carried by the affine map <paramref name="t"/>: its plane moved, its loops mapped
+    /// exactly, its pattern scaled with a similarity. A map that flattens the plane throws.</summary>
+    public Hatch Transform(Transform t) => Transform(t.Rows);
+
+    /// <summary><see cref="Transform(Transform)"/> with the map as 16 numbers, row-major.</summary>
+    public Hatch Transform(double[] matrix) =>
+        new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_hatch_transform(Handle, Blacksmith.Numbers(matrix, 16, "hatch_transform")),
+            "hatch_transform"));
+
+    /// <summary>The hatch's area properties in its plane's coordinates (Rhino's <c>AreaMassProperties</c> of a
+    /// hatch), as <see cref="global::Cadaclysm.Blacksmith.Profile.AreaProperties"/> gives a profile's; <paramref name="accuracy"/> null is 1e-9.</summary>
+    public AreaProperties AreaProperties(double? accuracy = null)
+    {
+        if (!BlacksmithNative.cadaclysm_blacksmith_hatch_area_properties(Handle, Blacksmith.Tol(accuracy), out var raw))
+            throw Blacksmith.Failure("hatch_area_properties");
+        return global::Cadaclysm.Blacksmith.AreaProperties.Of(raw);
+    }
+
+    /// <summary>The hatch's region as a profile in its plane's coordinates. Throws for a hatch of more than
+    /// one outer loop.</summary>
+    public Profile Profile() =>
+        new(Blacksmith.Checked(BlacksmithNative.cadaclysm_blacksmith_hatch_profile(Handle), "hatch_profile"));
+
+    /// <summary>Twelve doubles: origin, x, y, z of the hatch's plane.</summary>
+    public double[] Frame()
+    {
+        var frame = new double[12];
+        if (!BlacksmithNative.cadaclysm_blacksmith_hatch_frame(Handle, frame)) throw Blacksmith.Failure("hatch_frame");
+        return frame;
+    }
+
+    /// <summary>The hatch's facts as JSON text: <c>pattern</c>, <c>description</c>, <c>solid</c>, <c>angle</c>,
+    /// <c>scale</c>, <c>base</c>, <c>loops</c>, <c>outer_loops</c>, <c>segments</c> and <c>lines</c> (the
+    /// pattern's families).</summary>
+    public string Info() => Blacksmith.OwnedText(BlacksmithNative.cadaclysm_blacksmith_hatch_info(Handle), "hatch_info");
+
+    /// <summary>The hatch's pattern as <c>.pat</c> text, its numbers in their shortest exact form.</summary>
+    public string PatternPat() => Blacksmith.OwnedText(BlacksmithNative.cadaclysm_blacksmith_hatch_pattern_pat(Handle), "hatch_pattern_pat");
 }

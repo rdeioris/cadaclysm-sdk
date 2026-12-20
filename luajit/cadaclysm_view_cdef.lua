@@ -4,7 +4,39 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
 
 static const uint32_t CADACLYSM_VIEW_ABI_MAJOR = 1;
 
-static const uint32_t CADACLYSM_VIEW_ABI_MINOR = 41;
+static const uint32_t CADACLYSM_VIEW_ABI_MINOR = 45;
+
+static const uint32_t CADACLYSM_VIEW_FE_TRI3 = 0;
+
+static const uint32_t CADACLYSM_VIEW_FE_QUAD4 = 1;
+
+static const uint32_t CADACLYSM_VIEW_FE_TET4 = 2;
+
+static const uint32_t CADACLYSM_VIEW_FE_HEX8 = 3;
+
+static const uint32_t CADACLYSM_VIEW_FE_WEDGE6 = 4;
+
+static const uint32_t CADACLYSM_VIEW_FE_PYRAMID5 = 5;
+
+static const uint32_t CADACLYSM_VIEW_FE_TRI6 = 6;
+
+static const uint32_t CADACLYSM_VIEW_FE_QUAD8 = 7;
+
+static const uint32_t CADACLYSM_VIEW_FE_TET10 = 8;
+
+static const uint32_t CADACLYSM_VIEW_FE_HEX20 = 9;
+
+static const uint32_t CADACLYSM_VIEW_FE_WEDGE15 = 10;
+
+static const uint32_t CADACLYSM_VIEW_FE_PYRAMID13 = 11;
+
+static const uint32_t CADACLYSM_VIEW_RAMP_RAINBOW = 0;
+
+static const uint32_t CADACLYSM_VIEW_RAMP_VIRIDIS = 1;
+
+static const uint32_t CADACLYSM_VIEW_RAMP_GREY = 2;
+
+static const uint32_t CADACLYSM_VIEW_RAMP_COOL_WARM = 3;
 
 static const uint32_t CADACLYSM_VIEW_DECAL_PLANAR = 0;
 
@@ -366,6 +398,48 @@ static const uint32_t CADACLYSM_VIEW_TEXTURE_METAL_SHARED = 6;
 
 static const uint32_t CADACLYSM_VIEW_TEXTURE_D3D12_RESOURCE = 7;
 
+static const uint32_t CADACLYSM_VIEW_NATIVE_VERSION = 1;
+
+static const uint32_t CADACLYSM_VIEW_NATIVE_VULKAN = 1;
+
+static const uint32_t CADACLYSM_VIEW_NATIVE_D3D12 = 2;
+
+static const uint32_t CADACLYSM_VIEW_NATIVE_METAL = 3;
+
+static const uint32_t CADACLYSM_VIEW_NATIVE_STATE_COMMON = 0;
+
+static const uint32_t CADACLYSM_VIEW_NATIVE_STATE_RENDER_TARGET = 1;
+
+static const uint32_t CADACLYSM_VIEW_NATIVE_STATE_DEPTH_WRITE = 2;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_RGBA8_UNORM = 28;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_RGBA8_SRGB = 29;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_BGRA8_UNORM = 87;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_BGRA8_SRGB = 91;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_RGBA16_FLOAT = 10;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_RGB10A2_UNORM = 24;
+
+static const uint32_t CADACLYSM_VIEW_FORMAT_D32_FLOAT = 40;
+
+static const uint32_t CADACLYSM_VIEW_NO_PARENT = 0xffffffff;
+
+static const uint32_t CADACLYSM_VIEW_CUBE_TOP = 1;
+
+static const uint32_t CADACLYSM_VIEW_CUBE_BOTTOM = 2;
+
+static const uint32_t CADACLYSM_VIEW_CUBE_FRONT = 3;
+
+static const uint32_t CADACLYSM_VIEW_CUBE_BACK = 4;
+
+static const uint32_t CADACLYSM_VIEW_CUBE_RIGHT = 5;
+
+static const uint32_t CADACLYSM_VIEW_CUBE_LEFT = 6;
+
 typedef struct CadaclysmView CadaclysmView;
 
 typedef struct CadaclysmViewWindow {
@@ -541,6 +615,8 @@ typedef struct CadaclysmViewMesh {
   uint32_t edge_count;
 
   const float *rgb;
+
+  const float *colours;
 } CadaclysmViewMesh;
 
 typedef struct CadaclysmViewImage {
@@ -1087,6 +1163,216 @@ typedef struct CadaclysmViewDecal {
   uint32_t face_count;
 } CadaclysmViewDecal;
 
+typedef struct CadaclysmViewNativeLock {
+  const void *ctx;
+  void (*lock)(const void*);
+  void (*unlock)(const void*);
+} CadaclysmViewNativeLock;
+
+typedef struct CadaclysmViewNativeDevice {
+
+  uint32_t version;
+
+  uint32_t backend;
+  uint64_t handles[8];
+  uint64_t features;
+  struct CadaclysmViewNativeLock queue_lock;
+} CadaclysmViewNativeDevice;
+
+typedef struct CadaclysmViewNativeTexture {
+
+  uint32_t version;
+
+  uint32_t state;
+  uint64_t handles[2];
+
+  uint64_t offset;
+  uint32_t width;
+  uint32_t height;
+
+  uint32_t layers;
+
+  uint32_t format;
+} CadaclysmViewNativeTexture;
+
+typedef struct CadaclysmViewTargetShot {
+
+  uint32_t size;
+
+  uint32_t layer;
+
+  struct CadaclysmViewNativeTexture colour;
+
+  struct CadaclysmViewNativeTexture depth;
+
+  uint32_t rect[4];
+
+  float view[16];
+
+  float projection[16];
+
+  float eye[3];
+
+  uint32_t layer_mask;
+
+  uint32_t has_background;
+  float background[3];
+} CadaclysmViewTargetShot;
+
+typedef struct CadaclysmViewParts {
+
+  uint32_t size;
+  uint32_t vertex_count;
+
+  const float *positions;
+
+  const float *normals;
+
+  const float *colours;
+
+  const uint32_t *indices;
+  uint32_t index_count;
+
+  uint32_t node_count;
+
+  const uint32_t *triangle_nodes;
+
+  const uint32_t *face_triangles;
+  uint32_t face_count;
+
+  uint32_t edge_point_count;
+
+  const float *edge_points;
+
+  const uint32_t *edge_polylines;
+
+  const uint32_t *edge_nodes;
+  uint32_t edge_polyline_count;
+  uint32_t reserved;
+
+  const float *node_colours;
+
+  const uint32_t *node_parents;
+
+  const double *node_transforms;
+} CadaclysmViewParts;
+
+typedef struct CadaclysmViewLodStatus {
+
+  uint32_t size;
+
+  uint32_t owed;
+
+  uint64_t generation;
+
+  uint32_t building;
+
+  uint32_t adopted;
+
+  uint64_t levelled_parts;
+} CadaclysmViewLodStatus;
+
+typedef struct CadaclysmViewFeMesh {
+
+  uint32_t size;
+  uint32_t node_count;
+
+  const float *nodes;
+
+  const uint32_t *elements;
+  uint32_t element_count;
+
+  uint32_t element_kind;
+
+  const uint32_t *element_kinds;
+
+  const float *values;
+
+  const float *element_values;
+
+  uint32_t ramp;
+
+  uint32_t edges;
+
+  float range[2];
+
+  const float *displacements;
+
+  float deform_scale;
+
+  uint32_t bands;
+} CadaclysmViewFeMesh;
+
+typedef struct CadaclysmViewFePick {
+
+  uint32_t size;
+
+  uint32_t element;
+
+  uint32_t node;
+
+  float node_point[3];
+
+  float distance;
+} CadaclysmViewFePick;
+
+typedef struct CadaclysmViewFeVectors {
+
+  uint32_t size;
+  uint32_t point_count;
+
+  const float *points;
+
+  const float *vectors;
+
+  uint32_t ramp;
+
+  uint32_t has_rgb;
+  float rgb[3];
+
+  float scale;
+
+  float range[2];
+} CadaclysmViewFeVectors;
+
+typedef struct CadaclysmViewColourScale {
+
+  uint32_t size;
+
+  uint32_t ramp;
+
+  float range[2];
+
+  uint32_t anchor;
+
+  uint32_t labels;
+
+  float offset[2];
+
+  float bar[2];
+
+  float text_height;
+
+  int32_t order;
+
+  const char *title;
+
+  uint32_t bands;
+} CadaclysmViewColourScale;
+
+typedef struct CadaclysmViewOrientation {
+
+  uint32_t size;
+
+  uint32_t anchor;
+
+  float offset[2];
+
+  float side;
+
+  int32_t order;
+} CadaclysmViewOrientation;
+
 uint32_t cadaclysm_view_abi_version(void);
 
 const char *cadaclysm_view_last_error(void);
@@ -1119,6 +1405,8 @@ bool cadaclysm_view_image(struct CadaclysmView *view, uint8_t *rgba, size_t capa
 uint32_t cadaclysm_view_show(struct CadaclysmView *view, const void *scene);
 
 bool cadaclysm_view_remove(struct CadaclysmView *view, uint32_t item);
+
+bool cadaclysm_view_clear(struct CadaclysmView *view);
 
 uint32_t cadaclysm_view_item_count(const struct CadaclysmView *view);
 
@@ -1457,6 +1745,11 @@ bool cadaclysm_view_looking_at(const struct CadaclysmView *view,
                                double *target_out,
                                float *up_out);
 
+bool cadaclysm_view_project_in(const struct CadaclysmView *view,
+                               uint32_t viewport,
+                               const double *point,
+                               double *out);
+
 bool cadaclysm_view_set_pivot(struct CadaclysmView *view, uint32_t viewport, const float *point);
 
 bool cadaclysm_view_set_tap(struct CadaclysmView *view, float px, double ms);
@@ -1645,4 +1938,67 @@ bool cadaclysm_view_set_material_texture(struct CadaclysmView *view,
 bool cadaclysm_view_set_samples(struct CadaclysmView *view, uint32_t samples);
 
 uint32_t cadaclysm_view_samples(const struct CadaclysmView *view);
+
+bool cadaclysm_view_set_line_width(struct CadaclysmView *view, uint32_t item, float width);
+
+struct CadaclysmView *cadaclysm_view_create_on_native(const struct CadaclysmViewNativeDevice *device,
+                                                      uint32_t width,
+                                                      uint32_t height,
+                                                      const struct CadaclysmViewOptions *options);
+
+bool cadaclysm_view_draw_into_native(struct CadaclysmView *view,
+                                     const struct CadaclysmViewTargetShot *shots,
+                                     uint32_t count);
+
+bool cadaclysm_view_set_multiview(struct CadaclysmView *view, bool on);
+
+uint64_t cadaclysm_view_stereo_frames(const struct CadaclysmView *view);
+
+uint32_t cadaclysm_view_show_parts(struct CadaclysmView *view,
+                                   const struct CadaclysmViewParts *parts);
+
+bool cadaclysm_view_set_node_highlights(struct CadaclysmView *view,
+                                        uint32_t item,
+                                        const uint32_t *nodes,
+                                        uint32_t count,
+                                        const float *rgba);
+
+bool cadaclysm_view_set_hidden_nodes(struct CadaclysmView *view,
+                                     uint32_t item,
+                                     const uint32_t *nodes,
+                                     uint32_t count);
+
+bool cadaclysm_view_set_hidden_faces(struct CadaclysmView *view,
+                                     uint32_t item,
+                                     const uint32_t *faces,
+                                     uint32_t count);
+
+bool cadaclysm_view_lod_status(const struct CadaclysmView *view,
+                               struct CadaclysmViewLodStatus *out);
+
+uint32_t cadaclysm_view_show_fe_mesh(struct CadaclysmView *view,
+                                     const struct CadaclysmViewFeMesh *mesh,
+                                     float *range_out);
+
+bool cadaclysm_view_fe_pick(const struct CadaclysmView *view,
+                            uint32_t item,
+                            const float *point,
+                            struct CadaclysmViewFePick *out);
+
+uint32_t cadaclysm_view_show_fe_vectors(struct CadaclysmView *view,
+                                        const struct CadaclysmViewFeVectors *vectors,
+                                        float *range_out);
+
+bool cadaclysm_view_ramp_colour(uint32_t ramp, float min, float max, float value, float *rgb);
+
+uint32_t cadaclysm_view_show_colour_scale(struct CadaclysmView *view,
+                                          const struct CadaclysmViewColourScale *scale);
+
+uint32_t cadaclysm_view_show_view_cube(struct CadaclysmView *view,
+                                       const struct CadaclysmViewOrientation *spec);
+
+uint32_t cadaclysm_view_show_trihedron(struct CadaclysmView *view,
+                                       const struct CadaclysmViewOrientation *spec);
+
+bool cadaclysm_view_aim_cube_face(struct CadaclysmView *view, uint32_t face);
 ]]

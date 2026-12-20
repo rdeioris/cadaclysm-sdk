@@ -29,7 +29,7 @@ impl IEditorPlugin for CadaclysmEditorPlugin {
     }
 }
 
-/// Imports STEP, IGES, IFC, Rhino 3dm, ACIS SAT, OCCT BREP and OpenSCAD files as
+/// Imports STEP, IGES, IFC, Rhino 3dm, ACIS SAT, Parasolid, OCCT BREP and OpenSCAD files as
 /// scenes. The Import dock's options: edges, the file's tree as nodes, double-sided
 /// faces, and world-scale UVs.
 #[derive(GodotClass)]
@@ -44,7 +44,7 @@ const OPTIONS: [(&str, bool); 4] =
 #[godot_api]
 impl IEditorSceneFormatImporter for CadaclysmImporter {
     fn get_extensions(&self) -> PackedStringArray {
-        ["step", "stp", "p21", "iges", "igs", "ifc", "3dm", "sat", "sab", "brep", "scad"]
+        ["step", "stp", "p21", "iges", "igs", "ifc", "3dm", "sat", "sab", "x_t", "x_b", "xmt_txt", "xmt_bin", "brep", "scad"]
             .into_iter()
             .map(GString::from)
             .collect()

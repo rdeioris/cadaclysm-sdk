@@ -102,6 +102,34 @@ wrappers document that; here the compiler enforces it.
   `result_solid` / `result_profile`), colours and all; `add_solid` and
   `add_profile` put the ones you have in. The crate reads no JSON: ops, statuses,
   errors and values are JSON text, as the C ABI has them. `Send`, not `Sync`.
+- A long kernel call can be cancelled. `blacksmith::Cancel` (`Send + Sync`, freed on drop)
+  is armed on the calling thread by the `*_with_cancel` calls (`join_with_cancel`,
+  `fillet_with_cancel`, `mesh_with_cancel`, `Document::evaluate_with_cancel`, ...) or around
+  any closure by `Cancel::run`; `trigger()` it from another thread (or give it a timeout,
+  `Cancel::with_timeout`) and the call fails with `Error::kind() == ErrorKind::Cancelled`
+  (`Error::is_cancelled()`), its inputs unchanged. A token stays triggered: one per call.
+
+  ```rust
+  let cancel = std::sync::Arc::new(blacksmith::Cancel::new()?);
+  let stop = cancel.clone(); // to a UI thread: stop.trigger()
+  match a.join_with_cancel(&b, 0.05, &cancel) {
+      Err(e) if e.is_cancelled() => println!("stopped"),
+      other => { other?; }
+  }
+  ```
+
+  In the web build (wasm32) the kernel has no clock: the crate keeps a timeout's deadline
+  itself and checks it at each of the call's progress reports (with a callback of its own
+  where the call takes none), and before and after the call. A timeout there takes effect
+  at the next progress report, not between them; a call that reports no progress (`mesh`,
+  `mass`) is checked only before and after.
+
+- Structured diagnostics: `Solid::check_diagnostics` (the same arguments as `check`, and a
+  `_with_cancel` twin) and `Document::diagnostics` (the last evaluation; it does not evaluate)
+  return `blacksmith::Diagnostics` -- the `Diagnostic`s, each a `level`
+  (`DiagnosticLevel::{Info, Warning, Error}`), a `code`, a `message` and the `faces`, `edges`
+  and document `nodes` it names, plus `json()`, the library's own text. A reader
+  `Scene::diagnostic_entries` gives `diagnostics()` the same way.
 
 ## Drawing
 

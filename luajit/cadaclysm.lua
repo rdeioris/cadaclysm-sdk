@@ -229,7 +229,7 @@ local ENTRY_POINTS = {
   "cadaclysm_open", "cadaclysm_open_memory", "cadaclysm_open_options_init", "cadaclysm_close",
   "cadaclysm_source_name", "cadaclysm_schema", "cadaclysm_schema_read",
   "cadaclysm_metres_per_unit", "cadaclysm_tolerances", "cadaclysm_bounds", "cadaclysm_bounds64", "cadaclysm_diagnostic_count",
-  "cadaclysm_diagnostic", "cadaclysm_node_count", "cadaclysm_root_count", "cadaclysm_root",
+  "cadaclysm_diagnostic", "cadaclysm_node_count", "cadaclysm_diagnostics_json", "cadaclysm_root_count", "cadaclysm_root",
   "cadaclysm_query", "cadaclysm_realize_all", "cadaclysm_realized", "cadaclysm_realize_total",
   "cadaclysm_cancel", "cadaclysm_scene_save", "cadaclysm_surface_matrix",
   "cadaclysm_placement_count", "cadaclysm_placement_geometry", "cadaclysm_placement_select",
@@ -3416,6 +3416,104 @@ end
 function Scene_get.bounds(self) return bounds(lib().cadaclysm_bounds(self:handle())) end
 --- `bounds` in `double`: the same union box, unnarrowed. **Meshes all of it**, as `bounds` does.
 function Scene_get.bounds64(self) return bounds64(lib().cadaclysm_bounds64(self:handle())) end
+-- The diagnostics JSON reader, in a block of its own (the main chunk's locals).
+do
+-- One JSON value of `s` from byte `i`: the value and the byte after it; raises on what is not JSON.
+local function decode(s, i, depth)
+  if depth > 64 then error("nested too deep", 0) end
+  i = s:find("[^ \t\r\n]", i) or #s + 1
+  local c = s:sub(i, i)
+  if c == "{" or c == "[" then
+    local out, close = {}, c == "{" and "}" or "]"
+    i = s:find("[^ \t\r\n]", i + 1) or #s + 1
+    if s:sub(i, i) == close then return out, i + 1 end
+    while true do
+      local key, v
+      if c == "{" then
+        key, i = decode(s, i, depth + 1)
+        if type(key) ~= "string" then error("an object key is text", 0) end
+        i = s:find("[^ \t\r\n]", i) or #s + 1
+        if s:sub(i, i) ~= ":" then error("expected `:` at byte " .. i, 0) end
+        v, i = decode(s, i + 1, depth + 1)
+        out[key] = v
+      else
+        v, i = decode(s, i, depth + 1)
+        out[#out + 1] = v
+      end
+      i = s:find("[^ \t\r\n]", i) or #s + 1
+      local sep = s:sub(i, i)
+      if sep == close then return out, i + 1 end
+      if sep ~= "," then error("expected `,` or `" .. close .. "` at byte " .. i, 0) end
+      i = i + 1
+    end
+  elseif c == '"' then
+    local parts = {}
+    i = i + 1
+    while true do
+      local j = s:find('["\\]', i)
+      if not j then error("unterminated text", 0) end
+      parts[#parts + 1] = s:sub(i, j - 1)
+      if s:sub(j, j) == '"' then return table.concat(parts), j + 1 end
+      local e = s:sub(j + 1, j + 1)
+      local simple = ({ ['"'] = '"', ["\\"] = "\\", ["/"] = "/", b = "\b", f = "\f", n = "\n", r = "\r", t = "\t" })[e]
+      if simple then
+        parts[#parts + 1], i = simple, j + 2
+      elseif e == "u" then
+        local cp = tonumber(s:sub(j + 2, j + 5), 16)
+        if not cp then error("a bad \\u escape", 0) end
+        i = j + 6
+        if cp >= 0xD800 and cp < 0xDC00 and s:sub(i, i + 1) == "\\u" then
+          local lo = tonumber(s:sub(i + 2, i + 5), 16)
+          if lo and lo >= 0xDC00 and lo < 0xE000 then cp, i = 0x10000 + (cp - 0xD800) * 0x400 + (lo - 0xDC00), i + 6 end
+        end
+        if cp < 0x80 then
+          parts[#parts + 1] = string.char(cp)
+        elseif cp < 0x800 then
+          parts[#parts + 1] = string.char(0xC0 + math.floor(cp / 0x40), 0x80 + cp % 0x40)
+        elseif cp < 0x10000 then
+          parts[#parts + 1] = string.char(0xE0 + math.floor(cp / 0x1000), 0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+        else
+          parts[#parts + 1] = string.char(0xF0 + math.floor(cp / 0x40000), 0x80 + math.floor(cp / 0x1000) % 0x40,
+            0x80 + math.floor(cp / 0x40) % 0x40, 0x80 + cp % 0x40)
+        end
+      else
+        error("a bad escape", 0)
+      end
+    end
+  end
+  for word, v in pairs({ ["true"] = true, ["false"] = false, ["null"] = false }) do
+    if s:sub(i, i + #word - 1) == word then
+      if word == "null" then return nil, i + 4 end
+      return v, i + #word
+    end
+  end
+  local num = s:match("^-?%d+%.?%d*[eE]?[-+]?%d*", i)
+  if not num or num == "" or not tonumber(num) then error("an unexpected character at byte " .. i, 0) end
+  return tonumber(num), i + #num
+end
+
+--- The entries of the libraries' diagnostics JSON (`Scene.diagnostics_json`, the kernel's
+--- `Diagnostics.json`), `[{"level", "code", "message", "faces", "edges", "nodes"}]`: a list of
+--- tables with those fields, `faces` and `edges` lists of indices, `nodes` of ids. Raises for
+--- text that is not that.
+---@param json string
+---@return table[]
+function M.diagnostics_from_json(json)
+  local ok, value, after = pcall(decode, json, 1, 0)
+  if ok and (json:find("[^ \t\r\n]", after) ~= nil or type(value) ~= "table") then ok, value = false, "not a list" end
+  if not ok then fail("diagnostics: not valid JSON (" .. tostring(value) .. ")", 2) end
+  local out = {}
+  for k, e in ipairs(value) do
+    if type(e) ~= "table" then fail("diagnostics: entry " .. k .. " is not an object", 2) end
+    out[k] = {
+      level = tostring(e.level or ""), code = tostring(e.code or ""), message = tostring(e.message or ""),
+      faces = e.faces or {}, edges = e.edges or {}, nodes = e.nodes or {},
+    }
+  end
+  return out
+end
+end
+
 --- What this file held that the reader could not build.
 function Scene_get.diagnostics(self)
   local L, handle, out = lib(), self:handle(), {}
@@ -3423,6 +3521,21 @@ function Scene_get.diagnostics(self)
     out[#out + 1] = text(L.cadaclysm_diagnostic(handle, i))
   end
   return out
+end
+--- `diagnostics` as the library's structured JSON text, `[{"level", "code", "message",
+--- "faces", "edges", "nodes"}]`, one entry per line, in order.
+function Scene_get.diagnostics_json(self)
+  local raw = lib().cadaclysm_diagnostics_json(self:handle())
+  if raw == nil then fail("diagnostics_json: " .. last_error(), 2) end
+  return ffi.string(raw)
+end
+--- `diagnostics` structured: one table `{ level, code, message, faces, edges, nodes }` per
+--- line, in order, `message` the line unchanged. The readers write prose, so `level`
+--- (`"info"` or `"warning"`) and `code` (`"assumed_unit"`, `"unread"`, `"dropped"`,
+--- `"unbuilt"`, `"schema"`, `"assumed"` or `"note"`) are read off its words; `faces`,
+--- `edges` and `nodes` are empty.
+function Scene_get.diagnostic_entries(self)
+  return M.diagnostics_from_json(self.diagnostics_json)
 end
 --- The rigid bodies of the file's mechanism, in the file's order.
 function Scene_get.links(self)

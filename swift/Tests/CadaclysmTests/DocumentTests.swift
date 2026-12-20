@@ -672,6 +672,42 @@ final class DocumentTests: XCTestCase {
         XCTAssertEqual(status(try doc.checkLinksFrom("{}")), "missing")
     }
 
+    // 13b. a deep update: a rack holding a door linked from ../doors, taken in by the deep update only
+    func testLinksDeepUpdate() throws {
+        func door(_ w: Int) -> String {
+            #"{"units": "mm", "params": {"w": "# + String(w) + #"}, "nodes": [{"id": "s", "kind": "solid.cuboid", "x": "=w", "y": 2, "z": 100}, {"id": "leaf", "kind": "part.body", "body": "leaf", "solids": ["s"]}]}"#
+        }
+        let rack = #"{"units": "mm", "params": {}, "components": {"door": {"document": "# + door(10)
+            + #", "link": {"path": "../doors/door.blacksmith"}}}, "nodes": [{"id": "di", "kind": "component.instance", "component": "door"}, {"id": "d", "kind": "part.include", "instance": "di"}]}"#
+        func nested(_ text: String) -> JSONObject? {
+            array(text).compactMap { $0 as? JSONObject }.first { $0["at"] != nil }
+        }
+        func nestedUpdated(_ text: String) -> Bool {
+            (object(text)["links"] as? [Any] ?? []).compactMap { $0 as? JSONObject }
+                .contains { $0["at"] != nil && ($0["updated"] as? Bool) == true }
+        }
+        func quoted(_ s: String) throws -> String {
+            String(data: try JSONSerialization.data(withJSONObject: s, options: [.fragmentsAllowed]), encoding: .utf8)!
+        }
+        let folder = temporaryFile("deep-links")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("racks"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("doors"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try rack.write(to: folder.appendingPathComponent("racks/rack.blacksmith"), atomically: true, encoding: .utf8)
+        try door(12).write(to: folder.appendingPathComponent("doors/door.blacksmith"), atomically: true, encoding: .utf8)
+        let doc = try Document("mm")
+        try doc.apply(#"{"op": "component", "name": "rack", "document": "# + rack + #", "link": {"path": "racks/rack.blacksmith"}}"#)
+        let n = nested(try doc.checkLinks(folder.path))
+        XCTAssertEqual(n?["at"] as? [String], ["rack", "door"])
+        XCTAssertEqual(n?["resolved"] as? String, "doors/door.blacksmith")
+        XCTAssertEqual(n?["status"] as? String, "changed")
+        XCTAssertFalse(nestedUpdated(try doc.updateLinks(folder.path)), "a shallow update took the nested link")
+        XCTAssertTrue(nestedUpdated(try doc.updateLinksDeep(folder.path, message: "deep")))
+        XCTAssertEqual(nested(try doc.checkLinks(folder.path))?["status"] as? String, "up_to_date")
+        let sources = #"{"racks/rack.blacksmith": "# + (try quoted(rack)) + #", "doors/door.blacksmith": "# + (try quoted(door(14))) + "}"
+        XCTAssertTrue(nestedUpdated(try doc.updateLinksDeepFrom(sources)))
+    }
+
     // 14. a jig: registered with apply, instanced, evaluated, its instance's volume read back
     func testJigInstanceVolume() throws {
         let hole = #"""
@@ -721,5 +757,140 @@ final class DocumentTests: XCTestCase {
         XCTAssertTrue(changed.contains(#""changed": ["b"]"#), changed)
         XCTAssertTrue(refusal { _ = try doc.setDefinition("b", #"{"q": 1}"#) }?.contains("has no argument") ?? false)
         XCTAssertTrue(refusal { _ = try doc.feature("zz") }?.contains("no node") ?? false)
+    }
+
+    // 16. named selections: the top's two long edges feed a fillet after an upstream boss
+    func testNamedSelectionFeedsAFilletAfterAnUpstreamBoss() throws {
+        let doc = try Document("mm")
+        _ = try doc.apply(addOp(#"{"id": "plate", "kind": "solid.cuboid", "x": 40, "y": 20, "z": 10}"#))
+        let rim = #"{"edges": [{"of": {"faces": [{"kind": "plane"}, {"facing": {"dir": [0, 0, 1]}}]}}, {"kind": "line"}, {"parallel": {"dir": [1, 0, 0]}}]}"#
+        XCTAssertEqual(try doc.addSelection("rim", body: "plate", queryJSON: rim), "rim")
+        XCTAssertEqual(try doc.selection("rim").count, 2)
+        _ = try doc.apply(addOp(#"{"id": "boss", "kind": "solid.cylinder", "r": 3, "h": 4, "at": [0, 0, 5]}"#))
+        _ = try doc.apply(addOp(#"{"id": "bossed", "kind": "solid.join", "solids": ["plate", "boss"]}"#))
+        _ = try doc.apply(addOp(#"{"id": "f", "kind": "solid.fillet", "solid": "bossed", "edges": "rim", "radius": 1}"#))
+        let want = 8000 + Double.pi * 36 - 2 * (1 - Double.pi / 4) * 40
+        XCTAssertEqual(try volume(try doc.resultSolid("f")), want, accuracy: 1e-6 * want)
+        try doc.addSelection("top", body: "plate", queryJSON: #"{"faces": [{"facing": {"dir": [0, 0, 1]}}]}"#)
+        XCTAssertTrue(refusal { _ = try doc.apply(addOp(#"{"kind": "solid.fillet", "solid": "plate", "edges": "top", "radius": 1}"#)) }?.contains("selection `top` selects faces") ?? false)
+    }
+
+    // 17. custom tables: a hole table follows a parameter; grouped through a selection, as CSV
+    func testHoleTableRebuildsWithTheModel() throws {
+        let doc = try Document("mm")
+        _ = try doc.apply(#"{"op": "param", "name": "D", "value": 6}"#)
+        _ = try doc.apply(#"{"op": "param", "name": "D2", "value": 10}"#)
+        for node in [
+            #"{"id": "blank", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10}"#,
+            #"{"id": "c1", "kind": "solid.cylinder", "r": "=D / 2", "h": 20, "at": [-30, -15, -10]}"#,
+            #"{"id": "c2", "kind": "solid.cylinder", "r": "=D / 2", "h": 20, "at": [30, -15, -10]}"#,
+            #"{"id": "c3", "kind": "solid.cylinder", "r": "=D2 / 2", "h": 20, "at": [0, 15, -10]}"#,
+            #"{"id": "p1", "kind": "solid.cut", "target": "blank", "tool": "c1"}"#,
+            #"{"id": "p2", "kind": "solid.cut", "target": "p1", "tool": "c2"}"#,
+            #"{"id": "plate", "kind": "solid.cut", "target": "p2", "tool": "c3"}"#,
+        ] {
+            _ = try doc.apply(addOp(node))
+        }
+        let bores = #"{"faces": [{"kind": "cylinder"}]}"#
+        XCTAssertEqual(try doc.addTable("holes", columns: ["x": "=center.x", "y": "=center.y", "diameter": "=diameter", "depth": "=depth"],
+                                        rows: .queryJSON(bores), body: "plate", title: "Holes", sort: "x"), "holes")
+        let t = try doc.table("holes")
+        XCTAssertEqual(t.title, "Holes")
+        XCTAssertEqual(t.columns, ["x", "y", "diameter", "depth"])
+        let want: [[Double]] = [[-30, -15, 6, 10], [0, 15, 10, 10], [30, -15, 6, 10]]
+        XCTAssertEqual(t.rows.count, 3)
+        for (got, row) in zip(t.rows, want) {
+            for (cell, w) in zip(got, row) {
+                XCTAssertEqual(cell.number ?? .nan, w, accuracy: 1e-6, "\(got) vs \(row)")
+            }
+        }
+        // Edit a parameter: the rows follow.
+        _ = try doc.apply(#"{"op": "param", "name": "D", "value": 8}"#)
+        let diameters = try doc.table("holes").column("diameter") ?? []
+        XCTAssertEqual(diameters.count, 3)
+        for (cell, w) in zip(diameters, [8.0, 10, 8]) {
+            XCTAssertEqual(cell.number ?? .nan, w, accuracy: 1e-6)
+        }
+        // Grouped, through a named selection (its body the table's), and as CSV.
+        try doc.addSelection("bores", body: "plate", queryJSON: bores)
+        try doc.addTable("sizes", columns: ["diameter": "=diameter", "note": "drill"], rows: .selection("bores"), group: true, sort: "diameter")
+        XCTAssertEqual(try doc.table("sizes").rows, [[8, "drill", 2], [10, "drill", 1]])
+        XCTAssertEqual(try doc.tableCSV("sizes"), "diameter,note,qty\r\n8,drill,2\r\n10,drill,1\r\n")
+        // A node that is no table.
+        let said = refusal { _ = try doc.tableCSV("plate") }
+        XCTAssertTrue((said?.hasPrefix("document_table_csv: ") ?? false) && (said?.contains("is no table") ?? false), said ?? "nothing")
+        XCTAssertNotNil(refusal { _ = try doc.table("plate") })
+    }
+
+    // 18. the feature tree: folders, a suppressed folder, reorder, and the file
+    func testFeatureTreeFoldersMoveAndTheFile() throws {
+        let doc = try Document("mm")
+        for node in [
+            #"{"id": "blank", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10}"#,
+        ] {
+            _ = try doc.apply(addOp(node))
+        }
+        _ = try doc.apply(#"{"op": "param", "name": "h", "value": "=blank.max.z * 4"}"#)
+        for node in [
+            #"{"id": "c1", "kind": "solid.cylinder", "r": 3, "h": "=h", "at": [-30, -15, -10]}"#,
+            #"{"id": "c2", "kind": "solid.cylinder", "r": 3, "h": 20, "at": [30, -15, -10]}"#,
+            #"{"id": "p1", "kind": "solid.cut", "target": "blank", "tool": "c1"}"#,
+            #"{"id": "p2", "kind": "solid.cut", "target": "p1", "tool": "c2"}"#,
+        ] {
+            _ = try doc.apply(addOp(node))
+        }
+        try doc.addSelection("bores", body: "p2", queryJSON: #"{"faces": [{"kind": "cylinder"}]}"#)
+        _ = try doc.apply(addOp(#"{"id": "m", "kind": "measure.mass", "solid": "p2"}"#))
+        func volumeOfM() throws -> Double { try XCTUnwrap(Double(try doc.eval("=m.volume"))) }
+        func order() throws -> [String] { array(try doc.nodes()).compactMap { ($0 as? JSONObject)?["id"] as? String } }
+        let both = try volumeOfM()
+        XCTAssertLessThan(both, 60000)
+
+        try doc.addFolder("Bores", entries: ["c1", "c2"])
+        try doc.addFolder("Cuts", entries: ["p1"])
+        try doc.addFolder("Second", entries: ["p2"], parent: "Cuts")
+        try doc.collapseFolder("Bores")
+        func node(_ id: String, _ kind: String) -> FeatureTreeItem { .node(id: id, kind: kind, suppressed: false) }
+        let want: [FeatureTreeItem] = [
+            node("blank", "solid.cuboid"),
+            .folder(name: "Bores", collapsed: true, suppressed: false, entries: [node("c1", "solid.cylinder"), node("c2", "solid.cylinder")]),
+            .folder(name: "Cuts", collapsed: false, suppressed: false, entries: [
+                node("p1", "solid.cut"),
+                .folder(name: "Second", collapsed: false, suppressed: false, entries: [node("p2", "solid.cut")]),
+            ]),
+            node("bores", "selection"),
+            node("m", "measure.mass"),
+        ]
+        XCTAssertEqual(try doc.tree(), want)
+        XCTAssertEqual(try volumeOfM(), both, accuracy: 1e-9 * both)
+
+        // A suppressed folder leaves out its nodes and its folders' nodes; their own flags stay.
+        try doc.suppressFolder("Cuts")
+        XCTAssertEqual(try volumeOfM(), 100 * 60 * 10, accuracy: 1e-9 * 60000)
+        XCTAssertFalse(array(try doc.nodes()).contains { ($0 as? JSONObject)?["suppressed"] as? Bool == true })
+        try doc.suppressFolder("Cuts", false)
+        XCTAssertEqual(try volumeOfM(), both, accuracy: 1e-9 * both)
+
+        // Reorder, and the refusals naming the dependency.
+        try doc.move("c2", before: "c1")
+        XCTAssertEqual(Array(try order().prefix(3)), ["blank", "c2", "c1"])
+        XCTAssertTrue(refusal { _ = try doc.move("p2", before: "p1") }?.contains("move: `p2` reads `p1`, so it cannot go above it") ?? false)
+        XCTAssertTrue(refusal { _ = try doc.move("c1", at: 0) }?.contains("move: `c1` reads `blank` through variable `h`, so it cannot go above it") ?? false)
+        XCTAssertTrue(refusal { _ = try doc.move("p2", after: "bores") }?.contains("move: selection `bores` reads `p2`, so `p2` cannot go below it") ?? false)
+
+        // Removing a folder hands its nodes to its parent.
+        try doc.removeFolder("Second")
+        guard case .folder(_, _, _, let cuts) = try doc.tree()[2] else { return XCTFail("Cuts is no folder") }
+        XCTAssertEqual(cuts, [node("p1", "solid.cut"), node("p2", "solid.cut")])
+        XCTAssertTrue(try doc.undo())
+
+        // The file keeps it all, and its history.
+        let saved = try doc.save()
+        let back = try Document.load(saved)
+        XCTAssertEqual(try back.tree(), try doc.tree())
+        XCTAssertEqual(array(try back.nodes()).compactMap { ($0 as? JSONObject)?["id"] as? String }, try order())
+        XCTAssertEqual(object(saved)["version"] as? Int, 10)
+        XCTAssertTrue(try back.undo())
+        XCTAssertEqual(Array(array(try back.nodes()).compactMap { ($0 as? JSONObject)?["id"] as? String }.prefix(3)), ["blank", "c1", "c2"])
     }
 }

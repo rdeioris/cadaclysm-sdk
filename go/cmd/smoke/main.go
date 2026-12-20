@@ -1047,6 +1047,7 @@ func kernel(license string) {
 	defer outline.Close()
 	hits()
 	machining()
+	feedsAndSpeeds()
 	edgeCurves()
 	intersections()
 	selfIntersections()
@@ -5512,7 +5513,174 @@ func machining() {
 	if len(emptyGcode) != 0 {
 		fail("cam: a refused operation changed the job")
 	}
-	fmt.Println("job: face, contour, pocket and drill by hand give two programs; every refusal in the kernel's words")
+	// A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+	// 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+	vbit, err := blacksmith.ToolVBit(4, 6, math.Pi/2, 10, 500, 100, 18000, blacksmith.DefaultRampAngle)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer vbit.Close()
+	rim, err := blacksmith.Circle(8)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer rim.Close()
+	chamfered, err := blacksmith.NewJob(stockE, 30, blacksmith.JobDefaultClearance, blacksmith.JobDefaultTolerance,
+		blacksmith.JobDefaultName, blacksmith.JobDefaultSpindleDwell, blacksmith.JobDefaultResolution)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer chamfered.Close()
+	if err := chamfered.Chamfer(vbit, rim, 10, 1, 0.5, "inside", 2, true, false); err != nil {
+		fail(err.Error())
+	}
+	chamferOps, err := chamfered.Operations()
+	if err != nil {
+		fail(err.Error())
+	}
+	if len(chamferOps) != 1 || chamferOps[0].Kind != "chamfer" || chamferOps[0].Params["bottom"] == nil || math.Abs(*chamferOps[0].Params["bottom"]-8.5) > 1e-12 {
+		fail(fmt.Sprintf("chamfer: the operations are %v", chamferOps))
+	}
+	chamferGcode, err := chamfered.Gcode()
+	if err != nil {
+		fail(err.Error())
+	}
+	if !strings.Contains(chamferGcode[0].Text, "\nX7.5 Y0\n") || !strings.Contains(chamferGcode[0].Text, "Z8.5") {
+		fail("chamfer: the program is " + chamferGcode[0].Text)
+	}
+	if err := chamfered.Chamfer(end, rim, 10, 1, 0, "inside", 1, true, false); err == nil || err.Error() != "chamfer: a chamfer needs a V-bit" {
+		fail(fmt.Sprintf("chamfer: an end mill was accepted or refused in other words: %v", err))
+	}
+	if err := chamfered.Chamfer(vbit, rim, 10, 1, 0, "on", 1, true, false); err == nil || err.Error() != "side must be 'outside' or 'inside'" {
+		fail(fmt.Sprintf("chamfer: side \"on\" was accepted or refused in other words: %v", err))
+	}
+	fmt.Println("job: face, contour, pocket and drill by hand give two programs; a chamfer runs at its depth; every refusal in the kernel's words")
+}
+
+// feedsAndSpeeds: speeds and feeds by rpm = Vc 1000 / (pi D) and F = rpm fz z, capped; a
+// pocket in aluminium and two drilled holes timed per operation, the drill's time by its
+// hand-counted moves.
+func feedsAndSpeeds() {
+	approx := func(got, want float64) bool { return math.Abs(got-want) <= 1e-6*math.Max(1, math.Abs(want)) }
+	limit := func(v float64) *float64 { return &v }
+	table := blacksmith.NewCuttingTable(true)
+	defer table.Close()
+	if rpm, err := table.RPM("aluminium", "carbide", 6, nil); err != nil || !approx(rpm, 300*1000/(math.Pi*6)) {
+		fail(fmt.Sprintf("cutting table: aluminium/carbide 6 mm spins at %v (%v)", rpm, err))
+	}
+	if feed, err := table.Feed("aluminium", "carbide", 6, 2, limit(12000), nil); err != nil || !approx(feed, 12000*0.05*2) {
+		fail(fmt.Sprintf("cutting table: the capped feed is %v (%v)", feed, err))
+	}
+	if feed, err := table.Feed("aluminium", "carbide", 6, 2, limit(12000), limit(900)); err != nil || !approx(feed, 900) {
+		fail(fmt.Sprintf("cutting table: the feed capped at 900 is %v (%v)", feed, err))
+	}
+	if _, err := table.RPM("aluminium", "cobalt", 6, nil); err == nil || !strings.Contains(err.Error(), `tool material must be "hss" or "carbide"`) {
+		fail(fmt.Sprintf("cutting table: cobalt was accepted or refused in other words: %v", err))
+	}
+	if _, err := table.RPM("unobtainium", "hss", 6, nil); err == nil || !strings.Contains(err.Error(), "no cutting data for unobtainium") {
+		fail(fmt.Sprintf("cutting table: unobtainium was accepted or refused in other words: %v", err))
+	}
+	empty := blacksmith.NewCuttingTable(false)
+	defer empty.Close()
+	if _, err := empty.RPM("aluminium", "hss", 6, nil); err == nil {
+		fail("cutting table: an empty table gave a speed")
+	}
+	if err := table.Set("aluminium", "hss", 90, 0.04); err != nil {
+		fail(err.Error())
+	}
+	rpm := 90 * 1000 / (math.Pi * 5)
+	if got, err := table.RPM("aluminium", "hss", 5, nil); err != nil || !approx(got, rpm) {
+		fail(fmt.Sprintf("cutting table: the set row spins at %v (%v)", got, err))
+	}
+
+	flat, err := blacksmith.ToolFlat(1, 6, 20, 1, 1, 1, blacksmith.DefaultRampAngle)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer flat.Close()
+	end, err := table.Tool(flat, "aluminium", "carbide", 2, limit(12000), nil)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer end.Close()
+	plainDrill, err := blacksmith.ToolDrill(2, 5, 30, 1, 1)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer plainDrill.Close()
+	drill, err := table.Tool(plainDrill, "aluminium", "hss", 2, nil, nil)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer drill.Close()
+	stock, err := blacksmith.StockBox([3]float64{-20, -15, 0}, [3]float64{20, 15, 20})
+	if err != nil {
+		fail(err.Error())
+	}
+	defer stock.Close()
+	job, err := blacksmith.NewJob(stock, 30, blacksmith.JobDefaultClearance, blacksmith.JobDefaultTolerance,
+		blacksmith.JobDefaultName, blacksmith.JobDefaultSpindleDwell, blacksmith.JobDefaultResolution)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer job.Close()
+	rect, err := blacksmith.Rect(20, 10)
+	if err != nil {
+		fail(err.Error())
+	}
+	defer rect.Close()
+	if err := job.Pocket(end, rect, 20, 15, 2.4, 2); err != nil {
+		fail(err.Error())
+	}
+	if err := job.Drill(drill, [][2]float64{{-15, -10}, {15, -10}}, 20, 8, nil); err != nil {
+		fail(err.Error())
+	}
+	t, err := job.MachiningTime(3000, nil, nil, 30, nil)
+	if err != nil {
+		fail(err.Error())
+	}
+	if len(t.Operations) != 2 || t.Operations[0].Kind != "pocket" || t.Operations[0].Tool != 1 ||
+		t.Operations[1].Kind != "drill" || t.Operations[1].Tool != 2 || t.ToolChanges != 1 {
+		fail(fmt.Sprintf("machining time: the operations are %v, %d tool change(s)", t.Operations, t.ToolChanges))
+	}
+	pocket, hole := t.Operations[0], t.Operations[1]
+	figure := func(o blacksmith.OperationTime, name string) float64 {
+		v, ok := o.Figure(name)
+		if !ok {
+			fail(fmt.Sprintf("machining time: %s has no figure %q", o.Kind, name))
+		}
+		return v
+	}
+	if !approx(figure(pocket, "rpm"), 12000) || !approx(figure(pocket, "feed"), 1200) {
+		fail(fmt.Sprintf("machining time: the pocket is %v", pocket))
+	}
+	feed := rpm * 0.04 * 2
+	if !approx(figure(hole, "feed"), feed) || !approx(figure(hole, "cutting_length"), 26) || !approx(figure(hole, "rapid_length"), 74) ||
+		!approx(figure(hole, "seconds"), 26/feed*60+74.0/3000*60+30+2) {
+		fail(fmt.Sprintf("machining time: the drill is %v", hole))
+	}
+	if !approx(t.Total, figure(pocket, "seconds")+figure(hole, "seconds")) {
+		fail(fmt.Sprintf("machining time: the total is %v", t.Total))
+	}
+	names := make([]string, 0, len(hole.Figures))
+	for _, f := range hole.Figures {
+		names = append(names, f.Name)
+	}
+	if strings.Join(names, " ") != "diameter rpm feed plunge cutting_length rapid_length cutting_seconds rapid_seconds change_seconds seconds" {
+		fail(fmt.Sprintf("machining time: the figures are %v", names))
+	}
+	lines := strings.Split(strings.TrimRight(t.String(), "\n"), "\n")
+	if !strings.HasSuffix(lines[len(lines)-1], "(1 tool change)") || !strings.Contains(t.Sheet, "pocket") {
+		fail("machining time: the sheet is " + t.Sheet)
+	}
+	slower, err := job.MachiningTime(3000, nil, nil, 30, limit(500))
+	if err != nil || slower.Total <= t.Total {
+		fail(fmt.Sprintf("machining time: with acceleration the total is %v (%v)", slower, err))
+	}
+	if _, err := job.MachiningTime(0, nil, nil, 0, nil); err == nil || !strings.Contains(err.Error(), "rapid rate must be positive") {
+		fail(fmt.Sprintf("machining time: rapid rate 0 was accepted or refused in other words: %v", err))
+	}
+	fmt.Println("cutting table: speeds and feeds by Vc and fz, capped; a pocket and two holes timed per operation by hand")
 }
 
 // edgeCurves: a cylinder's rims are circles of its radius about a cap centre in a unit
@@ -8499,7 +8667,15 @@ func measure() {
 		check(got == ref, fmt.Sprintf("accuracy %g gave %v, not the default's %v", a, got, ref))
 	}
 	for _, h := range ref.Half {
-		check(math.Abs(h-(1+3.125e-5*math.Sqrt(12))) < 1e-12, fmt.Sprintf("cylinder half %v", ref.Half))
+		// The exact half, grown by a billionth of the diagonal.
+		check(math.Abs(h-(1+1e-9*math.Sqrt(12))) < 1e-12, fmt.Sprintf("cylinder half %v", ref.Half))
+	}
+	for _, a := range []float64{1e-4, 1e-7} { // no accuracy loosens or tightens the extents
+		got, err := cyl.OrientedBox(a)
+		must(err)
+		for _, h := range got.Half {
+			check(math.Abs(h-(1+1e-9*math.Sqrt(12))) < 1e-12, fmt.Sprintf("accuracy %g: cylinder half %v", a, got.Half))
+		}
 	}
 	_, err = cyl.OrientedBox(math.NaN())
 	refused(err, "oriented_box: ", "is not an accuracy")
@@ -9409,6 +9585,23 @@ func nurbsCurves() {
 	oneSample := 1
 	_, err = a.Tween(b, 2, "sampling", &oneSample, true, 0)
 	refused(err, "nurbs_curve_tween: sampling needs at least")
+	twoSamples := 2
+	_, err = a.Tween(b, 2, "rigid", &twoSamples, true, 0)
+	refused(err, "nurbs_curve_tween: rigid needs at least 3 samples")
+	// The default ("" here) is rigid at 64 samples: an open pair of two degrees tweens, each
+	// starting where the starts blend.
+	open, err := a.Tween(quad, 3, "", nil, true, 0)
+	must(err)
+	check(len(open) == 3, fmt.Sprintf("%d default tweens of an open pair", len(open)))
+	alo, _ := domain(a)
+	qlo, _ := domain(quad)
+	a0, q0 := point(a, alo), point(quad, qlo)
+	for i, t := range open {
+		f := float64(i+1) / 4
+		tlo, _ := domain(t)
+		want := [3]float64{a0[0] + f*(q0[0]-a0[0]), a0[1] + f*(q0[1]-a0[1]), a0[2] + f*(q0[2]-a0[2])}
+		check(dist(point(t, tlo), want) < 1e-9, fmt.Sprintf("default tween %d starts off the blended starts", i))
+	}
 	small, big := circle(2, 0), circle(4, 6)
 	defer small.Close()
 	defer big.Close()
@@ -9424,6 +9617,27 @@ func nurbsCurves() {
 		for n := 0; n < 24; n++ {
 			p := point(t, tlo+(thi-tlo)*float64(n)/24)
 			check(math.Abs(math.Hypot(p[0], p[1])-(2+2*f)) < 1e-12 && math.Abs(p[2]-6*f) < 1e-12, fmt.Sprintf("circle tween %d at %d is %v", i, n, p))
+		}
+	}
+	// On a closed pair the default is rigid's at 64 samples, not matching's.
+	sixtyFour := 64
+	byDefault, err := small.Tween(big, 3, "", nil, true, 0)
+	must(err)
+	rigidRings, err := small.Tween(big, 3, "rigid", &sixtyFour, true, 0)
+	must(err)
+	for i, t := range byDefault {
+		tc, err := t.IsClosed()
+		must(err)
+		check(tc, fmt.Sprintf("default ring %d is open", i))
+		dc, err := t.ControlPoints()
+		must(err)
+		mc, err := rings[i].ControlPoints()
+		must(err)
+		check(len(dc) != len(mc), fmt.Sprintf("default ring %d is matching's", i))
+		tlo, thi := domain(t)
+		for n := 0; n < 24; n++ {
+			u := tlo + (thi-tlo)*float64(n)/24
+			check(dist(point(t, u), point(rigidRings[i], u)) < 1e-12, fmt.Sprintf("default ring %d is not rigid's at %d", i, n))
 		}
 	}
 
@@ -9978,6 +10192,63 @@ func nurbsCurves() {
 			check(math.Abs(p[2]-float64(i+1)) <= 1e-12, fmt.Sprintf("tween: surface %d at z %v", i, p[2]))
 			t.Close()
 		}
+		// The pinned case every wrapper repeats: a flat at z = 0, b a twisted net above it,
+		// bRaw that net with u and v swapped; corner = the point at (u end, v start).
+		{
+			b, err := blacksmith.NewNurbsSurface([][3]float64{{0, 0, 4}, {0, 1, 5}, {1, 0, 6}, {1, 1, 8}}, [2]int{2, 2}, 1, 1, nil, nil, nil)
+			must(err)
+			defer b.Close()
+			bRaw, err := blacksmith.NewNurbsSurface([][3]float64{{0, 0, 4}, {1, 0, 6}, {0, 1, 5}, {1, 1, 8}}, [2]int{2, 2}, 1, 1, nil, nil, nil)
+			must(err)
+			defer bRaw.Close()
+			corner := func(s *blacksmith.NurbsSurface) [3]float64 {
+				u, v, err := s.Domain()
+				must(err)
+				p, err := s.PointAt(u[1], v[0])
+				must(err)
+				return p
+			}
+			lined, orientation, err := bRaw.LinedUpWith(left, 0)
+			must(err)
+			check(orientation == 4 && dist(corner(lined), [3]float64{1, 0, 6}) <= 1e-9,
+				fmt.Sprintf("lined_up_with: orientation %d, corner %v", orientation, corner(lined)))
+			lined.Close()
+			same, orientation, err := b.LinedUpWith(left, 0)
+			must(err)
+			same.Close()
+			check(orientation == 0, fmt.Sprintf("lined_up_with: orientation %d as given", orientation))
+			four := 4
+			for _, m := range []struct {
+				method  string
+				samples *int
+			}{{"plain", nil}, {"matching", nil}, {"sampling", &four}, {"arc_length", &four}} {
+				for _, align := range []bool{true, false} {
+					ts, err := left.TweenWith(bRaw, 3, m.method, m.samples, align, 0)
+					must(err)
+					want := [3]float64{0.5, 0.5, 2.5}
+					if align {
+						want = [3]float64{1, 0, 3}
+					}
+					got := corner(ts[1])
+					check(len(ts) == 3 && dist(got, want) <= 1e-9, fmt.Sprintf("tween_with %s align %v: corner %v", m.method, align, got))
+					for _, t := range ts {
+						t.Close()
+					}
+				}
+			}
+			two := 2
+			_, err = left.TweenWith(b, 1, "sampling", &two, false, 0)
+			refused(err, "nurbs_surface_tween_with: ")
+			check(err != nil && strings.Contains(err.Error(), "at least 3 samples"), fmt.Sprintf("tween_with: two samples gave %v", err))
+			_, err = left.TweenWith(b, 0, "matching", nil, true, 0)
+			refused(err, "nurbs_surface_tween_with: ")
+			_, err = left.TweenWith(b, 1, "rigid", nil, false, 0)
+			refused(err, "nurbs_surface_tween_with: method must be one of plain, matching, sampling, arc_length, not 'rigid'")
+			_, err = left.TweenWith(b, 1, "sampling", nil, false, 0)
+			refused(err, "nurbs_surface_tween_with: sampling needs samples")
+			_, err = left.TweenWith(b, 1, "matching", &four, false, 0)
+			refused(err, "nurbs_surface_tween_with: samples is read only by sampling and arc_length")
+		}
 
 		far := patch(5, 6, 0)
 		defer far.Close()
@@ -10285,6 +10556,146 @@ func nurbsCurves() {
 			blacksmith.HoleSeriesOptions{})
 		refused(err, "hole_series: ")
 		check(strings.Contains(err.Error(), "enters 1 of the 2 bodies"), err.Error())
+
+		// Primitives rows: shaped coils, continuous domes, tapped series, slots and grooves.
+		{
+			sq, err := blacksmith.CoilSection(blacksmith.CoilSquare, 2, 30, blacksmith.CoilOn)
+			must(err)
+			defer sq.Close()
+			axis := [6]float64{0, 0, 0, 0, 0, 1}
+			plain, err := blacksmith.Coil(sq, axis, 4, 2)
+			must(err)
+			defer plain.Close()
+			nearRel(mass(plain), 240*math.Pi, 1e-4, "coil square section")
+			flatSpiral, err := blacksmith.CoilShaped(sq, axis, 0, 2, 0, 4)
+			must(err)
+			defer flatSpiral.Close()
+			nearRel(mass(flatSpiral), 304*math.Pi, 1e-4, "coil_shaped spiral")
+			wide, err := blacksmith.CoilShaped(sq, axis, 4, 2, math.Atan(0.25), 0)
+			must(err)
+			defer wide.Close()
+			nearRel(mass(wide), 256*math.Pi, 1e-4, "coil_shaped taper out")
+			narrow, err := blacksmith.CoilShaped(sq, axis, 4, 2, -math.Atan(0.25), 0)
+			must(err)
+			defer narrow.Close()
+			nearRel(mass(narrow), 224*math.Pi, 1e-4, "coil_shaped taper in")
+			_, err = blacksmith.CoilShaped(sq, axis, 4, 2, math.Pi/2, 0)
+			refused(err, "coil_shaped: the taper must be finite and inside")
+
+			block, err := blacksmith.Cuboid(20, 20, 10)
+			must(err)
+			defer block.Close()
+			cont, err := block.DomeWith(top(block), 3, blacksmith.DomeElliptical, false, true, 1e-3)
+			must(err)
+			defer cont.Close()
+			nearRel(mass(cont), 4800, 1e-6, "dome_with continuous")
+			side := -1
+			nf, err := puck.FaceCount()
+			must(err)
+			for f := 0; f < nf; f++ {
+				if k, err := puck.FaceKind(f); err == nil && k == "cylinder" {
+					side = f
+				}
+			}
+			check(side >= 0, "puck has no cylinder face")
+			barrel, err := puck.Dome(side, 1.5, blacksmith.DomeElliptical, false, 1e-3)
+			must(err)
+			defer barrel.Close()
+			nearRel(mass(barrel), 500*math.Pi+(math.Pi*5*1.5/4)*2*math.Pi*(10+4*1.5/(3*math.Pi)), 1e-6, "dome of a cylinder band")
+
+			// A tapped end through a series of three slabs.
+			t1, t2, t3 := slab(12.5), slab(7.5), slab(2.5)
+			defer t1.Close()
+			defer t2.Close()
+			defer t3.Close()
+			tapped, err := blacksmith.HoleSeries([]*blacksmith.Solid{t1, t2, t3}, [3]float64{0, 0, 15}, [3]float64{0, 0, -1}, 5.5, 5.5, 0,
+				blacksmith.HoleSeriesOptions{Thread: "M5", ThreadCosmetic: true})
+			must(err)
+			for _, b := range tapped.Bodies {
+				defer b.Close()
+			}
+			wantRoles := []blacksmith.SeriesRole{blacksmith.SeriesStart, blacksmith.SeriesMiddle, blacksmith.SeriesEnd}
+			check(fmt.Sprint(tapped.Roles) == fmt.Sprint(wantRoles), fmt.Sprintf("hole_series_threaded: roles %v", tapped.Roles))
+			nearRel(mass(tapped.Bodies[2]), 2000-math.Pi*2.1*2.1*5, 1e-6, "hole_series_threaded end")
+			check(len(tapped.ThreadDepths) == 3 && math.Abs(tapped.ThreadDepths[2]-5) < 1e-9 && math.IsNaN(tapped.ThreadDepths[0]),
+				fmt.Sprintf("hole_series_threaded: thread depths %v", tapped.ThreadDepths))
+
+			// The same through an assembly.
+			stack, err := blacksmith.NewAssembly("stack")
+			must(err)
+			defer stack.Close()
+			slabA, err := blacksmith.Cuboid(20, 20, 5)
+			must(err)
+			defer slabA.Close()
+			slabB, err := blacksmith.Cuboid(16, 16, 5)
+			must(err)
+			defer slabB.Close()
+			_, err = stack.PlaceSolid(slabA, blacksmith.Frame{0, 0, 10, 0, 1, 0, -1, 0, 0, 0, 0, 1}, "top")
+			must(err)
+			_, err = stack.PlaceSolid(slabB, blacksmith.FrameXY([3]float64{0, 0, 5}), "middle")
+			must(err)
+			_, err = stack.PlaceSolid(slabA, blacksmith.FrameXY([3]float64{}), "bottom")
+			must(err)
+			ar, err := stack.HoleSeries([3]float64{4, 0, 20}, [3]float64{0, 0, -1}, 3, 3, 2, blacksmith.HoleSeriesOptions{})
+			must(err)
+			check(fmt.Sprint(ar.Parts) == "[top middle bottom]", fmt.Sprintf("assembly hole_series: parts %v", ar.Parts))
+			wantRoles = []blacksmith.SeriesRole{blacksmith.SeriesStart, blacksmith.SeriesMiddle, blacksmith.SeriesEnd}
+			check(fmt.Sprint(ar.Roles) == fmt.Sprint(wantRoles), fmt.Sprintf("assembly hole_series: roles %v", ar.Roles))
+			check(len(ar.Entries) == 3 && math.Abs(ar.Entries[0]-7.5) < 1e-9 && math.Abs(ar.Entries[2]-17.5) < 1e-9,
+				fmt.Sprintf("assembly hole_series: entries %v", ar.Entries))
+			am, err := stack.MassProperties(1, nil, 0)
+			must(err)
+			check(len(am.Parts) == 3, fmt.Sprintf("assembly hole_series: %d parts weighed", len(am.Parts)))
+			nearRel(am.Parts[0].Volume, 2000-math.Pi*(1.5*1.5+1)*5, 1e-6, "assembly hole_series top")
+			nearRel(am.Parts[1].Volume, 1280-math.Pi*1.5*1.5*5, 1e-6, "assembly hole_series middle")
+			nearRel(am.Parts[2].Volume, 2000-math.Pi*(1.5*1.5+1)*5, 1e-6, "assembly hole_series bottom")
+
+			// Slots and grooves.
+			beam, err := blacksmith.Cuboid(80, 40, 20)
+			must(err)
+			defer beam.Close()
+			bt := top(beam)
+			slotted, err := beam.Slot(bt, [3]float64{0, 0, 10}, [3]float64{1, 0, 0}, 40, blacksmith.SlotRectangular, []float64{6, 4}, 1e-3)
+			must(err)
+			defer slotted.Close()
+			nearRel(mass(slotted), 64000-24*34-36*math.Pi, 1e-6, "slot rectangular")
+			left, right := -1, -1
+			lx, rx := math.Inf(1), math.Inf(-1)
+			nb, err := beam.FaceCount()
+			must(err)
+			for f := 0; f < nb; f++ {
+				p, err := beam.FaceInnerPoint(f)
+				must(err)
+				if p.Point[0] < lx {
+					left, lx = f, p.Point[0]
+				}
+				if p.Point[0] > rx {
+					right, rx = f, p.Point[0]
+				}
+			}
+			thru, err := beam.SlotThrough(bt, [3]float64{0, 5, 10}, [3]float64{1, 0, 0}, left, right, blacksmith.SlotT, []float64{4, 3, 10, 4}, 1e-3)
+			must(err)
+			defer thru.Close()
+			nearRel(mass(thru), 64000-52*80, 1e-6, "slot_through T")
+			shaft, err := blacksmith.Cylinder(20, 30)
+			must(err)
+			defer shaft.Close()
+			shaftSide := -1
+			ns, err := shaft.FaceCount()
+			must(err)
+			for f := 0; f < ns; f++ {
+				if k, err := shaft.FaceKind(f); err == nil && k == "cylinder" {
+					shaftSide = f
+				}
+			}
+			check(shaftSide >= 0, "shaft has no cylinder face")
+			grooved, err := shaft.Groove(shaftSide, [3]float64{0, 0, 15}, blacksmith.SlotRectangular, []float64{4, 2}, 1e-3)
+			must(err)
+			defer grooved.Close()
+			nearRel(mass(grooved), 12000*math.Pi-304*math.Pi, 1e-6, "groove rectangular")
+			_, err = beam.Slot(bt, [3]float64{0, 0, 10}, [3]float64{1, 0, 0}, 5, blacksmith.SlotRectangular, []float64{6, 4}, 1e-3)
+			refused(err, "slot: the length 5 is no longer than the width 6")
+		}
 
 		reach, err := blacksmith.Cuboid(10, 10, 10)
 		must(err)
@@ -11213,6 +11624,30 @@ func curveSheets() {
 			must(err)
 			moved := solid(part.MoveFaces(hole, shift, 0))
 			check(near(volume(moved), total, 1e-9), fmt.Sprintf("move_faces volume %g", volume(moved)))
+			grow, err := blacksmith.TransformScale([3]float64{-4, 5, 0}, 1.5)
+			must(err)
+			scaled := solid(part.ScaleFaces(hole, grow, 0))
+			check(near(volume(scaled), 4000-90*math.Pi, 1e-9), fmt.Sprintf("scale_faces volume %g", volume(scaled)))
+			top := -1
+			for f := 0; f < faces(slab); f++ {
+				ip, err := slab.FaceInnerPoint(f)
+				must(err)
+				if ip.Point[2] > 5-1e-9 {
+					top = f
+				}
+			}
+			check(top >= 0, "face_poles: no top face")
+			net := blacksmith.PoleGrid{DegreeU: 2, DegreeV: 2, SpansU: 1, SpansV: 1}
+			poles, err := slab.FacePoles(top, net)
+			must(err)
+			counts, err := poles.Counts()
+			must(err)
+			poles.Close()
+			check(counts == [2]int{3, 3}, fmt.Sprintf("face_poles counts %v", counts))
+			domed := solid(slab.MoveFacePoles(top, net, []blacksmith.PoleMove{{U: 1, V: 1, Offset: [3]float64{0, 0, 6}}}, false, false, 0))
+			check(near(volume(domed), 4000+400*6.0/9, 1e-9), fmt.Sprintf("move_face_poles volume %g", volume(domed)))
+			_, err = slab.MoveFacePoles(top, net, []blacksmith.PoleMove{{U: 0, V: 1, Offset: [3]float64{0, 0, 6}}}, false, false, 0)
+			refused(err, "move_face_poles: pole (0, 1) is held")
 			wide := solid(part.ResizeFaces(hole, 3, 0))
 			check(near(volume(wide), 4000-90*math.Pi, 1e-9), fmt.Sprintf("resize_faces volume %g", volume(wide)))
 			grown := solid(part.OffsetFaces(hole, 0.5, 0))
@@ -11232,6 +11667,64 @@ func curveSheets() {
 			must(err)
 			three := solid(part.PatternFaces(hole, []blacksmith.Transform{t1, t2}, 0))
 			check(near(volume(three), 4000-120*math.Pi, 1e-9), fmt.Sprintf("pattern_faces volume %g", volume(three)))
+		}
+
+		// faces related and dimensions that drive faces: the block with boss A (x 0..4, y -6..0,
+		// z 5..8) and boss B (x 0..6, y 3..7, z 5..10).
+		{
+			bossA := solid(solid(blacksmith.Cuboid(4, 6, 3)).Translate(2, -3, 6.5))
+			bossB := solid(solid(blacksmith.Cuboid(6, 4, 5)).Translate(3, 5, 7.5))
+			part := solid(solid(solid(blacksmith.Cuboid(20, 20, 10)).Join(bossA, 0)).Join(bossB, 0))
+			at := func(test func(p [3]float64) bool) int {
+				found := []int{}
+				for f := 0; f < faces(part); f++ {
+					k, err := part.FaceKind(f)
+					must(err)
+					ip, err := part.FaceInnerPoint(f)
+					must(err)
+					if k == "plane" && test(ip.Point) {
+						found = append(found, f)
+					}
+				}
+				check(len(found) == 1, fmt.Sprintf("relate: faces found %v", found))
+				return found[0]
+			}
+			v0 := 4000.0 + 72 + 120
+			aRight := at(func(p [3]float64) bool { return math.Abs(p[0]-4) < 1e-6 && p[1] < 0 })
+			bRight := at(func(p [3]float64) bool { return math.Abs(p[0]-6) < 1e-6 && p[1] > 0 })
+			aLeft := at(func(p [3]float64) bool { return math.Abs(p[0]) < 1e-6 && p[1] < 0 && p[2] > 5 })
+			aTop := at(func(p [3]float64) bool { return math.Abs(p[2]-8) < 1e-6 })
+			bTop := at(func(p [3]float64) bool { return math.Abs(p[2]-10) < 1e-6 })
+			top := at(func(p [3]float64) bool { return math.Abs(p[2]-5) < 1e-6 })
+			nan := math.NaN()
+			v := volume(solid(part.RelateFaces([]int{aRight}, bRight, blacksmith.RelationCoplanar, nan, nil, 0)))
+			check(near(v, v0+36, 1e-9), fmt.Sprintf("relate_faces coplanar side volume %g", v))
+			v = volume(solid(part.RelateFaces([]int{aTop}, bTop, blacksmith.RelationCoplanar, nan, nil, 0)))
+			check(near(v, v0+48, 1e-9), fmt.Sprintf("relate_faces coplanar top volume %g", v))
+			v = volume(solid(part.RelateFaces([]int{aTop}, top, blacksmith.RelationParallel, 7, nil, 0)))
+			check(near(v, v0+96, 1e-9), fmt.Sprintf("relate_faces parallel volume %g", v))
+			mid := blacksmith.Frame{5.5, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0}
+			v = volume(solid(part.RelateFaces([]int{aRight}, bRight, blacksmith.RelationSymmetric, nan, &mid, 0)))
+			check(near(v, v0+18, 1e-9), fmt.Sprintf("relate_faces symmetric volume %g", v))
+			_, err := part.RelateFaces([]int{aTop}, bTop, blacksmith.RelationCoplanar, 1, nil, 0)
+			refused(err, "relate_faces: only parallel takes a distance")
+			d, err := part.FaceDimension(blacksmith.DimensionLinear, aTop, top)
+			must(err)
+			check(math.Abs(d-3) <= 1e-12*3, fmt.Sprintf("face_dimension linear %g", d))
+			d, err = part.FaceDimension(blacksmith.DimensionAngular, aTop, aRight)
+			must(err)
+			check(math.Abs(d-math.Pi/2) <= 1e-12*math.Pi, fmt.Sprintf("face_dimension angular %g", d))
+			_, err = part.FaceDimension(blacksmith.DimensionRadial, aTop, -1)
+			refused(err, "face_dimension: ")
+			v = volume(solid(part.DriveDimension(blacksmith.DimensionLinear, []int{aTop}, []int{top}, 7, blacksmith.DimensionSideFirst, 0)))
+			check(near(v, v0+96, 1e-9), fmt.Sprintf("drive_dimension linear volume %g", v))
+			v = volume(solid(part.DriveDimension(blacksmith.DimensionLinear, []int{aRight}, []int{aLeft}, 6, blacksmith.DimensionSideBoth, 0)))
+			check(near(v, v0+36, 1e-9), fmt.Sprintf("drive_dimension both volume %g", v))
+			v = volume(solid(part.DriveDimension(blacksmith.DimensionAngular, []int{aTop}, []int{aRight}, math.Pi/2+0.2, blacksmith.DimensionSideFirst, 0)))
+			check(near(v, v0-48*math.Tan(0.2), 1e-9), fmt.Sprintf("drive_dimension angular volume %g", v))
+			_, err = part.DriveDimension(blacksmith.DimensionLinear, []int{aTop}, []int{aRight}, 2, blacksmith.DimensionSideFirst, 0)
+			refused(err, "drive_dimension: ")
+			check(err != nil && strings.Contains(err.Error(), "not parallel"), fmt.Sprintf("drive_dimension refusal %v", err))
 		}
 
 		row, err := blacksmith.PatternRectangular([3]float64{1, 0, 0}, 3, 10, nil, 1, 0, false, nil)
@@ -11894,6 +12387,41 @@ func curveSheets() {
 	_, err = cbox.FilletShaped([]int{cedge.Index}, 4, blacksmith.FilletConic, 1.5, 1e-6)
 	refused(err, "fillet: ")
 	check(strings.Contains(err.Error(), "rho"), err.Error())
+	// Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+	cboxEdgeIds := []int{}
+	for i := range cedges {
+		cboxEdgeIds = append(cboxEdgeIds, cedges[i].Index)
+	}
+	setbackFaces, err := solid(cbox.FilletSetback(cboxEdgeIds, 2, 5, 1e-6)).FaceCount()
+	must(err)
+	check(setbackFaces == 66, fmt.Sprintf("fillet_setback: %d faces, want 66", setbackFaces))
+	partialFaces, err := solid(cbox.FilletPartial([]int{cedge.Index}, 2, 5, 8, 1e-6)).FaceCount()
+	must(err)
+	check(partialFaces == 9, fmt.Sprintf("fillet_partial: %d faces, want 9", partialFaces))
+	// An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+	ellipse := cvol(solid(cbox.FilletElliptical([]int{cedge.Index}, cedge.Faces[0], 6, 2, 1e-6)))
+	check(math.Abs(ellipse-wantA) <= 1e-6*wantA, fmt.Sprintf("fillet_elliptical: volume %v, want %v", ellipse, wantA))
+	wantL := 24000 - cl.Length*quarter*28/3
+	lawx := cvol(solid(cbox.FilletLawExpr([]int{cedge.Index}, "=2 + 2 * s", 1e-6)))
+	// The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+	check(math.Abs(lawx-wantL) <= 1e-5*wantL, fmt.Sprintf("fillet_law_expr: volume %v, want %v", lawx, wantL))
+	_, err = cbox.FilletLawExpr([]int{cedge.Index}, "=2 - 4 * s", 1e-6)
+	refused(err, "fillet: ")
+	check(strings.Contains(err.Error(), "a radius must be positive"), err.Error())
+	// A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+	runVol := cvol(solid(cbox.FilletRunOut([]int{cedge.Index}, 2, 2, 3, 4, 1e-4)))
+	wantRun := 24000 - quarter*4*(cl.Length-13+8*13.0/35)
+	check(math.Abs(runVol-wantRun) <= 1e-6*wantRun, fmt.Sprintf("fillet_run_out: volume %v, want %v", runVol, wantRun))
+	// Chamfers: varying 2 to 6 (its law twin), offset 2 on a box (the chamfer), a corner cut 2, 3, 4, a face pair 6 and 2.
+	vary := cvol(solid(cbox.ChamferVarying([]int{cedge.Index}, 2, 6, 1e-6)))
+	vlaw := cvol(solid(cbox.ChamferLaw([]int{cedge.Index}, []blacksmith.ChamferStation{{0, 2}, {1, 6}}, 1e-6)))
+	check(math.Abs(24000-vary-cl.Length*52/6) <= 1e-4*cl.Length*52/6 && math.Abs(vlaw-vary) <= 1e-6*vary, fmt.Sprintf("chamfer_varying/law: volumes %v, %v", vary, vlaw))
+	voff, vch := cvol(solid(cbox.ChamferOffset(cboxEdgeIds, 2, 1e-6))), cvol(solid(cbox.Chamfer(cboxEdgeIds, 2, 1e-6)))
+	check(math.Abs(voff-vch) <= 1e-9, fmt.Sprintf("chamfer_offset: volume %v, want %v", voff, vch))
+	corner, err := cbox.FindVertex([3]float64{20, 15, 10}, 1e-3)
+	must(err)
+	vcorner, vfaces := cvol(solid(cbox.ChamferVertex(corner, []float64{2, 3, 4}, 1e-6))), cvol(solid(cbox.ChamferFaces(cedge.Faces[0], cedge.Faces[1], 6, 2, 1e-6)))
+	check(math.Abs(24000-vcorner-4) <= 1e-7 && math.Abs(24000-vfaces-6*cl.Length) <= 1e-6*6*cl.Length, fmt.Sprintf("chamfer_vertex/faces: volumes %v, %v", vcorner, vfaces))
 	// A box's top full-rounded between its long sides (a half cylinder of radius 3), and a plate
 	// and boss's ridges rounded by rule: material away.
 	rib := solid(blacksmith.Cuboid(40, 6, 12))

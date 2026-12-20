@@ -2,7 +2,7 @@
 
 Wrappers, headers and samples for [cadaclysm](https://cadaclysm.blitter.studio),
 the CAD import and modelling library: STEP, IGES, IFC, Rhino 3dm, ACIS SAT,
-OCCT .brep and OpenSCAD in; meshes, LODs and exact B-rep out; an exact
+Parasolid, OCCT .brep and OpenSCAD in; meshes, LODs and exact B-rep out; an exact
 modelling kernel beside it, all in one library (`cadaclysm`).
 
 Everything in this repository is Apache-2.0. The libraries themselves are

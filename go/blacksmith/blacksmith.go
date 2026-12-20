@@ -43,6 +43,17 @@
 // The one exception is Document.EvaluateWith, whose callback names the node being built:
 // its whole point is the report.
 //
+// # Cancellation
+//
+// Every heavy call -- each one whose C entry point takes a progress callback (the booleans,
+// splits, fillet, shell, thicken, push-pull, draft, merge, intersect, check, closest, hits, the
+// FEM mesh), plus Mesh, Mass and Document.Evaluate/EvaluateWith -- has a Ctx twin taking a
+// [context.Context] first (JoinCtx, FilletCtx, EvaluateCtx, ...). When ctx is cancelled or its
+// deadline passes, a library cancel token armed around that one call is triggered
+// ([context.AfterFunc]): the call stops at its next checkpoint and returns ctx.Err()
+// ([context.Canceled] or [context.DeadlineExceeded]), its inputs unchanged. The call runs on
+// the calling goroutine, locked to its OS thread for the length of the call.
+//
 // Python raises at every step of a chain; Go returns an error as the last value wherever
 // Python raises, except inside the two fluent builders — [Path] and [SweepPath] — which
 // remember the first failure and report it from the call that ends the chain (End,
@@ -154,6 +165,7 @@ extern void goDocumentProgress(char *node, char *phase, size_t done, size_t tota
 import "C"
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -294,6 +306,23 @@ func RGB(colour string) ([3]float64, error) {
 // reporting.
 func Version() string { return C.GoString(C.cadaclysm_blacksmith_version()) }
 
+// SetThreadCount sets how many threads the kernel may work on, for the whole process: 0 for
+// every core the machine offers (the default), 1 to keep every call on the calling thread, n for
+// at most n at once. Safe at any time from any goroutine: a call already running keeps the count
+// it started with, and the answers are the same on any count. A negative count is refused with a
+// *BuildError, the count unchanged.
+func SetThreadCount(count int) error {
+	if count < 0 || uint64(count) > math.MaxUint32 {
+		return &BuildError{Message: fmt.Sprintf("set_thread_count: %d is not a thread count (0 or more)", count)}
+	}
+	C.cadaclysm_blacksmith_set_thread_count(C.uint32_t(count))
+	return nil
+}
+
+// ThreadCount is how many threads the kernel may work on now: the count SetThreadCount set, or
+// every core the machine offers where it set none.
+func ThreadCount() int { return int(C.cadaclysm_blacksmith_thread_count()) }
+
 // BuildDate is when the loaded library was built, YYYY-MM-DD; a paid license covers
 // every build dated on or before its expiry.
 func BuildDate() string { return C.GoString(C.cadaclysm_blacksmith_build_date()) }
@@ -320,7 +349,7 @@ func License(textOrPath string) error {
 // on: "boolean.mesh_budget", "boolean.finest_tolerance", "profile_boolean.point_budget",
 // "measure.default_accuracy", "step.validation_properties",
 // "step.validation_accuracy", "tolerance.relative", "tolerance.angular",
-// "intersect.free_form_exact", "boolean.free_form_exact" or "boolean.fuzzy_value". Returns the library's reason -- and changes nothing --
+// "intersect.free_form_exact", "boolean.free_form_exact", "boolean.fuzzy_value" or "document.nested_budget". Returns the library's reason -- and changes nothing --
 // for a name that is not an option or a value it does not take. The step pair stamps a
 // written STEP part file with each body's measured area, volume and centroid, there for
 // the kernel that reads the file to check the transfer against; off by default, since it
@@ -336,6 +365,10 @@ func License(textOrPath string) error {
 // "boolean.fuzzy_value" (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
 // section work at the larger of their tolerance and it, so faces, edges and vertices
 // within it of one another are taken as one.
+// "document.nested_budget" (a whole number of evaluations, default 100000, or infinity for no limit)
+// caps the nested evaluations one evaluation of a blacksmith document runs: component
+// instances, derives and jig instances at any depth. Past it the instance that would run
+// one more fails in words, naming the instances it sits in, and the document stays open.
 func SetOption(name string, value float64) error {
 	defer pin()()
 	c := C.CString(name)
@@ -7657,6 +7690,62 @@ func Coil(profile *Profile, axis [6]float64, pitch, turns float64) (*Solid, erro
 	return out, err
 }
 
+// CoilKind is a coil section's shape (Fusion's coil section), the C ABI's CADACLYSM_BLACKSMITH_COIL_*
+// kind codes (Python's "circle", "square", "triangle_out", "triangle_in").
+type CoilKind uint32
+
+const (
+	// CoilCircle is a circle, size its diameter.
+	CoilCircle CoilKind = iota
+	// CoilSquare is a square, size its side.
+	CoilSquare
+	// CoilTriangleOut is an equilateral triangle of side size, its point out from the axis.
+	CoilTriangleOut
+	// CoilTriangleIn is an equilateral triangle of side size, its point toward the axis.
+	CoilTriangleIn
+)
+
+// CoilPlacement is where a coil section lies against the coil's diameter, the C ABI's
+// CADACLYSM_BLACKSMITH_COIL_INSIDE / _ON / _OUTSIDE (Python's "inside", "on", "outside").
+type CoilPlacement uint32
+
+const (
+	// CoilInside puts the section inside the diameter.
+	CoilInside CoilPlacement = iota
+	// CoilOn centres the section on the diameter: Python's default.
+	CoilOn
+	// CoilOutside puts the section outside the diameter.
+	CoilOutside
+)
+
+// CoilSection is Fusion's coil section, drawn as Coil reads a profile (x the distance from the
+// axis, y along it, centred on y 0) -- Python's Profile.coil_section: kind of size, placed
+// placement the coil's diameter. A *BuildError for a size or diameter not positive and finite,
+// another kind or placement, or a section that would reach the axis.
+func CoilSection(kind CoilKind, size, diameter float64, placement CoilPlacement) (*Profile, error) {
+	defer pin()()
+	return newProfile(C.cadaclysm_blacksmith_profile_coil_section(C.uint32_t(kind), C.double(size), C.double(diameter),
+		C.uint32_t(placement)), "profile_coil_section")
+}
+
+// CoilShaped is Coil tapered and spiralled (Fusion's taper angle and spiral coil) -- Python's
+// Solid.coil with taper or spiral: every turn the profile also moves out from the axis by
+// pitch * tan(taper) plus spiral (negative: in). taper is in radians, inside +-pi/2; a pitch of
+// 0 with a spiral step is a flat spiral. A *BuildError for Coil's refusals, a taper or step not
+// finite, or a taper not inside +-pi/2 ("coil_shaped: ...").
+func CoilShaped(profile *Profile, axis [6]float64, pitch, turns, taper, spiral float64) (*Solid, error) {
+	defer pin()()
+	h, err := profile.h()
+	if err != nil {
+		return nil, err
+	}
+	a := axis
+	out, err := newSolid(C.cadaclysm_blacksmith_coil_shaped(h, doubles(&a[0]), C.double(pitch), C.double(turns),
+		C.double(taper), C.double(spiral)), "coil_shaped")
+	runtime.KeepAlive(profile)
+	return out, err
+}
+
 // RevolveInPlane is profile, drawn on frame, swung angle radians about the axis through
 // the sketch points a and b (on the frame) — the profile and its axis drawn together,
 // where Revolve reads the profile as (radius, height). The profile may lie on either side
@@ -9204,6 +9293,103 @@ func (s *Solid) Check(other *Solid, operation string, tolerance float64) ([]Find
 		out = append(out, f)
 	}
 	return out, nil
+}
+
+// Diagnostic is one structured diagnostic entry, the reader's own type: Level ("info",
+// "warning" or "error"), Code, Message, and the Faces, Edges and document Nodes it is about.
+type Diagnostic = cadaclysm.Diagnostic
+
+// Diagnostics is structured diagnostics -- Solid.CheckDiagnostics, Document.Diagnostics:
+// Entries in their source's order, and JSON, the library's own text for them,
+// [{"level", "code", "message", "faces", "edges", "nodes"}], which cadaclysm.ParseDiagnostics
+// reads back to the same entries.
+type Diagnostics struct {
+	Entries []Diagnostic
+	JSON    string
+}
+
+// diagnosticsOf reads a diagnostics handle out entry by entry, with its JSON, then frees it;
+// a nil one is the refusal named what. Call under pin, from the function that made it.
+func diagnosticsOf(d *C.CadaclysmBlacksmithDiagnostics, what string) (*Diagnostics, error) {
+	if d == nil {
+		return nil, failure(what)
+	}
+	defer C.cadaclysm_blacksmith_diagnostics_free(d)
+	borrowed := func(raw *C.char, call string) (string, error) {
+		if raw == nil {
+			return "", failure(call)
+		}
+		return C.GoString(raw), nil
+	}
+	n := uint32(C.cadaclysm_blacksmith_diagnostics_count(d))
+	out := &Diagnostics{Entries: make([]Diagnostic, 0, n)}
+	for i := uint32(0); i < n; i++ {
+		ci := C.uint32_t(i)
+		var e Diagnostic
+		var err error
+		if e.Level, err = borrowed(C.cadaclysm_blacksmith_diagnostics_level(d, ci), "diagnostics_level"); err != nil {
+			return nil, err
+		}
+		if e.Code, err = borrowed(C.cadaclysm_blacksmith_diagnostics_code(d, ci), "diagnostics_code"); err != nil {
+			return nil, err
+		}
+		if e.Message, err = borrowed(C.cadaclysm_blacksmith_diagnostics_message(d, ci), "diagnostics_message"); err != nil {
+			return nil, err
+		}
+		e.Faces = make([]uint32, uint32(C.cadaclysm_blacksmith_diagnostics_faces(d, ci, nil)))
+		if len(e.Faces) > 0 {
+			C.cadaclysm_blacksmith_diagnostics_faces(d, ci, (*C.uint32_t)(unsafe.Pointer(&e.Faces[0])))
+		}
+		e.Edges = make([]uint32, uint32(C.cadaclysm_blacksmith_diagnostics_edges(d, ci, nil)))
+		if len(e.Edges) > 0 {
+			C.cadaclysm_blacksmith_diagnostics_edges(d, ci, (*C.uint32_t)(unsafe.Pointer(&e.Edges[0])))
+		}
+		e.Nodes = make([]string, uint32(C.cadaclysm_blacksmith_diagnostics_node_count(d, ci)))
+		for k := range e.Nodes {
+			if e.Nodes[k], err = borrowed(C.cadaclysm_blacksmith_diagnostics_node(d, ci, C.uint32_t(k)), "diagnostics_node"); err != nil {
+				return nil, err
+			}
+		}
+		out.Entries = append(out.Entries, e)
+	}
+	text, err := ownedText(C.cadaclysm_blacksmith_diagnostics_json(d), "diagnostics_json")
+	if err != nil {
+		return nil, err
+	}
+	out.JSON = text
+	return out, nil
+}
+
+// CheckDiagnostics is Check as Diagnostics: one entry per finding, in order, its Code the
+// finding's kind. "no_faces", "open", "region_wall", "non_manifold", "face_kind",
+// "self_intersection", "self_overlap" and "unmeshable" are errors, the rest warnings; Faces
+// and Edges are the faces and edges the finding names (a pair's finding: the first solid's,
+// the second's in the message). Same arguments and refusals as Check.
+func (s *Solid) CheckDiagnostics(other *Solid, operation string, tolerance float64) (*Diagnostics, error) {
+	defer pin()()
+	a, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	var b *C.CadaclysmBlacksmithSolid
+	if other != nil {
+		if b, err = other.h(); err != nil {
+			return nil, err
+		}
+	}
+	defer runtime.KeepAlive(s)
+	defer runtime.KeepAlive(other)
+	var cop *C.char
+	if operation != "" {
+		cop = C.CString(operation)
+		defer C.free(unsafe.Pointer(cop))
+	}
+	found := C.cadaclysm_blacksmith_check(a, b, cop, C.double(tolerance), nil, nil)
+	if found == nil {
+		return nil, failure("check")
+	}
+	defer C.cadaclysm_blacksmith_check_free(found)
+	return diagnosticsOf(C.cadaclysm_blacksmith_check_diagnostics(found), "check_diagnostics")
 }
 
 // intersectionOf reads an intersection handle out into an Intersection, copied; the caller
@@ -11311,6 +11497,34 @@ func (s *Solid) FaceID(face int) (uint64, bool, error) {
 	})
 }
 
+// Checksum is this solid's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its
+// geometry and topology, the same on every platform, in the web build and at any thread
+// count; equal for a copy, changed by any edit. A name, colours, ids, attributes, part
+// properties and declared tolerances are not geometry and leave it alone. Format it as
+// fmt.Sprintf("%016x", c) to compare across languages.
+func (s *Solid) Checksum() (uint64, error) {
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	c := uint64(C.cadaclysm_blacksmith_solid_checksum(h))
+	runtime.KeepAlive(s)
+	return c, nil
+}
+
+// MemoryEstimate is about how many bytes this solid holds (Rhino's MemoryEstimate): the solid,
+// its whole brep -- counted in full even where a copy shares it -- its name and ids, and its
+// cached mesh and edge table once a query has filled them.
+func (s *Solid) MemoryEstimate() (uint64, error) {
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	n := uint64(C.cadaclysm_blacksmith_solid_memory_estimate(h))
+	runtime.KeepAlive(s)
+	return n, nil
+}
+
 // FaceWithID is the face whose id is id, -1 where no face has it (an untracked solid, an
 // id 0, a face a verb deleted) -- FindFace's shape.
 func (s *Solid) FaceWithID(id uint64) (int, error) {
@@ -12410,8 +12624,8 @@ func (s *Solid) Mass(accuracy float64) (Mass, error) {
 // box in general: where two moments are equal (a cube, a cylinder about its axis) any axes in
 // that plane are as principal as the others, so which come back is a free choice. Centre, the
 // three Axes (row i is axis i, unit and mutually orthogonal) and Half, the half extent along
-// each, grown by diag*max(accuracy, tau/16) -- about 3.1e-5 of the diagonal on a body that
-// settles at once. Python's OrientedBox.
+// each: the body's exact extent, grown by a billionth of the box's diagonal. Python's
+// OrientedBox.
 type OrientedBox struct {
 	Centre [3]float64
 	Axes   [3][3]float64
@@ -13035,6 +13249,11 @@ type NurbsCurve struct {
 	FitError *float64
 	// Samples is how many samples NurbsCurveFromEquation took; nil on any other curve.
 	Samples *uint32
+	// Joint is how an extension (ExtendKind, ExtendTo, ExtendOnFace) meets the curve it
+	// carried on; nil on any other curve.
+	Joint *CurveJoint
+	// Reached is what ExtendTo met; nil on any other curve.
+	Reached *CurveReach
 }
 
 func newNurbsCurve(handle *C.CadaclysmBlacksmithNurbsCurve, what string, fitError *float64) (*NurbsCurve, error) {
@@ -13200,6 +13419,11 @@ func equationClosed(closed *bool) C.int32_t {
 // an unknown name, one that fails or is not finite at some t ("y at t = 0.5: sqrt of a
 // negative number"), a coordinate that is not a length, and a tolerance not reached within
 // maxPoints.
+//
+// The default fit targets position, not its derivatives: on a helix (cos t, sin t, 0.2 t over
+// two turns) it lies 6e-5 off but its curvature is 2.3% off and its torsion 4%. For curvature
+// or torsion work ask for degree 5 and tolerance 1e-6: 0.02% and 0.14% off, 37 control points
+// against 31 and about twice the time.
 func NurbsCurveFromEquation(x, y, z string, t [2]float64, paramsJSON string, tolerance float64, degree int,
 	closed *bool, maxPoints int, frame *Frame, variable string) (*NurbsCurve, error) {
 	defer pin()()
@@ -13368,22 +13592,25 @@ var tweenMethods = [...]string{"plain", "matching", "sampling", "corresponded", 
 
 // Tween is count curves blending evenly from this curve to other (Rhino's CreateTweenCurves
 // family), tween i at the fraction (i + 1) / (count + 1). method is a string, as Python's
-// (Python's default is "matching"):
+// (Python's default is "rigid"; "" here means the same):
 //
 //   - "plain": control point by control point; the curves must already share one structure
 //     (degree, control-point count, knots), as Rhino's CreateTweenCurves needs.
 //   - "matching": the curves made compatible exactly (degree elevation, knot merging), then
 //     blended in homogeneous coordinates -- rational curves stay rational.
-//   - "sampling": both divided by arc length into *samples pieces (required here and by the
-//     two below, refused for the other methods), and a cubic interpolated through the blended
-//     samples.
+//   - "sampling": both divided by arc length into *samples pieces (required here and by
+//     corresponded, optional for rigid, refused for the other methods), and a cubic
+//     interpolated through the blended samples.
 //   - "corresponded": other's start and direction searched first (64 starts on a closed curve,
 //     each both ways round; an open one both ways) for the blend that bends least, then
 //     blended as sampling.
-//   - "rigid": the same search, then each piece between the samples turned and scaled, so the
-//     tweens keep their length. Both avoid the pinch a mismatched start or direction causes;
-//     flat curves that wind differently (a circle into a figure-eight) still pass through a
-//     cusp.
+//   - "rigid" (the default): the same search, then each piece between the samples turned and
+//     scaled, so the tweens keep their length. Both avoid the pinch a mismatched start or
+//     direction causes (matching pinches a circle into a trefoil); flat curves that wind
+//     differently (a circle into a figure-eight) still pass through a cusp. samples nil: 64,
+//     and where rigid cannot make the tweens (curves of no length) matching's instead, so the
+//     default tweens every pair matching does. Ask for "matching" where the exact structure
+//     matters more than the shape.
 //
 // align (Python's default true) turns other, and moves a closed curve's seam, to line it up
 // with this one first (Rhino's calls leave that to the caller); corresponded and rigid
@@ -13393,6 +13620,9 @@ var tweenMethods = [...]string{"plain", "matching", "sampling", "corresponded", 
 // and samples checks (Python's ValueError).
 func (c *NurbsCurve) Tween(other *NurbsCurve, count int, method string, samples *int, align bool, tolerance float64) ([]*NurbsCurve, error) {
 	defer pin()()
+	if method == "" {
+		method = "rigid"
+	}
 	which := -1
 	for i, m := range tweenMethods {
 		if m == method {
@@ -13404,7 +13634,7 @@ func (c *NurbsCurve) Tween(other *NurbsCurve, count int, method string, samples 
 			strings.Join(tweenMethods[:], ", "), method)}
 	}
 	if which >= 2 {
-		if samples == nil {
+		if samples == nil && which != 4 {
 			return nil, &BuildError{Message: fmt.Sprintf("nurbs_curve_tween: %s needs samples", method)}
 		}
 	} else if samples != nil {
@@ -13827,6 +14057,339 @@ func (c *NurbsCurve) Extend(length float64, atStart bool) (*NurbsCurve, error) {
 	return newNurbsCurve(raw, "nurbs_curve_extended", nil)
 }
 
+// CurveJoint is how a curve meets what an extension added to it: the parameter At of the
+// joint, the Gap between the two sides, the Angle between their tangents (radians), the size
+// of the jump of the curvature vector (Curvature) and the continuity reached (Level: 0, 1 for
+// G1, 2 for G2). Python's CurveJoint.
+type CurveJoint struct {
+	At        float64
+	Gap       float64
+	Angle     float64
+	Curvature float64
+	Level     int
+}
+
+func curveJointOf(v *[5]C.double) *CurveJoint {
+	return &CurveJoint{At: float64(v[0]), Gap: float64(v[1]), Angle: float64(v[2]), Curvature: float64(v[3]), Level: int(v[4])}
+}
+
+// CurveReach is what NurbsCurve.ExtendTo met: Kind "curve", "surface" or "solid", its Index in
+// that list of the CurveTargets, the Point, the result's parameter At there (its new end) and
+// the Length added. Python's CurveReach.
+type CurveReach struct {
+	Kind   string
+	Index  int
+	Point  [3]float64
+	At     float64
+	Length float64
+}
+
+func curveReachOf(v *[7]C.double) *CurveReach {
+	kinds := []string{"curve", "surface", "solid"}
+	kind := ""
+	if k := int(v[0]); k >= 0 && k < len(kinds) {
+		kind = kinds[k]
+	}
+	return &CurveReach{Kind: kind, Index: int(v[1]), Point: [3]float64{float64(v[2]), float64(v[3]), float64(v[4])},
+		At: float64(v[5]), Length: float64(v[6])}
+}
+
+// CurveTargets are the objects ExtendTo runs a curve on to and TrimBy cuts it with: Curves,
+// the untrimmed Surfaces, and Solids -- every face of each where Faces is nil, else Faces holds
+// one face per solid (negative: every face of that one). Python's curves, surfaces and solids
+// (a solid, or a (solid, face) pair).
+type CurveTargets struct {
+	Curves   []*NurbsCurve
+	Surfaces []*NurbsSurface
+	Solids   []*Solid
+	Faces    []int
+}
+
+// cutters is t as the C ABI takes it: the handle lists (nil when empty) and the face per
+// solid (nil for every face), or a *BuildError for a Faces list of the wrong length. The
+// caller keeps t alive across the call.
+type cutters struct {
+	curves   **C.CadaclysmBlacksmithNurbsCurve
+	nc       C.size_t
+	surfaces **C.CadaclysmBlacksmithNurbsSurface
+	ns       C.size_t
+	solids   **C.CadaclysmBlacksmithSolid
+	faces    *C.int32_t
+	nsolids  C.size_t
+}
+
+func (t CurveTargets) cutters(what string) (cutters, error) {
+	var k cutters
+	if len(t.Curves) > 0 {
+		hs := make([]*C.CadaclysmBlacksmithNurbsCurve, len(t.Curves))
+		for i, c := range t.Curves {
+			h, err := c.h()
+			if err != nil {
+				return k, err
+			}
+			hs[i] = h
+		}
+		k.curves, k.nc = &hs[0], C.size_t(len(hs))
+	}
+	if len(t.Surfaces) > 0 {
+		hs := make([]*C.CadaclysmBlacksmithNurbsSurface, len(t.Surfaces))
+		for i, s := range t.Surfaces {
+			h, err := s.h()
+			if err != nil {
+				return k, err
+			}
+			hs[i] = h
+		}
+		k.surfaces, k.ns = &hs[0], C.size_t(len(hs))
+	}
+	if t.Faces != nil && len(t.Faces) != len(t.Solids) {
+		return k, &BuildError{Message: fmt.Sprintf("%s: %d faces for %d solids; give one per solid or none", what, len(t.Faces), len(t.Solids))}
+	}
+	if len(t.Solids) > 0 {
+		hs := make([]*C.CadaclysmBlacksmithSolid, len(t.Solids))
+		for i, s := range t.Solids {
+			h, err := s.h()
+			if err != nil {
+				return k, err
+			}
+			hs[i] = h
+		}
+		k.solids, k.nsolids = &hs[0], C.size_t(len(hs))
+		if t.Faces != nil {
+			fs := make([]C.int32_t, len(t.Faces))
+			for i, f := range t.Faces {
+				if f < 0 {
+					f = -1
+				} else if int64(f) > math.MaxInt32 {
+					return k, &BuildError{Message: fmt.Sprintf("%s: face is out of range: %d", what, f)}
+				}
+				fs[i] = C.int32_t(f)
+			}
+			k.faces = &fs[0]
+		}
+	}
+	return k, nil
+}
+
+func (t CurveTargets) keepAlive() {
+	for _, c := range t.Curves {
+		runtime.KeepAlive(c)
+	}
+	for _, s := range t.Surfaces {
+		runtime.KeepAlive(s)
+	}
+	for _, s := range t.Solids {
+		runtime.KeepAlive(s)
+	}
+}
+
+// extendKinds are the extension kinds' words in their C ABI code order (0 smooth, 1 line,
+// 2 arc) -- Python's _EXTEND_KINDS.
+var extendKinds = []string{"smooth", "line", "arc"}
+
+func extendKind(kind, what string) (C.uint32_t, error) {
+	for i, k := range extendKinds {
+		if k == kind {
+			return C.uint32_t(i), nil
+		}
+	}
+	return 0, &BuildError{Message: fmt.Sprintf("%s: kind '%s' is not one of %s", what, kind, strings.Join(extendKinds, ", "))}
+}
+
+// curvesOfList is a curve list's curves alone, in order.
+func curvesOfList(list *C.CadaclysmBlacksmithCurveList, what string) ([]*NurbsCurve, error) {
+	rows, err := curveListOf(list, what)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*NurbsCurve, len(rows))
+	for i, r := range rows {
+		out[i] = r.Curve
+	}
+	return out, nil
+}
+
+// Split is this curve cut at every parameter of params (any order; each strictly inside the
+// domain), the pieces in order along it: each the curve itself over its own range, ending on
+// the very control point the next starts on, so they join back exactly. No parameter gives
+// the curve alone. A parameter outside the domain is a *BuildError.
+func (c *NurbsCurve) Split(params []float64) ([]*NurbsCurve, error) {
+	defer pin()()
+	h, err := c.h()
+	if err != nil {
+		return nil, err
+	}
+	ts := append([]float64{}, params...)
+	list := C.cadaclysm_blacksmith_nurbs_curve_split(h, optDoubles(ts), C.size_t(len(params)))
+	runtime.KeepAlive(c)
+	return curvesOfList(list, "nurbs_curve_split")
+}
+
+// ExtendKind is this curve carried on length past its end (past its start when atStart) as
+// kind says: "smooth" its own end polynomial (G2, as Extend), "line" the tangent line (G1),
+// "arc" a circular arc leaving along the tangent and bending toward the end's curvature -- at
+// radius (G1), or the osculating circle (G2) where radius is 0 (Python's None). One curve;
+// every old parameter keeps its point, and the line or arc runs on at the end's own parameter
+// speed. The joint is the result's Joint. An arc at a straight end, an arc coming round a
+// whole turn, or a joint missing the kind's continuity is a *BuildError.
+func (c *NurbsCurve) ExtendKind(kind string, length float64, atStart bool, radius float64) (*NurbsCurve, error) {
+	return c.extendKind(kind, length, math.NaN(), atStart, radius)
+}
+
+// ExtendKindToParameter is ExtendKind carried on to the parameter parameter (past the end, or
+// before the start when atStart) instead of by a length -- Python's extend_kind(to_parameter=):
+// the line or arc runs at the end's parameter speed, so to T is the length (T - hi) |C'(hi)|.
+func (c *NurbsCurve) ExtendKindToParameter(kind string, parameter float64, atStart bool, radius float64) (*NurbsCurve, error) {
+	return c.extendKind(kind, math.NaN(), parameter, atStart, radius)
+}
+
+func (c *NurbsCurve) extendKind(kind string, length, parameter float64, atStart bool, radius float64) (*NurbsCurve, error) {
+	const what = "nurbs_curve_extended_kind"
+	defer pin()()
+	h, err := c.h()
+	if err != nil {
+		return nil, err
+	}
+	k, err := extendKind(kind, what)
+	if err != nil {
+		return nil, err
+	}
+	var joint [5]C.double
+	raw := C.cadaclysm_blacksmith_nurbs_curve_extended_kind(h, C.bool(atStart), k, C.double(radius), C.double(length),
+		C.double(parameter), &joint[0])
+	runtime.KeepAlive(c)
+	out, err := newNurbsCurve(raw, what, nil)
+	if err != nil {
+		return nil, err
+	}
+	out.Joint = curveJointOf(&joint)
+	return out, nil
+}
+
+// ExtendTo is this curve carried on past its end (past its start when atStart), as
+// ExtendKind's kind and radius say, until it first meets one of targets -- the nearest along
+// the extension winning -- looking no farther than maxLength (Rhino's Extend to boundary
+// objects, FeatureScript's opMoveCurveBoundary). Meetings within tolerance (0: the inputs'
+// effective tolerance; Python's None) count, tangent touches and near misses included; one at
+// the end being extended is passed over. What it met is the result's Reached, the joint its
+// Joint. Nothing met within maxLength is a *BuildError naming what was tried.
+func (c *NurbsCurve) ExtendTo(targets CurveTargets, maxLength float64, kind string, radius float64, atStart bool, tolerance float64) (*NurbsCurve, error) {
+	const what = "nurbs_curve_extended_to"
+	defer pin()()
+	h, err := c.h()
+	if err != nil {
+		return nil, err
+	}
+	k, err := extendKind(kind, what)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := targets.cutters(what)
+	if err != nil {
+		return nil, err
+	}
+	var reached [7]C.double
+	var joint [5]C.double
+	raw := C.cadaclysm_blacksmith_nurbs_curve_extended_to(h, C.bool(atStart), k, C.double(radius), cs.curves, cs.nc,
+		cs.surfaces, cs.ns, cs.solids, cs.faces, cs.nsolids, C.double(maxLength), C.double(tolerance), &reached[0], &joint[0])
+	runtime.KeepAlive(c)
+	targets.keepAlive()
+	out, err := newNurbsCurve(raw, what, nil)
+	if err != nil {
+		return nil, err
+	}
+	out.Reached = curveReachOf(&reached)
+	out.Joint = curveJointOf(&joint)
+	return out, nil
+}
+
+// TrimBy is this curve cut wherever targets cross it, and the pieces in order along it
+// (Rhino's Trim, FeatureScript's trimCurve). Within tolerance (0: the inputs' effective
+// tolerance; Python's None) a tangent touch and a near miss cut too, an overlap cuts at both
+// its ends, cuts closer than the tolerance are one and none falls within it of the curve's own
+// ends; a closed curve's two pieces either side of its seam are one piece. Picks -- pieces by
+// their place in order (pickIndices) or the piece nearest each point (pickPoints) -- keep
+// only the picked pieces, or with keep false every other piece (Rhino's Trim deletes what is
+// picked); no pick gives every piece. Nothing cutting the curve or a pick past the pieces is
+// a *BuildError.
+func (c *NurbsCurve) TrimBy(targets CurveTargets, pickIndices []int, pickPoints [][3]float64, keep bool, tolerance float64) ([]*NurbsCurve, error) {
+	const what = "nurbs_curve_trimmed_by"
+	defer pin()()
+	h, err := c.h()
+	if err != nil {
+		return nil, err
+	}
+	cs, err := targets.cutters(what)
+	if err != nil {
+		return nil, err
+	}
+	var indices *C.uint32_t
+	if len(pickIndices) > 0 {
+		is := make([]C.uint32_t, len(pickIndices))
+		for i, p := range pickIndices {
+			if is[i], err = curveU32(p, what+": pick"); err != nil {
+				return nil, err
+			}
+		}
+		indices = &is[0]
+	}
+	var xyz *C.double
+	if len(pickPoints) > 0 {
+		flat := make([]float64, 0, 3*len(pickPoints))
+		for _, p := range pickPoints {
+			flat = append(flat, p[0], p[1], p[2])
+		}
+		xyz = doubles(&flat[0])
+	}
+	list := C.cadaclysm_blacksmith_nurbs_curve_trimmed_by(h, cs.curves, cs.nc, cs.surfaces, cs.ns, cs.solids, cs.faces, cs.nsolids,
+		C.double(tolerance), xyz, C.size_t(len(pickPoints)), indices, C.size_t(len(pickIndices)), C.bool(keep))
+	runtime.KeepAlive(c)
+	targets.keepAlive()
+	return curvesOfList(list, what)
+}
+
+// ExtendOnFace is this curve, lying on face face's surface of solid within tolerance (0: the
+// solid's effective tolerance; Python's None), carried on length along the surface past its
+// end (past its start when atStart) -- Rhino's ExtendCrvOnSrf: its uv trace extended as kind
+// says ("smooth", "line" or "arc", as ExtendKind; an arc's radius is in uv units, 0 the
+// osculating circle) and carried back out through the surface, this curve itself unchanged.
+// The face is its whole surface (its trims are not read). The result's FitError is its
+// deviation from the surface, its Joint the joint. A curve off the surface, or an extension
+// leaving the domain of a surface that does not wrap there, is a *BuildError.
+func (c *NurbsCurve) ExtendOnFace(solid *Solid, face int, length float64, kind string, radius float64, atStart bool, tolerance float64) (*NurbsCurve, error) {
+	const what = "nurbs_curve_extended_on_face"
+	defer pin()()
+	h, err := c.h()
+	if err != nil {
+		return nil, err
+	}
+	sh, err := solid.h()
+	if err != nil {
+		return nil, err
+	}
+	f, err := curveU32(face, what+": face")
+	if err != nil {
+		return nil, err
+	}
+	k, err := extendKind(kind, what)
+	if err != nil {
+		return nil, err
+	}
+	var joint [5]C.double
+	var fit C.double
+	raw := C.cadaclysm_blacksmith_nurbs_curve_extended_on_face(h, sh, f, C.bool(atStart), k, C.double(radius), C.double(length),
+		C.double(tolerance), &joint[0], &fit)
+	runtime.KeepAlive(c)
+	runtime.KeepAlive(solid)
+	e := float64(fit)
+	out, err := newNurbsCurve(raw, what, &e)
+	if err != nil {
+		return nil, err
+	}
+	out.Joint = curveJointOf(&joint)
+	return out, nil
+}
+
 // Elevate is the same curve at degree Degree + by (at most 12; Python's default by is 1).
 func (c *NurbsCurve) Elevate(by int) (*NurbsCurve, error) {
 	defer pin()()
@@ -14209,6 +14772,32 @@ func (c *NurbsCurve) ConicType(tolerance float64) (Conic, error) {
 
 // ---- reading
 
+// Checksum is this curve's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its
+// degree, control points, weights and knots, the same on every platform; equal for a copy,
+// changed by any edit. Format it as
+// fmt.Sprintf("%016x", c) to compare across languages.
+func (c *NurbsCurve) Checksum() (uint64, error) {
+	h, err := c.h()
+	if err != nil {
+		return 0, err
+	}
+	sum := uint64(C.cadaclysm_blacksmith_nurbs_curve_checksum(h))
+	runtime.KeepAlive(c)
+	return sum, nil
+}
+
+// MemoryEstimate is about how many bytes this curve holds (Rhino's MemoryEstimate): its control
+// points, weights and knots.
+func (c *NurbsCurve) MemoryEstimate() (uint64, error) {
+	h, err := c.h()
+	if err != nil {
+		return 0, err
+	}
+	n := uint64(C.cadaclysm_blacksmith_nurbs_curve_memory_estimate(h))
+	runtime.KeepAlive(c)
+	return n, nil
+}
+
 // Degree is the curve's degree.
 func (c *NurbsCurve) Degree() (int, error) {
 	h, err := c.h()
@@ -14479,6 +15068,41 @@ func (c *NurbsCurve) ReduceDegree(degree int, tolerance float64) (*NurbsCurve, e
 	}
 	e := float64(fit)
 	return newNurbsCurve(raw, "nurbs_curve_reduce_degree", &e)
+}
+
+// SetEndCondition is this curve with one end set (Rhino's NurbsCurve.SetEndCondition): its start
+// when atStart, else its end, moved to point; with tangent (nil: none), its tangent turned to that
+// direction (the way the curve runs; the first derivative keeps its length); with curvature too,
+// its curvature vector made that (its part along the tangent dropped). Only the first one, two or
+// three control points from that end move, the weights staying; where the curve has too few
+// control points for them to stay clear of the other end, knots are inserted mid-span at this end
+// first -- the other end's point, tangent and curvature never change. A *BuildError
+// (nurbs_curve_set_end_condition: ...) for a curvature without a tangent or on a degree-1 curve, a
+// tangent with no direction, or numbers not finite.
+func (c *NurbsCurve) SetEndCondition(atStart bool, point [3]float64, tangent, curvature *[3]float64) (*NurbsCurve, error) {
+	const what = "nurbs_curve_set_end_condition"
+	if curvature != nil && tangent == nil {
+		return nil, &BuildError{Message: what + ": a curvature needs a tangent"}
+	}
+	values := append([]float64(nil), point[:]...)
+	for _, v := range []*[3]float64{tangent, curvature} {
+		if v != nil {
+			values = append(values, v[:]...)
+		}
+	}
+	defer pin()()
+	h, err := c.h()
+	if err != nil {
+		return nil, err
+	}
+	end := C.uint32_t(1)
+	if atStart {
+		end = 0
+	}
+	raw := C.cadaclysm_blacksmith_nurbs_curve_set_end_condition(h, end, doubles(&values[0]), C.uint32_t(len(values)))
+	runtime.KeepAlive(c)
+	runtime.KeepAlive(values)
+	return newNurbsCurve(raw, what, nil)
 }
 
 // PerpendicularFrames is the rotation-minimising frames at the parameters ts (Rhino's
@@ -17503,6 +18127,201 @@ func FilletSurfaces(a, b *Solid, radius float64, radiusEnd *float64, flipA, flip
 	return sheet, curveA, curveB, nil
 }
 
+// blendRails wraps a blend's sheet and its two contact curves, freeing what was made when any
+// of them is refused.
+func blendRails(raw *C.CadaclysmBlacksmithSolid, ra, rb *C.CadaclysmBlacksmithNurbsCurve, e C.double, what string) (*Solid, *NurbsCurve, *NurbsCurve, error) {
+	sheet, err := newSolid(raw, what)
+	if err != nil {
+		if ra != nil {
+			C.cadaclysm_blacksmith_nurbs_curve_free(ra)
+		}
+		if rb != nil {
+			C.cadaclysm_blacksmith_nurbs_curve_free(rb)
+		}
+		return nil, nil, nil, err
+	}
+	fitted(sheet, e)
+	curveA, err := newNurbsCurve(ra, what, nil)
+	if err != nil {
+		sheet.Close()
+		if rb != nil {
+			C.cadaclysm_blacksmith_nurbs_curve_free(rb)
+		}
+		return nil, nil, nil, err
+	}
+	curveB, err := newNurbsCurve(rb, what, nil)
+	if err != nil {
+		sheet.Close()
+		curveA.Close()
+		return nil, nil, nil, err
+	}
+	return sheet, curveA, curveB, nil
+}
+
+// faceList is a face set as the C ABI's pointer (NULL for none) and the indices behind it.
+func faceList(faces []int) (*C.uint32_t, []uint32, error) {
+	which, err := indices(faces)
+	if err != nil {
+		return nil, nil, err
+	}
+	if len(which) == 0 {
+		return nil, which, nil
+	}
+	return (*C.uint32_t)(unsafe.Pointer(&which[0])), which, nil
+}
+
+// FaceBlend is the rolling-ball blend between face sets (NX's face blend): the ball tangent to
+// a's faces facesA and b's faces facesB (NURBS faces; a and b may be the same body), rolling
+// across the boundaries between each set's faces, on the side each face's normal points to
+// (flipA, flipB: the other side). Its radius follows law: stations along the blend, shares
+// rising from 0 to 1; one station is a constant radius. cliffEdge (nil for none), an edge of
+// a, holds that side to the edge instead of faces (facesA then unused). help (nil for none)
+// picks which of several places the ball can sit: the one nearest the point. Returns the blend
+// sheet (its SheetError set) and the contact curves on each side, owned by the caller. A
+// *BuildError ("face_blend: ...") for a face that is not a NURBS face, a law out of order or
+// not positive, or no place both sides hold the ball. tolerance 0 is the inputs' effective
+// tolerance (Python's default is 1e-3).
+func FaceBlend(a *Solid, facesA []int, b *Solid, facesB []int, law []LawStation, flipA, flipB bool, cliffEdge *int, help *[3]float64,
+	tolerance float64) (*Solid, *NurbsCurve, *NurbsCurve, error) {
+	defer pin()()
+	if cliffEdge != nil {
+		facesA = nil
+	}
+	pa, ka, err := faceList(facesA)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pb, kb, err := faceList(facesB)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	cliff := C.int32_t(-1)
+	if cliffEdge != nil {
+		if *cliffEdge < 0 || *cliffEdge > math.MaxInt32 {
+			return nil, nil, nil, &BuildError{Message: fmt.Sprintf("face_blend: cliff_edge is out of range: %d", *cliffEdge)}
+		}
+		cliff = C.int32_t(*cliffEdge)
+	}
+	ha, err := a.h()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	hb, err := b.h()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	shares := make([]C.double, max(len(law), 1))
+	radii := make([]C.double, max(len(law), 1))
+	for i, st := range law {
+		shares[i], radii[i] = C.double(st.Share), C.double(st.Radius)
+	}
+	var ra, rb *C.CadaclysmBlacksmithNurbsCurve
+	var e C.double
+	raw := C.cadaclysm_blacksmith_face_blend(ha, pa, C.size_t(len(ka)), C.bool(flipA), hb, pb, C.size_t(len(kb)), C.bool(flipB),
+		&shares[0], &radii[0], C.size_t(len(law)), cliff, optVec(help), C.double(tolerance), &ra, &rb, &e)
+	runtime.KeepAlive(a)
+	runtime.KeepAlive(b)
+	runtime.KeepAlive(ka)
+	runtime.KeepAlive(kb)
+	runtime.KeepAlive(shares)
+	runtime.KeepAlive(radii)
+	runtime.KeepAlive(help)
+	return blendRails(raw, ra, rb, e, "face_blend")
+}
+
+// HoldLineBlend is the hold-line blend (ACIS's holdline blend): the rolling ball touching a's
+// faces facesA exactly along hold (a curve on them) and tangent to b's faces facesB, its radius
+// whatever puts it there. Sides and returns as FaceBlend; the first rail is the hold line. A
+// *BuildError ("hold_line_blend: ...") as FaceBlend's.
+func HoldLineBlend(a *Solid, facesA []int, hold *NurbsCurve, b *Solid, facesB []int, flipA, flipB bool,
+	tolerance float64) (*Solid, *NurbsCurve, *NurbsCurve, error) {
+	defer pin()()
+	pa, ka, err := faceList(facesA)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pb, kb, err := faceList(facesB)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	ha, err := a.h()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	hh, err := hold.h()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	hb, err := b.h()
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var ra, rb *C.CadaclysmBlacksmithNurbsCurve
+	var e C.double
+	raw := C.cadaclysm_blacksmith_hold_line_blend(ha, pa, C.size_t(len(ka)), C.bool(flipA), hh, hb, pb, C.size_t(len(kb)), C.bool(flipB),
+		C.double(tolerance), &ra, &rb, &e)
+	runtime.KeepAlive(a)
+	runtime.KeepAlive(hold)
+	runtime.KeepAlive(b)
+	runtime.KeepAlive(ka)
+	runtime.KeepAlive(kb)
+	return blendRails(raw, ra, rb, e, "hold_line_blend")
+}
+
+// StyledBlend is the styled blend between two tangent hold-lines (NX's styled blend): a sheet
+// from holdA on a's faces facesA to holdB on b's faces facesB, each section leaving its face
+// square to the hold line, tangent (level 1) or curvature matched too (level 2); bulge
+// (positive, 1 usual) scales how far the sections run along the faces. The sheet's u runs
+// across from a to b, v along the hold lines; its SheetError is set. A *BuildError
+// ("styled_blend: ...") for a level not 1 or 2, a bulge not positive, a face not a NURBS face,
+// or hold lines that touch.
+func StyledBlend(a *Solid, facesA []int, holdA *NurbsCurve, b *Solid, facesB []int, holdB *NurbsCurve, level int, bulge,
+	tolerance float64) (*Solid, error) {
+	defer pin()()
+	pa, ka, err := faceList(facesA)
+	if err != nil {
+		return nil, err
+	}
+	pb, kb, err := faceList(facesB)
+	if err != nil {
+		return nil, err
+	}
+	lv, err := curveU32(level, "styled_blend: level")
+	if err != nil {
+		return nil, err
+	}
+	ha, err := a.h()
+	if err != nil {
+		return nil, err
+	}
+	hha, err := holdA.h()
+	if err != nil {
+		return nil, err
+	}
+	hb, err := b.h()
+	if err != nil {
+		return nil, err
+	}
+	hhb, err := holdB.h()
+	if err != nil {
+		return nil, err
+	}
+	var e C.double
+	raw := C.cadaclysm_blacksmith_styled_blend(ha, pa, C.size_t(len(ka)), hha, hb, pb, C.size_t(len(kb)), hhb, lv, C.double(bulge),
+		C.double(tolerance), &e)
+	runtime.KeepAlive(a)
+	runtime.KeepAlive(holdA)
+	runtime.KeepAlive(b)
+	runtime.KeepAlive(holdB)
+	runtime.KeepAlive(ka)
+	runtime.KeepAlive(kb)
+	sheet, err := newSolid(raw, "styled_blend")
+	if err != nil {
+		return nil, err
+	}
+	return fitted(sheet, e), nil
+}
+
 // SplitByCurve is this sheet cut along curve -- one lying on it, say projected or pulled onto
 // it -- and nothing removed: every face comes back in its pieces outside the cutter, then its
 // pieces inside, each a face, as SplitSheet orders them. The cutter is curve run along
@@ -18532,6 +19351,130 @@ func (s *Solid) Dome(face int, height float64, shape DomeShape, inward bool, tol
 	return out, err
 }
 
+// DomeWith is Dome with Python's continuous option: continuous true (a planar convex face
+// without holes) raises the cap as one surface standing on every edge, rising from the face's
+// edges as the same curve scaled to reach it; false is Dome. A *BuildError for Dome's refusals
+// and, continuous, a face that is not planar, not a convex polygon, or has holes ("dome_with: ...").
+func (s *Solid) DomeWith(face int, height float64, shape DomeShape, inward, continuous bool, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	f, err := curveU32(face, "dome_with: face")
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_dome_with(h, f, C.double(height), C.uint32_t(shape), C.bool(inward),
+		C.bool(continuous), C.double(tolerance)), "dome_with")
+	runtime.KeepAlive(s)
+	return out, err
+}
+
+// SlotKind is the section of a Solid.Slot or Groove cutter, the C ABI's CADACLYSM_BLACKSMITH_SLOT_*
+// codes (Python's "rectangular", "ball_end", "u", "t", "dovetail"); its dims are width and depth
+// for SlotRectangular, diameter and depth for SlotBallEnd, width, depth and radius for SlotU, top
+// width, top depth, bottom width and bottom depth for SlotT, width, depth and angle (radians) for
+// SlotDovetail.
+type SlotKind uint32
+
+const (
+	// SlotRectangular is a rectangle: dims width, depth.
+	SlotRectangular SlotKind = iota
+	// SlotBallEnd is a ball end: dims diameter, depth.
+	SlotBallEnd
+	// SlotU is a rectangle with rounded bottom corners: dims width, depth, radius.
+	SlotU
+	// SlotT is a T: dims top width, top depth, bottom width, bottom depth.
+	SlotT
+	// SlotDovetail is a dovetail: dims width, depth, angle.
+	SlotDovetail
+)
+
+// slotDims is dims (one to four numbers) padded with 0 to the C ABI's four.
+func slotDims(dims []float64, what string) ([4]float64, error) {
+	var d [4]float64
+	if len(dims) < 1 || len(dims) > 4 {
+		return d, &BuildError{Message: fmt.Sprintf("%s: dims must be one to four numbers, got %d", what, len(dims))}
+	}
+	copy(d[:], dims)
+	return d, nil
+}
+
+// Slot is this body with a slot (NX's slot) cut into planar face face: a cutter of section kind
+// (dims as SlotKind says) run along a straight line on the face through centre in direction (both
+// laid onto the face), length long overall. A *BuildError for a dimension not positive and finite,
+// a section that cannot be, a face past the end or not planar, a direction along the face's
+// normal, a length no longer than the width, or the booleans' own refusals ("slot: ...").
+// tolerance 0 (Python's None): the input's effective tolerance.
+func (s *Solid) Slot(face int, centre, direction [3]float64, length float64, kind SlotKind, dims []float64, tolerance float64) (*Solid, error) {
+	return s.slotCall(face, centre, direction, length, none, none, kind, dims, tolerance)
+}
+
+// SlotThrough is Slot as a thru slot: from where its line crosses planar face startFace to where
+// it crosses endFace, out through both. A *BuildError as Slot's, and for a thru face the line runs
+// along.
+func (s *Solid) SlotThrough(face int, centre, direction [3]float64, startFace, endFace int, kind SlotKind, dims []float64,
+	tolerance float64) (*Solid, error) {
+	sf, err := curveU32(startFace, "slot: start_face")
+	if err != nil {
+		return nil, err
+	}
+	ef, err := curveU32(endFace, "slot: end_face")
+	if err != nil {
+		return nil, err
+	}
+	return s.slotCall(face, centre, direction, 0, uint32(sf), uint32(ef), kind, dims, tolerance)
+}
+
+func (s *Solid) slotCall(face int, centre, direction [3]float64, length float64, startFace, endFace uint32, kind SlotKind,
+	dims []float64, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	f, err := curveU32(face, "slot: face")
+	if err != nil {
+		return nil, err
+	}
+	d, err := slotDims(dims, "slot")
+	if err != nil {
+		return nil, err
+	}
+	c, v := centre, direction
+	out, err := newSolid(C.cadaclysm_blacksmith_slot(h, f, doubles(&c[0]), doubles(&v[0]), C.double(length), C.uint32_t(startFace),
+		C.uint32_t(endFace), C.uint32_t(kind), doubles(&d[0]), C.double(tolerance)), "slot")
+	runtime.KeepAlive(s)
+	return out, err
+}
+
+// Groove is this body with a groove (NX's groove) of section kind and dims (the width along the
+// axis, the depth in from the face) turned round cylindrical face face, centred on the station at
+// (laid onto the axis): in from a shaft's face, out from a bore's. A *BuildError for Slot's
+// section refusals, a face past the end or not a cylinder, a groove reaching the axis, or the
+// booleans' own refusals ("groove: ..."). tolerance 0 (Python's None): the input's effective
+// tolerance.
+func (s *Solid) Groove(face int, at [3]float64, kind SlotKind, dims []float64, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	f, err := curveU32(face, "groove: face")
+	if err != nil {
+		return nil, err
+	}
+	d, err := slotDims(dims, "groove")
+	if err != nil {
+		return nil, err
+	}
+	p := at
+	out, err := newSolid(C.cadaclysm_blacksmith_groove(h, f, doubles(&p[0]), C.uint32_t(kind), doubles(&d[0]), C.double(tolerance)), "groove")
+	runtime.KeepAlive(s)
+	return out, err
+}
+
 // FillReport is what Solid.FillPattern did: copies placed, grid points Skipped (inside the face
 // but crossing its edges or margin), booleans run, copies that Missed the body.
 type FillReport struct {
@@ -18592,24 +19535,47 @@ func (s *Solid) FillPattern(face int, tool *Solid, op FeatureOp, spacing float64
 // arguments; the zero value is Python's defaults. Head (HoleSimple by default) with HeadDiameter,
 // HeadDepth and HeadAngle (nil: 90 degrees), from the start body's entry; EndDepth nil drills
 // the end body through, else blind that deep from its entry with a drill point of TipAngle (nil:
-// 118 degrees; 0 or pi flat). Angles in radians. Tolerance 0: the inputs' effective tolerance.
+// 118 degrees; 0 or pi flat). Angles in radians. Thread (a designation such as "M5"; "" for none)
+// taps the end body's hole as HoleOptions.Thread taps a hole: an endDiameter of 0 is then the tap
+// drill, the thread starts at the end body's entry and runs ThreadDepth (nil: the bore's length),
+// ThreadCosmetic (Python's thread_modelled=False) drills the bore alone with a thread record, and
+// LeftHanded climbs the other way. Tolerance 0: the inputs' effective tolerance.
 type HoleSeriesOptions struct {
-	Head         HoleHead
-	HeadDiameter float64
-	HeadDepth    float64
-	HeadAngle    *float64
-	EndDepth     *float64
-	TipAngle     *float64
-	Tolerance    float64
+	Head           HoleHead
+	HeadDiameter   float64
+	HeadDepth      float64
+	HeadAngle      *float64
+	EndDepth       *float64
+	TipAngle       *float64
+	Thread         string
+	ThreadDepth    *float64
+	ThreadCosmetic bool
+	LeftHanded     bool
+	Tolerance      float64
+}
+
+// seriesThreadFlags is a tapped series' thread flags from its options.
+func seriesThreadFlags(opts HoleSeriesOptions) C.uint32_t {
+	var f C.uint32_t
+	if opts.ThreadCosmetic {
+		f |= threadCosmetic
+	}
+	if opts.LeftHanded {
+		f |= threadLeftHanded
+	}
+	return f
 }
 
 // HoleSeriesResult is what HoleSeries did: the Bodies in the order given (drilled, or as they
 // were), each one's role and its entry distance along the axis from the point (NaN for a body
 // missed).
+// With a thread, ThreadDepths is each body's thread length along the axis (NaN but for the end);
+// otherwise nil.
 type HoleSeriesResult struct {
-	Bodies  []*Solid
-	Roles   []SeriesRole
-	Entries []float64
+	Bodies       []*Solid
+	Roles        []SeriesRole
+	Entries      []float64
+	ThreadDepths []float64
 }
 
 // HoleSeries is bodies drilled along one axis by one hole series (SOLIDWORKS' hole series): the
@@ -18639,16 +19605,34 @@ func HoleSeries(bodies []*Solid, point, direction [3]float64, startDiameter, mid
 		tip = C.double(*opts.TipAngle)
 	}
 	p, d := point, direction
-	ok := C.cadaclysm_blacksmith_hole_series(&handles[0], C.size_t(n), doubles(&p[0]), doubles(&d[0]), C.double(startDiameter),
-		C.uint32_t(opts.Head), C.double(opts.HeadDiameter), C.double(opts.HeadDepth), headAngle, C.double(middleDiameter),
-		C.double(endDiameter), orNaN(opts.EndDepth), tip, C.double(opts.Tolerance), &out[0], &roles[0], doubles(&entries[0]))
+	var ok C.bool
+	var threadDepths []float64
+	if opts.Thread != "" {
+		threadDepths = make([]float64, n+1)
+		designation := C.CString(opts.Thread)
+		defer C.free(unsafe.Pointer(designation))
+		ok = C.cadaclysm_blacksmith_hole_series_threaded(&handles[0], C.size_t(n), doubles(&p[0]), doubles(&d[0]), C.double(startDiameter),
+			C.uint32_t(opts.Head), C.double(opts.HeadDiameter), C.double(opts.HeadDepth), headAngle, C.double(middleDiameter),
+			C.double(endDiameter), orNaN(opts.EndDepth), tip, designation, orNaN(opts.ThreadDepth), seriesThreadFlags(opts),
+			C.double(opts.Tolerance), &out[0], &roles[0], doubles(&entries[0]), doubles(&threadDepths[0]))
+	} else {
+		ok = C.cadaclysm_blacksmith_hole_series(&handles[0], C.size_t(n), doubles(&p[0]), doubles(&d[0]), C.double(startDiameter),
+			C.uint32_t(opts.Head), C.double(opts.HeadDiameter), C.double(opts.HeadDepth), headAngle, C.double(middleDiameter),
+			C.double(endDiameter), orNaN(opts.EndDepth), tip, C.double(opts.Tolerance), &out[0], &roles[0], doubles(&entries[0]))
+	}
 	for _, b := range bodies {
 		runtime.KeepAlive(b)
 	}
 	if !bool(ok) {
+		if opts.Thread != "" {
+			return HoleSeriesResult{}, failure("hole_series_threaded")
+		}
 		return HoleSeriesResult{}, failure("hole_series")
 	}
 	res := HoleSeriesResult{Bodies: make([]*Solid, n), Roles: make([]SeriesRole, n), Entries: entries[:n]}
+	if opts.Thread != "" {
+		res.ThreadDepths = threadDepths[:n]
+	}
 	for i := 0; i < n; i++ {
 		s := &Solid{handle: out[i]}
 		runtime.SetFinalizer(s, (*Solid).finalize)
@@ -20617,6 +21601,86 @@ func (s *Solid) FilletShaped(edges []int, radius float64, shape FilletShape, rho
 	return out, err
 }
 
+// FilletSetback is Fillet with every corner set back (SOLIDWORKS's setback fillet, NX's corner
+// setback): where three or more picked edges meet at a corner each fillet stops setback short of
+// the vertex, ending square across itself, and one N-sided patch fills the corner, tangent to
+// fillets and faces. Edges of any kind, rounded by the rolling ball at radius; setback must reach
+// past where the fillets' rails cross (radius on a box's corner) and leave each edge long enough.
+// A *BuildError otherwise.
+func (s *Solid) FilletSetback(edges []int, radius, setback, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := indices(edges)
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint32_t
+	if len(which) > 0 {
+		first = (*C.uint32_t)(unsafe.Pointer(&which[0]))
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_fillet_setback(
+		h, first, C.size_t(len(which)), C.double(radius), C.double(setback), C.double(tolerance)), "fillet_setback")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// FilletPartial is Fillet over part of each picked edge (NX's stop-short fillet, SOLIDWORKS's
+// partial edge fillet): the ball of radius rolled from startOffset past the start of the edge's
+// curve to endOffset short of its end, both along the edge. A positive offset stops the fillet
+// short of that vertex against a flat cap, the edge running on sharp to the vertex; zero runs it to
+// the vertex as Fillet does. Open edges of any kind, each rounded on its own. A *BuildError
+// otherwise.
+func (s *Solid) FilletPartial(edges []int, radius, startOffset, endOffset, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := indices(edges)
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint32_t
+	if len(which) > 0 {
+		first = (*C.uint32_t)(unsafe.Pointer(&which[0]))
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_fillet_partial(
+		h, first, C.size_t(len(which)), C.double(radius), C.double(startOffset), C.double(endOffset), C.double(tolerance)), "fillet_partial")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// FilletRunOut is FilletPartial with run-out ends (FeatureScript's and Fusion's partial fillet
+// tapering to the edge): where an offset is positive the fillet does not end square but runs out
+// over the runOut of the edge before the stop, its width falling smoothly from the ball's at radius
+// to nothing where both its rails meet the edge, which runs on sharp to the vertex. runOut must be
+// positive, one offset at least positive, and some of the edge must stay at full width.
+func (s *Solid) FilletRunOut(edges []int, radius, startOffset, endOffset, runOut, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := indices(edges)
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint32_t
+	if len(which) > 0 {
+		first = (*C.uint32_t)(unsafe.Pointer(&which[0]))
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_fillet_run_out(
+		h, first, C.size_t(len(which)), C.double(radius), C.double(startOffset), C.double(endOffset), C.double(runOut), C.double(tolerance)), "fillet_run_out")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
 // FilletAsymmetric is Fillet with two set-backs: each straight edge cut back distance along face
 // (which every picked edge must border) and distanceOther along its other face, the band the
 // conic tangent to both -- the rolling ball's arc stretched, that arc when the two agree. Edges
@@ -20642,6 +21706,62 @@ func (s *Solid) FilletAsymmetric(edges []int, face int, distance, distanceOther,
 	}
 	out, err := newSolid(C.cadaclysm_blacksmith_fillet_asymmetric(
 		h, first, C.size_t(len(which)), C.uint32_t(face), C.double(distance), C.double(distanceOther), C.double(tolerance)), "fillet_asymmetric")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// FilletElliptical is Fillet with an elliptical section sized by two set-backs (ACIS's elliptical
+// blend): each picked edge cut back distance along face (which every picked edge must border) and
+// distanceOther along its other face, the band the ellipse tangent to both faces there -- across
+// perpendicular planes the quarter ellipse with those semi-axes. Edges of any kind, each on the
+// general path; picked edges meeting at a corner are refused. A *BuildError otherwise.
+func (s *Solid) FilletElliptical(edges []int, face int, distance, distanceOther, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	if face < 0 || face > math.MaxUint32 {
+		return nil, &BuildError{Message: fmt.Sprintf("fillet_elliptical: face %d is out of range", face)}
+	}
+	which, err := indices(edges)
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint32_t
+	if len(which) > 0 {
+		first = (*C.uint32_t)(unsafe.Pointer(&which[0]))
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_fillet_elliptical(
+		h, first, C.size_t(len(which)), C.uint32_t(face), C.double(distance), C.double(distanceOther), C.double(tolerance)), "fillet_elliptical")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// FilletLawExpr is FilletLaw with the radius an expression of s, the share of the chain's arc
+// length from its start: "=2 + 2 * s", "1.5 + 0.5 * cos(2 * pi * s)" in the document's expression
+// language (angles radians, lengths in millimetres). The radius must be positive at every share;
+// round a closed chain (a rim) the law must come back to itself, value and slope, or it is refused
+// naming both. A *BuildError otherwise.
+func (s *Solid) FilletLawExpr(edges []int, expression string, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := indices(edges)
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint32_t
+	if len(which) > 0 {
+		first = (*C.uint32_t)(unsafe.Pointer(&which[0]))
+	}
+	e := C.CString(expression)
+	defer C.free(unsafe.Pointer(e))
+	out, err := newSolid(C.cadaclysm_blacksmith_fillet_law_expr(h, first, C.size_t(len(which)), e, C.double(tolerance)), "fillet_law_expr")
 	runtime.KeepAlive(s)
 	runtime.KeepAlive(which)
 	return out, err
@@ -20979,6 +22099,65 @@ func (s *Solid) FaceSurface(face int) (*NurbsSurface, error) {
 	return adoptNurbsSurface(raw, "solid_face_surface")
 }
 
+// PoleGrid is how a face's net is refined for Solid.FacePoles and Solid.MoveFacePoles: the least
+// degree and the least count of knot spans each way, 0 leaving one as it is. Exact: the surface
+// does not change, only its net. The zero value is the face's own net.
+type PoleGrid struct {
+	DegreeU, DegreeV, SpansU, SpansV int
+}
+
+// AllPoles in a PoleMove's U or V is every pole that way: a whole row or column.
+const AllPoles = -1
+
+// PoleMove is one pole edit for Solid.MoveFacePoles: the pole at U, V (AllPoles for every pole
+// that way -- a whole row or column), moved by Offset (or to it, absolute), its weight set to
+// Weight where given (0 or NaN keeps it; a weight is positive).
+type PoleMove struct {
+	U, V   int
+	Offset [3]float64
+	Weight float64
+}
+
+func (g PoleGrid) args(what string) (du, dv, su, sv C.uint32_t, err error) {
+	if du, err = curveU32(g.DegreeU, what+": degree_u"); err != nil {
+		return
+	}
+	if dv, err = curveU32(g.DegreeV, what+": degree_v"); err != nil {
+		return
+	}
+	if su, err = curveU32(g.SpansU, what+": spans_u"); err != nil {
+		return
+	}
+	sv, err = curveU32(g.SpansV, what+": spans_v")
+	return
+}
+
+// FacePoles is the net Solid.MoveFacePoles moves on face face with the same grid, as a
+// NurbsSurface: the face's exact NURBS (a plane, cylinder, cone, sphere, torus or swept face
+// converted exactly, a NURBS face as it is) over its own trims' parameter box with no margin, its
+// degree raised to at least grid's degrees and its knot spans split to at least grid's spans --
+// the same surface, a finer net. Pole (i, j) is control point i*countV + j. A *BuildError
+// ("solid_face_poles: ...") for a face out of range, a surface with no exact NURBS form, a degree
+// above 9 or more than 256 spans.
+func (s *Solid) FacePoles(face int, grid PoleGrid) (*NurbsSurface, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := curveU32(face, "solid_face_poles: face")
+	if err != nil {
+		return nil, err
+	}
+	du, dv, su, sv, err := grid.args("solid_face_poles")
+	if err != nil {
+		return nil, err
+	}
+	raw := C.cadaclysm_blacksmith_solid_face_poles(h, which, du, dv, su, sv)
+	runtime.KeepAlive(s)
+	return adoptNurbsSurface(raw, "solid_face_poles")
+}
+
 func (p *Projector) finalize() {
 	if p.handle != nil {
 		C.cadaclysm_blacksmith_projector_free(p.handle)
@@ -21115,6 +22294,32 @@ func (m *TriangleMesh) h() (*C.CadaclysmBlacksmithTriangleMesh, error) {
 		return nil, fmt.Errorf("triangle_mesh: %w", ErrClosed)
 	}
 	return m.handle, nil
+}
+
+// Checksum is this mesh's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its
+// positions, then its triangles, the same on every platform; equal for a copy, changed by
+// any edit. Format it as
+// fmt.Sprintf("%016x", c) to compare across languages.
+func (m *TriangleMesh) Checksum() (uint64, error) {
+	h, err := m.h()
+	if err != nil {
+		return 0, err
+	}
+	c := uint64(C.cadaclysm_blacksmith_triangle_mesh_checksum(h))
+	runtime.KeepAlive(m)
+	return c, nil
+}
+
+// MemoryEstimate is about how many bytes this mesh holds (Rhino's MemoryEstimate): positions,
+// triangles and its search tree.
+func (m *TriangleMesh) MemoryEstimate() (uint64, error) {
+	h, err := m.h()
+	if err != nil {
+		return 0, err
+	}
+	n := uint64(C.cadaclysm_blacksmith_triangle_mesh_memory_estimate(h))
+	runtime.KeepAlive(m)
+	return n, nil
 }
 
 // VertexCount is how many vertices the mesh holds.
@@ -21871,6 +23076,182 @@ func (m *TriangleMesh) Unwrapped(maxAngle float64) (MeshUnwrap, error) {
 	return out, nil
 }
 
+/// MeshProjection is TriangleMesh.ProjectedUvs's projection; its value is the C ABI's code, and
+// the library refuses any other.
+type MeshProjection uint32
+
+const (
+	// MeshProjectionPlanar: (x / sx, y / sy) in the frame.
+	MeshProjectionPlanar MeshProjection = 0
+	// MeshProjectionBox: each triangle onto the box face its normal points most along, read
+	// from outside, upright.
+	MeshProjectionBox MeshProjection = 1
+	// MeshProjectionCylindrical: about z, u the angle from x in turns and v = z / sz.
+	MeshProjectionCylindrical MeshProjection = 2
+	// MeshProjectionSpherical: about the origin, u as the cylinder's and v the latitude from
+	// the -z pole (0) to the +z pole (1).
+	MeshProjectionSpherical MeshProjection = 3
+)
+
+// MeshTextureFilter is how TriangleMesh.VertexColours reads the image between texels; its
+// value is the C ABI's code.
+type MeshTextureFilter uint32
+
+const (
+	// MeshTextureBilinear blends the four texels around the point.
+	MeshTextureBilinear MeshTextureFilter = 0
+	// MeshTextureNearest takes the texel the point falls in.
+	MeshTextureNearest MeshTextureFilter = 1
+)
+
+// MeshTextureWrap is how TriangleMesh.VertexColours reads outside 0..1; its value is the C
+// ABI's code.
+type MeshTextureWrap uint32
+
+const (
+	// MeshTextureRepeat tiles the image.
+	MeshTextureRepeat MeshTextureWrap = 0
+	// MeshTextureClamp carries the edge texels outward.
+	MeshTextureClamp MeshTextureWrap = 1
+)
+
+// MeshTextureVOrigin is which image row v = 0 is for TriangleMesh.VertexColours; its value is
+// the C ABI's code.
+type MeshTextureVOrigin uint32
+
+const (
+	// MeshTextureBottom: v = 0 is the image's bottom row (Rhino, OpenGL).
+	MeshTextureBottom MeshTextureVOrigin = 0
+	// MeshTextureTop: v = 0 is the image's top row (glTF, DirectX).
+	MeshTextureTop MeshTextureVOrigin = 1
+)
+
+// ProjectedUvs is texture coordinates by projection (Rhino's plane, box, cylinder and sphere
+// texture mappings): three (u, v) pairs a triangle, corners in index order -- the shape
+// Unwrapped's UVs has and VertexColours samples. The frame is origin, its zAxis and its xAxis
+// (made square to z; y = z × x), local coordinates (x, y, z); size is how far along the frame's
+// x, y and z one texture repeat reaches. Python's defaults are MeshProjectionPlanar, origin
+// (0, 0, 0), zAxis (0, 0, 1), xAxis (1, 0, 0) and size (1, 1, 1). A triangle across the
+// cylinder's or sphere's seam keeps its coordinates together (its low side moved up a turn).
+// An unknown projection, a degenerate frame or a size not positive is a *BuildError
+// ("triangle_mesh_project_uvs: ...").
+func (m *TriangleMesh) ProjectedUvs(projection MeshProjection, origin, zAxis, xAxis, size [3]float64) ([][3][2]float64, error) {
+	defer pin()()
+	h, err := m.h()
+	if err != nil {
+		return nil, err
+	}
+	n := int(C.cadaclysm_blacksmith_triangle_mesh_triangle_count(h))
+	uvs := make([]float64, 6*n+1) // one spare slot, so &uvs[0] is valid
+	ok := bool(C.cadaclysm_blacksmith_triangle_mesh_project_uvs(h, C.uint32_t(projection), doubles(&origin[0]), doubles(&zAxis[0]),
+		doubles(&xAxis[0]), doubles(&size[0]), doubles(&uvs[0])))
+	runtime.KeepAlive(m)
+	if !ok {
+		return nil, failure("triangle_mesh_project_uvs")
+	}
+	out := make([][3][2]float64, n)
+	for t := 0; t < n; t++ {
+		for k := 0; k < 3; k++ {
+			out[t][k] = [2]float64{uvs[6*t+2*k], uvs[6*t+2*k+1]}
+		}
+	}
+	return out, nil
+}
+
+// VertexColours is a colour per vertex, RGBA in 0..1, sampled from image (a PNG or JPEG file's
+// bytes) at cornerUVs, three (u, v) pairs a triangle as ProjectedUvs and Unwrapped's UVs give
+// (Rhino's Mesh.CreateVertexColorsFromBitmap): each vertex takes the mean of its corners'
+// samples, a vertex no triangle names opaque white. The image covers 0..1, texel centres at
+// (i + 0.5) / n, its values taken as stored (no colour-space conversion); Python's defaults are
+// MeshTextureBilinear, MeshTextureRepeat and MeshTextureBottom. VertexColoursAt takes one uv a
+// vertex. Bytes that do not decode, a coordinate not finite or an option out of range is a
+// *BuildError ("triangle_mesh_vertex_colours: ...").
+func (m *TriangleMesh) VertexColours(image []byte, cornerUVs [][3][2]float64, filter MeshTextureFilter, wrap MeshTextureWrap,
+	vOrigin MeshTextureVOrigin) ([][4]float64, error) {
+	flat := make([]float64, 0, 6*len(cornerUVs))
+	for _, tri := range cornerUVs {
+		for _, uv := range tri {
+			flat = append(flat, uv[0], uv[1])
+		}
+	}
+	return m.vertexColours(image, flat, filter, wrap, vOrigin)
+}
+
+// VertexColoursAt is VertexColours with one (u, v) a vertex, vertexUVs in vertex order. (A
+// mesh whose vertex count is three times its triangle count reads them per corner, as
+// VertexColours does.)
+func (m *TriangleMesh) VertexColoursAt(image []byte, vertexUVs [][2]float64, filter MeshTextureFilter, wrap MeshTextureWrap,
+	vOrigin MeshTextureVOrigin) ([][4]float64, error) {
+	flat := make([]float64, 0, 2*len(vertexUVs))
+	for _, uv := range vertexUVs {
+		flat = append(flat, uv[0], uv[1])
+	}
+	return m.vertexColours(image, flat, filter, wrap, vOrigin)
+}
+
+func (m *TriangleMesh) vertexColours(image []byte, flat []float64, filter MeshTextureFilter, wrap MeshTextureWrap,
+	vOrigin MeshTextureVOrigin) ([][4]float64, error) {
+	defer pin()()
+	h, err := m.h()
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint8_t
+	if len(image) > 0 {
+		first = (*C.uint8_t)(unsafe.Pointer(&image[0]))
+	}
+	pairs := len(flat) / 2
+	flat = append(flat, 0) // one spare slot, so &flat[0] is valid
+	nv := int(C.cadaclysm_blacksmith_triangle_mesh_vertex_count(h))
+	out := make([]float64, 4*nv+1)
+	ok := bool(C.cadaclysm_blacksmith_triangle_mesh_vertex_colours(h, first, C.size_t(len(image)), doubles(&flat[0]), C.size_t(pairs),
+		C.uint32_t(filter), C.uint32_t(wrap), C.uint32_t(vOrigin), doubles(&out[0])))
+	runtime.KeepAlive(m)
+	runtime.KeepAlive(image)
+	if !ok {
+		return nil, failure("triangle_mesh_vertex_colours")
+	}
+	colours := make([][4]float64, nv)
+	for i := range colours {
+		colours[i] = [4]float64{out[4*i], out[4*i+1], out[4*i+2], out[4*i+3]}
+	}
+	return colours, nil
+}
+
+// ColouredFile is File with a colour per vertex (colours: RGBA in 0..1, one a vertex, as
+// VertexColours gives) in the formats that carry one: PLY and OBJ per vertex, glTF as COLOR_0
+// under a white material, 3MF as a colour group; STL is written uncoloured. name is the body's
+// ("": "Mesh"). A colour count not the vertex count, a colour not finite or an unknown format
+// is a *BuildError ("triangle_mesh_coloured_file: ...").
+func (m *TriangleMesh) ColouredFile(colours [][4]float64, format, name string) ([]byte, error) {
+	defer pin()()
+	h, err := m.h()
+	if err != nil {
+		return nil, err
+	}
+	flat := make([]float64, 0, 4*len(colours)+1)
+	for _, c := range colours {
+		flat = append(flat, c[0], c[1], c[2], c[3])
+	}
+	count := len(flat)
+	flat = append(flat, 0) // one spare slot, so &flat[0] is valid
+	cf := C.CString(format)
+	defer C.free(unsafe.Pointer(cf))
+	var cn *C.char
+	if name != "" {
+		cn = C.CString(name)
+		defer C.free(unsafe.Pointer(cn))
+	}
+	var n C.size_t
+	raw := C.cadaclysm_blacksmith_triangle_mesh_coloured_file(h, doubles(&flat[0]), C.size_t(count), cf, cn, &n)
+	runtime.KeepAlive(m)
+	if raw == nil {
+		return nil, failure("triangle_mesh_coloured_file")
+	}
+	defer C.cadaclysm_blacksmith_bytes_free(raw, n)
+	return C.GoBytes(unsafe.Pointer(raw), C.int(n)), nil
+}
+
 // NurbsSurface is an untrimmed NURBS surface, immutable: nearest points (ClosestPoint) and
 // nearest points to a curve (CurveClosestPoints) are answered exactly against it -- no
 // tolerance, no Refined figure. Solid.FaceSurface gives a face's own. Its Bézier patches are cut
@@ -21879,9 +23260,9 @@ func (m *TriangleMesh) Unwrapped(maxAngle float64) (MeshUnwrap, error) {
 type NurbsSurface struct {
 	handle *C.CadaclysmBlacksmithNurbsSurface
 	_      noTiny // see noTiny
-	// FitError is the fit's bound on the distance from the exact surface (Offset), or the
-	// largest deviation from the formulas (NurbsSurfaceFromEquation, NurbsSurfaceFromHeight); nil
-	// on any other surface.
+	// FitError is the fit's bound on the distance from the exact surface (Offset,
+	// ReduceDegree), or the largest deviation from the formulas (NurbsSurfaceFromEquation,
+	// NurbsSurfaceFromHeight); nil on any other surface.
 	FitError *float64
 }
 
@@ -21986,6 +23367,33 @@ func (s *NurbsSurface) degrees() ([2]int, error) {
 	return s.pair("nurbs_surface_degrees", func(h *C.CadaclysmBlacksmithNurbsSurface, out *C.uint32_t) C.bool {
 		return C.cadaclysm_blacksmith_nurbs_surface_degrees(h, out)
 	})
+}
+
+// Checksum is this surface's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its
+// degrees, control counts, control net, weights and knots, the same on every platform; equal
+// for a copy, changed by any edit. Format it as
+// fmt.Sprintf("%016x", c) to compare across languages.
+func (s *NurbsSurface) Checksum() (uint64, error) {
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	c := uint64(C.cadaclysm_blacksmith_nurbs_surface_checksum(h))
+	runtime.KeepAlive(s)
+	return c, nil
+}
+
+// MemoryEstimate is about how many bytes this surface holds (Rhino's MemoryEstimate): its
+// control net, weights and knots, and its kept Bezier patches once a closest-point query has
+// cut them.
+func (s *NurbsSurface) MemoryEstimate() (uint64, error) {
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	n := uint64(C.cadaclysm_blacksmith_nurbs_surface_memory_estimate(h))
+	runtime.KeepAlive(s)
+	return n, nil
 }
 
 // DegreeU is the degree along u.
@@ -22393,6 +23801,36 @@ func (s *NurbsSurface) Offset(distance, tolerance float64) (*NurbsSurface, error
 	return out, nil
 }
 
+// ReduceDegree is this surface lowered to degree along direction within tolerance (OCCT's
+// BSplSLib degree reduction; 0 or NaN, Python's None: the effective tolerance): a non-rational
+// surface over the same domain, the other direction's degree, knots and parameters untouched.
+// Each row of the net that way is lowered over one shared knot vector, a span split wherever any
+// row misses; FitError is the worst row's deviation, a bound on the distance between the two
+// surfaces at equal (u, v). A *BuildError (nurbs_surface_reduce_degree: ...) for a degree of 0 or
+// not below the surface's that way, a rational surface (weights not all equal), or a tolerance no
+// fit reaches.
+func (s *NurbsSurface) ReduceDegree(direction SurfaceDirection, degree int, tolerance float64) (*NurbsSurface, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	d, err := curveU32(degree, "nurbs_surface_reduce_degree: degree")
+	if err != nil {
+		return nil, err
+	}
+	var fit C.double
+	raw := C.cadaclysm_blacksmith_nurbs_surface_reduce_degree(h, C.uint32_t(direction), d, C.double(tolerance), &fit)
+	runtime.KeepAlive(s)
+	out, err := adoptNurbsSurface(raw, "nurbs_surface_reduce_degree")
+	if err != nil {
+		return nil, err
+	}
+	e := float64(fit)
+	out.FitError = &e
+	return out, nil
+}
+
 // NurbsSurfaceRailRevolve is profile revolved once about axis (six numbers: a point and a
 // direction) while rail scales it (Rhino's CreateRailRevolvedSurface): at each angle the profile
 // is scaled about the axis so that its end nearer the rail rides on the rail; with scaleHeight its
@@ -22477,6 +23915,112 @@ func (s *NurbsSurface) Tween(other *NurbsSurface, count int) ([]*NurbsSurface, e
 		list = append(list, t)
 	}
 	return list, nil
+}
+
+// surfaceTweenMethods are NurbsSurface.TweenWith's methods, as
+// cadaclysm_blacksmith_nurbs_surface_tween_with numbers them.
+var surfaceTweenMethods = [...]string{"plain", "matching", "sampling", "arc_length"}
+
+// TweenWith is Tween with the method, alignment and tolerance (Python's tween with its keyword
+// arguments). method is a string ("" means "matching", the default):
+//
+//   - "plain": control point by control point, points and weights each blended linearly; the
+//     nets must share degrees, counts and knots (Rhino's CreateTweenSurfaces).
+//   - "matching": Tween's blend -- both made compatible exactly, homogeneous nets blended.
+//   - "sampling": both sampled *samples pieces each way, evenly in parameter, and a bicubic
+//     interpolated through each tween's blended grid; any structure.
+//   - "arc_length": as sampling, the grid evenly spaced by arc length.
+//
+// samples is required by sampling and arc_length and refused otherwise. align lays other over
+// this surface first, as LinedUpWith does; off, u goes with u and v with v, as given. tolerance
+// 0 or NaN: the two nets' effective tolerance. A count of 0, plain on nets that are not
+// compatible, or too few samples is a *BuildError, as are the method and samples checks.
+func (s *NurbsSurface) TweenWith(other *NurbsSurface, count int, method string, samples *int, align bool, tolerance float64) ([]*NurbsSurface, error) {
+	defer pin()()
+	if method == "" {
+		method = "matching"
+	}
+	which := -1
+	for i, m := range surfaceTweenMethods {
+		if m == method {
+			which = i
+		}
+	}
+	if which < 0 {
+		return nil, &BuildError{Message: fmt.Sprintf("nurbs_surface_tween_with: method must be one of %s, not '%s'",
+			strings.Join(surfaceTweenMethods[:], ", "), method)}
+	}
+	if which >= 2 {
+		if samples == nil {
+			return nil, &BuildError{Message: fmt.Sprintf("nurbs_surface_tween_with: %s needs samples", method)}
+		}
+	} else if samples != nil {
+		return nil, &BuildError{Message: fmt.Sprintf("nurbs_surface_tween_with: samples is read only by sampling and arc_length, not %s", method)}
+	}
+	n, err := curveU32(count, "nurbs_surface_tween_with: count")
+	if err != nil {
+		return nil, err
+	}
+	var smp C.uint32_t
+	if samples != nil {
+		if smp, err = curveU32(*samples, "nurbs_surface_tween_with: samples"); err != nil {
+			return nil, err
+		}
+	}
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	ho, err := other.h()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]*C.CadaclysmBlacksmithNurbsSurface, max(int(n), 1))
+	ok := bool(C.cadaclysm_blacksmith_nurbs_surface_tween_with(h, ho, n, C.uint32_t(which), smp, C.bool(align), C.double(tolerance), &out[0]))
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(other)
+	if !ok {
+		return nil, failure("nurbs_surface_tween_with")
+	}
+	list := make([]*NurbsSurface, 0, n)
+	for i := 0; i < int(n); i++ {
+		t, err := adoptNurbsSurface(out[i], "nurbs_surface_tween_with")
+		if err != nil {
+			for _, made := range list {
+				made.Close()
+			}
+			return nil, err
+		}
+		list = append(list, t)
+	}
+	return list, nil
+}
+
+// LinedUpWith is this surface laid over other, and how: of its eight orientations (u and v
+// swapped or not, each direction reversed or not) the one whose four corners and two mid-iso
+// curves lie nearest other's, and along a direction both close in its seam moved to line up
+// too -- the same point set. The orientation is 1 u reversed, 2 v reversed, 4 swapped (applied
+// before the reversals), 0 as given (Python's (surface, orientation)). tolerance 0 or NaN: the
+// two nets' effective tolerance.
+func (s *NurbsSurface) LinedUpWith(other *NurbsSurface, tolerance float64) (*NurbsSurface, int, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, 0, err
+	}
+	ho, err := other.h()
+	if err != nil {
+		return nil, 0, err
+	}
+	var orientation C.uint32_t
+	raw := C.cadaclysm_blacksmith_nurbs_surface_lined_up(ho, h, C.double(tolerance), &orientation)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(other)
+	lined, err := adoptNurbsSurface(raw, "nurbs_surface_lined_up")
+	if err != nil {
+		return nil, 0, err
+	}
+	return lined, int(orientation), nil
 }
 
 // SecondDerivatives is the point and its partial derivatives to second order at (u, v), in
@@ -24325,6 +25869,238 @@ func hitIndices(hits []RTreeHit) []int {
 	return out
 }
 
+// ---- the expression language ----------------------------------------------------------
+
+// ExpressionError is an Expression refused: the library's words (BuildError's Message,
+// "expression_parse: ..." or "expression_evaluate: ...") and the place in the text it is
+// about. Start and End are character (Unicode scalar, not byte) indices, the token or name
+// [Start, End) -- Start == End at the end of the text -- valid when HasSpan; HasSpan is false
+// where the error is about no one place ("division by zero", an environment that is not a
+// JSON object). errors.As finds it, and finds the *BuildError it unwraps to. Python's
+// ExpressionError.
+type ExpressionError struct {
+	BuildError
+	Start, End int
+	HasSpan    bool
+}
+
+// Unwrap is the BuildError inside, so errors.As(err, &buildErr) still matches.
+func (e *ExpressionError) Unwrap() error { return &e.BuildError }
+
+// Span is [Start, End) and whether the error has one.
+func (e *ExpressionError) Span() (start, end int, ok bool) { return e.Start, e.End, e.HasSpan }
+
+// expressionFailure is the library's reason for the last failure, or what, with the span the
+// C call wrote into at. Read under pin, as failure is.
+func expressionFailure(what string, at *[2]C.uint32_t) error {
+	reason := lastError()
+	if reason == "" {
+		reason = what
+	}
+	e := &ExpressionError{BuildError: BuildError{Message: reason}}
+	if at[0] != C.CADACLYSM_BLACKSMITH_NONE && at[1] != C.CADACLYSM_BLACKSMITH_NONE {
+		e.Start, e.End, e.HasSpan = int(at[0]), int(at[1]), true
+	}
+	return e
+}
+
+// Expression is a text in the kernel's expression language, parsed once and evaluated against
+// many environments: ParseExpression("u * 44.45 mm + base", "mm") then Evaluate(`{"u": 2,
+// "base": 100}`) is "188.9". Values come back as JSON text -- numbers in the parse's length
+// unit, angles in radians, other quantities in base units. The environment's numbers are free
+// (they count as lengths in the unit), its strings only text, its objects records; a path
+// rack.kw walks records and maps over lists. An expression never changes after it is parsed,
+// so calls on one may overlap. Close it when done (a finalizer frees a dropped one); a call
+// after Close returns ErrClosed ("expression: closed"). Python's Expression.
+type Expression struct {
+	handle *C.CadaclysmBlacksmithExpression
+	_      noTiny // see noTiny
+}
+
+// ParseExpression parses text (an "=" in front optional) with lengths in unit ("mm", "cm",
+// "m", "in", "ft"; "" is "mm"): "1 m" evaluates to "1000" in mm and "1" in m. A text that does
+// not parse and an unknown unit return an *ExpressionError with the span of the trouble.
+func ParseExpression(text, unit string) (*Expression, error) {
+	ct := C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	cu, freeUnit := cOptional(unit)
+	defer freeUnit()
+	at := [2]C.uint32_t{C.CADACLYSM_BLACKSMITH_NONE, C.CADACLYSM_BLACKSMITH_NONE}
+	defer pin()()
+	raw := C.cadaclysm_blacksmith_expression_parse(ct, cu, &at[0])
+	if raw == nil {
+		return nil, expressionFailure("expression_parse", &at)
+	}
+	x := &Expression{handle: raw}
+	runtime.SetFinalizer(x, (*Expression).finalize)
+	return x, nil
+}
+
+func (x *Expression) finalize() {
+	if x.handle != nil {
+		C.cadaclysm_blacksmith_expression_free(x.handle)
+		x.handle = nil
+	}
+}
+
+// Close gives the expression back. Idempotent.
+func (x *Expression) Close() {
+	if x == nil {
+		return
+	}
+	x.finalize()
+	runtime.SetFinalizer(x, nil)
+}
+
+// Closed is whether Close has already run. A nil Expression counts as closed.
+func (x *Expression) Closed() bool { return x == nil || x.handle == nil }
+
+func (x *Expression) h() (*C.CadaclysmBlacksmithExpression, error) {
+	if x == nil || x.handle == nil {
+		return nil, fmt.Errorf("expression: %w", ErrClosed)
+	}
+	return x.handle, nil
+}
+
+// Evaluate is the value against env -- JSON text of an object, or "" for none -- as JSON text.
+// An unknown name or field (with the span of where the text first reads it), an env that is
+// not a JSON object, and the language's own refusals ("division by zero", no span) return an
+// *ExpressionError.
+func (x *Expression) Evaluate(env string) (string, error) {
+	h, err := x.h()
+	if err != nil {
+		return "", err
+	}
+	ce, freeEnv := cOptional(env)
+	defer freeEnv()
+	at := [2]C.uint32_t{C.CADACLYSM_BLACKSMITH_NONE, C.CADACLYSM_BLACKSMITH_NONE}
+	defer pin()()
+	raw := C.cadaclysm_blacksmith_expression_evaluate(h, ce, &at[0])
+	runtime.KeepAlive(x)
+	if raw == nil {
+		return "", expressionFailure("expression_evaluate", &at)
+	}
+	defer C.cadaclysm_blacksmith_string_free(raw)
+	return C.GoString(raw), nil
+}
+
+// Names is the names the expression reads -- bare names and paths' heads (rack of rack.kw) --
+// each once, in the order the text first reads them: what an environment must hold.
+func (x *Expression) Names() ([]string, error) {
+	h, err := x.h()
+	if err != nil {
+		return nil, err
+	}
+	defer pin()()
+	raw := C.cadaclysm_blacksmith_expression_names(h)
+	runtime.KeepAlive(x)
+	text, err := ownedText(raw, "expression_names")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(text), &names); err != nil {
+		return nil, &BuildError{Message: "expression_names: " + err.Error()}
+	}
+	return names, nil
+}
+
+// ---- part documents evaluated as parts ------------------------------------------------
+
+// PartBody is a body of an evaluated part: its name (an included part's bodies prefixed
+// "prefix/") and its solids (and sheets), each a *Solid of the caller's own.
+type PartBody struct {
+	Name   string
+	Solids []*Solid
+}
+
+// PartEvaluation is a part document evaluated as a part (EvaluatePart): its bodies, in the
+// part's order, and the whole evaluation as JSON. JSON is `{"bodies": [{"name", "solids":
+// n}], "connectors": [{"name", "frame"}], "joints": [{"child", "type", "frame", "range"}],
+// "params": {name: value}, "meta": {app: data}, "errors": [{"id", "state", "message"}]}`. A
+// frame is 12 numbers (origin, x, y, z axes) or null; a connector's is its first member's.
+// A joint's type is "revolute" where the part gives none, its range in radians for an angle
+// and the part's length unit for a travel. errors lists what did not evaluate: a known param
+// that did not evaluate is there, not refused. Python's PartEvaluation.
+type PartEvaluation struct {
+	Bodies []PartBody
+	JSON   string
+}
+
+// EvaluatePart is part document text (a saved document, its linked sub-parts embedded)
+// evaluated as a part in one call, as a host document's component.instance of it would be:
+// under configuration ("": the document's active one), with params laid over its own (""
+// for none; else JSON text of an object, as a component.instance's params takes it:
+// numbers, lists and expressions such as "=w * 2", so a text is quoted, "='white'"),
+// reading back the params read names (nil for none). The evaluation is freed before it
+// returns; the solids are the caller's. A *BuildError ("part_evaluate: ...") for a text that
+// does not load, an unknown configuration or param, and a part that does not evaluate.
+// Python's evaluate_part.
+func EvaluatePart(text, configuration, params string, read []string) (*PartEvaluation, error) {
+	ct := C.CString(text)
+	defer C.free(unsafe.Pointer(ct))
+	cc, freeConfiguration := cOptional(configuration)
+	defer freeConfiguration()
+	cp, freeParams := cOptional(params)
+	defer freeParams()
+	names := ""
+	if len(read) > 0 {
+		raw, err := json.Marshal(read)
+		if err != nil {
+			return nil, &BuildError{Message: "part_evaluate: read: " + err.Error()}
+		}
+		names = string(raw)
+	}
+	cr, freeRead := cOptional(names)
+	defer freeRead()
+	defer pin()()
+	h := C.cadaclysm_blacksmith_part_evaluate(ct, cc, cp, cr)
+	if h == nil {
+		return nil, failure("part_evaluate")
+	}
+	defer C.cadaclysm_blacksmith_part_evaluation_free(h)
+	js, err := ownedText(C.cadaclysm_blacksmith_part_evaluation_json(h), "part_evaluation_json")
+	if err != nil {
+		return nil, err
+	}
+	count := C.cadaclysm_blacksmith_part_evaluation_body_count(h)
+	if count == C.CADACLYSM_BLACKSMITH_NONE {
+		return nil, failure("part_evaluation_body_count")
+	}
+	out := &PartEvaluation{Bodies: make([]PartBody, 0, int(count)), JSON: js}
+	closeAll := func() {
+		for _, b := range out.Bodies {
+			for _, s := range b.Solids {
+				s.Close()
+			}
+		}
+	}
+	for b := C.uint32_t(0); b < count; b++ {
+		name, err := ownedText(C.cadaclysm_blacksmith_part_evaluation_body_name(h, b), "part_evaluation_body_name")
+		if err != nil {
+			closeAll()
+			return nil, err
+		}
+		n := C.cadaclysm_blacksmith_part_evaluation_solid_count(h, b)
+		if n == C.CADACLYSM_BLACKSMITH_NONE {
+			closeAll()
+			return nil, failure("part_evaluation_solid_count")
+		}
+		body := PartBody{Name: name, Solids: make([]*Solid, 0, int(n))}
+		for i := C.uint32_t(0); i < n; i++ {
+			s, err := newSolid(C.cadaclysm_blacksmith_part_evaluation_solid(h, b, i), "part_evaluation_solid")
+			if err != nil {
+				out.Bodies = append(out.Bodies, body)
+				closeAll()
+				return nil, err
+			}
+			body.Solids = append(body.Solids, s)
+		}
+		out.Bodies = append(out.Bodies, body)
+	}
+	return out, nil
+}
+
 // ---- the interpolator -----------------------------------------------------------------
 
 // InterpolatorMode is how an Interpolator reads between samples, the C ABI's
@@ -26095,6 +27871,147 @@ func (s *Solid) ChamferAngle(edges []int, face int, distance, angle, tolerance f
 	return out, err
 }
 
+// ChamferVarying is Chamfer with the distance running linearly in arc length along each picked
+// edge (SOLIDWORKS's and ACIS's variable chamfer), from distanceStart where the edge's curve
+// starts to distanceEnd where it ends, the same on both faces. Open edges of any kind, each cut on
+// its own; each ends against the faces at its ends. Equal distances are Chamfer. A *BuildError
+// ("chamfer: ...") for a distance not positive, picked edges meeting at a corner, or a closed edge.
+func (s *Solid) ChamferVarying(edges []int, distanceStart, distanceEnd, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	first, n, which, err := u32s(edges)
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_chamfer_varying(h, first, n, C.double(distanceStart),
+		C.double(distanceEnd), C.double(tolerance)), "chamfer")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// ChamferStation is one station of ChamferLaw's distance law: Distance at Share of the run's arc
+// length from its start (0 to 1).
+type ChamferStation struct {
+	Share, Distance float64
+}
+
+// ChamferLaw is Chamfer with the distance following a law along one run of edges: law is the
+// distance at stations along the run, from the start of edges[0]'s curve, run through smoothly by
+// a monotone cubic -- never swinging past its stations -- and held flat before the first station
+// and after the last; the same on both faces. The edges must lie between one pair of faces and run
+// end to end, of any kind. One station is the chamfer at that distance. A *BuildError
+// ("chamfer: ...") for no station, a share outside 0 to 1, two stations at one share, a distance
+// not positive, edges between different faces, or a closed run.
+func (s *Solid) ChamferLaw(edges []int, law []ChamferStation, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	first, n, which, err := u32s(edges)
+	if err != nil {
+		return nil, err
+	}
+	shares := make([]C.double, len(law))
+	distances := make([]C.double, len(law))
+	for i, st := range law {
+		shares[i], distances[i] = C.double(st.Share), C.double(st.Distance)
+	}
+	var ps, pd *C.double
+	if len(law) > 0 {
+		ps, pd = &shares[0], &distances[0]
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_chamfer_law(
+		h, first, n, ps, pd, C.size_t(len(law)), C.double(tolerance)), "chamfer")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	runtime.KeepAlive(shares)
+	runtime.KeepAlive(distances)
+	return out, err
+}
+
+// ChamferOffset is Chamfer measured by offsetting the faces (SOLIDWORKS's offset-face chamfer):
+// both faces of each picked edge offset by offset into the material meet on a line, and the bevel
+// runs between that line's feet on the faces -- offset * cot(theta / 2) from the edge across faces
+// opening at theta (offset on a box, more on a sharp edge, less on an obtuse one). A *BuildError
+// ("chamfer: ...") for an offset not positive, faces meeting tangent, or the chamfer's own
+// refusals.
+func (s *Solid) ChamferOffset(edges []int, offset, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	first, n, which, err := u32s(edges)
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_chamfer_offset(h, first, n, C.double(offset), C.double(tolerance)), "chamfer")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// ChamferVertex is this solid with the corner at vertex (an index into VertexCount's list) cut off
+// flat (SOLIDWORKS's vertex chamfer): the plane through the points distances along the vertex's
+// three edges from it -- one distance for all three, or three, one per edge in the order of the
+// edge list Fillet takes. Exact: a box corner loses the tetrahedron d1 * d2 * d3 / 6. A
+// *BuildError ("chamfer: ...") for a vertex where other than three edges meet, a distance reaching
+// past its edge, a concave corner, or a plane cutting past the corner's faces.
+func (s *Solid) ChamferVertex(vertex int, distances []float64, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	v, err := index(vertex)
+	if err != nil {
+		return nil, err
+	}
+	d := make([]C.double, len(distances))
+	for i, x := range distances {
+		d[i] = C.double(x)
+	}
+	var pd *C.double
+	if len(d) > 0 {
+		pd = &d[0]
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_chamfer_vertex(h, v, pd, C.size_t(len(d)), C.double(tolerance)), "chamfer")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(d)
+	return out, err
+}
+
+// ChamferFaces is a bevel between faces faceA and faceB (SOLIDWORKS's face-face chamfer),
+// distanceA back across faceA and distanceB across faceB from where they meet. Faces sharing
+// edges: those edges chamfered with the two distances. Two planes apart: the plane through the
+// lines the distances back from where the planes meet cuts away what lies between it and that line
+// (a convex pair) or fills it (a concave pair). Exact. A *BuildError ("chamfer: ...") for a
+// distance not positive, one face twice, curved faces apart, parallel faces, a face lying across
+// the line the planes meet on, or a set-back falling short of its face or past its far side.
+func (s *Solid) ChamferFaces(faceA, faceB int, distanceA, distanceB, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	a, err := curveU32(faceA, "chamfer: face")
+	if err != nil {
+		return nil, err
+	}
+	b, err := curveU32(faceB, "chamfer: face")
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_chamfer_faces(h, a, b, C.double(distanceA), C.double(distanceB), C.double(tolerance)), "chamfer")
+	runtime.KeepAlive(s)
+	return out, err
+}
+
 // ResetTolerances is this body with every edge's and vertex's tolerance worked out from its
 // geometry: an edge's the worst of its edge deviations, a vertex's the largest of its edges' and
 // of its gaps to their curve ends. An edge that meets its trims to rounding noise (1e-9 of the
@@ -26203,9 +28120,11 @@ func BooleanMany(targets, tools []*Solid, op BooleanManyOp, tolerance float64) (
 // MinimalBox is the box of least volume found holding this body, in any orientation (OCCT's
 // optimal Bnd_OBB, Rhino's Box, Fusion's minimum oriented box): axes largest extent first,
 // right-handed; volume 8 * hx * hy * hz. Searched on the convex hull of a sample meshed at a share
-// accuracy of the diagonal (0 or less: 1e-4), and grown by that much. A numerical optimum: exact
+// accuracy of the diagonal (0 or less: 1e-4), the extents along the axes found then taken
+// exact, grown by a billionth of the diagonal (the sample's, grown by `accuracy`, where a
+// curved face's trims cannot be drawn). A numerical optimum: exact
 // when the minimal box has a face flush with a face of the hull, else a local optimum near the
-// best such box; never larger than the box on the hull's principal axes. Open bodies too, unlike
+// best such box; never larger than the box on the sample hull's principal axes. Open bodies too, unlike
 // OrientedBox. A *BuildError ("minimal_box: ...") for an accuracy that is NaN, infinite or 1 or
 // more.
 func (s *Solid) MinimalBox(accuracy float64) (OrientedBox, error) {
@@ -28114,6 +30033,31 @@ func (s *Solid) Unfillet(face int) (*Solid, error) {
 	return out, err
 }
 
+// ReorderBlends is this solid's two rounds made again in the other order (NX's reorder
+// blends): first a face of the round made first, second one of the round made after it. Both
+// are taken back as Unfillet takes a round back and their edges rounded again at their own
+// radii, second's first. tolerance 0 (Python's None) is the body's effective tolerance. A
+// *BuildError ("reorder_blends: ...") for the same round twice, a face that is not a round
+// Unfillet takes back, or a radius that no longer fits.
+func (s *Solid) ReorderBlends(first, second int, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	f, err := curveU32(first, "reorder_blends: first")
+	if err != nil {
+		return nil, err
+	}
+	g, err := curveU32(second, "reorder_blends: second")
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_reorder_blends(h, f, g, C.double(tolerance)), "reorder_blends")
+	runtime.KeepAlive(s)
+	return out, err
+}
+
 // Rechamfer is this solid with the chamfer face belongs to — its bevels, flat or round a
 // rim, and the corner triangles joined to that face — cut again at distance — Python's
 // Solid.rechamfer, a press-pull on a chamfer face.
@@ -28561,7 +30505,10 @@ func (s *Solid) Thicken(thickness, tolerance float64) (*Solid, error) {
 // shared, a moved one is a moved copy. In the file's own units and axes. Needs the reader's
 // library from the same release as this one's: the brep is handed across by pointer and
 // the two layouts are compared first. The file's PMI items that annotate this node and no
-// other come with it ([Solid.Pmi]). What a solid from a file can then do: see [Open].
+// other come with it ([Solid.Pmi]). It is named the node's name and coloured its colour
+// where the file gives them ([Solid.Name], [Solid.Colour]; a face's own colour still wins),
+// so an assembly built from such solids writes each product under the file's name rather
+// than "part". What a solid from a file can then do: see [Open].
 func FromNode(scene *cadaclysm.Scene, node *cadaclysm.Node, placed bool) (*Solid, error) {
 	label := fmt.Sprintf("from_node: node %d (%s)", node.Index(), nodeLabel(node))
 	views := scene.PmiViews()
@@ -28576,6 +30523,9 @@ func FromNode(scene *cadaclysm.Scene, node *cadaclysm.Node, placed bool) (*Solid
 	if solid == nil {
 		return nil, &BuildError{Message: label + " has no brep: only a B-rep body has one (STEP, ACIS, Rhino, OCCT .brep, " +
 			"IGES, IFC, OpenSCAD), not a mesh, a curve or a CSG body"}
+	}
+	if solid, err = withNodeLook(solid, node); err != nil {
+		return nil, err
 	}
 	if !placed {
 		return solid, nil
@@ -29118,9 +31068,11 @@ func (s *Solid) LatticeInfill(wall, cell, thickness, voxel float64, lattice Latt
 }
 
 // Open is the body a CAD file holds, as a solid: a STEP (AP203/214/242), ACIS .sat,
-// Rhino .3dm, OCCT .brep, IGES, IFC or OpenSCAD file, read where it draws, in the file's own units
+// Parasolid .x_t/.x_b, Rhino .3dm, OCCT .brep, IGES, IFC or OpenSCAD file, read where it draws, in the file's own units
 // and axes. A file drawing several bodies opens as their [Compound] (each body one of its
-// Lumps); [OpenBody] picks one, [OpenAll] gives them apart. Fillet and
+// Lumps); [OpenBody] picks one, [OpenAll] gives them apart. Each body is named and
+// coloured as its node is where the file gives them, as [FromNode] gives it; the file's
+// per-face colours are not carried. Fillet and
 // chamfer want line and circle edges; booleans take any surface, but the new edges they
 // trace on a free-form (NURBS) face are not always writable back to STEP; and every verb
 // meshes its operands first, so its cost grows with the body's face count.
@@ -29194,6 +31146,9 @@ func OpenAll(path string) ([]*Solid, error) {
 		if solid == nil {
 			continue
 		}
+		if solid, err = withNodeLook(solid, node); err != nil {
+			return fail(err)
+		}
 		moved, err := solid.placed(placement.Transform(), what)
 		if err != nil {
 			return fail(err)
@@ -29246,6 +31201,29 @@ func fromBrep(node *cadaclysm.Node, what string, pmi []cadaclysm.Pmi, views []ca
 		return nil, err
 	}
 	return withFileParts(solid, node)
+}
+
+// withNodeLook is solid named node's name and coloured its colour (rgb), each where the
+// file gives one: what FromNode carries from the node beside its brep. solid is closed for
+// each new solid made, and on an error.
+func withNodeLook(solid *Solid, node *cadaclysm.Node) (*Solid, error) {
+	if name := node.Name(); name != "" {
+		named, err := solid.Named(name)
+		solid.Close()
+		if err != nil {
+			return nil, err
+		}
+		solid = named
+	}
+	if c, ok := node.Colour(); ok {
+		coloured, err := solid.Coloured(float64(c[0]), float64(c[1]), float64(c[2]))
+		solid.Close()
+		if err != nil {
+			return nil, err
+		}
+		solid = coloured
+	}
+	return solid, nil
 }
 
 func isIdentity(m [16]float64) bool {
@@ -29797,6 +31775,66 @@ func (a *Assembly) Parts() ([]string, error) {
 		C.cadaclysm_blacksmith_string_free(raw)
 	}
 	return out, nil
+}
+
+// AssemblySeriesResult is what Assembly.HoleSeries did: Parts, every part's placement path (as
+// Parts names them, in that order), each one's Role and its Entry distance along the axis from the
+// point (NaN for a part missed).
+type AssemblySeriesResult struct {
+	Parts   []string
+	Roles   []SeriesRole
+	Entries []float64
+}
+
+// HoleSeries drills a hole series through this assembly's parts (SOLIDWORKS' hole series as an
+// assembly feature) -- Python's Assembly.hole_series: the axis from point along direction, both in
+// the assembly's coordinates; the placed parts it enters, nearest first, are the series, drilled
+// as the package's HoleSeries drills bodies (opts: see [HoleSeriesOptions]; a thread is modelled
+// only, so ThreadCosmetic is refused). Each part is drilled in its own coordinates, and the hole
+// is the part's: put back in every placement of it. A *BuildError ("assembly_hole_series: ...")
+// for HoleSeries' refusals, a placement that is not rigid, or a cosmetic thread; nothing changes.
+func (a *Assembly) HoleSeries(point, direction [3]float64, startDiameter, middleDiameter, endDiameter float64,
+	opts HoleSeriesOptions) (AssemblySeriesResult, error) {
+	defer pin()()
+	ah, err := a.h()
+	if err != nil {
+		return AssemblySeriesResult{}, err
+	}
+	defer runtime.KeepAlive(a)
+	count := int(C.cadaclysm_blacksmith_assembly_part_count(ah))
+	roles := make([]C.uint32_t, count+1)
+	entries := make([]float64, count+1)
+	headAngle, tip := C.double(math.Pi/2), C.double(118*math.Pi/180)
+	if opts.HeadAngle != nil {
+		headAngle = C.double(*opts.HeadAngle)
+	}
+	if opts.TipAngle != nil {
+		tip = C.double(*opts.TipAngle)
+	}
+	var designation *C.char
+	if opts.Thread != "" {
+		designation = C.CString(opts.Thread)
+		defer C.free(unsafe.Pointer(designation))
+	}
+	p, d := point, direction
+	ok := C.cadaclysm_blacksmith_assembly_hole_series(ah, doubles(&p[0]), doubles(&d[0]), C.double(startDiameter),
+		C.uint32_t(opts.Head), C.double(opts.HeadDiameter), C.double(opts.HeadDepth), headAngle, C.double(middleDiameter),
+		C.double(endDiameter), orNaN(opts.EndDepth), tip, designation, orNaN(opts.ThreadDepth), seriesThreadFlags(opts),
+		C.double(opts.Tolerance), &roles[0], doubles(&entries[0]))
+	if !bool(ok) {
+		return AssemblySeriesResult{}, failure("assembly_hole_series")
+	}
+	res := AssemblySeriesResult{Roles: make([]SeriesRole, count), Entries: entries[:count]}
+	for i := 0; i < count; i++ {
+		raw := C.cadaclysm_blacksmith_assembly_part_path(ah, C.uint32_t(i))
+		if raw == nil {
+			return AssemblySeriesResult{}, failure("assembly_part_path")
+		}
+		res.Parts = append(res.Parts, C.GoString(raw))
+		C.cadaclysm_blacksmith_string_free(raw)
+		res.Roles[i] = SeriesRole(roles[i])
+	}
+	return res, nil
 }
 
 // AssemblyMassPart is one placement Assembly.MassProperties weighed: its placement Path, its
@@ -30511,6 +32549,181 @@ func ToolDrill(number int, diameter, fluteLength, feed, rpm float64) (*Tool, err
 		C.double(rpm)), "tool_drill")
 }
 
+// ToolVBit is a V-bit (a chamfer mill), its tip a cone of full included angle radians, in
+// (0, π) -- π/2 for a 90° V. A job takes it for Job.Chamfer only. Fails for an angle outside
+// (0, π) or what ToolFlat refuses.
+func ToolVBit(number int, diameter, angle, fluteLength, feed, plunge, rpm, rampAngle float64) (*Tool, error) {
+	defer pin()()
+	made := C.cadaclysm_blacksmith_tool_vbit(toolNumber(number), C.double(diameter), C.double(angle), C.double(fluteLength),
+		C.double(feed), C.double(plunge), C.double(rpm))
+	return ramped(made, rampAngle, "tool_vbit")
+}
+
+// CuttingTable is cutting data keyed by stock material and tool material ("hss" or
+// "carbide"): a surface speed Vc in m/min and a chip load per tooth fz in mm. A tool of
+// diameter D with z flutes spins at rpm = Vc * 1000 / (π * D) and feeds at rpm * fz * z,
+// the speed capped at maxRPM first and the feed, from the capped speed, at maxFeed -- each
+// a nil *float64 for no limit. NewCuttingTable(true) holds the built-in starting values for
+// "aluminium", "mild_steel", "stainless", "brass", "plastic" and "wood", each for both tool
+// materials -- starting values for a tool of about 6 mm, to tune on the machine, not
+// handbook data; NewCuttingTable(false) is empty. Set adds a row or replaces one. Mutable;
+// used from one goroutine at a time. Owns a handle: Close it, or let the finalizer.
+type CuttingTable struct {
+	handle *C.CadaclysmBlacksmithCuttingTable
+	_      noTiny // see noTiny
+}
+
+// NewCuttingTable is a cutting table: the starter rows when starter, else empty.
+func NewCuttingTable(starter bool) *CuttingTable {
+	t := &CuttingTable{handle: C.cadaclysm_blacksmith_cutting_table_new(C.bool(starter))}
+	runtime.SetFinalizer(t, (*CuttingTable).finalize)
+	return t
+}
+
+func (t *CuttingTable) finalize() {
+	if t.handle != nil {
+		C.cadaclysm_blacksmith_cutting_table_free(t.handle)
+		t.handle = nil
+	}
+}
+
+// h is the live handle, or ErrClosed after Close.
+func (t *CuttingTable) h() (*C.CadaclysmBlacksmithCuttingTable, error) {
+	if t == nil || t.handle == nil {
+		return nil, fmt.Errorf("cutting table: %w", ErrClosed)
+	}
+	return t.handle, nil
+}
+
+// Closed is whether Close has already run. A nil CuttingTable counts as closed.
+func (t *CuttingTable) Closed() bool { return t == nil || t.handle == nil }
+
+// Close gives the table back. Idempotent, and a no-op on a nil CuttingTable. The error
+// return is always nil; it exists so a CuttingTable satisfies io.Closer.
+func (t *CuttingTable) Close() error {
+	if t == nil || t.handle == nil {
+		return nil
+	}
+	h := t.handle
+	t.handle = nil
+	runtime.SetFinalizer(t, nil)
+	C.cadaclysm_blacksmith_cutting_table_free(h)
+	return nil
+}
+
+// materials is material and toolMaterial as C strings (free both with the func it
+// returns), or the library's NUL refusal for text with a NUL in it.
+func materials(material, toolMaterial string) (*C.char, *C.char, func(), error) {
+	if strings.ContainsRune(material, 0) || strings.ContainsRune(toolMaterial, 0) {
+		return nil, nil, nil, &BuildError{Message: jobNulName}
+	}
+	cm, ct := C.CString(material), C.CString(toolMaterial)
+	return cm, ct, func() { C.free(unsafe.Pointer(cm)); C.free(unsafe.Pointer(ct)) }, nil
+}
+
+// Set sets the row for material and toolMaterial: surfaceSpeed in m/min, chipLoad per
+// tooth in mm. Fails for an empty material, an unknown tool material, or a speed or chip
+// load not positive and finite; the table is then unchanged.
+func (t *CuttingTable) Set(material, toolMaterial string, surfaceSpeed, chipLoad float64) error {
+	defer pin()()
+	th, err := t.h()
+	if err != nil {
+		return err
+	}
+	cm, ct, free, err := materials(material, toolMaterial)
+	if err != nil {
+		return err
+	}
+	defer free()
+	done := bool(C.cadaclysm_blacksmith_cutting_table_set(th, cm, ct, C.double(surfaceSpeed), C.double(chipLoad)))
+	runtime.KeepAlive(t)
+	if !done {
+		return failure("cutting_table_set")
+	}
+	return nil
+}
+
+// RPM is the spindle speed, in rev/min, for a tool of diameter mm, capped at maxRPM (nil:
+// no cap). Fails for no row for the pair, an unknown tool material, or a diameter not
+// positive.
+func (t *CuttingTable) RPM(material, toolMaterial string, diameter float64, maxRPM *float64) (float64, error) {
+	defer pin()()
+	th, err := t.h()
+	if err != nil {
+		return 0, err
+	}
+	cm, ct, free, err := materials(material, toolMaterial)
+	if err != nil {
+		return 0, err
+	}
+	defer free()
+	v := float64(C.cadaclysm_blacksmith_cutting_table_rpm(th, cm, ct, C.double(diameter), orNaN(maxRPM)))
+	runtime.KeepAlive(t)
+	if math.IsNaN(v) {
+		return 0, failure("cutting_table_rpm")
+	}
+	return v, nil
+}
+
+// Feed is the feed, in mm/min, for a tool of diameter mm with flutes teeth: the speed
+// capped at maxRPM times the chip load times flutes, capped at maxFeed (each nil: no cap).
+// Fails for what RPM refuses, or no flutes.
+func (t *CuttingTable) Feed(material, toolMaterial string, diameter float64, flutes int, maxRPM, maxFeed *float64) (float64, error) {
+	defer pin()()
+	th, err := t.h()
+	if err != nil {
+		return 0, err
+	}
+	cm, ct, free, err := materials(material, toolMaterial)
+	if err != nil {
+		return 0, err
+	}
+	defer free()
+	v := float64(C.cadaclysm_blacksmith_cutting_table_feed(th, cm, ct, C.double(diameter), flutesCount(flutes), orNaN(maxRPM),
+		orNaN(maxFeed)))
+	runtime.KeepAlive(t)
+	if math.IsNaN(v) {
+		return 0, failure("cutting_table_feed")
+	}
+	return v, nil
+}
+
+// Tool is a new Tool: tool with its spindle speed and feed from the table for its own
+// diameter, and its plunge half the feed (a drill's is its feed). Fails for what Feed
+// refuses.
+func (t *CuttingTable) Tool(tool *Tool, material, toolMaterial string, flutes int, maxRPM, maxFeed *float64) (*Tool, error) {
+	defer pin()()
+	th, err := t.h()
+	if err != nil {
+		return nil, err
+	}
+	toolH, err := tool.h()
+	if err != nil {
+		return nil, err
+	}
+	cm, ct, free, err := materials(material, toolMaterial)
+	if err != nil {
+		return nil, err
+	}
+	defer free()
+	made := C.cadaclysm_blacksmith_cutting_table_tool(th, toolH, cm, ct, flutesCount(flutes), orNaN(maxRPM), orNaN(maxFeed))
+	runtime.KeepAlive(t)
+	runtime.KeepAlive(tool)
+	return newTool(made, "cutting_table_tool")
+}
+
+// flutesCount is a flute count as the C ABI's uint32: a negative count is 0, which the
+// library refuses in its own words.
+func flutesCount(flutes int) C.uint32_t {
+	if flutes < 0 {
+		return 0
+	}
+	if flutes > math.MaxUint32 {
+		return C.uint32_t(math.MaxUint32)
+	}
+	return C.uint32_t(flutes)
+}
+
 // Stock is the block of material a job cuts, an axis-aligned box. Immutable; a job keeps
 // its own copy. Owns a handle: Close it, or let the finalizer.
 type Stock struct {
@@ -30801,6 +33014,43 @@ func (j *Job) Contour(tool *Tool, profile *Profile, top, bottom float64, side st
 	runtime.KeepAlive(profile)
 	if !done {
 		return failure("job_contour")
+	}
+	return nil
+}
+
+// Chamfer bevels profile's top edge at top with the V-bit tool: a 2D chamfer width wide
+// across the top face, the tip tipOffset below the bevel so the V's point never forms it.
+// With the V's half angle a the tip runs at top - width / tan(a) - tipOffset (in passes at
+// most stepdown deep) and the tool's centre tipOffset * tan(a) beside the profile. side
+// "outside" bevels a part inside the profile, "inside" the rim of a hole or pocket it
+// bounds; open reads the outline as an open chain with the part on its left. Returns a
+// *BuildError for any other side, without asking the library, and for what the job refuses
+// (a tool that is not a V-bit, a width not positive or past what the cone cuts, ...).
+func (j *Job) Chamfer(tool *Tool, profile *Profile, top, width, tipOffset float64, side string, stepdown float64, climb, open bool) error {
+	code, ok := map[string]uint32{"outside": 0, "inside": 1}[side]
+	if !ok {
+		return &BuildError{Message: "side must be 'outside' or 'inside'"}
+	}
+	defer pin()()
+	jh, err := j.h()
+	if err != nil {
+		return err
+	}
+	th, err := tool.h()
+	if err != nil {
+		return err
+	}
+	ph, err := profile.h()
+	if err != nil {
+		return err
+	}
+	done := bool(C.cadaclysm_blacksmith_job_chamfer(jh, th, ph, C.double(top), C.double(width), C.double(tipOffset),
+		C.uint32_t(code), C.double(stepdown), C.bool(climb), C.bool(open)))
+	runtime.KeepAlive(j)
+	runtime.KeepAlive(tool)
+	runtime.KeepAlive(profile)
+	if !done {
+		return failure("job_chamfer")
 	}
 	return nil
 }
@@ -31107,6 +33357,112 @@ func (j *Job) Operations() ([]Operation, error) {
 		})
 	}
 	return out, nil
+}
+
+// Figure is one named figure of an OperationTime.
+type Figure struct {
+	Name  string
+	Value float64
+}
+
+// OperationTime is one operation's figures in a MachiningTime, for a setup sheet: Kind,
+// Tool (its Grbl T number) and Figures, in the library's fixed order: "diameter" (mm),
+// "rpm", "feed" and "plunge" (mm/min, capped at the machine's), "cutting_length" and
+// "rapid_length" (mm), "cutting_seconds", "rapid_seconds", "change_seconds" (tool change
+// and spindle dwell) and "seconds" (all of them). Figure reads one by name. Copied out;
+// read-only.
+type OperationTime struct {
+	Kind    string
+	Tool    int
+	Figures []Figure
+}
+
+// Figure is the figure named name, and whether there is one.
+func (o OperationTime) Figure(name string) (float64, bool) {
+	for _, f := range o.Figures {
+		if f.Name == name {
+			return f.Value, true
+		}
+	}
+	return 0, false
+}
+
+// String is Python's repr.
+func (o OperationTime) String() string {
+	parts := make([]string, 0, len(o.Figures))
+	for _, f := range o.Figures {
+		parts = append(parts, fmt.Sprintf("%s: %v", f.Name, f.Value))
+	}
+	return fmt.Sprintf("OperationTime(kind=%s, tool=%d, figures={%s})", o.Kind, o.Tool, strings.Join(parts, ", "))
+}
+
+// MachiningTime is a job's estimated machining time, read by Job.MachiningTime:
+// Operations (an OperationTime per operation, in job order), Total seconds, how many
+// ToolChanges it counts, and Sheet -- the kernel's setup sheet, one line per operation then
+// the total, which String also gives. Copied out; read-only.
+type MachiningTime struct {
+	Operations  []OperationTime
+	Total       float64
+	ToolChanges int
+	Sheet       string
+}
+
+// String is the setup sheet.
+func (m MachiningTime) String() string { return m.Sheet }
+
+// MachiningTime is how long the job takes, per operation and in all, on a machine rapiding
+// at rapidRate mm/min whose tool changes take toolChange seconds (charged to every program
+// after the first), with feeds capped at maxFeed mm/min, the spindle at maxRPM and axes
+// accelerating at acceleration mm/s² -- each nil for none. Feed moves run at their feed,
+// rapids at the rapid rate, every program waits the job's spindle dwell; with an
+// acceleration every move ramps from and to its junctions, passing at full speed only where
+// moves meet tangentially at one rate. Fails for a rate or limit not positive, a negative
+// tool change time, or what Gcode refuses.
+func (j *Job) MachiningTime(rapidRate float64, maxFeed, maxRPM *float64, toolChange float64, acceleration *float64) (*MachiningTime, error) {
+	defer pin()()
+	jh, err := j.h()
+	if err != nil {
+		return nil, err
+	}
+	raw := C.cadaclysm_blacksmith_job_machining_time(jh, C.double(rapidRate), orNaN(maxFeed), orNaN(maxRPM),
+		C.double(toolChange), orNaN(acceleration))
+	runtime.KeepAlive(j)
+	if raw == nil {
+		return nil, failure("job_machining_time")
+	}
+	defer C.cadaclysm_blacksmith_machining_time_free(raw)
+	n := uint32(C.cadaclysm_blacksmith_machining_time_count(raw))
+	if n == math.MaxUint32 {
+		return nil, failure("machining_time_count")
+	}
+	ops := make([]OperationTime, 0, n)
+	for i := uint32(0); i < n; i++ {
+		kind := C.cadaclysm_blacksmith_machining_time_kind(raw, C.uint32_t(i))
+		tool := uint32(C.cadaclysm_blacksmith_machining_time_tool(raw, C.uint32_t(i)))
+		count := uint32(C.cadaclysm_blacksmith_machining_time_figure_count(raw, C.uint32_t(i)))
+		if kind == nil || tool == math.MaxUint32 || count == math.MaxUint32 {
+			return nil, failure("machining_time")
+		}
+		figures := make([]Figure, 0, count)
+		for k := uint32(0); k < count; k++ {
+			name := C.cadaclysm_blacksmith_machining_time_figure_name(raw, C.uint32_t(i), C.uint32_t(k))
+			if name == nil {
+				return nil, failure("machining_time_figure_name")
+			}
+			figures = append(figures, Figure{
+				Name:  C.GoString(name),
+				Value: float64(C.cadaclysm_blacksmith_machining_time_figure_value(raw, C.uint32_t(i), C.uint32_t(k))),
+			})
+		}
+		ops = append(ops, OperationTime{Kind: C.GoString(kind), Tool: int(tool), Figures: figures})
+	}
+	total := float64(C.cadaclysm_blacksmith_machining_time_total(raw))
+	changes := uint32(C.cadaclysm_blacksmith_machining_time_tool_changes(raw))
+	sheet := C.cadaclysm_blacksmith_machining_time_sheet(raw)
+	if math.IsNaN(total) || changes == math.MaxUint32 || sheet == nil {
+		return nil, failure("machining_time")
+	}
+	return &MachiningTime{Operations: ops, Total: total, ToolChanges: int(changes), Sheet: C.GoString(sheet)}, nil
 }
 
 // programs is the files of a list the library handed back (nil: the last error), each
@@ -35007,6 +37363,103 @@ func (d *Document) Apply(op, message string) (string, error) {
 	})
 }
 
+// folderOp applies a folder op for name: folder is the JSON of its body ("null" removes it).
+func (d *Document) folderOp(name, folder string) (string, error) {
+	n, _ := json.Marshal(name)
+	return d.Apply(`{"op": "folder", "name": `+string(n)+`, "folder": `+folder+`}`, "")
+}
+
+// AddFolder is feature-tree folder name, made if new, holding the nodes entries names besides
+// those it holds (a node sits in one folder at most: each leaves the folder it was in), inside
+// folder parent when parent is not "". Organisation only: what the document builds does not
+// change. One undoable commit, saved with the document. The changed set, as [Document.Apply]'s.
+func (d *Document) AddFolder(name string, entries []string, parent string) (string, error) {
+	if entries == nil {
+		entries = []string{}
+	}
+	body := map[string]any{"entries": entries}
+	if parent != "" {
+		body["parent"] = parent
+	}
+	b, _ := json.Marshal(body)
+	return d.folderOp(name, string(b))
+}
+
+// SuppressFolder suppresses folder name (or, with suppressed false, brings it back): evaluation
+// leaves out every node in it and in the folders inside it, as if each were suppressed; the
+// nodes' own flags are untouched. One undoable commit.
+func (d *Document) SuppressFolder(name string, suppressed bool) (string, error) {
+	return d.folderOp(name, `{"suppressed": `+strconv.FormatBool(suppressed)+`}`)
+}
+
+// CollapseFolder marks folder name shown closed (or, with collapsed false, open): a flag for
+// the application, saved with the document, never read by evaluation. One undoable commit.
+func (d *Document) CollapseFolder(name string, collapsed bool) (string, error) {
+	return d.folderOp(name, `{"collapsed": `+strconv.FormatBool(collapsed)+`}`)
+}
+
+// RemoveFolder removes folder name; its nodes and folders go to the folder it sat in (the top
+// of the tree when none). One undoable commit.
+func (d *Document) RemoveFolder(name string) (string, error) {
+	return d.folderOp(name, "null")
+}
+
+func (d *Document) moveOp(id, key string, value any) (string, error) {
+	i, _ := json.Marshal(id)
+	v, _ := json.Marshal(value)
+	return d.Apply(`{"op": "move", "id": `+string(i)+`, "`+key+`": `+string(v)+`}`, "")
+}
+
+// MoveBefore moves node id just before node other. Document order changes no result. A
+// *BuildError, naming the dependency, when it would put the node above something it reads or
+// below a node reading it: "move: `p2` reads `p1`, so it cannot go above it". One undoable
+// commit.
+func (d *Document) MoveBefore(id, other string) (string, error) {
+	return d.moveOp(id, "before", other)
+}
+
+// MoveAfter moves node id just after node other; see [Document.MoveBefore].
+func (d *Document) MoveAfter(id, other string) (string, error) {
+	return d.moveOp(id, "after", other)
+}
+
+// MoveTo moves node id to position at in the document's node order; see [Document.MoveBefore].
+func (d *Document) MoveTo(id string, at int) (string, error) {
+	return d.moveOp(id, "at", at)
+}
+
+// FeatureTreeItem is one item of the feature tree ([Document.Tree]): a node (Folder is "": ID,
+// Kind and Suppressed -- whether evaluation leaves it out, by its own flag, the
+// configuration's or a suppressed folder's) or a folder (Folder its name, Collapsed, Suppressed
+// its own flag, Entries what it holds, in order).
+type FeatureTreeItem struct {
+	ID         string            `json:"id,omitempty"`
+	Kind       string            `json:"kind,omitempty"`
+	Folder     string            `json:"folder,omitempty"`
+	Collapsed  bool              `json:"collapsed,omitempty"`
+	Suppressed bool              `json:"suppressed"`
+	Entries    []FeatureTreeItem `json:"entries,omitempty"`
+}
+
+// IsFolder is whether the item is a folder rather than a node.
+func (i FeatureTreeItem) IsFolder() bool { return i.Folder != "" }
+
+// Tree is the feature tree in document order. A folder stands where its first node is (an empty
+// one after the rest).
+func (d *Document) Tree() ([]FeatureTreeItem, error) {
+	text, err := d.text("document_tree", func(h *C.CadaclysmBlacksmithDocument) *C.char {
+		return C.cadaclysm_blacksmith_document_tree(h)
+	})
+	if err != nil {
+		return nil, err
+	}
+	var out []FeatureTreeItem
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // AddSolid is a node holding solid exactly as it is -- a solid.body (a sheet.body with
 // sheet) carrying the kernel's own B-rep ([Solid.DocumentBody]), in this document's units,
 // its colours kept. Its id is returned.
@@ -35031,6 +37484,186 @@ func (d *Document) AddProfile(profile *Profile) (string, error) {
 		return "", err
 	}
 	return d.addHolding(`{"op": "add", "node": {"kind": "profile.path", "path": ` + path + `}}`)
+}
+
+// AddSelection is a named selection: a selection node name holding queryJSON -- a query of
+// faces, edges or vertices as its JSON ([Query.JSON]) -- on node body. A face, edge or vertex
+// field of a feature written as name ({"edges": "rim"}) takes the query, resolved afresh on
+// the feature's own solid each time it evaluates, so it follows upstream edits; that solid
+// must be body or built from it. Its id (name) is returned.
+func (d *Document) AddSelection(name, body, queryJSON string) (string, error) {
+	n, _ := json.Marshal(name)
+	b, _ := json.Marshal(body)
+	return d.addHolding(`{"op": "add", "node": {"id": ` + string(n) + `, "kind": "selection", "body": ` + string(b) + `, "query": ` + queryJSON + `}}`)
+}
+
+// Selection is what selection name picks on its body: the faces', edges' or vertices'
+// indices, ascending (none where it picks none). Evaluates first; a *BuildError where the node
+// has no value.
+func (d *Document) Selection(name string) ([]int, error) {
+	text, err := d.Value(name)
+	if err != nil {
+		return nil, err
+	}
+	var records []struct {
+		Index float64 `json:"index"`
+	}
+	if err := json.Unmarshal([]byte(text), &records); err != nil {
+		return nil, &BuildError{Message: "document_selection: " + name + " is no selection (" + text + ")"}
+	}
+	picked := make([]int, len(records))
+	for i, r := range records {
+		picked[i] = int(r.Index)
+	}
+	return picked, nil
+}
+
+// TableColumn is one column of a custom table ([Document.AddTable]): its Name and its
+// Value -- an expression ("=diameter", "=length + kerf"), a number or text.
+type TableColumn struct {
+	Name  string
+	Value any
+}
+
+// TableOptions are a custom table's rows and layout ([Document.AddTable]). Its rows: one per
+// node of Solids, or one per face, edge or vertex Rows picks -- a selection's name
+// ([Document.AddSelection]; its body is the table's unless Body is given), or a query's JSON
+// text ([Query.JSON], starting "{") run on Body. Title heads it; Group merges identical rows and
+// counts them in a qty column appended last; Sort ("" for none) orders the rows by a column.
+type TableOptions struct {
+	Solids []string
+	Rows   string
+	Body   string
+	Title  string
+	Group  bool
+	Sort   string
+}
+
+// AddTable is a custom table: a table node name, a list the model fills and rebuilds with it
+// (a cut list, a hole table, part weights, an order list), its columns in order. An expression
+// reads the row's values -- row (from 1), index, kind, center; a solid's volume, area, mass,
+// density, material, name, props, size, length, width, thickness; a face's area, normal,
+// radius, diameter, axis, depth; an edge's length, start, end, direction, radius, diameter; a
+// vertex's position -- and the document's parameters. Refused by column, row and entity
+// ("`columns`: `diameter`: row 1 (face 4): a plane face has no `diameter`"). [Document.Table]
+// reads it back, [Document.TableCSV] as CSV. Its id (name) is returned.
+func (d *Document) AddTable(name string, columns []TableColumn, opts TableOptions) (string, error) {
+	var b strings.Builder
+	b.WriteString(`{"op": "add", "node": {"id": `)
+	n, _ := json.Marshal(name)
+	b.Write(n)
+	b.WriteString(`, "kind": "table", "title": `)
+	title, _ := json.Marshal(opts.Title)
+	b.Write(title)
+	b.WriteString(`, "columns": {`)
+	for i, c := range columns {
+		if i > 0 {
+			b.WriteString(", ")
+		}
+		k, _ := json.Marshal(c.Name)
+		v, err := json.Marshal(c.Value)
+		if err != nil {
+			return "", &BuildError{Message: fmt.Sprintf("document_table: column %q: %v", c.Name, err)}
+		}
+		b.Write(k)
+		b.WriteString(": ")
+		b.Write(v)
+	}
+	b.WriteString(`}, "group": `)
+	b.WriteString(strconv.FormatBool(opts.Group))
+	b.WriteString(`, "sort": `)
+	s, _ := json.Marshal(opts.Sort)
+	b.Write(s)
+	if opts.Solids != nil {
+		solids, _ := json.Marshal(opts.Solids)
+		b.WriteString(`, "solids": `)
+		b.Write(solids)
+	}
+	if opts.Rows != "" {
+		b.WriteString(`, "rows": `)
+		if strings.HasPrefix(strings.TrimSpace(opts.Rows), "{") {
+			b.WriteString(opts.Rows)
+		} else {
+			r, _ := json.Marshal(opts.Rows)
+			b.Write(r)
+		}
+	}
+	if opts.Body != "" {
+		body, _ := json.Marshal(opts.Body)
+		b.WriteString(`, "body": `)
+		b.Write(body)
+	}
+	b.WriteString(`}}`)
+	return d.addHolding(b.String())
+}
+
+// Table is a custom table as the model filled it ([Document.Table]): its Title, its Columns
+// (names, qty last where it groups) and its Rows, one slice of cells per row in column order
+// -- a float64 for a number (document units: lengths in its unit, angles in radians, masses in
+// kg), a string for text, a bool, a []float64 for a point.
+type Table struct {
+	Title   string
+	Columns []string
+	Rows    [][]any
+}
+
+// Column is column name's cells, row by row; false for no such column.
+func (t *Table) Column(name string) ([]any, bool) {
+	for k, c := range t.Columns {
+		if c == name {
+			cells := make([]any, len(t.Rows))
+			for i, r := range t.Rows {
+				cells[i] = r[k]
+			}
+			return cells, true
+		}
+	}
+	return nil, false
+}
+
+// Table is table name as the model filled it. Evaluates first; a *BuildError where the table
+// has no value (a refused column, a missing body) or the node is no table.
+func (d *Document) Table(name string) (*Table, error) {
+	text, err := d.Value(name)
+	if err != nil {
+		return nil, err
+	}
+	var raw struct {
+		Title   *string             `json:"title"`
+		Columns []string            `json:"columns"`
+		Rows    [][]json.RawMessage `json:"rows"`
+	}
+	if json.Unmarshal([]byte(text), &raw) != nil || raw.Title == nil || raw.Columns == nil || raw.Rows == nil {
+		return nil, &BuildError{Message: "document_table: `" + name + "` is no table"}
+	}
+	t := &Table{Title: *raw.Title, Columns: raw.Columns, Rows: make([][]any, len(raw.Rows))}
+	for i, r := range raw.Rows {
+		row := make([]any, len(r))
+		for k, cell := range r {
+			var point []float64
+			if json.Unmarshal(cell, &point) == nil && point != nil {
+				row[k] = point
+				continue
+			}
+			var v any
+			if err := json.Unmarshal(cell, &v); err != nil {
+				return nil, &BuildError{Message: "document_table: `" + name + "` is no table"}
+			}
+			row[k] = v
+		}
+		t.Rows[i] = row
+	}
+	return t, nil
+}
+
+// TableCSV is table name as CSV: the column names, then a line per row, each ended "\r\n" (a
+// cell holding a comma, a quote or a line break quoted); numbers in document units, a point as
+// its numbers between spaces. Evaluates first; a *BuildError (document_table_csv: ...) for a
+// node with no value or one that is no table.
+func (d *Document) TableCSV(name string) (string, error) {
+	return d.read(name, "document_table_csv", func(h *C.CadaclysmBlacksmithDocument, key *C.char) *C.char {
+		return C.cadaclysm_blacksmith_document_table_csv(h, key)
+	})
 }
 
 func (d *Document) addHolding(op string) (string, error) {
@@ -35285,6 +37918,22 @@ func (d *Document) Errors() (string, error) {
 	return d.text("document_errors", func(h *C.CadaclysmBlacksmithDocument) *C.char {
 		return C.cadaclysm_blacksmith_document_errors(h)
 	})
+}
+
+// Diagnostics is the last evaluation as Diagnostics, in document order, each naming its node
+// in Nodes: a failed node an error "node_error" (the refusal; Faces and Edges those it
+// names), a node blocked by a failed one an error "node_blocked" (Nodes it, then the blocking
+// one), a suppressed node info "node_suppressed", one past the rollback marker info
+// "node_rolled_back"; an evaluation a cancel stopped ends with an error "cancelled" naming
+// the node. Does not evaluate: a document never evaluated has none.
+func (d *Document) Diagnostics() (*Diagnostics, error) {
+	defer pin()()
+	h, err := d.h()
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.KeepAlive(d)
+	return diagnosticsOf(C.cadaclysm_blacksmith_document_diagnostics(h), "document_diagnostics")
 }
 
 // Value is node id's value as JSON text: a number, a point or list, a record, text. A
@@ -35738,6 +38387,39 @@ func (d *Document) UpdateLinksFrom(sources, name string, autoOnly bool, message 
 	defer freeMsg()
 	return d.text("document_update_links_from", func(h *C.CadaclysmBlacksmithDocument) *C.char {
 		return C.cadaclysm_blacksmith_document_update_links_from(h, src, who, C.bool(autoOnly), msg)
+	})
+}
+
+// UpdateLinksDeep is UpdateLinks through nested components too, bottom up: each nested link
+// (with auto_update when autoOnly) takes its source, read relative to its host's source file,
+// the hosts above rehashed, then their own links; one commit. A source reaching back to a file
+// on the path being updated is refused (a *BuildError) as a cycle. Nested entries carry "at"
+// (the component's path from the top) and "resolved" (the path its source was read at).
+// Python's Document.update_links_deep.
+func (d *Document) UpdateLinksDeep(baseDir, name string, autoOnly bool, message string) (string, error) {
+	base, freeBase := cOptional(baseDir)
+	defer freeBase()
+	who, freeWho := cOptional(name)
+	defer freeWho()
+	msg, freeMsg := cOptional(message)
+	defer freeMsg()
+	return d.text("document_update_links_deep", func(h *C.CadaclysmBlacksmithDocument) *C.char {
+		return C.cadaclysm_blacksmith_document_update_links_deep(h, base, who, C.bool(autoOnly), C.bool(true), msg)
+	})
+}
+
+// UpdateLinksDeepFrom is UpdateLinksDeep with the sources handed in: a nested link's source
+// keyed by its "resolved" path, a top link's by its own path. Python's
+// Document.update_links_deep_from.
+func (d *Document) UpdateLinksDeepFrom(sources, name string, autoOnly bool, message string) (string, error) {
+	src := C.CString(sources)
+	defer C.free(unsafe.Pointer(src))
+	who, freeWho := cOptional(name)
+	defer freeWho()
+	msg, freeMsg := cOptional(message)
+	defer freeMsg()
+	return d.text("document_update_links_deep_from", func(h *C.CadaclysmBlacksmithDocument) *C.char {
+		return C.cadaclysm_blacksmith_document_update_links_deep_from(h, src, who, C.bool(autoOnly), C.bool(true), msg)
 	})
 }
 
@@ -36628,6 +39310,214 @@ func SvgProfiles(text string, tolerance float64) ([]*Profile, error) {
 	ct := C.CString(text)
 	defer C.free(unsafe.Pointer(ct))
 	return profileList(C.cadaclysm_blacksmith_svg_profiles(ct, C.double(tolerance)), "svg_profiles")
+}
+
+// DrawingFile is a drawing file read whole: a DXF file (text or binary) or a .dwg file (reads
+// .dwg files from R2000 to 2018), the reader chosen from the bytes, not
+// the file name. Model space is drawn as it is read: frozen and off layers hidden, paper space
+// left to the layouts. Each layout draws as its sheet: its own entities, and each viewport's
+// view of model space placed, scaled and clipped to the viewport. Close frees it, the
+// finalizer does so otherwise; a call after Close returns ErrClosed ("drawing_file: closed").
+// Python's DrawingFile.
+type DrawingFile struct {
+	handle *C.CadaclysmBlacksmithDrawingFile
+	_      noTiny // see noTiny
+}
+
+// ReadDrawingFile reads a drawing file's bytes (reads .dxf and .dwg files). A *BuildError for
+// bytes neither reader reads, naming the format and why.
+func ReadDrawingFile(data []byte) (*DrawingFile, error) {
+	defer pin()()
+	var first *C.uint8_t
+	if len(data) > 0 {
+		first = (*C.uint8_t)(unsafe.Pointer(&data[0]))
+	}
+	raw := C.cadaclysm_blacksmith_drawing_file_read(first, C.uintptr_t(len(data)))
+	runtime.KeepAlive(data)
+	if raw == nil {
+		return nil, failure("drawing_file_read")
+	}
+	f := &DrawingFile{handle: raw}
+	runtime.SetFinalizer(f, (*DrawingFile).finalize)
+	return f, nil
+}
+
+// ReadDrawingFilePath reads the drawing file at path (.dxf or .dwg; the bytes decide which).
+func ReadDrawingFilePath(path string) (*DrawingFile, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return ReadDrawingFile(data)
+}
+
+func (f *DrawingFile) finalize() {
+	if f.handle != nil {
+		C.cadaclysm_blacksmith_drawing_file_free(f.handle)
+		f.handle = nil
+	}
+}
+
+// Close gives the file back. Idempotent.
+func (f *DrawingFile) Close() {
+	if f == nil {
+		return
+	}
+	f.finalize()
+	runtime.SetFinalizer(f, nil)
+}
+
+// Closed is whether Close has already run. A nil DrawingFile counts as closed.
+func (f *DrawingFile) Closed() bool { return f == nil || f.handle == nil }
+
+func (f *DrawingFile) h() (*C.CadaclysmBlacksmithDrawingFile, error) {
+	if f == nil || f.handle == nil {
+		return nil, fmt.Errorf("drawing_file: %w", ErrClosed)
+	}
+	return f.handle, nil
+}
+
+// EntityCount is the number of entities model space draws.
+func (f *DrawingFile) EntityCount() (int, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return 0, err
+	}
+	n := int(C.cadaclysm_blacksmith_drawing_file_entity_count(h))
+	runtime.KeepAlive(f)
+	return n, nil
+}
+
+// Layers are the layers' names, in the file's order ("0" first).
+func (f *DrawingFile) Layers() ([]string, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.KeepAlive(f)
+	n := int(C.cadaclysm_blacksmith_drawing_file_layer_count(h))
+	out := make([]string, n)
+	for i := range out {
+		s := C.cadaclysm_blacksmith_drawing_file_layer_name(h, C.uint32_t(i))
+		if s == nil {
+			return nil, failure("drawing_file_layer_name")
+		}
+		out[i] = C.GoString(s)
+	}
+	return out, nil
+}
+
+// Skipped is what model space's read left out, by name ("POINT (not drawn)", "on a hidden
+// layer", ...), with how many of each.
+func (f *DrawingFile) Skipped() (map[string]int, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.KeepAlive(f)
+	n := int(C.cadaclysm_blacksmith_drawing_file_skipped_count(h))
+	out := make(map[string]int, n)
+	for i := 0; i < n; i++ {
+		s := C.cadaclysm_blacksmith_drawing_file_skipped_name(h, C.uint32_t(i))
+		if s == nil {
+			return nil, failure("drawing_file_skipped_name")
+		}
+		out[C.GoString(s)] = int(C.cadaclysm_blacksmith_drawing_file_skipped_number(h, C.uint32_t(i)))
+	}
+	return out, nil
+}
+
+// Layouts are the layouts' names in tab order, "Model" first (a file without layouts has
+// "Model" alone).
+func (f *DrawingFile) Layouts() ([]string, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.KeepAlive(f)
+	n := int(C.cadaclysm_blacksmith_drawing_file_layout_count(h))
+	out := make([]string, n)
+	for i := range out {
+		s := C.cadaclysm_blacksmith_drawing_file_layout_name(h, C.uint32_t(i))
+		if s == nil {
+			return nil, failure("drawing_file_layout_name")
+		}
+		out[i] = C.GoString(s)
+	}
+	return out, nil
+}
+
+// Images are each raster image's file as the drawing names it (often relative to the
+// drawing), "" where it names none. Images are not drawn.
+func (f *DrawingFile) Images() ([]string, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return nil, err
+	}
+	defer runtime.KeepAlive(f)
+	n := int(C.cadaclysm_blacksmith_drawing_file_image_count(h))
+	out := make([]string, n)
+	for i := range out {
+		s := C.cadaclysm_blacksmith_drawing_file_image_path(h, C.uint32_t(i))
+		if s == nil {
+			return nil, failure("drawing_file_image_path")
+		}
+		out[i] = C.GoString(s)
+	}
+	return out, nil
+}
+
+// SVG is the drawing of layout (any case) as an SVG document: model space for "" or "Model",
+// otherwise the layout's sheet. A *BuildError for a name that is not a layout.
+func (f *DrawingFile) SVG(layout string) (string, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return "", err
+	}
+	var cl *C.char
+	if layout != "" {
+		cl = C.CString(layout)
+		defer C.free(unsafe.Pointer(cl))
+	}
+	raw := C.cadaclysm_blacksmith_drawing_file_svg(h, cl)
+	runtime.KeepAlive(f)
+	return ownedText(raw, "drawing_file_svg")
+}
+
+// DXF is the drawing of layout, as SVG chooses it, as DXF R2000 text.
+func (f *DrawingFile) DXF(layout string) (string, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return "", err
+	}
+	var cl *C.char
+	if layout != "" {
+		cl = C.CString(layout)
+		defer C.free(unsafe.Pointer(cl))
+	}
+	raw := C.cadaclysm_blacksmith_drawing_file_dxf(h, cl)
+	runtime.KeepAlive(f)
+	return ownedText(raw, "drawing_file_dxf")
+}
+
+// Profiles are model space's closed loops as profiles, chained and nested as DxfProfiles does
+// (tolerance 0 or NaN: the effective tolerance over the drawing's extents).
+func (f *DrawingFile) Profiles(tolerance float64) ([]*Profile, error) {
+	defer pin()()
+	h, err := f.h()
+	if err != nil {
+		return nil, err
+	}
+	list := C.cadaclysm_blacksmith_drawing_file_profiles(h, C.double(tolerance))
+	runtime.KeepAlive(f)
+	return profileList(list, "drawing_file_profiles")
 }
 
 // ---- frames and weldments: the section table, structure members, cut lists -----------
@@ -39922,11 +42812,14 @@ const (
 	FeatureKindBoss FeatureKind = 8
 	// FeatureKindPocket is a pocket.
 	FeatureKindPocket FeatureKind = 16
+	// FeatureKindNotch is a notch blend: a concave round between two planes facing each other
+	// across it; its size the radius.
+	FeatureKindNotch FeatureKind = 32
 )
 
 // DetectedFeature is one feature DetectFeatures found: its Kind ("hole", "round", "chamfer",
-// "boss" or "pocket"), its Faces ascending, and its Size (a hole's diameter, a round's radius,
-// a chamfer's width, a boss's or pocket's smallest dimension).
+// "boss", "pocket" or "notch"), its Faces ascending, and its Size (a hole's diameter, a round's
+// or a notch blend's radius, a chamfer's width, a boss's or pocket's smallest dimension).
 type DetectedFeature struct {
 	Kind  string
 	Faces []int
@@ -39992,6 +42885,246 @@ func (s *Solid) MoveFaces(faces []int, transform Transform, tolerance float64) (
 	return out, err
 }
 
+// ScaleFaces is this solid with the faces at faces scaled in place by transform -- a scale about
+// a point, uniform or by its own positive factor along each of three square axes -- the faces
+// beside them grown or cut back to follow (NX's local scale). tolerance 0 (Python's None) is the
+// body's effective tolerance. A *BuildError ("scale_faces: ...") for no faces, one this solid has
+// not, a transform that is not a scale, a face with no exact image under an uneven scale, or a
+// scale the neighbours cannot absorb.
+func (s *Solid) ScaleFaces(faces []int, transform Transform, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := faceEditCall(faces, "scale_faces")
+	if err != nil {
+		return nil, err
+	}
+	rows := transform.Rows()
+	out, err := newSolid(C.cadaclysm_blacksmith_solid_scale_faces(h, firstU32(which), C.size_t(len(which)), doubles(&rows[0]),
+		C.double(tolerance)), "scale_faces")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// MoveFacePoles is this solid with face face edited by its control points (SOLIDWORKS'
+// InsertFreeform2, NX's X-form): the face read as its exact NURBS over its own edges -- the net
+// FacePoles gives with the same grid, raised and split by it -- and each of moves moving a pole
+// (or a whole row or column) by its Offset (or to it, absolute) and setting its weight where
+// given. Offsets on one pole add up. A pole whose basis reaches one of the face's edges shapes
+// that edge and is held: the edges, corners and faces round it stay exactly as they were, so the
+// body stays closed (a box's top pushed into a dome by its interior poles). With free held poles
+// move too, and the faces round it grow or shrink on their own surfaces to meet the new one.
+// Every face keeps its index, colour, id and attributes. tolerance 0 (Python's None) is the
+// body's effective tolerance. A *BuildError ("move_face_poles: ...") for a face out of range, no
+// poles, a pole outside the net, an offset or weight not finite (a weight not positive), a
+// position for a whole row or column, a held pole moved without free (naming the pole, the edge,
+// the face across it and how far the edge would move), faces round it that cannot follow, and a
+// face that would fold over.
+func (s *Solid) MoveFacePoles(face int, grid PoleGrid, moves []PoleMove, free, absolute bool, tolerance float64) (*Solid, error) {
+	const what = "move_face_poles"
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := curveU32(face, what+": face")
+	if err != nil {
+		return nil, err
+	}
+	du, dv, su, sv, err := grid.args(what)
+	if err != nil {
+		return nil, err
+	}
+	poles := make([]uint32, 0, 2*len(moves)+1)
+	offsets := make([]float64, 0, 3*len(moves)+1)
+	weights := make([]float64, 0, len(moves)+1)
+	for k, m := range moves {
+		for _, i := range [2]int{m.U, m.V} {
+			if i == AllPoles {
+				poles = append(poles, math.MaxUint32)
+				continue
+			}
+			c, err := curveU32(i, fmt.Sprintf("%s: pole %d", what, k))
+			if err != nil {
+				return nil, err
+			}
+			poles = append(poles, uint32(c))
+		}
+		offsets = append(offsets, m.Offset[:]...)
+		if m.Weight == 0 {
+			weights = append(weights, math.NaN())
+		} else {
+			weights = append(weights, m.Weight)
+		}
+	}
+	// One spare slot each keeps the pointers valid for no moves (the library refuses those).
+	poles, offsets, weights = append(poles, 0), append(offsets, 0), append(weights, 0)
+	var flags C.uint32_t
+	if free {
+		flags |= 1
+	}
+	if absolute {
+		flags |= 2
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_solid_move_face_poles(h, which, du, dv, su, sv,
+		(*C.uint32_t)(unsafe.Pointer(&poles[0])), doubles(&offsets[0]), doubles(&weights[0]), C.size_t(len(moves)), flags,
+		C.double(tolerance)), what)
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(poles)
+	runtime.KeepAlive(offsets)
+	runtime.KeepAlive(weights)
+	return out, err
+}
+
+// Relation is how RelateFaces relates the moved faces to the reference face, the C ABI's codes.
+type Relation uint32
+
+const (
+	// RelationCoplanar puts a plane onto the reference's plane, facing either way (Python's "coplanar").
+	RelationCoplanar Relation = iota
+	// RelationParallel makes two planes' normals or two axes parallel; with a distance, sets them
+	// that far apart (Python's "parallel").
+	RelationParallel
+	// RelationPerpendicular makes two planes' normals or two axes square (Python's "perpendicular").
+	RelationPerpendicular
+	// RelationCoaxial puts a cylinder's, cone's or torus's axis onto the reference's (Python's "coaxial").
+	RelationCoaxial
+	// RelationTangent slides a plane, cylinder or sphere until it touches the reference (Python's "tangent").
+	RelationTangent
+	// RelationSymmetric puts a face onto the reference's mirror image across a plane (Python's "symmetric").
+	RelationSymmetric
+	// RelationEqualRadius gives each face the reference's radius (Python's "equal_radius").
+	RelationEqualRadius
+)
+
+// DimensionKind is the kind of dimension FaceDimension measures and DriveDimension sets, the
+// C ABI's codes.
+type DimensionKind uint32
+
+const (
+	// DimensionLinear is the distance between two parallel elements along their common square
+	// (Python's "linear").
+	DimensionLinear DimensionKind = iota
+	// DimensionAngular is the angle between two planes' outward normals, radians, 0 to pi
+	// (Python's "angular").
+	DimensionAngular
+	// DimensionRadial is one face's radius -- a cylinder's, a sphere's, a torus's tube (Python's "radial").
+	DimensionRadial
+)
+
+// DimensionSide is which side's faces DriveDimension moves, the C ABI's codes.
+type DimensionSide uint32
+
+const (
+	// DimensionSideFirst moves the first side's faces (Python's "first").
+	DimensionSideFirst DimensionSide = iota
+	// DimensionSideSecond moves the second side's faces (Python's "second").
+	DimensionSideSecond
+	// DimensionSideBoth moves each side half the change, the opposite ways (Python's "both").
+	DimensionSideBoth
+)
+
+// RelateFaces is this solid with faces moved so that the first of them stands in relation to
+// the face reference -- the shortest turn and slide that does it, the rest of faces riding with
+// the first, the faces round them following (NX's relate commands). distance (math.NaN(),
+// Python's None, for none) sets a RelationParallel plane or axis that far from the reference;
+// plane (nil for none) is the mirror plane RelationSymmetric needs, a frame whose z is the
+// normal. tolerance 0 (Python's None) is the body's effective tolerance. A *BuildError
+// ("relate_faces: ...") for no faces or one the body has not, the reference among the moved
+// faces, a relation the faces' kinds cannot take, a distance with any relation but parallel, and
+// a move the faces round them cannot absorb.
+func (s *Solid) RelateFaces(faces []int, reference int, relation Relation, distance float64, plane *Frame, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	which, err := faceEditCall(faces, "relate_faces")
+	if err != nil {
+		return nil, err
+	}
+	ref, err := index(reference)
+	if err != nil {
+		return nil, err
+	}
+	var f *C.double
+	if plane != nil {
+		fc := *plane
+		f = doubles(&fc[0])
+		defer runtime.KeepAlive(&fc)
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_solid_relate_faces(h, firstU32(which), C.size_t(len(which)), C.uint32_t(ref),
+		C.uint32_t(relation), C.double(distance), f, C.double(tolerance)), "relate_faces")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(which)
+	return out, err
+}
+
+// FaceDimension is the dimension kind between faces a and b: DimensionLinear (the distance
+// between two parallel elements -- planes, a cylinder's, cone's or torus's axis, a sphere's
+// centre -- along their common square), DimensionAngular (the angle between two planes' outward
+// normals, radians, 0 to pi) or DimensionRadial (face a's radius, b -1 -- Python's None). A
+// *BuildError ("face_dimension: ...") for a face the body has not and faces the kind does not
+// take.
+func (s *Solid) FaceDimension(kind DimensionKind, a, b int) (float64, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	fa, err := index(a)
+	if err != nil {
+		return 0, err
+	}
+	fb := C.uint32_t(C.CADACLYSM_BLACKSMITH_NONE)
+	if b >= 0 {
+		c, err := index(b)
+		if err != nil {
+			return 0, err
+		}
+		fb = C.uint32_t(c)
+	}
+	v := float64(C.cadaclysm_blacksmith_solid_face_dimension(h, C.uint32_t(kind), C.uint32_t(fa), fb))
+	runtime.KeepAlive(s)
+	if math.IsNaN(v) {
+		return 0, failure("face_dimension")
+	}
+	return v, nil
+}
+
+// DriveDimension is this solid with the dimension kind (as FaceDimension) between faces a and
+// faces b set to value, the faces moving to make it so (NX's dimensions that drive faces). The
+// first of a and of b is the dimensioned face, the rest ride along; b is empty for
+// DimensionRadial. side moves a's faces, b's, or each half the change the opposite ways. The
+// faces round them follow. tolerance 0 (Python's None) is the body's effective tolerance. A
+// *BuildError ("drive_dimension: ...") for a face on both sides, a value out of range, the
+// measure's refusals, elements that coincide, parallel planes for an angle, and a move the faces
+// round them cannot absorb.
+func (s *Solid) DriveDimension(kind DimensionKind, a, b []int, value float64, side DimensionSide, tolerance float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	wa, err := faceEditCall(a, "drive_dimension")
+	if err != nil {
+		return nil, err
+	}
+	wb, err := faceEditCall(b, "drive_dimension")
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_solid_drive_dimension(h, C.uint32_t(kind), firstU32(wa), C.size_t(len(wa)),
+		firstU32(wb), C.size_t(len(wb)), C.double(value), C.uint32_t(side), C.double(tolerance)), "drive_dimension")
+	runtime.KeepAlive(s)
+	runtime.KeepAlive(wa)
+	runtime.KeepAlive(wb)
+	return out, err
+}
+
 // OffsetFaces is this solid with the faces at faces offset along their normals by distance,
 // the faces beside them grown or cut back to follow. tolerance 0 (Python's None) is the
 // body's effective tolerance. A *BuildError ("offset_faces: ...") for no faces, one this solid
@@ -40034,7 +43167,7 @@ func (s *Solid) ResizeFaces(faces []int, radius, tolerance float64) (*Solid, err
 	return out, err
 }
 
-var featureKindNames = map[uint32]string{1: "hole", 2: "round", 4: "chamfer", 8: "boss", 16: "pocket"}
+var featureKindNames = map[uint32]string{1: "hole", 2: "round", 4: "chamfer", 8: "boss", 16: "pocket", 32: "notch"}
 
 // DetectFeatures is the features of this solid of the kinds in kinds (a mask of FeatureKind
 // bits; 0 any) no larger than maxSize (0 any), each with its kind, faces and size, in the order
@@ -40083,6 +43216,24 @@ func (s *Solid) RemoveFeatures(kinds FeatureKind, maxSize, tolerance float64) (*
 	return out, err
 }
 
+// LabelBlends is this solid with its blends labelled (NX's label chamfer and label notch
+// blend): every round, chamfer and notch blend DetectFeatures finds of kinds (a mask of
+// FeatureKindRound, FeatureKindChamfer and FeatureKindNotch; 0 all three) no larger than
+// maxSize (0 any) gets the face attributes "blend" ("round", "chamfer" or "notch") and
+// "blend_size" (its radius or distance). The labels ride with their faces through later edits.
+// A *BuildError ("label_blends: ...") for a kind that is not a blend, or a size negative or not
+// finite.
+func (s *Solid) LabelBlends(kinds FeatureKind, maxSize float64) (*Solid, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	out, err := newSolid(C.cadaclysm_blacksmith_solid_label_blends(h, C.uint32_t(kinds), C.double(maxSize)), "label_blends")
+	runtime.KeepAlive(s)
+	return out, err
+}
+
 // PatternFaces is this solid with the faces at faces copied to each of transforms (rigid,
 // beside the originals), the faces around them grown or cut to take the copies -- a
 // pattern of a feature that is part of the body. tolerance 0 (Python's None) is the body's
@@ -40104,4 +43255,657 @@ func (s *Solid) PatternFaces(faces []int, transforms []Transform, tolerance floa
 	runtime.KeepAlive(s)
 	runtime.KeepAlive(which)
 	return out, err
+}
+
+// ---- cancellation -------------------------------------------------------------------------
+
+// cancellable runs call cancellable by ctx: a library cancel token is made for it, armed on
+// this goroutine's OS thread around the call (the goroutine locked to the thread until it
+// is disarmed, as the arm slot is the thread's), and triggered by [context.AfterFunc] when ctx
+// is done -- from whichever goroutine cancels. A call ctx stopped returns ctx.Err(), whatever it
+// had computed by then (a cancelled call never hands back a value); its inputs are untouched. A
+// ctx already done still makes the call, which stops at its first checkpoint. A ctx that can
+// never be done (context.Background()) costs nothing.
+func cancellable[T any](ctx context.Context, call func() (T, error)) (T, error) {
+	return cancellableWith(ctx, func(func()) (T, error) { return call() })
+}
+
+// cancellableWith is [cancellable] handing call a trigger: a func that triggers the call's
+// token at once, on the goroutine that calls it. A callback the call runs (a progress report)
+// uses it to stop the call the moment it sees ctx done, without waiting for AfterFunc's own
+// goroutine to get there. With a ctx that can never be done it does nothing.
+func cancellableWith[T any](ctx context.Context, call func(trigger func()) (T, error)) (T, error) {
+	var zero T
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Done() == nil {
+		return call(func() {})
+	}
+	token := C.cadaclysm_blacksmith_cancel_new(0)
+	if token == nil {
+		return zero, failure("cancel_new")
+	}
+	defer C.cadaclysm_blacksmith_cancel_free(token)
+	if ctx.Err() != nil {
+		C.cadaclysm_blacksmith_cancel_trigger(token)
+	}
+	triggered := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() {
+		C.cadaclysm_blacksmith_cancel_trigger(token)
+		close(triggered)
+	})
+	// Never free the token under a trigger still running: wait for it when stop was too late.
+	defer func() {
+		if !stop() {
+			<-triggered
+		}
+	}()
+	trigger := func() { C.cadaclysm_blacksmith_cancel_trigger(token) }
+	out, cancelled, err := armed(token, func() (T, error) { return call(trigger) })
+	if cancelled {
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return zero, ctxErr
+		}
+	}
+	return out, err
+}
+
+// armed makes call with token armed on this OS thread, disarming it (and unlocking the
+// thread) however the call ends, and says whether a failure was the token's cancellation:
+// read before anything else calls the library on this thread, or because the token was
+// triggered by the time the call returned (the sticky rule).
+func armed[T any](token *C.CadaclysmBlacksmithCancel, call func() (T, error)) (out T, cancelled bool, err error) {
+	defer pin()()
+	C.cadaclysm_blacksmith_cancel_arm(token)
+	defer C.cadaclysm_blacksmith_cancel_disarm()
+	out, err = call()
+	if err != nil {
+		cancelled = bool(C.cadaclysm_blacksmith_last_error_cancelled()) || bool(C.cadaclysm_blacksmith_cancel_triggered(token))
+	}
+	return out, cancelled, err
+}
+
+// JoinCtx is [Solid.Join] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) JoinCtx(ctx context.Context, other *Solid, tolerance float64, merge ...bool) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Join(other, tolerance, merge...) })
+}
+
+// CutCtx is [Solid.Cut] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) CutCtx(ctx context.Context, other *Solid, tolerance float64, merge ...bool) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Cut(other, tolerance, merge...) })
+}
+
+// CommonCtx is [Solid.Common] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) CommonCtx(ctx context.Context, other *Solid, tolerance float64, merge ...bool) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Common(other, tolerance, merge...) })
+}
+
+// SplitSheetCtx is [Solid.SplitSheet] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) SplitSheetCtx(ctx context.Context, tool *Solid, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.SplitSheet(tool, tolerance) })
+}
+
+// TrimCtx is [Solid.Trim] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) TrimCtx(ctx context.Context, tool *Solid, keep string, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Trim(tool, keep, tolerance) })
+}
+
+// IntersectCtx is [Solid.Intersect] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) IntersectCtx(ctx context.Context, other *Solid, tolerance float64) (*Intersection, error) {
+	return cancellable(ctx, func() (*Intersection, error) { return s.Intersect(other, tolerance) })
+}
+
+// SelfIntersectionsCtx is [Solid.SelfIntersections] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) SelfIntersectionsCtx(ctx context.Context, tolerance float64) (*Intersection, error) {
+	return cancellable(ctx, func() (*Intersection, error) { return s.SelfIntersections(tolerance) })
+}
+
+// CheckCtx is [Solid.Check] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) CheckCtx(ctx context.Context, other *Solid, operation string, tolerance float64) ([]Finding, error) {
+	return cancellable(ctx, func() ([]Finding, error) { return s.Check(other, operation, tolerance) })
+}
+
+// CheckDiagnosticsCtx is [Solid.CheckDiagnostics] cancellable by ctx (see [cancellable]): it returns
+// ctx.Err() where ctx stopped it, the inputs unchanged.
+func (s *Solid) CheckDiagnosticsCtx(ctx context.Context, other *Solid, operation string, tolerance float64) (*Diagnostics, error) {
+	return cancellable(ctx, func() (*Diagnostics, error) { return s.CheckDiagnostics(other, operation, tolerance) })
+}
+
+// HitsCtx is [Solid.Hits] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) HitsCtx(ctx context.Context, profile *Profile, frame Frame, tolerance float64) (*SolidHits, error) {
+	return cancellable(ctx, func() (*SolidHits, error) { return s.Hits(profile, frame, tolerance) })
+}
+
+// MeshCtx is [Solid.Mesh] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) MeshCtx(ctx context.Context, tolerance float64) (*Mesh, error) {
+	return cancellable(ctx, func() (*Mesh, error) { return s.Mesh(tolerance) })
+}
+
+// FemMeshCtx is [Solid.FemMesh] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) FemMeshCtx(ctx context.Context, tolerance, maxSize float64, placement *Frame) (*FemMesh, error) {
+	return cancellable(ctx, func() (*FemMesh, error) { return s.FemMesh(tolerance, maxSize, placement) })
+}
+
+// MassCtx is [Solid.Mass] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) MassCtx(ctx context.Context, accuracy float64) (Mass, error) {
+	return cancellable(ctx, func() (Mass, error) { return s.Mass(accuracy) })
+}
+
+// ClosestCtx is [Solid.Closest] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) ClosestCtx(ctx context.Context, other *Solid, tolerance float64) (Closest, error) {
+	return cancellable(ctx, func() (Closest, error) { return s.Closest(other, tolerance) })
+}
+
+// FilletCtx is [Solid.Fillet] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) FilletCtx(ctx context.Context, edges []int, radius, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Fillet(edges, radius, tolerance) })
+}
+
+// PushPullCtx is [Solid.PushPull] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) PushPullCtx(ctx context.Context, face int, distance, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.PushPull(face, distance, tolerance) })
+}
+
+// PushPullFacesCtx is [Solid.PushPullFaces] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) PushPullFacesCtx(ctx context.Context, faces []int, distance, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.PushPullFaces(faces, distance, tolerance) })
+}
+
+// DraftCtx is [Solid.Draft] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) DraftCtx(ctx context.Context, faces []int, plane Frame, angle, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Draft(faces, plane, angle, tolerance) })
+}
+
+// DraftTwoSidedCtx is [Solid.DraftTwoSided] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) DraftTwoSidedCtx(ctx context.Context, faces []int, plane Frame, above, below, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.DraftTwoSided(faces, plane, above, below, tolerance) })
+}
+
+// SplitCtx is [Solid.Split] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) SplitCtx(ctx context.Context, tool *Solid, tolerance float64) ([]*Solid, error) {
+	return cancellable(ctx, func() ([]*Solid, error) { return s.Split(tool, tolerance) })
+}
+
+// SplitByPlaneCtx is [Solid.SplitByPlane] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) SplitByPlaneCtx(ctx context.Context, plane Frame, tolerance float64) ([]*Solid, error) {
+	return cancellable(ctx, func() ([]*Solid, error) { return s.SplitByPlane(plane, tolerance) })
+}
+
+// SplitByProfileCtx is [Solid.SplitByProfile] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) SplitByProfileCtx(ctx context.Context, profile *Profile, frame Frame, tolerance float64) ([]*Solid, error) {
+	return cancellable(ctx, func() ([]*Solid, error) { return s.SplitByProfile(profile, frame, tolerance) })
+}
+
+// MergeCtx is [Solid.Merge] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) MergeCtx(ctx context.Context, other *Solid, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Merge(other, tolerance) })
+}
+
+// ShellCtx is [Solid.Shell] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) ShellCtx(ctx context.Context, thickness float64, open []int, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Shell(thickness, open, tolerance) })
+}
+
+// ShellVariedCtx is [Solid.ShellVaried] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) ShellVariedCtx(ctx context.Context, thickness float64, open []int, faces []int, thicknesses []float64, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.ShellVaried(thickness, open, faces, thicknesses, tolerance) })
+}
+
+// ThickenCtx is [Solid.Thicken] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *Solid) ThickenCtx(ctx context.Context, thickness, tolerance float64) (*Solid, error) {
+	return cancellable(ctx, func() (*Solid, error) { return s.Thicken(thickness, tolerance) })
+}
+
+// IntersectCtx is [NurbsSurface.Intersect] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (s *NurbsSurface) IntersectCtx(ctx context.Context, other *NurbsSurface, tolerance float64) (*Intersection, error) {
+	return cancellable(ctx, func() (*Intersection, error) { return s.Intersect(other, tolerance) })
+}
+
+// EvaluateCtx is [Document.Evaluate] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged.
+func (d *Document) EvaluateCtx(ctx context.Context, cheapOnly bool) (string, error) {
+	return cancellable(ctx, func() (string, error) { return d.Evaluate(cheapOnly) })
+}
+
+// EvaluateWithCtx is [Document.EvaluateWith] cancellable by ctx (see [cancellable]): it returns ctx.Err() where
+// ctx stopped it, the inputs unchanged. After each progress report it checks ctx itself, so a
+// ctx cancelled from inside progress (or before a report) stops the evaluation at once.
+func (d *Document) EvaluateWithCtx(ctx context.Context, cheapOnly bool, progress func(node, phase string, done, total int)) (string, error) {
+	return cancellableWith(ctx, func(trigger func()) (string, error) {
+		heard := func(node, phase string, done, total int) {
+			if progress != nil {
+				progress(node, phase, done, total)
+			}
+			if ctx.Err() != nil {
+				trigger()
+			}
+		}
+		return d.EvaluateWith(cheapOnly, heard)
+	})
+}
+
+// ---- hatches -------------------------------------------------------------------------
+
+// Hatch is a hatch as a value: boundary loops on a plane and the pattern that fills them
+// (Rhino's Hatch). Immutable; every method returns a new one. Owns a handle: Close it once
+// done, or let the finalizer.
+type Hatch struct {
+	handle *C.CadaclysmBlacksmithHatch
+	_      noTiny // see noTiny
+}
+
+func newHatch(handle *C.CadaclysmBlacksmithHatch, what string) (*Hatch, error) {
+	if handle == nil {
+		return nil, failure(what)
+	}
+	h := &Hatch{handle: handle}
+	runtime.SetFinalizer(h, (*Hatch).finalize)
+	return h, nil
+}
+
+func (h *Hatch) finalize() {
+	if h.handle != nil {
+		C.cadaclysm_blacksmith_hatch_free(h.handle)
+		h.handle = nil
+	}
+}
+
+func (h *Hatch) h() (*C.CadaclysmBlacksmithHatch, error) {
+	if h == nil || h.handle == nil {
+		return nil, fmt.Errorf("hatch: %w", ErrClosed)
+	}
+	return h.handle, nil
+}
+
+// Closed is whether Close has already run. A nil Hatch counts as closed.
+func (h *Hatch) Closed() bool { return h == nil || h.handle == nil }
+
+// Close frees the hatch. Idempotent; the error is always nil (a Hatch is an io.Closer).
+func (h *Hatch) Close() error {
+	if h == nil || h.handle == nil {
+		return nil
+	}
+	raw := h.handle
+	h.handle = nil
+	runtime.SetFinalizer(h, nil)
+	C.cadaclysm_blacksmith_hatch_free(raw)
+	return nil
+}
+
+// Hatch is this profile hatched with pattern -- a built-in ("SOLID", "ANSI31", "ANSI37",
+// "ANSI32"/"STEEL"; "" is ANSI31) or, with pat non-empty, the pattern of that name in that
+// .pat text -- turned angle radians, its spacing times scale, on frame (nil: the world's xy).
+// A *BuildError (hatch_new: ...) for an unknown pattern or a scale not positive.
+func (p *Profile) Hatch(pattern string, angle, scale float64, pat string, frame *Frame) (*Hatch, error) {
+	defer pin()()
+	ph, err := p.h()
+	if err != nil {
+		return nil, err
+	}
+	if pattern == "" {
+		pattern = "ANSI31"
+	}
+	cp := C.CString(pattern)
+	defer C.free(unsafe.Pointer(cp))
+	cpat, free := cOptional(pat)
+	defer free()
+	var f *C.double
+	var fr Frame
+	if frame != nil {
+		fr = *frame
+		f = doubles(&fr[0])
+	}
+	raw := C.cadaclysm_blacksmith_hatch_new(ph, cp, cpat, C.double(angle), C.double(scale), f)
+	runtime.KeepAlive(p)
+	return newHatch(raw, "hatch_new")
+}
+
+// HatchRead3dm is hatch object index (file order) of a .3dm file's bytes, its pattern from the
+// file's hatch-pattern table. A *BuildError for a file that does not read or an index past the last.
+func HatchRead3dm(data []byte, index int) (*Hatch, error) {
+	defer pin()()
+	i, err := curveU32(index, "hatch_read_3dm: index")
+	if err != nil {
+		return nil, err
+	}
+	var first *C.uint8_t
+	if len(data) > 0 {
+		first = (*C.uint8_t)(unsafe.Pointer(&data[0]))
+	}
+	raw := C.cadaclysm_blacksmith_hatch_read_3dm(first, C.size_t(len(data)), i)
+	runtime.KeepAlive(data)
+	return newHatch(raw, "hatch_read_3dm")
+}
+
+// HatchCount3dm is how many hatch objects a .3dm file's bytes hold. A *BuildError for a file
+// that does not read.
+func HatchCount3dm(data []byte) (int, error) {
+	defer pin()()
+	var first *C.uint8_t
+	if len(data) > 0 {
+		first = (*C.uint8_t)(unsafe.Pointer(&data[0]))
+	}
+	n := int(C.cadaclysm_blacksmith_hatch_count_3dm(first, C.size_t(len(data))))
+	runtime.KeepAlive(data)
+	if n == 0 && lastError() != "" {
+		return 0, failure("hatch_count_3dm")
+	}
+	return n, nil
+}
+
+// HatchPatNames is the names of the patterns in .pat text, in its order. A *BuildError
+// (hatch_pat_names: ...) naming the line for text that does not read.
+func HatchPatNames(pat string) ([]string, error) {
+	defer pin()()
+	cp := C.CString(pat)
+	defer C.free(unsafe.Pointer(cp))
+	text, err := ownedText(C.cadaclysm_blacksmith_hatch_pat_names(cp), "hatch_pat_names")
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	if err := json.Unmarshal([]byte(text), &names); err != nil {
+		return nil, &BuildError{Message: "hatch_pat_names: " + err.Error()}
+	}
+	return names, nil
+}
+
+// Segments is the pattern segments clipped to the boundary, in the world: each segment's two
+// ends. None for a solid fill.
+func (h *Hatch) Segments() ([][2][3]float64, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return nil, err
+	}
+	buf, n, err := rowsOf("hatch_segments", 6, func(out *C.double) C.uint32_t {
+		return C.cadaclysm_blacksmith_hatch_segments(hh, out)
+	})
+	runtime.KeepAlive(h)
+	if err != nil {
+		return nil, err
+	}
+	segments := make([][2][3]float64, n)
+	for i := range segments {
+		segments[i] = [2][3]float64{row3(buf, 6*i), row3(buf, 6*i+3)}
+	}
+	return segments, nil
+}
+
+// Curves3d is the boundary loops as closed curves in the world, outer loops first then holes
+// (Rhino's Get3dCurves).
+func (h *Hatch) Curves3d() ([]*NurbsCurve, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return nil, err
+	}
+	list := C.cadaclysm_blacksmith_hatch_curves_3d(hh)
+	runtime.KeepAlive(h)
+	return curvesOfList(list, "hatch_curves_3d")
+}
+
+// Explode is the hatch taken apart (Rhino's Explode, the boundary kept): each pattern segment
+// as a straight curve, then the boundary loops as Curves3d gives them.
+func (h *Hatch) Explode() ([]*NurbsCurve, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return nil, err
+	}
+	list := C.cadaclysm_blacksmith_hatch_explode(hh)
+	runtime.KeepAlive(h)
+	return curvesOfList(list, "hatch_explode")
+}
+
+// Transform is this hatch carried by the affine map t: its plane moved, its loops mapped
+// exactly, its pattern scaled with a similarity. A map that flattens the plane is a *BuildError.
+func (h *Hatch) Transform(t Transform) (*Hatch, error) {
+	return h.TransformRows(t.Rows())
+}
+
+// TransformRows is Transform from 16 numbers, row-major, as Solid.TransformRows takes them.
+func (h *Hatch) TransformRows(rows [16]float64) (*Hatch, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return nil, err
+	}
+	raw := C.cadaclysm_blacksmith_hatch_transform(hh, doubles(&rows[0]))
+	runtime.KeepAlive(h)
+	return newHatch(raw, "hatch_transform")
+}
+
+// AreaProperties is the hatch's area properties in its plane's coordinates (Rhino's
+// AreaMassProperties of a hatch), as Profile.AreaProperties gives a profile's; accuracy 0 or
+// NaN (Python's None) is 1e-9.
+func (h *Hatch) AreaProperties(accuracy float64) (AreaProperties, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return AreaProperties{}, err
+	}
+	var raw C.CadaclysmBlacksmithAreaProperties
+	ok := bool(C.cadaclysm_blacksmith_hatch_area_properties(hh, C.double(accuracy), &raw))
+	runtime.KeepAlive(h)
+	if !ok {
+		return AreaProperties{}, failure("hatch_area_properties")
+	}
+	ax := raw.principal_axes
+	return AreaProperties{
+		Area:             float64(raw.area),
+		AreaError:        float64(raw.area_error),
+		Perimeter:        float64(raw.perimeter),
+		Centroid:         vec2(raw.centroid),
+		CentroidError:    float64(raw.centroid_error),
+		SecondMoments:    vec3(raw.second_moments),
+		MomentsError:     float64(raw.moments_error),
+		PrincipalMoments: vec2(raw.principal_moments),
+		PrincipalAxes:    [2][2]float64{{float64(ax[0]), float64(ax[1])}, {float64(ax[2]), float64(ax[3])}},
+		AccuracyMet:      bool(raw.accuracy_met),
+	}, nil
+}
+
+// Profile is the hatch's region as a profile in its plane's coordinates. A *BuildError for a
+// hatch of more than one outer loop.
+func (h *Hatch) Profile() (*Profile, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return nil, err
+	}
+	raw := C.cadaclysm_blacksmith_hatch_profile(hh)
+	runtime.KeepAlive(h)
+	return newProfile(raw, "hatch_profile")
+}
+
+// Frame is the hatch's plane: origin, x, y, z.
+func (h *Hatch) Frame() (Frame, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return Frame{}, err
+	}
+	var out Frame
+	ok := bool(C.cadaclysm_blacksmith_hatch_frame(hh, doubles(&out[0])))
+	runtime.KeepAlive(h)
+	if !ok {
+		return Frame{}, failure("hatch_frame")
+	}
+	return out, nil
+}
+
+// Info is the hatch's facts: pattern, description, solid, angle, scale, base, loops,
+// outer_loops, segments and lines (the pattern's families), JSON numbers as float64.
+func (h *Hatch) Info() (map[string]any, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return nil, err
+	}
+	text, err := ownedText(C.cadaclysm_blacksmith_hatch_info(hh), "hatch_info")
+	runtime.KeepAlive(h)
+	if err != nil {
+		return nil, err
+	}
+	var out map[string]any
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return nil, &BuildError{Message: "hatch_info: " + err.Error()}
+	}
+	return out, nil
+}
+
+// PatternPat is the hatch's pattern as .pat text, its numbers in their shortest exact form.
+func (h *Hatch) PatternPat() (string, error) {
+	defer pin()()
+	hh, err := h.h()
+	if err != nil {
+		return "", err
+	}
+	text, err := ownedText(C.cadaclysm_blacksmith_hatch_pattern_pat(hh), "hatch_pattern_pat")
+	runtime.KeepAlive(h)
+	return text, err
+}
+
+// AddHatchValue places hatch on layer ("": hatch), moved by at: its boundary and its pattern
+// in its plane's coordinates. A pattern not built in goes to DXF with its definition.
+func (p *Page) AddHatchValue(hatch *Hatch, at [2]float64, layer string) error {
+	defer pin()()
+	h, err := p.h()
+	if err != nil {
+		return err
+	}
+	hh, err := hatch.h()
+	if err != nil {
+		return err
+	}
+	cl, free := cOptional(layer)
+	defer free()
+	ok := bool(C.cadaclysm_blacksmith_page_add_hatch_value(h, hh, cl, C.double(at[0]), C.double(at[1])))
+	runtime.KeepAlive(p)
+	runtime.KeepAlive(hatch)
+	if !ok {
+		return failure("page_add_hatch_value")
+	}
+	return nil
+}
+
+// AddRegionHatch hatches the closed region round at (SOLIDWORKS CreateRegionHatch) with
+// pattern ("" is ANSI31; pat non-empty: the pattern of that name in that .pat text) turned
+// angle radians, its spacing times scale. Its index among the sketch's hatches; the region is
+// found when the hatch is read, so it follows the sketch through edits.
+func (s *Sketch) AddRegionHatch(at [2]float64, pattern string, angle, scale float64, pat string) (uint32, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	if pattern == "" {
+		pattern = "ANSI31"
+	}
+	cp := C.CString(pattern)
+	defer C.free(unsafe.Pointer(cp))
+	cpat, free := cOptional(pat)
+	defer free()
+	got := C.cadaclysm_blacksmith_sketch_add_region_hatch(h, C.double(at[0]), C.double(at[1]), cp, cpat, C.double(angle), C.double(scale))
+	runtime.KeepAlive(s)
+	return sketchID(got, "sketch_add_region_hatch")
+}
+
+// AddBoundaryHatch hatches the region the closed loops of curves make (SOLIDWORKS
+// CreateBoundaryHatch), as AddRegionHatch otherwise. Its index among the sketch's hatches.
+func (s *Sketch) AddBoundaryHatch(curves []uint32, pattern string, angle, scale float64, pat string) (uint32, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	if pattern == "" {
+		pattern = "ANSI31"
+	}
+	cp := C.CString(pattern)
+	defer C.free(unsafe.Pointer(cp))
+	cpat, free := cOptional(pat)
+	defer free()
+	cIDs, freeIDs := sketchU32(curves)
+	defer freeIDs()
+	got := C.cadaclysm_blacksmith_sketch_add_boundary_hatch(h, cIDs, C.size_t(len(curves)), cp, cpat, C.double(angle), C.double(scale))
+	runtime.KeepAlive(s)
+	return sketchID(got, "sketch_add_boundary_hatch")
+}
+
+// HatchCount is how many hatches the sketch holds.
+func (s *Sketch) HatchCount() (int, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return 0, err
+	}
+	n := int(C.cadaclysm_blacksmith_sketch_hatch_count(h))
+	runtime.KeepAlive(s)
+	return n, nil
+}
+
+// Hatch is sketch hatch index as it stands now, a hatch in the sketch plane; curves join
+// within tolerance (0 or NaN, Python's None: the sketch's own). A *BuildError for an index past
+// the last, a point in no region or boundary curves that close no loop.
+func (s *Sketch) Hatch(index int, tolerance float64) (*Hatch, error) {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return nil, err
+	}
+	i, err := curveU32(index, "sketch_hatch: index")
+	if err != nil {
+		return nil, err
+	}
+	raw := C.cadaclysm_blacksmith_sketch_hatch(h, i, C.double(tolerance))
+	runtime.KeepAlive(s)
+	return newHatch(raw, "sketch_hatch")
+}
+
+// RemoveHatch takes sketch hatch index away; the ones after it move down one.
+func (s *Sketch) RemoveHatch(index int) error {
+	defer pin()()
+	h, err := s.h()
+	if err != nil {
+		return err
+	}
+	i, err := curveU32(index, "sketch_remove_hatch: index")
+	if err != nil {
+		return err
+	}
+	ok := bool(C.cadaclysm_blacksmith_sketch_remove_hatch(h, i))
+	runtime.KeepAlive(s)
+	if !ok {
+		return failure("sketch_remove_hatch")
+	}
+	return nil
 }

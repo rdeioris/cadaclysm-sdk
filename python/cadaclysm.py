@@ -915,6 +915,7 @@ _ENTRY_POINTS = [
     ("cadaclysm_node_generator", c_char_p, [c_void_p, c_uint32]),
     ("cadaclysm_diagnostic_count", c_uint32, [c_void_p]),
     ("cadaclysm_diagnostic", c_char_p, [c_void_p, c_uint32]),
+    ("cadaclysm_diagnostics_json", c_char_p, [c_void_p]),
     ("cadaclysm_geometry_diagnostic_count", c_uint32, [c_void_p]),
     ("cadaclysm_geometry_diagnostic", c_char_p, [c_void_p, c_uint32]),
     ("cadaclysm_link_count", c_uint32, [c_void_p]),
@@ -5329,6 +5330,15 @@ class Scene:
             _text(library.cadaclysm_diagnostic(handle, i))
             for i in range(library.cadaclysm_diagnostic_count(handle))
         ]
+
+    @property
+    def diagnostic_entries(self) -> "list[dict]":
+        """:attr:`diagnostics` structured: one `{"level", "code", "message", "faces", "edges",
+        "nodes"}` per line, in order, `message` the line unchanged. The readers write prose, so
+        `level` (`"info"` or `"warning"`) and `code` (`"assumed_unit"`, `"unread"`,
+        `"dropped"`, `"unbuilt"`, `"schema"`, `"assumed"` or `"note"`) are read off its words."""
+        import json as _json
+        return _json.loads(_text(_lib().cadaclysm_diagnostics_json(self._handle)))
 
     @property
     def links(self) -> "list[Link]":

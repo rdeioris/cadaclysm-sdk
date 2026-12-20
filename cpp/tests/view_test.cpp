@@ -369,6 +369,86 @@ static void nurbs_case(const cadaclysm::ViewLibrary& stand_in) {
     t = saved;
 }
 
+// ---- view ABI 1.45's view cube and axes, on the stand-in's table ----
+
+namespace cubespy {
+int view_stand_in;
+CadaclysmView* create(const CadaclysmViewWindow*, const CadaclysmViewOptions*) {
+    return reinterpret_cast<CadaclysmView*>(&view_stand_in);
+}
+const char* said = nullptr;
+const char* last_error() { return said; }
+std::string kind;
+CadaclysmViewOrientation seen{};
+std::uint32_t show_view_cube(CadaclysmView*, const CadaclysmViewOrientation* s) {
+    kind = "cube";
+    seen = *s;
+    return 61;
+}
+std::uint32_t show_trihedron(CadaclysmView*, const CadaclysmViewOrientation* s) {
+    kind = "axes";
+    seen = *s;
+    return 62;
+}
+std::vector<std::uint32_t> aimed;
+bool aim_cube_face(CadaclysmView*, std::uint32_t face) {
+    if (face < 1 || face > 6) {
+        said = "cadaclysm_view_aim_cube_face: face 9 is not a CADACLYSM_VIEW_CUBE_* (1 to 6)";
+        return false;
+    }
+    said = nullptr;
+    aimed.push_back(face);
+    return true;
+}
+}  // namespace cubespy
+
+// show_view_cube and show_trihedron hand the library a CadaclysmViewOrientation of their anchor,
+// offset, side (0: the library's) and order and answer an Overlay; aim_cube_face takes a CubeFace,
+// a name or a number, an unknown name refused before the library and a face past the six by it.
+static void orientation_case(const cadaclysm::ViewLibrary& stand_in) {
+    CvlTable& t = const_cast<CvlTable&>(cadaclysm::detail::ViewAccess::table(stand_in));
+    const CvlTable saved = t;
+    t.create = &cubespy::create;
+    t.last_error = &cubespy::last_error;
+    t.show_view_cube = &cubespy::show_view_cube;
+    t.show_trihedron = &cubespy::show_trihedron;
+    t.aim_cube_face = &cubespy::aim_cube_face;
+    {
+        auto made = View::offscreen(8, 8);
+        CHECK(made, "a view on the stand-in: %s", refused(made).c_str());
+        if (made) {
+            cadaclysm::OrientationOptions small;
+            small.side = 64;
+            small.order = 3;
+            auto cube = made->show_view_cube(cadaclysm::Anchor::top_right, 0, 0, small);
+            CHECK(cube && cube->id() == 61 && cube->anchor() == cadaclysm::Anchor::top_right, "show_view_cube: %s",
+                  refused(cube).c_str());
+            CHECK(cubespy::kind == "cube" && cubespy::seen.size == 24 && cubespy::seen.anchor == CADACLYSM_VIEW_ALIGN_TOP_RIGHT &&
+                      cubespy::seen.offset[0] == 0 && cubespy::seen.offset[1] == 0 && cubespy::seen.side == 64 &&
+                      cubespy::seen.order == 3,
+                  "the cube's spec");
+            auto axes = made->show_trihedron(cadaclysm::Anchor::bottom_left, 8, 9);
+            CHECK(axes && axes->id() == 62 && axes->anchor() == cadaclysm::Anchor::bottom_left, "show_trihedron: %s",
+                  refused(axes).c_str());
+            CHECK(cubespy::kind == "axes" && cubespy::seen.anchor == CADACLYSM_VIEW_ALIGN_BOTTOM_LEFT &&
+                      cubespy::seen.offset[0] == 8 && cubespy::seen.offset[1] == 9 && cubespy::seen.side == 0 &&
+                      cubespy::seen.order == 0,
+                  "the axes' spec: side 0, the library's 80");
+            CHECK(made->aim_cube_face("front") && made->aim_cube_face(cadaclysm::CubeFace::top) && made->aim_cube_face(5u),
+                  "aim_cube_face");
+            CHECK((cubespy::aimed == std::vector<std::uint32_t>{3, 1, 5}), "the faces aimed");
+            auto up = made->aim_cube_face("up");
+            CHECK(!up && refused(up) == "aim_cube_face: face 'up': one of top, bottom, front, back, right, left" &&
+                      cubespy::aimed.size() == 3,
+                  "an unknown name: %s", refused(up).c_str());
+            auto nine = made->aim_cube_face(9u);
+            CHECK(!nine && refused(nine).find("face 9") != std::string::npos, "face 9: %s", refused(nine).c_str());
+            CHECK(made->close(), "close the stand-in's view");
+        }
+    }
+    t = saved;
+}
+
 // ---- view ABI 1.37's item list and grid style, on the stand-in's table ----
 
 namespace itemsspy {
@@ -3402,6 +3482,84 @@ static const std::vector<std::uint8_t> red_png = {
 // 1.40 on wgpu offscreen: a box drawn at three placements (and then two), set_look on a mesh,
 // a mesh shown in metal at half opacity, a mesh whose look the library refuses (removed), a
 // planar overlay decal on the box's top, and the refusals of a material, a projection and a mode.
+// 1.44 on wgpu offscreen: a square in a colour a vertex draws those colours over its own, and a
+// pick at the pixel project answers for its centre hits it; a point behind the eye has no pixel;
+// a viewport past the last, a point not finite and a colour not finite are the library's refusals.
+static void project_and_vertex_colours_case() {
+    cadaclysm::Result<View> made = View::offscreen(96, 72);
+    CHECK(made, "a view for project: %s", refused(made).c_str());
+    if (!made) return;
+    View& v = *made;
+    CHECK(v.set_layer(CADACLYSM_VIEW_LAYER_GRID, false), "grid off");
+    const std::vector<float> square = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const std::vector<std::uint32_t> triangles = {0, 1, 2, 0, 2, 3};
+    cadaclysm::MeshOptions painted;
+    painted.colours = {1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0};
+    cadaclysm::Result<cadaclysm::Item> mesh = v.show_mesh(square, triangles, {}, {}, "blue", painted);
+    CHECK(mesh, "show_mesh with vertex colours: %s", refused(mesh).c_str());
+    if (!mesh) return;
+    CHECK(v.standard("top") && v.frame(), "top, framed");
+    cadaclysm::Result<std::optional<std::array<double, 2>>> at = v.project({0.0, 0.0, 0.0});
+    CHECK(at && at->has_value(), "project the centre: %s", at ? "behind the eye" : refused(at).c_str());
+    if (!at || !at->has_value()) return;
+    const double x = (**at)[0], y = (**at)[1];
+    CHECK(x >= 0 && x < 96 && y >= 0 && y < 72, "the centre at %g, %g", x, y);
+    cadaclysm::Result<ViewImage> img = v.image();
+    CHECK(img, "image: %s", refused(img).c_str());
+    if (img) {
+        const std::size_t k = (static_cast<std::size_t>(y) * img->width + static_cast<std::size_t>(x)) * 4;
+        CHECK(img->rgba[k] > 128 && img->rgba[k + 2] < 100, "the vertex colours, not blue: %u %u %u", img->rgba[k],
+              img->rgba[k + 1], img->rgba[k + 2]);
+    }
+    cadaclysm::Result<cadaclysm::ViewPick> hit = v.pick(static_cast<std::uint32_t>(x), static_cast<std::uint32_t>(y));
+    CHECK(hit && hit->item == mesh->id(), "a pick at the projected pixel: %s", hit ? "missed" : refused(hit).c_str());
+    cadaclysm::Result<cadaclysm::CameraLook> look = v.camera();
+    CHECK(look, "camera: %s", refused(look).c_str());
+    if (look) {
+        std::array<double, 3> behind{};
+        for (int i = 0; i < 3; ++i) behind[i] = 2 * look->eye[i] - look->target[i];
+        cadaclysm::Result<std::optional<std::array<double, 2>>> none = v.project(behind);
+        CHECK(none && !none->has_value(), "a point behind the eye: %s", none ? "a pixel" : refused(none).c_str());
+    }
+    CHECK(has(refused(v.project({0.0, 0.0, 0.0}, 3)), "no viewport 3"), "viewport 3: %s",
+          refused(v.project({0.0, 0.0, 0.0}, 3)).c_str());
+    CHECK(has(refused(v.project({std::nan(""), 0.0, 0.0})), "not finite"), "a NaN point");
+    cadaclysm::MeshOptions bad;
+    bad.colours = {INFINITY, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0};
+    CHECK(has(refused(v.show_mesh(square, triangles, {}, {}, std::nullopt, bad)), "not finite"), "an infinite colour");
+    cadaclysm::MeshOptions shorted;
+    shorted.colours = {1, 0, 0};
+    CHECK(has(refused(v.show_mesh(square, triangles, {}, {}, std::nullopt, shorted)), "4 positions but 3 colour numbers"),
+          "%s", refused(v.show_mesh(square, triangles, {}, {}, std::nullopt, shorted)).c_str());
+}
+
+// 1.44 on wgpu offscreen: clear takes a mesh and an overlay away in one call (and an empty view
+// clears too), and the next mesh shown, far from the first, is framed as a new view's first.
+static void clear_case() {
+    cadaclysm::Result<View> made = View::offscreen(96, 72);
+    CHECK(made, "a view for clear: %s", refused(made).c_str());
+    if (!made) return;
+    View& v = *made;
+    const std::vector<float> square = {-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0};
+    const std::vector<std::uint32_t> triangles = {0, 1, 2, 0, 2, 3};
+    CHECK(v.show_mesh(square, triangles), "a mesh");
+    CHECK(v.show_overlay_text("FPS 60", cadaclysm::Anchor::top_right, 4, 4), "an overlay");
+    CHECK(v.standard("top") && v.image(), "top, drawn");
+    cadaclysm::Result<std::uint32_t> two = v.item_count();
+    CHECK(two && *two == 2, "two items: %u", two ? *two : 0u);
+    cadaclysm::Result<void> cleared = v.clear();
+    CHECK(cleared, "clear: %s", refused(cleared).c_str());
+    cadaclysm::Result<std::uint32_t> none = v.item_count();
+    CHECK(none && *none == 0, "no items after clear: %u", none ? *none : 0u);
+    CHECK(v.clear(), "an empty view clears too");
+    std::vector<float> distant = square;
+    for (std::size_t k = 0; k < distant.size(); k += 3) distant[k] += 1000, distant[k + 1] += 1000;
+    CHECK(v.show_mesh(distant, triangles) && v.image(), "a mesh far away, drawn");
+    cadaclysm::Result<std::optional<std::array<double, 2>>> at = v.project({1000.0, 1000.0, 0.0});
+    CHECK(at && at->has_value() && (**at)[0] >= 0 && (**at)[0] < 96 && (**at)[1] >= 0 && (**at)[1] < 72,
+          "the next item is framed: %s", at ? "off the view" : refused(at).c_str());
+}
+
 static void instances_look_decal_case() {
     cadaclysm::Result<View> made = View::offscreen(64, 48);
     CHECK(made, "a view for instances: %s", refused(made).c_str());
@@ -4048,6 +4206,7 @@ int main(int argc, char** argv) {
             points_case(**mine);
             nurbs_case(**mine);
             items_case(**mine);
+            orientation_case(**mine);
             machining_case(**mine);
         }
     }
@@ -4108,6 +4267,8 @@ int main(int argc, char** argv) {
     overlay_case();
     overlay_outline_case();
     stats_case();
+    project_and_vertex_colours_case();
+    clear_case();
     instances_look_decal_case();
     camera_caps_case();
     materials_case(".");
@@ -4391,6 +4552,15 @@ int main(int argc, char** argv) {
             CHECK(line->set_line_style(0.0f, 0.0f), "solid again");
             CHECK(!line->set_line_style(6.0f, 0.0f), "a dash with no gap accepted");
             CHECK(line->set_on_top(true) && line->set_on_top(false), "on top and back");
+            // 1.42's line widths: the default, a wide one, refusals in the view's words.
+            CHECK(line->set_line_width(8.0f) && line->set_line_width(1.0f) && line->set_line_width(),
+                  "line widths 8, 1 and the default");
+            cadaclysm::Result<void> past = line->set_line_width(64.5f);
+            CHECK(!past && refused(past).find("64.5 pt is past 64 pt") != std::string::npos, "64.5 pt: %s",
+                  past ? "accepted" : refused(past).c_str());
+            cadaclysm::Result<void> negative = line->set_line_width(-1.0f);
+            CHECK(!negative && refused(negative).find("not a finite width") != std::string::npos, "-1 pt: %s",
+                  negative ? "accepted" : refused(negative).c_str());
         }
         std::vector<float> at{0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f};
         cadaclysm::Result<cadaclysm::Item> pts = view.show_points(at, std::nullopt, 9.0f);

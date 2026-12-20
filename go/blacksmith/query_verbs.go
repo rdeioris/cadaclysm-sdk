@@ -58,6 +58,33 @@ func (s *Solid) FilletShapedQ(edges Query, radius float64, shape FilletShape, rh
 	return s.FilletShaped(ids, radius, shape, rho, tolerance)
 }
 
+// FilletSetbackQ is FilletSetback with the edges a query picks (on this solid).
+func (s *Solid) FilletSetbackQ(edges Query, radius, setback, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "fillet_setback")
+	if err != nil {
+		return nil, err
+	}
+	return s.FilletSetback(ids, radius, setback, tolerance)
+}
+
+// FilletPartialQ is FilletPartial with the edges a query picks (on this solid).
+func (s *Solid) FilletPartialQ(edges Query, radius, startOffset, endOffset, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "fillet_partial")
+	if err != nil {
+		return nil, err
+	}
+	return s.FilletPartial(ids, radius, startOffset, endOffset, tolerance)
+}
+
+// FilletRunOutQ is FilletRunOut with the edges a query picks (on this solid).
+func (s *Solid) FilletRunOutQ(edges Query, radius, startOffset, endOffset, runOut, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "fillet_run_out")
+	if err != nil {
+		return nil, err
+	}
+	return s.FilletRunOut(ids, radius, startOffset, endOffset, runOut, tolerance)
+}
+
 // FilletRadiusEndQ is FilletRadiusEnd with the edges a query picks (on this solid).
 func (s *Solid) FilletRadiusEndQ(edges Query, radius float64, radiusEnd *float64, tolerance float64) (*Solid, error) {
 	ids, err := edges.idsOn(s, QueryEdges, "fillet")
@@ -74,6 +101,33 @@ func (s *Solid) ChamferQ(edges Query, distance, tolerance float64) (*Solid, erro
 		return nil, err
 	}
 	return s.Chamfer(ids, distance, tolerance)
+}
+
+// ChamferVaryingQ is ChamferVarying with the edges a query picks (on this solid).
+func (s *Solid) ChamferVaryingQ(edges Query, distanceStart, distanceEnd, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "chamfer_varying")
+	if err != nil {
+		return nil, err
+	}
+	return s.ChamferVarying(ids, distanceStart, distanceEnd, tolerance)
+}
+
+// ChamferLawQ is ChamferLaw with the edges a query picks (on this solid).
+func (s *Solid) ChamferLawQ(edges Query, law []ChamferStation, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "chamfer_law")
+	if err != nil {
+		return nil, err
+	}
+	return s.ChamferLaw(ids, law, tolerance)
+}
+
+// ChamferOffsetQ is ChamferOffset with the edges a query picks (on this solid).
+func (s *Solid) ChamferOffsetQ(edges Query, offset, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "chamfer_offset")
+	if err != nil {
+		return nil, err
+	}
+	return s.ChamferOffset(ids, offset, tolerance)
 }
 
 // EdgesColouredPickedQ is EdgesColouredPicked with the edges a query picks (on this solid).
@@ -255,6 +309,29 @@ func (s *Solid) FilletAsymmetricQ(edges IDs, face Query, distance, distanceOther
 		return nil, err
 	}
 	return s.FilletAsymmetric(ids, id, distance, distanceOther, tolerance)
+}
+
+// FilletEllipticalQ is FilletElliptical with the edges an IDs (a Query or an IDList) and the face a
+// query (which must pick one).
+func (s *Solid) FilletEllipticalQ(edges IDs, face Query, distance, distanceOther, tolerance float64) (*Solid, error) {
+	ids, err := idsOrNone(edges, s, QueryEdges, "fillet_elliptical")
+	if err != nil {
+		return nil, err
+	}
+	id, err := face.oneOn(s, QueryFaces, "fillet_elliptical")
+	if err != nil {
+		return nil, err
+	}
+	return s.FilletElliptical(ids, id, distance, distanceOther, tolerance)
+}
+
+// FilletLawExprQ is FilletLawExpr with the edges a query picks (on this solid).
+func (s *Solid) FilletLawExprQ(edges Query, expression string, tolerance float64) (*Solid, error) {
+	ids, err := edges.idsOn(s, QueryEdges, "fillet_law_expr")
+	if err != nil {
+		return nil, err
+	}
+	return s.FilletLawExpr(ids, expression, tolerance)
 }
 
 // FilletAsymmetricEdgesQ is FilletAsymmetric with the edges a query and the face a plain id.

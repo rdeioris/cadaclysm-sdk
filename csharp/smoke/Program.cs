@@ -4,6 +4,34 @@ using System.Text;
 using Cadaclysm;
 using Cadaclysm.Blacksmith;
 
+// SMOKE_ONLY=document runs just the blacksmith document checks (the kernel library alone).
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "document")
+{
+    if (DocumentChecks() is string onlyDocumentWhy) return Fail(onlyDocumentWhy);
+    Console.WriteLine("document: ok");
+    return 0;
+}
+// SMOKE_ONLY=diagnostics runs just the structured diagnostics checks.
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "diagnostics")
+{
+    if (DiagnosticsTests.Run(out var onlyDiagnosticsChecks) is string onlyDiagnosticsWhy) return Fail(onlyDiagnosticsWhy);
+    Console.WriteLine($"diagnostics: {onlyDiagnosticsChecks} checks");
+    return 0;
+}
+// SMOKE_ONLY=thread_count runs just the kernel thread count checks.
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "thread_count")
+{
+    if (ThreadCountTests.Run(out var onlyThreadCountChecks) is string onlyThreadCountWhy) return Fail(onlyThreadCountWhy);
+    Console.WriteLine($"thread_count: {onlyThreadCountChecks} checks");
+    return 0;
+}
+// SMOKE_ONLY=document_feature_tree runs just the feature tree check.
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "document_feature_tree")
+{
+    try { DocumentFeatureTree(); }
+    catch (DocCheckFailed e) { return Fail($"document: {e.Message}"); }
+    return 0;
+}
 var path = args.Length > 0 ? args[0] : "samples/cube.scad";
 var license = args.Length > 1 ? args[1] : null;
 if (license is not null) Cadaclysm.Cadaclysm.License(license);
@@ -29,6 +57,34 @@ if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "surface_continuity")
 {
     if (SurfaceContinuityChecks() is string onlyContinuityWhy) return Fail(onlyContinuityWhy);
     Console.WriteLine("surface_continuity: ok");
+    return 0;
+}
+// SMOKE_ONLY=primitives_rows runs just the coil sections, shaped coils, continuous domes, tapped hole series, slots and grooves test.
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "primitives_rows")
+{
+    if (PrimitivesRowsChecks() is string onlyRowsWhy) return Fail(onlyRowsWhy);
+    Console.WriteLine("primitives_rows: ok");
+    return 0;
+}
+// SMOKE_ONLY=face_blends runs just the face, hold-line and styled blends, reorder and label blends test.
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "face_blends")
+{
+    if (FaceBlendChecks() is string onlyBlendWhy) return Fail(onlyBlendWhy);
+    Console.WriteLine("face_blends: ok");
+    return 0;
+}
+// SMOKE_ONLY=checksums runs just the content checksum and memory estimate checks (Python's test_a_checksum_* and test_a_memory_estimate_*).
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "checksums")
+{
+    if (ChecksumChecks() is string onlyChecksumWhy) return Fail(onlyChecksumWhy);
+    Console.WriteLine("checksums: ok");
+    return 0;
+}
+// SMOKE_ONLY=texture_colours runs just the texture coordinates and vertex colours test (Python's test_triangle_mesh_colours_from_an_image).
+if (Environment.GetEnvironmentVariable("SMOKE_ONLY") == "texture_colours")
+{
+    if (TextureColourChecks() is string onlyTextureWhy) return Fail(onlyTextureWhy);
+    Console.WriteLine("texture_colours: ok");
     return 0;
 }
 using var scene = Cadaclysm.Cadaclysm.Open(path);
@@ -1003,6 +1059,77 @@ using var outline = rect.WithHole(hole);
     try { empty.Contour(end, square, 10, 5, side: "left"); return Fail("contour: side \"left\" was accepted"); }
     catch (ArgumentException e) when (e.Message == "side must be 'outside', 'inside' or 'on'") { }
     if (empty.Gcode().Count != 0) return Fail("cam: a refused operation changed the job");
+    {
+        // A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+        // 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+        using var vbit = Tool.VBit(4, 6, Math.PI / 2, 10, 500, 100, 18000);
+        using var circle = Profile.Circle(8);
+        using var chamfered = new Job(stock, 30);
+        chamfered.Chamfer(vbit, circle, 10, 1, 0.5, "inside", 2);
+        var op = chamfered.Operations()[0];
+        if (op.Kind != "chamfer" || !(Math.Abs((op.Params["bottom"] ?? double.NaN) - 8.5) <= 1e-12)) return Fail($"chamfer: the operation is {op}");
+        var text = chamfered.Gcode()[0].Text;
+        if (!text.Contains("\nX7.5 Y0\n") || !text.Contains("Z8.5")) return Fail($"chamfer: the program is {text}");
+        try { chamfered.Chamfer(end, circle, 10, 1); return Fail("chamfer: an end mill was accepted"); }
+        catch (BuildException e) when (e.Message == "chamfer: a chamfer needs a V-bit") { }
+        try { chamfered.Chamfer(vbit, circle, 10, 1, side: "on"); return Fail("chamfer: side \"on\" was accepted"); }
+        catch (ArgumentException e) when (e.Message == "side must be 'outside' or 'inside'") { }
+        if (chamfered.Operations().Count != 1) return Fail("chamfer: a refused chamfer changed the job");
+    }
+    {
+        // Speeds and feeds by rpm = Vc 1000 / (pi D) and F = rpm fz z, capped; a pocket in
+        // aluminium and two drilled holes timed per operation, the drill's time by its
+        // hand-counted moves (Python's test_a_cutting_table_feeds_tools_and_a_job_is_timed_per_operation).
+        static bool NearTime(double a, double b) => Math.Abs(a - b) <= 1e-6 * Math.Max(1.0, Math.Abs(b));
+        using var table = new CuttingTable();
+        if (!NearTime(table.Rpm("aluminium", "carbide", 6), 300 * 1000 / (Math.PI * 6))) return Fail("cutting table: the aluminium/carbide rpm");
+        if (!NearTime(table.Feed("aluminium", "carbide", 6, 2, maxRpm: 12000), 12000 * 0.05 * 2)) return Fail("cutting table: the capped feed");
+        if (!NearTime(table.Feed("aluminium", "carbide", 6, 2, maxRpm: 12000, maxFeed: 900), 900)) return Fail("cutting table: the feed capped at 900");
+        try { table.Rpm("aluminium", "cobalt", 6); return Fail("cutting table: a cobalt tool was accepted"); }
+        catch (BuildException e) when (e.Message.Contains("tool material must be \"hss\" or \"carbide\"")) { }
+        try { table.Rpm("unobtainium", "hss", 6); return Fail("cutting table: an unknown material was accepted"); }
+        catch (BuildException e) when (e.Message.Contains("no cutting data for unobtainium")) { }
+        using (var emptyTable = new CuttingTable(false))
+        {
+            try { emptyTable.Rpm("aluminium", "hss", 6); return Fail("cutting table: an empty table gave an rpm"); }
+            catch (BuildException) { }
+        }
+        table.Set("aluminium", "hss", 90, 0.04);
+        var hssRpm = 90 * 1000 / (Math.PI * 5);
+        if (!NearTime(table.Rpm("aluminium", "hss", 5), hssRpm)) return Fail("cutting table: the set aluminium/hss rpm");
+        using var flat = Tool.Flat(1, 6, 20, 1, 1, 1);
+        using var fedEnd = table.Tool(flat, "aluminium", "carbide", 2, maxRpm: 12000);
+        using var bareDrill = Tool.Drill(2, 5, 30, 1, 1);
+        using var fedDrill = table.Tool(bareDrill, "aluminium", "hss", 2);
+        using var timedStock = Stock.Box((-20, -15, 0), (20, 15, 20));
+        using var timed = new Job(timedStock, 30);
+        using var pocketRect = Profile.Rect(20, 10);
+        timed.Pocket(fedEnd, pocketRect, 20, 15, 2.4, 2);
+        timed.Drill(fedDrill, new[] { (-15.0, -10.0), (15.0, -10.0) }, 20, 8);
+        var t = timed.MachiningTime(3000, toolChange: 30);
+        if (t.Operations.Count != 2 || t.Operations[0].Kind != "pocket" || t.Operations[0].Tool != 1 ||
+            t.Operations[1].Kind != "drill" || t.Operations[1].Tool != 2)
+            return Fail($"machining time: the operations are {string.Join(", ", t.Operations)}");
+        if (t.ToolChanges != 1) return Fail($"machining time: {t.ToolChanges} tool changes");
+        var pocketTime = t.Operations[0];
+        var holeTime = t.Operations[1];
+        if (!NearTime(pocketTime["rpm"], 12000) || !NearTime(pocketTime["feed"], 1200)) return Fail($"machining time: the pocket is {pocketTime}");
+        var drillFeed = hssRpm * 0.04 * 2;
+        if (!NearTime(holeTime["feed"], drillFeed) || !NearTime(holeTime["cutting_length"], 26) || !NearTime(holeTime["rapid_length"], 74))
+            return Fail($"machining time: the drill is {holeTime}");
+        if (!NearTime(holeTime["seconds"], 26 / drillFeed * 60 + 74.0 / 3000 * 60 + 30 + 2)) return Fail($"machining time: the drill is {holeTime}");
+        if (!NearTime(t.Total, pocketTime["seconds"] + holeTime["seconds"])) return Fail($"machining time: the total is {t.Total}");
+        if (string.Join(",", holeTime.Figures.Select(f => f.Name)) !=
+            "diameter,rpm,feed,plunge,cutting_length,rapid_length,cutting_seconds,rapid_seconds,change_seconds,seconds")
+            return Fail($"machining time: the figures are {holeTime}");
+        var sheetLines = t.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries);
+        if (!sheetLines[^1].TrimEnd('\r').EndsWith("(1 tool change)") || !t.Sheet.Contains("pocket"))
+            return Fail($"machining time: the sheet is {t.Sheet}");
+        if (!(timed.MachiningTime(3000, toolChange: 30, acceleration: 500).Total > t.Total))
+            return Fail("machining time: an acceleration of 500 did not lengthen the job");
+        try { timed.MachiningTime(0); return Fail("machining time: a rapid rate of 0 was accepted"); }
+        catch (BuildException e) when (e.Message.Contains("rapid rate must be positive")) { }
+    }
     // a NUL in a CAMotics stem is refused in the kernel's words, before the library; a stem that
     // is all extension (".camotics") stays whole, as Python's Path.stem keeps it
     const string nulName = "job: a name must be non-empty and without brackets, slashes, quotes, control characters, or : * ? < > |";
@@ -1269,6 +1396,32 @@ using var outline = rect.WithHole(hole);
     back[0].Dispose();
     try { Blacksmith.DxfProfiles("not a DXF file"); return Fail("dxf_profiles: not DXF was accepted"); }
     catch (BuildException e) when (e.Message.StartsWith("dxf_profiles: line ")) { }
+    // A drawing file read whole (reads .dxf and .dwg files): a DXF the test writes itself.
+    {
+        var text = string.Join("\n", "0 SECTION 2 ENTITIES 0 LWPOLYLINE 8 WALLS 90 4 70 1 10 0 20 0 10 2 20 0 10 2 20 2 10 0 20 2 0 POINT 8 Defpoints 10 1 20 1 0 ENDSEC 0 EOF".Split(' ')) + "\n";
+        using var file = DrawingFile.FromBytes(Encoding.ASCII.GetBytes(text));
+        if (file.EntityCount != 1) return Fail($"drawing_file: {file.EntityCount} entities, not 1");
+        if (!file.Layers.SequenceEqual(new[] { "0", "WALLS" })) return Fail($"drawing_file: layers {string.Join(",", file.Layers)}");
+        var skipped = file.Skipped;
+        if (skipped.Count != 1 || !skipped.TryGetValue("on a layer that does not plot", out var skippedPoints) || skippedPoints != 1)
+            return Fail("drawing_file: skipped is not {on a layer that does not plot: 1}");
+        if (!file.Layouts.SequenceEqual(new[] { "Model" })) return Fail($"drawing_file: layouts {string.Join(",", file.Layouts)}");
+        if (file.Images.Count != 0) return Fail("drawing_file: images are not empty");
+        var loops = file.Profiles();
+        if (loops.Count != 1) return Fail($"drawing_file: {loops.Count} profiles, not 1");
+        foreach (var p in loops) p.Dispose();
+        var fileSvg = file.Svg();
+        if (!fileSvg.Contains("<svg") || fileSvg != file.Svg("Model")) return Fail("drawing_file: svg() is not svg(\"Model\")");
+        if (!file.Dxf().Contains("LWPOLYLINE")) return Fail("drawing_file: dxf() has no LWPOLYLINE");
+        try { file.Svg("Sheet9"); return Fail("drawing_file_svg: Sheet9 was accepted"); }
+        catch (BuildException e) when (e.Message.StartsWith("drawing_file_svg: no layout \"Sheet9\"")) { }
+        try { DrawingFile.FromBytes(Encoding.ASCII.GetBytes("not a drawing")); return Fail("drawing_file_read: not a drawing was accepted"); }
+        catch (BuildException e) when (e.Message.StartsWith("drawing_file_read: DXF")) { }
+        var closed = DrawingFile.FromBytes(Encoding.ASCII.GetBytes(text));
+        closed.Dispose();
+        try { _ = closed.EntityCount; return Fail("drawing_file: a closed file answered"); }
+        catch (ObjectDisposedException) { }
+    }
     try { page.AddHatch(hlrRect, "BRICK"); return Fail("page_add_hatch: BRICK was accepted"); }
     catch (BuildException e) when (e.Message.StartsWith("page_add_hatch: pattern")) { }
     Console.WriteLine($"hlr: {seen.Count} seen, {hidden.Count} hidden; page {page.EntityCount} entities, {dxf.Length} DXF bytes");
@@ -5100,6 +5253,30 @@ using (var back = Cadaclysm.Cadaclysm.Open(step))
     if (drilled.FaceCount <= imported.FaceCount) return Fail("a boolean on the imported solid added no face");
     Console.WriteLine($"from_node: {imported.FaceCount} faces, cut to {drilled.FaceCount} after the scene closed");
 }
+// A named, coloured plate read back: Solid.FromNode carries the node's name and colour, placed
+// or not, and an assembly placement defaults to the name rather than "part".
+{
+    var bracketPath = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cadaclysm-smoke-bracket-{Environment.ProcessId}.stp");
+    using (var bracket = Solid.Cuboid(40, 20, 6).Named("bracket").Coloured(0.75, 0.125, 0.25)) bracket.Step(bracketPath);
+    using (var bracketScene = Cadaclysm.Cadaclysm.Open(bracketPath))
+    {
+        var node = bracketScene.Placements.Select(p => p.Geometry).First(n => { using var brep = n.Brep; return brep is not null; });
+        if (node.Name != "bracket" || node.Colour is not float[] colour) return Fail($"from_node look: the node is {node.Name}, colour {node.Colour}");
+        foreach (var placed in new[] { true, false })
+        {
+            using var lookPart = Solid.FromNode(bracketScene, node, placed);
+            if (lookPart.Name != "bracket") return Fail($"from_node look: the solid is named {lookPart.Name}");
+            var got = lookPart.Colour;
+            if (got is null || Enumerable.Range(0, 3).Any(i => Math.Abs(got[i] - colour[i]) > 1e-6))
+                return Fail($"from_node look: the solid is coloured {(got is null ? "null" : string.Join(",", got))}");
+            using var lookRig = new Assembly("rig");
+            var placement = lookRig.Place(lookPart, new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 });
+            if (placement != "bracket") return Fail($"from_node look: the placement is named {placement}");
+        }
+    }
+    System.IO.File.Delete(bracketPath);
+    Console.WriteLine("from_node look: named and coloured as the file's node");
+}
 using (var opened = Solid.Open(step))
 {
     if (opened.FaceCount != rounded.FaceCount) return Fail($"Solid.Open gave {opened.FaceCount} faces, not {rounded.FaceCount}");
@@ -6127,6 +6304,24 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
     if (silNone.Count != 0 || silNone.Points.Length != 0 || silNone.Weights.Length != 0) return Fail("silhouette: an all-planar body gave a silhouette");
     Console.WriteLine("silhouette: cylinder rulings polynomial, infinite tolerance refused, a planar body is the empty answer");
 
+    // A transmit file opened by path: its one drawn node, with its name, its colour and its triangles.
+    var transmitPath = sampleRoot is null ? null : System.IO.Path.Combine(sampleRoot, "crates", "cadaclysm-parasolid", "tests", "fixtures", "made", "named-box.x_b");
+    if (sampleRoot is not null && Directory.Exists(System.IO.Path.Combine(sampleRoot, "crates", "cadaclysm-acis")))
+    {
+        if (transmitPath is null || !File.Exists(transmitPath)) return Fail("transmit file: named-box.x_b is missing from this checkout");
+        using var transmitScene = Cadaclysm.Cadaclysm.Open(transmitPath);
+        var transmitDrawn = transmitScene.Walk().Where(n => n.CanMesh).ToList();
+        if (transmitDrawn.Count != 1) return Fail($"transmit file: {transmitDrawn.Count} nodes drawn, not 1");
+        if (transmitDrawn[0].Name != "Träger") return Fail($"transmit file: the name is \"{transmitDrawn[0].Name}\"");
+        var transmitColour = transmitDrawn[0].Colour;
+        if (transmitColour is null || transmitColour.Length != 4
+            || Math.Abs(transmitColour[0] - 0.2) > 1e-6 || Math.Abs(transmitColour[1] - 0.4) > 1e-6
+            || Math.Abs(transmitColour[2] - 0.6) > 1e-6 || Math.Abs(transmitColour[3] - 1.0) > 1e-6)
+            return Fail("transmit file: the colour is not (0.2, 0.4, 0.6, 1)");
+        if ((transmitDrawn[0].Mesh?.TriangleCount ?? 0) == 0) return Fail("transmit file: no triangles");
+        Console.WriteLine("transmit file: name, colour and triangles read");
+    }
+
     // Reader. The fixtures are the repository's, not an SDK checkout's, so this runs where found.
     var silFixtures = sampleRoot is null ? null : System.IO.Path.Combine(sampleRoot, "crates", "cadaclysm-acis", "tests", "fixtures", "rhino");
     var silSpherePath = silFixtures is null ? null : System.IO.Path.Combine(silFixtures, "sphere.sat");
@@ -6274,9 +6469,15 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
         if (!a0.Half.SequenceEqual(aDef.Half) || !aNeg.Half.SequenceEqual(aDef.Half) || !a0.Centre.SequenceEqual(aDef.Centre)
             || !a0.Axes.Zip(aDef.Axes).All(p => p.First.SequenceEqual(p.Second)))
             return Fail("oriented box: accuracy 0 or -1 is not the default 1e-5");
-        var grown = 1 + 3.125e-5 * Math.Sqrt(12);
+        var grown = 1 + 1e-9 * Math.Sqrt(12); // the exact half, grown by a billionth of the diagonal
         if (aDef.Half.Any(h => !Within(h, grown, 1e-12)))
             return Fail($"oriented box: half {string.Join(",", aDef.Half)} is not the grown figure {grown}");
+        foreach (var accuracy in new[] { 1e-4, 1e-7 }) // no accuracy loosens or tightens the extents
+        {
+            var other = cyl.OrientedBox(accuracy);
+            if (other.Half.Any(h => !Within(h, grown, 1e-12)))
+                return Fail($"oriented box: accuracy {accuracy} gave half {string.Join(",", other.Half)}, not {grown}");
+        }
         var nan = Refused(() => cyl.OrientedBox(double.NaN));
         if (!nan.StartsWith("oriented_box: ") || !nan.Contains("is not an accuracy")) return Fail($"oriented box: NaN accuracy gave '{nan}'");
         using var openSheet = Solid.Cuboid(1, 2, 3).FaceSheet(0);
@@ -6503,6 +6704,81 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!none.StartsWith("nurbs_curve_joined: ")) return Fail($"nurbs curve: joining none gave '{none}'");
         }
 
+        // 3b. split, extended as a kind, extended to and trimmed by objects, extended on a face
+        // (Python's test_curves_split_extend_and_trim_against_objects)
+        {
+            using var c = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 2, 0.5), (3, -1, 1), (4, 1, 0), (6, 0.5, -1) }, 3);
+            var pieces = c.Split(new[] { 0.6, 0.15, 0.4 });
+            if (pieces.Count != 4 || pieces[1].Domain != (0.15, 0.4)) return Fail($"curve ends: split into {pieces.Count}, the second over {pieces[1].Domain}");
+            if (Math.Abs(pieces.Sum(p => p.Length().Value) - c.Length().Value) >= 1e-9) return Fail("curve ends: the split pieces do not sum to the length");
+            foreach (var p in pieces) p.Dispose();
+            var past = Refused(() => c.Split(new[] { 2.0 }));
+            if (!past.StartsWith("nurbs_curve_split: parameter 2")) return Fail($"curve ends: a split past the domain gave '{past}'");
+            // A quarter of the circle of radius 5: a line on from (0, 5) along (-1, 0), the circle on
+            // itself (G2), and an arc of radius 2 at the start about (3, 0) to (1, 0) after a half turn.
+            using var arc = Quarter(5);
+            using var line = arc.ExtendKind("line", 3);
+            if (D3(line.Point(line.Domain.Hi), (-3, 5, 0)) >= 1e-9 || line.Joint is not { Level: >= 1 }) return Fail($"curve ends: the line reads {line.Point(line.Domain.Hi)}, {line.Joint}");
+            using var more = arc.ExtendKind("arc", 5 * Math.PI / 2);
+            if (D3(more.Point(more.Domain.Hi), (-5, 0, 0)) >= 1e-9 || more.Joint is not { Level: 2 }) return Fail($"curve ends: the circle on reads {more.Point(more.Domain.Hi)}, {more.Joint}");
+            using var start = arc.ExtendKind("arc", 2 * Math.PI, atStart: true, radius: 2);
+            if (D3(start.Point(start.Domain.Lo), (1, 0, 0)) >= 1e-9) return Fail($"curve ends: the start arc reads {start.Point(start.Domain.Lo)}");
+            using (var toT = arc.ExtendKind("line", toParameter: 1.5))
+                if (Math.Abs(toT.Domain.Hi - 1.5) >= 1e-12) return Fail($"curve ends: to the parameter 1.5 reads {toT.Domain}");
+            using (var straight = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 0, 0) }, 1))
+            {
+                var said = Refused(() => straight.ExtendKind("arc", 1, radius: 1));
+                if (!said.StartsWith("nurbs_curve_extended_kind: ") || !said.Contains("the end is straight")) return Fail($"curve ends: an arc at a straight end gave '{said}'");
+            }
+            // Extended to the nearest of a box and a sphere: the sphere at x = -7.
+            using var ray = new NurbsCurve(new (double, double, double)[] { (-20, 0, 0), (-15, 0, 0) }, 1);
+            using var cube = Solid.Cuboid(10, 10, 10);
+            using var ball = Solid.Sphere(7);
+            using (var hit = ray.ExtendTo(50, solids: new SolidTarget[] { cube, ball }, tolerance: 1e-7))
+            {
+                if (D3(hit.Point(hit.Domain.Hi), (-7, 0, 0)) >= 1e-6) return Fail($"curve ends: extended to the sphere at {hit.Point(hit.Domain.Hi)}");
+                if (hit.Reached is not { Kind: "solid", Index: 1 } r || Math.Abs(r.Length - 8) >= 1e-6) return Fail($"curve ends: reached {hit.Reached}");
+            }
+            using var wallSheet = new NurbsSurface(new (double, double, double)[] { (-12, -5, -5), (-12, -5, 5), (-12, 5, -5), (-12, 5, 5) }, (2, 2), 1, 1);
+            using (var hit = ray.ExtendTo(50, surfaces: new[] { wallSheet }, solids: new SolidTarget[] { (ball, 0) }))
+                if (hit.Reached?.Kind != "surface" || D3(hit.Point(hit.Domain.Hi), (-12, 0, 0)) >= 1e-6) return Fail($"curve ends: the sheet reached {hit.Reached}");
+            var missed = Refused(() => ray.ExtendTo(5, solids: new SolidTarget[] { ball }));
+            if (!missed.StartsWith("nurbs_curve_extended_to: ") || !missed.Contains("none of solid 0 is met within 5 of the end")) return Fail($"curve ends: a short reach gave '{missed}'");
+            // Trimmed by the sphere: three pieces summing to 40; the one inside picked; the rest.
+            using var through = new NurbsCurve(new (double, double, double)[] { (-20, 0, 0), (20, 0, 0) }, 1);
+            var parts = through.TrimBy(solids: new SolidTarget[] { ball }, tolerance: 1e-7);
+            if (parts.Count != 3 || Math.Abs(parts.Sum(p => p.Length().Value) - 40) >= 1e-9) return Fail($"curve ends: trimmed into {parts.Count}");
+            foreach (var p in parts) p.Dispose();
+            var inside = through.TrimBy(solids: new SolidTarget[] { ball }, pickPoints: new[] { (0.0, 3.0, 0.0) });
+            if (inside.Count != 1 || Math.Abs(inside[0].Length().Value - 14) >= 1e-6) return Fail($"curve ends: the picked piece of {inside.Count}");
+            foreach (var p in inside) p.Dispose();
+            var rest = through.TrimBy(solids: new SolidTarget[] { ball }, pickIndices: new[] { 1 }, keep: false);
+            if (rest.Count != 2) return Fail($"curve ends: dropping the pick left {rest.Count}");
+            foreach (var p in rest) p.Dispose();
+            // A helix stretch on a cylinder's wall carried on along it stays at the radius.
+            using var can = Solid.Cylinder(3, 10);
+            var wall = Enumerable.Range(0, can.FaceCount).First(f => can.FaceKind(f) == "cylinder");
+            using var uvLine = new NurbsCurve(new (double, double, double)[] { (0, 2, 0), (1, 4, 0) }, 1);
+            using var helix = uvLine.PushUp(can, wall, 1e-8);
+            using var on = helix.ExtendOnFace(can, wall, 5, kind: "line", tolerance: 1e-6);
+            var (olo, ohi) = on.Domain;
+            for (var i = 0; i <= 50; i++)
+            {
+                var (x, y, _) = on.Point(olo + (ohi - olo) * i / 50);
+                if (Math.Abs(Math.Sqrt(x * x + y * y) - 3) >= 1e-5) return Fail($"curve ends: the extension on the wall leaves radius 3 at sample {i}");
+            }
+            if (Math.Abs(on.Length().Value - helix.Length().Value - 5) >= 1e-4 || on.FitError is not { } fe || fe >= 1e-5 || on.Joint is null)
+                return Fail($"curve ends: on the wall {on.Length().Value} long against {helix.Length().Value}, fit {on.FitError}");
+            using (var off = new NurbsCurve(new (double, double, double)[] { (5, 0, 1), (5, 0, 3) }, 1))
+            {
+                var said = Refused(() => off.ExtendOnFace(can, wall, 1));
+                if (!said.StartsWith("nurbs_curve_extended_on_face: ") || !said.Contains("not on the surface")) return Fail($"curve ends: a curve off the wall gave '{said}'");
+            }
+            var badKind = Refused(() => arc.ExtendKind("spiral", 1));
+            if (!badKind.StartsWith("nurbs_curve_extended_kind: kind 'spiral'")) return Fail($"curve ends: an unknown kind gave '{badKind}'");
+            Console.WriteLine("curve ends: split, extended as line/arc/circle, to a sphere and a sheet, trimmed by a sphere, extended on a cylinder");
+        }
+
         // 4. tween
         {
             using var a = new NurbsCurve(cubicA, 3);
@@ -6510,7 +6786,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             var plain = a.Tween(b, 3, "plain");
             if (plain.Count != 3 || !EndsBlended(a, b, plain, 1e-12)) return Fail("nurbs curve: plain tweens");
             if (D3(plain[1].ControlPoints[1], (3.5, 3, 2.5)) >= 1e-12) return Fail($"nurbs curve: the plain middle tween's control point reads {plain[1].ControlPoints[1]}");
-            var matching = a.Tween(b, 2);
+            var matching = a.Tween(b, 2, "matching");
             if (matching.Count != 2 || !EndsBlended(a, b, matching, 1e-12)) return Fail("nurbs curve: matching tweens");
             var sampled = a.Tween(b, 4, "sampling", 20);
             if (sampled.Count != 4 || sampled.Any(t => t.Degree != 3) || !EndsBlended(a, b, sampled, 1e-9)) return Fail("nurbs curve: sampling tweens");
@@ -6520,7 +6796,7 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             using var quad = new NurbsCurve(new (double, double, double)[] { (0, 1, 5), (5, 4, 5), (10, 1, 5) }, 2);
             var notCompatible = Refused(() => a.Tween(quad, 2, "plain"));
             if (!System.Text.RegularExpressions.Regex.IsMatch(notCompatible, "^nurbs_curve_tween: .*compatible")) return Fail($"nurbs curve: plain on a quadratic gave '{notCompatible}'");
-            var mixed = a.Tween(quad, 2);
+            var mixed = a.Tween(quad, 2, "matching");
             if (mixed[0].Degree != 3 || !EndsBlended(a, quad, mixed, 1e-12)) return Fail("nurbs curve: matching a quadratic");
             if (!Refused(() => a.Tween(b, 0)).StartsWith("nurbs_curve_tween: ")) return Fail("nurbs curve: a count of 0 was not refused");
             var needs = Refused(() => a.Tween(b, 2, "sampling"));
@@ -6531,6 +6807,19 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (!loft.Contains("method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'")) return Fail($"nurbs curve: method loft gave '{loft}'");
             var few = Refused(() => a.Tween(b, 2, "sampling", 1));
             if (!few.StartsWith("nurbs_curve_tween: sampling needs at least")) return Fail($"nurbs curve: one sample gave '{few}'");
+            var rigidFew = Refused(() => a.Tween(b, 2, "rigid", 2));
+            if (!rigidFew.StartsWith("nurbs_curve_tween: rigid needs at least 3 samples")) return Fail($"nurbs curve: rigid with two samples gave '{rigidFew}'");
+            // The default is rigid at 64 samples: an open pair of two degrees tweens, each
+            // starting where the starts blend.
+            var open = a.Tween(quad, 3);
+            if (open.Count != 3) return Fail($"nurbs curve: the default gave {open.Count} tweens of an open pair");
+            for (var i = 0; i < 3; i++)
+            {
+                var f = (i + 1) / 4.0;
+                var (a0, q0) = (a.Point(a.Domain.Lo), quad.Point(quad.Domain.Lo));
+                var want = (a0.Item1 + f * (q0.Item1 - a0.Item1), a0.Item2 + f * (q0.Item2 - a0.Item2), a0.Item3 + f * (q0.Item3 - a0.Item3));
+                if (D3(open[i].Point(open[i].Domain.Lo), want) >= 1e-9) return Fail($"nurbs curve: default tween {i} starts off the blended starts");
+            }
             // two circles
             using var small = Ring(2);
             using var big = Ring(4, 6);
@@ -6548,6 +6837,21 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
                         var (x, y, z) = tw[i].Point(lo + (hi - lo) * k / 24);
                         if (Math.Abs(Math.Sqrt(x * x + y * y) - (2 + 2 * f)) >= tol || Math.Abs(z - 6 * f) >= tol) return Fail($"nurbs curve: {method} tween {i} point {k} is off its circle");
                     }
+                }
+            }
+            // On a closed pair the default is rigid's at 64 samples, not matching's.
+            var byDefault = small.Tween(big, 3);
+            var rigid = small.Tween(big, 3, "rigid", 64);
+            var exact = small.Tween(big, 3, "matching");
+            for (var i = 0; i < 3; i++)
+            {
+                if (!byDefault[i].IsClosed) return Fail($"nurbs curve: default ring {i} is not closed");
+                if (byDefault[i].ControlPoints.Length == exact[i].ControlPoints.Length) return Fail($"nurbs curve: default ring {i} is matching's");
+                var (lo, hi) = byDefault[i].Domain;
+                for (var k = 0; k < 24; k++)
+                {
+                    var u = lo + (hi - lo) * k / 24;
+                    if (D3(byDefault[i].Point(u), rigid[i].Point(u)) >= 1e-12) return Fail($"nurbs curve: default ring {i} is not rigid's at 64 samples");
                 }
             }
         }
@@ -6930,6 +7234,43 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
                     if (Math.Abs(tweens[i].PointAt(0.5, 0.5).Z - (i + 1)) > 1e-12) return Fail($"tween: surface {i} at z {tweens[i].PointAt(0.5, 0.5).Z}");
                 foreach (var t in tweens) t.Dispose();
             }
+            // the pinned case every wrapper repeats: `b` a twisted net above `left`, `bRaw` that
+            // net with u and v swapped
+            using (var b = new NurbsSurface(new (double, double, double)[] { (0, 0, 4), (0, 1, 5), (1, 0, 6), (1, 1, 8) }, (2, 2), 1, 1))
+            using (var bRaw = new NurbsSurface(new (double, double, double)[] { (0, 0, 4), (1, 0, 6), (0, 1, 5), (1, 1, 8) }, (2, 2), 1, 1))
+            {
+                static (double X, double Y, double Z) Corner(NurbsSurface s)
+                {
+                    var (du, dv) = s.Domain;
+                    return s.PointAt(du.Hi, dv.Lo);
+                }
+                var (lined, orientation) = bRaw.LinedUpWith(left);
+                using (lined)
+                {
+                    if (orientation != 4 || D3(Corner(lined), (1, 0, 6)) > 1e-9)
+                        return Fail($"lined_up_with: orientation {orientation}, corner {Corner(lined)}");
+                }
+                var (same, sameOrientation) = b.LinedUpWith(left);
+                same.Dispose();
+                if (sameOrientation != 0) return Fail($"lined_up_with: b lined up as {sameOrientation}");
+                foreach (var (method, samples) in new (string, uint?)[] { ("plain", null), ("matching", null), ("sampling", 4), ("arc_length", 4) })
+                {
+                    var aligned = left.Tween(bRaw, 3, method, samples, align: true);
+                    var given = left.Tween(bRaw, 3, method, samples);
+                    if (D3(Corner(aligned[1]), (1, 0, 3)) > 1e-9) return Fail($"tween {method} aligned: corner {Corner(aligned[1])}");
+                    if (D3(Corner(given[1]), (0.5, 0.5, 2.5)) > 1e-9) return Fail($"tween {method} as given: corner {Corner(given[1])}");
+                    foreach (var t in aligned.Concat(given)) t.Dispose();
+                }
+                var said = Refused(() => left.Tween(b, 1, "sampling", 2));
+                if (!said.StartsWith("nurbs_surface_tween_with: ") || !said.Contains("at least 3 samples")) return Fail($"tween sampling 2: refused as '{said}'");
+                said = Refused(() => left.Tween(b, 0, align: true));
+                if (!said.StartsWith("nurbs_surface_tween_with: ")) return Fail($"tween count 0 aligned: refused as '{said}'");
+                foreach (var call in new Action[] { () => left.Tween(b, 1, "rigid"), () => left.Tween(b, 1, "sampling"), () => left.Tween(b, 1, samples: 4) })
+                {
+                    said = Refused(call);
+                    if (!said.StartsWith("nurbs_surface_tween_with: ")) return Fail($"tween wrapper check: refused as '{said}'");
+                }
+            }
 
             using var far = Patch(5, 6);
             using var farSheet = far.ToSheet();
@@ -7105,6 +7446,18 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
                 if (open.Mass().Closed) return Fail("delete_faces open: the result is closed");
             using (var moved = drilled.MoveFaces(bore, Transform.Translation((7, -3, 0))))
                 if (!NearRel(moved.Mass().Volume, 4000 - 40 * Math.PI, 1e-9)) return Fail($"move_faces: volume {moved.Mass().Volume}");
+            using (var scaled = drilled.ScaleFaces(bore, Transform.Scale((-4, 5, 0), 1.5)))
+                if (!NearRel(scaled.Mass().Volume, 4000 - 90 * Math.PI, 1e-9)) return Fail($"scale_faces: volume {scaled.Mass().Volume}");
+            using (var cube = Solid.Cuboid(20, 20, 10))
+            {
+                int top = Enumerable.Range(0, cube.FaceCount).First(f => cube.FaceInnerPoint(f).Point.Z > 5 - 1e-9);
+                using (var net = cube.FacePoles(top, 2, 2, 1, 1))
+                    if (net.Counts != (3, 3)) return Fail($"face_poles: counts {net.Counts}");
+                using (var dome = cube.MoveFacePoles(top, new (int?, int?)[] { (1, 1) }, new[] { (0.0, 0.0, 6.0) }, degreeU: 2, degreeV: 2, spansU: 1, spansV: 1))
+                    if (!NearRel(dome.Mass().Volume, 4000 + 400.0 * 6 / 9, 1e-9)) return Fail($"move_face_poles: volume {dome.Mass().Volume}");
+                var held = Refused(() => cube.MoveFacePoles(top, new (int?, int?)[] { (0, 1) }, new[] { (0.0, 0.0, 6.0) }, degreeU: 2, degreeV: 2, spansU: 1, spansV: 1).Dispose());
+                if (!held.StartsWith("move_face_poles: pole (0, 1) is held")) return Fail($"move_face_poles: held pole refused as '{held}'");
+            }
             using (var resized = drilled.ResizeFaces(bore, 3))
                 if (!NearRel(resized.Mass().Volume, 4000 - 90 * Math.PI, 1e-9)) return Fail($"resize_faces: volume {resized.Mass().Volume}");
             using (var offset = drilled.OffsetFaces(bore, 0.5))
@@ -7120,6 +7473,56 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
                 if (!NearRel(holes.Mass().Volume, 4000 - 120 * Math.PI, 1e-9)) return Fail($"pattern_faces: volume {holes.Mass().Volume}");
             var said = Refused(() => slab.DeleteFaces(new[] { 1 }));
             if (!said.StartsWith("delete_faces: ")) return Fail($"delete_faces: a cuboid's top refused as '{said}'");
+        }
+        // faces made related and dimensions that drive faces, on the block with box bosses A (x 0..4,
+        // y -6..0, z 5..8) and B (x 0..6, y 3..7, z 5..10), at parity with Python's
+        // test_faces_related and test_dimensions_drive_faces
+        {
+            static bool NearRel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+            using var relBlock = Solid.Cuboid(20, 20, 10);
+            using var bossA = Solid.Cuboid(4, 6, 3).Translate(2, -3, 6.5);
+            using var bossB = Solid.Cuboid(6, 4, 5).Translate(3, 5, 7.5);
+            using var withA = relBlock.Join(bossA);
+            using var relPart = withA.Join(bossB);
+            int At(Func<(double X, double Y, double Z), bool> test, string what)
+            {
+                var found = Enumerable.Range(0, relPart.FaceCount).Where(f => relPart.FaceKind(f) == "plane" && test(relPart.FaceInnerPoint(f).Point)).ToArray();
+                if (found.Length != 1) throw new InvalidOperationException($"relate faces: {found.Length} faces for {what}");
+                return found[0];
+            }
+            var v0 = 4000.0 + 72 + 120;
+            var aRight = At(p => Math.Abs(p.X - 4) < 1e-6 && p.Y < 0, "A's +x side");
+            var bRight = At(p => Math.Abs(p.X - 6) < 1e-6 && p.Y > 0, "B's +x side");
+            var aLeft = At(p => Math.Abs(p.X) < 1e-6 && p.Y < 0 && p.Z > 5, "A's -x side");
+            var aTop = At(p => Math.Abs(p.Z - 8) < 1e-6, "A's top");
+            var bTop = At(p => Math.Abs(p.Z - 10) < 1e-6, "B's top");
+            var relTop = At(p => Math.Abs(p.Z - 5) < 1e-6, "the block's top");
+            using (var flush = relPart.RelateFaces(new[] { aRight }, bRight, FaceRelation.Coplanar))
+                if (!NearRel(flush.Mass().Volume, v0 + 36, 1e-9)) return Fail($"relate_faces coplanar sides: volume {flush.Mass().Volume}");
+            using (var level = relPart.RelateFaces(new[] { aTop }, bTop, FaceRelation.Coplanar))
+                if (!NearRel(level.Mass().Volume, v0 + 48, 1e-9)) return Fail($"relate_faces coplanar tops: volume {level.Mass().Volume}");
+            using (var apart = relPart.RelateFaces(new[] { aTop }, relTop, FaceRelation.Parallel, distance: 7))
+                if (!NearRel(apart.Mass().Volume, v0 + 96, 1e-9)) return Fail($"relate_faces parallel at 7: volume {apart.Mass().Volume}");
+            var mid = new double[] { 5.5, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0 };
+            using (var mirrored = relPart.RelateFaces(new[] { aRight }, bRight, FaceRelation.Symmetric, plane: mid))
+                if (!NearRel(mirrored.Mass().Volume, v0 + 18, 1e-9)) return Fail($"relate_faces symmetric: volume {mirrored.Mass().Volume}");
+            var said = Refused(() => relPart.RelateFaces(new[] { aTop }, bTop, FaceRelation.Coplanar, distance: 1));
+            if (!said.StartsWith("relate_faces: only parallel takes a distance")) return Fail($"relate_faces: a distance on coplanar refused as '{said}'");
+            if (!NearRel(relPart.FaceDimension(DimensionKind.Linear, aTop, relTop), 3, 1e-12)) return Fail("face_dimension linear");
+            if (!NearRel(relPart.FaceDimension(DimensionKind.Angular, aTop, aRight), Math.PI / 2, 1e-12)) return Fail("face_dimension angular");
+            said = Refused(() => relPart.FaceDimension(DimensionKind.Radial, aTop));
+            if (!said.StartsWith("face_dimension: ") || !said.Contains("has no radius")) return Fail($"face_dimension radial on a plane refused as '{said}'");
+            using (var taller = relPart.DriveDimension(DimensionKind.Linear, new[] { aTop }, new[] { relTop }, 7))
+            {
+                if (!NearRel(taller.Mass().Volume, v0 + 96, 1e-9)) return Fail($"drive_dimension linear: volume {taller.Mass().Volume}");
+                if (!NearRel(taller.FaceDimension(DimensionKind.Linear, aTop, relTop), 7, 1e-12)) return Fail("drive_dimension linear: not 7");
+            }
+            using (var wider = relPart.DriveDimension(DimensionKind.Linear, new[] { aRight }, new[] { aLeft }, 6, DimensionSide.Both))
+                if (!NearRel(wider.Mass().Volume, v0 + 36, 1e-9)) return Fail($"drive_dimension both: volume {wider.Mass().Volume}");
+            using (var turned = relPart.DriveDimension(DimensionKind.Angular, new[] { aTop }, new[] { aRight }, Math.PI / 2 + 0.2))
+                if (!NearRel(turned.Mass().Volume, v0 - 48 * Math.Tan(0.2), 1e-9)) return Fail($"drive_dimension angular: volume {turned.Mass().Volume}");
+            said = Refused(() => relPart.DriveDimension(DimensionKind.Linear, new[] { aTop }, new[] { aRight }, 2));
+            if (!said.StartsWith("drive_dimension: ") || !said.Contains("not parallel")) return Fail($"drive_dimension: square faces refused as '{said}'");
         }
         // 6h. dome, fill pattern, hole series, half-space, point cloud and edge deviations, at parity
         // with Python's test_dome_fill_series_half_space_cloud_and_edge_rows
@@ -8584,6 +8987,32 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             if (Math.Abs(vk - vr) > 1e-6 * vr) return Fail($"fillet_shaped: conic volume {vk}, want {vr}");
             (t, msg) = CsThrown(() => cbox.FilletShaped(new[] { cedge }, 4.0, FilletShape.Conic, 1.5));
             if (t != nameof(BuildException) || !msg.Contains("rho")) return Fail($"fillet_shaped: rho 1.5 gave {t}: {msg}");
+            // Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+            using var csetback = cbox.FilletSetback(cbox.EdgeRows, 2.0, 5.0);
+            if (csetback.FaceCount != 66) return Fail($"fillet_setback: {csetback.FaceCount} faces, want 66");
+            using var cpartial = cbox.FilletPartial(new[] { cedge }, 2.0, 5.0, 8.0);
+            if (cpartial.FaceCount != 9) return Fail($"fillet_partial: {cpartial.FaceCount} faces, want 9");
+            // An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+            using var cellipse = cbox.FilletElliptical(new[] { cedge }, cedge.Faces[0], 6.0, 2.0);
+            double ve = cellipse.Mass(1e-6).Volume;
+            if (Math.Abs(ve - wantA) > 1e-6 * wantA) return Fail($"fillet_elliptical: volume {ve}, want {wantA}");
+            using var clawx = cbox.FilletLawExpr(new[] { cedge }, "=2 + 2 * s");
+            double vl = clawx.Mass(1e-6).Volume, wantL = 24000 - cl * quarter * 28.0 / 3.0;
+            // The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+            if (Math.Abs(vl - wantL) > 1e-5 * wantL) return Fail($"fillet_law_expr: volume {vl}, want {wantL}");
+            (t, msg) = CsThrown(() => cbox.FilletLawExpr(new[] { cedge }, "=2 - 4 * s"));
+            if (t != nameof(BuildException) || !msg.Contains("a radius must be positive")) return Fail($"fillet_law_expr: a law through zero gave {t}: {msg}");
+            // A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+            using var crun = cbox.FilletRunOut(new[] { cedge }, 2.0, 2.0, 3.0, 4.0, 1e-4);
+            double vRun = crun.Mass(1e-6).Volume, wantR = 24000 - quarter * 4.0 * (cl - 13.0 + 8.0 * 13.0 / 35.0);
+            if (Math.Abs(vRun - wantR) > 1e-6 * wantR) return Fail($"fillet_run_out: volume {vRun}, want {wantR}");
+            // Chamfers: varying 2 to 6 (its law twin), offset 2 on a box (the chamfer), a corner cut 2, 3, 4, a face pair 6 and 2.
+            double vvary = cbox.ChamferVarying(new[] { cedge }, 2.0, 6.0).Mass(1e-6).Volume, vlaw = cbox.ChamferLaw(new[] { cedge }, new[] { (0.0, 2.0), (1.0, 6.0) }).Mass(1e-6).Volume;
+            if (Math.Abs(24000 - vvary - cl * 52 / 6) > 1e-4 * cl * 52 / 6 || Math.Abs(vlaw - vvary) > 1e-6 * vvary) return Fail($"chamfer_varying/law: volumes {vvary}, {vlaw}");
+            double voff = cbox.ChamferOffset(cbox.EdgeRows, 2.0).Mass(1e-6).Volume, vch = cbox.Chamfer(cbox.EdgeRows, 2.0).Mass(1e-6).Volume;
+            if (Math.Abs(voff - vch) > 1e-9) return Fail($"chamfer_offset: volume {voff}, want {vch}");
+            double vcorner = cbox.ChamferVertex(cbox.FindVertex(new[] { 20.0, 15, 10 }).Value, new[] { 2.0, 3, 4 }).Mass(1e-6).Volume, vfaces = cbox.ChamferFaces(cedge.Faces[0], cedge.Faces[1], 6.0, 2.0).Mass(1e-6).Volume;
+            if (Math.Abs(24000 - vcorner - 4) > 1e-7 || Math.Abs(24000 - vfaces - 6 * cl) > 1e-6 * 6 * cl) return Fail($"chamfer_vertex/faces: volumes {vcorner}, {vfaces}");
             // A box's top full-rounded between its long sides (a half cylinder of radius 3), and a
             // plate and boss's ridges rounded by rule: material away.
             using var frRib = Solid.Cuboid(40, 6, 12);
@@ -9036,6 +9465,113 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
             }
         }
         Console.WriteLine("interpolator: the squares' closed forms, points, sample, refusals and lifetime all read back");
+    }
+    // 4c9. the expression language: Python's test_expression_values_names_and_spans
+    {
+        string ExprFail(Func<object?> act, string message, int? start, int? end)
+        {
+            try { act(); return "(no exception)"; }
+            catch (ExpressionException e)
+            {
+                return e.Message == message && e.Start == start && e.End == end ? "" : $"'{e.Message}' at {e.Start}..{e.End}";
+            }
+        }
+        using (var x = new Expression("w + 600 mm"))
+        {
+            if (x.Evaluate("{\"w\": 400}") != "1000") return Fail("expression: w + 600 mm with w 400");
+        }
+        using (var x = Expression.Parse("1 m"))
+            if (x.Evaluate() != "1000") return Fail("expression: 1 m with no environment, in mm");
+        using (var x = Expression.Parse("1 m", "m"))
+            if (x.Evaluate("") != "1") return Fail("expression: 1 m in m");
+        using (var x = new Expression("racks.kw"))
+            if (x.Evaluate("{\"racks\": [{\"kw\": 40}, {\"kw\": 12}]}") != "[40, 12]") return Fail("expression: racks.kw");
+        using (var x = new Expression("u * 44.45 mm + base"))
+        {
+            if (!x.Names().SequenceEqual(new[] { "u", "base" })) return Fail($"expression: names [{string.Join(", ", x.Names())}]");
+            var got = Enumerable.Range(0, 3).Select(u => x.Evaluate($"{{\"u\": {u}, \"base\": 100}}")).ToArray();
+            if (!got.SequenceEqual(new[] { "100", "144.45", "188.9" })) return Fail($"expression: rack units [{string.Join(", ", got)}]");
+        }
+        var parse = ExprFail(() => new Expression("1 + * 2"), "expression_parse: expected a value, found `*`", 4, 5);
+        if (parse != "") return Fail($"expression: a parse error gave {parse}");
+        using (var x = new Expression("a + b * 2"))
+        {
+            var unknown = ExprFail(() => x.Evaluate("{\"a\": 1}"), "expression_evaluate: unknown name `b`", 4, 5);
+            if (unknown != "") return Fail($"expression: an unknown name gave {unknown}");
+        }
+        using (var x = new Expression("1 / 0"))
+        {
+            var zero = ExprFail(() => x.Evaluate(), "expression_evaluate: division by zero", null, null);
+            if (zero != "") return Fail($"expression: division by zero gave {zero}");
+            try { x.Evaluate(); }
+            catch (BuildException) { }   // an ExpressionException is a BuildException
+        }
+        var closed = new Expression("a * 2");
+        closed.Dispose();
+        closed.Dispose();
+        try { closed.Evaluate(); return Fail("expression: a disposed one evaluated"); }
+        catch (ObjectDisposedException e) when (e.Message.StartsWith("expression: closed")) { }
+        for (var k = 0; k < 2000; k++)   // no leak: each parse and value is freed as it goes
+            using (var y = new Expression("a * 2"))
+                if (y.Evaluate("{\"a\": 1}") != "2") return Fail("expression: a * 2");
+        Console.WriteLine("expression: values, the unit, names, spans and lifetime all read back");
+    }
+    // 4c10. a part document evaluated as a part: the Rust SDK's tests/part.rs
+    {
+        const string cabinet = """
+            {"format": "cadaclysm-blacksmith", "version": 7, "units": "mm", "params": {"w": 600, "n": 3, "finish": "grey"},
+              "nodes": [
+                {"id": "case", "kind": "solid.cuboid", "x": "=w", "y": 400, "z": 20, "anchor": "base"},
+                {"id": "shelf", "kind": "solid.cuboid", "x": "=w - 40", "y": 380, "z": 5, "anchor": "base", "at": "=zip(range(n) * 0, range(n) * 0, 100 + range(n) * 200)"},
+                {"id": "door", "kind": "solid.cuboid", "x": "=w", "y": 10, "z": 800, "anchor": "base", "at": [0, -205, 0]},
+                {"id": "case_body", "kind": "part.body", "body": "='case|' + finish", "solids": ["case", "shelf"]},
+                {"id": "door_body", "kind": "part.body", "body": "door|white", "solids": ["door"]},
+                {"id": "hinge", "kind": "frame.xy", "origin": ["=w / 2", -210, 0]},
+                {"id": "j", "kind": "part.joint", "joint": "door", "type": "revolute", "parent": "case_body", "child": "door_body", "frame": "hinge", "range": ["0 deg", "100 deg"]},
+                {"id": "top", "kind": "frame.xy", "origin": [0, 0, 20]},
+                {"id": "ports", "kind": "part.connector", "connector": "ports", "type": "power", "body": "case_body", "frames": ["top"], "depth": 0, "length": 0}
+              ],
+              "configurations": [{"name": "frame only", "params": {}, "suppressed": {"door": true, "door_body": true, "j": true}}],
+              "meta": {"dc": {"name": "Cabinet {w}"}},
+              "commits": [{"id": "c0", "parents": [], "ops": [], "inverses": []}], "branches": {"main": "c0"}, "branch": "main", "head": "c0"}
+            """;
+        static string Shape(PartEvaluation e) => string.Join(", ", e.Bodies.Select(b => $"{b.Name}:{b.Solids.Count}"));
+        static void Free(PartEvaluation e) { foreach (var b in e.Bodies) foreach (var s in b.Solids) s.Dispose(); }
+        // 1. bodies with their solids, and the rest as JSON
+        var whole = Blacksmith.EvaluatePart(cabinet);
+        if (Shape(whole) != "case|grey:4, door|white:1") return Fail($"evaluate_part: bodies {Shape(whole)}");
+        var (lo, hi) = whole.Bodies[1].Solids[0].Bounds;
+        if (Math.Abs(hi[2] - lo[2] - 800) > 1e-3) return Fail($"evaluate_part: the door is {hi[2] - lo[2]} tall");
+        var j = whole.Json;
+        if (!j.Contains("""
+            "connectors": [{"name": "ports", "frame": [0, 0, 20, 1, 0, 0, 0, 1, 0, 0, 0, 1]}]
+            """)) return Fail($"evaluate_part: connectors in {j}");
+        if (!j.Contains("\"joints\": [{\"child\": \"door|white\", \"type\": \"revolute\", \"frame\": [300, -210, 0, "))
+            return Fail($"evaluate_part: joints in {j}");
+        if (!j.EndsWith("""
+            "params": {}, "meta": {"dc": {"name": "Cabinet {w}"}}, "errors": []}
+            """)) return Fail($"evaluate_part: params, meta and errors in {j}");
+        Free(whole);
+        // 2. a configuration, params laid over and read back
+        var frame = Blacksmith.EvaluatePart(cabinet, "frame only", """{"w": 800, "n": 5, "finish": "='black'"}""", new[] { "w", "finish" });
+        if (Shape(frame) != "case|black:6") return Fail($"evaluate_part: frame only bodies {Shape(frame)}");
+        if (!frame.Json.Contains("""
+            "joints": [], "params": {"w": 800, "finish": "black"}
+            """)) return Fail($"evaluate_part: frame only read back {frame.Json}");
+        Free(frame);
+        // 3. refusals in the kernel's words
+        string PartFail(Func<object?> act)
+        {
+            try { act(); return "(no exception)"; }
+            catch (BuildException e) { return e.Message; }
+        }
+        var huge = PartFail(() => Blacksmith.EvaluatePart(cabinet, "huge"));
+        if (!huge.StartsWith("part_evaluate: ")) return Fail($"evaluate_part: an unknown configuration gave {huge}");
+        var list = PartFail(() => Blacksmith.EvaluatePart(cabinet, null, "[1]"));
+        if (list != "part_evaluate: params: not a JSON object") return Fail($"evaluate_part: params [1] gave {list}");
+        var nope = PartFail(() => Blacksmith.EvaluatePart(cabinet, read: new[] { "nope" }));
+        if (!nope.Contains("`nope` is not a param")) return Fail($"evaluate_part: reading an unknown param gave {nope}");
+        Console.WriteLine("evaluate_part: bodies, solids, configuration, params, read-back and refusals all read back");
     }
     // 4d1. space morphs: Python's test_morph_*, trimmed to what proves the marshalling
     {
@@ -11457,6 +11993,10 @@ Console.WriteLine("blacksmith svg: solid and profile drawn together, both group 
     if (!zero.StartsWith("triangle_mesh_offset: ")) return Fail($"mesh_toolbox: offset 0 refused as '{zero}'");
     Console.WriteLine($"mesh toolbox: booleans, split, contains, primitives, polylines, pipe, editing, evaluation and unwrap ({unwrap.ChartCount} charts) read back");
 }
+if (TextureColourChecks() is string textureWhy) return Fail(textureWhy);
+Console.WriteLine("texture colours: planar uvs, nearest, top origin, per-vertex bilinear, a coloured PLY and refusals read back");
+if (ChecksumChecks() is string checksumWhy) return Fail(checksumWhy);
+Console.WriteLine("checksums: pinned, equal for a copy, changed by an edit; memory estimates grow with the model");
 // Closest points against an untrimmed NURBS surface: Python's test_a_surface_point_names_its_boundary_and_normal_in_closed_form
 // .. test_the_nearest_object_to_a_curve_takes_a_nurbs_surface, every figure a closed form written out
 // here (surface closest points P3), at the origin and shifted far out. The sheet is 2 x 2 points of
@@ -11632,6 +12172,8 @@ if (EquationCurvesChecks() is string equationWhy) return Fail(equationWhy);
 if (EquationSolidsChecks() is string equationSolidsWhy) return Fail(equationSolidsWhy);
 if (PartingChecks() is string partingWhy) return Fail(partingWhy);
 if (FaceGeometryReferencesChecks() is string faceGeometryWhy) return Fail(faceGeometryWhy);
+if (FaceBlendChecks() is string faceBlendWhy) return Fail(faceBlendWhy);
+if (PrimitivesRowsChecks() is string primitivesRowsWhy) return Fail(primitivesRowsWhy);
 if (TopologyBuilderChecks() is string topologyBuilderWhy) return Fail(topologyBuilderWhy);
 if (TopologyWalkChecks() is string topologyWalkWhy) return Fail(topologyWalkWhy);
 if (FacesMassChecks() is string facesMassWhy) return Fail(facesMassWhy);
@@ -11643,6 +12185,15 @@ if (ShapeCustomChecks(sampleRoot) is string shapeCustomWhy) return Fail(shapeCus
 // Queries: the shared fixture, the terminals, the verbs that take a query, the builder's JSON and refusals.
 if (QueryTests.Run(out var queryChecks) is string queryWhy) return Fail(queryWhy);
 Console.WriteLine($"queries: {queryChecks} checks");
+// Cancellation: a CancellationToken on the heavy calls, the Async twins.
+if (CancelTests.Run(out var cancelChecks) is string cancelWhy) return Fail(cancelWhy);
+Console.WriteLine($"cancel: {cancelChecks} checks");
+// The kernel thread count: set/read, and one thread answering as every core does.
+if (ThreadCountTests.Run(out var threadCountChecks) is string threadCountWhy) return Fail(threadCountWhy);
+Console.WriteLine($"thread_count: {threadCountChecks} checks");
+// Structured diagnostics: a check's, a document's and a reader scene's.
+if (DiagnosticsTests.Run(out var diagnosticsChecks) is string diagnosticsWhy) return Fail(diagnosticsWhy);
+Console.WriteLine($"diagnostics: {diagnosticsChecks} checks");
 // Assembly mass by the parallel-axis theorem, the unit API and the rollback marker: Python's
 // test_assembly_mass_properties_*, test_units_* and test_document_rollback_marker.
 if (MassUnitsRollbackChecks() is string massUnitsWhy) return Fail(massUnitsWhy);
@@ -11654,7 +12205,70 @@ if (DrawingCompletionChecks() is string drawingCompletionWhy) return Fail(drawin
 if (CurveMeshExtrasChecks() is string curveMeshExtrasWhy) return Fail(curveMeshExtrasWhy);
 if (SurfaceContinuityChecks() is string surfaceContinuityWhy) return Fail(surfaceContinuityWhy);
 if (RecognizeProjectSampleHatchChecks() is string recognizeWhy) return Fail(recognizeWhy);
+if (SurfaceReduceDegreeEndConditionChecks() is string reduceEndWhy) return Fail(reduceEndWhy);
+if (HatchValueChecks(sampleRoot) is string hatchValueWhy) return Fail(hatchValueWhy);
 return 0;
+
+// Surface degree reduction and setting a curve's end: Python's
+// test_nurbs_surface_reduce_degree_and_curve_end_condition.
+static string? SurfaceReduceDegreeEndConditionChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    double Dist((double X, double Y, double Z) a, (double X, double Y, double Z) b) =>
+        Math.Sqrt((a.X - b.X) * (a.X - b.X) + (a.Y - b.Y) * (a.Y - b.Y) + (a.Z - b.Z) * (a.Z - b.Z));
+    const string what = "surface_reduce_degree_end_condition";
+
+    var net = new[] { (0.0, 0.0, 0.0), (0.0, 1.0, 0.0), (1.0, 0.0, 1.0), (1.0, 1.0, 1.0), (2.0, 0.0, 0.0), (2.0, 1.0, 0.0) };
+    using (var s = new NurbsSurface(net, (3, 2), 2, 1))
+    using (var e = s.Elevate(SurfaceDirection.U))
+    {
+        using var r = e.ReduceDegree(SurfaceDirection.U, 2, 1e-9);
+        if (r.DegreeU != 2 || r.DegreeV != 1 || r.FitError is not double fit || fit >= 1e-9)
+            return $"{what}: reduce_degree back to 2 gave ({r.DegreeU}, {r.DegreeV}), fit {r.FitError}";
+        if (Dist(r.PointAt(0.3, 0.6), s.PointAt(0.3, 0.6)) >= 1e-9) return $"{what}: the lowered surface moved at (0.3, 0.6)";
+        using var flat = s.ReduceDegree(SurfaceDirection.U, 1, 0.05);
+        if (flat.DegreeU != 1 || flat.Counts.U <= 2 || flat.Counts.V != 2 || flat.FitError is not double ff || ff > 0.05)
+            return $"{what}: reduce_degree to 1 gave degree {flat.DegreeU}, counts {flat.Counts}, fit {flat.FitError}";
+        var same = Refused(() => e.ReduceDegree(SurfaceDirection.U, 3, 1e-9).Dispose());
+        if (!same.StartsWith("nurbs_surface_reduce_degree: ")) return $"{what}: reduce_degree(3) gave '{same}'";
+    }
+    using (var w = new NurbsSurface(net, (3, 2), 2, 1, new[] { 1.0, 1, 2, 2, 1, 1 }))
+    {
+        var rational = Refused(() => w.ReduceDegree(SurfaceDirection.U, 1, 0.1).Dispose());
+        if (!rational.StartsWith("nurbs_surface_reduce_degree: ") || !rational.Contains("rational"))
+            return $"{what}: a rational surface gave '{rational}'";
+    }
+
+    using (var cubic = new NurbsCurve(new[] { (0.0, 0.0, 0.0), (1.0, 1.0, 0.0), (2.0, 1.0, 0.0), (3.0, 0.0, 0.0) }, 3))
+    {
+        var (lo, hi) = cubic.Domain;
+        var before = cubic.ControlPoints;
+        using (var p = cubic.SetEndCondition(true, (0, -1, 0)))
+        {
+            var moved = p.ControlPoints;
+            if (moved.Length != 4 || Dist(p.Point(lo), (0, -1, 0)) >= 1e-12) return $"{what}: the start moved to {p.Point(lo)}, {moved.Length} points";
+            for (var i = 1; i < 4; i++)
+                if (Dist(moved[i], before[i]) >= 1e-12) return $"{what}: control point {i} moved to {moved[i]}";
+        }
+        using (var c = cubic.SetEndCondition(false, (3, 0, 1), (0, 0, 1), (0, 1, 0)))
+        {
+            var (clo, chi) = c.Domain;
+            if (c.ControlPoints.Length != 6) return $"{what}: the end with curvature has {c.ControlPoints.Length} control points";
+            if (Dist(c.Point(chi), (3, 0, 1)) >= 1e-12 || Dist(c.Point(clo), (0, 0, 0)) >= 1e-12)
+                return $"{what}: the ends are {c.Point(clo)} and {c.Point(chi)}";
+            if (Math.Abs(c.Curvature(chi).Kappa - 1) > 1e-9) return $"{what}: the end's curvature is {c.Curvature(chi).Kappa}";
+        }
+        var noTangent = Refused(() => cubic.SetEndCondition(true, (0, 0, 0), null, (0, 1, 0)).Dispose());
+        if (noTangent != "nurbs_curve_set_end_condition: a curvature needs a tangent") return $"{what}: a curvature without a tangent gave '{noTangent}'";
+    }
+    using (var line = new NurbsCurve(new[] { (0.0, 0.0, 0.0), (1.0, 0.0, 0.0) }, 1))
+    {
+        var linear = Refused(() => line.SetEndCondition(true, (0, 0, 0), (1, 0, 0), (0, 1, 0)).Dispose());
+        if (!linear.StartsWith("nurbs_curve_set_end_condition: ")) return $"{what}: a curvature on a line gave '{linear}'";
+    }
+    Console.WriteLine($"{what}: elevated surface lowered back, quadratic flattened, rational refused, start and curvature end set");
+    return null;
+}
 
 // Curve recognition and degree reduction, points projected onto solids and meshes, mesh sampling and
 // profile hatch lines: Python's test_nurbs_curve_recognize_and_reduce_degree,
@@ -12052,7 +12666,354 @@ static string? DrawingViewsChecks()
     }
     return null;
 }
+// Texture coordinates and vertex colours from an image: Python's test_triangle_mesh_colours_from_an_image.
+// A 2 x 2 PNG made here (top row red, green; bottom row blue, white) over the unit square, planar.
+// Null when every check passes, else the first failure.
+// Content checksums and memory estimates (Rhino's DataCRC / MemoryEstimate): Python's
+// test_a_checksum_is_pinned_and_the_same_for_a_copy, test_any_edit_changes_a_checksum and
+// test_a_memory_estimate_grows_with_the_model. The two pins are the same in every wrapper.
+static string? ChecksumChecks()
+{
+    const string CuboidChecksum = "415cebe0585515b8";
+    const string TetraChecksum = "25f336327969b5b8";
+    var tetra = new double[][] { new double[] { 0, 0, 0 }, new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 }, new double[] { 0, 0, 1 } };
+    var tetraTriangles = new uint[][] { new uint[] { 0, 2, 1 }, new uint[] { 0, 1, 3 }, new uint[] { 0, 3, 2 }, new uint[] { 1, 2, 3 } };
+    NurbsSurface Sheet(double dz) => new NurbsSurface(new (double, double, double)[] { (0, 0, 0), (0, 1, 0), (1, 0, dz), (1, 1, 0) }, (2, 2), 1, 1);
+    try
+    {
+        using var box = Solid.Cuboid(10, 20, 30);
+        var c = box.Checksum();
+        if (c.ToString("x16") != CuboidChecksum) return $"checksums: cuboid {c:x16}, not {CuboidChecksum}";
+        using (var again = Solid.Cuboid(10, 20, 30))
+            if (again.Checksum() != c) return "checksums: the same cuboid twice differs";
+        using (var moved = box.Translate(0, 0, 1e-9))
+            if (moved.Checksum() == c) return "checksums: a 1e-9 move kept the cuboid's checksum";
+        using var tet = new TriangleMesh(tetra, tetraTriangles);
+        if (tet.Checksum().ToString("x16") != TetraChecksum) return $"checksums: tetrahedron {tet.Checksum():x16}, not {TetraChecksum}";
+        using (var tet2 = new TriangleMesh(tetra, tetraTriangles))
+            if (tet2.Checksum() != tet.Checksum()) return "checksums: the same tetrahedron twice differs";
+        var lifted = tetra.Select((p, k) => new[] { p[0], p[1], p[2] + (k == 3 ? 1e-9 : 0) }).ToArray();
+        using (var tet3 = new TriangleMesh(lifted, tetraTriangles))
+            if (tet3.Checksum() == tet.Checksum()) return "checksums: a moved tetrahedron vertex kept the checksum";
+        using var line = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 2, 3) }, 1);
+        using (var line2 = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 2, 3) }, 1))
+            if (line2.Checksum() != line.Checksum()) return "checksums: the same line twice differs";
+        using (var bent = new NurbsCurve(new (double, double, double)[] { (0, 0, 0), (1, 2, 3.5) }, 1))
+            if (bent.Checksum() == line.Checksum()) return "checksums: a moved line point kept the checksum";
+        using var sheet = Sheet(0);
+        using (var sheet2 = Sheet(0))
+            if (sheet2.Checksum() != sheet.Checksum()) return "checksums: the same sheet twice differs";
+        using (var raised = Sheet(1))
+            if (raised.Checksum() == sheet.Checksum()) return "checksums: a moved sheet point kept the checksum";
+
+        using var fine = NurbsCurve.Through(Enumerable.Range(0, 40).Select(i => ((double)i, (double)(i * 7 % 5), 0.0)));
+        if (box.MemoryEstimate() == 0 || tet.MemoryEstimate() == 0 || sheet.MemoryEstimate() == 0 || line.MemoryEstimate() == 0)
+            return $"checksums: a zero memory estimate (solid {box.MemoryEstimate()}, mesh {tet.MemoryEstimate()}, surface {sheet.MemoryEstimate()}, curve {line.MemoryEstimate()})";
+        if (line.MemoryEstimate() >= fine.MemoryEstimate()) return $"checksums: a 2-point line ({line.MemoryEstimate()}) is not smaller than a 40-point curve ({fine.MemoryEstimate()})";
+        using (var small = Solid.Cuboid(1, 1, 1))
+        using (var filleted = box.Fillet(new[] { 0 }, 1.0))
+            if (small.MemoryEstimate() >= filleted.MemoryEstimate())
+                return $"checksums: a cube ({small.MemoryEstimate()}) is not smaller than a filleted box ({filleted.MemoryEstimate()})";
+        return null;
+    }
+    catch (Exception e) { return $"checksums: unexpected {e.GetType().Name}: {e.Message}"; }
+}
+
+static string? TextureColourChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    static uint Crc(byte[] data)
+    {
+        var c = 0xffffffffu;
+        foreach (var b in data)
+        {
+            c ^= b;
+            for (var k = 0; k < 8; k++) c = (c >> 1) ^ (0xedb88320u & (0u - (c & 1u)));
+        }
+        return ~c;
+    }
+    static byte[] Png(int width, int height, byte[] rgb)
+    {
+        static void Be32(Stream s, uint v) { s.WriteByte((byte)(v >> 24)); s.WriteByte((byte)(v >> 16)); s.WriteByte((byte)(v >> 8)); s.WriteByte((byte)v); }
+        var raw = new MemoryStream();
+        for (var y = 0; y < height; y++)
+        {
+            raw.WriteByte(0);
+            raw.Write(rgb, 3 * width * y, 3 * width);
+        }
+        var z = new MemoryStream();
+        using (var deflate = new System.IO.Compression.ZLibStream(z, System.IO.Compression.CompressionLevel.Optimal, leaveOpen: true))
+            deflate.Write(raw.ToArray());
+        var png = new MemoryStream();
+        png.Write(new byte[] { 0x89, (byte)'P', (byte)'N', (byte)'G', 13, 10, 26, 10 });
+        void Chunk(string type, byte[] body)
+        {
+            Be32(png, (uint)body.Length);
+            var typed = Encoding.ASCII.GetBytes(type).Concat(body).ToArray();
+            png.Write(typed);
+            Be32(png, Crc(typed));
+        }
+        var header = new MemoryStream();
+        Be32(header, (uint)width);
+        Be32(header, (uint)height);
+        header.Write(new byte[] { 8, 2, 0, 0, 0 });
+        Chunk("IHDR", header.ToArray());
+        Chunk("IDAT", z.ToArray());
+        Chunk("IEND", Array.Empty<byte>());
+        return png.ToArray();
+    }
+    var image = Png(2, 2, new byte[] { 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255 });
+    using var sq = TriangleMesh.Plane(new double[] { 0, 0, 0 }, new double[] { 1, 0, 0 }, new double[] { 0, 1, 0 });
+    var positions = sq.Positions();
+    var indices = sq.Indices();
+    var uvs = sq.ProjectedUvs();
+    if (uvs.Length != 2 * indices.Length) return $"projected_uvs: {uvs.Length} numbers for {indices.Length / 3} triangles";
+    for (var c = 0; c < indices.Length; c++)
+        if (Math.Abs(uvs[2 * c] - positions[3 * indices[c]]) > 1e-12 || Math.Abs(uvs[2 * c + 1] - positions[3 * indices[c] + 1]) > 1e-12)
+            return $"projected_uvs: corner {c} reads ({uvs[2 * c]}, {uvs[2 * c + 1]}), not its vertex's (x, y)";
+    // (x > 0.5, y > 0.5) -> the texel's colour, v = 0 the bottom row
+    double[] Want(bool right, bool up) => (right, up) switch
+    {
+        (false, false) => new double[] { 0, 0, 1, 1 },
+        (true, false) => new double[] { 1, 1, 1, 1 },
+        (false, true) => new double[] { 1, 0, 0, 1 },
+        _ => new double[] { 0, 1, 0, 1 },
+    };
+    bool Same(double[] colours, int i, double[] want) => Enumerable.Range(0, 4).All(k => Math.Abs(colours[4 * i + k] - want[k]) <= 1e-9);
+    var nv = positions.Length / 3;
+    var got = sq.VertexColours(image, uvs, TextureFilter.Nearest, TextureWrap.Clamp);
+    if (got.Length != 4 * nv) return $"vertex_colours: {got.Length} numbers for {nv} vertices";
+    for (var i = 0; i < nv; i++)
+        if (!Same(got, i, Want(positions[3 * i] > 0.5, positions[3 * i + 1] > 0.5)))
+            return $"vertex_colours: vertex {i} reads {string.Join(",", got.Skip(4 * i).Take(4))} (nearest, bottom origin)";
+    // top origin: the rows swap
+    var top = sq.VertexColours(image, uvs, TextureFilter.Nearest, TextureWrap.Clamp, TextureOrigin.Top);
+    for (var i = 0; i < nv; i++)
+        if (!Same(top, i, Want(positions[3 * i] > 0.5, positions[3 * i + 1] <= 0.5)))
+            return $"vertex_colours: vertex {i} reads {string.Join(",", top.Skip(4 * i).Take(4))} (top origin)";
+    // one coordinate a vertex: the centre of the image blends all four texels equally
+    var centre = sq.VertexColours(image, Enumerable.Repeat(0.5, 2 * nv).ToArray());
+    for (var i = 0; i < nv; i++)
+        if (!Same(centre, i, new[] { 0.5, 0.5, 0.5, 1.0 })) return $"vertex_colours: per vertex, vertex {i} reads {string.Join(",", centre.Skip(4 * i).Take(4))}";
+    var ply = Encoding.ASCII.GetString(sq.ColouredFile(got, "ply-ascii"));
+    if (!ply.Contains("property uchar red")) return "coloured_file: the PLY has no vertex colour";
+    var why = Refused(() => sq.ProjectedUvs((UvProjection)7));
+    if (!why.StartsWith("triangle_mesh_project_uvs: projection 7")) return $"projected_uvs: projection 7 refused as '{why}'";
+    why = Refused(() => sq.VertexColours(Encoding.ASCII.GetBytes("not a png"), uvs));
+    if (!why.StartsWith("triangle_mesh_vertex_colours: the image could not be decoded")) return $"vertex_colours: not a png refused as '{why}'";
+    why = Refused(() => sq.ColouredFile(got.Take(4).ToArray(), "ply"));
+    if (!why.StartsWith("triangle_mesh_coloured_file: ")) return $"coloured_file: one colour refused as '{why}'";
+    return null;
+}
 static int Fail(string why) { Console.Error.WriteLine(why); return 1; }
+// Face blends, hold-line and styled blends, reorder and label blends: Python's
+// test_face_blend_rolls_across_a_set_along_a_law and test_blends_labelled_and_made_again_in_the_other_order.
+// Null when every check passes, else the first failure.
+static string? FaceBlendChecks()
+{
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    NurbsCurve Line((double, double, double) a, (double, double, double) b) => new(new[] { a, b }, 1);
+    int LineEdge(Solid s, (double X, double Y, double Z) p, (double X, double Y, double Z) d)
+    {
+        for (var e = 0; e < s.EdgeRows.Count; e++)
+        {
+            Ray ax;
+            try { ax = s.AxisOfEdge(e); } catch (BuildException) { continue; }
+            bool On(double want, double got) => double.IsNaN(want) || Math.Abs(got - want) < 1e-9;
+            var dot = ax.Direction.X * d.X + ax.Direction.Y * d.Y + ax.Direction.Z * d.Z;
+            if (On(p.X, ax.Position.X) && On(p.Y, ax.Position.Y) && On(p.Z, ax.Position.Z) && Math.Abs(Math.Abs(dot) - 1) < 1e-9) return e;
+        }
+        throw new InvalidOperationException("no such edge");
+    }
+    // A floor in two patches (x -2..1.25 and 1.25..4, y 0..10) joined into one body, and a wall x = 0 (z -2..4).
+    var halves = new[] { (-2.0, 1.25), (1.25, 4.0) }.Select(h =>
+    {
+        using var l0 = Line((h.Item1, 0, 0), (h.Item1, 10, 0));
+        using var l1 = Line((h.Item2, 0, 0), (h.Item2, 10, 0));
+        return Solid.LoftCurves(new[] { l0, l1 }, 1);
+    }).ToList();
+    var (floor, report) = Solid.JoinSheets(halves, 1e-6);
+    using var floorBody = floor;
+    foreach (var h in halves) h.Dispose();
+    if (report.Sewn != 1) return $"face_blend: the floor's patches sewed {report.Sewn} edges";
+    using var w0 = Line((0, 0, -2), (0, 10, -2));
+    using var w1 = Line((0, 0, 4), (0, 10, 4));
+    using var wall = Solid.LoftCurves(new[] { w0, w1 }, 1);
+    (bool A, bool B)? found = null;
+    foreach (var (fa, fb) in new[] { (false, false), (true, false), (false, true), (true, true) })
+    {
+        (Solid Sheet, NurbsCurve RailA, NurbsCurve RailB) got;
+        try { got = Solid.FaceBlend(floor, new[] { 0, 1 }, wall, new[] { 0 }, 1.0, flipA: fa, flipB: fb, tolerance: 1e-3); }
+        catch (BuildException) { continue; }
+        var ok = got.RailA.Point(got.RailA.Domain.Lo).X > 0 && got.RailB.Point(got.RailB.Domain.Lo).Z > 0;
+        got.Sheet.Dispose(); got.RailA.Dispose(); got.RailB.Dispose();
+        if (ok) { found = (fa, fb); break; }
+    }
+    if (found is not { } flips) return "face_blend: no side of the pair rolled a ball";
+    // a radius from 1 to 1.5: the rail on the floor runs 1 to 1.5 from the wall, past the patches' seam at 1.25
+    var (sheet, ra, rb) = Solid.FaceBlend(floor, new[] { 0, 1 }, wall, new[] { 0 }, new[] { (0.0, 1.0), (1.0, 1.5) }, flips.A, flips.B, tolerance: 1e-3);
+    var xs = new[] { ra.Point(ra.Domain.Lo).X, ra.Point(ra.Domain.Hi).X }.OrderBy(x => x).ToArray();
+    if (Math.Abs(xs[0] - 1.0) > 1e-3 || Math.Abs(xs[1] - 1.5) > 1e-3) return $"face_blend: the law's floor rail runs {xs[0]} to {xs[1]}";
+    if (sheet.SheetError is not { } se || se < 0 || se > 1e-3) return $"face_blend: sheet_error {sheet.SheetError}";
+    sheet.Dispose(); ra.Dispose(); rb.Dispose();
+    // a hold line on the floor at x = 1.5 sets the radius: 1.5
+    using var hold = Line((1.5, 1, 0), (1.5, 9, 0));
+    var (hs, ha, hb) = Solid.HoldLineBlend(floor, new[] { 0, 1 }, hold, wall, new[] { 0 }, flips.A, flips.B, 1e-3);
+    foreach (var t in new[] { hb.Domain.Lo, hb.Domain.Hi })
+        if (Math.Abs(hb.Point(t).Z - 1.5) > 1e-3) return $"hold_line_blend: the wall rail at {hb.Point(t)}";
+    hs.Dispose(); ha.Dispose(); hb.Dispose();
+    // the styled blend between two hold lines leaves each face along it
+    using var up = Line((0, 1, 1.5), (0, 9, 1.5));
+    using (var styled = Solid.StyledBlend(floor, new[] { 0, 1 }, hold, wall, new[] { 0 }, up, level: 2))
+        if (styled.FaceCount != 1) return $"styled_blend: {styled.FaceCount} faces";
+    if (!Refused(() => Solid.StyledBlend(floor, new[] { 0, 1 }, hold, wall, new[] { 0 }, up, level: 3)).StartsWith("styled_blend: ")) return "styled_blend: level 3 not refused";
+    if (!Refused(() => Solid.FaceBlend(floor, new[] { 0, 1 }, wall, new[] { 0 }, new[] { (0.0, 1.0), (0.0, 2.0) })).StartsWith("face_blend: "))
+        return "face_blend: a law out of order not refused";
+
+    // two apart rounds on a block, labelled and made again in the other order
+    var nan = double.NaN;
+    using var block = Solid.Cuboid(30, 20, 12);
+    using var rounded = block.Fillet(new[] { LineEdge(block, (nan, -10, 6), (1, 0, 0)) }, 3);
+    using var two = rounded.Fillet(new[] { LineEdge(rounded, (nan, 10, -6), (1, 0, 0)) }, 1);
+    var rounds = Enumerable.Range(0, two.FaceCount).Where(i => two.FaceKind(i) == "cylinder").ToList();
+    if (rounds.Count != 2) return $"label_blends: {rounds.Count} rounds";
+    using (var labelled = two.LabelBlends())
+    {
+        var labels = rounds.Select(i => labelled.FaceAttribute(i, "blend")).OrderBy(s => s, StringComparer.Ordinal).ToList();
+        if (!labels.SequenceEqual(new[] { "round", "round" })) return $"label_blends: the rounds read {string.Join(",", labels)}";
+        var sizes = rounds.Select(i => double.Parse(labelled.FaceAttribute(i, "blend_size")!, System.Globalization.CultureInfo.InvariantCulture)).OrderBy(x => x).ToList();
+        if (Math.Abs(sizes[0] - 1) > 1e-9 || Math.Abs(sizes[1] - 3) > 1e-9) return $"label_blends: sizes {sizes[0]}, {sizes[1]}";
+        for (var i = 0; i < two.FaceCount; i++)
+            if (!rounds.Contains(i) && labelled.FaceAttribute(i, "blend") is not null) return $"label_blends: face {i} labelled";
+    }
+    using (var chamfers = two.LabelBlends(FeatureKind.Chamfer))
+        if (chamfers.FaceAttribute(rounds[0], "blend") is not null) return "label_blends: a round labelled as a chamfer";
+    if (!Refused(() => two.LabelBlends(FeatureKind.Hole)).StartsWith("label_blends: ")) return "label_blends: hole not refused";
+    using (var swapped = two.ReorderBlends(rounds[0], rounds[1]))
+    {
+        if (!swapped.IsWatertight() || swapped.FaceCount != two.FaceCount) return $"reorder_blends: {swapped.FaceCount} faces, watertight {swapped.IsWatertight()}";
+        double v0 = two.Mass(1e-9).Volume, v1 = swapped.Mass(1e-9).Volume;
+        if (Math.Abs(v1 - v0) > 1e-6 * v0) return $"reorder_blends: volume {v1}, was {v0}";
+    }
+    if (!Refused(() => two.ReorderBlends(rounds[0], rounds[0])).StartsWith("reorder_blends: ")) return "reorder_blends: the same round twice not refused";
+    if (FeatureKind.Notch.ToString() != "Notch" || (uint)FeatureKind.Notch != 32) return "feature kind: notch is not bit 32";
+    Console.WriteLine("face_blends: face, hold-line and styled blends, reorder and label blends, the notch kind");
+    return null;
+}
+// Coil sections and shaped coils, continuous and curved domes, a tapped hole series (bodies and through an
+// assembly), slots and grooves: Python's test_coil_spiral_taper_and_sections, test_continuous_and_curved_domes,
+// test_hole_series_tapped_end_and_through_an_assembly and test_slots_and_grooves. Null when every check passes,
+// else the first failure.
+static string? PrimitivesRowsChecks()
+{
+    static string Refused(Action act)
+    {
+        try { act(); return "(no exception)"; }
+        catch (BuildException e) { return e.Message; }
+    }
+    static bool Rel(double got, double want, double rel) => Math.Abs(got - want) <= rel * Math.Abs(want);
+    static int TopFace(Solid s) => Enumerable.Range(0, s.FaceCount).First(f => s.FaceInnerPoint(f).Point.Z > 5 - 1e-9);
+
+    // coils
+    var axis = new double[] { 0, 0, 0, 0, 0, 1 };
+    using (var square = Profile.CoilSection(CoilSectionKind.Square, 2, 30, CoilPlacement.On))
+    {
+        using (var plain = Solid.Coil(square, axis, 4, 2))
+            if (!Rel(plain.Mass().Volume, 240 * Math.PI, 1e-4)) return $"coil: the square coil is {plain.Mass().Volume}, not 240 pi";
+        using (var flat = Solid.CoilShaped(square, axis, 0, 2, 0, 4))
+        {
+            if (!flat.IsWatertight()) return "coil_shaped: the flat spiral leaks";
+            if (!Rel(flat.Mass().Volume, 304 * Math.PI, 1e-4)) return $"coil_shaped: the flat spiral is {flat.Mass().Volume}, not 304 pi";
+        }
+        using (var out_ = Solid.CoilShaped(square, axis, 4, 2, Math.Atan(0.25), 0))
+            if (!Rel(out_.Mass().Volume, 256 * Math.PI, 1e-4)) return $"coil_shaped: the widening taper is {out_.Mass().Volume}, not 256 pi";
+        using (var in_ = Solid.CoilShaped(square, axis, 4, 2, -Math.Atan(0.25), 0))
+            if (!Rel(in_.Mass().Volume, 224 * Math.PI, 1e-4)) return $"coil_shaped: the narrowing taper is {in_.Mass().Volume}, not 224 pi";
+        var tooFar = Refused(() => Solid.CoilShaped(square, axis, 4, 2, Math.PI / 2, 0));
+        if (!tooFar.StartsWith("coil_shaped: the taper must be finite and inside")) return $"coil_shaped: a taper of pi/2 gave '{tooFar}'";
+    }
+    var reach = Refused(() => Profile.CoilSection(CoilSectionKind.Circle, 4, 3, CoilPlacement.Inside));
+    if (!reach.StartsWith("profile_coil_section: ")) return $"profile_coil_section: a section reaching the axis gave '{reach}'";
+
+    // domes
+    using (var block = Solid.Cuboid(20, 20, 10))
+    {
+        using var domed = block.Dome(TopFace(block), 3, DomeShape.Elliptical, false, 1e-3, continuous: true);
+        if (!Rel(domed.Mass().Volume, 4800, 1e-6)) return $"dome_with: the continuous dome is {domed.Mass().Volume}, not 4800";
+    }
+    using (var puck = Solid.Cylinder(10, 5))
+    {
+        var side = Enumerable.Range(0, puck.FaceCount).First(f => puck.FaceKind(f) == "cylinder");
+        double area = Math.PI * 5 * 1.5 / 4, off = 4 * 1.5 / (3 * Math.PI);
+        using var barrel = puck.Dome(side, 1.5, DomeShape.Elliptical, false, 1e-3);
+        var want = 500 * Math.PI + area * 2 * Math.PI * (10 + off);
+        if (!Rel(barrel.Mass().Volume, want, 1e-6)) return $"dome: the barrel is {barrel.Mass().Volume}, not {want}";
+    }
+
+    // a hole series with a tapped end, through bodies and through an assembly
+    using (var s1 = Solid.Cuboid(20, 20, 5).Translate(0, 0, 12.5))
+    using (var s2 = Solid.Cuboid(20, 20, 5).Translate(0, 0, 7.5))
+    using (var s3 = Solid.Cuboid(20, 20, 5).Translate(0, 0, 2.5))
+    {
+        var tapped = Blacksmith.HoleSeriesThreaded(new[] { s1, s2, s3 }, (0, 0, 15), (0, 0, -1), 5.5, 5.5, 0, "M5", threadModelled: false, tolerance: 1e-3);
+        if (tapped.Roles.Count != 3 || tapped.Roles[0] != SeriesRole.Start || tapped.Roles[1] != SeriesRole.Middle || tapped.Roles[2] != SeriesRole.End)
+            return $"hole_series_threaded: roles {string.Join(",", tapped.Roles)}";
+        var endVolume = tapped.Bodies[2].Mass().Volume;
+        if (!Rel(endVolume, 2000 - Math.PI * 2.1 * 2.1 * 5, 1e-6)) return $"hole_series_threaded: the end body is {endVolume}";
+        if (Math.Abs(tapped.ThreadDepths[2] - 5) > 1e-9 || !double.IsNaN(tapped.ThreadDepths[0]))
+            return $"hole_series_threaded: thread depths {string.Join(",", tapped.ThreadDepths)}";
+        foreach (var b in tapped.Bodies) b.Dispose();
+    }
+    using (var plate = Solid.Cuboid(20, 20, 5))
+    using (var spacer = Solid.Cuboid(16, 16, 5))
+    using (var stack = new Assembly("stack"))
+    {
+        stack.Place(plate, new double[] { 0, 0, 10, 0, 1, 0, -1, 0, 0, 0, 0, 1 }, "top");
+        stack.Place(spacer, new double[] { 0, 0, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "middle");
+        stack.Place(plate, new double[] { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "bottom");
+        var drilled = stack.HoleSeries((4, 0, 20), (0, 0, -1), 3, 3, 2, tolerance: 1e-3);
+        if (!drilled.Parts.SequenceEqual(new[] { "top", "middle", "bottom" })) return $"assembly_hole_series: parts {string.Join(",", drilled.Parts)}";
+        if (drilled.Roles[0] != SeriesRole.Start || drilled.Roles[1] != SeriesRole.Middle || drilled.Roles[2] != SeriesRole.End)
+            return $"assembly_hole_series: roles {string.Join(",", drilled.Roles)}";
+        if (Math.Abs(drilled.Entries[0] - 7.5) > 1e-9 || Math.Abs(drilled.Entries[2] - 17.5) > 1e-9)
+            return $"assembly_hole_series: entries {string.Join(",", drilled.Entries)}";
+        var weighed = stack.MassProperties().Parts;
+        var holed = 2000 - Math.PI * (1.5 * 1.5 + 1) * 5;
+        if (!Rel(weighed[0].Volume, holed, 1e-6) || !Rel(weighed[2].Volume, holed, 1e-6) || !Rel(weighed[1].Volume, 1280 - Math.PI * 1.5 * 1.5 * 5, 1e-6))
+            return $"assembly_hole_series: volumes {weighed[0].Volume}, {weighed[1].Volume}, {weighed[2].Volume}";
+        var missed = Refused(() => stack.HoleSeries((40, 0, 20), (0, 0, -1), 3, 3, 2));
+        if (!missed.StartsWith("assembly_hole_series: ")) return $"assembly_hole_series: an axis past the parts gave '{missed}'";
+    }
+
+    // slots and grooves
+    using (var block = Solid.Cuboid(80, 40, 20))
+    {
+        var top = Enumerable.Range(0, block.FaceCount).First(f => block.FaceInnerPoint(f).Point.Z > 10 - 1e-9);
+        using (var cut = block.Slot(top, (0, 0, 10), (1, 0, 0), 40, SlotKind.Rectangular, new double[] { 6, 4 }, 1e-3))
+        {
+            var want = 64000 - 24 * 34 - 36 * Math.PI;
+            if (!Rel(cut.Mass().Volume, want, 1e-6)) return $"slot: the rectangular slot leaves {cut.Mass().Volume}, not {want}";
+        }
+        var left = Enumerable.Range(0, block.FaceCount).MinBy(f => block.FaceInnerPoint(f).Point.X);
+        var right = Enumerable.Range(0, block.FaceCount).MaxBy(f => block.FaceInnerPoint(f).Point.X);
+        using (var tee = block.SlotThrough(top, (0, 5, 10), (1, 0, 0), left, right, SlotKind.T, new double[] { 4, 3, 10, 4 }, 1e-3))
+        {
+            if (!tee.IsWatertight()) return "slot: the thru T slot leaks";
+            if (!Rel(tee.Mass().Volume, 64000 - 52 * 80, 1e-6)) return $"slot: the thru T slot leaves {tee.Mass().Volume}, not {64000 - 52 * 80}";
+        }
+        var tooShort = Refused(() => block.Slot(top, (0, 0, 10), (1, 0, 0), 5, SlotKind.Rectangular, new double[] { 6, 4 }));
+        if (!tooShort.StartsWith("slot: the length 5 is no longer than the width 6")) return $"slot: a short length gave '{tooShort}'";
+    }
+    using (var shaft = Solid.Cylinder(20, 30))
+    {
+        var side = Enumerable.Range(0, shaft.FaceCount).First(f => shaft.FaceKind(f) == "cylinder");
+        using var grooved = shaft.Groove(side, (0, 0, 15), SlotKind.Rectangular, new double[] { 4, 2 }, 1e-3);
+        var want = 12000 * Math.PI - 304 * Math.PI;
+        if (!Rel(grooved.Mass().Volume, want, 1e-6)) return $"groove: the shaft leaves {grooved.Mass().Volume}, not {want}";
+    }
+    Console.WriteLine("primitives_rows: coil sections and shapes, continuous domes, tapped hole series, slots and grooves");
+    return null;
+}
 // Face geometry, surface pairs, entity distance and reference geometry: Python's
 // test_face_geometry_surface_pairs_entity_distance_and_references. Null when every check passes,
 // else the first failure.
@@ -13022,8 +13983,12 @@ static string? DocumentChecks()
         DocumentLifetime();
         DocumentGraph();
         DocumentLinks();
+        DocumentDeepLinks();
         DocumentFeature();
         DocumentJig();
+        DocumentSelections();
+        DocumentFeatureTree();
+        DocumentTables();
         return null;
     }
     catch (DocCheckFailed e) { return $"document: {e.Message}"; }
@@ -14021,7 +14986,184 @@ static void DocumentLinks()
     Console.WriteLine("document: check_links, update_links, check_links_from, update_links_from");
 }
 
+// Python's test_document_deep_update_takes_nested_links_in: a rack holding a door linked from
+// ../doors, updated by the deep update only.
+static void DocumentDeepLinks()
+{
+    static string Door(int w) =>
+        "{\"units\": \"mm\", \"params\": {\"w\": " + w + "}, \"nodes\": [{\"id\": \"s\", \"kind\": \"solid.cuboid\", \"x\": \"=w\", \"y\": 2, \"z\": 100}, " +
+        "{\"id\": \"leaf\", \"kind\": \"part.body\", \"body\": \"leaf\", \"solids\": [\"s\"]}]}";
+    var rack = "{\"units\": \"mm\", \"params\": {}, \"components\": {\"door\": {\"document\": " + Door(10) + ", \"link\": {\"path\": \"../doors/door.blacksmith\"}}}, " +
+        "\"nodes\": [{\"id\": \"di\", \"kind\": \"component.instance\", \"component\": \"door\"}, {\"id\": \"d\", \"kind\": \"part.include\", \"instance\": \"di\"}]}";
+    static bool NestedUpdated(System.Text.Json.JsonElement answer) =>
+        answer.GetProperty("links").EnumerateArray().Any(e => e.TryGetProperty("at", out _) && e.GetProperty("updated").GetBoolean());
+    var folder = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"cadaclysm-smoke-deep-links-{Environment.ProcessId}");
+    System.IO.Directory.CreateDirectory(System.IO.Path.Combine(folder, "racks"));
+    System.IO.Directory.CreateDirectory(System.IO.Path.Combine(folder, "doors"));
+    try
+    {
+        System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "racks", "rack.blacksmith"), rack);
+        System.IO.File.WriteAllText(System.IO.Path.Combine(folder, "doors", "door.blacksmith"), Door(12));
+        using var doc = new Document("mm");
+        doc.Apply("{\"op\": \"component\", \"name\": \"rack\", \"document\": " + rack + ", \"link\": {\"path\": \"racks/rack.blacksmith\"}}");
+        System.Text.Json.JsonElement Nested() => Js(doc.CheckLinks(folder)).EnumerateArray().First(e => e.TryGetProperty("at", out _));
+        var n = Nested();
+        Must(n.GetProperty("resolved").GetString() == "doors/door.blacksmith" && n.GetProperty("status").GetString() == "changed" &&
+             n.GetProperty("at").EnumerateArray().Select(a => a.GetString()).SequenceEqual(new[] { "rack", "door" }), $"deep links: the nested link reads {n}");
+        Must(!NestedUpdated(Js(doc.UpdateLinks(folder))), "deep links: a shallow update took the nested link");
+        var deep = Js(doc.UpdateLinksDeep(folder, null, false, "deep"));
+        Must(NestedUpdated(deep), $"deep links: update_links_deep answered {deep}");
+        Must(Nested().GetProperty("status").GetString() == "up_to_date", "deep links: the nested link is not up to date after the deep update");
+        var sources = "{\"racks/rack.blacksmith\": " + System.Text.Json.JsonSerializer.Serialize(rack) +
+            ", \"doors/door.blacksmith\": " + System.Text.Json.JsonSerializer.Serialize(Door(14)) + "}";
+        var from = Js(doc.UpdateLinksDeepFrom(sources));
+        Must(NestedUpdated(from), $"deep links: update_links_deep_from answered {from}");
+    }
+    finally
+    {
+        try { System.IO.Directory.Delete(folder, true); } catch (System.IO.IOException) { }
+    }
+    Console.WriteLine("document: update_links_deep, update_links_deep_from");
+}
+
 // A jig registered with apply, instanced, evaluated; its instance's volume read back: holed(6, 5).
+// Named selections: the top's two long edges feed a fillet on the plate joined with a boss.
+static void DocumentSelections()
+{
+    using var doc = new Document("mm");
+    DocAdd(doc, "solid.cuboid", "\"id\": \"plate\", \"x\": 40, \"y\": 20, \"z\": 10");
+    var rim = "{\"edges\": [{\"of\": {\"faces\": [{\"kind\": \"plane\"}, {\"facing\": {\"dir\": [0, 0, 1]}}]}}, {\"kind\": \"line\"}, {\"parallel\": {\"dir\": [1, 0, 0]}}]}";
+    Must(doc.AddSelection("rim", "plate", rim) == "rim", "selections: add_selection's id is not rim");
+    Must(doc.Selection("rim").Length == 2, $"selections: rim picks {doc.Selection("rim").Length} edges");
+    DocAdd(doc, "solid.cylinder", "\"id\": \"boss\", \"r\": 3, \"h\": 4, \"at\": [0, 0, 5]");
+    DocAdd(doc, "solid.join", "\"id\": \"bossed\", \"solids\": [\"plate\", \"boss\"]");
+    DocAdd(doc, "solid.fillet", "\"id\": \"f\", \"solid\": \"bossed\", \"edges\": \"rim\", \"radius\": 1");
+    var want = 8000 + Math.PI * 36 - 2 * (1 - Math.PI / 4) * 40;
+    Must(Approx(Volume(doc, "f"), want, 1e-6), $"selections: the fillet's volume is {Volume(doc, "f")}, not {want}");
+    doc.AddSelection("top", "plate", "{\"faces\": [{\"facing\": {\"dir\": [0, 0, 1]}}]}");
+    Must(DocRefused(() => doc.Apply(Op("solid.fillet", "\"solid\": \"plate\", \"edges\": \"top\", \"radius\": 1"))).Contains("selection `top` selects faces"),
+        "selections: a face selection in an edge field is not refused by name");
+    Console.WriteLine("document: a named selection feeds a fillet after an upstream boss");
+}
+
+// Feature tree: folders, suppression through one, reorders refused by dependency, the file.
+static void DocumentFeatureTree()
+{
+    using var doc = new Document("mm");
+    DocAdd(doc, "solid.cuboid", "\"id\": \"blank\", \"x\": 100, \"y\": 60, \"z\": 10");
+    doc.Apply("{\"op\": \"param\", \"name\": \"h\", \"value\": \"=blank.max.z * 4\"}");
+    DocAdd(doc, "solid.cylinder", "\"id\": \"c1\", \"r\": 3, \"h\": \"=h\", \"at\": [-30, -15, -10]");
+    DocAdd(doc, "solid.cylinder", "\"id\": \"c2\", \"r\": 3, \"h\": 20, \"at\": [30, -15, -10]");
+    DocAdd(doc, "solid.cut", "\"id\": \"p1\", \"target\": \"blank\", \"tool\": \"c1\"");
+    DocAdd(doc, "solid.cut", "\"id\": \"p2\", \"target\": \"p1\", \"tool\": \"c2\"");
+    doc.AddSelection("bores", "p2", "{\"faces\": [{\"kind\": \"cylinder\"}]}");
+    DocAdd(doc, "measure.mass", "\"id\": \"m\", \"solid\": \"p2\"");
+    double Drilled() => Js(doc.Value("m")).GetProperty("volume").GetDouble();
+    var drilled = Drilled();
+    var plain = 100.0 * 60 * 10;
+    Must(drilled < plain - 1, $"feature tree: the drilled volume {drilled}");
+    string[] Order() => Js(doc.Nodes()).EnumerateArray().Select(n => n.GetProperty("id").GetString()!).ToArray();
+
+    doc.AddFolder("Bores", new[] { "c1", "c2" });
+    doc.AddFolder("Cuts", new[] { "p1" });
+    doc.AddFolder("Second", new[] { "p2" }, parent: "Cuts");
+    doc.CollapseFolder("Bores");
+    FeatureTreeItem N(string id, string kind) => Js("{\"id\": \"" + id + "\", \"kind\": \"" + kind + "\"}") is var j ? new FeatureTreeItem(j) : null!;
+    FeatureTreeItem F(string name, bool collapsed, params FeatureTreeItem[] entries) =>
+        new FeatureTreeItem(Js("{\"folder\": \"" + name + "\", \"collapsed\": " + (collapsed ? "true" : "false") + ", \"entries\": ["
+            + string.Join(", ", entries.Select(e => e.IsFolder ? FolderJson(e) : "{\"id\": \"" + e.Id + "\", \"kind\": \"" + e.Kind + "\"}")) + "]}"));
+    static string FolderJson(FeatureTreeItem f) =>
+        "{\"folder\": \"" + f.Folder + "\", \"collapsed\": " + (f.Collapsed ? "true" : "false") + ", \"entries\": ["
+        + string.Join(", ", f.Entries.Select(e => e.IsFolder ? FolderJson(e) : "{\"id\": \"" + e.Id + "\", \"kind\": \"" + e.Kind + "\"}")) + "]}";
+    var want = new[]
+    {
+        N("blank", "solid.cuboid"), F("Bores", true, N("c1", "solid.cylinder"), N("c2", "solid.cylinder")),
+        F("Cuts", false, N("p1", "solid.cut"), F("Second", false, N("p2", "solid.cut"))),
+        N("bores", "selection"), N("m", "measure.mass"),
+    };
+    var tree = doc.Tree();
+    Must(tree.SequenceEqual(want), $"feature tree: the tree reads {string.Join(" ; ", tree)}");
+    Must(tree[1].IsFolder && tree[1].Folder == "Bores" && tree[1].Collapsed && !tree[0].IsFolder && tree[0].Kind == "solid.cuboid" && tree.All(i => !i.Suppressed),
+        "feature tree: accessors read wrong");
+    Must(Approx(Drilled(), drilled), "feature tree: folders changed the volume");
+
+    doc.SuppressFolder("Cuts");
+    Must(Approx(Drilled(), plain), $"feature tree: a suppressed folder leaves the volume at {Drilled()}");
+    Must(Js(doc.Nodes()).EnumerateArray().All(n => !(n.TryGetProperty("suppressed", out var s) && s.ValueKind == System.Text.Json.JsonValueKind.True)),
+        "feature tree: a node's own suppressed flag was set");
+    doc.SuppressFolder("Cuts", false);
+    Must(Approx(Drilled(), drilled), "feature tree: un-suppressing did not bring the bores back");
+
+    doc.Move("c2", before: "c1");
+    Must(Order().Take(3).SequenceEqual(new[] { "blank", "c2", "c1" }), $"feature tree: move order {string.Join(",", Order())}");
+    var w1 = DocRefused(() => doc.Move("p2", before: "p1"));
+    Must(w1.Contains("move: `p2` reads `p1`, so it cannot go above it"), $"feature tree: p2 before p1 said '{w1}'");
+    var w2 = DocRefused(() => doc.Move("c1", at: 0));
+    Must(w2.Contains("move: `c1` reads `blank` through variable `h`, so it cannot go above it"), $"feature tree: c1 to 0 said '{w2}'");
+    var w3 = DocRefused(() => doc.Move("p2", after: "bores"));
+    Must(w3.Contains("move: selection `bores` reads `p2`, so `p2` cannot go below it"), $"feature tree: p2 after bores said '{w3}'");
+
+    doc.RemoveFolder("Second");
+    var cuts = doc.Tree().First(i => i.Folder == "Cuts");
+    Must(cuts.Entries.Select(e => e.Id).SequenceEqual(new[] { "p1", "p2" }) && cuts.Entries.All(e => !e.IsFolder), $"feature tree: removing Second left {cuts}");
+    Must(doc.Undo(), "feature tree: undo of the removal");
+    Must(doc.Tree().First(i => i.Folder == "Cuts").Entries.Any(e => e.Folder == "Second"), "feature tree: undo did not bring Second back");
+
+    var saved = doc.Save();
+    Must(Js(saved).GetProperty("version").GetInt32() == 10, "feature tree: the saved version is not 10");
+    using var back = Document.Load(saved);
+    Must(back.Tree().SequenceEqual(doc.Tree()), "feature tree: the loaded tree differs");
+    Must(Js(back.Nodes()).EnumerateArray().Select(n => n.GetProperty("id").GetString()!).SequenceEqual(Order()), "feature tree: the loaded order differs");
+    Must(back.Undo(), "feature tree: undo on the loaded document");
+    Must(Js(back.Nodes()).EnumerateArray().Select(n => n.GetProperty("id").GetString()!).Take(3).SequenceEqual(new[] { "blank", "c1", "c2" }),
+        "feature tree: undo on the loaded document did not put c1 before c2");
+    Console.WriteLine("document: feature tree folders, suppression, reorder and the file");
+}
+
+// Custom tables on Python's _holed_plate: a hole table follows a parameter; a grouped table
+// through a named selection, and its CSV; a node that is no table refused.
+static void DocumentTables()
+{
+    using var doc = new Document("mm");
+    doc.Apply("{\"op\": \"param\", \"name\": \"D\", \"value\": 6}");
+    doc.Apply("{\"op\": \"param\", \"name\": \"D2\", \"value\": 10}");
+    DocAdd(doc, "solid.cuboid", "\"id\": \"blank\", \"x\": 100, \"y\": 60, \"z\": 10");
+    DocAdd(doc, "solid.cylinder", "\"id\": \"c1\", \"r\": \"=D / 2\", \"h\": 20, \"at\": [-30, -15, -10]");
+    DocAdd(doc, "solid.cylinder", "\"id\": \"c2\", \"r\": \"=D / 2\", \"h\": 20, \"at\": [30, -15, -10]");
+    DocAdd(doc, "solid.cylinder", "\"id\": \"c3\", \"r\": \"=D2 / 2\", \"h\": 20, \"at\": [0, 15, -10]");
+    DocAdd(doc, "solid.cut", "\"id\": \"p1\", \"target\": \"blank\", \"tool\": \"c1\"");
+    DocAdd(doc, "solid.cut", "\"id\": \"p2\", \"target\": \"p1\", \"tool\": \"c2\"");
+    DocAdd(doc, "solid.cut", "\"id\": \"plate\", \"target\": \"p2\", \"tool\": \"c3\"");
+    var cylinders = "{\"faces\": [{\"kind\": \"cylinder\"}]}";
+    Must(doc.AddTable("holes", new (string, object)[] { ("x", "=center.x"), ("y", "=center.y"), ("diameter", "=diameter"), ("depth", "=depth") },
+        rows: cylinders, body: "plate", title: "Holes", sort: "x") == "holes", "tables: add_table's id is not holes");
+    var t = doc.Table("holes");
+    Must(t.Title == "Holes", $"tables: the title is {t.Title}");
+    Must(t.Columns.SequenceEqual(new[] { "x", "y", "diameter", "depth" }), $"tables: the columns are {string.Join(",", t.Columns)}");
+    double[][] want = { new double[] { -30, -15, 6, 10 }, new double[] { 0, 15, 10, 10 }, new double[] { 30, -15, 6, 10 } };
+    Must(t.Rows.Length == 3, $"tables: {t.Rows.Length} hole rows");
+    for (var r = 0; r < 3; r++)
+        for (var c = 0; c < 4; c++)
+            Must(t.Rows[r][c] is double x && Math.Abs(x - want[r][c]) <= 1e-6, $"tables: hole row {r} cell {c} is {t.Rows[r][c]}");
+    // Edit a parameter: the rows follow.
+    doc.Apply("{\"op\": \"param\", \"name\": \"D\", \"value\": 8}");
+    var diameters = doc.Table("holes").Column("diameter");
+    Must(diameters.Length == 3 && diameters.Zip(new double[] { 8, 10, 8 }).All(p => p.First is double d && Math.Abs(d - p.Second) <= 1e-6),
+        $"tables: after D = 8 the diameters are {string.Join(",", diameters)}");
+    // Grouped, through a named selection (its body the table's), and as CSV.
+    doc.AddSelection("bores", "plate", cylinders);
+    doc.AddTable("sizes", new (string, object)[] { ("diameter", "=diameter"), ("note", "drill") }, rows: "bores", group: true, sort: "diameter");
+    var sizes = doc.Table("sizes");
+    Must(sizes.Rows.Length == 2 && sizes.Rows[0].SequenceEqual(new object[] { 8.0, "drill", 2.0 }) && sizes.Rows[1].SequenceEqual(new object[] { 10.0, "drill", 1.0 }),
+        $"tables: the grouped rows are {string.Join(" | ", sizes.Rows.Select(r => string.Join(",", r)))}");
+    var csv = doc.TableCsv("sizes");
+    Must(csv == "diameter,note,qty\r\n8,drill,2\r\n10,drill,1\r\n", $"tables: the CSV is {csv}");
+    // A node that is no table.
+    var said = DocRefused(() => doc.TableCsv("plate"));
+    Must(said.StartsWith("document_table_csv: ") && said.Contains("is no table"), $"tables: table_csv of a solid refused with '{said}'");
+    Console.WriteLine("document: a hole table follows its parameter; grouped through a selection, as CSV");
+}
+
 static void DocumentJig()
 {
     const string hole = "{\"units\": \"mm\", \"params\": {}, \"nodes\": [" +
@@ -14206,6 +15348,121 @@ static string? PropertiesBomMaterialsChecks()
     }
     catch (DocCheckFailed e) { return $"properties/bom/materials: {e.Message}"; }
     catch (Exception e) { return $"properties/bom/materials: unexpected {e.GetType().Name}: {e.Message}"; }
+}
+
+// Hatches as values: Python's test_hatch_value_* pins (plate, custom .pat, transform, refusals,
+// .3dm, sketch region/boundary hatches, page DXF). Null when every one passes.
+static string? HatchValueChecks(string? sampleRoot)
+{
+    const string what = "hatch_value";
+    const string mine = "*MINE, dash dot\n0, 0,0, 0,4, 6,-2,0,-2\n90, 1,0, 0,8\n";
+    string Refused(Action act) { try { act(); return "(no exception)"; } catch (BuildException e) { return e.Message; } }
+    bool Near(double a, double b) => Math.Abs(a - b) <= 1e-9 * Math.Max(1.0, Math.Abs(b));
+    (int, double) Total(Hatch h)
+    {
+        var segs = h.Segments();
+        var total = 0.0;
+        foreach (var (a, b) in segs)
+            total += Math.Sqrt((b.X - a.X) * (b.X - a.X) + (b.Y - a.Y) * (b.Y - a.Y) + (b.Z - a.Z) * (b.Z - a.Z));
+        return (segs.Count, total);
+    }
+
+    using var rect = Profile.Rect(100, 60);
+    using var outer = rect.Translate(50, 30);
+    using var circle = Profile.Circle(10);
+    using var hole = circle.Translate(30, 30);
+    using var plate = outer.WithHole(hole);
+
+    using (var h = plate.Hatch("ANSI31"))
+    {
+        var (n, total) = Total(h);
+        if (n != 43 || !Near(total, 1789.8485299343522)) return $"{what}: ANSI31 plate {n} segments, total {total:R}";
+        var ap = h.AreaProperties();
+        if (!Near(ap.Area, 5685.84073464102) || !Near(ap.Centroid.X, 51.10505826673956) || !Near(ap.Centroid.Y, 30.0)
+            || !Near(ap.Perimeter, 382.8318530717958))
+            return $"{what}: ANSI31 plate area properties {ap}";
+        var loops = h.Curves3d();
+        if (loops.Count != 2) return $"{what}: curves_3d {loops.Count}";
+        loops.ForEach(c => c.Dispose());
+        var parts = h.Explode();
+        if (parts.Count != 45) return $"{what}: explode {parts.Count}";
+        parts.ForEach(c => c.Dispose());
+        using var info = System.Text.Json.JsonDocument.Parse(h.Info());
+        var r = info.RootElement;
+        if (r.GetProperty("pattern").GetString() != "ANSI31" || r.GetProperty("loops").GetInt32() != 2
+            || r.GetProperty("outer_loops").GetInt32() != 1 || r.GetProperty("segments").GetInt32() != 43
+            || r.GetProperty("solid").GetBoolean())
+            return $"{what}: info {h.Info()}";
+        using (var region = h.Profile())
+            if (!Near(region.AreaProperties().Area, 5685.84073464102)) return $"{what}: profile area {region.AreaProperties().Area:R}";
+
+        using (var moved = h.Transform(Transform.Translation((10, 20, 5))))
+        {
+            var (mn, mt) = Total(moved);
+            if (mn != 43 || !Near(mt, 1789.8485299343522)) return $"{what}: moved {mn} segments, total {mt:R}";
+            if (!moved.Frame().SequenceEqual(new double[] { 10, 20, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1 }))
+                return $"{what}: moved frame {string.Join(", ", moved.Frame())}";
+        }
+        using (var big = h.Transform(Transform.Scale((0, 0, 0), 2)))
+        {
+            var (bn, bt) = Total(big);
+            if (bn != 43 || !Near(bt, 3579.6970598687044)) return $"{what}: scaled {bn} segments, total {bt:R}";
+            if (!Near(big.AreaProperties().Area, 4 * 5685.84073464102)) return $"{what}: scaled area {big.AreaProperties().Area:R}";
+        }
+    }
+
+    var names = Hatch.PatNames(mine);
+    if (names.Count != 1 || names[0] != "MINE") return $"{what}: pat_names {string.Join(", ", names)}";
+    using (var custom = plate.Hatch("MINE", 0.5, 2.0, mine))
+    {
+        var (n, total) = Total(custom);
+        if (n != 89 || !Near(total, 783.5973511041998)) return $"{what}: MINE {n} segments, total {total:R}";
+        if (custom.PatternPat() != "*MINE, dash dot\n0, 0,0, 0,4, 6, -2, 0, -2\n90, 1,0, 0,8\n") return $"{what}: pattern_pat {custom.PatternPat()}";
+        using var page = new Page(PageUnits.Millimetres);
+        page.AddHatchValue(custom);
+        var dxf = page.Dxf();
+        if (!System.Text.RegularExpressions.Regex.IsMatch(dxf, @"\n\s*2\r?\nMINE\r?\n[\s\S]*\n\s*76\r?\n\s*2\r?\n"))
+            return $"{what}: the DXF lacks HATCH pattern MINE (group 2) then group 76 value 2";
+    }
+
+    var brick = Refused(() => plate.Hatch("BRICK").Dispose());
+    if (!brick.Contains("BRICK")) return $"{what}: BRICK gave '{brick}'";
+    if (Refused(() => plate.Hatch("ANSI31", scale: 0).Dispose()) == "(no exception)") return $"{what}: scale 0 accepted";
+
+    if (sampleRoot is null) return $"{what}: no repository root for hatches.3dm";
+    var models = System.IO.Path.Combine(sampleRoot, "crates", "cadaclysm-rhino3dm", "tests", "models", "hatches.3dm");
+    if (!File.Exists(models)) return $"{what}: {models} missing";
+    var data = File.ReadAllBytes(models);
+    if (Hatch.Count3dm(data) != 6) return $"{what}: count_3dm {Hatch.Count3dm(data)}";
+    using (var rhino = Hatch.Read3dm(data, 0))
+    {
+        var ap = rhino.AreaProperties();
+        if (!Near(ap.Area, 5293.141652942297) || !Near(ap.Centroid.X, 50) || !Near(ap.Centroid.Y, 30)) return $"{what}: 3dm plate {ap}";
+    }
+    using (var dashes = Hatch.Read3dm(data, 5))
+        if (!Near(dashes.AreaProperties().Area, 3000)) return $"{what}: 3dm dashes area {dashes.AreaProperties().Area:R}";
+    if (Refused(() => Hatch.Read3dm(data, 99).Dispose()) == "(no exception)") return $"{what}: 3dm index 99 accepted";
+
+    using (var s = new Sketch())
+    {
+        var p = new[] { s.AddPoint(0, 0), s.AddPoint(100, 0), s.AddPoint(100, 60), s.AddPoint(0, 60) };
+        for (var i = 0; i < 4; i++) s.AddLine(p[i], p[(i + 1) % 4]);
+        var c = s.AddCircle(s.AddPoint(30, 30), 10);
+        if (s.AddRegionHatch((80, 30), "ANSI31") != 0) return $"{what}: region hatch index";
+        using (var region = s.Hatch(0))
+        {
+            var (n, total) = Total(region);
+            if (n != 43 || !Near(total, 1789.8485299343522)) return $"{what}: sketch region {n} segments, total {total:R}";
+        }
+        if (s.AddBoundaryHatch(new[] { c }, "ANSI37", 0, 2) != 1) return $"{what}: boundary hatch index";
+        using (var boundary = s.Hatch(1))
+            if (!Near(boundary.AreaProperties().Area, 314.1592653589793)) return $"{what}: boundary area {boundary.AreaProperties().Area:R}";
+        if (s.HatchCount() != 2) return $"{what}: hatch_count {s.HatchCount()}";
+        s.RemoveHatch(0);
+        if (s.HatchCount() != 1) return $"{what}: hatch_count after remove {s.HatchCount()}";
+    }
+    Console.WriteLine($"{what}: plate, custom .pat, transform, refusals, .3dm, sketch and page: ok");
+    return null;
 }
 
 /// <summary>A document check that failed, with what it found.</summary>

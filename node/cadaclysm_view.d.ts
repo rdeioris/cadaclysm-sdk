@@ -57,6 +57,101 @@ export const CLIP_PLANES: 6;
 export const CLIP_VIEWPORTS: 8;
 /** No PMI item (view ABI 1.35, CADACLYSM_VIEW_PMI_NONE): the C calls' none; the JS calls take and answer null instead. */
 export const PMI_NONE: 0xFFFFFFFF;
+/** A finite-element kind (view ABI 1.45, CADACLYSM_VIEW_FE_*): nodes numbered as VTK's linear cells,
+ * or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved. */
+export type FeKind = 'tri3' | 'quad4' | 'tet4' | 'hex8' | 'wedge6' | 'pyramid5'
+  | 'tri6' | 'quad8' | 'tet10' | 'hex20' | 'wedge15' | 'pyramid13';
+/** A colour ramp (view ABI 1.45, CADACLYSM_VIEW_RAMP_*); 'cool_warm' is taken too. */
+export type Ramp = 'rainbow' | 'viridis' | 'grey' | 'gray' | 'cool-warm' | 'cool_warm';
+/** The finite-element kinds' codes (CADACLYSM_VIEW_FE_*). */
+export const FE_KINDS: Readonly<Record<FeKind, number>>;
+/** The ramps' codes (CADACLYSM_VIEW_RAMP_*). */
+export const RAMPS: Readonly<Record<'rainbow' | 'viridis' | 'grey' | 'gray' | 'cool-warm', number>>;
+/** A view cube face (view ABI 1.45, CADACLYSM_VIEW_CUBE_*). */
+export type CubeFace = 'top' | 'bottom' | 'front' | 'back' | 'right' | 'left';
+/** The view cube faces' numbers (CADACLYSM_VIEW_CUBE_*): a pick over the cube answers one in `face`. */
+export const CUBE_FACES: Readonly<Record<CubeFace, number>>;
+/**
+ * 1.45: the colour `[r, g, b]` (0..1) `value` takes on `ramp` ('rainbow') from `low`, the ramp's start, to `high`, its
+ * end -- what `View.showFeMesh` paints a node of that value. Past the range clamped, NaN grey, `low == high` the
+ * ramp's middle. Throws for an unknown ramp or a range not finite or reversed.
+ */
+export function rampColour(value: number, low: number, high: number, ramp?: Ramp): [number, number, number];
+/** `View.showFeMesh`'s options (view ABI 1.45). */
+export interface FeMeshOptions {
+  /** One kind an element, for a mesh of mixed kinds (`kind` is not read then). */
+  kinds?: ArrayLike<FeKind> | null;
+  /** One value a node: the colour runs smoothly between nodes. Not with `elementValues`. */
+  values?: ArrayLike<number> | null;
+  /** One value an element: each element's faces in one colour. Not with `values`. */
+  elementValues?: ArrayLike<number> | null;
+  /** The ramp the values are coloured through ('rainbow'). */
+  ramp?: Ramp;
+  /** The values at the ramp's start and end, the smaller first; null: the values' own range. */
+  range?: [number, number] | ArrayLike<number> | null;
+  /** Each outer face's own edges drawn. */
+  edges?: boolean;
+  /** Three numbers a node (flat or [x, y, z] rows): the mesh drawn deformed, each node moved by its displacement times `deformScale`. */
+  displacements?: ArrayLike<number> | ArrayLike<ArrayLike<number>> | null;
+  /** Model units a unit of displacement; null or 0: the largest displacement a tenth of the nodes' bounding box diagonal. Not negative. */
+  deformScale?: number | null;
+  /** Banded contours: the range cut into this many even bands (up to 256), each face split where a band ends and each piece flat in its band's middle colour; 0 or null: smooth. */
+  bands?: number | null;
+}
+/** `View.showFeVectors`'s options (view ABI 1.45). */
+export interface FeVectorsOptions {
+  /** The ramp the arrows' magnitudes are coloured through ('rainbow'); not read with `colour`. */
+  ramp?: Ramp;
+  /** Every arrow in this colour instead of its magnitude's. */
+  colour?: Colour | null;
+  /** Model units an arrow is long a unit of magnitude; null or 0: the longest arrow a tenth of the points' bounding box diagonal. */
+  scale?: number | null;
+  /** The magnitudes at the ramp's start and end, the smaller first; null: the magnitudes' own range. */
+  range?: [number, number] | ArrayLike<number> | null;
+}
+/** `View.showViewCube`'s and `View.showTrihedron`'s options (view ABI 1.45). */
+export interface OrientationOptions {
+  /** Its square's side in pixels, at most 1024; null: 96 for the cube, 80 for the axes. */
+  side?: number | null;
+  /** As an overlay's order. */
+  order?: number;
+}
+/** `View.showColourScale`'s options (view ABI 1.45). */
+export interface ColourScaleOptions {
+  /** The bar's ramp ('rainbow'). */
+  ramp?: Ramp;
+  /** Written over the bar: the quantity and its unit. */
+  title?: string | null;
+  /** Values written beside the bar, evenly from top to bottom: 2 to 64; null: 5, or a value at each step's end with `bands`. */
+  labels?: number | null;
+  /** The bar's [width, height] in pixels ([18, 200]). */
+  bar?: [number, number] | ArrayLike<number>;
+  /** The text's height in pixels (12). */
+  textSize?: number;
+  /** As an overlay's order. */
+  order?: number;
+  /** The bar drawn in this many even steps (up to 256), as a banded `showFeMesh`'s; 0: smooth. */
+  bands?: number;
+}
+/** A host's GPU texture for `View.drawInto` (view ABI 1.43): the 40 bytes of a compushady resource's `export_native()`, or an object that gives them. */
+export type NativeTextureLike = Uint8Array | ArrayBuffer | { exportNative(): Uint8Array | ArrayBuffer; width?: number; height?: number; format?: number };
+/** `View.drawInto`'s options (view ABI 1.43). */
+export interface DrawIntoOptions {
+  /** Where the texture is and stays ('common'). */
+  state?: 'common' | 'render_target';
+  /** A D32_FLOAT texture of the same size given the picture's depth, reversed. */
+  depth?: NativeTextureLike | null;
+  /** The array layer drawn into (0). */
+  layer?: number;
+  /** The clear colour (the view's own by default). */
+  background?: Colour | null;
+  /** Draw through this camera (column-major, depth 0 near 1 far) instead of the view's own. */
+  camera?: { view: ArrayLike<number>; projection: ArrayLike<number>; eye: ArrayLike<number> } | null;
+  /** The texture's size and DXGI format, where `texture` does not carry them. */
+  width?: number;
+  height?: number;
+  format?: number;
+}
 /** 1.35: the PMI item a pick landed on -- the scene's Item and the PMI index as the reader numbers it. */
 export interface PmiHit { item: Item; index: number; }
 /** How a clip set's planes combine (view ABI 1.32): drawn where every plane keeps, or hidden only where every plane hides. */
@@ -141,8 +236,8 @@ export const materials: {
 };
 /** A shaded item's material (`showSolid`'s, `Item.setLook`'s and `MeshData.material`). */
 export type Material = 'default' | 'plastic' | 'metal' | 'matte' | 'paint' | 'brushed' | 'glass';
-/** `View.showMesh`'s mesh; `material` and `opacity` (view ABI 1.40, 0..1): where either is given the mesh is shaded so as it is shown (`Item.setLook`). */
-export interface MeshData { positions: ArrayLike<number>; indices: ArrayLike<number>; normals?: ArrayLike<number> | null; edges?: ArrayLike<number> | null; rgb?: Colour | null; material?: Material | null; opacity?: number | null; }
+/** `View.showMesh`'s mesh; `material` and `opacity` (view ABI 1.40, 0..1): where either is given the mesh is shaded so as it is shown (`Item.setLook`). `colours` (1.44): three floats (RGB, 0..1) a vertex, painted over `rgb`. */
+export interface MeshData { positions: ArrayLike<number>; indices: ArrayLike<number>; normals?: ArrayLike<number> | null; edges?: ArrayLike<number> | null; rgb?: Colour | null; material?: Material | null; opacity?: number | null; colours?: ArrayLike<number> | null; }
 /**
  * `View.showDecal`'s options (view ABI 1.40), in the target's own coordinates. Planar: the image centred at `centre`,
  * its x along `right`, its y along `up`, `width` by `height` model units, only surface within `depth / 2` of its
@@ -212,6 +307,8 @@ export class Item {
   setXray(on: boolean): void;
   /** 1.28: draws the item's lines in its own dash and gap, in points; null (or a dash of 0) is solid. A gap of 0 with a dash is refused. */
   setLineStyle(style: { dash: number; gap: number } | null): void;
+  /** 1.42: a lines or curves item's lines `width` points wide, scaled like a point's size; 0 (or none) is the default, 1, at most 64. Wider than a point, a lines item's segments are round-capped and a pick reaches the whole width. A negative, NaN or infinite width, one past 64, or another kind of item is refused. */
+  setLineWidth(width?: number | null): void;
   /** 1.28: a points item's marker. */
   setPointStyle(style?: { shape?: PointShape; hollow?: boolean }): void;
   /** 1.28: one state a point, by name or by number 0..3; one entry per point. */
@@ -287,6 +384,24 @@ export class Overlay extends Item {
   /** Moved to `x`, `y` pixels inward from its anchor, or hung from `anchor` instead. */
   moveTo(x: number, y: number, anchor?: Anchor): void;
 }
+/** Where a point falls on a finite-element mesh (`FeMesh.pick`, view ABI 1.45). */
+export interface FePick {
+  /** The element whose drawn faces lie nearest the point, numbered as given (0 first). */
+  element: number;
+  /** That element's node nearest the point, numbered as given. */
+  node: number;
+  /** The node where it is drawn: deformed where the mesh is, and placed as the item is. */
+  nodePoint: [number, number, number];
+  /** From the point to the nearest drawn face, in the mesh's own units. */
+  distance: number;
+}
+/** A finite-element mesh shown (`View.showFeMesh`, view ABI 1.45): a mesh item. */
+export class FeMesh extends Item {
+  /** The `[low, high]` its values were coloured over -- the given one, or the values' own -- for `View.showColourScale`. */
+  readonly range: [number, number];
+  /** 1.45: where world `point` -- a pick's `point` -- falls on this mesh: the nearest element, its nearest node, the node's drawn position and the distance to the faces (OCCT's MeshVS selection). */
+  pick(point: [number, number, number] | ArrayLike<number>): FePick;
+}
 export class Machining extends Item {
   /** Jump the timeline to the end of move `move` (0: the untouched stock). */
   seekMove(move: number): void;
@@ -340,6 +455,8 @@ export class View {
   static inWindow(window: NativeWindow, options?: ViewOptions): View;
   /** Node only: throws in the browser. */
   static offscreen(width: number, height: number, options?: ViewOptions): View;
+  /** 1.43: a view on a host's own GPU device (compushady's `Device.export_native()` 104 bytes, or an object whose `exportNative()` gives them), drawing with `drawInto`. Node only: throws in the browser. */
+  static onNative(device: Uint8Array | ArrayBuffer | { exportNative(): Uint8Array | ArrayBuffer }, width: number, height: number, options?: ViewOptions): View;
   /** Browser: a View on `canvas` (an HTMLCanvasElement or OffscreenCanvas), after `load({ backend: 'wasm', wasm })` with a build that has the View (`@cadaclysm/wasm`). */
   static create(canvas: CanvasTarget, options?: BrowserViewOptions): Promise<BrowserView>;
   /** Node: a View in its own window, as `new View(options)`. */
@@ -355,6 +472,10 @@ export class View {
   lighting: 'headlight' | 'studio';
   /** Whether parts whose material has a base-colour texture (a glTF's) draw it -- true, the default -- or their colour (view ABI 1.33). */
   textures: boolean;
+  /** Browser: fast shading (also `View.create`'s `fastShading`) -- the opaque parts no clip plane reaches
+   *  drawn through a lean shader, a textured or fabric part in its plain colour, for a GPU that cannot fill
+   *  its screen with the full one. Off by default. */
+  fastShading?: boolean;
   /** How every 'dashed' item's hidden lines and points look, view-wide (view ABI 1.20): dash and gap in points (6, 4), dim the coverage kept (0.5), one colour or null. Set a partial style (unset keys take the default) or null for the defaults. */
   get occludedStyle(): OccludedStyle;
   set occludedStyle(style: Partial<Omit<OccludedStyle, 'colour'>> & { colour?: Colour | null } | null);
@@ -388,6 +509,10 @@ export class View {
   /** 1.41: one texture of item `item`'s material, an encoded image, by its reflection `file` or its index. */
   setMaterialTexture(item: Item | number, name: string | number, image: Uint8Array | ArrayBuffer): void;
   /** 1.41: how many frames a resting view and an image average, at most 256 (0: 16 where something is translucent, else one). */
+  /** Browser: the device pixels the on-page canvas takes a CSS pixel, in place of `devicePixelRatio`
+   *  (also `View.create`'s `pixelRatio` option); `null` or 0 follows the page again. Below the page's
+   *  ratio the canvas draws fewer pixels and the browser scales them up. */
+  setPixelRatio?(ratio: number | null): void;
   setSamples(samples: number): void;
   /** 1.41: the frames `setSamples` set (0: automatic). */
   samples(): number;
@@ -428,6 +553,30 @@ export class View {
   showOverlayText(text: string, anchor: Anchor, x: number, y: number, options?: OverlayTextOptions): Overlay;
   /** An image over the window (view ABI 1.24): `rgba` rows from the top, its box hanging from `anchor`, `x`, `y` pixels inward. */
   showOverlayImage(rgba: Uint8Array, width: number, height: number, anchor: Anchor, x: number, y: number, options?: OverlayImageOptions): Overlay;
+  /**
+   * 1.45: a finite-element mesh (OCCT's MeshVS): `nodes` three numbers a node (flat or rows), `elements` its elements'
+   * node numbers (flat or one array an element) of `kind` ('tri3'), or `options.kinds` one an element. Its outer faces
+   * drawn, coloured by `options.values` (a node) or `options.elementValues` (an element) through `options.ramp` over
+   * `options.range`; `options.edges` draws each face's edges. Refused where the library draws no vertex colours.
+   */
+  showFeMesh(nodes: ArrayLike<number> | ArrayLike<ArrayLike<number>>, elements: ArrayLike<number> | ArrayLike<ArrayLike<number>>, kind?: FeKind, options?: FeMeshOptions): FeMesh;
+  /**
+   * 1.45: a vector a point as arrows (OCCT's MeshVS_VectorPrsBuilder): from each of `points` (flat or rows) along its
+   * one of `vectors`, `|v| * options.scale` long, coloured by magnitude through `options.ramp` over `options.range`, or
+   * all in `options.colour`. A `FeMesh` whose `range` is the magnitudes' range used. Refused where the library draws no
+   * vertex colours.
+   */
+  showFeVectors(points: ArrayLike<number> | ArrayLike<ArrayLike<number>>, vectors: ArrayLike<number> | ArrayLike<ArrayLike<number>>, options?: FeVectorsOptions): FeMesh;
+  /** 1.45: a colour scale (OCCT's AIS_ColorScale), `range[0]` at the bar's bottom and `range[1]` at its top, hung `x`, `y` pixels inward from `anchor` ('top-right'). Refused where the library draws no overlay images. */
+  showColourScale(range: [number, number] | ArrayLike<number>, anchor?: Anchor, x?: number, y?: number, options?: ColourScaleOptions): Overlay;
+  /** 1.45: a view cube (OCCT's AIS_ViewCube) hung `x`, `y` pixels inward from `anchor` ('top-right'); a pick over a face answers its id, `overlay` true and `face` (CUBE_FACES). Refused where the library draws no overlay images. */
+  showViewCube(anchor?: Anchor, x?: number, y?: number, options?: OrientationOptions): Overlay;
+  /** 1.45: the world's axes (OCCT's AIS_Trihedron as a corner widget) hung from `anchor` ('bottom-left'); a pick goes through it. Refused where the library draws no overlay images. */
+  showTrihedron(anchor?: Anchor, x?: number, y?: number, options?: OrientationOptions): Overlay;
+  /** 1.45: viewport 0's camera square into view cube face `face`: a name, or the number a pick over the cube answered. */
+  aimCubeFace(face: CubeFace | number): void;
+  /** 1.43: the view drawn into `rect` ([x, y, width, height]; the whole texture by default) of a host's texture on the device `onNative` was given, with no copy. Node only. */
+  drawInto(texture: NativeTextureLike, rect?: ArrayLike<number> | null, options?: DrawIntoOptions): void;
   showImage(corners: ArrayLike<number>, rgba: Uint8Array, width: number, height: number, opacity?: number): Item;
   orbit(dx: number, dy: number): void;
   pan(dx: number, dy: number): void;
@@ -446,6 +595,8 @@ export class View {
   setCamera(eye: ArrayLike<number>, target: ArrayLike<number>, up?: ArrayLike<number> | null, viewport?: number): void;
   /** View ABI 1.40: viewport `viewport`'s (0) camera as `setCamera` takes it, world, `up` of unit length. The browser View reads viewport 0 only. */
   camera(viewport?: number): { eye: number[]; target: number[]; up: number[] };
+  /** View ABI 1.44: where world point `point` is on viewport `viewport` (0): `[x, y]` in physical pixels from its top left, y down -- the pixel `pick` reads at the point; null behind the eye. Not clipped to the viewport. */
+  project(point: ArrayLike<number>, viewport?: number): [number, number] | null;
   setOrthographic(on: boolean): void;
   /** Whether a double click frames what it hit (off by default: a pick answered with clicks 2). */
   setDoubleClickFrames(on: boolean): void;
@@ -479,7 +630,9 @@ export class View {
   itemCount(): number;
   /** 1.37: the shown items in drawing order (the scene's, then the overlays): the objects this wrapper returned, or an `Item` made from the id. */
   items(): Item[];
-  /** 1.37: the ground grid's look: `axes` draws the axis lines; `step` and `extent` (half-size) in world units, absent or null for automatic; `fit` how automatic values follow the scene ('steady' by default). A negative or non-finite number and an unknown `fit` throw. */
+  /** View ABI 1.44: every item taken away in one call, overlays too; the next item shown is framed as a new view's first. The camera, style, lighting and viewports stay. */
+  clear(): void;
+  /** 1.37: the ground grid's look: `axes` marks the two lines through the world origin; `step` and `extent` (half-size) in world units, absent or null for automatic; `fit` how automatic values follow the scene ('steady' by default). A negative or non-finite number and an unknown `fit` throw. */
   setGrid(options?: { axes?: boolean; step?: number | null; extent?: number | null; fit?: 'steady' | 'follow' | 'hold' }): void;
   /** The plane 'grid' and 'plane' snaps land on, in place of the ground grid; null puts the ground grid back. */
   setWorkPlane(origin: ArrayLike<number> | null, xAxis?: ArrayLike<number>, normal?: ArrayLike<number>, step?: number): void;

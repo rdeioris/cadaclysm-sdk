@@ -86,6 +86,16 @@ m:seek_move(m:info().moves)        -- m:set_colour_by("tool"), m:set_overlays(pa
   the Lua arrays the wrapper builds count from one.
 - **Errors** are `CadaclysmError` / `BuildError` values: `pcall` catches them,
   `tostring(err)` is the message.
+- **Cancelling.** `bs.Cancel(timeout)` is a cancel token. A call that takes `progress`
+  takes `{ progress = fn, cancel = token }` in its place; `mesh`, `mass` and
+  `Document:evaluate` take `{ cancel = token }` last; `token:run(fn, ...)` arms it around
+  anything. `token:trigger()` (from the progress callback, a timer in your loop) makes the
+  call raise a `BuildError` whose message is `cancelled` -- `bs.is_cancelled(err)` -- and
+  leaves its inputs unchanged.
+- **Diagnostics.** `solid:check_diagnostics(other, operation, tolerance)` and
+  `doc:diagnostics()` give a `Diagnostics` list of `Diagnostic` (`level`, `code`, `message`,
+  `faces`, `edges`, `nodes`) plus its `json`; a reader scene's `diagnostic_entries` are the
+  same fields, one per `diagnostics` line (`cadaclysm.diagnostics_from_json` reads the JSON).
 - **Where it cannot run:** love.js (no FFI) and 32-bit builds. A fused `.love` cannot
   load a library from inside its archive; ship the libraries beside the executable.
 - **LÖVR 0.19:** `lovr.filesystem.getSource()` can be relative, `lovr.event.quit(code)`

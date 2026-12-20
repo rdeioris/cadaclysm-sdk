@@ -286,6 +286,49 @@ static void files_views(const std::string& sample) {
     check(shown > 0, "no kept view shows an item");
 }
 
+// A named, coloured plate written to STEP and read back: from_node carries the node's name and
+// colour, placed or not, and an assembly placement defaults to the name -- at parity with the
+// Python reference's test_from_node_keeps_the_nodes_name_and_colour.
+static void node_look() {
+    Solid plate = must(must(must(Solid::cuboid(40, 20, 6), "cuboid").named("bracket"), "named").coloured({0.75, 0.125, 0.25}), "coloured");
+    std::filesystem::path path = std::filesystem::temp_directory_path() / "cadaclysm_solid_pmi_bracket_test.stp";
+    Result<void> wrote = plate.step(cadaclysm::detail::utf8(path));
+    check(wrote.ok(), "step the bracket: " + (wrote ? std::string() : wrote.error().message));
+    if (!wrote) return;
+    {
+        cadaclysm::Scene scene = must(cadaclysm::open(cadaclysm::detail::utf8(path)), "open the bracket");
+        std::optional<cadaclysm::Node> node;
+        for (const cadaclysm::Placement& p : scene.placements()) {
+            cadaclysm::Node g = p.geometry();
+            if (g.brep()) {
+                node = g;
+                break;
+            }
+        }
+        check(node.has_value(), "the bracket has no body");
+        if (node) {
+            std::optional<std::array<float, 4>> colour = node->colour();
+            check(node->name() == "bracket" && colour.has_value(), "the bracket's node is named " + node->name() + (colour ? "" : ", no colour"));
+            std::optional<Solid> part;
+            for (bool placed : {true, false}) {
+                Solid solid = must(Solid::from_node(*node, placed), "from_node bracket");
+                check(solid.name() == std::optional<std::string>("bracket"), "from_node's solid is named " + solid.name().value_or("(none)"));
+                std::optional<bs::Vec3> got = must(solid.colour(), "colour");
+                check(got && colour && std::fabs((*got)[0] - (*colour)[0]) <= 1e-6 && std::fabs((*got)[1] - (*colour)[1]) <= 1e-6 &&
+                          std::fabs((*got)[2] - (*colour)[2]) <= 1e-6,
+                      "from_node's solid is not coloured as the node");
+                part.emplace(std::move(solid));
+            }
+            // An assembly of it names the product after the file's part, not "part".
+            bs::Assembly rig = must(bs::Assembly::create("rig"), "assembly");
+            std::string name = must(rig.place_solid(*part, must(bs::Frame::xy(), "frame")), "place_solid");
+            check(name == "bracket", "the placement is named " + name);
+        }
+    }
+    std::error_code ignored;
+    std::filesystem::remove(path, ignored);
+}
+
 int main(int argc, char** argv) {
     if (argc < 2) {
         std::fprintf(stderr, "usage: cadaclysm_solid_pmi_test <sample beside pmi-block.stp> [cadaclysm.lic]\n");
@@ -305,6 +348,7 @@ int main(int argc, char** argv) {
     saved_views();
     saved_view_written();
     files_views(argv[1]);
+    node_look();
     if (failures == 0) std::printf("solid pmi: ok\n");
     return failures == 0 ? 0 : 1;
 }

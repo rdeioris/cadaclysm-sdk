@@ -34,14 +34,26 @@ mod text;
 
 mod overlay;
 
+mod native;
+
 pub use colour::{Colour, Rgb, Rgba};
 pub use options::{Camera, GridFit, GridStyle, Lighting, Navigation, Pick, SurfaceMode, ViewOptions};
-pub use items::{DecalMode, DecalOptions, DecalProjection, Finish, GlyphKind, Item, Material, MeshOptions, Occluded, PointShape, PointState, SolidOptions, View};
+pub use items::{ramp_colour, DecalMode, DecalOptions, DecalProjection, FeKind, FeMesh, FeMeshOptions, FePick, FeVectorsOptions, Finish, GlyphKind, Item, Material, MeshOptions, Occluded, PointShape, PointState, Ramp, SolidOptions, View};
 pub use animation::AnimationBinding;
 pub use machining::{ColourBy, Machining, MachiningInfo, MachiningOptions, MachiningPart, MachiningProgram, MachiningTool, ToolShape};
 pub use text::{Align, Text, TextMode};
-pub use overlay::{Anchor, Overlay, OverlayStyle};
-pub use target::{RawWindow, WindowKind};
+pub use overlay::{Anchor, ColourScaleOptions, CubeFace, Overlay, OverlayStyle};
+pub use native::{LodStatus, NativeDevice, NativeLock, NativeTexture, Parts, TargetShot};
+/// The 1.43 constants an XR host fills [`NativeDevice`] and [`NativeTexture`] with.
+pub mod native_consts {
+    pub use super::native::{
+        CADACLYSM_VIEW_FORMAT_BGRA8_SRGB, CADACLYSM_VIEW_FORMAT_BGRA8_UNORM, CADACLYSM_VIEW_FORMAT_D32_FLOAT, CADACLYSM_VIEW_FORMAT_RGB10A2_UNORM,
+        CADACLYSM_VIEW_FORMAT_RGBA16_FLOAT, CADACLYSM_VIEW_FORMAT_RGBA8_SRGB, CADACLYSM_VIEW_FORMAT_RGBA8_UNORM, CADACLYSM_VIEW_NATIVE_D3D12,
+        CADACLYSM_VIEW_NATIVE_METAL, CADACLYSM_VIEW_NATIVE_STATE_COMMON, CADACLYSM_VIEW_NATIVE_STATE_DEPTH_WRITE,
+        CADACLYSM_VIEW_NATIVE_STATE_RENDER_TARGET, CADACLYSM_VIEW_NATIVE_VERSION, CADACLYSM_VIEW_NATIVE_VULKAN, CADACLYSM_VIEW_NO_PARENT,
+    };
+}
+pub use target::{DeviceApi, HostDevice, RawWindow, SharedDevice, Texture, TextureKind, WindowKind};
 pub use control::{Button, ClipMode, ClipPlane, Event, EventKind, Grid, CLIP_PLANES, HitKind, Image, Input, Layer, LineColour, Lod, LodMotion, Modifiers, OccludedStyle, Pointer, PointerPhase, RectHit, Shot, Snap, SnapKind, SnapLabel, Standard, Stats, ViewEvent, Viewport, WorkPlane};
 #[cfg(target_arch = "wasm32")]
 pub use control::Picture;
@@ -453,7 +465,7 @@ mod tests {
     fn a_viewer_reports_its_name_and_version() {
         let v = fake::library();
         assert_eq!(v.name(), "fake 1.0");
-        assert_eq!(v.abi_version(), (1, 41));
+        assert_eq!(v.abi_version(), (1, 45));
         assert_eq!(v.path(), Path::new("fake"));
     }
 
@@ -537,8 +549,8 @@ mod tests {
     fn another_abi_major_is_refused_with_both_versions() {
         fake::abi((2 << 16) | 5);
         let err = Library::from_api(fake::api(), PathBuf::from("v2.dll"), None).expect_err("ABI 2 refused");
-        fake::abi((1 << 16) | 41);
-        assert_eq!(err.message(), "v2.dll: view ABI 2.5, this SDK needs 1.41 or a later 1.x");
+        fake::abi((1 << 16) | 45);
+        assert_eq!(err.message(), "v2.dll: view ABI 2.5, this SDK needs 1.45 or a later 1.x");
     }
 
     #[test]
@@ -547,30 +559,38 @@ mod tests {
         let m = abi_mismatch(1, 5, Path::new("old.dll"), Some(reason));
         assert_eq!(
             m,
-            "old.dll: view ABI 1.5, this SDK needs 1.41 or a later 1.x\n\
+            "old.dll: view ABI 1.5, this SDK needs 1.45 or a later 1.x\n\
              The build gave no libraries of its own: they were not built from R:\\src: cargo build failed"
         );
-        assert_eq!(abi_mismatch(1, 5, Path::new("old.dll"), None), "old.dll: view ABI 1.5, this SDK needs 1.41 or a later 1.x");
+        assert_eq!(abi_mismatch(1, 5, Path::new("old.dll"), None), "old.dll: view ABI 1.5, this SDK needs 1.45 or a later 1.x");
     }
 
     #[test]
-    fn a_minor_version_below_41_is_refused_with_the_abi_message() {
+    fn a_minor_version_below_45_is_refused_with_the_abi_message() {
         fake::abi((1 << 16) | 4);
         let err = Library::from_api(fake::api(), PathBuf::from("v1.4.dll"), None).expect_err("1.4 is too old");
-        fake::abi((1 << 16) | 41);
-        assert_eq!(err.message(), "v1.4.dll: view ABI 1.4, this SDK needs 1.41 or a later 1.x");
-        fake::abi((1 << 16) | 40);
-        let err = Library::from_api(fake::api(), PathBuf::from("v1.40.dll"), None).expect_err("1.40 is too old");
-        fake::abi((1 << 16) | 41);
-        assert_eq!(err.message(), "v1.40.dll: view ABI 1.40, this SDK needs 1.41 or a later 1.x");
+        fake::abi((1 << 16) | 45);
+        assert_eq!(err.message(), "v1.4.dll: view ABI 1.4, this SDK needs 1.45 or a later 1.x");
+        fake::abi((1 << 16) | 42);
+        let err = Library::from_api(fake::api(), PathBuf::from("v1.42.dll"), None).expect_err("1.42 is too old");
+        fake::abi((1 << 16) | 45);
+        assert_eq!(err.message(), "v1.42.dll: view ABI 1.42, this SDK needs 1.45 or a later 1.x");
+        fake::abi((1 << 16) | 43);
+        let err = Library::from_api(fake::api(), PathBuf::from("v1.43.dll"), None).expect_err("1.43 is too old");
+        fake::abi((1 << 16) | 45);
+        assert_eq!(err.message(), "v1.43.dll: view ABI 1.43, this SDK needs 1.45 or a later 1.x");
+        fake::abi((1 << 16) | 44);
+        let err = Library::from_api(fake::api(), PathBuf::from("v1.44.dll"), None).expect_err("1.44 is too old");
+        fake::abi((1 << 16) | 45);
+        assert_eq!(err.message(), "v1.44.dll: view ABI 1.44, this SDK needs 1.45 or a later 1.x");
     }
 
     #[test]
     fn a_later_minor_version_is_accepted() {
-        fake::abi((1 << 16) | 42);
-        let v = Library::from_api(fake::api(), PathBuf::from("v1.42"), None);
-        fake::abi((1 << 16) | 41);
-        assert_eq!(v.expect("1.42 is 1.41 or later").abi_version(), (1, 42));
+        fake::abi((1 << 16) | 46);
+        let v = Library::from_api(fake::api(), PathBuf::from("v1.46"), None);
+        fake::abi((1 << 16) | 45);
+        assert_eq!(v.expect("1.46 is 1.45 or later").abi_version(), (1, 46));
     }
 
     #[test]
@@ -662,7 +682,7 @@ mod tests {
     #[test]
     fn a_viewer_prints_its_name_path_and_version() {
         let text = format!("{:?}", fake::library());
-        assert_eq!(text, r#"Library { name: "fake 1.0", path: "fake", abi_version: (1, 41) }"#);
+        assert_eq!(text, r#"Library { name: "fake 1.0", path: "fake", abi_version: (1, 45) }"#);
     }
 
     #[test]

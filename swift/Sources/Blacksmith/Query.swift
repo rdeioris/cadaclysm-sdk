@@ -1210,6 +1210,20 @@ extension Solid {
         try filletShaped(try edges.ids(on: self, .edges, "fillet_shaped"), radius, shape: shape, rho: rho, tolerance: tolerance)
     }
 
+    public func filletSetback(_ edges: Query, _ radius: Double, _ setback: Double, tolerance: Double? = 1e-6) throws -> Solid {
+        try filletSetback(try edges.ids(on: self, .edges, "fillet_setback"), radius, setback, tolerance: tolerance)
+    }
+
+    public func filletPartial(_ edges: Query, _ radius: Double, _ startOffset: Double, _ endOffset: Double,
+                              tolerance: Double? = 1e-6) throws -> Solid {
+        try filletPartial(try edges.ids(on: self, .edges, "fillet_partial"), radius, startOffset, endOffset, tolerance: tolerance)
+    }
+
+    public func filletRunOut(_ edges: Query, _ radius: Double, _ startOffset: Double, _ endOffset: Double, _ runOut: Double,
+                              tolerance: Double? = 1e-6) throws -> Solid {
+        try filletRunOut(try edges.ids(on: self, .edges, "fillet_run_out"), radius, startOffset, endOffset, runOut, tolerance: tolerance)
+    }
+
     /// `filletAsymmetric` with the edges a query or ids, and the face a query (which must pick one).
     public func filletAsymmetric(_ edges: some QueryIds, _ face: Query, _ distance: Double, _ distanceOther: Double,
                                  tolerance: Double? = 1e-6) throws -> Solid {
@@ -1222,8 +1236,35 @@ extension Solid {
         try filletAsymmetric(try edges.ids(on: self, .edges, "fillet_asymmetric"), face, distance, distanceOther, tolerance: tolerance)
     }
 
+    public func filletElliptical(_ edges: some QueryIds, _ face: Query, _ distance: Double, _ distanceOther: Double,
+                                 tolerance: Double? = 1e-6) throws -> Solid {
+        try filletElliptical(try edges.ids(on: self, .edges, "fillet_elliptical"), try face.one(on: self, .faces, "fillet_elliptical"),
+                             distance, distanceOther, tolerance: tolerance)
+    }
+
+    public func filletElliptical(_ edges: Query, _ face: Int, _ distance: Double, _ distanceOther: Double,
+                                 tolerance: Double? = 1e-6) throws -> Solid {
+        try filletElliptical(try edges.ids(on: self, .edges, "fillet_elliptical"), face, distance, distanceOther, tolerance: tolerance)
+    }
+
+    public func filletLawExpr(_ edges: Query, _ expression: String, tolerance: Double? = 1e-6) throws -> Solid {
+        try filletLawExpr(try edges.ids(on: self, .edges, "fillet_law_expr"), expression, tolerance: tolerance)
+    }
+
     public func chamfer(_ edges: Query, _ distance: Double, tolerance: Double? = 1e-6) throws -> Solid {
         try chamfer(try edges.ids(on: self, .edges, "chamfer"), distance, tolerance: tolerance)
+    }
+
+    public func chamferVarying(_ edges: Query, _ distanceStart: Double, _ distanceEnd: Double, tolerance: Double? = 1e-6) throws -> Solid {
+        try chamferVarying(try edges.ids(on: self, .edges, "chamfer_varying"), distanceStart, distanceEnd, tolerance: tolerance)
+    }
+
+    public func chamferLaw(_ edges: Query, _ law: [(Double, Double)], tolerance: Double? = 1e-6) throws -> Solid {
+        try chamferLaw(try edges.ids(on: self, .edges, "chamfer_law"), law, tolerance: tolerance)
+    }
+
+    public func chamferOffset(_ edges: Query, _ offset: Double, tolerance: Double? = 1e-6) throws -> Solid {
+        try chamferOffset(try edges.ids(on: self, .edges, "chamfer_offset"), offset, tolerance: tolerance)
     }
 
     public func edgesColoured(_ colour: SIMD3<Double>, edges: Query) throws -> Solid {

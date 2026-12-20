@@ -63,6 +63,26 @@ func test_the_library_loads():
 	eq(CadaclysmBlacksmith.rgb("#ff0000"), Color(1, 0, 0))
 	refuses(func(): return CadaclysmBlacksmith.rgb("#ff00"), "a colour is")
 
+func thread_model() -> Array:
+	var joined := CadaclysmSolid.cuboid(10, 10, 10).join(CadaclysmSolid.sphere(6).translate(5, 5, 10), 0.05)
+	var cut := joined.cut(CadaclysmSolid.cylinder(2, 30).translate(5, 5, -5), 0.05)
+	return [cut.checksum(), cut.mass(0.0)["volume"]]
+
+func test_the_thread_count_is_set_read_back_and_changes_no_answer():
+	ok(CadaclysmBlacksmith.set_thread_count(1))
+	eq(CadaclysmBlacksmith.thread_count(), 1)
+	var one := thread_model()
+	ok(CadaclysmBlacksmith.set_thread_count(3))
+	eq(CadaclysmBlacksmith.thread_count(), 3)
+	ok(CadaclysmBlacksmith.set_thread_count(0))
+	ok(CadaclysmBlacksmith.thread_count() >= 1, "every core")
+	var every := thread_model()
+	eq(every[0], one[0], "checksum on 1 thread vs every core")
+	eq(every[1], one[1], "volume on 1 thread vs every core")
+	refuses(func(): return CadaclysmBlacksmith.set_thread_count(-1), "set_thread_count: ")
+	eq(CadaclysmBlacksmith.set_thread_count(-1), false)
+	CadaclysmBlacksmith.set_thread_count(0)
+
 func test_tolerances_unset_is_the_effective_one_and_the_defaults_stay():
 	# hole2.3dm, a root sample (scripts/link-samples.py), declares an absolute 0.01 and one degree.
 	var hole2 := root().path_join("hole2.3dm") if root() != "" else ""
@@ -2437,6 +2457,41 @@ func test_to_scene_hands_a_solid_to_the_reader():
 		ok(again.node_count >= 1)
 		again.close()
 
+# A named, coloured plate written to STEP and read back: from_node carries the node's
+# name and colour, placed or not, and an assembly placement defaults to the name.
+func test_from_node_keeps_the_nodes_name_and_colour():
+	var plate := CadaclysmSolid.cuboid(40, 20, 6).named("bracket").coloured([0.75, 0.125, 0.25])
+	var file := tmp("bracket.stp")
+	ok(plate.step(file))
+	var scene := CadaclysmScene.open_with(file, {"convention": "native"})
+	var node: CadaclysmNode = null
+	for p in scene.placements:
+		var g: CadaclysmNode = p.geometry
+		var b := g.brep
+		if b != null:
+			b.release()
+			if node == null:
+				node = g
+	ok(node != null, "a placement with a brep")
+	eq(node.name, "bracket", "the node's name")
+	var colour: Variant = node.colour
+	ok(colour != null, "the node has a colour")
+	var part: CadaclysmSolid = null
+	for placed in [true, false]:
+		var solid := CadaclysmSolid.from_node(node, placed)
+		eq(solid.name, "bracket", "the solid's name, placed %s" % placed)
+		var got: Variant = solid.colour
+		ok(got != null, "the solid has a colour, placed %s" % placed)
+		if got != null and colour != null:
+			ok(absf(got.r - colour.r) <= 1e-6 and absf(got.g - colour.g) <= 1e-6 and absf(got.b - colour.b) <= 1e-6,
+				"the solid is coloured %s, the node %s" % [got, colour])
+		part = solid
+	scene.close()
+	# An assembly of it names the product after the file's part, not "part".
+	var rig := CadaclysmAssembly.create("rig")
+	eq(rig.place(part, XY), "bracket", "the placement's name")
+	DirAccess.remove_absolute(file)
+
 func test_a_read_body_is_a_solid_sharing_the_reader_brep():
 	var plate := CadaclysmSolid.extrude(plate_outline(), XY, 6)
 	var file := tmp("plate.stp")
@@ -3927,6 +3982,45 @@ func test_nurbs_curve_recognize_and_reduce_degree():
 		ok(q.fit_error != null and q.fit_error < 1e-9, "fit_error %s" % [q.fit_error])
 	refused(func(): return cubic.reduce_degree(3, 1e-9), "nurbs_curve_reduce_degree: ")
 
+# Python's test_nurbs_surface_reduce_degree_and_curve_end_condition.
+func test_nurbs_surface_reduce_degree_and_curve_end_condition():
+	var net := [[0, 0, 0], [0, 1, 0], [1, 0, 1], [1, 1, 1], [2, 0, 0], [2, 1, 0]]
+	var s := CadaclysmNurbsSurface.create(net, Vector2i(3, 2), 2, 1)
+	var e := s.elevate("u")
+	var r := e.reduce_degree("u", 2, 1e-9)
+	if ok(r != null, "reduce_degree: " + Cadaclysm.last_error()):
+		eq([r.degree_u(), r.degree_v()], [2, 1])
+		ok(r.fit_error != null and r.fit_error < 1e-9, "fit_error %s" % [r.fit_error])
+		ok(all_near(r.raw_point_at(0.3, 0.6), s.raw_point_at(0.3, 0.6), 1e-9), str(r.raw_point_at(0.3, 0.6)))
+	var flat := s.reduce_degree("u", 1, 0.05)
+	if ok(flat != null, "reduce_degree: " + Cadaclysm.last_error()):
+		var n: Vector2i = flat.counts()
+		ok(flat.degree_u() == 1 and n.x > 2 and n.y == 2, "degree %d counts %s" % [flat.degree_u(), n])
+		ok(flat.fit_error != null and flat.fit_error <= 0.05, "fit_error %s" % [flat.fit_error])
+	refused(func(): return e.reduce_degree("u", 3, 1e-9), "nurbs_surface_reduce_degree: ")
+	var rational := CadaclysmNurbsSurface.create(net, Vector2i(3, 2), 2, 1, PackedFloat64Array([1, 1, 2, 2, 1, 1]))
+	var m := refuses(func(): return rational.reduce_degree("u", 1, 0.1), "nurbs_surface_reduce_degree: ")
+	ok(m.begins_with("nurbs_surface_reduce_degree: ") and m.contains("rational"), m)
+	var cubic := CadaclysmNurbsCurve.create([[0, 0, 0], [1, 1, 0], [2, 1, 0], [3, 0, 0]], 3)
+	var lo: float = cubic.domain[0]
+	var hi: float = cubic.domain[1]
+	var p := cubic.set_end_condition(true, [0, -1, 0])
+	if ok(p != null, "set_end_condition: " + Cadaclysm.last_error()):
+		eq(p.control_points.size(), 12)
+		ok(all_near(p.point(lo), [0, -1, 0], 1e-12), str(p.point(lo)))
+		eq(p.control_points.slice(3), cubic.control_points.slice(3))
+	var c := cubic.set_end_condition(false, Vector3(3, 0, 1), PackedFloat64Array([0, 0, 1]), PackedFloat64Array([0, 1, 0]))
+	if ok(c != null, "set_end_condition: " + Cadaclysm.last_error()):
+		eq(c.control_points.size(), 18)
+		ok(all_near(c.point(hi), [3, 0, 1], 1e-12), str(c.point(hi)))
+		ok(all_near(c.point(lo), [0, 0, 0], 1e-12), str(c.point(lo)))
+		near(c.curvature(hi).kappa, 1, 1e-9)
+	var segment := CadaclysmNurbsCurve.create([[0, 0, 0], [1, 0, 0]], 1)
+	refused(func(): return segment.set_end_condition(true, [0, 0, 0], PackedFloat64Array([1, 0, 0]), PackedFloat64Array([0, 1, 0])),
+		"nurbs_curve_set_end_condition: ")
+	refused_as(func(): return cubic.set_end_condition(true, [0, 0, 0], PackedFloat64Array(), PackedFloat64Array([0, 1, 0])),
+		"nurbs_curve_set_end_condition: a curvature needs a tangent")
+
 # Python's test_points_projected_onto_solids_and_meshes.
 func test_points_projected_onto_solids_and_meshes():
 	var cube := CadaclysmSolid.cuboid(2, 2, 2)
@@ -4396,6 +4490,68 @@ func test_the_four_verbs_by_hand_give_two_programs_with_the_specs_own_numbers():
 	var no_peck_ops := no_peck_job.operations()
 	ok(no_peck_ops[0].params.has("peck") and no_peck_ops[0].params["peck"] == null, "no peck")
 
+# A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+# 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+func test_a_chamfer_runs_the_vbit_at_its_hand_worked_depth_and_offset():
+	var vbit := CadaclysmTool.vbit(4, 6, PI / 2, 10, 500, 100, 18000)
+	var rim := CadaclysmProfile.circle(8)
+	var job := CadaclysmJob.create(CadaclysmStock.box_([-15, -10, 0], [15, 10, 10]), 30)
+	ok(job.chamfer(vbit, rim, 10, 1, 0.5, "inside", 2), "chamfer: " + Cadaclysm.last_error())
+	var ops := job.operations()
+	eq(ops.size(), 1)
+	eq(ops[0].kind, "chamfer")
+	ok(absf(float(ops[0].params.get("bottom")) - 8.5) < 1e-12, "bottom %s" % ops[0].params.get("bottom"))
+	var text: String = job.gcode()[0].text
+	ok(text.contains("\nX7.5 Y0\n") and text.contains("Z8.5"), text)
+	eq(refuses(func(): return job.chamfer(CadaclysmTool.flat(1, 6, 20, 800, 200, 12000), rim, 10, 1)), "chamfer: a chamfer needs a V-bit")
+	eq(refuses(func(): return job.chamfer(vbit, rim, 10, 1, 0, "on")), "side must be 'outside' or 'inside'")
+	eq(job.operations().size(), 1)
+
+# Speeds and feeds by rpm = Vc 1000 / (PI D) and F = rpm fz z, capped; a pocket in
+# aluminium and two drilled holes timed per operation, the drill's time by its
+# hand-counted moves.
+func test_a_cutting_table_feeds_tools_and_a_job_is_timed_per_operation():
+	var near := func(got: float, want: float) -> bool: return absf(got - want) <= 1e-6 * maxf(1.0, absf(want))
+	var table := CadaclysmCuttingTable.create()
+	ok(near.call(table.rpm("aluminium", "carbide", 6), 300 * 1000 / (PI * 6)), "rpm %s" % table.rpm("aluminium", "carbide", 6))
+	ok(near.call(table.feed("aluminium", "carbide", 6, 2, 12000), 1200), "feed")
+	ok(near.call(table.feed("aluminium", "carbide", 6, 2, 12000, 900), 900), "feed capped")
+	refuses(func(): return table.rpm("aluminium", "cobalt", 6), 'tool material must be "hss" or "carbide"')
+	refuses(func(): return table.rpm("unobtainium", "hss", 6), "no cutting data for unobtainium")
+	refuses(func(): return CadaclysmCuttingTable.create(false).rpm("aluminium", "hss", 6))
+	ok(is_nan(table.rpm("aluminium", "cobalt", 6)), "a refused rpm is NAN")
+	ok(table.set("aluminium", "hss", 90, 0.04), "set: " + Cadaclysm.last_error())
+	var rpm := 90 * 1000 / (PI * 5)
+	ok(near.call(table.rpm("aluminium", "hss", 5), rpm), "set rpm")
+
+	var end_mill := table.tool(CadaclysmTool.flat(1, 6, 20, 1, 1, 1), "aluminium", "carbide", 2, 12000)
+	var drill := table.tool(CadaclysmTool.drill(2, 5, 30, 1, 1), "aluminium", "hss", 2)
+	ok(end_mill != null and drill != null, "tools: " + Cadaclysm.last_error())
+	var job := CadaclysmJob.create(CadaclysmStock.box_([-20, -15, 0], [20, 15, 20]), 30)
+	ok(job.pocket(end_mill, CadaclysmProfile.rect(20, 10), 20, 15, 2.4, 2), "pocket: " + Cadaclysm.last_error())
+	ok(job.drill(drill, [[-15, -10], [15, -10]], 20, 8), "drill: " + Cadaclysm.last_error())
+	var t := job.machining_time(3000, NAN, NAN, 30)
+	ok(t != null, "machining_time: " + Cadaclysm.last_error())
+	var ops := t.operations
+	eq(ops.size(), 2)
+	eq([ops[0].kind, ops[0].tool, ops[1].kind, ops[1].tool], ["pocket", 1, "drill", 2])
+	eq(t.tool_changes, 1)
+	var pocket: CadaclysmOperationTime = ops[0]
+	var hole: CadaclysmOperationTime = ops[1]
+	ok(near.call(pocket.figure("rpm"), 12000) and near.call(pocket.figures["feed"], 1200), str(pocket.figures))
+	var feed := rpm * 0.04 * 2
+	ok(near.call(hole.figure("feed"), feed), "drill feed %s" % hole.figure("feed"))
+	ok(near.call(hole.figure("cutting_length"), 26) and near.call(hole.figure("rapid_length"), 74), str(hole.figures))
+	ok(near.call(hole.figure("seconds"), 26 / feed * 60 + 74.0 / 3000 * 60 + 30 + 2), "drill seconds %s" % hole.figure("seconds"))
+	ok(near.call(t.total, pocket.figure("seconds") + hole.figure("seconds")), "total %s" % t.total)
+	eq(hole.figures.keys(), ["diameter", "rpm", "feed", "plunge", "cutting_length", "rapid_length",
+		"cutting_seconds", "rapid_seconds", "change_seconds", "seconds"])
+	var lines := str(t).strip_edges(false, true).split("\n")
+	ok(lines[lines.size() - 1].ends_with("(1 tool change)") and t.sheet.contains("pocket"), t.sheet)
+	var slower := job.machining_time(3000, NAN, NAN, 30, 500)
+	ok(slower != null and slower.total > t.total, "acceleration")
+	refuses(func(): return job.machining_time(0), "rapid rate must be positive")
+
 # A negative tool number is clamped to 0, as every other wrapper does, and refused in the
 # library's own words: the ones it gives 0 (not "flat: number: -1 is not an index" from here).
 func test_a_negative_tool_number_is_refused_in_the_librarys_words():
@@ -4465,7 +4621,10 @@ func test_the_oriented_box_defaults_and_refusals():
 	eq(negative.raw_half, explicit.raw_half)
 	eq(cyl.oriented_box().raw_half, explicit.raw_half, "the default argument")
 	for h in explicit.raw_half:
-		near(h, 1.0 + 3.125e-5 * sqrt(12.0), 1e-12, "half")
+		near(h, 1.0 + 1e-9 * sqrt(12.0), 1e-12, "the exact half, grown by a billionth of the diagonal")
+	for accuracy in [1e-4, 1e-7]:
+		for h in cyl.oriented_box(accuracy).raw_half:
+			near(h, 1.0 + 1e-9 * sqrt(12.0), 1e-12, "no accuracy loosens or tightens the extents")
 	var nan := refuses(func(): return cyl.oriented_box(NAN), "oriented_box: ")
 	ok(nan.contains("is not an accuracy"), nan)
 	refuses(func(): return CadaclysmSolid.cuboid(1, 2, 3).face_sheet(0).oriented_box(), "oriented_box: ")
@@ -7140,7 +7299,7 @@ func test_tweens_blend_from_one_curve_to_another():
 	eq(plain.size(), 3)
 	ends_blended(a, b, plain, 1e-12)
 	ok(pdist(plain[1].control_points.slice(3, 6), [3.5, 3, 2.5]) < 1e-12, str(plain[1].control_points))
-	var matching := a.tween(b, 2)
+	var matching := a.tween(b, 2, "matching")
 	eq(matching.size(), 2)
 	ends_blended(a, b, matching, 1e-12)
 	var sampled := a.tween(b, 4, "sampling", 20)
@@ -7155,10 +7314,21 @@ func test_tweens_blend_from_one_curve_to_another():
 	var q := CadaclysmNurbsCurve.create([[0, 1, 5], [5, 4, 5], [10, 1, 5]], 2)
 	var message := refuses_as(func(): return a.tween(q, 2, "plain"), "nurbs_curve_tween: ")
 	ok(message.contains("compatible"), message)
-	var mixed := a.tween(q, 2)
+	var mixed := a.tween(q, 2, "matching")
 	eq(mixed[0].degree, 3)
 	ends_blended(a, q, mixed, 1e-12)
 	refuses_as(func(): return a.tween(b, 0), "nurbs_curve_tween: ")
+	# The default is rigid at 64 samples: an open pair of two degrees tweens, each starting
+	# where the starts blend.
+	var open := a.tween(q, 3)
+	eq(open.size(), 3)
+	var a0 := a.point(a.domain[0])
+	var q0 := q.point(q.domain[0])
+	for i in open.size():
+		var f := (i + 1) / 4.0
+		var t: CadaclysmNurbsCurve = open[i]
+		var want := [a0[0] + f * (q0[0] - a0[0]), a0[1] + f * (q0[1] - a0[1]), a0[2] + f * (q0[2] - a0[2])]
+		ok(pdist(t.point(t.domain[0]), want) < 1e-9, "default tween %d" % i)
 
 func test_tween_samples_and_method_are_checked():
 	var a := CadaclysmNurbsCurve.create([[0, 0, 0], [3, 2, 0], [6, -1, 0], [10, 0, 0]], 3)
@@ -7167,6 +7337,8 @@ func test_tween_samples_and_method_are_checked():
 	refuses_as(func(): return a.tween(b, 2, "matching", 10), "nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not matching")
 	refuses_as(func(): return a.tween(b, 2, "loft"), "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'")
 	refuses_as(func(): return a.tween(b, 2, "sampling", 1), "nurbs_curve_tween: sampling needs at least")
+	refuses_as(func(): return a.tween(b, 2, "rigid", 2), "nurbs_curve_tween: rigid needs at least 3 samples")
+	eq(a.tween(b, 2, "rigid").size(), 2)
 	refuses_as(func(): return a.tween(b, -1), "nurbs_curve_tween: count")
 	refuses_as(func(): return a.tween(b, 2, "sampling", -4), "nurbs_curve_tween: samples")
 
@@ -7185,6 +7357,21 @@ func test_tweens_of_two_circles_are_closed_circles():
 			for k in 24:
 				var p := t.point(lo + (hi - lo) * k / 24.0)
 				ok(absf(hypot(p) - (2 + 2 * f)) < row[2] and absf(p[2] - 6 * f) < row[2], "%s %d %d: %s" % [row[0], i, k, p])
+	# On a closed pair the default is rigid's at 64 samples, not matching's.
+	var by_default := small.tween(big, 3)
+	var rigid := small.tween(big, 3, "rigid", 64)
+	var exact := small.tween(big, 3, "matching")
+	for i in by_default.size():
+		var t: CadaclysmNurbsCurve = by_default[i]
+		var r: CadaclysmNurbsCurve = rigid[i]
+		var m: CadaclysmNurbsCurve = exact[i]
+		ok(t.is_closed, "default ring %d is closed" % i)
+		ok(t.control_points.size() != m.control_points.size(), "default ring %d is not matching's" % i)
+		var lo: float = t.domain[0]
+		var hi: float = t.domain[1]
+		for k in 24:
+			var u := lo + (hi - lo) * k / 24.0
+			ok(pdist(t.point(u), r.point(u)) < 1e-12, "default ring %d is rigid's at %d" % [i, k])
 
 func test_a_curve_from_an_edge_a_plane_and_a_sphere():
 	var cyl := CadaclysmSolid.cylinder(2.5, 4)
@@ -7551,6 +7738,38 @@ func test_surface_edits_keep_paint_and_name_their_refusals():
 	eq(se_patch(0, 1).tween(se_patch(5, 6), 0).size(), 0)
 	ok(Cadaclysm.last_error().begins_with("nurbs_surface_tween: "), Cadaclysm.last_error())
 
+# The pinned case every wrapper repeats: `a` flat at z = 0, `b` a twisted net above it (z 4, 5,
+# 6, 8 at its corners), `b_raw` that net with u and v swapped.
+func surface_corner(s: CadaclysmNurbsSurface) -> PackedFloat64Array:
+	var d := s.domain()
+	return s.raw_point_at(d[1], d[2])
+
+func test_surface_tween_with_lines_up_and_samples():
+	var a := se_patch(0, 1)
+	var b := CadaclysmNurbsSurface.create([[0, 0, 4], [0, 1, 5], [1, 0, 6], [1, 1, 8]], Vector2i(2, 2), 1, 1)
+	var b_raw := CadaclysmNurbsSurface.create([[0, 0, 4], [1, 0, 6], [0, 1, 5], [1, 1, 8]], Vector2i(2, 2), 1, 1)
+	var lined := b_raw.lined_up_with(a)
+	if not ok(not lined.is_empty(), Cadaclysm.last_error()):
+		return
+	eq(lined["orientation"], 4)
+	ok(pdist(surface_corner(lined["surface"]), [1, 0, 6]) < 1e-9, "lined_up_with: corner")
+	eq(b.lined_up_with(a)["orientation"], 0)
+	for row in [["plain", 0], ["matching", 0], ["sampling", 4], ["arc_length", 4]]:
+		var aligned := a.tween(b_raw, 3, row[0], row[1], true)
+		if not ok(aligned.size() == 3, "%s: %s" % [row[0], Cadaclysm.last_error()]):
+			continue
+		ok(pdist(surface_corner(aligned[1]), [1, 0, 3]) < 1e-9, "%s aligned" % row[0])
+		var given := a.tween(b_raw, 3, row[0], row[1])
+		if not ok(given.size() == 3, "%s: %s" % [row[0], Cadaclysm.last_error()]):
+			continue
+		ok(pdist(surface_corner(given[1]), [0.5, 0.5, 2.5]) < 1e-9, "%s as given" % row[0])
+	var few := refuses_as(func(): return a.tween(b, 1, "sampling", 2), "nurbs_surface_tween_with: ")
+	ok(few.contains("at least 3 samples"), few)
+	refuses_as(func(): return a.tween(b, 0, "matching", 0, true), "nurbs_surface_tween_with: ")
+	refuses_as(func(): return a.tween(b, 1, "rigid"), "nurbs_surface_tween_with: method must be one of plain, matching, sampling, arc_length, not 'rigid'")
+	refuses_as(func(): return a.tween(b, 1, "sampling"), "nurbs_surface_tween_with: sampling needs samples")
+	refuses_as(func(): return a.tween(b, 1, "matching", 4), "nurbs_surface_tween_with: samples is read only by sampling and arc_length, not matching")
+
 # Face divide, small solids and reshape: a cylinder's wall cut into pieces, a crumb beside a box
 # removed or kept, a box's top removed and put back from another box; every refusal names its call.
 func test_faces_divide_small_solids_heal_and_bodies_reshape():
@@ -7667,6 +7886,17 @@ func test_face_edits_on_a_drilled_block():
 	ok(not body.delete_faces(hole, "open").mass()["closed"], "open leaves a sheet")
 	var slid := body.move_faces(hole, CadaclysmTransform.translation([7, -3, 0]))
 	near(slid.mass()["volume"], want, 1e-9 * want)
+	var scaled := 4000 - 90 * PI
+	near(body.scale_faces(hole, CadaclysmTransform.scale([-4, 5, 0], 1.5)).mass()["volume"], scaled, 1e-9 * scaled)
+	var slab := CadaclysmSolid.cuboid(20, 20, 10)
+	var lid := -1
+	for f in 6:
+		if slab.face_inner_point(f).point[2] > 5 - 1e-9:
+			lid = f
+	ok(slab.face_poles(lid, [2, 2, 1, 1]).counts() == Vector2i(3, 3), "a biquadratic net on the top")
+	var dome := 4000 + 400 * 6.0 / 9.0
+	near(slab.move_face_poles(lid, [1, 1], [0, 0, 6], [], [2, 2, 1, 1]).mass()["volume"], dome, 1e-9 * dome)
+	ok(slab.move_face_poles(lid, [0, 1], [0, 0, 6], [], [2, 2, 1, 1]) == null, "an edge pole is held")
 	var wide := 4000 - 90 * PI
 	near(body.resize_faces(hole, 3).mass()["volume"], wide, 1e-9 * wide)
 	var grown := 4000 - 22.5 * PI
@@ -7684,6 +7914,50 @@ func test_face_edits_on_a_drilled_block():
 	refused(func(): return block.delete_faces(PackedInt64Array([1])), "delete_faces: ")
 	refused(func(): return block.delete_faces(PackedInt64Array([1]), "fill"), "delete_faces: mode must be")
 	refused(func(): return body.detect_features(PackedStringArray(["slot"])), "detect_features: kind must be")
+
+# Relate faces and dimensions that drive faces on the block with box bosses A (x 0..4, y -6..0,
+# z 5..8) and B (x 0..6, y 3..7, z 5..10): Python's test_faces_related and
+# test_dimensions_drive_faces, their figures exactly.
+func two_bosses_face(part: CadaclysmSolid, test: Callable) -> int:
+	var found := []
+	for f in part.face_count:
+		if part.face_kind(f) == "plane" and test.call(part.face_inner_point(f).point):
+			found.append(f)
+	eq(found.size(), 1, "one face %s" % [found])
+	return found[0] if found.size() > 0 else -1
+
+func test_faces_related_and_dimensions_drive_faces():
+	var part := CadaclysmSolid.cuboid(20, 20, 10).join(CadaclysmSolid.cuboid(4, 6, 3).translate(2, -3, 6.5)).join(CadaclysmSolid.cuboid(6, 4, 5).translate(3, 5, 7.5))
+	var v0 := 4000.0 + 72 + 120
+	near(part.mass()["volume"], v0, 1e-9 * v0)
+	var a_right := two_bosses_face(part, func(p): return absf(p[0] - 4) < 1e-6 and p[1] < 0)
+	var b_right := two_bosses_face(part, func(p): return absf(p[0] - 6) < 1e-6 and p[1] > 0)
+	var a_left := two_bosses_face(part, func(p): return absf(p[0]) < 1e-6 and p[1] < 0 and p[2] > 5)
+	var a_top := two_bosses_face(part, func(p): return absf(p[2] - 8) < 1e-6)
+	var b_top := two_bosses_face(part, func(p): return absf(p[2] - 10) < 1e-6)
+	var top := two_bosses_face(part, func(p): return absf(p[2] - 5) < 1e-6)
+	var vol := func(s: CadaclysmSolid) -> float: return s.mass()["volume"] if s != null else NAN
+	near(vol.call(part.relate_faces(PackedInt64Array([a_right]), b_right, "coplanar")), v0 + 36, 1e-9 * v0)
+	near(vol.call(part.relate_faces(PackedInt64Array([a_top]), b_top, "coplanar")), v0 + 48, 1e-9 * v0)
+	near(vol.call(part.relate_faces(PackedInt64Array([a_top]), top, "parallel", 7)), v0 + 96, 1e-9 * v0)
+	var mid := PackedFloat64Array([5.5, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0])
+	near(vol.call(part.relate_faces(PackedInt64Array([a_right]), b_right, "symmetric", NAN, mid)), v0 + 18, 1e-9 * v0)
+	refused(func(): return part.relate_faces(PackedInt64Array([a_top]), b_top, "coplanar", 1), "relate_faces: only parallel takes a distance")
+	refused(func(): return part.relate_faces(PackedInt64Array([a_top]), b_top, "flush"), "relate_faces: ")
+
+	near(part.face_dimension("linear", a_top, top), 3, 1e-12 * 3)
+	near(part.face_dimension("angular", a_top, a_right), PI / 2, 1e-12 * PI)
+	refused(func(): return part.face_dimension("radial", a_top), "face_dimension: ")
+
+	var taller := part.drive_dimension("linear", PackedInt64Array([a_top]), PackedInt64Array([top]), 7)
+	near(vol.call(taller), v0 + 96, 1e-9 * v0)
+	if taller != null:
+		near(taller.face_dimension("linear", a_top, top), 7, 1e-12 * 7)
+	near(vol.call(part.drive_dimension("linear", PackedInt64Array([a_right]), PackedInt64Array([a_left]), 6, "both")), v0 + 36, 1e-9 * v0)
+	var turned := v0 - 48 * tan(0.2)
+	near(vol.call(part.drive_dimension("angular", PackedInt64Array([a_top]), PackedInt64Array([a_right]), PI / 2 + 0.2)), turned, 1e-9 * turned)
+	var message := refuses(func(): return part.drive_dimension("linear", PackedInt64Array([a_top]), PackedInt64Array([a_right]), 2), "not parallel")
+	ok(message.begins_with("drive_dimension: "), message)
 # Dome, fill pattern, hole series, half-space, point cloud and edge deviations: Python's
 # test_dome_fill_series_half_space_cloud_and_edge_rows, its figures exactly.
 func dfs_top(s: CadaclysmSolid) -> int:
@@ -7985,6 +8259,74 @@ func test_contact_settle():
 
 	refused(func(): return CadaclysmBlacksmith.contact_settle(d, [5, 0], PI, f, [0, 0], PI, 0), "contact_settle: ")
 
+func test_curves_split_extend_and_trim_against_objects():
+	# Split: the pieces join back exactly and sum to the length.
+	var c := CadaclysmNurbsCurve.create([[0, 0, 0], [1, 2, 0.5], [3, -1, 1], [4, 1, 0], [6, 0.5, -1]], 3)
+	var pieces := c.split(PackedFloat64Array([0.6, 0.15, 0.4]))
+	eq(pieces.size(), 4)
+	eq(pieces[1].domain, PackedFloat64Array([0.15, 0.4]))
+	var total := 0.0
+	for piece in pieces:
+		total += piece.length().length
+	near(total, c.length().length, 1e-9)
+	refuses_as(func(): return c.split(PackedFloat64Array([2.0])), "nurbs_curve_split: parameter 2")
+	# A quarter of the circle of radius 5: a line on from (0, 5) along (-1, 0), the circle on
+	# itself (G2), and an arc of radius 2 at the start about (3, 0) to (1, 0) after a half turn.
+	var arc := quarter_circle(5)
+	var line := arc.extend_kind("line", 3)
+	ok(pdist(line.point(line.domain[1]), [-3, 5, 0]) < 1e-9, str(line.point(line.domain[1])))
+	ok(line.joint.level >= 1, str(line.joint))
+	var more := arc.extend_kind("arc", 5 * PI / 2)
+	ok(pdist(more.point(more.domain[1]), [-5, 0, 0]) < 1e-9, str(more.point(more.domain[1])))
+	eq(more.joint.level, 2)
+	var start := arc.extend_kind("arc", 2 * PI, true, 2)
+	ok(pdist(start.point(start.domain[0]), [1, 0, 0]) < 1e-9, str(start.point(start.domain[0])))
+	near(arc.extend_kind("line", NAN, false, NAN, 1.5).domain[1], 1.5, 1e-12)
+	eq(arc.joint, null)
+	var straight := CadaclysmNurbsCurve.create([[0, 0, 0], [1, 0, 0]], 1)
+	ok(refuses_as(func(): return straight.extend_kind("arc", 1, false, 1), "nurbs_curve_extended_kind: ").contains("the end is straight"))
+	refuses_as(func(): return arc.extend_kind("spline", 1), "nurbs_curve_extended_kind: kind 'spline'")
+	# Extended to the nearest of a box and a sphere: the sphere at x = -7.
+	var ray := CadaclysmNurbsCurve.create([[-20, 0, 0], [-15, 0, 0]], 1)
+	var cube := CadaclysmSolid.cuboid(10, 10, 10)
+	var ball := CadaclysmSolid.sphere(7)
+	var hit := ray.extend_to([], [], [cube, ball], 50, "line", NAN, false, 1e-7)
+	ok(pdist(hit.point(hit.domain[1]), [-7, 0, 0]) < 1e-6, str(hit.point(hit.domain[1])))
+	eq(hit.reached.kind, "solid")
+	eq(hit.reached.index, 1)
+	near(hit.reached.length, 8, 1e-6)
+	var sheet := CadaclysmNurbsSurface.create([[-12, -5, -5], [-12, -5, 5], [-12, 5, -5], [-12, 5, 5]], Vector2i(2, 2), 1, 1)
+	hit = ray.extend_to([], [sheet], [[ball, 0]], 50)
+	eq(hit.reached.kind, "surface")
+	ok(pdist(hit.point(hit.domain[1]), [-12, 0, 0]) < 1e-6, str(hit.point(hit.domain[1])))
+	ok(refuses_as(func(): return ray.extend_to([], [], [ball], 5), "nurbs_curve_extended_to: ").contains("none of solid 0 is met within 5 of the end"))
+	# Trimmed by the sphere: three pieces summing to 40; the one inside picked; the rest.
+	var through := CadaclysmNurbsCurve.create([[-20, 0, 0], [20, 0, 0]], 1)
+	var parts := through.trim_by([], [], [ball], [], true, 1e-7)
+	eq(parts.size(), 3)
+	total = 0.0
+	for part in parts:
+		total += part.length().length
+	near(total, 40, 1e-9)
+	var inside := through.trim_by([], [], [ball], [[0, 3, 0]])
+	eq(inside.size(), 1)
+	near(inside[0].length().length, 14, 1e-6)
+	eq(through.trim_by([], [], [ball], [1], false).size(), 2)
+	# A helix stretch on a cylinder's wall carried on along it stays at the radius.
+	var can := CadaclysmSolid.cylinder(3, 10)
+	var wall: int = count_faces(can, "cylinder")[0]
+	var helix := CadaclysmNurbsCurve.create([[0, 2, 0], [1, 4, 0]], 1).push_up(can, wall, 1e-8)
+	var on := helix.extend_on_face(can, wall, 5, "line", NAN, false, 1e-6)
+	var lo: float = on.domain[0]
+	var hi: float = on.domain[1]
+	for i in 51:
+		near(hypot(on.point(lo + (hi - lo) * i / 50.0)), 3, 1e-5)
+	near(on.length().length - helix.length().length, 5, 1e-4)
+	ok(on.fit_error < 1e-5, str(on.fit_error))
+	ok(on.joint != null)
+	var off := CadaclysmNurbsCurve.create([[5, 0, 1], [5, 0, 3]], 1)
+	ok(refuses_as(func(): return off.extend_on_face(can, wall, 1), "nurbs_curve_extended_on_face: ").contains("not on the surface"))
+
 func test_nurbs_curve_refusals_name_the_call():
 	var q := quarter_circle()
 	var cube := CadaclysmSolid.cuboid(1, 1, 1)
@@ -8124,7 +8466,7 @@ func test_curves_outlive_what_they_came_from():
 	near(rim.length().length, 4 * PI, 1e-9)
 	var a := CadaclysmNurbsCurve.create([[0, 0, 0], [3, 2, 0], [6, -1, 0], [10, 0, 0]], 3)
 	var b := CadaclysmNurbsCurve.create([[0, 1, 5], [4, 4, 5], [7, -3, 6], [10, 1, 5]], 3)
-	var tweens := a.tween(b, 2)
+	var tweens := a.tween(b, 2, "matching")
 	a = null
 	b = null
 	eq(tweens.size(), 2)
@@ -9301,6 +9643,47 @@ func test_fillet_chord_and_fillet_asymmetric_round_a_box_edge():
 	ok(absf(conic - round_) <= 1e-6 * round_, "fillet_shaped's conic volume %s against %s" % [conic, round_])
 	var past := refuses_as(func(): return box.fillet_shaped([edge], 4.0, "conic", 1.5), "fillet: ")
 	ok(past.contains("rho"), past)
+	# Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+	var setback: int = box.fillet_setback(box.edge_rows, 2.0, 5.0).face_count
+	ok(setback == 66, "fillet_setback gave %s faces, want 66" % setback)
+	var partial: int = box.fillet_partial([edge], 2.0, 5.0, 8.0).face_count
+	ok(partial == 9, "fillet_partial gave %s faces, want 9" % partial)
+	# An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+	var ellipse: float = box.fillet_elliptical([edge], edge.faces[0], 6.0, 2.0).mass(1e-6)["volume"]
+	ok(absf(ellipse - want_asym) <= 1e-6 * want_asym, "fillet_elliptical's volume %s against %s" % [ellipse, want_asym])
+	var want_law := 24000.0 - length * quarter * 28.0 / 3.0
+	var law: float = box.fillet_law_expr([edge], "=2 + 2 * s").mass(1e-6)["volume"]
+	# The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+	ok(absf(law - want_law) <= 1e-5 * want_law, "fillet_law_expr's volume %s against %s" % [law, want_law])
+	var through_zero := refuses_as(func(): return box.fillet_law_expr([edge], "=2 - 4 * s"), "fillet: ")
+	ok(through_zero.contains("a radius must be positive"), through_zero)
+	# A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+	var want_run := 24000.0 - quarter * 4.0 * (length - 13.0 + 8.0 * 13.0 / 35.0)
+	var run_out: float = box.fillet_run_out([edge], 2.0, 2.0, 3.0, 4.0, 1e-4).mass(1e-6)["volume"]
+	ok(absf(run_out - want_run) <= 1e-6 * want_run, "fillet_run_out's volume %s against %s" % [run_out, want_run])
+	# Chamfers on the edge at y = -15, z = 10: varying 2 to 6, the same by a law, by face offset, a corner, two faces.
+	var front = null
+	for e in box.edge_rows:
+		var at: bool = e.is_line
+		for p in e.segments:
+			at = at and absf(p.y + 15.0) < 1e-6 and absf(p.z - 10.0) < 1e-6
+		if at:
+			front = e
+			break
+	ok(front != null, "a box has an edge at y = -15, z = 10")
+	var varying: float = box.chamfer_varying([front], 2.0, 6.0).mass(1e-6)["volume"]
+	var want_varying := 24000.0 - 40.0 * (4.0 + 12.0 + 36.0) / 6.0
+	ok(absf(varying - want_varying) <= 1e-4 * want_varying, "chamfer_varying's volume %s against %s" % [varying, want_varying])
+	var claw: float = box.chamfer_law([front], [[0.0, 2.0], [1.0, 6.0]]).mass(1e-6)["volume"]
+	ok(absf(claw - varying) <= 1e-6 * varying, "chamfer_law's volume %s against %s" % [claw, varying])
+	var offset: float = box.chamfer_offset(box.edge_rows, 2.0).mass(1e-6)["volume"]
+	var even: float = box.chamfer(box.edge_rows, 2.0).mass(1e-6)["volume"]
+	ok(absf(offset - even) <= 1e-9, "chamfer_offset's volume %s against %s" % [offset, even])
+	var corner: int = box.find_vertex(Vector3(20, 15, 10), 1e-6)
+	var cut: float = box.chamfer_vertex(corner, [2.0, 3.0, 4.0]).mass(1e-6)["volume"]
+	ok(absf(cut - 23996.0) <= 1e-7, "chamfer_vertex's volume %s" % cut)
+	var faces: float = box.chamfer_faces(front.faces[0], front.faces[1], 6.0, 2.0).mass(1e-6)["volume"]
+	ok(absf(faces - 23760.0) <= 1e-6 * 23760.0, "chamfer_faces's volume %s" % faces)
 
 func test_fillet_full_round_and_fillet_rule_round_by_faces():
 	var rib := CadaclysmSolid.cuboid(40, 6, 12)
@@ -10359,6 +10742,31 @@ func test_a_page_writes_r2000_dxf_that_reads_back_as_its_profiles():
 	eq(CadaclysmPage.create("furlongs"), null)
 	page.close()
 	ok(page.closed and not page.add_profile(rect, [0, 0]))
+
+func test_a_drawing_file_reads_a_dxf_layers_skipped_layouts_svg_dxf_and_profiles():
+	var tokens := ["0", "SECTION", "2", "ENTITIES", "0", "LWPOLYLINE", "8", "WALLS", "90", "4", "70", "1",
+		"10", "0", "20", "0", "10", "2", "20", "0", "10", "2", "20", "2", "10", "0", "20", "2",
+		"0", "POINT", "8", "Defpoints", "10", "1", "20", "1", "0", "ENDSEC", "0", "EOF"]
+	var file = CadaclysmDrawingFile.from_bytes("\n".join(tokens).to_utf8_buffer())
+	if not ok(file != null, Cadaclysm.last_error()):
+		return
+	eq(file.entity_count, 1)
+	eq(file.layers, PackedStringArray(["0", "WALLS"]))
+	eq(file.skipped, {"on a layer that does not plot": 1})
+	eq(file.layouts, PackedStringArray(["Model"]))
+	eq(file.images.size(), 0)
+	eq(file.profiles().size(), 1, Cadaclysm.last_error())
+	eq(file.svg(), file.svg("Model"))
+	ok(file.svg().contains("<svg"))
+	ok(file.dxf().contains("LWPOLYLINE"))
+	eq(file.svg("Sheet9"), "")
+	ok(Cadaclysm.last_error().begins_with("drawing_file_svg: no layout \"Sheet9\""), Cadaclysm.last_error())
+	eq(CadaclysmDrawingFile.from_bytes("not a drawing".to_utf8_buffer()), null)
+	ok(Cadaclysm.last_error().begins_with("drawing_file_read: DXF"), Cadaclysm.last_error())
+	file.close()
+	file.close()
+	ok(file.closed and file.svg() == "")
+	eq(Cadaclysm.last_error(), "drawing_file: closed")
 
 # The Python reference's sheet-metal and unroll tests: a 60 x 40 tray, T 1, R 1, K 0.44, its four
 # sides flanged up 15; its flat pattern's numbers, DXF, page entities and refold; a cylinder
@@ -12557,6 +12965,51 @@ func test_mesh_toolbox():
 	ok(Cadaclysm.last_error().begins_with("triangle_mesh_offset: "), Cadaclysm.last_error())
 
 
+# Texture colours: planar UVs over a unit square read a 2x2 PNG's texels by hand (top row red,
+# green; bottom row blue, white), the rows swap with the top origin, the centre blends all four,
+# the colours reach a PLY, and each refusal names its call -- Python's
+# test_triangle_mesh_colours_from_an_image.
+func tc_colour(x: float, y: float) -> Array:
+	if x > 0.5:
+		return [0, 1, 0, 1] if y > 0.5 else [1, 1, 1, 1]
+	return [1, 0, 0, 1] if y > 0.5 else [0, 0, 1, 1]
+
+func test_texture_colours_from_an_image():
+	var png := Image.create_from_data(2, 2, false, Image.FORMAT_RGB8,
+		PackedByteArray([255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255])).save_png_to_buffer()
+	var sq := CadaclysmTriangleMesh.plane([0, 0, 0], [1, 0, 0], [0, 1, 0])
+	if not ok(sq != null, Cadaclysm.last_error()):
+		return
+	var pos := sq.raw_positions()
+	var idx := sq.indices()
+	var projected := sq.projected_uvs("planar")
+	var uvs: PackedFloat64Array = projected["raw_uvs"]
+	eq(uvs.size(), 6 * sq.triangle_count())
+	eq(projected["uvs"].size(), 3 * sq.triangle_count())
+	for c in idx.size():
+		ok(all_near([uvs[2 * c], uvs[2 * c + 1]], [pos[3 * idx[c]], pos[3 * idx[c] + 1]], 1e-12), "corner %d's uv is its (x, y)" % c)
+	var got := sq.vertex_colours(png, uvs, "nearest", "clamp")
+	eq(got.size(), 4 * sq.vertex_count())
+	var top := sq.vertex_colours(png, projected["uvs"], "nearest", "clamp", "top")
+	for v in sq.vertex_count():
+		var x := pos[3 * v]
+		var y := pos[3 * v + 1]
+		ok(all_near(got.slice(4 * v, 4 * v + 4), tc_colour(x, y)), "bottom origin at (%s, %s): %s" % [x, y, got.slice(4 * v, 4 * v + 4)])
+		ok(all_near(top.slice(4 * v, 4 * v + 4), tc_colour(x, 1 - y)), "top origin at (%s, %s): %s" % [x, y, top.slice(4 * v, 4 * v + 4)])
+	var centres := []
+	for v in sq.vertex_count():
+		centres.append([0.5, 0.5])
+	var centre := sq.vertex_colours(png, centres)
+	for v in sq.vertex_count():
+		ok(all_near(centre.slice(4 * v, 4 * v + 4), [0.5, 0.5, 0.5, 1]), "centre: %s" % [centre.slice(4 * v, 4 * v + 4)])
+	var ply := sq.coloured_file(got, "ply-ascii").get_string_from_utf8()
+	ok(ply.contains("property uchar red") and ply.contains(" 0 255 0 255"), ply)
+	refused(func(): return sq.coloured_file(got.slice(0, 4), "ply"), "triangle_mesh_coloured_file: ")
+	refused(func(): return sq.projected_uvs("conical"), "triangle_mesh_project_uvs: projection 'conical'")
+	refused(func(): return sq.vertex_colours("not a png".to_utf8_buffer(), uvs), "triangle_mesh_vertex_colours: the image could not be decoded")
+	refused(func(): return sq.vertex_colours(png, uvs, "bilinear", "mirror"), "triangle_mesh_vertex_colours: wrap 'mirror'")
+
+
 # Intersection and query pairs: curve-curve hits and deviation, curve/ray against a body's faces,
 # ray shoot, a point inside, surface-surface, and the mesh's line, polyline, plane and inside --
 # Python's test_intersection_queries, its figures exactly.
@@ -13311,3 +13764,356 @@ func test_surface_continuity_the_curvature_rate_of_a_parabola():
 	var a := CadaclysmNurbsCurve.through([[0, 0, 0], [2, 0.5, 0.2], [4, 1.5, 1.0], [5, 3, 2]])
 	var b := CadaclysmNurbsCurve.through([[9, 6, 1], [9.5, 8, 0], [11, 9, -1.5], [13, 9.5, -1]])
 	ok(CadaclysmNurbsCurve.blend(a, true, b, false, 3) != null)
+
+# Face blends, hold-line and styled blends: Python's test_face_blend_rolls_across_a_set_along_a_law.
+# A floor in two patches (x from -2 to 1.25 and 1.25 to 4, y 0 to 10) joined into one body, and a
+# wall x = 0 (z from -2 to 4) crossing it.
+func blend_floor_and_wall() -> Array:
+	var halves := []
+	for xs in [[-2, 1.25], [1.25, 4]]:
+		halves.append(CadaclysmSolid.loft_curves([segment([xs[0], 0, 0], [xs[0], 10, 0]), segment([xs[1], 0, 0], [xs[1], 10, 0])], 1))
+	var joined = CadaclysmSolid.join_sheets(halves, 1e-6)
+	var report: CadaclysmJoinReport = joined[1]
+	eq(report.sewn, 1)
+	var wall := CadaclysmSolid.loft_curves([segment([0, 0, -2], [0, 10, -2]), segment([0, 0, 4], [0, 10, 4])], 1)
+	return [joined[0], wall]
+
+func test_face_blend_rolls_across_a_set_along_a_law():
+	var pair := blend_floor_and_wall()
+	var floor_: CadaclysmSolid = pair[0]
+	var wall: CadaclysmSolid = pair[1]
+	var both := PackedInt64Array([0, 1])
+	var one := PackedInt64Array([0])
+	var found = null
+	for flips in [[false, false], [true, false], [false, true], [true, true]]:
+		var got = CadaclysmSolid.face_blend(floor_, both, wall, one, 1.0, flips[0], flips[1], -1, PackedFloat64Array(), 1e-3)
+		if got == null:
+			continue
+		var ra: CadaclysmNurbsCurve = got[1]
+		var rb: CadaclysmNurbsCurve = got[2]
+		if ra.point(ra.domain[0])[0] > 0 and rb.point(rb.domain[0])[2] > 0:
+			found = flips
+			break
+	ok(found != null, "a side with the ball in the corner")
+	if found == null:
+		return
+	var fa: bool = found[0]
+	var fb: bool = found[1]
+	# a radius from 1 to 1.5: the rail on the floor runs 1 to 1.5 from the wall, past the patches' seam at 1.25
+	var law = CadaclysmSolid.face_blend(floor_, both, wall, one, [[0, 1], [1, 1.5]], fa, fb, -1, PackedFloat64Array(), 1e-3)
+	ok(law != null, "the law's blend")
+	if law == null:
+		return
+	var sheet: CadaclysmSolid = law[0]
+	var rail: CadaclysmNurbsCurve = law[1]
+	var xs := [rail.point(rail.domain[0])[0], rail.point(rail.domain[1])[0]]
+	xs.sort()
+	near(xs[0], 1.0, 1e-3, "the law's first radius")
+	near(xs[1], 1.5, 1e-3, "the law's last radius")
+	ok(sheet.sheet_error >= 0 and sheet.sheet_error <= 1e-3, "sheet_error %s" % sheet.sheet_error)
+	# a hold line on the floor at x = 1.5 sets the radius: 1.5
+	var hold := segment([1.5, 1, 0], [1.5, 9, 0])
+	var held = CadaclysmSolid.hold_line_blend(floor_, both, hold, wall, one, fa, fb, 1e-3)
+	ok(held != null, "the hold-line blend")
+	if held != null:
+		var rb: CadaclysmNurbsCurve = held[2]
+		near(rb.point(rb.domain[0])[2], 1.5, 1e-3, "the wall rail's start")
+		near(rb.point(rb.domain[1])[2], 1.5, 1e-3, "the wall rail's end")
+	# the styled blend between two hold lines leaves each face along it
+	var other := segment([0, 1, 1.5], [0, 9, 1.5])
+	var styled := CadaclysmSolid.styled_blend(floor_, both, hold, wall, one, other, 2)
+	ok(styled != null and styled.face_count == 1, "the styled blend is one face")
+	refused(func(): return CadaclysmSolid.styled_blend(floor_, both, hold, wall, one, other, 3), "styled_blend: ")
+	refused(func(): return CadaclysmSolid.face_blend(floor_, both, wall, one, [[0, 1], [0, 2]]), "face_blend: ")
+
+# Python's test_blends_labelled_and_made_again_in_the_other_order, and notch as a feature kind.
+func test_blends_labelled_and_made_again_in_the_other_order():
+	var block := CadaclysmSolid.cuboid(30, 20, 12)
+	var rounded := block.fillet([fg_line_edge(block, [NAN, -10, 6], [1, 0, 0])], 3)
+	var two := rounded.fillet([fg_line_edge(rounded, [NAN, 10, -6], [1, 0, 0])], 1)
+	var rounds := count_faces(two, "cylinder")
+	eq(rounds.size(), 2)
+	if rounds.size() != 2:
+		return
+	var labelled := two.label_blends()
+	var sizes := []
+	for f in rounds:
+		eq(labelled.face_attribute(f, "blend"), "round")
+		sizes.append(float(labelled.face_attribute(f, "blend_size")))
+	sizes.sort()
+	near(sizes[0], 1.0, 1e-9, "the small round's size")
+	near(sizes[1], 3.0, 1e-9, "the large round's size")
+	for f in two.face_count:
+		if not rounds.has(f):
+			eq(labelled.face_attribute(f, "blend"), null)
+	eq(two.label_blends(PackedStringArray(["chamfer"])).face_attribute(rounds[0], "blend"), null)
+	eq(two.label_blends(PackedStringArray(["notch"])).face_attribute(rounds[0], "blend"), null)
+	eq(two.detect_features(PackedStringArray(["notch"])).size(), 0)
+	refused(func(): return two.label_blends(PackedStringArray(["hole"])), "label_blends: ")
+	var swapped := two.reorder_blends(rounds[0], rounds[1])
+	ok(swapped.is_watertight())
+	eq(swapped.face_count, two.face_count)
+	var v: float = two.mass()["volume"]
+	near(swapped.mass()["volume"], v, 1e-9 * v, "the volume")
+	refused(func(): return two.reorder_blends(rounds[0], rounds[0]), "reorder_blends: ")
+
+# Python's checksum tests: the two cross-language pins as 16 hex digits, equal for the same
+# input, changed by an edit, and a memory estimate that grows with the model.
+func test_checksums_and_memory_estimates():
+	var a := CadaclysmSolid.cuboid(10, 20, 30)
+	eq("%016x" % a.checksum(), "415cebe0585515b8")
+	eq(CadaclysmSolid.cuboid(10, 20, 30).checksum(), a.checksum())
+	ok(a.translate(0, 0, 1e-9).checksum() != a.checksum(), "a move changes the checksum")
+	eq(a.with_attribute("material", "steel").checksum(), a.checksum())
+	ok(a.memory_estimate() > 0, "solid memory_estimate")
+	var positions := [[0, 0, 0], [1, 0, 0], [0, 1, 0], [0, 0, 1]]
+	var triangles := [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]]
+	var tet := CadaclysmTriangleMesh.create(positions, triangles)
+	eq("%016x" % tet.checksum(), "25f336327969b5b8")
+	eq(CadaclysmTriangleMesh.create(positions, triangles).checksum(), tet.checksum())
+	ok(tet.memory_estimate() > 0, "mesh memory_estimate")
+	var pts := [[0, 0, 0], [1, 2, 0], [3, 1, 0], [4, 3, 1]]
+	var curve := CadaclysmNurbsCurve.create(pts, 3)
+	eq(CadaclysmNurbsCurve.create(pts, 3).checksum(), curve.checksum())
+	ok(CadaclysmNurbsCurve.create([[0, 0, 0], [1, 2, 0], [3, 1, 0.5], [4, 3, 1]], 3).checksum() != curve.checksum(), "a moved point changes the curve's checksum")
+	var line := CadaclysmNurbsCurve.create([[0, 0, 0], [1, 0, 0]], 1)
+	var long := []
+	for i in 40:
+		long.append([i, sin(i * 0.3), 0])
+	var big := CadaclysmNurbsCurve.create(long, 3)
+	ok(line.memory_estimate() > 0 and big.memory_estimate() > line.memory_estimate(), "%d vs %d" % [big.memory_estimate(), line.memory_estimate()])
+	var net := [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 1]]
+	var surface := CadaclysmNurbsSurface.create(net, Vector2i(2, 2), 1, 1)
+	eq(CadaclysmNurbsSurface.create(net, Vector2i(2, 2), 1, 1).checksum(), surface.checksum())
+	ok(CadaclysmNurbsSurface.create([[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 2]], Vector2i(2, 2), 1, 1).checksum() != surface.checksum(), "a moved point changes the surface's checksum")
+	ok(surface.memory_estimate() > 0, "surface memory_estimate")
+
+# ---- hatches as values: the figures test_cadaclysm_blacksmith.py pins ----
+
+const HATCH_MINE := "*MINE, dash dot\n0, 0,0, 0,4, 6,-2,0,-2\n90, 1,0, 0,8\n"
+
+func _hatch_plate() -> CadaclysmProfile:
+	return CadaclysmProfile.rect(100, 60).translate(50, 30).with_hole(CadaclysmProfile.circle(10).translate(30, 30))
+
+# [segment count, total length]. In doubles: Vector3 is float32, too coarse for the 1e-9 pins.
+func _hatch_total(h: CadaclysmHatch) -> Array:
+	var segs = h.segments()
+	var total := 0.0
+	for s in segs:
+		var dx: float = s[3] - s[0]
+		var dy: float = s[4] - s[1]
+		var dz: float = s[5] - s[2]
+		total += sqrt(dx * dx + dy * dy + dz * dz)
+	return [segs.size(), total]
+
+func _rel(got: float, want: float, what: String) -> void:
+	near(got, want, 1e-9 * maxf(absf(want), 1.0), what)
+
+func test_hatch_values():
+	var plate := _hatch_plate()
+	var h = plate.hatch("ANSI31")
+	if not ok(h is CadaclysmHatch, "hatch: " + Cadaclysm.last_error()):
+		return
+	var tot := _hatch_total(h)
+	eq(tot[0], 43)
+	_rel(tot[1], 1789.8485299343522, "ANSI31 total")
+	var ap = h.area_properties()
+	_rel(ap.area, 5685.84073464102, "area")
+	_rel(ap.area, 6000 - 100 * PI, "area = 6000 - 100 pi")
+	_rel(ap.centroid[0], 51.10505826673956, "centroid x")
+	_rel(ap.centroid[1], 30.0, "centroid y")
+	_rel(ap.perimeter, 382.8318530717958, "perimeter")
+	eq(h.curves_3d().size(), 2)
+	eq(h.explode().size(), 45)
+	var info: Dictionary = JSON.parse_string(h.info())
+	eq(info["pattern"], "ANSI31")
+	eq(int(info["loops"]), 2)
+	eq(int(info["outer_loops"]), 1)
+	eq(int(info["segments"]), 43)
+	eq(info["solid"], false)
+	_rel(h.profile().area_properties().area, 5685.84073464102, "profile area")
+
+	eq(CadaclysmHatch.pat_names(HATCH_MINE), PackedStringArray(["MINE"]))
+	var mine = plate.hatch("MINE", 0.5, 2.0, HATCH_MINE)
+	tot = _hatch_total(mine)
+	eq(tot[0], 89)
+	_rel(tot[1], 783.5973511041998, "MINE total")
+	eq(mine.pattern_pat(), "*MINE, dash dot\n0, 0,0, 0,4, 6, -2, 0, -2\n90, 1,0, 0,8\n")
+
+	var moved = h.transform(CadaclysmTransform.translation([10, 20, 5]))
+	tot = _hatch_total(moved)
+	eq(tot[0], 43)
+	_rel(tot[1], 1789.8485299343522, "moved total")
+	var f = moved.frame()
+	eq(f.raw, PackedFloat64Array([10, 20, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1]))
+	var big = h.transform(CadaclysmTransform.scale(ORIGIN, 2))
+	tot = _hatch_total(big)
+	eq(tot[0], 43)
+	_rel(tot[1], 3579.6970598687044, "scaled total")
+	_rel(big.area_properties().area, 4 * 5685.84073464102, "scaled area")
+
+	var m := refuses(func(): return plate.hatch("BRICK"), "hatch_new: ")
+	ok(m.contains("BRICK"), m)
+	refused(func(): return plate.hatch("ANSI31", 0, 0), "hatch_new: ")
+
+func test_hatch_read_3dm():
+	var r := kernel_root()
+	if r == "":
+		print("      skipped: no repository checkout above the project, so no hatches.3dm")
+		return
+	var data := FileAccess.get_file_as_bytes(r.path_join("crates/cadaclysm-rhino3dm/tests/models/hatches.3dm"))
+	eq(CadaclysmHatch.count_3dm(data), 6)
+	var plate = CadaclysmHatch.read_3dm(data, 0)
+	if not ok(plate is CadaclysmHatch, "read_3dm: " + Cadaclysm.last_error()):
+		return
+	var ap = plate.area_properties()
+	_rel(ap.area, 5293.141652942297, "plate area")
+	_rel(ap.area, 6000 - 225 * PI, "plate area = 6000 - 225 pi")
+	_rel(ap.centroid[0], 50.0, "plate centroid x")
+	_rel(ap.centroid[1], 30.0, "plate centroid y")
+	_rel(CadaclysmHatch.read_3dm(data, 5).area_properties().area, 3000.0, "dashes area")
+	refuses(func(): return CadaclysmHatch.read_3dm(data, 99), "hatch_read_3dm: ")
+
+func test_hatch_sketch_and_page():
+	var s := CadaclysmSketch.create()
+	var p := []
+	for q in [[0, 0], [100, 0], [100, 60], [0, 60]]:
+		p.append(s.add_point(q[0], q[1]))
+	for i in 4:
+		s.add_line(p[i], p[(i + 1) % 4])
+	var circle := s.add_circle(s.add_point(30, 30), 10)
+	eq(s.add_region_hatch([80, 30], "ANSI31"), 0)
+	var tot := _hatch_total(s.hatch(0))
+	eq(tot[0], 43)
+	_rel(tot[1], 1789.8485299343522, "region total")
+	eq(s.add_boundary_hatch([circle], "ANSI37", 0, 2), 1)
+	_rel(s.hatch(1).area_properties().area, 100 * PI, "boundary area")
+	eq(s.hatch_count(), 2)
+	ok(s.remove_hatch(0))
+	eq(s.hatch_count(), 1)
+
+	var page = CadaclysmPage.create("mm")
+	ok(page.add_hatch_value(_hatch_plate().hatch("MINE", 0.5, 2.0, HATCH_MINE), [0, 0]), "add_hatch_value: " + Cadaclysm.last_error())
+	var lines := []
+	for line in page.dxf().split("\n"):
+		lines.append(line.strip_edges())
+	var at := -1
+	for i in lines.size() - 1:
+		if lines[i] == "2" and lines[i + 1] == "MINE":
+			at = i
+			break
+	ok(at >= 0, "group 2 MINE")
+	var custom := false
+	for i in range(maxi(at, 0), lines.size() - 1):
+		if lines[i] == "76" and lines[i + 1] == "2":
+			custom = true
+			break
+	ok(custom, "group 76 = 2 after MINE")
+
+# Python's test_coil_spiral_taper_and_sections, test_continuous_and_curved_domes,
+# test_hole_series_tapped_end_and_through_an_assembly and test_slots_and_grooves, their figures.
+func pr_face(s: CadaclysmSolid, axis: int, sign: float) -> int:
+	var best := -1
+	var at_best := -INF
+	for f in s.face_count:
+		var p = s.face_inner_point(f).point
+		if p[axis] * sign > at_best:
+			best = f
+			at_best = p[axis] * sign
+	return best
+
+func pr_side(s: CadaclysmSolid, radius: float) -> int:
+	for f in s.face_count:
+		var p = s.face_inner_point(f).point
+		if Vector2(p[0], p[1]).length() > 0.99 * radius:
+			return f
+	return -1
+
+func pr_vol(s: CadaclysmSolid) -> float:
+	return s.mass()["volume"]
+
+func test_primitives_rows_coils_domes_series_slots_and_grooves():
+	# Coils.
+	var sq := CadaclysmProfile.coil_section("square", 2, 30, "on")
+	if not ok(sq != null, Cadaclysm.last_error()):
+		return
+	var z := Vector3(0, 0, 1)
+	var coil := CadaclysmSolid.coil(sq, Vector3.ZERO, z, 4, 2)
+	near(pr_vol(coil), 240 * PI, 1e-4 * 240 * PI, "coil: square section")
+	var flat := CadaclysmSolid.coil_shaped(sq, Vector3.ZERO, z, 0, 2, 0, 4)
+	if not ok(flat != null, Cadaclysm.last_error()):
+		return
+	near(pr_vol(flat), 304 * PI, 1e-4 * 304 * PI, "coil_shaped: spiral")
+	ok(flat.is_watertight(), "coil_shaped: spiral is watertight")
+	var t := atan(0.25)
+	near(pr_vol(CadaclysmSolid.coil_shaped(sq, Vector3.ZERO, z, 4, 2, t, 0)), 256 * PI, 1e-4 * 256 * PI, "coil_shaped: taper")
+	near(pr_vol(CadaclysmSolid.coil_shaped(sq, Vector3.ZERO, z, 4, 2, -t, 0)), 224 * PI, 1e-4 * 224 * PI, "coil_shaped: taper in")
+	refused(func(): return CadaclysmSolid.coil_shaped(sq, Vector3.ZERO, z, 4, 2, PI / 2, 0), "coil_shaped: the taper must be finite and inside")
+	refused(func(): return CadaclysmProfile.coil_section("hexagon", 2, 30), "profile_coil_section: ")
+
+	# Domes.
+	var block := CadaclysmSolid.cuboid(20, 20, 10)
+	var top := pr_face(block, 2, 1.0)
+	var barrel := block.dome_with(top, 3, "elliptical", false, true, 1e-3)
+	if not ok(barrel != null, Cadaclysm.last_error()):
+		return
+	near(pr_vol(barrel), 4800, 1e-6 * 4800, "dome_with: continuous")
+	var puck := CadaclysmSolid.cylinder(10, 5)
+	var curved := puck.dome(pr_side(puck, 10), 1.5, "elliptical", false, 1e-3)
+	if not ok(curved != null, Cadaclysm.last_error()):
+		return
+	var want_curved := 500 * PI + (PI * 5 * 1.5 / 4) * 2 * PI * (10 + 4 * 1.5 / (3 * PI))
+	near(pr_vol(curved), want_curved, 1e-6 * want_curved, "dome: on the side")
+
+	# A tapped series.
+	var slab := func(zz: float) -> CadaclysmSolid: return CadaclysmSolid.cuboid(20, 20, 5).translate(0, 0, zz)
+	var tapped = CadaclysmSolid.hole_series_tapped([slab.call(12.5), slab.call(7.5), slab.call(2.5)], Vector3(0, 0, 15), Vector3(0, 0, -1),
+		5.5, 5.5, 0, "M5", NAN, false)
+	if not ok(tapped != null, Cadaclysm.last_error()):
+		return
+	eq(Array(tapped["roles"]), ["start", "middle", "end"])
+	var want_tap := 2000 - PI * 2.1 * 2.1 * 5
+	near(tapped["bodies"][2].mass()["volume"], want_tap, 1e-6 * want_tap, "hole_series_tapped: end")
+	near(tapped["thread_depths"][2], 5.0, 1e-9, "hole_series_tapped: thread depth")
+	ok(is_nan(tapped["thread_depths"][0]), "hole_series_tapped: the start has no thread")
+
+	# A series through an assembly.
+	var stack := CadaclysmAssembly.create("stack")
+	var plate := CadaclysmSolid.cuboid(20, 20, 5)
+	stack.place(plate, [0, 0, 10, 0, 1, 0, -1, 0, 0, 0, 0, 1], "top")
+	stack.place(CadaclysmSolid.cuboid(16, 16, 5), at(0, 0, 5), "middle")
+	stack.place(plate, at(0, 0, 0), "bottom")
+	var drilled = stack.hole_series(Vector3(4, 0, 20), Vector3(0, 0, -1), 3, 3, 2)
+	if not ok(drilled != null, Cadaclysm.last_error()):
+		return
+	eq(Array(drilled["parts"]), ["top", "middle", "bottom"])
+	eq(Array(drilled["roles"]), ["start", "middle", "end"])
+	near(drilled["entries"][0], 7.5, 1e-9, "assembly hole_series: start entry")
+	near(drilled["entries"][2], 17.5, 1e-9, "assembly hole_series: end entry")
+	var weighed = stack.mass_properties()["parts"]
+	var want_outer := 2000 - PI * (1.5 * 1.5 + 1) * 5
+	near(weighed[0]["volume"], want_outer, 1e-6 * want_outer, "assembly hole_series: top")
+	near(weighed[2]["volume"], want_outer, 1e-6 * want_outer, "assembly hole_series: bottom")
+	var want_mid := 1280 - PI * 1.5 * 1.5 * 5
+	near(weighed[1]["volume"], want_mid, 1e-6 * want_mid, "assembly hole_series: middle")
+
+	# Slots and grooves.
+	var bar := CadaclysmSolid.cuboid(80, 40, 20)
+	var btop := pr_face(bar, 2, 1.0)
+	var slotted := bar.slot(btop, Vector3(0, 0, 10), Vector3(1, 0, 0), 40, "rectangular", PackedFloat64Array([6, 4]), 1e-3)
+	if not ok(slotted != null, Cadaclysm.last_error()):
+		return
+	var want_slot := 64000 - 24 * 34 - 36 * PI
+	near(pr_vol(slotted), want_slot, 1e-6 * want_slot, "slot: rectangular")
+	var tee := bar.slot_through(btop, Vector3(0, 5, 10), Vector3(1, 0, 0), pr_face(bar, 0, -1.0), pr_face(bar, 0, 1.0), "t",
+		PackedFloat64Array([4, 3, 10, 4]), 1e-3)
+	if not ok(tee != null, Cadaclysm.last_error()):
+		return
+	near(pr_vol(tee), 64000 - 52 * 80, 1e-6 * 12000, "slot_through: T")
+	refused(func(): return bar.slot(btop, Vector3(0, 0, 10), Vector3(1, 0, 0), 5, "rectangular", PackedFloat64Array([6, 4]), 1e-3),
+		"slot: the length 5 is no longer than the width 6")
+	var shaft := CadaclysmSolid.cylinder(20, 30)
+	var grooved := shaft.groove(pr_side(shaft, 20), Vector3(0, 0, 15), "rectangular", PackedFloat64Array([4, 2]), 1e-3)
+	if not ok(grooved != null, Cadaclysm.last_error()):
+		return
+	near(pr_vol(grooved), 12000 * PI - 304 * PI, 1e-6 * 12000 * PI, "groove: rectangular")

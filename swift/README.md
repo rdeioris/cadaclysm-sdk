@@ -150,6 +150,24 @@ own; so does `Array(view)`.
 Every call that can fail `throws` a `CadaclysmError` (the reader) or a `BuildError` (the
 kernel), carrying the library's own reason. A property read on a closed scene traps.
 
+## Cancelling
+
+The heavy kernel calls have `async` twins -- `joinAsync`, `cutAsync`, `commonAsync`,
+`filletAsync`, `shellAsync`, `thickenAsync`, `meshAsync`, `massAsync`, `checkAsync`,
+`closestAsync`, `Document.evaluateAsync` -- that run the call on a thread of their own, off
+the cooperative pool. Cancelling the awaiting task stops the call at its next checkpoint and
+throws `CancellationError`, once that thread is done; the solids it was given are unchanged.
+`cancellable { ... }` does the same for any calls. For synchronous code, `Cancel(timeout:)`
+arms a token around a body: `try cancel.run { try a.join(b) }`, `cancel.trigger()` from any
+thread or a progress callback.
+
+## Diagnostics
+
+`solid.checkDiagnostics(other, operation, tolerance:)` and `document.diagnostics()` give a
+`Diagnostics` collection of `Diagnostic` values (`level`, `code`, `message`, `faces`,
+`edges`, `nodes`) and the library's `json`. A reader scene's `diagnosticEntries` are the same
+`Diagnostic` type (from `Cadaclysm`), one per `diagnostics` line.
+
 ## The license
 
 No license is needed to try it: without one the library runs in full, with a notice on

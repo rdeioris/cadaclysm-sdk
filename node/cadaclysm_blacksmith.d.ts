@@ -149,6 +149,38 @@ export type AxisLine = ArrayLike<number> | [ArrayLike<number>, ArrayLike<number>
 export type Point2 = [number, number] | ArrayLike<number>;
 export type Point3 = [number, number, number] | ArrayLike<number>;
 export type Progress = (phase: string, done: number, total: number) => void;
+/**
+ * What a call that hears progress takes in its `progress` slot besides the callback itself.
+ * `signal`: aborting it cancels the call, which throws (or rejects with) a `DOMException` named
+ * `AbortError`, `cause` the signal's `reason`; one already aborted throws before the call. A
+ * synchronous call runs on this thread, so in-process the abort can only come from `progress`
+ * itself; the `*Async` twins and the kernel in a worker are cancelled from this thread while they
+ * run. `cancel`: a `Cancel` to arm instead of a fresh token. `timeout`: seconds, the call cancelled
+ * once they pass -- in the web build (the wasm) at its next progress report, not between them.
+ */
+export interface CallOptions {
+  progress?: Progress | null;
+  signal?: AbortSignal | null;
+  cancel?: Cancel | null;
+  timeout?: number | null;
+}
+/** Only the cancelling half of `CallOptions`, for the calls that hear no progress. */
+export type CancelOptions = Omit<CallOptions, 'progress'>;
+/**
+ * A kernel cancel token: pass it as `{ cancel }`, `trigger()` it from anywhere (a progress
+ * callback, a timer, another thread). Sticky: make a new one per call. `timeout` in seconds: in
+ * the web build (the wasm has no clock) the deadline is checked at each progress report of the
+ * call it is armed for, and before and after it, so it takes effect at the next progress report,
+ * not between them.
+ */
+export class Cancel {
+  constructor(timeout?: number);
+  trigger(): void;
+  readonly triggered: boolean;
+  readonly closed: boolean;
+  close(): void;
+  [Symbol.dispose](): void;
+}
 /** A document evaluation's progress: the id of the node being built, then as `Progress`. */
 export type DocumentProgress = (node: string, phase: string, done: number, total: number) => void;
 
@@ -176,7 +208,7 @@ export function licenseNoticeCount(): number;
  * Set a kernel option, by its name, for the whole process from the next call on:
  * `boolean.mesh_budget`, `boolean.finest_tolerance`, `profile_boolean.point_budget`,
  * `measure.default_accuracy`, `step.validation_properties`, `step.validation_accuracy`,
- * `tolerance.relative`, `tolerance.angular`, `intersect.free_form_exact`, `boolean.free_form_exact` or `boolean.fuzzy_value`.
+ * `tolerance.relative`, `tolerance.angular`, `intersect.free_form_exact`, `boolean.free_form_exact`, `boolean.fuzzy_value` or `document.nested_budget`.
  * Throws `BuildError` -- and changes nothing -- for a name that
  * is not an option or a value it does not take. The step pair stamps a written STEP part file
  * with each body's measured area, volume and centroid, there for the kernel that reads the
@@ -193,10 +225,18 @@ export function licenseNoticeCount(): number;
  * `boolean.fuzzy_value` (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
  * section work at the larger of their tolerance and it, so faces, edges and vertices
  * within it of one another are taken as one.
+ * `document.nested_budget` (a whole number of evaluations, default 100000, or infinity for no limit)
+ * caps the nested evaluations one evaluation of a blacksmith document runs: component
+ * instances, derives and jig instances at any depth. Past it the instance that would run
+ * one more fails in words, naming the instances it sits in, and the document stays open.
  */
 export function setOption(name: string, value: number): void;
 /** A kernel option's value, by its name: what `setOption` last set, else its default. Throws `BuildError` for a name that is not an option. */
 export function option(name: string): number;
+/** Set how many threads the kernel may work on, for the whole process: 0 (or null) for every core (the default), 1 for the calling thread only, `n` for at most `n`. A running call keeps the count it started with; the answers are the same on any count. Accepted in the browser, where every call runs on one thread. Throws `RangeError` for a negative count. */
+export function setThreadCount(count?: number | null): void;
+/** How many threads the kernel may work on now: the count `setThreadCount` set, or every core where it set none. Always 1 in the browser. */
+export function threadCount(): number;
 /** One unit word `Units.list()` gives: `si` how many of its quantity's SI unit (metres, radians, kilograms, seconds, newtons, pascals, joules, watts) one is. */
 export interface UnitInfo { name: string; quantity: string; si: number }
 /**
@@ -255,6 +295,11 @@ export interface Material {
 }
 /** Every physical material: the built-in table less any a user one shadows, then the user materials in definition order. */
 export function materials(): Material[];
+
+/** One feature-tree item: a node (`id`, `kind`) or a folder (`folder`, `collapsed`, `entries`); `suppressed` on both. */
+export type FeatureTreeItem =
+  | { id: string; kind: string; suppressed: boolean }
+  | { folder: string; collapsed: boolean; suppressed: boolean; entries: FeatureTreeItem[] };
 /** The physical material `name` (any case; `steel`, `aluminium`, ... name a representative built-in). Throws `BuildError` (`material: ...`) for an unknown name. */
 export function material(name: string): Material;
 /** Define (or redefine) a user material, process-wide (`density` kg/m^3). Throws `BuildError` (`define_material: ...`) for a figure out of range. */
@@ -284,6 +329,8 @@ export class Profile {
   /** A section of `kind` from its dimensions, laid out as `section`'s (a radius 0: the kind's own); throws `section_custom: ...`. */
   static sectionCustom(kind: SectionKind, h: number, b: number, t: number, tf?: number, r1?: number, r2?: number): Profile;
   static slot(centre: Point2, length: number, r: number): Profile;
+  /** Fusion's coil section, drawn as `Solid.coil` reads a profile (x from the axis, y along it): `size` a circle's diameter or the side of the square or equilateral triangle (pointing out or in), placed inside, on or outside the coil's `diameter`; throws `profile_coil_section: ...`. */
+  static coilSection(kind: CoilSection, size: number, diameter: number, placement?: CoilPlacement): Profile;
   static polygon(points: Point2[]): Profile;
   static regularPolygon(centre: Point2, radius: number, sides: number, angle?: number): Profile;
   /**
@@ -374,6 +421,8 @@ export class Profile {
   static regions(profiles: Iterable<Profile>, tolerance?: number | null): Profile[];
   /** The segments a pattern hatch draws (OCCT's Hatch_Hatcher): `pattern` ('ANSI31' by default, 'ANSI37', 'ANSI32' / 'STEEL') turned `angle` radians, spacing times `scale`; each `[[x0, y0], [x1, y1]]`. Throws `profile_hatch_lines: ...`. */
   hatchLines(pattern?: string, angle?: number, scale?: number): [[number, number], [number, number]][];
+  /** This profile hatched as a value (Rhino's Hatch.Create): `pattern` a built-in ('SOLID', 'ANSI31', 'ANSI37', 'ANSI32' / 'STEEL') or, with `pat` (`.pat` text), the pattern of that name in it, turned `angle` radians, spacing times `scale`, on `frame` (null: world XY). Throws `hatch_new: ...`. */
+  hatch(pattern?: string, angle?: number, scale?: number, pat?: string | null, frame?: FrameLike | null): Hatch;
   /** Where `point` lies against this closed profile: 'on' within `tolerance` of a loop, else 'inside' or 'outside' (even-odd). */
   contains(point: Point2, tolerance?: number | null): ProfileContainment;
   /** How this closed profile's region stands to `other`'s (Rhino's `PlanarClosedCurveRelationship`, touching and overlapping told apart). */
@@ -1163,7 +1212,7 @@ export interface OrientedBox {
   readonly centre: number[];
   /** The three unit axes, one row each: orthonormal and right-handed. */
   readonly axes: number[][];
-  /** The half-extent along each axis, grown by the tolerance the measurement settled on. */
+  /** The half-extent along each axis: the body's exact extent, grown by a billionth of the box's diagonal. */
   readonly half: number[];
 }
 /** A measured length (`Solid.edgeLength`, `Profile.length`) beside an estimate of its error. */
@@ -1430,6 +1479,12 @@ export class Solid {
   static networkSurface(uCurves: Iterable<NurbsCurve>, vCurves: Iterable<NurbsCurve>, tolerance?: number | null): Solid;
   /** The rolling-ball fillet between two faces: `[sheet, railA, railB]`, the rails `NurbsCurve`s the caller owns. */
   static filletSurfaces(a: Solid, b: Solid, radius: number, radiusEnd?: number | null, flipA?: boolean, flipB?: boolean, tolerance?: number | null, faceA?: number, faceB?: number): [Solid, NurbsCurve, NurbsCurve];
+  /** The rolling-ball blend between face sets (NX's face blend): `radius` a number or `[share, radius]` stations; `cliffEdge` an edge of `a` holding that side; `help` the point picking where the ball sits. `[sheet, railA, railB]`. */
+  static faceBlend(a: Solid, facesA: Iterable<number>, b: Solid, facesB: Iterable<number>, radius: number | Iterable<readonly [number, number] | ArrayLike<number>>, flipA?: boolean, flipB?: boolean, cliffEdge?: number | null, help?: Point3 | null, tolerance?: number | null): [Solid, NurbsCurve, NurbsCurve];
+  /** The hold-line blend (ACIS's holdline blend): the ball touching `a`'s faces along `hold`, its radius whatever puts it there. `[sheet, railA, railB]`, `railA` the hold line. */
+  static holdLineBlend(a: Solid, facesA: Iterable<number>, hold: NurbsCurve, b: Solid, facesB: Iterable<number>, flipA?: boolean, flipB?: boolean, tolerance?: number | null): [Solid, NurbsCurve, NurbsCurve];
+  /** The styled blend between two tangent hold-lines (NX's styled blend), G`level` (1 or 2) to each face; its `sheetError` set. */
+  static styledBlend(a: Solid, facesA: Iterable<number>, holdA: NurbsCurve, b: Solid, facesB: Iterable<number>, holdB: NurbsCurve, level?: number, bulge?: number, tolerance?: number | null): Solid;
   /** A sheet spanning from `a`'s side to `b`'s, meeting each at G`level` (1 or 2). */
   static blendSides(a: Solid, sideA: SheetSide, b: Solid, sideB: SheetSide, level?: number, bulge?: number, faceA?: number, faceB?: number): Solid;
   /** The sheet filling a hole of 3 or more sides; its `patchReport` holds the worst continuity. */
@@ -1478,7 +1533,8 @@ export class Solid {
   static loftThroughOpen(sections: Iterable<[Profile, FrameLike]>): Solid;
   static revolve(profile: Profile, axis: AxisLine, angle: number): Solid;
   static revolveOpen(profile: Profile, axis: AxisLine, angle: number): Solid;
-  static coil(profile: Profile, axis: AxisLine, pitch: number, turns: number): Solid;
+  /** `profile` coiled about `axis`; `taper` (radians, inside +-pi/2) and `spiral` (a radial step a turn, negative: in) make a conical helix, or with a `pitch` of 0 a flat spiral (`coil_shaped: ...`). */
+  static coil(profile: Profile, axis: AxisLine, pitch: number, turns: number, taper?: number, spiral?: number): Solid;
   static revolveInPlane(profile: Profile, frame: FrameLike, a: Point2, b: Point2, angle: number): Solid;
   static revolveOpenInPlane(profile: Profile, frame: FrameLike, a: Point2, b: Point2, angle: number): Solid;
   static sweep(profile: Profile, frame: FrameLike, path: SweepPath): Solid;
@@ -1531,14 +1587,26 @@ export class Solid {
   deleteFaces(faces: Iterable<number>, mode?: DeleteMode, tolerance?: number | null): Solid;
   /** This solid with the faces at `faces` moved rigidly by `transform`, the faces beside them grown or cut back to follow. */
   moveFaces(faces: Iterable<number>, transform: Transform | MatrixLike, tolerance?: number | null): Solid;
+  /** This solid with the faces at `faces` scaled in place by `transform` (a scale about a point, uniform or per axis), the faces beside them grown or cut back to follow. */
+  scaleFaces(faces: Iterable<number>, transform: Transform | MatrixLike, tolerance?: number | null): Solid;
+  /** This solid with face `face` edited by its control points: the face read as its exact NURBS over its own edges, raised and split by the grid (`degreeU`, `degreeV`, `spansU`, `spansV`; 0 leaves one as it is), each pole `[i, j]` of `poles` (null, -1 or `NONE` for a whole row or column) moved by its `offsets` entry (or to it, `absolute`), its weight set where `weights` gives one (null keeps it). Poles whose basis reaches an edge are held (edges and neighbours unchanged, the body stays closed) unless `free`, when the faces round it follow. Refusals name the pole, the edge, the face across it and how far. */
+  moveFacePoles(face: number, poles: Iterable<Iterable<number | null>>, offsets: Iterable<Point3>, options?: { weights?: Iterable<number | null> | null; degreeU?: number; degreeV?: number; spansU?: number; spansV?: number; free?: boolean; absolute?: boolean; tolerance?: number | null }): Solid;
+  /** This solid with `faces` moved so that the first of them stands in `relation` to the face `reference`, the faces round them following; `distance` only with `'parallel'`, `plane` (the mirror frame, z the normal) only with `'symmetric'`. */
+  relateFaces(faces: Iterable<number>, reference: number, relation: RelateRelation, distance?: number | null, plane?: FrameLike | null, tolerance?: number | null): Solid;
+  /** The dimension `kind` between faces `a` and `b` (`b` left out for `'radial'`): a distance, an angle in radians, or a radius. */
+  faceDimension(kind: DimensionKind, a: number, b?: number | null): number;
+  /** This solid with the dimension `kind` between faces `a` and faces `b` set to `value`, the faces of `side` moving to make it so (`b` null for `'radial'`). */
+  driveDimension(kind: DimensionKind, a: number | Iterable<number>, b: number | Iterable<number> | null, value: number, side?: DimensionSide, tolerance?: number | null): Solid;
   /** This solid with the faces at `faces` offset along their normals by `distance`, the faces beside them grown or cut back to follow. */
   offsetFaces(faces: Iterable<number>, distance: number, tolerance?: number | null): Solid;
   /** This solid with the round faces at `faces` (cylinders, cones, spheres, tori) given the radius `radius`. */
   resizeFaces(faces: Iterable<number>, radius: number, tolerance?: number | null): Solid;
-  /** The holes, rounds, chamfers, bosses and pockets of this solid (`kinds` null: all; `maxSize` 0: any size). */
+  /** The holes, rounds, chamfers, bosses, pockets and notch blends of this solid (`kinds` null: all; `maxSize` 0: any size). */
   detectFeatures(kinds?: Iterable<FeatureKind> | FeatureKind | null, maxSize?: number): DetectedFeature[];
   /** This solid with the features `detectFeatures` finds of `kinds` (null: all) and no larger than `maxSize` (0: any) removed. */
   removeFeatures(kinds?: Iterable<FeatureKind> | FeatureKind | null, maxSize?: number, tolerance?: number | null): Solid;
+  /** This solid with its rounds, chamfers and notch blends of `kinds` (null: all three) no larger than `maxSize` (0: any) labelled with the face attributes `blend` and `blend_size` (NX's label chamfer and label notch blend). */
+  labelBlends(kinds?: Iterable<'round' | 'chamfer' | 'notch'> | 'round' | 'chamfer' | 'notch' | null, maxSize?: number): Solid;
   /** This solid with the faces at `faces` copied to each of `transforms` (rigid), the faces around them grown or cut to take the copies. */
   patternFaces(faces: Iterable<number>, transforms: Iterable<Transform | MatrixLike>, tolerance?: number | null): Solid;
   /** This body with faces `faceA` and `faceB` extended -- or cut back -- until they meet (Rhino's Brep.ExtendBrepFacesToConnect). */
@@ -1552,14 +1620,18 @@ export class Solid {
   edgeTolerance(edge: number): number | null;
   /** This solid with its free-form surfaces and edge curves given their analytic kind, and what was taken; this one is left as it was. */
   recognize(options?: RecognizeOptions): { solid: Solid; report: RecognizeReport };
+  /** This solid's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its geometry and topology (names, colours, ids, attributes, properties and declared tolerances do not count), as a `BigInt` -- the same on every platform, in the web build and at any thread count; equal for a copy, changed by any edit. */
+  checksum(): bigint;
+  /** About how many bytes this solid holds (Rhino's `MemoryEstimate`): the solid and its whole brep, counted in full even where a copy shares it. */
+  memoryEstimate(): number;
   /** What this solid declares about its own precision; null in a field nothing declared. */
   readonly tolerances: Tolerances;
   /** This solid declaring `absolute` and `angular` (radians); null (or 0) declares nothing. */
   withTolerances(absolute?: number | null, angular?: number | null): Solid;
   /** The recorded tolerance of the vertex at `point`, or null. */
   vertexTolerance(point: ArrayLike<number>): number | null;
-  trim(tool: Solid, keep?: 'outside' | 'inside', tolerance?: number | null, progress?: Progress | null): Solid;
-  trimAsync(tool: Solid, keep?: 'outside' | 'inside', tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
+  trim(tool: Solid, keep?: 'outside' | 'inside', tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
+  trimAsync(tool: Solid, keep?: 'outside' | 'inside', tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
   place(frame: FrameLike): Solid;
   /** The closed outlines where the plane `Z = z` cuts this solid, as profiles with holes. */
   section(z: number, tolerance?: number | null): Profile[];
@@ -1609,9 +1681,9 @@ export class Solid {
   /** The worst kink of the highlight lines crossing edge `edge`, at `samples` points along it. */
   highlightKink(edge: Edge | number, samples?: number): HighlightKink;
   /** Faces `faces` drafted to `angle` (radians, the new draft angle, positive where a face looks partly along the pull) against `plane`'s z about the neutral plane through its origin; throws `draft: ...`. */
-  draft(faces: FaceIds | number, plane: FrameLike, angle: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  draft(faces: FaceIds | number, plane: FrameLike, angle: number, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
   /** Faces `faces` drafted both ways from the neutral plane `plane`: above it to `above` against +z, below it to `below` against -z. */
-  draftTwoSided(faces: FaceIds | number, plane: FrameLike, above: number, below: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  draftTwoSided(faces: FaceIds | number, plane: FrameLike, above: number, below: number, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
   /** The whole body drafted about the planar parting line through `edges` (square to `pull`; Onshape's opBodyDraft): walls above it to `above` against +pull, below it to `below` against -pull (radians); throws `body_draft: ...`. */
   bodyDraft(edges: EdgeIds, pull: Point3, above: number, below: number, tolerance?: number | null): Solid;
   /** The point of face `face` nearest `point` and the draft angle there against `pull`. */
@@ -1733,7 +1805,13 @@ export class Solid {
   /** The tool `hole` cuts with, from the same arguments. */
   holeTool(points: Point3 | Iterable<Point3>, diameter: number, options?: HoleOptions): Solid;
   /** This body with a dome `height` high on planar face `face` (SOLIDWORKS' InsertDome): spherical or elliptical, joined or, `inward`, cut as a dish. */
-  dome(face: number, height: number, shape?: DomeShape, inward?: boolean, tolerance?: number | null): Solid;
+  dome(face: number, height: number, shape?: DomeShape, inward?: boolean, tolerance?: number | null, continuous?: boolean): Solid;
+  /** This body with a slot (NX's slot) cut into planar face `face`: section `kind` with `dims` (one to four numbers) along a line through `centre` in `direction`, `length` long overall; throws `slot: ...`. */
+  slot(face: number, centre: Point3, direction: Point3, length: number, kind: SlotKind, dims: readonly number[], tolerance?: number | null): Solid;
+  /** `slot` run from where its line crosses planar face `startFace` to where it crosses `endFace` (NX's thru slot). */
+  slotThrough(face: number, centre: Point3, direction: Point3, startFace: number, endFace: number, kind: SlotKind, dims: readonly number[], tolerance?: number | null): Solid;
+  /** This body with a groove (NX's groove) turned round cylindrical face `face`, centred on the station `at`: section `kind` and `dims` as `slot`'s; throws `groove: ...`. */
+  groove(face: number, at: Point3, kind: SlotKind, dims: readonly number[], tolerance?: number | null): Solid;
   /** `tool` copied over planar face `face` on a grid, as many copies as fit, and cut or joined (SOLIDWORKS' fill pattern), and what it did. */
   fillPattern(face: number, tool: Solid, op: FeatureOp, spacing: number, options?: FillPatternOptions): [Solid, FillReport];
   /** The solid on `point`'s side of face `face`'s whole surface, bounded to cover `reach` (OCCT's BRepPrimAPI_MakeHalfSpace). */
@@ -1790,19 +1868,19 @@ export class Solid {
   web(curves: NurbsCurve | Iterable<NurbsCurve>, plane: FrameLike, thickness: number, options?: WebOptions): Solid;
   /** The walls `web` joins, alone, from the same arguments. */
   webTool(curves: NurbsCurve | Iterable<NurbsCurve>, plane: FrameLike, thickness: number, options?: WebOptions): Solid;
-  join(other: Solid, tolerance?: number | null, progress?: Progress | null, merge?: boolean): Solid;
-  cut(other: Solid, tolerance?: number | null, progress?: Progress | null, merge?: boolean): Solid;
-  common(other: Solid, tolerance?: number | null, progress?: Progress | null, merge?: boolean): Solid;
-  joinAsync(other: Solid, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
-  cutAsync(other: Solid, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
-  commonAsync(other: Solid, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
-  splitSheet(tool: Solid, tolerance?: number | null, progress?: Progress | null): Solid;
+  join(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null, merge?: boolean): Solid;
+  cut(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null, merge?: boolean): Solid;
+  common(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null, merge?: boolean): Solid;
+  joinAsync(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
+  cutAsync(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
+  commonAsync(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
+  splitSheet(tool: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
   /**
    * This solid and `other` as one non-manifold body that keeps every piece: its regions are this
    * solid less `other`, the two together and `other` less this one. The manifold verbs refuse it;
    * take its cells with `regions` and `regionSolid`.
    */
-  merge(other: Solid, tolerance?: number | null, progress?: Progress | null): Solid;
+  merge(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
   /** The regions of space this solid's faces bound, region 0 the infinite one. */
   regions(): Region[];
   /** Finite region `region` (an index into `regions()`, a whole number from 0 to 4294967295) as a closed solid of its own. */
@@ -1832,13 +1910,13 @@ export class Solid {
    * meet on (one per face pair per branch -- join them by matching ends) and overlaps where a face
    * pair coincides. Neither solid is changed; no crossing is an empty result.
    */
-  intersect(other: Solid, tolerance?: number | null, progress?: Progress | null): Intersection;
+  intersect(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Intersection;
   /**
    * Where this solid passes through itself, at `tolerance`: `intersect`'s result with this solid
    * on both sides, never along its own edges and vertices (a clean solid is an empty result). A
    * chain on one face is that face folding through itself, with no curve.
    */
-  selfIntersections(tolerance?: number | null, progress?: Progress | null): Intersection;
+  selfIntersections(tolerance?: number | null, progress?: Progress | CallOptions | null): Intersection;
   /**
    * What is wrong with this solid (and `other`, if given) as the arguments of `operation`, at
    * `tolerance` -- OCCT's `BRepAlgoAPI_Check`. Each argument is checked alone (no faces, features
@@ -1851,7 +1929,13 @@ export class Solid {
    * `curve`; with `other`, `pairs`. Throws for an unknown operation or a `tolerance` not
    * positive and finite.
    */
-  check(other?: Solid | null, operation?: CheckOperation | null, tolerance?: number | null, progress?: Progress | null): Finding[];
+  check(other?: Solid | null, operation?: CheckOperation | null, tolerance?: number | null, progress?: Progress | CallOptions | null): Finding[];
+  /**
+   * `check` as `Diagnostics`: one entry per finding, in order, its `code` the finding's kind
+   * (`open`, `self_intersection` and the other refusals errors, the rest warnings), `faces` and
+   * `edges` those the finding names. Same arguments and refusals as `check`.
+   */
+  checkDiagnostics(other?: Solid | null, operation?: CheckOperation | null, tolerance?: number | null, progress?: Progress | CallOptions | null): Diagnostics;
   /**
    * Where `profile`, placed on `frame`, pierces this solid's faces, and the pieces its loops cut
    * into, as a `SolidHits`. Neither is changed.
@@ -1877,8 +1961,8 @@ export class Solid {
    * to nothing, a profile with no segments, or a free-form segment that is not an evaluable
    * NURBS curve.
    */
-  hits(profile: Profile, frame: FrameLike, tolerance?: number | null, progress?: Progress | null): SolidHits;
-  splitSheetAsync(tool: Solid, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
+  hits(profile: Profile, frame: FrameLike, tolerance?: number | null, progress?: Progress | CallOptions | null): SolidHits;
+  splitSheetAsync(tool: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
   /** How many faces this solid has: the ids `faces()` and the face calls run over. */
   readonly faceCount: number;
   /** Every face, as a `Query` bound to this solid. */
@@ -1911,7 +1995,7 @@ export class Solid {
    * What this solid measures, per unit density, each figure beside a bound on its own error.
    * `accuracy` is relative and 0 asks for the library's default.
    */
-  mass(accuracy?: number): Mass;
+  mass(accuracy?: number, options?: CancelOptions | null): Mass;
   /** This closed solid's box on its principal axes; `accuracy` 0 or less asks for the box's own default, 1e-5. */
   orientedBox(accuracy?: number): OrientedBox;
   /** The box of least volume found holding this body, in any orientation (open bodies too), as an `OrientedBox`, largest extent first; `accuracy` 0 or less: 1e-4 of the diagonal; throws `minimal_box: ...`. */
@@ -1935,7 +2019,7 @@ export class Solid {
   /** A `Classifier` for this closed solid at `tolerance` (0.05 by default): meshed once, asked point after point. */
   classifier(tolerance?: number | null): Classifier;
   /** The closest points between this solid's boundary and `other`'s, to `tolerance` (0.05 by default); this solid is side `a`. `progress` hears 'meshing', 'pruning' and 'refining'; over the wasm it is never called. */
-  closest(other: Solid, tolerance?: number | null, progress?: Progress | null): Closest;
+  closest(other: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Closest;
   /** The nearest point of this solid's boundary to `p`, or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit). `tolerance` undefined, null, 0 or NaN is unset (the solid's effective tolerance); it sizes the mesh search only: a `refined` false answer is within `[d - 2/3 tolerance, d + tolerance]` of the true distance `d`. Meshes every call. */
   closestPoint(p: Point3, maxDistance?: number | null, tolerance?: number | null): PointFoot | null;
   /** A `Projector` for this solid at `tolerance` (undefined, null, 0 or NaN: unset): meshed once, asked point after point. */
@@ -1944,6 +2028,8 @@ export class Solid {
   triangleMesh(tolerance?: number | null): TriangleMesh;
   /** Face `face`'s surface, its trims ignored, as an exact `NurbsSurface`: a NURBS face as it is (clamped if it came unclamped); a cylinder, cone, sphere or torus in its exact rational form over a range that covers the face; a plane as the bilinear patch over the rectangle its trims span. `(u, v)` are the NURBS's own parameters. A copy: it answers on after this solid is closed. Throws for a face out of range or a surface with no exact NURBS form. */
   faceSurface(face: number): NurbsSurface;
+  /** The net `moveFacePoles` moves on face `face` with the same grid: the face read as its exact NURBS over its own edges' parameter box, its degree raised to at least `degreeU`, `degreeV` and its spans split to at least `spansU`, `spansV` (0 leaves one as it is). Pole `(i, j)` is control point `i * countV + j`. Throws for a face out of range, a surface with no exact NURBS form, a degree above 9 or more than 256 spans. */
+  facePoles(face: number, degreeU?: number, degreeV?: number, spansU?: number, spansV?: number): NurbsSurface;
   /** The nearest point to `p` of face `face` alone, inside its trims or on its boundary: exact, always `refined`. */
   faceClosestPoint(face: number, p: Point3): PointFoot;
   /** The nearest point to `p` of edge `edge` (an index into `edges()`, or the `Edge`) on its own curve over its range. Exact. */
@@ -1955,7 +2041,7 @@ export class Solid {
   boundsBox(tolerance?: number | null): Box;
   /** One thickness for face `face` of this solid alone, on a `ThicknessGauge` meshed at `tolerance` (0.01 by default), used once and freed; null where nothing is found. `maximum` has no default. */
   thicknessAtFace(face: number, options: ThicknessAtFaceOptions & { tolerance?: number | null }): FaceThickness | null;
-  mesh(tolerance?: number | null): SolidMesh;
+  mesh(tolerance?: number | null, options?: CancelOptions | null): SolidMesh;
   /** `mesh` in `double`, from the same tessellation cache -- unnarrowed positions/normals. */
   mesh64(tolerance?: number | null): SolidMesh64;
   meshAsync(tolerance?: number | null): Promise<SolidMesh>;
@@ -1973,7 +2059,7 @@ export class Solid {
    * column-major. `progress` hears `'meshing'` and `'welding'`. No unlicensed notice
    * here -- `FemMesh.mshText` and `FemMesh.saveMsh` print it.
    */
-  femMesh(tolerance?: number, maxSize?: number, placement?: FrameLike | null, progress?: Progress | null): FemMesh;
+  femMesh(tolerance?: number, maxSize?: number, placement?: FrameLike | null, progress?: Progress | CallOptions | null): FemMesh;
   /**
    * `schema`: null/undefined (the kernel's built-in AP203); the path of a schema file
    * (no newline in it, naming an existing file), read and sent as EXPRESS text; the
@@ -2209,13 +2295,23 @@ export class Solid {
   /** The edges a fillet indexes, as `Edge` records (copied; safe to keep): row `i` is edge `i`. */
   readonly edgeRows: Edge[];
   /** A `radiusEnd` other than `radius` runs the radius along a spline edge (the varying fillet). */
-  fillet(edges: EdgeIds, radius: number, tolerance?: number | null, progress?: Progress | null, radiusEnd?: number | null): Solid;
+  fillet(edges: EdgeIds, radius: number, tolerance?: number | null, progress?: Progress | CallOptions | null, radiusEnd?: number | null): Solid;
   /** A chain of spline edges rounded with the radius following a law of `[share, radius]` stations along it (share: 0 to 1 of the chain's arc length). */
   filletLaw(edges: EdgeIds, law: Iterable<[number, number]>, tolerance?: number | null): Solid;
   /** `fillet` sized by the chord between the two lines where the round meets its faces, instead of the radius. */
   filletChord(edges: EdgeIds, chord: number, tolerance?: number | null): Solid;
   /** `fillet` with the cross-section's shape chosen: circular, a conic of `rho` (strictly between 0 and 1) or curvature-continuous (G2); the setbacks stay the rolling ball's of `radius`. */
   filletShaped(edges: EdgeIds, radius: number, shape?: FilletShape, rho?: number, tolerance?: number | null): Solid;
+  /** `fillet` with every corner set back: each fillet stops `setback` short of a corner where three or more picked edges meet, one N-sided patch filling the corner. */
+  filletSetback(edges: EdgeIds, radius: number, setback: number, tolerance?: number | null): Solid;
+  /** `fillet` over part of each picked edge: from `startOffset` past the edge's start to `endOffset` short of its end, a positive offset ending the fillet against a flat cap. */
+  filletPartial(edges: EdgeIds, radius: number, startOffset: number, endOffset: number, tolerance?: number | null): Solid;
+  /** `filletPartial` with run-out ends: at each positive offset the fillet runs out over `runOut` of the edge before the stop, tapering smoothly to nothing where its rails meet the edge. */
+  filletRunOut(edges: EdgeIds, radius: number, startOffset: number, endOffset: number, runOut: number, tolerance?: number | null): Solid;
+  /** `fillet` with an elliptical section: cut back `distance` along `face` and `distanceOther` along the other face, the band the ellipse tangent to both (the quarter ellipse across a right angle). */
+  filletElliptical(edges: EdgeIds, face: FaceQuery, distance: number, distanceOther: number, tolerance?: number | null): Solid;
+  /** `filletLaw` with the radius an expression of `s`, the share of the chain's arc length: `'=2 + 2 * s'`; round a closed chain it must come back to itself. */
+  filletLawExpr(edges: EdgeIds, expression: string, tolerance?: number | null): Solid;
   /** `fillet` with two set-backs: `distance` along `face`, `distanceOther` along each edge's other face, the band a conic. */
   filletAsymmetric(edges: EdgeIds, face: FaceQuery, distance: number, distanceOther: number, tolerance?: number | null): Solid;
   /** A full round: face `centre` replaced by a round tangent to faces `side` and `otherSide` either side of it, its radius solved from the three. */
@@ -2227,20 +2323,32 @@ export class Solid {
   chamferTwoDistances(edges: Iterable<Edge | number>, face: number, distance: number, distanceOther: number, tolerance?: number | null): Solid;
   /** `chamferTwoDistances` by a distance along face `face` and the bevel's `angle` (radians, in (0, pi)) off it; throws `chamfer: ...`. */
   chamferAngle(edges: Iterable<Edge | number>, face: number, distance: number, angle: number, tolerance?: number | null): Solid;
+  /** `chamfer` with the distance running linearly along each edge from `distanceStart` at its curve's start to `distanceEnd` at its end; throws `chamfer: ...`. */
+  chamferVarying(edges: EdgeIds, distanceStart: number, distanceEnd: number, tolerance?: number | null): Solid;
+  /** `chamfer` with the distance following a law of `[share, distance]` stations along one run of edges (share: 0 to 1 of the run's arc length); throws `chamfer: ...`. */
+  chamferLaw(edges: EdgeIds, law: Iterable<[number, number]>, tolerance?: number | null): Solid;
+  /** `chamfer` measured by offsetting both faces `offset` into the material: `offset * cot(theta / 2)` back from the edge (`offset` on a box); throws `chamfer: ...`. */
+  chamferOffset(edges: EdgeIds, offset: number, tolerance?: number | null): Solid;
+  /** The corner at vertex `vertex` cut off flat through the points `distances` (one for all three edges, or three) along its edges; throws `chamfer: ...`. */
+  chamferVertex(vertex: number, distances: number | Iterable<number>, tolerance?: number | null): Solid;
+  /** A bevel between faces `faceA` and `faceB`, `distanceA` back across `faceA` and `distanceB` across `faceB` from where they meet; throws `chamfer: ...`. */
+  chamferFaces(faceA: number, faceB: number, distanceA: number, distanceB: number, tolerance?: number | null): Solid;
   /** This body with faces `faces` turned the other side out (every face when null or empty); throws `flip: ...`. */
   flip(faces?: Iterable<number> | null): Solid;
   /** This body with every edge's and vertex's tolerance worked out from its geometry. */
   resetTolerances(): Solid;
   /** Whether edge `edge` carries a recorded tolerance above `threshold` (0 or less: the body's effective tolerance); throws `edge_is_tolerant: ...`. */
   isTolerant(edge: Edge | number, threshold?: number): boolean;
-  pushPull(face: FaceIds | number, distance: number, tolerance?: number | null, progress?: Progress | null): Solid;
+  pushPull(face: FaceIds | number, distance: number, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
   mergeFlush(): Solid;
   refillet(face: number, radius: number, tolerance?: number | null): Solid;
   unfillet(face: number): Solid;
+  /** Two rounds made again in the other order (NX's reorder blends): `first` a face of the round made first, `second` one of the round made after it. */
+  reorderBlends(first: number, second: number, tolerance?: number | null): Solid;
   rechamfer(face: number, distance: number, tolerance?: number | null): Solid;
   unchamfer(face: number): Solid;
-  split(tool: Solid, tolerance?: number | null, progress?: Progress | null): Solid[];
-  splitByPlane(plane: FrameLike, tolerance?: number | null, progress?: Progress | null): Solid[];
+  split(tool: Solid, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid[];
+  splitByPlane(plane: FrameLike, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid[];
   /** This solid split by the open `sheet` (flat or curved) into every piece it cuts it into; `extend` runs a one-face sheet on past the solid first. */
   splitBySheet(sheet: Solid, extend?: boolean, tolerance?: number | null): Solid[];
   /** This sheet trimmed by the open sheet `tool`: the pieces in front of (`'front'`) or behind (`'back'`) its faces kept, or those on `point`'s side. */
@@ -2253,16 +2361,16 @@ export class Solid {
   splitFacesByPlane(plane: FrameLike, tolerance?: number | null): Solid;
   /** This body and `other` imprinted on each other, neither fused: `[this, other]`. */
   imprintBodies(other: Solid, tolerance?: number | null): [Solid, Solid];
-  splitByProfile(profile: Profile, frame: FrameLike, tolerance?: number | null, progress?: Progress | null): Solid[];
+  splitByProfile(profile: Profile, frame: FrameLike, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid[];
   lumps(): Solid[];
-  shell(thickness: number, open?: FaceIds, tolerance?: number | null, progress?: Progress | null): Solid;
+  shell(thickness: number, open?: FaceIds, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
   /** `shell` with walls of more than one thickness: face `faces[i]` gets wall `thicknesses[i]`, every other face `thickness`. */
-  shellVaried(thickness: number, open?: FaceIds, faces?: FaceIds, thicknesses?: Iterable<number>, tolerance?: number | null, progress?: Progress | null): Solid;
-  thicken(thickness: number, tolerance?: number | null, progress?: Progress | null): Solid;
-  filletAsync(edges: Iterable<Edge | number>, radius: number, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
+  shellVaried(thickness: number, open?: FaceIds, faces?: FaceIds, thicknesses?: Iterable<number>, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
+  thicken(thickness: number, tolerance?: number | null, progress?: Progress | CallOptions | null): Solid;
+  filletAsync(edges: Iterable<Edge | number>, radius: number, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
   chamferAsync(edges: Iterable<Edge | number>, distance: number, tolerance?: number | null): Promise<Solid>;
-  shellAsync(thickness: number, open?: FaceIds, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
-  thickenAsync(thickness: number, tolerance?: number | null, progress?: Progress | null): Promise<Solid>;
+  shellAsync(thickness: number, open?: FaceIds, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
+  thickenAsync(thickness: number, tolerance?: number | null, progress?: Progress | CallOptions | null): Promise<Solid>;
   /**
    * `schema` as `stepText` takes it; the reader is given the schema's path only when
    * it names an existing file, since it carries every built-in schema itself.
@@ -2284,8 +2392,15 @@ export class Solid {
   latticeInfillMesh(wall: number, cell: number, thickness: number, voxel: number, options?: { lattice?: Lattice; maxVoxels?: number | null }): { mesh: TriangleMesh; report: ImplicitReport };
   /** `latticeInfillMesh`'s mesh made a solid in `mode` (default `'faceted'`); throws `solid_lattice_infill: ...`, a bad `lattice` or `mode` `TypeError`. */
   latticeInfill(wall: number, cell: number, thickness: number, voxel: number, options?: { lattice?: Lattice; maxVoxels?: number | null; mode?: FromMeshMode }): { solid: Solid; report: ImplicitReport };
+  /**
+   * The body `node` of a reader `Scene` draws, as a solid sharing the reader's brep; `placed` (default true) puts it where the node's `transform` does.
+   * It is named the node's name and coloured its colour where the file gives them (a face's own colour still wins), so an assembly built from
+   * such solids writes each product under the file's name rather than "part".
+   */
   static fromNode(scene: Scene, node: Node | number, placed?: boolean): Solid;
+  /** The body a CAD file draws (several: their compound; `body` picks one), each named and coloured as its node is where the file gives them, as `fromNode` does. */
   static open(path: string, body?: number | null): Solid;
+  /** Every body a CAD file draws, one solid per placement, named and coloured as `open`'s. */
   static openAll(path: string): Solid[];
 }
 export function brepLayoutId(): string;
@@ -2417,6 +2532,8 @@ export class Assembly {
    * a backslash (as `pose`'s keys). The index `sweptClash`'s rows use.
    */
   parts(): string[];
+  /** A hole series through this assembly's placed parts (the axis in the assembly's coordinates), as `holeSeries` drills bodies; each part drilled in its own coordinates in every placement; throws `assembly_hole_series: ...` and leaves the assembly unchanged. */
+  holeSeries(point: Point3, direction: Point3, startDiameter: number, middleDiameter: number, endDiameter: number, options?: HoleSeriesOptions): AssemblySeriesResult;
   /** Expand compound parts into sub-assemblies (OCCT's XCAFDoc_Editor::Expand): `placement` one of this assembly's, null every compound part in the tree; how many were expanded. */
   expand(placement?: string | null): number;
   /** Every length in this assembly and the assemblies under it times `factor`, about the origin (OCCT's XCAFDoc_Editor::RescaleGeometry); angles kept. */
@@ -2764,6 +2881,33 @@ export class Finding {
   other: number | null;
   size: number;
 }
+/**
+ * One entry of `Diagnostics`: `level`, `code` (a stable short snake_case name to match on),
+ * `message` (for people), and the `faces`, `edges` and document `nodes` it is about. Frozen.
+ */
+export class Diagnostic {
+  private constructor();
+  readonly level: 'info' | 'warning' | 'error';
+  readonly code: string;
+  readonly message: string;
+  readonly faces: readonly number[];
+  readonly edges: readonly number[];
+  readonly nodes: readonly string[];
+}
+/**
+ * Structured diagnostics (`Solid.checkDiagnostics`, `Document.diagnostics`): the entries in their
+ * source's order, and `json`, the library's own JSON text. Frozen; holds no library handle.
+ */
+export class Diagnostics implements Iterable<Diagnostic> {
+  private constructor();
+  readonly entries: readonly Diagnostic[];
+  /** `[{"level", "code", "message", "faces", "edges", "nodes"}]`, as the library wrote it. */
+  readonly json: string;
+  readonly length: number;
+  /** Entry `i` (negative counts from the end), or undefined. */
+  at(i: number): Diagnostic | undefined;
+  [Symbol.iterator](): Iterator<Diagnostic>;
+}
 /** An axis-aligned box: `lo` and `hi`, three-tuples. The broad phase's own shape
  *  (`Solid.boundsBox`, `Collider`'s own boxes). */
 export class Box {
@@ -2915,6 +3059,10 @@ export class TriangleMesh {
   readonly closed: boolean;
   [Symbol.dispose](): void;
   readonly vertexCount: number;
+  /** This mesh's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its positions, then its triangles, as a `BigInt` -- the same on every platform, in the web build and at any thread count; equal for a copy, changed by any edit. */
+  checksum(): bigint;
+  /** About how many bytes this mesh holds (Rhino's `MemoryEstimate`): positions, triangles and its search tree. */
+  memoryEstimate(): number;
   readonly triangleCount: number;
   /** The box of every vertex as `[min, max]`. */
   readonly bounds: [number[], number[]];
@@ -3019,6 +3167,12 @@ export class TriangleMesh {
   normalAt(triangle: number, barycentric: Point3): number[];
   /** This mesh unwrapped (Rhino's `MeshUnwrapper`, LSCM), charts within `maxAngle` radians (null: 60 degrees), packed in 0..1. */
   unwrapped(maxAngle?: number | null): MeshUnwrap;
+  /** Texture coordinates by projection (Rhino's plane, box, cylinder and sphere mappings): three `[u, v]` pairs a triangle, corners in index order; the frame `origin`, `zAxis`, `xAxis`, one repeat `size` along its x, y, z. */
+  projectedUvs(projection?: 'planar' | 'box' | 'cylindrical' | 'spherical' | number, origin?: Point3, zAxis?: Point3, xAxis?: Point3, size?: Point3): [number, number][][];
+  /** A colour per vertex, `[r, g, b, a]` in 0..1, sampled from `image` (PNG or JPEG bytes, or its path) at `uvs` (three pairs a triangle, nested or flat, or one a vertex; Rhino's `Mesh.CreateVertexColorsFromBitmap`). */
+  vertexColours(image: Uint8Array | ArrayLike<number> | string, uvs: Iterable<ArrayLike<number> | ArrayLike<ArrayLike<number>>>, filter?: 'bilinear' | 'nearest', wrap?: 'repeat' | 'clamp', vOrigin?: 'bottom' | 'top'): number[][];
+  /** `file` with a colour per vertex (`[r, g, b, a]` in 0..1, as `vertexColours` gives): PLY and OBJ per vertex, glTF `COLOR_0`, 3MF a colour group; STL uncoloured. */
+  colouredFile(colours: Iterable<ArrayLike<number>>, format?: 'stl' | 'stl-ascii' | 'obj' | 'glb' | 'gltf' | '3mf' | 'ply' | 'ply-ascii', name?: string | null): Buffer;
 }
 /** A `TriangleMesh` unwrapped (`TriangleMesh.unwrapped`): each triangle's three corner `[u, v]`s, each triangle's chart, and how many charts. Frozen. */
 export class MeshUnwrap {
@@ -3170,6 +3324,8 @@ export class Page {
   addProfile(profile: Profile, at?: [number, number], layer?: string | null): this;
   /** `profile` hatched (`SOLID`, `ANSI31`, `ANSI37`, `ANSI32`/`STEEL`) on `layer` (null: `hatch`), moved by `at`. */
   addHatch(profile: Profile, pattern?: string, angle?: number, scale?: number, at?: [number, number], layer?: string | null): this;
+  /** The `Hatch` `hatch` on `layer` (null: `hatch`), its plane taken as the page, moved by `at`; a pattern not built in goes to DXF with its definition. */
+  addHatchValue(hatch: Hatch, at?: [number, number], layer?: string | null): this;
   /** One line of text on `layer` (null: `text`). */
   addText(text: string, at: [number, number], height: number, angle?: number, halign?: 'left' | 'center' | 'right',
     valign?: 'baseline' | 'bottom' | 'middle' | 'top', layer?: string | null): this;
@@ -3223,6 +3379,39 @@ export function dxfProfiles(text: string, tolerance?: number | null): Profile[];
 /** An SVG file's closed shapes as profiles, chained and nested as `dxfProfiles` does. */
 export function svgProfiles(text: string, tolerance?: number | null): Profile[];
 /**
+ * A drawing file read whole: a DXF file (text or binary) or a .dwg file (reads .dwg files from R2000 to
+ * 2018), the reader chosen from the bytes, not the file name. Model space is drawn as
+ * it is read: frozen and off layers hidden, paper space left to the layouts; each layout draws as its sheet.
+ * Throws `BuildError` for a file neither reader reads. `close()` frees it, so does leaving a `using` block or
+ * the garbage collector.
+ */
+export class DrawingFile {
+  private constructor();
+  /** Reads a drawing file's bytes. */
+  static fromBytes(data: Uint8Array | ArrayLike<number>): DrawingFile;
+  /** Reads the drawing file at `filePath` (.dxf or .dwg; the bytes decide which). */
+  static read(filePath: string): DrawingFile;
+  close(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
+  /** The entities model space draws. */
+  readonly entityCount: number;
+  /** The layers' names, in the file's order (`0` first). */
+  readonly layers: string[];
+  /** What model space's read left out, by name (`POINT (not drawn)`, ...), with how many of each. */
+  readonly skipped: Map<string, number>;
+  /** The layouts' names in tab order, `Model` first. */
+  readonly layouts: string[];
+  /** Each raster image's file as the drawing names it, `""` where it names none. Images are not drawn. */
+  readonly images: string[];
+  /** The drawing of `layout` (any case) as SVG: model space for null or `"Model"`. Throws `BuildError` for a name that is not a layout. */
+  svg(layout?: string | null): string;
+  /** The drawing of `layout`, as `svg` chooses it, as DXF R2000 text. */
+  dxf(layout?: string | null): string;
+  /** Model space's closed loops as profiles, chained and nested as `dxfProfiles` does. */
+  profiles(tolerance?: number | null): Profile[];
+}
+/**
  * An untrimmed NURBS surface, immutable: nearest points and nearest points to a curve, answered
  * exactly against it. `points` is the control net of `counts = [nU, nV]` points, rows along `u`
  * (point `i * nV + j` is row `i`, column `j`): `[x, y, z]` triples, one flat list of numbers, or a
@@ -3245,6 +3434,10 @@ export class NurbsSurface {
   static fromEquation(x: string, y?: string | null, z?: string | null, options?: EquationSurfaceOptions): { surface: NurbsSurface; report: EquationSurfaceReport };
   /** The height field `z = f(x, y)` over the rectangle `x`, `y` as a surface over that rectangle (never closed). Throws `nurbs_surface_from_height: ...`. */
   static fromHeight(z: string, options?: HeightOptions): { surface: NurbsSurface; report: EquationSurfaceReport };
+  /** This surface's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degrees, control counts, control net, weights and knots, as a `BigInt` -- the same on every platform, in the web build and at any thread count; equal for a copy, changed by any edit. */
+  checksum(): bigint;
+  /** About how many bytes this surface holds (Rhino's `MemoryEstimate`): its control net, weights and knots, and its kept Bezier patches. */
+  memoryEstimate(): number;
   /** The degree along `u`. */
   readonly degreeU: number;
   /** The degree along `v`. */
@@ -3260,7 +3453,7 @@ export class NurbsSurface {
   /** The whole surface as an open one-face sheet. The sheet's face is this surface reparametrised over [0, 1] x [0, 1]: its `Solid.faceSurface` has domain [0, 1]^2, not this one's. */
   toSheet(): Solid;
   /** Where this untrimmed surface and `other` meet (Rhino's Intersection.SurfaceSurface): both as sheets, intersected as `Solid.intersect` (every chain's faces 0). */
-  intersect(other: NurbsSurface, tolerance?: number | null, progress?: Progress | null): Intersection;
+  intersect(other: NurbsSurface, tolerance?: number | null, progress?: Progress | CallOptions | null): Intersection;
   /** The nearest point of the surface to `p` (the lower `u`, then `v`, among equal distances), or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit; a point on the surface is within 0). Exact. */
   closestPoint(p: Point3, maxDistance?: number | null): SurfacePoint | null;
   /** The nearest points of `curve` and the surface (`crossing` true, distance 0, at the earliest crossing in `t`), or null beyond `maxDistance` (undefined, null, NaN or Infinity: no limit). Exact. */
@@ -3283,12 +3476,16 @@ export class NurbsSurface {
   extend(side: SurfaceSide, length: number): NurbsSurface;
   /** This surface moved `distance` along its normal (Rhino's Surface.Offset), refitted within `tolerance`; `fitError` is the fit's bound, 0 for a plane. */
   offset(distance: number, tolerance?: number | null): NurbsSurface;
+  /** This surface lowered to `degree` along `direction` within `tolerance` (null: effective; OCCT's BSplSLib degree reduction): non-rational, same domain, the other direction untouched; `fitError` bounds the distance at equal (u, v). Throws `nurbs_surface_reduce_degree: ...`. */
+  reduceDegree(direction: SurfaceDirection, degree: number, tolerance?: number | null): NurbsSurface;
   /** `profile` revolved once about `axis` while `rail` scales it (Rhino's CreateRailRevolvedSurface); with `scaleHeight` its heights along the axis scale too. Exact. */
   static railRevolve(profile: NurbsCurve, rail: NurbsCurve, axis: AxisLine, scaleHeight?: boolean): NurbsSurface;
   /** This surface and `other` joined along a side they share into one surface (Rhino's MergeSurfaces); `tolerance` defaults to 1e-6, null the nets' effective tolerance. */
   merge(other: NurbsSurface, tolerance?: number | null): NurbsSurface;
-  /** `count` surfaces evenly between this surface and `other`, surface `i` at `(i + 1) / (count + 1)` (Rhino's CreateTweenSurfaces on matched nets). */
-  tween(other: NurbsSurface, count: number): NurbsSurface[];
+  /** `count` surfaces evenly between this surface and `other`, surface `i` at `(i + 1) / (count + 1)` (Rhino's CreateTweenSurfaces family), by `'matching'` unless `method` says otherwise; `samples` is required by `'sampling'` and `'arc_length'` and refused otherwise; `align` lays `other` over this surface first. */
+  tween(other: NurbsSurface, count: number, method?: SurfaceTweenMethod, samples?: number | null, align?: boolean, tolerance?: number | null): NurbsSurface[];
+  /** This surface laid over `other` (the nearest of its eight orientations, a shared seam lined up too); `orientation` is 1 u reversed, 2 v reversed, 4 swapped, 0 as given. Throws `nurbs_surface_lined_up: ...`. */
+  linedUpWith(other: NurbsSurface, tolerance?: number | null): { surface: NurbsSurface; orientation: number };
   /** The point and its partials to second order at `(u, v)`: `[S, Su, Sv, Suu, Suv, Svv]`, three numbers each. */
   secondDerivatives(u: number, v: number): [number[], number[], number[], number[], number[], number[]];
   /** The principal, Gaussian and mean curvatures and the principal directions at `(u, v)`. Throws at a pole. */
@@ -3742,6 +3939,53 @@ export class Interpolator {
   cubic(t: number): number | number[];
   catmullRom(t: number): number | number[];
 }
+/**
+ * An `Expression` refused: the library's words and the place in the text it is about, as
+ * character (Unicode scalar) indices; both null where the error has no place.
+ */
+export class ExpressionError extends BuildError {
+  constructor(message: string, start?: number | null, end?: number | null);
+  readonly start: number | null;
+  readonly end: number | null;
+  /** `[start, end]`, or null where the error has no place. */
+  readonly span: [number, number] | null;
+}
+/**
+ * A text in the kernel's expression language, parsed once with lengths in `unit` (`'mm'` by
+ * default) and evaluated against many environments; values come back as JSON text.
+ */
+export class Expression {
+  constructor(text: string, unit?: string);
+  static parse(text: string, unit?: string): Expression;
+  close(): void;
+  readonly closed: boolean;
+  [Symbol.dispose](): void;
+  /** The value against `env` (JSON text of an object, an object, or nothing) as JSON text. */
+  evaluate(env?: string | Record<string, unknown> | null): string;
+  /** The names the expression reads, each once, in the order the text first reads them. */
+  names(): string[];
+}
+/** A body of an evaluated part (`evaluatePart`): its name and its solids, each the caller's own to close. */
+export class PartBody {
+  constructor(name: string, solids: Solid[]);
+  readonly name: string;
+  readonly solids: Solid[];
+}
+/**
+ * A part document evaluated (`evaluatePart`): its bodies, in the part's order, and the evaluation
+ * as JSON text (`{"bodies", "connectors", "joints", "params", "meta", "errors"}`).
+ */
+export class PartEvaluation {
+  constructor(bodies: PartBody[], json: string);
+  readonly bodies: PartBody[];
+  readonly json: string;
+}
+/**
+ * Part document `text` evaluated as a part in one call: under `configuration` (null: the active
+ * one), with `params` (an object or its JSON text, as a `component.instance`'s) laid over its own,
+ * reading back the params `read` names. Throws `BuildError` (`part_evaluate: ...`).
+ */
+export function evaluatePart(text: string, configuration?: string | null, params?: string | Record<string, unknown> | null, read?: Iterable<string> | null): PartEvaluation;
 /** A curve's length mass properties (`NurbsCurve.mass`), per unit length density, each figure beside its error. */
 export interface LengthMass {
   readonly length: number;
@@ -4576,6 +4820,43 @@ export class Deviation {
   readonly minA: [number, number];
   readonly minB: [number, number];
 }
+/** A hatch as a value (Rhino's Hatch): boundary loops on a plane and the pattern that fills them. Immutable; `close()` frees it. */
+export class Hatch {
+  private constructor();
+  /** How many hatch objects the `.3dm` file bytes hold; throws `hatch_count_3dm: ...`. */
+  static count3dm(data: Uint8Array | ArrayLike<number>): number;
+  /** Hatch object `index` (file order) of the `.3dm` file bytes; throws `hatch_read_3dm: ...`. */
+  static read3dm(data: Uint8Array | ArrayLike<number>, index: number): Hatch;
+  /** The names of the patterns in `.pat` text, in its order; throws `hatch_pat_names: ...`. */
+  static patNames(pat: string): string[];
+  readonly closed: boolean;
+  close(): void;
+  [Symbol.dispose](): void;
+  /** The pattern's segments clipped to the boundary, in the world, each `[[x0, y0, z0], [x1, y1, z1]]`. */
+  segments(): [number[], number[]][];
+  /** The boundary loops as closed curves in the world, outer loops first (Rhino's Get3dCurves). */
+  curves3d(): NurbsCurve[];
+  /** Each pattern segment as a straight curve, then the boundary loops (Rhino's Explode). */
+  explode(): NurbsCurve[];
+  /** This hatch carried by `t`; throws `hatch_transform: ...` for a map that flattens the plane. */
+  transform(t: Transform | MatrixLike): Hatch;
+  /** The region's area properties in the hatch's plane; `accuracy` null is 1e-9 relative. */
+  areaProperties(accuracy?: number | null): AreaProperties;
+  /** The region as a profile in the hatch's plane; throws `hatch_profile: ...` for more than one outer loop. */
+  profile(): Profile;
+  /** The hatch's plane: twelve numbers, origin, x, y, z. */
+  frame(): number[];
+  /** The hatch's facts: `pattern`, `description`, `solid`, `angle`, `scale`, `base`, `loops`, `outer_loops`, `segments`, `lines`. */
+  info(): HatchInfo;
+  /** The pattern as `.pat` text, its numbers in their shortest exact form. */
+  patternPat(): string;
+}
+/** `Hatch.info()`: the pattern's name and facts, the loop counts and the pattern's line families as defined. */
+export interface HatchInfo {
+  pattern: string; description: string; solid: boolean; angle: number; scale: number; base: number[];
+  loops: number; outer_loops: number; segments: number;
+  lines: { angle: number; base: number[]; offset: number[]; dashes: number[] }[];
+}
 export class AreaProperties {
   private constructor();
   readonly area: number;
@@ -4929,8 +5210,14 @@ export class PatternReport {
 }
 /** How `Solid.deleteFaces` closes the gap. */
 export type DeleteMode = 'heal' | 'patch' | 'open';
+/** How `Solid.relateFaces` relates the moved faces to the reference face. */
+export type RelateRelation = 'coplanar' | 'parallel' | 'perpendicular' | 'coaxial' | 'tangent' | 'symmetric' | 'equal_radius';
+/** The kind of dimension `Solid.faceDimension` measures and `Solid.driveDimension` sets. */
+export type DimensionKind = 'linear' | 'angular' | 'radial';
+/** Which side's faces `Solid.driveDimension` moves: the first, the second, or each half the change. */
+export type DimensionSide = 'first' | 'second' | 'both';
 /** A kind of feature `Solid.detectFeatures` and `Solid.removeFeatures` look for. */
-export type FeatureKind = 'hole' | 'round' | 'chamfer' | 'boss' | 'pocket';
+export type FeatureKind = 'hole' | 'round' | 'chamfer' | 'boss' | 'pocket' | 'notch';
 /** One feature `Solid.detectFeatures` found. Frozen. */
 export class DetectedFeature {
   private constructor();
@@ -4939,6 +5226,12 @@ export class DetectedFeature {
   readonly faces: readonly number[];
   readonly size: number;
 }
+/** `Profile.coilSection`'s section. */
+export type CoilSection = 'circle' | 'square' | 'triangle_out' | 'triangle_in';
+/** `Profile.coilSection`'s placement about the coil's diameter. */
+export type CoilPlacement = 'inside' | 'on' | 'outside';
+/** `Solid.slot`'s and `Solid.groove`'s section: dims are width and depth (`rectangular`), ball diameter and depth (`ball_end`), width, depth and corner radius (`u`), top width, top depth, bottom width and bottom depth (`t`), width, depth and the flanks' angle in radians (`dovetail`). */
+export type SlotKind = 'rectangular' | 'ball_end' | 'u' | 't' | 'dovetail';
 /** `Solid.dome`'s shape. */
 export type DomeShape = 'spherical' | 'elliptical';
 /** `Solid.filletShaped`'s cross-section. */
@@ -4966,6 +5259,12 @@ export interface HoleSeriesOptions {
   endDepth?: number | null;
   tipAngle?: number;
   tolerance?: number | null;
+  /** The end's tapped size: a designation or a `ThreadSize` (the result is then a `TappedSeriesResult`). */
+  thread?: string | ThreadSize | null;
+  threadDepth?: number | null;
+  /** `holeSeries` only (an assembly's is always modelled). */
+  threadModelled?: boolean;
+  leftHanded?: boolean;
 }
 /** What `holeSeries` did: the bodies in the order given, each one's role and entry distance (NaN for a body missed). Frozen. */
 export class HoleSeriesResult {
@@ -4974,7 +5273,23 @@ export class HoleSeriesResult {
   readonly roles: readonly SeriesRole[];
   readonly entries: readonly number[];
 }
-/** The bodies drilled along one axis by one hole series (SOLIDWORKS' hole series): start (with the head), middles, end (through or blind). */
+/** What `holeSeries` with a `thread` did: `HoleSeriesResult`'s three and each body's thread length (NaN but for the end). Frozen. */
+export class TappedSeriesResult {
+  private constructor();
+  readonly bodies: readonly Solid[];
+  readonly roles: readonly SeriesRole[];
+  readonly entries: readonly number[];
+  readonly threadDepths: readonly number[];
+}
+/** What `Assembly.holeSeries` did, per part in `parts()` order: its path, role and entry distance (NaN for a part missed). Frozen. */
+export class AssemblySeriesResult {
+  private constructor();
+  readonly parts: readonly string[];
+  readonly roles: readonly SeriesRole[];
+  readonly entries: readonly number[];
+}
+/** The bodies drilled along one axis by one hole series (SOLIDWORKS' hole series): start (with the head), middles, end (through or blind); with `options.thread` the end is tapped. */
+export function holeSeries(bodies: Iterable<Solid>, point: Point3, direction: Point3, startDiameter: number, middleDiameter: number, endDiameter: number, options: HoleSeriesOptions & { thread: string | ThreadSize }): TappedSeriesResult;
 export function holeSeries(bodies: Iterable<Solid>, point: Point3, direction: Point3, startDiameter: number, middleDiameter: number, endDiameter: number, options?: HoleSeriesOptions): HoleSeriesResult;
 /** A point of `Solid.pointCloud`, with its face's outward unit normal. Frozen. */
 export class CloudPoint {
@@ -5037,6 +5352,26 @@ export class CurveCurveHit {
   readonly pointB0: readonly [number, number, number];
   readonly pointB1: readonly [number, number, number];
   readonly distance: number;
+}
+/** `NurbsCurve.extendKind`'s kinds: the end polynomial (G2), the tangent line (G1) or a circular arc. */
+export type CurveExtendKind = 'smooth' | 'line' | 'arc';
+/** How a curve meets what an extension added: the joint's parameter `at`, the `gap`, the tangents' `angle` (radians), the curvature vector's jump and the continuity `level` (0, 1 G1, 2 G2). Frozen. */
+export class CurveJoint {
+  private constructor();
+  readonly at: number;
+  readonly gap: number;
+  readonly angle: number;
+  readonly curvature: number;
+  readonly level: number;
+}
+/** What `NurbsCurve.extendTo` met: its `kind` and `index` in that list, the `point`, the result's parameter `at` there and the `length` added. Frozen. */
+export class CurveReach {
+  private constructor();
+  readonly kind: 'curve' | 'surface' | 'solid';
+  readonly index: number;
+  readonly point: readonly [number, number, number];
+  readonly at: number;
+  readonly length: number;
 }
 /** How far apart two curves run (`NurbsCurve.deviation`): the largest distance and where, the smallest and where. Frozen. */
 export class CurveDeviation {
@@ -5328,6 +5663,8 @@ export class Pattern {
   static along(curve: NurbsCurve, count: number, spacing?: number | null, orient?: PatternOrient, skip?: Iterable<number>): Transform[];
 }
 /** How `NurbsCurve.tween` blends: control point by control point, after making the curves compatible, through arc-length samples, or through them after searching `other`'s start and direction (`'corresponded'`; `'rigid'` also turns and scales each piece). */
+/** How `NurbsSurface.tween` blends: control point by control point, after making the nets compatible, or through a grid sampled evenly in parameter or by arc length. */
+export type SurfaceTweenMethod = 'plain' | 'matching' | 'sampling' | 'arc_length';
 export type TweenMethod = 'plain' | 'matching' | 'sampling' | 'corresponded' | 'rigid';
 /** `NurbsCurve.conicType`'s answer (null: no conic). */
 export type ConicType = 'circle' | 'ellipse' | 'hyperbola' | 'parabola';
@@ -5348,6 +5685,10 @@ export class NurbsCurve {
   readonly fitError: number | null;
   /** How many samples `fromEquation` took; null for every other constructor. */
   readonly samples: number | null;
+  /** How an extension meets this curve; null unless made by `extendKind`, `extendTo` or `extendOnFace`. */
+  readonly joint: CurveJoint | null;
+  /** What `extendTo` met; null for every other constructor. */
+  readonly reached: CurveReach | null;
   static through(points: Iterable<Point3>, degree?: number, closed?: boolean, startTangent?: Point3 | null, endTangent?: Point3 | null): NurbsCurve;
   /** The cubic Hermite spline through `points` with first derivatives `tangents` there (one per point), the parameter 0, 1, 2, ... point to point; throws `nurbs_curve_hermite: ...`. */
   static hermite(points: Iterable<Point3>, tangents: Iterable<Point3>): NurbsCurve;
@@ -5359,6 +5700,7 @@ export class NurbsCurve {
   /** A helix or spiral about `axis` (six numbers, or a point and a direction) from `start`; `endRadius` null: a helix. Its `fitError` is its largest distance from the exact spiral. */
   static spiral(axis: ArrayLike<number> | [Point3, Point3], start: Point3, pitch: number, turns: number, endRadius?: number | null): NurbsCurve;
   /** The curve of the formulas `x(t)`, `y(t)`, `z(t)` (text in the expression language, angles in radians) over `t`, fitted in `t` (its domain is `t`); `fitError` the largest deviation, `samples` how many samples it took. */
+  /** The curve of the formulas, fitted within `tolerance` (1e-4). The default fit targets position: on a helix its curvature is 2.3% off and its torsion 4%; for curvature or torsion work ask for `{ degree: 5, tolerance: 1e-6 }` (0.02% and 0.14%, 37 control points against 31, about twice the time). */
   static fromEquation(x: string, y?: string | null, z?: string | null, options?: EquationOptions & { frame?: ArrayLike<number> | Frame | null }): NurbsCurve;
   /** The pieces of face `face`'s isocurve inside its trims, in order along it; each one's `fitError` 0 where exact. */
   /** The space curve whose projections along `directionA` and `directionB` are `a` and `b` (FeatureScript's `projectCurves`). */
@@ -5370,7 +5712,7 @@ export class NurbsCurve {
   curveHits(other: NurbsCurve, tolerance?: number | null): CurveCurveHit[];
   /** How far apart this curve and `other` run (Rhino's Curve.GetDistancesBetweenCurves): the largest distance within `tolerance`, the smallest exact. */
   deviation(other: NurbsCurve, tolerance?: number | null): CurveDeviation;
-  /** `count` curves blending from this one to `other`; `samples` is required by `'sampling'`, `'corresponded'` and `'rigid'` and refused otherwise. */
+  /** `count` curves blending from this one to `other`, by `'rigid'` unless `method` says otherwise; `samples` is required by `'sampling'` and `'corresponded'`, optional for `'rigid'` (null: 64, and matching's tweens where rigid cannot make them -- curves of no length), and refused otherwise. */
   tween(other: NurbsCurve, count: number, method?: TweenMethod, samples?: number | null, align?: boolean, tolerance?: number | null): NurbsCurve[];
   projectToPlane(origin: Point3, normal: Point3, direction?: Point3 | null): NurbsCurve;
   projectToFace(solid: Solid, face: number, direction: Point3, tolerance?: number | null): NurbsCurve;
@@ -5398,6 +5740,16 @@ export class NurbsCurve {
   reverse(): NurbsCurve;
   trim(t0: number, t1: number): NurbsCurve;
   extend(length: number, atStart?: boolean): NurbsCurve;
+  /** This curve cut at every parameter of `params` (each strictly inside the domain), the pieces in order along it, joining back exactly; throws `nurbs_curve_split: ...` for a parameter outside the domain. */
+  split(params: Iterable<number>): NurbsCurve[];
+  /** This curve carried on past its end (or start) as `kind` says, by `length` or to `toParameter` (one of the two): `smooth` its own end polynomial (G2), `line` the tangent line (G1), `arc` an arc at `radius` (G1) or the osculating circle (G2, `radius` null). The result's `joint` says how it meets. */
+  extendKind(kind?: CurveExtendKind, length?: number | null, options?: { atStart?: boolean; radius?: number | null; toParameter?: number | null }): NurbsCurve;
+  /** This curve carried on (as `extendKind`) until it first meets one of `curves`, the untrimmed `surfaces` or `solids` (a solid, all its faces; `[solid, face]`, that face), no farther than `maxLength`; the result's `reached` says what, its `joint` how it meets. Throws `nurbs_curve_extended_to: ...` when nothing is met. */
+  extendTo(options: { curves?: Iterable<NurbsCurve>; surfaces?: Iterable<NurbsSurface>; solids?: Iterable<Solid | readonly [Solid, number]>; maxLength: number; kind?: CurveExtendKind; radius?: number | null; atStart?: boolean; tolerance?: number | null }): NurbsCurve;
+  /** This curve cut wherever `curves`, the untrimmed `surfaces` or `solids` (as `extendTo`) cross it, the pieces in order; `picks` (a piece's place, or a point: the piece nearest it) keeps only those, or with `keep` false every other piece. Throws `nurbs_curve_trimmed_by: ...` when nothing cuts it or a pick is past the pieces. */
+  trimBy(options: { curves?: Iterable<NurbsCurve>; surfaces?: Iterable<NurbsSurface>; solids?: Iterable<Solid | readonly [Solid, number]>; picks?: Iterable<number | Point3>; keep?: boolean; tolerance?: number | null }): NurbsCurve[];
+  /** This curve, lying on face `face` of `solid`, carried on `length` along the surface past its end (or start), its uv trace extended as `kind` says (an arc's `radius` in uv units); `fitError` is its deviation from the surface, `joint` the joint. Throws `nurbs_curve_extended_on_face: ...` for a curve off the surface. */
+  extendOnFace(solid: Solid, face: number, length: number, options?: { kind?: CurveExtendKind; radius?: number | null; atStart?: boolean; tolerance?: number | null }): NurbsCurve;
   elevate(by?: number): NurbsCurve;
   transform(t: Transform | MatrixLike): NurbsCurve;
   clone(): NurbsCurve;
@@ -5429,6 +5781,10 @@ export class NurbsCurve {
   directionsMatch(other: NurbsCurve, tolerance?: number | null): boolean;
   /** Which conic this curve is within `tolerance` (undefined or null: its effective tolerance), or null for none. */
   conicType(tolerance?: number | null): ConicType | null;
+  /** This curve's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degree, control points, weights and knots, as a `BigInt` -- the same on every platform, in the web build and at any thread count; equal for a copy, changed by any edit. */
+  checksum(): bigint;
+  /** About how many bytes this curve holds (Rhino's `MemoryEstimate`): its control points, weights and knots. */
+  memoryEstimate(): number;
   readonly degree: number;
   readonly controlPoints: number[][];
   readonly weights: number[];
@@ -5452,6 +5808,8 @@ export class NurbsCurve {
   recognize(tolerance?: number | null): CurveRecognition;
   /** This curve lowered to `degree` within `tolerance` (null: effective); its `fitError` the deviation. Throws `nurbs_curve_reduce_degree: ...`. */
   reduceDegree(degree: number, tolerance?: number | null): NurbsCurve;
+  /** This curve with one end set (Rhino's NurbsCurve.SetEndCondition): moved to `point`, with `tangent` its tangent turned that way, with `curvature` too its curvature vector made that; the other end never changes. Throws `nurbs_curve_set_end_condition: ...`. */
+  setEndCondition(end: 'start' | 'end', point: Point3, tangent?: Point3 | null, curvature?: Point3 | null): NurbsCurve;
   /** The torsion at `t`, positive for a right-handed helix, 0 where straight or planar; throws `nurbs_curve_torsion: ...`. */
   torsion(t: number): number;
   /** The rate of change of curvature per unit length at `t` (dk/ds); throws `nurbs_curve_curvature_derivative: ...`. */
@@ -5948,6 +6306,16 @@ export class Sketch {
   diagnose(): Dof;
   profiles(tolerance?: number): Profile[];
   openChains(tolerance?: number): Profile[];
+  /** Hatches the closed region round the point `at` (SOLIDWORKS' CreateRegionHatch), found again whenever it is read; its index. Throws `sketch_add_region_hatch: ...`. */
+  addRegionHatch(at: Point2, pattern?: string, angle?: number, scale?: number, pat?: string | null): number;
+  /** Hatches the region the closed loops of the curves `curves` make (SOLIDWORKS' CreateBoundaryHatch); its index. Throws `sketch_add_boundary_hatch: ...`. */
+  addBoundaryHatch(curves: Iterable<number>, pattern?: string, angle?: number, scale?: number, pat?: string | null): number;
+  /** How many hatches this sketch holds. */
+  hatchCount(): number;
+  /** Hatch `index` as it stands now, in the sketch plane, curves joined within `tolerance` (null: the sketch's own); throws `sketch_hatch: ...`. */
+  hatch(index: number, tolerance?: number | null): Hatch;
+  /** Takes hatch `index` away; the ones after it move down one. */
+  removeHatch(index: number): void;
 }
 /** One place two curves meet: a point (start equals end; touch where tangent) or a run from start to end. */
 export class Hit {
@@ -5963,7 +6331,7 @@ export interface ChangedSet { added: string[]; changed: string[]; removed: strin
 /** One node's status after an evaluation. */
 export interface NodeStatus { id: string; state: 'ok' | 'error' | 'blocked' | 'pending' | 'rolled_back'; [key: string]: any }
 /** A linked component or jig against its source file: `checkLinks`' entries (`updateLinks` adds `updated`). */
-export interface LinkStatus { name: string; what: 'component' | 'jig'; path: string; auto_update: boolean; status: 'up_to_date' | 'changed' | 'missing' | 'unreadable'; hash: string; source_hash?: string; message?: string; version?: string; source_version?: string; updated?: boolean }
+export interface LinkStatus { name: string; what: 'component' | 'jig'; path: string; auto_update: boolean; status: 'up_to_date' | 'changed' | 'missing' | 'unreadable'; hash: string; source_hash?: string; message?: string; version?: string; source_version?: string; updated?: boolean; at?: string[]; resolved?: string }
 /** What `updateLinks` did: the check entries after the update, and the changed set, as `apply` returns it. */
 export interface LinksUpdate { links: LinkStatus[]; changed: Record<string, any> }
 /** A node the evaluation left in error or blocked. */
@@ -5972,6 +6340,12 @@ export interface NodeError { id: string; state: string; message: string; [key: s
 export interface NodeKind { name: string; [key: string]: any }
 /** A node's fields for `Document.add`/`set`: numbers, `"=expressions"`, other nodes' ids, lists and records; `id`, `name` and `message` (the commit's, not a field) as the methods say. */
 export type NodeFields = { [field: string]: any };
+/** A custom table's cell: a number (document units), text, a boolean or a point's numbers. */
+export type TableCell = number | string | boolean | number[];
+/** A custom table as the model filled it (`Document.table`): its title, its column names (`qty` last where it groups) and one array of cells per row, in column order. */
+export interface Table { title: string; columns: string[]; rows: TableCell[][] }
+/** `Document.addTable`'s rows and layout: `solids` (one row per node), or `rows` (a selection's name, or a `Query`, its JSON text or object, run on `body`); `title`, `group` (identical rows merged, a `qty` column appended), `sort` (a column name). */
+export interface TableOptions extends NodeFields { solids?: string | string[]; rows?: string | Query | object; body?: string; title?: string; group?: boolean; sort?: string }
 /** The synchronous body of `Document.batch`/`preview`: the ops it applies are the scope's; what it returns is returned. */
 export type DocumentBody = () => any;
 
@@ -6053,6 +6427,16 @@ export class Document {
   addSolid(solid: Solid, fields?: NodeFields & { sheet?: boolean }): string;
   /** A `profile.path` node holding `profile` exactly; its id. */
   addProfile(profile: Profile, fields?: NodeFields): string;
+  /** A named selection: a `selection` node `name` holding `query` (a `Query`, its JSON text or the object it parses to) on node `body`. A face, edge or vertex field of a feature written as `name` takes the query, resolved afresh on that feature's solid, which must be `body` or built from it. Its id (`name`). */
+  addSelection(name: string, body: string, query: Query | string | object, fields?: NodeFields): string;
+  /** The faces, edges or vertices selection `name` picks on its body, by index, ascending (empty where it picks none). Evaluates first. */
+  selection(name: string): number[];
+  /** A custom table: a `table` node `name` the model fills and rebuilds, `columns` (an object in key order, a `Map` or `[name, value]` pairs) each an `'=expression'` of the row's values, a number or text. Its id (`name`). */
+  addTable(name: string, columns: { [column: string]: string | number } | Map<string, string | number> | [string, string | number][], options?: TableOptions): string;
+  /** Table `name` as the model filled it. Evaluates first; throws `BuildError` for a node with no value or one that is no table. */
+  table(name: string): Table;
+  /** Table `name` as CSV, each line ended `\r\n`. Evaluates first; throws `BuildError` (`document_table_csv: ...`) for a node with no value or one that is no table. */
+  tableCsv(name: string): string;
   /** Sets `fields` of node `id`, one commit (`message` is the commit's); the changed set. */
   set(id: string, fields: NodeFields): ChangedSet;
   /** Removes node `id`; refused while another node reads it, unless `cascade`. */
@@ -6088,10 +6472,16 @@ export class Document {
   tips(): Commit[];
   log(branch?: string | null): Commit[];
   readonly head: Commit;
-  evaluate(options?: { cheapOnly?: boolean }): NodeStatus[];
+  evaluate(options?: { cheapOnly?: boolean } & CancelOptions): NodeStatus[];
   /** `evaluate`, every kernel call's progress heard as `(node, phase, done, total)`: `node` the id of the node being built. */
-  evaluateWith(progress: DocumentProgress | null, options?: { cheapOnly?: boolean }): NodeStatus[];
+  evaluateWith(progress: DocumentProgress | null, options?: { cheapOnly?: boolean } & CancelOptions): NodeStatus[];
   errors(): NodeError[];
+  /**
+   * The last evaluation as `Diagnostics`, in document order, each naming its node: `node_error`,
+   * `node_blocked` and `cancelled` errors, `node_suppressed` and `node_rolled_back` info. Does not
+   * evaluate: a document never evaluated has none.
+   */
+  diagnostics(): Diagnostics;
   /** Node `id`'s value, parsed; throws `BuildError` for a node with none. */
   value(id: string): any;
   /** `text` (an expression, its `=` optional) evaluated against the document as it is, parsed; `params` overrides parameters for this call only. Throws `BuildError` (`document_eval: ...`). */
@@ -6118,6 +6508,18 @@ export class Document {
   configurations(): Array<Record<string, any>>;
   /** The document's own physical materials by name, as the `material` ops set them. */
   materials(): { [name: string]: { name?: string; density: number; [figure: string]: any } };
+  /** Feature-tree folder `name`, made if new, holding the nodes `entries` besides those it holds (each leaves the folder it was in), inside folder `parent` when given. Organisation only; one commit. */
+  addFolder(name: string, entries?: string | Iterable<string>, parent?: string | null, message?: string | null): ChangedSet;
+  /** Suppresses folder `name` (or, `suppressed` false, brings it back): evaluation leaves out every node in it and in its folders; the nodes' own flags are untouched. */
+  suppressFolder(name: string, suppressed?: boolean, message?: string | null): ChangedSet;
+  /** Marks folder `name` shown closed (or open): a flag for the application, never read by evaluation. */
+  collapseFolder(name: string, collapsed?: boolean, message?: string | null): ChangedSet;
+  /** Removes folder `name`; its nodes and folders go to the folder it sat in. */
+  removeFolder(name: string, message?: string | null): ChangedSet;
+  /** Moves node `id` before node `before`, after node `after`, or to position `at` (give one). Throws a `BuildError` naming the dependency when it would go above something it reads or below a node reading it. */
+  move(id: string, options?: { before?: string | null; after?: string | null; at?: number | null; message?: string | null }): ChangedSet;
+  /** The feature tree in document order: nodes and folders (a folder has `folder`, not `id`). */
+  tree(): FeatureTreeItem[];
   /** The document as the active configuration makes it. */
   configuration(): { name: string | null; params: Record<string, any>; suppressed: string[]; hidden: string[]; material: any; label: any };
   /** Every linked component against its source file (paths relative to `baseDir`, null: the current folder), in name order. */
@@ -6128,6 +6530,10 @@ export class Document {
   checkLinksFrom(sources: string | Record<string, string | null>): LinkStatus[];
   /** `updateLinks` with the sources handed in, as `checkLinksFrom` takes them. */
   updateLinksFrom(sources: string | Record<string, string | null>, name?: string | null, autoOnly?: boolean, message?: string | null): LinksUpdate;
+  /** `updateLinks` through nested components too, bottom up, one commit; a cycle throws. Nested entries carry `at` and `resolved`. */
+  updateLinksDeep(baseDir?: string | null, name?: string | null, autoOnly?: boolean, message?: string | null): LinksUpdate;
+  /** `updateLinksDeep` with the sources handed in: a nested link's keyed by its `resolved` path. */
+  updateLinksDeepFrom(sources: string | Record<string, string | null>, name?: string | null, autoOnly?: boolean, message?: string | null): LinksUpdate;
   /** Node `id` as the last evaluation left it: health, state, parents, children, bodies, `traced`, and its `faces`/`edges` provenance. Throws for an id that is no node. */
   feature(id: string): Record<string, any>;
   /** Which node made each face and edge of node `id`'s result: `{faces: [{created, modified}], edges: [...]}`. Throws until evaluated. */
@@ -6159,6 +6565,9 @@ export class Tool {
   /** A drill, plunging at `feed`. A job takes it for `Job.drill` or `Job.machine`'s own
    * holes. */
   static drill(number: number, diameter: number, fluteLength: number, feed: number, rpm: number): Tool;
+  /** A V-bit (a chamfer mill), its tip a cone of full included `angle` radians, in (0, pi);
+   * a job takes it for `Job.chamfer` only. */
+  static vbit(number: number, diameter: number, angle: number, fluteLength: number, feed: number, plunge: number, rpm: number, rampAngle?: number): Tool;
   /** The Grbl tool number, 1 to 255 (the `T` word). */
   readonly number: number;
   /** The cutting end. */
@@ -6194,7 +6603,7 @@ export class Program {
 }
 
 /** One operation of a `Job`, read back by `Job.operations()`: `kind` ("face", "contour",
- * "pocket" or "drill"), `tool` (its Grbl T number) and `params` -- a plain object, in the
+ * "pocket", "drill" or "chamfer"), `tool` (its Grbl T number) and `params` -- a plain object, in the
  * kind-specific order the operation stores. In `params`: `side` reads as
  * `"outside"`/`"inside"`/`"on"`; `climb` and `open` as `boolean`; `points` as an integer; a
  * `NaN` `peck` as `null`; every other value stays a number. Read-only. */
@@ -6202,6 +6611,55 @@ export class Operation {
   private constructor();
   readonly kind: string; readonly tool: number;
   readonly params: Record<string, number | string | boolean | null>;
+}
+
+/** One operation's figures in a `MachiningTime`, for a setup sheet: `kind`, `tool` (its Grbl
+ * T number) and `figures` -- a plain object in a fixed order: `diameter` (mm), `rpm`, `feed`
+ * and `plunge` (mm/min, capped at the machine's), `cutting_length` and `rapid_length` (mm),
+ * `cutting_seconds`, `rapid_seconds`, `change_seconds` (tool change and spindle dwell) and
+ * `seconds` (all of them). Each figure also reads as a camelCase property. Read-only. */
+export class OperationTime {
+  private constructor();
+  readonly kind: string; readonly tool: number;
+  readonly figures: Readonly<Record<'diameter' | 'rpm' | 'feed' | 'plunge' | 'cutting_length' | 'rapid_length' | 'cutting_seconds' | 'rapid_seconds' | 'change_seconds' | 'seconds', number>>;
+  readonly diameter: number; readonly rpm: number; readonly feed: number; readonly plunge: number;
+  readonly cuttingLength: number; readonly rapidLength: number;
+  readonly cuttingSeconds: number; readonly rapidSeconds: number; readonly changeSeconds: number; readonly seconds: number;
+}
+
+/** A job's estimated machining time, read by `Job.machiningTime()`: `operations` (an
+ * `OperationTime` per operation, in job order), `total` seconds, how many `toolChanges` it
+ * counts, and `sheet` -- the kernel's setup sheet, one line per operation then the total,
+ * which `toString()` also gives. Read-only. */
+export class MachiningTime {
+  private constructor();
+  readonly operations: readonly OperationTime[];
+  readonly total: number; readonly toolChanges: number; readonly sheet: string;
+  toString(): string;
+}
+
+/** Cutting data keyed by stock material and tool material (`"hss"` or `"carbide"`): a
+ * surface speed `Vc` in m/min and a chip load per tooth `fz` in mm. A tool of diameter `D`
+ * with `z` flutes spins at `rpm = Vc * 1000 / (pi * D)` and feeds at `rpm * fz * z`, the
+ * speed capped at `maxRpm` first and the feed, from the capped speed, at `maxFeed`.
+ * `new CuttingTable()` holds starting values for `"aluminium"`, `"mild_steel"`,
+ * `"stainless"`, `"brass"`, `"plastic"` and `"wood"` (to tune on the machine, not handbook
+ * data); `new CuttingTable(false)` is empty. Mutable. */
+export class CuttingTable {
+  constructor(starter?: boolean);
+  readonly closed: boolean;
+  close(): void;
+  [Symbol.dispose](): void;
+  /** Add or replace the row for `material` and `toolMaterial`: `surfaceSpeed` in m/min,
+   * `chipLoad` per tooth in mm. */
+  set(material: string, toolMaterial: string, surfaceSpeed: number, chipLoad: number): void;
+  /** The spindle speed, in rev/min, for a tool of `diameter` mm, capped at `maxRpm`. */
+  rpm(material: string, toolMaterial: string, diameter: number, maxRpm?: number | null): number;
+  /** The feed, in mm/min, for a tool of `diameter` mm with `flutes` teeth, capped at `maxFeed`. */
+  feed(material: string, toolMaterial: string, diameter: number, flutes: number, maxRpm?: number | null, maxFeed?: number | null): number;
+  /** A new `Tool`: `tool` with its spindle speed and feed from the table for its own
+   * diameter, and its plunge half the feed (a drill's is its feed). */
+  tool(tool: Tool, material: string, toolMaterial: string, flutes: number, maxRpm?: number | null, maxFeed?: number | null): Tool;
 }
 
 /** One thing `Job.machine()` left uncut: `kind` (`"corner"`, `"hole"`, `"slope"`,
@@ -6251,6 +6709,11 @@ export class Job {
    * milling, else conventional; `open` to cut the outline as an open chain. Throws for any
    * other `side`. */
   contour(tool: Tool, profile: Profile, top: number, bottom: number, side?: 'outside' | 'inside' | 'on', stepdown?: number, climb?: boolean, open?: boolean): void;
+  /** Bevel `profile`'s top edge at `top` with the V-bit `tool`: a 2D chamfer `width` wide,
+   * the tip `tipOffset` below the bevel; `side` "outside" bevels a part inside the profile,
+   * "inside" the rim of a hole or pocket it bounds; `open` reads the outline as an open
+   * chain with the part on its left. Throws for any other `side`. */
+  chamfer(tool: Tool, profile: Profile, top: number, width: number, tipOffset?: number, side?: 'outside' | 'inside', stepdown?: number, climb?: boolean, open?: boolean): void;
   /** Clear `profile` -- its holes left standing as islands -- from `top` to `bottom`, in
    * rings `stepover` apart (at most the tool's radius) and passes at most `stepdown` deep,
    * with `tool`. */
@@ -6270,8 +6733,13 @@ export class Job {
    */
   machine(part: Solid, endMill: Tool | (Tool | null)[], drills?: Tool | Iterable<Tool>, stepover?: number | null, stepdown?: number | null, skin?: number, peck?: number | null, cornerRelief?: boolean): Report;
   /** Every operation added to this job so far, in order -- whether added by
-   * `face`/`contour`/`pocket`/`drill` or by `machine`. */
+   * `face`/`contour`/`pocket`/`drill`/`chamfer` or by `machine`. */
   operations(): Operation[];
+  /** How long the job takes, per operation and in all, on a machine rapiding at `rapidRate`
+   * mm/min whose tool changes take `toolChange` seconds, with feeds capped at `maxFeed`
+   * mm/min, the spindle at `maxRpm` and axes accelerating at `acceleration` mm/s^2 -- each
+   * `null` for none. */
+  machiningTime(rapidRate: number, maxFeed?: number | null, maxRpm?: number | null, toolChange?: number, acceleration?: number | null): MachiningTime;
   /** The job as Grbl 1.1 programs, one per run of consecutive operations sharing a tool
    * (T1, T2, T1 gives three), each named `<name>-T<n>` (or `<name>-<k>-T<n>` for run `k`
    * of a repeated tool); an array of length 0 for a job with no operations. */

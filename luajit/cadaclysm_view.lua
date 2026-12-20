@@ -78,7 +78,19 @@ local M = {}
 -- 1.41: compiled (shadewire) materials -- cadaclysm_view_set_material, _set_material_value, _set_material_texture
 -- (View:set_material, :set_material_value, :set_material_texture) -- and averaged stills, cadaclysm_view_set_samples
 -- and _samples (View:set_samples, :samples).
-local ABI_MAJOR, ABI_MINOR = 1, 41
+-- 1.42: cadaclysm_view_set_line_width (Item:set_line_width): a lines or curves item drawn wider.
+-- 1.43: an XR host's frame -- cadaclysm_view_create_on_native, _draw_into_native and the rest (not bound here).
+-- 1.44: cadaclysm_view_project_in (View:project): a world point's pixel; CadaclysmViewMesh's `colours`
+-- (show_mesh's `colours`): a colour a vertex; cadaclysm_view_clear (View:clear): every item taken
+-- away in one call.
+-- 1.45: finite-element meshes -- cadaclysm_view_show_fe_mesh with CadaclysmViewFeMesh (View:show_fe_mesh): a
+-- mesh's outer faces coloured by a value a node or an element through a ramp; _ramp_colour (M.ramp_colour) and
+-- _show_colour_scale with CadaclysmViewColourScale (View:show_colour_scale); cadaclysm_view_show_fe_vectors with
+-- CadaclysmViewFeVectors (View:show_fe_vectors): an arrow a point, coloured by its magnitude; cadaclysm_view_fe_pick
+-- with CadaclysmViewFePick (FeMesh:pick): a pick's element and nearest node; cadaclysm_view_show_view_cube and
+-- _show_trihedron with CadaclysmViewOrientation (View:show_view_cube, View:show_trihedron): the view cube and the
+-- axes over the window; _aim_cube_face (View:aim_cube_face): the camera square into a cube face.
+local ABI_MAJOR, ABI_MINOR = 1, 45
 local NAVIGATION_FLY = 1   -- CADACLYSM_VIEW_NAVIGATION_FLY (ORBIT is 0)
 local OPEN, CLOSED = 1, 2
 local INPUT_CLOSE, NONE_COMING = 1, 0xFFFFFFFF
@@ -407,6 +419,11 @@ local ENTRY_POINTS = {
   "cadaclysm_view_set_look", "cadaclysm_view_show_decal", "cadaclysm_view_look_at", "cadaclysm_view_looking_at",
   "cadaclysm_view_set_material", "cadaclysm_view_set_material_value", "cadaclysm_view_set_material_texture",
   "cadaclysm_view_set_samples", "cadaclysm_view_samples",
+  "cadaclysm_view_set_line_width",
+  "cadaclysm_view_project_in", "cadaclysm_view_clear",
+  "cadaclysm_view_show_fe_mesh", "cadaclysm_view_ramp_colour", "cadaclysm_view_show_colour_scale",
+  "cadaclysm_view_fe_pick", "cadaclysm_view_show_fe_vectors",
+  "cadaclysm_view_show_view_cube", "cadaclysm_view_show_trihedron", "cadaclysm_view_aim_cube_face",
 }
 
 local open_views = {}   -- windows of a view's own on the wgpu library, in the order made
@@ -719,7 +736,9 @@ end
 --- { positions = {...}, indices = {...}, normals = ?, edges = ?, rgb = ?, material = ?, opacity = ? }:
 --- three floats a vertex, three indices a triangle, six floats an edge. `material` (1.40:
 --- `Item:set_look`'s names) and `opacity` (0..1): where either is given the mesh is shaded so as it
---- is shown -- refused, the mesh is taken away again and the refusal raised.
+--- is shown -- refused, the mesh is taken away again and the refusal raised. `colours` (1.44): nil,
+--- or three floats (RGB, 0..1) a vertex, painted over `rgb`, which stays the item's colour for a pick
+--- or a hover; a component not finite is the library's refusal.
 function View:show_mesh(mesh)
   if type(mesh) ~= "table" or mesh.positions == nil or mesh.indices == nil then
     fail("show_mesh: positions and indices are required", 2)
@@ -740,14 +759,20 @@ function View:show_mesh(mesh)
     edges, ne = carray("float", mesh.edges, "show_mesh edges")
     if ne % 6 ~= 0 then fail(("show_mesh: edges are two points a segment (6 numbers), not %d"):format(ne), 2) end
   end
+  local colours
+  if mesh.colours ~= nil then
+    local nc
+    colours, nc = carray("float", mesh.colours, "show_mesh colours")
+    if nc ~= np then fail(("show_mesh: %d positions but %d colour numbers, not three a vertex"):format(np / 3, nc), 2) end
+  end
   local rgb = floats3(mesh.rgb, "show_mesh rgb", self._lib)
   local m = ffi.new("CadaclysmViewMesh", {
     size = ffi.sizeof("CadaclysmViewMesh"), positions = positions, vertex_count = math.floor(np / 3), normals = normals,
     indices = indices, index_count = ni, edges = edges, edge_count = ne and ne / 6 or 0,
-    rgb = rgb,
+    rgb = rgb, colours = colours,
   })
   local item = self._lib.C.cadaclysm_view_show_mesh(self:_live("cadaclysm_view_show_mesh"), m)
-  local _ = { positions, indices, normals, edges, rgb }   -- held to here: the library read them in place
+  local _ = { positions, indices, normals, edges, rgb, colours }   -- held to here: the library read them in place
   item = self:_item(item, nil)
   if mesh.material ~= nil or mesh.opacity ~= nil then
     local done, e = pcall(item.set_look, item, mesh.material or "default", mesh.opacity == nil and 1 or mesh.opacity)
@@ -757,6 +782,176 @@ function View:show_mesh(mesh)
     end
   end
   return item
+end
+
+-- ---- finite-element meshes (1.45). In a `do` block: no new main-chunk locals.
+do
+  --- Finite-element kinds by name (CADACLYSM_VIEW_FE_*), nodes numbered as VTK's linear cells,
+  --- or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved.
+  local FE_KINDS = names({ "tri3", "quad4", "tet4", "hex8", "wedge6", "pyramid5",
+    "tri6", "quad8", "tet10", "hex20", "wedge15", "pyramid13" })
+  local FE_NODES = { [0] = 3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13 }
+  --- Colour ramps by name (CADACLYSM_VIEW_RAMP_*); "gray" and "cool_warm" are taken too.
+  local RAMPS = names({ "rainbow", "viridis", "grey", "cool-warm" })
+  RAMPS.gray = RAMPS.grey
+  M.FE_KINDS, M.RAMPS = FE_KINDS, RAMPS
+
+  -- A ramp's CADACLYSM_VIEW_RAMP_* code by name.
+  local function ramp_of(ramp, what)
+    local key = type(ramp) == "string" and ramp:gsub("_", "-") or ramp
+    local n = type(key) == "string" and RAMPS[key]
+    if type(n) ~= "number" then fail(("%s: ramp %s: one of %s"):format(what, describe(ramp), table.concat(RAMPS._list, ", ")), 3) end
+    return n
+  end
+  M._ramp_of = ramp_of
+
+  --- 1.45: the colour { r, g, b } (0..1) `value` takes on `ramp` ("rainbow", the default, "viridis", "grey",
+  --- "cool-warm") from `low`, the ramp's start, to `high`, its end -- what View:show_fe_mesh paints a node of that
+  --- value. Past the range clamped, NaN grey, `low == high` the ramp's middle. No view needed: the library in use
+  --- answers. An unknown ramp, or a range not finite or reversed, raises.
+  function M.ramp_colour(value, low, high, ramp)
+    local code = ramp_of(ramp or "rainbow", "ramp_colour")
+    if type(value) ~= "number" then fail("ramp_colour value: a number, not " .. describe(value), 2) end
+    local lib = M.current()
+    local out = ffi.new("float[3]")
+    if not lib.C.cadaclysm_view_ramp_colour(code, number(low, "ramp_colour low"), number(high, "ramp_colour high"), value, out) then
+      failure(lib, 2)
+    end
+    return { out[0], out[1], out[2] }
+  end
+
+  --- A finite-element mesh shown (View:show_fe_mesh): a mesh item, with `range` the { low, high } its values were
+  --- coloured over -- the given one, or the values' own -- for View:show_colour_scale to match.
+  local FeMesh = setmetatable({}, { __index = Item })
+  FeMesh.__index = FeMesh
+  M.FeMesh = FeMesh
+
+  -- Numbers flat, or rows of them ({ { x, y, z }, ... }) flattened.
+  local function flat(t, what)
+    if type(t) ~= "table" then fail(what .. ": a table of numbers, not " .. describe(t), 3) end
+    if type(t[1]) ~= "table" then return t end
+    local out = {}
+    for _, row in ipairs(t) do for _, v in ipairs(row) do out[#out + 1] = v end end
+    return out
+  end
+
+  --- 1.45: a finite-element mesh (OCCT's MeshVS): `nodes` three numbers a node (flat, or { x, y, z } rows),
+  --- `elements` its elements' node numbers (flat, or one table an element) of `kind` ("tri3", the default, "quad4",
+  --- "tet4", "hex8", "wedge6", "pyramid5", numbered as VTK's linear cells,
+  --- or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved) -- or `opts.kinds`, one an element, for a
+  --- mesh of mixed kinds. Its outer faces are drawn (a volume element's where no other element shares them), each
+  --- corner in the colour its node's value (`opts.values`, one a node, smooth between nodes) or its element's
+  --- (`opts.element_values`, one an element, each element flat) takes on `opts.ramp` ("rainbow") over `opts.range`
+  --- ({ low, high }; nil: the values' own); NaN grey, neither the default colour. `opts.edges`: each outer face's own
+  --- edges drawn. `opts.displacements` (three numbers a node, flat or { x, y, z } rows): the mesh drawn deformed (OCCT's
+  --- MeshVS_DeformedDataSource), each node moved by its displacement times `opts.deform_scale` (nil or 0: the largest
+  --- displacement a tenth of the nodes' bounding box diagonal). `opts.bands` (nil or 0: smooth; up to 256): banded
+  --- contours, the range cut into that many even bands, each face split where a band ends and each piece flat in its
+  --- band's middle colour. A FeMesh item whose `range` is the one used. The library refuses where it draws no vertex
+  --- colours.
+  function View:show_fe_mesh(nodes, elements, kind, opts)
+    opts = opts or {}
+    kind = kind or "tri3"
+    local what = "show_fe_mesh"
+    if opts.values ~= nil and opts.element_values ~= nil then fail(what .. ": give values a node or element_values, not both", 2) end
+    local p, np = carray("float", flat(nodes, what .. " nodes"), what .. " nodes")
+    if np == 0 or np % 3 ~= 0 then fail(("%s: nodes is three numbers a node, not %d"):format(what, np), 2) end
+    local e, ne = carray("uint32_t", flat(elements, what .. " elements"), what .. " elements")
+    local m = ffi.new("CadaclysmViewFeMesh")
+    m.size, m.node_count, m.nodes, m.elements = ffi.sizeof("CadaclysmViewFeMesh"), np / 3, p, e
+    local kinds, count
+    if opts.kinds ~= nil then
+      table_of(opts.kinds, what .. " kinds")
+      local codes = {}
+      for i, k in ipairs(opts.kinds) do codes[i] = name_of(FE_KINDS, k, what .. " element kind") end
+      kinds, count = carray("uint32_t", codes, what .. " kinds")
+      m.element_kinds = kinds
+    else
+      local code = name_of(FE_KINDS, kind, what .. " element kind")
+      local per = FE_NODES[code]
+      if ne == 0 or ne % per ~= 0 then fail(("%s: %d node numbers are no whole %s elements of %d"):format(what, ne, kind, per), 2) end
+      m.element_kind, count = code, ne / per
+    end
+    m.element_count = count
+    local values, element_values, n
+    if opts.values ~= nil then
+      values, n = carray("float", opts.values, what .. " values")
+      if n ~= np / 3 then fail(("%s: %d values for %d nodes"):format(what, n, np / 3), 2) end
+      m.values = values
+    end
+    if opts.element_values ~= nil then
+      element_values, n = carray("float", opts.element_values, what .. " element_values")
+      if n ~= count then fail(("%s: %d element values for %d elements"):format(what, n, count), 2) end
+      m.element_values = element_values
+    end
+    m.ramp = ramp_of(opts.ramp or "rainbow", what)
+    m.edges = opts.edges and 1 or 0
+    if opts.range ~= nil then
+      local r = exactly("float", opts.range, 2, what .. " range")
+      if not (r[0] < r[1]) then fail(("%s: range %s..%s: the smaller first, not equal"):format(what, tostring(r[0]), tostring(r[1])), 2) end
+      m.range[0], m.range[1] = r[0], r[1]
+    end
+    local displacements
+    if opts.displacements ~= nil then
+      displacements, n = carray("float", flat(opts.displacements, what .. " displacements"), what .. " displacements")
+      if n ~= np then fail(("%s: %d displacement numbers for %d nodes, not three a node"):format(what, n, np / 3), 2) end
+      m.displacements = displacements
+    end
+    if opts.deform_scale ~= nil then
+      local k = number(opts.deform_scale, what .. " deform_scale")
+      if not (k >= 0) or k == math.huge then fail(("%s: deform_scale %s: 0 (auto) or more, not negative"):format(what, tostring(k)), 2) end
+      m.deform_scale = k
+    end
+    if opts.bands ~= nil then
+      local b = uint(opts.bands, what .. " bands")
+      if b > 256 then fail(("%s: %d bands: 0 (smooth) to 256"):format(what, b), 2) end
+      m.bands = b
+    end
+    local out = ffi.new("float[2]")
+    local id = self._lib.C.cadaclysm_view_show_fe_mesh(self:_live("cadaclysm_view_show_fe_mesh"), m, out)
+    local _ = { p, e, kinds, values, element_values, displacements }   -- held to here: the library read them in place
+    local item = self:_item(id, nil)
+    item.range = { out[0], out[1] }
+    return setmetatable(item, FeMesh)
+  end
+
+  --- 1.45: a vector a point as arrows (OCCT's MeshVS_VectorPrsBuilder): from each of `points` (three numbers a point,
+  --- flat, or { x, y, z } rows) along its one of `vectors` (as many), `|v| * opts.scale` long (nil or 0: the longest
+  --- arrow a tenth of the points' bounding box diagonal), each in the colour its magnitude takes on `opts.ramp`
+  --- ("rainbow") over `opts.range` ({ low, high }; nil: the magnitudes' own) -- or every arrow in `opts.colour`. A zero
+  --- or NaN vector draws nothing. A FeMesh item whose `range` is the magnitudes' range used. The library refuses where
+  --- it draws no vertex colours.
+  function View:show_fe_vectors(points, vectors, opts)
+    opts = opts or {}
+    local what = "show_fe_vectors"
+    local p, np = carray("float", flat(points, what .. " points"), what .. " points")
+    if np == 0 or np % 3 ~= 0 then fail(("%s: points is three numbers a point, not %d"):format(what, np), 2) end
+    local d, nd = carray("float", flat(vectors, what .. " vectors"), what .. " vectors")
+    if nd ~= np then fail(("%s: %d vectors for %d points"):format(what, nd / 3, np / 3), 2) end
+    local m = ffi.new("CadaclysmViewFeVectors")
+    m.size, m.point_count, m.points, m.vectors = ffi.sizeof("CadaclysmViewFeVectors"), np / 3, p, d
+    m.ramp = ramp_of(opts.ramp or "rainbow", what)
+    if opts.colour ~= nil then
+      local c = floats3(opts.colour, what .. " colour", self._lib)
+      m.has_rgb, m.rgb[0], m.rgb[1], m.rgb[2] = 1, c[0], c[1], c[2]
+    end
+    if opts.scale ~= nil then
+      local k = number(opts.scale, what .. " scale")
+      if not (k >= 0) then fail(("%s: scale %s: 0 (auto) or more, not negative"):format(what, tostring(k)), 2) end
+      m.scale = k
+    end
+    if opts.range ~= nil then
+      local r = exactly("float", opts.range, 2, what .. " range")
+      if not (r[0] < r[1]) then fail(("%s: range %s..%s: the smaller first, not equal"):format(what, tostring(r[0]), tostring(r[1])), 2) end
+      m.range[0], m.range[1] = r[0], r[1]
+    end
+    local out = ffi.new("float[2]")
+    local id = self._lib.C.cadaclysm_view_show_fe_vectors(self:_live("cadaclysm_view_show_fe_vectors"), m, out)
+    local _ = { p, d }   -- held to here: the library read them in place
+    local item = self:_item(id, nil)
+    item.range = { out[0], out[1] }
+    return setmetatable(item, FeMesh)
+  end
 end
 
 -- show_instances' and set_instances' placements (sixteen numbers each, column-major) as one C
@@ -1249,6 +1444,20 @@ function View:look_of(viewport)
   return { e[0], e[1], e[2] }, { t[0], t[1], t[2] }, { u[0], u[1], u[2] }
 end
 
+--- Where world point `point` (three numbers) is on viewport `viewport` (default 0; 1.44): x, y in
+--- physical pixels from the viewport's top left, y down -- the pixel `pick(x, y, viewport)` reads at
+--- the point -- as the next frame draws it. Not clipped to the viewport; nil behind the eye. A
+--- viewport past the last or a point not finite is the library's refusal.
+function View:project(point, viewport)
+  local p = exactly("double", point, 3, "project point")
+  if p == nil then fail("project: a point of three numbers, not nil", 2) end
+  local vp = viewport == nil and 0 or uint(viewport, "project viewport")
+  local out = ffi.new("double[2]")
+  ok(self, self._lib.C.cadaclysm_view_project_in(self:_live("cadaclysm_view_project_in"), vp, p, out))
+  if out[0] ~= out[0] or out[1] ~= out[1] then return nil end
+  return out[0], out[1]
+end
+
 --- Gives viewport `viewport` a camera from table `t` (as `camera` returns it): `kind` by name;
 --- an ortho camera's basis is `axis_view`, `axis_right`, `axis_up`; a fixed camera's `view`,
 --- `projection` and `eye`. Any other field may be left out (zero: the library's default).
@@ -1539,6 +1748,84 @@ do
     return overlay(self, id, name, nil)
   end
 
+  --- 1.45: a colour scale over the window (OCCT's AIS_ColorScale): `opts.ramp`'s bar ("rainbow"), `range[1]` at its
+  --- bottom and `range[2]` at its top (a FeMesh's `range`), `opts.labels` values beside it (2 to 64; nil: 5, or a
+  --- value at each step's end with `opts.bands`, the bar in that many even steps, up to 256, as a banded
+  --- show_fe_mesh's), `opts.title` over it, white on a dark box hung `x`, `y` pixels inward from `anchor`
+  --- ("top-right"); `opts.bar` its { width, height } ({ 18, 200 }) and `opts.text_size` the text's height (12), in
+  --- pixels; `opts.order` as an overlay's. An Overlay: moved and removed as one. The library refuses where it draws no overlay images (the terminal).
+  function View:show_colour_scale(range, anchor, x, y, opts)
+    opts = opts or {}
+    local what = "show_colour_scale"
+    local code, name = anchor_of(anchor or "top-right", what)
+    local s = ffi.new("CadaclysmViewColourScale")
+    s.size, s.ramp, s.anchor = ffi.sizeof("CadaclysmViewColourScale"), M._ramp_of(opts.ramp or "rainbow", what), code
+    local r = vector(range, 2, what .. " range")
+    s.range[0], s.range[1] = r[0], r[1]
+    s.labels = opts.labels == nil and 0 or uint(opts.labels, what .. " labels")
+    s.bands = opts.bands == nil and 0 or uint(opts.bands, what .. " bands")
+    s.offset[0], s.offset[1] = number(x or 0, what .. " x"), number(y or 0, what .. " y")
+    local bar = exactly("float", opts.bar or { 18, 200 }, 2, what .. " bar")
+    s.bar[0], s.bar[1] = bar[0], bar[1]
+    s.text_height = opts.text_size == nil and 12 or number(opts.text_size, what .. " text_size")
+    s.order = opts.order == nil and 0 or number(opts.order, what .. " order")
+    local title = opts.title ~= nil and text_of(opts.title) or nil
+    s.title = title
+    local id = self._lib.C.cadaclysm_view_show_colour_scale(self:_live("cadaclysm_view_show_colour_scale"), s)
+    local _ = title   -- held to here: the library copied it
+    return overlay(self, id, name, nil)
+  end
+
+  --- The view cube's faces by name (CADACLYSM_VIEW_CUBE_*, 1.45): a pick over the cube answers one in `face`;
+  --- View:aim_cube_face takes one.
+  local CUBE_FACES = { top = 1, bottom = 2, front = 3, back = 4, right = 5, left = 6 }
+  local CUBE_FACE_LIST = { "top", "bottom", "front", "back", "right", "left" }
+  M.CUBE_FACES = CUBE_FACES
+
+  -- show_view_cube's and show_trihedron's CadaclysmViewOrientation, and the anchor's name.
+  local function orientation(what, anchor, x, y, opts)
+    opts = opts or {}
+    local code, name = anchor_of(anchor, what)
+    local s = ffi.new("CadaclysmViewOrientation")
+    s.size, s.anchor = ffi.sizeof("CadaclysmViewOrientation"), code
+    s.offset[0], s.offset[1] = number(x or 0, what .. " x"), number(y or 0, what .. " y")
+    s.side = opts.side == nil and 0 or number(opts.side, what .. " side")
+    s.order = opts.order == nil and 0 or number(opts.order, what .. " order")
+    return s, name
+  end
+
+  --- 1.45: a view cube over the window (OCCT's AIS_ViewCube): a cube in the world's axes, each face named, turning
+  --- with the camera, `opts.side` pixels square (nil: 96) hung `x`, `y` pixels inward from `anchor` ("top-right"),
+  --- `opts.order` as an overlay's. A pick over one of its faces answers the cube's id with `overlay` true and `face`
+  --- the face's number (M.CUBE_FACES; pass it to View:aim_cube_face); beside its faces a pick goes through. An
+  --- Overlay: moved and removed as one. The library refuses where it draws no overlay images (the terminal).
+  function View:show_view_cube(anchor, x, y, opts)
+    local s, name = orientation("show_view_cube", anchor or "top-right", x, y, opts)
+    local id = self._lib.C.cadaclysm_view_show_view_cube(self:_live("cadaclysm_view_show_view_cube"), s)
+    return overlay(self, id, name, nil)
+  end
+
+  --- 1.45: the world's axes over the window (OCCT's AIS_Trihedron as a corner widget): X red, Y green, Z blue,
+  --- turning with the camera, `opts.side` pixels square (nil: 80) hung `x`, `y` pixels inward from `anchor`
+  --- ("bottom-left"). A pick goes through it. An Overlay. The library refuses where it draws no overlay images.
+  function View:show_trihedron(anchor, x, y, opts)
+    local s, name = orientation("show_trihedron", anchor or "bottom-left", x, y, opts)
+    local id = self._lib.C.cadaclysm_view_show_trihedron(self:_live("cadaclysm_view_show_trihedron"), s)
+    return overlay(self, id, name, nil)
+  end
+
+  --- 1.45: viewport 0's camera turned to look square into view cube face `face` -- a name of M.CUBE_FACES or the
+  --- number a pick over the cube answered. An unknown name is refused here; a number past the six or a camera that
+  --- cannot be aimed (a fixed one) by the library.
+  function View:aim_cube_face(face)
+    local n = face
+    if type(face) == "string" then
+      n = CUBE_FACES[face]
+      if n == nil then fail(("aim_cube_face: face %s: one of %s"):format(describe(face), table.concat(CUBE_FACE_LIST, ", ")), 2) end
+    end
+    ok(self, self._lib.C.cadaclysm_view_aim_cube_face(self:_live("cadaclysm_view_aim_cube_face"), uint(n, "aim_cube_face face")))
+  end
+
   --- Moved to `x`, `y` pixels inward from its anchor -- or from `anchor` instead, which it then
   --- hangs from (cadaclysm_view_move_overlay): cheap, for a HUD element that moves every frame.
   function Overlay:move_to(x, y, anchor)
@@ -1607,6 +1894,13 @@ function View:items()
       return list
     end
   end
+end
+--- Takes every item away in one call (1.44), overlays too: a fresh start -- the next item shown
+--- is framed as a new view's first. The camera, style, lighting and viewports stay.
+function View:clear()
+  ok(self, self._lib.C.cadaclysm_view_clear(self:_live("cadaclysm_view_clear")))
+  for _, item in pairs(self._items) do item.shown = nil end
+  self._items = {}
 end
 --- Lays the ground grid out (1.37), as the web View's `setGrid`: `options.axes` marks the two
 --- lines through the world origin (default false); `options.step` is a fixed step between
@@ -2270,6 +2564,15 @@ do
   function Item:set_line_style(dash, gap)
     local view = self.view
     item_ok(self, view._lib.C.cadaclysm_view_set_line_style(view:_live("cadaclysm_view_set_line_style"), self.id, dash or 0, gap or 0))
+  end
+
+  --- 1.42: a lines or curves item's lines `width` points wide, scaled like a point's size; no
+  --- argument (or 0) is the default, 1, at most 64. Wider than a point, a lines item's segments
+  --- are round-capped, and a pick reaches the whole width. The library refuses a negative, NaN
+  --- or infinite width, one past 64, or an item of another kind, in its words.
+  function Item:set_line_width(width)
+    local view = self.view
+    item_ok(self, view._lib.C.cadaclysm_view_set_line_width(view:_live("cadaclysm_view_set_line_width"), self.id, width or 0))
   end
 
   --- A points item's marker: "disc" (the default), "ring", "square" or "diamond", filled or `hollow`.
@@ -3070,6 +3373,22 @@ function Machining:set_overlays(path, tool)
 end
 --- `moves`, `move` (done, as of the last draw), the heights' grid (`nx`, `ny`, `cell`, `min`) and the
 --- job's `cycle_time` in seconds.
+--- 1.45: where world `point` ({ x, y, z }, a pick's `point`) falls on this finite-element mesh (OCCT's MeshVS node
+--- and element selection): { element, node, node_point = { x, y, z }, distance } -- the element whose drawn faces lie
+--- nearest it, that element's node nearest it (both numbered from 0, as given to View:show_fe_mesh), the node where it
+--- is drawn (deformed and placed as the item is), and the distance to the faces. The library refuses a point not
+--- finite, or where it shows no finite-element meshes, in its own words.
+function M.FeMesh:pick(point)
+  if point == nil then fail("pick point: 3 numbers, not nil", 2) end
+  local p = exactly("float", point, 3, "pick point")
+  local out = ffi.new("CadaclysmViewFePick")
+  out.size = ffi.sizeof("CadaclysmViewFePick")
+  item_ok(self, self.view._lib.C.cadaclysm_view_fe_pick(self.view:_live("cadaclysm_view_fe_pick"), self.id, p, out))
+  return { element = tonumber(out.element), node = tonumber(out.node),
+    node_point = { tonumber(out.node_point[0]), tonumber(out.node_point[1]), tonumber(out.node_point[2]) },
+    distance = tonumber(out.distance) }
+end
+
 function Machining:info()
   local out = ffi.new("CadaclysmViewMachiningInfo")
   out.size = ffi.sizeof("CadaclysmViewMachiningInfo")

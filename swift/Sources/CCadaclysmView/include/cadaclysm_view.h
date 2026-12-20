@@ -111,8 +111,122 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
  * physically based lighting, its uniforms and textures set by name; and
  * `cadaclysm_view_set_samples` and `_samples`: how many frames a resting view and an image
  * average -- translucency became a hashed alpha test, converging to the exact blend.
+ * 1.42 appended `cadaclysm_view_set_line_width`: a lines or curves item's lines drawn wider
+ * than a pixel, in points, and picked over their whole width.
+ * 1.43 (an XR host's frame) appended `cadaclysm_view_create_on_native` and
+ * `cadaclysm_view_draw_into_native`, `CadaclysmViewNativeDevice`, `CadaclysmViewNativeTexture`,
+ * `CadaclysmViewTargetShot` and the `CADACLYSM_VIEW_NATIVE_*` and `CADACLYSM_VIEW_FORMAT_*`
+ * constants: a view on a host's own GPU device (as compushady exports it), drawing a stereo
+ * frame straight into the host's array texture and depth, both eyes in one multiview pass;
+ * `cadaclysm_view_set_multiview` and `_stereo_frames`; `cadaclysm_view_show_parts` and
+ * `CadaclysmViewParts`: a host-built model, a node a part, its triangles face by face and its
+ * edges as polylines; `cadaclysm_view_set_node_highlights` and `_set_hidden_nodes` (many nodes
+ * at once), `_set_hidden_faces`, and `cadaclysm_view_lod_status` with `CadaclysmViewLodStatus`.
+ * 1.44 appended `cadaclysm_view_project_in` -- a world point's pixel on a viewport, the pixel
+ * a pick there takes -- and `cadaclysm_view_clear`, every item taken away in one call, and
+ * grew `CadaclysmViewMesh` by `colours`: a colour for every vertex.
+ * 1.45 (FE mesh presentation, OCCT's `MeshVS` and `AIS_ColorScale`) appended
+ * `cadaclysm_view_show_fe_mesh` with `CadaclysmViewFeMesh` and the `CADACLYSM_VIEW_FE_*`
+ * element kinds -- a finite-element mesh's outer faces coloured by a value a node or an
+ * element through a ramp, with its element edges --, `cadaclysm_view_ramp_colour` and the
+ * `CADACLYSM_VIEW_RAMP_*` ramps, and `cadaclysm_view_show_colour_scale` with
+ * `CadaclysmViewColourScale`: the ramp's legend over the window, and
+ * `cadaclysm_view_show_fe_vectors` with `CadaclysmViewFeVectors`: an arrow a point, coloured
+ * by its magnitude; `CadaclysmViewFeMesh.displacements`: the mesh drawn deformed; the
+ * quadratic `CADACLYSM_VIEW_FE_*` kinds, drawn curved; `CadaclysmViewFeMesh.bands` and
+ * `CadaclysmViewColourScale.bands`: banded contours and their stepped scale;
+ * `cadaclysm_view_fe_pick` with `CadaclysmViewFePick`: a pick's element and nearest node;
+ * `cadaclysm_view_show_view_cube`, `_show_trihedron` and `_aim_cube_face` with
+ * `CadaclysmViewOrientation` and the `CADACLYSM_VIEW_CUBE_*` faces: the view cube and the
+ * world's axes, turning with the camera.
  */
-#define CADACLYSM_VIEW_ABI_MINOR 41
+#define CADACLYSM_VIEW_ABI_MINOR 45
+
+/**
+ * A finite-element's kind (1.45, `CadaclysmViewFeMesh`), its nodes numbered as VTK numbers
+ * its linear cells: a three-node triangle.
+ */
+#define CADACLYSM_VIEW_FE_TRI3 0
+
+/**
+ * A four-node quadrilateral, its nodes round its edge.
+ */
+#define CADACLYSM_VIEW_FE_QUAD4 1
+
+/**
+ * A four-node tetrahedron: nodes 0-2 counter-clockwise seen from node 3.
+ */
+#define CADACLYSM_VIEW_FE_TET4 2
+
+/**
+ * An eight-node hexahedron: 0-3 the bottom face counter-clockwise seen from above, 4-7 the
+ * top face above them.
+ */
+#define CADACLYSM_VIEW_FE_HEX8 3
+
+/**
+ * A six-node wedge: 0-2 the bottom triangle turning towards the top one, 3-5 above them.
+ */
+#define CADACLYSM_VIEW_FE_WEDGE6 4
+
+/**
+ * A five-node pyramid: 0-3 the base turning towards the apex, 4.
+ */
+#define CADACLYSM_VIEW_FE_PYRAMID5 5
+
+/**
+ * The quadratic kinds, numbered as VTK numbers its quadratic cells -- the linear kind's
+ * corners, then a node on each edge -- and drawn curved through those nodes: a six-node
+ * triangle, corners 0-2 then edges 0-1, 1-2, 2-0.
+ */
+#define CADACLYSM_VIEW_FE_TRI6 6
+
+/**
+ * An eight-node quadrilateral: corners 0-3, then edges 0-1, 1-2, 2-3, 3-0.
+ */
+#define CADACLYSM_VIEW_FE_QUAD8 7
+
+/**
+ * A ten-node tetrahedron: corners 0-3, then edges 0-1, 1-2, 2-0, 0-3, 1-3, 2-3.
+ */
+#define CADACLYSM_VIEW_FE_TET10 8
+
+/**
+ * A twenty-node hexahedron: corners 0-7, then edges 0-1, 1-2, 2-3, 3-0, 4-5, 5-6, 6-7, 7-4,
+ * 0-4, 1-5, 2-6, 3-7.
+ */
+#define CADACLYSM_VIEW_FE_HEX20 9
+
+/**
+ * A fifteen-node wedge: corners 0-5, then edges 0-1, 1-2, 2-0, 3-4, 4-5, 5-3, 0-3, 1-4, 2-5.
+ */
+#define CADACLYSM_VIEW_FE_WEDGE15 10
+
+/**
+ * A thirteen-node pyramid: corners 0-4, then edges 0-1, 1-2, 2-3, 3-0, 0-4, 1-4, 2-4, 3-4.
+ */
+#define CADACLYSM_VIEW_FE_PYRAMID13 11
+
+/**
+ * A colour ramp (1.45, `cadaclysm_view_ramp_colour`, `CadaclysmViewFeMesh::ramp`): blue
+ * through cyan, green and yellow to red (hue 240 to 0 at full saturation).
+ */
+#define CADACLYSM_VIEW_RAMP_RAINBOW 0
+
+/**
+ * Viridis: dark violet through teal to yellow, even in lightness.
+ */
+#define CADACLYSM_VIEW_RAMP_VIRIDIS 1
+
+/**
+ * Black to white.
+ */
+#define CADACLYSM_VIEW_RAMP_GREY 2
+
+/**
+ * Blue through a light grey to red (Moreland's cool-warm), for values about a middle.
+ */
+#define CADACLYSM_VIEW_RAMP_COOL_WARM 3
 
 /**
  * A decal's projection (1.40, `CadaclysmViewDecal::projection`): straight along the normal of
@@ -904,6 +1018,115 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
 #define CADACLYSM_VIEW_TEXTURE_D3D12_RESOURCE 7
 
 /**
+ * `CadaclysmViewNativeDevice::version` and `CadaclysmViewNativeTexture::version` (1.43): the
+ * layout version of compushady's native structs these mirror.
+ */
+#define CADACLYSM_VIEW_NATIVE_VERSION 1
+
+/**
+ * `CadaclysmViewNativeDevice::backend` (1.43): a Vulkan device.
+ */
+#define CADACLYSM_VIEW_NATIVE_VULKAN 1
+
+/**
+ * A D3D12 device.
+ */
+#define CADACLYSM_VIEW_NATIVE_D3D12 2
+
+/**
+ * A Metal device.
+ */
+#define CADACLYSM_VIEW_NATIVE_METAL 3
+
+/**
+ * `CadaclysmViewNativeTexture::state` (1.43): at rest -- D3D12 COMMON, Vulkan GENERAL -- as a
+ * texture another copy of compushady exports it; every draw leaves it there.
+ */
+#define CADACLYSM_VIEW_NATIVE_STATE_COMMON 0
+
+/**
+ * A colour render target -- D3D12 RENDER_TARGET, Vulkan COLOR_ATTACHMENT_OPTIMAL -- as an
+ * OpenXR swapchain image is between acquire and release; every draw leaves it there.
+ */
+#define CADACLYSM_VIEW_NATIVE_STATE_RENDER_TARGET 1
+
+/**
+ * A depth target -- D3D12 DEPTH_WRITE, Vulkan DEPTH_STENCIL_ATTACHMENT_OPTIMAL.
+ */
+#define CADACLYSM_VIEW_NATIVE_STATE_DEPTH_WRITE 2
+
+/**
+ * `CadaclysmViewNativeTexture::format` (1.43), a `DXGI_FORMAT` number on every API: RGBA8.
+ */
+#define CADACLYSM_VIEW_FORMAT_RGBA8_UNORM 28
+
+/**
+ * RGBA8, sRGB-encoded.
+ */
+#define CADACLYSM_VIEW_FORMAT_RGBA8_SRGB 29
+
+/**
+ * BGRA8.
+ */
+#define CADACLYSM_VIEW_FORMAT_BGRA8_UNORM 87
+
+/**
+ * BGRA8, sRGB-encoded.
+ */
+#define CADACLYSM_VIEW_FORMAT_BGRA8_SRGB 91
+
+/**
+ * RGBA, a half float each.
+ */
+#define CADACLYSM_VIEW_FORMAT_RGBA16_FLOAT 10
+
+/**
+ * RGB 10 bits each, alpha 2.
+ */
+#define CADACLYSM_VIEW_FORMAT_RGB10A2_UNORM 24
+
+/**
+ * A depth texture's only format: a 32-bit float.
+ */
+#define CADACLYSM_VIEW_FORMAT_D32_FLOAT 40
+
+/**
+ * `CadaclysmViewParts::node_parents` (1.43): a node with no parent.
+ */
+#define CADACLYSM_VIEW_NO_PARENT UINT32_MAX
+
+/**
+ * A view cube face (1.45), as a pick over the cube answers it in `CadaclysmViewPick.face` and
+ * `cadaclysm_view_aim_cube_face` takes it: the top (+Z).
+ */
+#define CADACLYSM_VIEW_CUBE_TOP 1
+
+/**
+ * The bottom (-Z).
+ */
+#define CADACLYSM_VIEW_CUBE_BOTTOM 2
+
+/**
+ * The front (-Y: a front view looks along +Y).
+ */
+#define CADACLYSM_VIEW_CUBE_FRONT 3
+
+/**
+ * The back (+Y).
+ */
+#define CADACLYSM_VIEW_CUBE_BACK 4
+
+/**
+ * The right (+X).
+ */
+#define CADACLYSM_VIEW_CUBE_RIGHT 5
+
+/**
+ * The left (-X).
+ */
+#define CADACLYSM_VIEW_CUBE_LEFT 6
+
+/**
  * One view. Opaque to C. It must be used from one thread only, the one that drives its
  * window (on AppKit, the main thread).
  */
@@ -1267,7 +1490,7 @@ typedef struct CadaclysmViewEvent {
 
 /**
  * A mesh of plain arrays, copied in when shown: positions, optional normals, triangles,
- * optional edge segments, an optional colour.
+ * optional edge segments, an optional colour and (1.44) optional colours a vertex.
  */
 typedef struct CadaclysmViewMesh {
   /**
@@ -1297,6 +1520,15 @@ typedef struct CadaclysmViewMesh {
    * NULL: the default colour.
    */
   const float *rgb;
+  /**
+   * 1.44: NULL, or three floats (RGB, each clamped into 0..1) a vertex, painted over `rgb`,
+   * which stays the item's colour for a pick or a hover. A mesh without normals is drawn flat,
+   * each triangle's corner in its vertex's colour. Kept by `cadaclysm_view_set_mesh_positions`;
+   * `cadaclysm_view_set_colour` and the face and node colours draw over them. Refused where a
+   * component is not finite. The terminal paints them through its palette; the render view
+   * library refuses them.
+   */
+  const float *colours;
 } CadaclysmViewMesh;
 
 /**
@@ -2442,6 +2674,455 @@ typedef struct CadaclysmViewDecal {
   uint32_t face_count;
 } CadaclysmViewDecal;
 
+/**
+ * The queue lock of a native device (1.43, `CadaclysmViewNativeDevice::queue_lock`): whoever
+ * calls the device's queues holds it for the call -- the host around its own submissions,
+ * the view around its own. compushady's `NativeLock`, field for field.
+ */
+typedef struct CadaclysmViewNativeLock {
+  const void *ctx;
+  void (*lock)(const void*);
+  void (*unlock)(const void*);
+} CadaclysmViewNativeLock;
+
+/**
+ * A host's GPU device and queues as the view adopts them (1.43,
+ * `cadaclysm_view_create_on_native`): compushady's `NativeDevice`, field for field, so a
+ * compushady host passes what `Device::export_native` gives. `handles` per backend:
+ * - D3D12: the `ID3D12Device*`, then the DIRECT, COMPUTE and COPY `ID3D12CommandQueue*`;
+ * - Vulkan: `VkInstance`, `VkPhysicalDevice`, `VkDevice`, `vkGetInstanceProcAddr`, then the
+ *   main, compute, copy and video queue as `family | index << 32` (`UINT64_MAX`: none);
+ * - Metal: the `MTLDevice`, then the main, compute and copy `MTLCommandQueue`.
+ *
+ * `features`: Vulkan's, as compushady exports them (0 elsewhere). The device's owner keeps
+ * it alive until `cadaclysm_view_destroy`.
+ */
+typedef struct CadaclysmViewNativeDevice {
+  /**
+   * `CADACLYSM_VIEW_NATIVE_VERSION`.
+   */
+  uint32_t version;
+  /**
+   * `CADACLYSM_VIEW_NATIVE_*`.
+   */
+  uint32_t backend;
+  uint64_t handles[8];
+  uint64_t features;
+  struct CadaclysmViewNativeLock queue_lock;
+} CadaclysmViewNativeDevice;
+
+/**
+ * A host's texture on the native device (1.43): compushady's `NativeResource` -- `handles`,
+ * `offset` and `state` -- and what the texture is. `handles[0]`: the `ID3D12Resource*`, the
+ * `VkImage` or the `MTLTexture`; `handles[1]`: Vulkan's `VkDeviceMemory` (0 allowed in a
+ * render or depth target state), 0 elsewhere. A zeroed struct is no texture.
+ */
+typedef struct CadaclysmViewNativeTexture {
+  /**
+   * `CADACLYSM_VIEW_NATIVE_VERSION`.
+   */
+  uint32_t version;
+  /**
+   * `CADACLYSM_VIEW_NATIVE_STATE_*`: where it is, and where every draw leaves it.
+   */
+  uint32_t state;
+  uint64_t handles[2];
+  /**
+   * Vulkan: where the image is bound in its memory; 0 elsewhere.
+   */
+  uint64_t offset;
+  uint32_t width;
+  uint32_t height;
+  /**
+   * Its array layers (slices): 2 for a headset's two eyes in one texture.
+   */
+  uint32_t layers;
+  /**
+   * `CADACLYSM_VIEW_FORMAT_*`.
+   */
+  uint32_t format;
+} CadaclysmViewNativeTexture;
+
+/**
+ * One eye of a host's frame (1.43, `cadaclysm_view_draw_into_native`): drawn into `rect` of
+ * array layer `layer` of `colour`, and its depth into the same layer of `depth`, by the
+ * fixed camera `view`, `projection`, `eye`.
+ */
+typedef struct CadaclysmViewTargetShot {
+  /**
+   * `sizeof` the struct as the caller built it; every element of the array the same.
+   */
+  uint32_t size;
+  /**
+   * The array layer of `colour` (and `depth`) drawn into.
+   */
+  uint32_t layer;
+  /**
+   * A 2D colour texture of one sample, RGBA8 or BGRA8 (plain or sRGB), RGBA16F or RGB10A2.
+   */
+  struct CadaclysmViewNativeTexture colour;
+  /**
+   * Zeroed: none. Else a `D32_FLOAT` texture of `colour`'s size given the picture's depth,
+   * reversed -- 1 at the near plane, 0 where nothing is drawn -- for the host to draw its own
+   * things over the picture against the model. The shots on one layer share one.
+   */
+  struct CadaclysmViewNativeTexture depth;
+  /**
+   * x, y, width, height, pixels from the texture's top left.
+   */
+  uint32_t rect[4];
+  /**
+   * World to eye, column-major.
+   */
+  float view[16];
+  /**
+   * Eye to clip, column-major, depth 0 near 1 far (as `CadaclysmViewViewport.projection`;
+   * the view reverses it itself). Asymmetric and infinite are fine: an XR runtime's field
+   * of view.
+   */
+  float projection[16];
+  /**
+   * The eye, world.
+   */
+  float eye[3];
+  /**
+   * The user layers drawn, bit n for layer n; 0 is every layer.
+   */
+  uint32_t layer_mask;
+  /**
+   * Nonzero: cleared to `background` (0..1 RGB); 0: to the view's background. The shots on
+   * one layer share it.
+   */
+  uint32_t has_background;
+  float background[3];
+} CadaclysmViewTargetShot;
+
+/**
+ * A model the host built (1.43, `cadaclysm_view_show_parts`): one node a part, its
+ * triangles face by face, its edges as polylines, in world coordinates.
+ */
+typedef struct CadaclysmViewParts {
+  /**
+   * `sizeof` the struct as the caller built it.
+   */
+  uint32_t size;
+  uint32_t vertex_count;
+  /**
+   * Three floats a vertex.
+   */
+  const float *positions;
+  /**
+   * NULL, or three floats a vertex (NULL: smooth normals from the triangles).
+   */
+  const float *normals;
+  /**
+   * NULL, or three floats 0..1 a vertex (NULL: each vertex its node's colour).
+   */
+  const float *colours;
+  /**
+   * Three a triangle.
+   */
+  const uint32_t *indices;
+  uint32_t index_count;
+  /**
+   * The parts: at least 1.
+   */
+  uint32_t node_count;
+  /**
+   * NULL (every triangle node 0), or one node a triangle.
+   */
+  const uint32_t *triangle_nodes;
+  /**
+   * NULL (no faces), or each face's triangle count in turn, as `face_count` faces cover the
+   * triangles in order: face `f` is what a pick names and `cadaclysm_view_set_face_colours`
+   * and `_set_hidden_faces` take. A face of no triangles keeps its number.
+   */
+  const uint32_t *face_triangles;
+  uint32_t face_count;
+  /**
+   * The points of every edge polyline, one after the other.
+   */
+  uint32_t edge_point_count;
+  /**
+   * Three floats a point.
+   */
+  const float *edge_points;
+  /**
+   * Each polyline's point count (at least 2), in turn.
+   */
+  const uint32_t *edge_polylines;
+  /**
+   * NULL (every polyline node 0), or one node a polyline.
+   */
+  const uint32_t *edge_nodes;
+  uint32_t edge_polyline_count;
+  uint32_t reserved;
+  /**
+   * NULL (a light grey each), or three floats 0..1 a node: a node's colour, and its edges'
+   * where they take the part's (`cadaclysm_view_set_line_colour`'s `from_part`).
+   */
+  const float *node_colours;
+  /**
+   * NULL (every node a root), or one a node: its parent, or `CADACLYSM_VIEW_NO_PARENT`.
+   * The node calls that take a subtree follow it.
+   */
+  const uint32_t *node_parents;
+  /**
+   * NULL (the identity each), or sixteen doubles a node, column-major: its rest transform,
+   * the pose `cadaclysm_view_set_node_transforms` replaces. The positions are where the node
+   * draws at rest.
+   */
+  const double *node_transforms;
+} CadaclysmViewParts;
+
+/**
+ * The levels of detail's progress (1.43, `cadaclysm_view_lod_status`).
+ */
+typedef struct CadaclysmViewLodStatus {
+  /**
+   * `sizeof` the struct as the caller built it; the library writes at most this many bytes.
+   */
+  uint32_t size;
+  /**
+   * Nonzero: the last upload owes a build the next frame starts.
+   */
+  uint32_t owed;
+  /**
+   * Uploads since the view was made: the build in flight belongs to the last.
+   */
+  uint64_t generation;
+  /**
+   * Nonzero: a build is running.
+   */
+  uint32_t building;
+  /**
+   * Nonzero: the last upload's levels are in use.
+   */
+  uint32_t adopted;
+  /**
+   * How many parts the levels in use cover.
+   */
+  uint64_t levelled_parts;
+} CadaclysmViewLodStatus;
+
+/**
+ * A finite-element mesh (1.45, `cadaclysm_view_show_fe_mesh`): nodes, elements of the
+ * `CADACLYSM_VIEW_FE_*` kinds, and optionally a value a node or a value an element coloured
+ * through a ramp. Zero it and set `size`; fields past the caller's `size` take their defaults.
+ */
+typedef struct CadaclysmViewFeMesh {
+  /**
+   * `sizeof` the struct as the caller built it.
+   */
+  uint32_t size;
+  uint32_t node_count;
+  /**
+   * Three floats a node.
+   */
+  const float *nodes;
+  /**
+   * The elements' node numbers, element after element, as many as each one's kind has.
+   */
+  const uint32_t *elements;
+  uint32_t element_count;
+  /**
+   * The kind of every element where `element_kinds` is NULL.
+   */
+  uint32_t element_kind;
+  /**
+   * NULL, or one `CADACLYSM_VIEW_FE_*` an element: a mesh of mixed kinds.
+   */
+  const uint32_t *element_kinds;
+  /**
+   * NULL, or a value a node: the colour runs smoothly between nodes. NaN draws grey.
+   */
+  const float *values;
+  /**
+   * NULL, or a value an element: each element's faces in one colour. Refused with `values`.
+   */
+  const float *element_values;
+  /**
+   * `CADACLYSM_VIEW_RAMP_*`.
+   */
+  uint32_t ramp;
+  /**
+   * Nonzero: each outer face's own edges drawn as the item's edges.
+   */
+  uint32_t edges;
+  /**
+   * The values at the ramp's start and end, the smaller first; equal (a zeroed struct): the
+   * finite values' own range.
+   */
+  float range[2];
+  /**
+   * NULL, or three floats a node: the mesh drawn deformed (OCCT's
+   * `MeshVS_DeformedDataSource`), each node moved by its displacement times `deform_scale`.
+   */
+  const float *displacements;
+  /**
+   * Model units a unit of displacement; 0: the largest displacement drawn a tenth of the
+   * nodes' bounding box diagonal.
+   */
+  float deform_scale;
+  /**
+   * Banded contours: the range cut into this many even bands, each drawn flat in the ramp's
+   * colour at its middle, the faces split where a band ends; 0: the colour smooth. At most
+   * 256.
+   */
+  uint32_t bands;
+} CadaclysmViewFeMesh;
+
+/**
+ * Where a point falls on a finite-element mesh (1.45, `cadaclysm_view_fe_pick`; OCCT's
+ * `MeshVS` node and element selection): written by the library, `size` set by the caller.
+ */
+typedef struct CadaclysmViewFePick {
+  /**
+   * `sizeof` the struct as the caller built it; never written.
+   */
+  uint32_t size;
+  /**
+   * The element whose drawn faces lie nearest the point, numbered as given (0 first).
+   */
+  uint32_t element;
+  /**
+   * That element's node nearest the point, numbered as given.
+   */
+  uint32_t node;
+  /**
+   * The node where it is drawn: moved where the mesh is deformed, and by the item's
+   * placement.
+   */
+  float node_point[3];
+  /**
+   * From the point to the nearest drawn face, in the mesh's own units.
+   */
+  float distance;
+} CadaclysmViewFePick;
+
+/**
+ * A vector a point (1.45, `cadaclysm_view_show_fe_vectors`; OCCT's `MeshVS_VectorPrsBuilder`):
+ * an arrow from each point along its vector, coloured by its magnitude through a ramp or in one
+ * colour. Zero it and set `size`; fields past the caller's `size` take their defaults.
+ */
+typedef struct CadaclysmViewFeVectors {
+  /**
+   * `sizeof` the struct as the caller built it.
+   */
+  uint32_t size;
+  uint32_t point_count;
+  /**
+   * Three floats a point: where each arrow starts (a node, an element's centre).
+   */
+  const float *points;
+  /**
+   * Three floats a point: each arrow's direction and magnitude. A zero or NaN vector draws
+   * nothing.
+   */
+  const float *vectors;
+  /**
+   * `CADACLYSM_VIEW_RAMP_*`, where `has_rgb` is 0.
+   */
+  uint32_t ramp;
+  /**
+   * Nonzero: every arrow in `rgb` instead of its magnitude's colour.
+   */
+  uint32_t has_rgb;
+  float rgb[3];
+  /**
+   * Model units an arrow is long a unit of magnitude; 0: the longest arrow a tenth of the
+   * points' bounding box diagonal.
+   */
+  float scale;
+  /**
+   * The magnitudes at the ramp's start and end, the smaller first; equal (a zeroed struct):
+   * the magnitudes' own range.
+   */
+  float range[2];
+} CadaclysmViewFeVectors;
+
+/**
+ * A colour scale over the window (1.45, `cadaclysm_view_show_colour_scale`): a ramp's bar from
+ * `range[0]` at its bottom to `range[1]` at its top, values beside it and a title over it, on
+ * a dark translucent box hung from an anchor. Zero it and set `size`; a zero size, label
+ * count or text height takes its default.
+ */
+typedef struct CadaclysmViewColourScale {
+  /**
+   * `sizeof` the struct as the caller built it.
+   */
+  uint32_t size;
+  /**
+   * `CADACLYSM_VIEW_RAMP_*`.
+   */
+  uint32_t ramp;
+  /**
+   * The values at the bar's bottom and top, the smaller first.
+   */
+  float range[2];
+  /**
+   * `CADACLYSM_VIEW_ALIGN_*`: the window's point the box hangs from.
+   */
+  uint32_t anchor;
+  /**
+   * Values written beside the bar, evenly from top to bottom, 2 to 64; 0: 5.
+   */
+  uint32_t labels;
+  /**
+   * Pixels inward from the anchor, as `CadaclysmViewOverlay::offset`.
+   */
+  float offset[2];
+  /**
+   * The bar's width and height in pixels; 0: 18 by 200.
+   */
+  float bar[2];
+  /**
+   * The text's height in pixels; 0: 12.
+   */
+  float text_height;
+  /**
+   * As `CadaclysmViewOverlay::order`.
+   */
+  int32_t order;
+  /**
+   * NULL, or UTF-8 written over the bar: the quantity and its unit.
+   */
+  const char *title;
+  /**
+   * The bar drawn in this many even steps, as a banded `CadaclysmViewFeMesh`'s, at most
+   * 256; 0: smooth. With `labels` 0, a value is written at each step's end.
+   */
+  uint32_t bands;
+} CadaclysmViewColourScale;
+
+/**
+ * An orientation overlay over the window (1.45, `cadaclysm_view_show_view_cube` and
+ * `cadaclysm_view_show_trihedron`; OCCT's `AIS_ViewCube` and `AIS_Trihedron`): where it hangs
+ * and how big it is. Zero it and set `size`.
+ */
+typedef struct CadaclysmViewOrientation {
+  /**
+   * `sizeof` the struct as the caller built it.
+   */
+  uint32_t size;
+  /**
+   * `CADACLYSM_VIEW_ALIGN_*`: the window's point it hangs from (as an overlay image's box).
+   */
+  uint32_t anchor;
+  /**
+   * Pixels inward from the anchor, as `CadaclysmViewOverlay::offset`.
+   */
+  float offset[2];
+  /**
+   * Its square's side in pixels, at most 1024; 0: 96 for the cube, 80 for the axes.
+   */
+  float side;
+  /**
+   * As `CadaclysmViewOverlay::order`.
+   */
+  int32_t order;
+} CadaclysmViewOrientation;
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -2685,11 +3366,24 @@ uint32_t cadaclysm_view_show(struct CadaclysmView *view, const CadaclysmScene *s
 /**
  * Takes an item away. False where it is not shown, or where uploading what remains failed
  * (the item is gone all the same). A machining (1.7) goes with its track off the timeline.
- * An overlay (1.24) goes with no upload.
+ * An overlay (1.24) goes with no upload. What remains is merged and uploaded once at the next
+ * frame, image or pick (1.44), however many items were removed since: a host taking a site's
+ * parts away one call at a time pays for one merge.
  *
  * `view` must be NULL or a live view.
  */
 bool cadaclysm_view_remove(struct CadaclysmView *view, uint32_t item);
+
+/**
+ * Takes every item away (1.44): each `cadaclysm_view_items` answers, as `cadaclysm_view_remove`
+ * takes it -- a scene's PMI, a machining's track and an animation's hold on it with it -- and
+ * every overlay. A fresh start: the next item shown is framed, as a new view's first (removing
+ * the items one by one keeps the camera). The camera, style, lighting, viewports and clip
+ * planes stay. True on an empty view.
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_clear(struct CadaclysmView *view);
 
 /**
  * How many items are shown (1.37): every id a `show` call returned and
@@ -3250,7 +3944,8 @@ uint32_t cadaclysm_view_input(struct CadaclysmView *view, const struct Cadaclysm
 
 /**
  * A mesh of the caller's arrays -- positions, optional normals, triangles, optional edge
- * segments -- in `rgb` (NULL: the default colour). The item's id, 0 on failure: a NULL or
+ * segments -- in `rgb` (NULL: the default colour), and (1.44) with `colours`, three floats a
+ * vertex, painted in a colour a vertex over `rgb`. The item's id, 0 on failure: a NULL or
  * undersized struct, a count that is not whole, an index past the vertices, a value that is
  * not finite. Copied in; `mesh` and its arrays are the caller's again when this returns.
  *
@@ -4086,6 +4781,24 @@ bool cadaclysm_view_looking_at(const struct CadaclysmView *view,
                                double *eye_out,
                                double *target_out,
                                float *up_out);
+
+/**
+ * Where world point `point` (three doubles) is on viewport `viewport` (1.44): `out` gets its
+ * pixel, two doubles in physical pixels from the viewport's top left, y down -- the pixel
+ * `cadaclysm_view_request_pick_in(view, viewport, x, y)` reads at the point -- as the view
+ * will draw it at its next frame (a camera moved since the last draw counts). Not clipped to
+ * the viewport: a point beside it has a pixel outside it. A point behind the eye has none:
+ * true, `out` both NaN. Taken in doubles about the scene's origin, so a scene far from the
+ * world origin keeps its digits. False, `out` untouched, past the last viewport, for a NULL
+ * or non-finite point, or a NULL `out`.
+ *
+ * `view` must be NULL or a live view; `point` NULL or three doubles; `out` NULL or room for
+ * two doubles.
+ */
+bool cadaclysm_view_project_in(const struct CadaclysmView *view,
+                               uint32_t viewport,
+                               const double *point,
+                               double *out);
 
 /**
  * The point (three floats, world) Alt and the left button orbit viewport `viewport` about;
@@ -4925,7 +5638,10 @@ uint32_t cadaclysm_view_show_decal(struct CadaclysmView *view,
  * perforated or cut-out material drops what it does not cover, and the pick falls through
  * there; still frames average it (`cadaclysm_view_set_samples`). A mesh shown with texture
  * coordinates gives them to the material; any other item's are a box mapping of its own
- * coordinates. An instanced item's instances all draw it. Not drawn by the material: per-node
+ * coordinates. `values` may also hold `"texcoord_scale"`, one or two numbers the coordinates are
+ * multiplied by (a scene in millimetres tiles a texture every 100 mm at 0.01; not a uniform,
+ * unless the material has one of that name; moved later with `cadaclysm_view_set_material_value`).
+ * An instanced item's instances all draw it. Not drawn by the material: per-node
  * colours and hiding inside the item, x-ray, on-top, exact surfaces (their tessellation draws
  * it); its edges and curves draw as before.
  *
@@ -4959,7 +5675,8 @@ bool cadaclysm_view_set_material_value(struct CadaclysmView *view,
  * One texture of item `item`'s material given an encoded image (PNG, JPEG, WebP or KTX2,
  * `len` bytes), by the reflection's `file` for it or its index written as a number (`"0"`):
  * replacing an image given it before. Bound as stored (the material converts its colour space),
- * mipmapped, at most 4096 texels a side. False where the item has no material, the material has
+ * mipmapped, at most 4096 texels a side. The same bytes given to many items (or materials) are
+ * decoded and uploaded once and shared. False where the item has no material, the material has
  * no such texture, or the image does not decode: the material is kept as it was.
  *
  * `view` must be NULL or a live view; `name` NUL-terminated; `bytes` `len` bytes.
@@ -4989,6 +5706,341 @@ bool cadaclysm_view_set_samples(struct CadaclysmView *view, uint32_t samples);
  * `view` must be NULL or a live view.
  */
 uint32_t cadaclysm_view_samples(const struct CadaclysmView *view);
+
+/**
+ * Draws item `item`'s lines `width` points wide (1.42) -- a lines item's segments
+ * (`cadaclysm_view_show_lines`), a curves item's curves (`_show_curves`, `_show_nurbs`,
+ * `_show_profiles`) -- times the screen's pixel ratio, as a points item's size is, and never
+ * thinner than the view's own lines; 0 is the default, 1. Wider than a point, a lines item's
+ * segments are drawn with round caps, so a polyline's joints and a densely sampled curve draw
+ * as one stroke, a curves item's pieces join along the curve, and a pick reaches anywhere the
+ * line draws. Kept across uploads, removes of other items,
+ * `cadaclysm_view_set_lines` and `_set_curves`, and surface switches; the same width again
+ * changes nothing. The terminal accepts any width and draws every line one cell wide. The
+ * render view library accepts 0 and 1 and refuses a wider line: it draws one width yet.
+ * False, with the reason, where `width` is negative, not finite or past 64, the item is not
+ * shown, is an overlay, or is not a lines or curves item (a solid, a mesh, points, text).
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_set_line_width(struct CadaclysmView *view, uint32_t item, float width);
+
+/**
+ * Creates a view on a host's own GPU device and queues (1.43), `width` x `height` (the size
+ * its own picture, `cadaclysm_view_image`, and its picks have): an XR host's, drawing its eyes
+ * with `cadaclysm_view_draw_into_native`. NULL with the reason otherwise.
+ *
+ * `device` is the host's device as compushady's `Device::export_native` gives it (a
+ * `CadaclysmViewNativeDevice` is compushady's `NativeDevice`, field for field), or filled by
+ * hand from a device the host made: D3D12, Vulkan or Metal. The view draws through compushady
+ * on it, sharing its queues under `device->queue_lock`, which the host holds around its own
+ * queue calls: what the view submits in a call runs before what the host submits after it,
+ * so the host draws over or presents a texture the view drew with no wait of its own. The
+ * host keeps the device alive until `cadaclysm_view_destroy`.
+ *
+ * `options` as `cadaclysm_view_create` reads them (`y_up`, `surfaces`), `backend` aside: the
+ * device decides. Needs a library built with compushady (cadaclysm-view-capi's `compushady`
+ * feature; `scripts/sdk-from-master.py` builds one): elsewhere refused, naming the call.
+ *
+ * `device` must be NULL or point at a `CadaclysmViewNativeDevice`; `options` NULL or a
+ * `CadaclysmViewOptions`.
+ */
+struct CadaclysmView *cadaclysm_view_create_on_native(const struct CadaclysmViewNativeDevice *device,
+                                                      uint32_t width,
+                                                      uint32_t height,
+                                                      const struct CadaclysmViewOptions *options);
+
+/**
+ * Draws a host's frame (1.43): each of the `count` shots -- one eye -- into its rect of its
+ * layer of the host's `colour` texture, and its depth into `depth`'s, through its own fixed
+ * camera. The shots on one layer share one clear (the background) and one depth. Two shots on
+ * layers 0 and 1 of one texture (and one depth), at one rect and background, draw in one
+ * two-view pass where the device has multiview and `cadaclysm_view_set_multiview` leaves it
+ * on (`cadaclysm_view_stereo_frames` counts those frames), else one eye after the other.
+ * Synchronous: submitted on the host's queue before it returns; the textures are left in
+ * their `state`. Not a frame of the view's own: `cadaclysm_view_image` and the picks keep
+ * the view's own camera.
+ *
+ * The view adopts each texture the first time it sees it and keeps it -- an OpenXR
+ * swapchain's few images, each its own -- until 16 others have been seen since, or the view
+ * is destroyed; a host that frees a texture it gave keeps it alive until then, or passes no
+ * texture it will free (copying into the swapchain from its own, as Mindesk does).
+ *
+ * False, drawing nothing, with `cadaclysm_view_last_error` naming the call: a view not made by
+ * `cadaclysm_view_create_on_native`; no shots or a `size` below the 1.43 struct's or mixed;
+ * a texture of another version, an unknown state or format, a layer past its layers, a rect
+ * outside it, a depth not `D32_FLOAT` or of another size, a matrix not finite; shots on one
+ * layer with differing backgrounds or depths; and whatever the device refuses.
+ *
+ * `view` must be NULL or a live view; `shots` NULL or `count` structs of `shots[0].size`
+ * bytes each, whose textures are the device's and alive.
+ */
+bool cadaclysm_view_draw_into_native(struct CadaclysmView *view,
+                                     const struct CadaclysmViewTargetShot *shots,
+                                     uint32_t count);
+
+/**
+ * Whether a host's two eyes may be drawn in one two-view pass (1.43,
+ * `cadaclysm_view_draw_into_native`); on by default. Off, they are drawn an eye at a time, as
+ * on a device without multiview -- to compare. True where set; every view takes it, and only
+ * a native one draws two eyes. False for a NULL view.
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_set_multiview(struct CadaclysmView *view, bool on);
+
+/**
+ * How many frames `cadaclysm_view_draw_into_native` drew both eyes of in one two-view pass
+ * (1.43): a host checks multiview is in use. 0 for a NULL view and on a view that draws no
+ * native frames.
+ *
+ * `view` must be NULL or a live view.
+ */
+uint64_t cadaclysm_view_stereo_frames(const struct CadaclysmView *view);
+
+/**
+ * Shows a model the host built (1.43): `parts->node_count` parts, each a node, its triangles
+ * and edges in world coordinates -- one item. The item id, 0 with the reason otherwise.
+ *
+ * The triangles (`indices`, three a triangle) each belong to the node `triangle_nodes` gives
+ * (NULL: node 0) and, where `face_triangles` is given, to the face its run covers: faces are
+ * numbered in order, so a pick names them and `cadaclysm_view_set_face_colours` and
+ * `_set_hidden_faces` take them. Each vertex draws in its `colours` (NULL: its node's
+ * colour, `node_colours`, else a light grey) and its `normals` (NULL: smooth normals from the
+ * triangles). The edges are polylines -- `edge_polylines[i]` points of `edge_points` each, in
+ * turn, of node `edge_nodes[i]` (NULL: node 0) -- drawn on `CADACLYSM_VIEW_LAYER_EDGES` and
+ * snapped to as edges. `node_parents` (NULL: every node a root) is the tree the node calls
+ * that take a subtree follow; `node_transforms` (NULL: the identity) each node's rest pose,
+ * which `cadaclysm_view_set_node_transforms` replaces.
+ *
+ * The node calls take its nodes as a read scene's: `cadaclysm_view_set_node_visible`,
+ * `_set_node_color`, `_set_node_highlight(s)`, `_set_hidden_nodes`, `_set_node_ghosts`,
+ * `_set_node_transforms`, `_frame_node`. Copied in before the call returns.
+ *
+ * Refused, naming the call: a NULL `parts` or one below the 1.43 struct's size; no node; an
+ * array NULL that its count says is there; an index past the vertices; a count that is not
+ * whole triangles; a node past `node_count`; face counts that do not add up to the triangles;
+ * a polyline of fewer than two points, or counts that do not add up to `edge_point_count`; a
+ * parent past the nodes or the node itself; a value not finite.
+ *
+ * `view` must be NULL or a live view; `parts` NULL or a `CadaclysmViewParts` of `parts->size`
+ * bytes, its arrays as long as its counts say.
+ */
+uint32_t cadaclysm_view_show_parts(struct CadaclysmView *view,
+                                   const struct CadaclysmViewParts *parts);
+
+/**
+ * Tints exactly the nodes `nodes` of `item` (1.43) -- each node, not its subtree -- toward
+ * `rgba`'s RGB by its alpha, the strength (0 leaves the colour, 1 is the tint; each clamped
+ * into 0..1), over whatever colour it draws in; `rgba` NULL clears their tint. The other
+ * nodes' tints stay: a host changing a selection sends only the nodes whose tint changes, so a
+ * hover moving from part to part rewrites two parts, not the model. `cadaclysm_view_set_node_highlight`
+ * for one node and its subtree. False, changing nothing, with the reason, where the item is
+ * not shown or is an overlay, a node is past its nodes, `nodes` is NULL with a count, or a
+ * component is not finite.
+ *
+ * `view` must be NULL or a live view; `nodes` NULL or `count` words; `rgba` NULL or four floats.
+ */
+bool cadaclysm_view_set_node_highlights(struct CadaclysmView *view,
+                                        uint32_t item,
+                                        const uint32_t *nodes,
+                                        uint32_t count,
+                                        const float *rgba);
+
+/**
+ * Hides exactly the nodes `nodes` of `item`, each with its subtree, and shows every other
+ * (1.43): every node switch the item has replaced at once -- `cadaclysm_view_set_node_visible`'s
+ * one node at a time, and for a read scene the file's own hidden nodes too. `nodes` NULL with
+ * `count` 0 shows them all. A hidden node draws nothing and is not picked. False, changing
+ * nothing, with the reason, where the item is not shown or is an overlay, a node is past its
+ * nodes, or `nodes` is NULL with a count.
+ *
+ * `view` must be NULL or a live view; `nodes` NULL or `count` words.
+ */
+bool cadaclysm_view_set_hidden_nodes(struct CadaclysmView *view,
+                                     uint32_t item,
+                                     const uint32_t *nodes,
+                                     uint32_t count);
+
+/**
+ * Hides exactly the faces `faces` of `item` and shows every other (1.43): faces as a pick
+ * numbers them -- `cadaclysm_view_show_parts`' `face_triangles`, a solid's faces. NULL with
+ * `count` 0 shows them all. Written in place into the uploaded triangles, so a hover or a
+ * selection hiding faces costs no upload; a hidden face draws nothing and is not picked or
+ * snapped to. The item's edges stay drawn (an edge's faces are not known). Kept across
+ * uploads, as face colours are. With levels of detail, an item holding a hidden face draws
+ * whole. The terminal library accepts it and draws every face. False, changing nothing, with
+ * the reason, where the item is not shown or is an overlay, a face is past its faces, or
+ * `faces` is NULL with a count.
+ *
+ * `view` must be NULL or a live view; `faces` NULL or `count` words.
+ */
+bool cadaclysm_view_set_hidden_faces(struct CadaclysmView *view,
+                                     uint32_t item,
+                                     const uint32_t *faces,
+                                     uint32_t count);
+
+/**
+ * Where the levels of detail stand (1.43, `cadaclysm_view_set_lod`): whether a build is owed
+ * or running, whether the last upload's levels are in use, and how many parts they cover --
+ * a host shows "levels: N parts" or waits for them. `out->size` is left as the caller set it.
+ * False for a NULL view, a NULL `out` or one below the 1.43 struct's size.
+ *
+ * `view` must be NULL or a live view; `out` NULL or a `CadaclysmViewLodStatus` of `out->size`
+ * bytes.
+ */
+bool cadaclysm_view_lod_status(const struct CadaclysmView *view,
+                               struct CadaclysmViewLodStatus *out);
+
+/**
+ * A finite-element mesh shown as one mesh item: the outer faces of `mesh`'s elements -- a
+ * triangle's or quadrilateral's face always, a volume element's faces where no other element
+ * shares them -- as flat facets, each corner in the colour its node's value (`values`) or its
+ * element's value (`element_values`, each element's faces in one colour) takes on `ramp`
+ * from `range[0]` to `range[1]` (equal: the finite values' own range); a value past the range
+ * clamped to its end, a NaN grey; neither array: the mesh in the default colour. With
+ * `edges`, each outer face's own edges (not a quadrilateral's diagonal) as the item's edges,
+ * on the edges layer. Colours interpolate in RGB across a facet, as `MeshVS`'s nodal colours
+ * do. Picked, recoloured, placed, x-rayed and removed as a `cadaclysm_view_show_mesh` item.
+ * Where `range_out` is not NULL, the two values the ramp ran between are written there, for a
+ * colour scale to match (`cadaclysm_view_show_colour_scale`). With `displacements`, the mesh is
+ * drawn deformed (OCCT's `MeshVS_DeformedDataSource`): each node moved by its displacement
+ * times `deform_scale` (0: the largest displacement a tenth of the nodes' bounding box
+ * diagonal), the colours still the values'; to show the undeformed shape beside it, show the
+ * mesh again without them. With `bands`, banded contours: the range cut into that many even
+ * bands, each face split where a band ends and each piece flat in its band's middle colour (an
+ * element's value: its band's colour). The item's id; 0 on failure: a NULL or undersized
+ * struct, no nodes or elements, an unknown kind or ramp, more than 256 bands, a node number past the nodes, both value arrays, a
+ * coordinate or displacement not finite, a negative or non-finite scale, a range not finite or
+ * reversed, with the reason. Copied in.
+ *
+ * The terminal library: accepted, each triangle painted in its first corner's colour through
+ * its palette (no blend across a facet: a fine mesh reads as bands of elements). The render view library
+ * refuses it, as it refuses a mesh's vertex colours.
+ *
+ * `view` must be NULL or a live view; `mesh` NULL or a `CadaclysmViewFeMesh` of `mesh->size`
+ * bytes whose arrays hold what its counts say (`displacements` three floats a node);
+ * `range_out` NULL or two floats.
+ */
+uint32_t cadaclysm_view_show_fe_mesh(struct CadaclysmView *view,
+                                     const struct CadaclysmViewFeMesh *mesh,
+                                     float *range_out);
+
+/**
+ * Where `point` -- three floats, a pick's point (`CadaclysmViewPick.point` where `has_point`)
+ * or any world point -- falls on finite-element item `item` (`cadaclysm_view_show_fe_mesh`;
+ * OCCT's `MeshVS` node and element selection): the element whose drawn faces lie nearest it,
+ * that element's node nearest it, the node where it is drawn (deformed and placed as the item
+ * is), and the distance to the faces, written to `out` (`out->size` left as the caller set
+ * it). False on failure: a NULL view, point or `out`, an `out` below the 1.45 size, an item
+ * that is no finite-element mesh, a point not finite, with the reason.
+ *
+ * The terminal library answers it as this one does (its picks carry no point: pass one of
+ * the host's); the render view library, which shows no finite-element meshes, refuses it.
+ *
+ * `view` must be NULL or a live view; `point` NULL or three floats; `out` NULL or a
+ * `CadaclysmViewFePick` of `out->size` bytes.
+ */
+bool cadaclysm_view_fe_pick(const struct CadaclysmView *view,
+                            uint32_t item,
+                            const float *point,
+                            struct CadaclysmViewFePick *out);
+
+/**
+ * A vector a point shown as one mesh item of arrows (OCCT's `MeshVS_VectorPrsBuilder`): from
+ * each of `vectors->points` along its vector, `|v| * scale` long (`scale` 0: the longest arrow
+ * a tenth of the points' bounding box diagonal), a solid shaft and cone head, each arrow in the
+ * colour its magnitude takes on `ramp` over `range` (equal: the magnitudes' own) -- or every
+ * arrow in `rgb` with `has_rgb`. A zero or NaN vector draws nothing. Picked, placed and removed
+ * as a `cadaclysm_view_show_mesh` item. Where `range_out` is not NULL, the magnitudes' range the
+ * ramp ran over is written there, for a colour scale. The item's id; 0 on failure: a NULL or
+ * undersized struct, no points, no vector with a length, a point, colour or scale not finite or
+ * a scale negative, an unknown ramp, a range not finite or reversed, with the reason. Copied in.
+ *
+ * The terminal library: accepted, through its palette. The render view library refuses it, as
+ * it refuses a mesh's vertex colours.
+ *
+ * `view` must be NULL or a live view; `vectors` NULL or a `CadaclysmViewFeVectors` of
+ * `vectors->size` bytes whose `points` and `vectors` hold `point_count * 3` floats each;
+ * `range_out` NULL or two floats.
+ */
+uint32_t cadaclysm_view_show_fe_vectors(struct CadaclysmView *view,
+                                        const struct CadaclysmViewFeVectors *vectors,
+                                        float *range_out);
+
+/**
+ * The colour `value` takes on `ramp` (`CADACLYSM_VIEW_RAMP_*`) from `min`, the ramp's start,
+ * to `max`, its end -- what `cadaclysm_view_show_fe_mesh` paints a node of that value --
+ * written to `rgb` as three floats in 0..1. A value past the range is clamped to its end, a
+ * NaN is grey (0.5, 0.5, 0.5), `min == max` takes the ramp's middle. False for an unknown
+ * ramp, a range not finite or reversed, or a NULL `rgb`. Needs no view.
+ *
+ * `rgb` must be NULL or room for three floats.
+ */
+bool cadaclysm_view_ramp_colour(uint32_t ramp, float min, float max, float value, float *rgb);
+
+/**
+ * A colour scale over the window, as one overlay item: `scale->ramp`'s bar, `range[0]` at its
+ * bottom and `range[1]` at its top, `labels` values beside it with a tick each, the `title`
+ * over it, white on a dark translucent box hung from `anchor` plus `offset` -- drawn at the
+ * screen's density, picked, moved (`cadaclysm_view_move_overlay`) and removed as an overlay
+ * image. The item's id; 0 on failure: a NULL or undersized struct, an unknown ramp or anchor,
+ * a range not finite or reversed, labels past 2 to 64, more than 256 bands, a size not
+ * positive, a title that is not UTF-8, with the reason. With `bands`, the bar steps through
+ * that many even bands, as a banded mesh's (`labels` 0: a value at each band's end).
+ *
+ * The terminal library and the render view library refuse it, as they refuse an overlay image.
+ *
+ * `view` must be NULL or a live view; `scale` NULL or a `CadaclysmViewColourScale` of
+ * `scale->size` bytes whose `title` is NULL or NUL-terminated.
+ */
+uint32_t cadaclysm_view_show_colour_scale(struct CadaclysmView *view,
+                                          const struct CadaclysmViewColourScale *scale);
+
+/**
+ * A view cube over the window (OCCT's `AIS_ViewCube`): a cube in the world's axes, each face
+ * named (TOP, FRONT, RIGHT, ...), seen as viewport 0's camera sees the world and drawn again
+ * whenever that camera turns -- `spec->side` pixels square (0: 96) hung from `spec->anchor`
+ * plus `offset`. A pick over one of its faces answers the cube's id with `overlay` 1 and
+ * `face` the `CADACLYSM_VIEW_CUBE_*` face (pass it to `cadaclysm_view_aim_cube_face`); a pick
+ * beside the cube's faces goes through to what is under it. Moved
+ * (`cadaclysm_view_move_overlay`), layered, hidden and removed as any overlay. The item's id;
+ * 0 on failure: a NULL view or spec, a spec below the 1.45 size, an unknown anchor, a side
+ * past 1024 or not finite and positive, with the reason.
+ *
+ * The terminal library and the render view library refuse it, as they refuse an overlay image.
+ *
+ * `view` must be NULL or a live view; `spec` NULL or a `CadaclysmViewOrientation` of
+ * `spec->size` bytes.
+ */
+uint32_t cadaclysm_view_show_view_cube(struct CadaclysmView *view,
+                                       const struct CadaclysmViewOrientation *spec);
+
+/**
+ * The world's axes over the window (OCCT's `AIS_Trihedron` as a corner widget): X red, Y green
+ * and Z blue, each an arrow with its letter, seen as viewport 0's camera sees the world and
+ * drawn again whenever it turns -- `spec->side` pixels square (0: 80) hung from `spec->anchor`
+ * plus `offset`. A pick goes through it to what is under it. Moved, layered, hidden and removed
+ * as any overlay. The item's id; 0 on failure, as `cadaclysm_view_show_view_cube`.
+ *
+ * The terminal library and the render view library refuse it, as they refuse an overlay image.
+ *
+ * `view` must be NULL or a live view; `spec` NULL or a `CadaclysmViewOrientation` of
+ * `spec->size` bytes.
+ */
+uint32_t cadaclysm_view_show_trihedron(struct CadaclysmView *view,
+                                       const struct CadaclysmViewOrientation *spec);
+
+/**
+ * Viewport 0's camera turned to look square into view cube face `face` (a
+ * `CADACLYSM_VIEW_CUBE_*`, as a pick over the cube answers it in `face`), as
+ * `cadaclysm_view_aim` turns it: an orbit camera from that side of its target. False on
+ * failure: a NULL view, a face that is none of the six, a camera that cannot be aimed (a fixed
+ * one), with the reason.
+ *
+ * `view` must be NULL or a live view.
+ */
+bool cadaclysm_view_aim_cube_face(struct CadaclysmView *view, uint32_t face);
 
 #ifdef __cplusplus
 }  // extern "C"

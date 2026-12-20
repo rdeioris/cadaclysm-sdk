@@ -1189,6 +1189,68 @@ static Result<void> links() {
     return {};
 }
 
+// ---- 13b. a deep update: a site's rack holds a door linked from ../doors ---------------------------
+static std::string door_document(int w) {
+    return R"J({"units": "mm", "params": {"w": )J" + std::to_string(w) +
+           R"J(}, "nodes": [{"id": "s", "kind": "solid.cuboid", "x": "=w", "y": 2, "z": 100}, {"id": "leaf", "kind": "part.body", "body": "leaf", "solids": ["s"]}]})J";
+}
+
+// The entry of the nested link in a check_links answer, or a null Json.
+static Json nested_link(const Json& entries) {
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        if (entries[i].has("at")) return entries[i];
+    }
+    return Json{};
+}
+
+// Whether an update answer updated the nested link.
+static bool nested_updated(const std::string& text) {
+    Json links = json(text)["links"];
+    for (std::size_t i = 0; i < links.size(); ++i) {
+        if (links[i].has("at") && links[i]["updated"].b) return true;
+    }
+    return false;
+}
+
+static Result<void> deep_links() {
+    std::error_code ec;
+    std::filesystem::path folder = std::filesystem::temp_directory_path(ec) / "cadaclysm-cpp-deep-links-test";
+    std::filesystem::create_directories(folder / "racks", ec);
+    std::filesystem::create_directories(folder / "doors", ec);
+    const std::string rack = R"J({"units": "mm", "params": {}, "components": {"door": {"document": )J" + door_document(10) +
+                             R"J(, "link": {"path": "../doors/door.blacksmith"}}}, "nodes": [{"id": "di", "kind": "component.instance", "component": "door"}, {"id": "d", "kind": "part.include", "instance": "di"}]})J";
+    {
+        std::ofstream out((folder / "racks" / "rack.blacksmith").string(), std::ios::binary | std::ios::trunc);
+        out << rack;
+    }
+    {
+        std::ofstream out((folder / "doors" / "door.blacksmith").string(), std::ios::binary | std::ios::trunc);
+        out << door_document(12);
+    }
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    CADACLYSM_TRY(added, doc.apply(R"J({"op": "component", "name": "rack", "document": )J" + rack + R"J(, "link": {"path": "racks/rack.blacksmith"}})J"));
+    (void)added;
+    const std::string base = folder.string();
+    CADACLYSM_TRY(before, doc.check_links(base));
+    Json n = nested_link(json(before));
+    check(n["resolved"].s == "doors/door.blacksmith" && n["status"].s == "changed" && strings(n["at"]) == std::vector<std::string>{"rack", "door"},
+          "the nested link is " + before);
+    CADACLYSM_TRY(shallow, doc.update_links(base));
+    check(!nested_updated(shallow), "a shallow update took the nested link: " + shallow);
+    CADACLYSM_TRY(deep, doc.update_links_deep(base, std::nullopt, false, std::string("deep")));
+    check(nested_updated(deep), "update_links_deep answered " + deep);
+    CADACLYSM_TRY(after, doc.check_links(base));
+    check(nested_link(json(after))["status"].s == "up_to_date", "after the deep update the nested link is " + after);
+    Json r, d;
+    r.kind = d.kind = Json::Kind::string;
+    r.s = rack;
+    d.s = door_document(14);
+    CADACLYSM_TRY(handed, doc.update_links_deep_from("{\"racks/rack.blacksmith\": " + written(r) + ", \"doors/door.blacksmith\": " + written(d) + "}"));
+    check(nested_updated(handed), "update_links_deep_from answered " + handed);
+    std::filesystem::remove_all(folder, ec);
+    return {};
+}
+
 // ---- 14. a jig -------------------------------------------------------------------------------------
 // Registered with apply, instanced, evaluated; the instance's volume read back: holed(6, 5).
 static Result<void> jig() {
@@ -1250,6 +1312,261 @@ static Result<void> feature_introspection() {
     return {};
 }
 
+// ---- 15. named selections --------------------------------------------------------------------------
+// A selection of the top's two long edges feeds a fillet; a boss joined in before it leaves it on
+// them: the volume is the plate's and the boss's less two fillet strips. Refusals name it.
+static Result<void> named_selections() {
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    CADACLYSM_TRY(plate, doc.apply(R"J({"op": "add", "node": {"id": "plate", "kind": "solid.cuboid", "x": 40, "y": 20, "z": 10}})J"));
+    const std::string rim = R"J({"edges": [{"of": {"faces": [{"kind": "plane"}, {"facing": {"dir": [0, 0, 1]}}]}}, {"kind": "line"}, {"parallel": {"dir": [1, 0, 0]}}]})J";
+    CADACLYSM_TRY(id, doc.add_selection("rim", "plate", rim));
+    check(id == "rim", "add_selection answered " + id);
+    CADACLYSM_TRY(picked, doc.selection("rim"));
+    check(picked.size() == 2, "the selection picks " + std::to_string(picked.size()) + " edges");
+    CADACLYSM_TRY(boss, doc.apply(R"J({"op": "add", "node": {"id": "boss", "kind": "solid.cylinder", "r": 3, "h": 4, "at": [0, 0, 5]}})J"));
+    CADACLYSM_TRY(bossed, doc.apply(R"J({"op": "add", "node": {"id": "bossed", "kind": "solid.join", "solids": ["plate", "boss"]}})J"));
+    CADACLYSM_TRY(f, doc.apply(R"J({"op": "add", "node": {"id": "f", "kind": "solid.fillet", "solid": "bossed", "edges": "rim", "radius": 1}})J"));
+    CADACLYSM_TRY(m, doc.apply(R"J({"op": "add", "node": {"id": "m", "kind": "measure.mass", "solid": "f"}})J"));
+    CADACLYSM_TRY(text, doc.eval("=m.volume"));
+    const double pi = 3.14159265358979323846;
+    const double want = 8000.0 + pi * 36.0 - 2.0 * (1.0 - pi / 4.0) * 40.0;
+    check(std::fabs(std::stod(text) - want) <= 1e-6 * want, "the fillet by selection's volume is " + text);
+    CADACLYSM_TRY(none, doc.add_selection("none", "plate", R"J({"edges": [{"length": {"eq": 99}}]})J"));
+    CADACLYSM_TRY(bad, doc.apply(R"J({"op": "add", "node": {"id": "bad", "kind": "solid.fillet", "solid": "plate", "edges": "none", "radius": 1}})J"));
+    CADACLYSM_TRY(errors, doc.errors());
+    has("errors", errors, "selection `none`: query: matched no edges");
+    CADACLYSM_TRY(top, doc.add_selection("top", "plate", R"J({"faces": [{"facing": {"dir": [0, 0, 1]}}]})J"));
+    has("a face selection in an edge field", refusal(doc.apply(R"J({"op": "add", "node": {"kind": "solid.fillet", "solid": "plate", "edges": "top", "radius": 1}})J"), "edges = top"),
+        "selection `top` selects faces");
+    (void)plate; (void)boss; (void)bossed; (void)f; (void)m; (void)none; (void)bad; (void)top;
+    return {};
+}
+
+// ---- 16. custom tables ----------------------------------------------------------------------------
+// Python's _holed_plate: a 100 x 60 x 10 plate with two holes of diameter D at (-30, -15),
+// (30, -15) and one of D2 at (0, 15), all through.
+static Result<void> holed_plate(Document& doc) {
+    const char* const ops[] = {
+        R"J({"op": "param", "name": "D", "value": 6})J",
+        R"J({"op": "param", "name": "D2", "value": 10})J",
+        R"J({"op": "add", "node": {"id": "blank", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10}})J",
+        R"J({"op": "add", "node": {"id": "c1", "kind": "solid.cylinder", "r": "=D / 2", "h": 20, "at": [-30, -15, -10]}})J",
+        R"J({"op": "add", "node": {"id": "c2", "kind": "solid.cylinder", "r": "=D / 2", "h": 20, "at": [30, -15, -10]}})J",
+        R"J({"op": "add", "node": {"id": "c3", "kind": "solid.cylinder", "r": "=D2 / 2", "h": 20, "at": [0, 15, -10]}})J",
+        R"J({"op": "add", "node": {"id": "p1", "kind": "solid.cut", "target": "blank", "tool": "c1"}})J",
+        R"J({"op": "add", "node": {"id": "p2", "kind": "solid.cut", "target": "p1", "tool": "c2"}})J",
+        R"J({"op": "add", "node": {"id": "plate", "kind": "solid.cut", "target": "p2", "tool": "c3"}})J",
+    };
+    for (const char* op : ops) {
+        CADACLYSM_TRY(changed, doc.apply(op));
+        (void)changed;
+    }
+    return {};
+}
+
+static double cell_number(const bs::TableCell& cell) {
+    const double* n = std::get_if<double>(&cell);
+    check(n != nullptr, "a table cell is no number");
+    return n ? *n : -1.0;
+}
+
+// A hole table follows a parameter; a grouped table through a named selection, and its CSV; a
+// node that is no table refused by table_csv.
+static Result<void> custom_tables() {
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    CADACLYSM_TRY_VOID(holed_plate(doc));
+    const std::string cylinders = R"J({"faces": [{"kind": "cylinder"}]})J";
+    bs::TableOptions holes_options;
+    holes_options.body = "plate";
+    holes_options.rows = cylinders;
+    holes_options.title = "Holes";
+    holes_options.sort = "x";
+    CADACLYSM_TRY(id, doc.add_table("holes", {{"x", "=center.x"}, {"y", "=center.y"}, {"diameter", "=diameter"}, {"depth", "=depth"}}, holes_options));
+    check(id == "holes", "add_table answered " + id);
+    CADACLYSM_TRY(t, doc.table("holes"));
+    check(t.title == "Holes", "the table's title is " + t.title);
+    check(t.columns == std::vector<std::string>{"x", "y", "diameter", "depth"}, "the table's columns");
+    const double want[3][4] = {{-30, -15, 6, 10}, {0, 15, 10, 10}, {30, -15, 6, 10}};
+    check(t.rows.size() == 3, "the hole table has " + std::to_string(t.rows.size()) + " rows");
+    for (std::size_t r = 0; r < t.rows.size() && r < 3; ++r) {
+        check(t.rows[r].size() == 4, "hole row " + std::to_string(r) + " has " + std::to_string(t.rows[r].size()) + " cells");
+        for (std::size_t c = 0; c < t.rows[r].size() && c < 4; ++c) {
+            const double got = cell_number(t.rows[r][c]);
+            check(std::fabs(got - want[r][c]) <= 1e-6, "hole row " + std::to_string(r) + " cell " + std::to_string(c) + " is " + std::to_string(got));
+        }
+    }
+    // Edit a parameter: the rows follow.
+    CADACLYSM_TRY(edited, doc.apply(R"J({"op": "param", "name": "D", "value": 8})J"));
+    CADACLYSM_TRY(after, doc.table("holes"));
+    const double diameters[3] = {8, 10, 8};
+    check(after.rows.size() == 3, "the edited hole table has " + std::to_string(after.rows.size()) + " rows");
+    for (std::size_t r = 0; r < after.rows.size() && r < 3; ++r) {
+        const double got = cell_number(after.rows[r].at(2));
+        check(std::fabs(got - diameters[r]) <= 1e-6, "after D = 8, hole row " + std::to_string(r) + "'s diameter is " + std::to_string(got));
+    }
+    // Grouped, through a named selection (its body the table's), and as CSV.
+    CADACLYSM_TRY(bores, doc.add_selection("bores", "plate", cylinders));
+    bs::TableOptions sizes_options;
+    sizes_options.rows = "bores";
+    sizes_options.group = true;
+    sizes_options.sort = "diameter";
+    CADACLYSM_TRY(sizes_id, doc.add_table("sizes", {{"diameter", "=diameter"}, {"note", "drill"}}, sizes_options));
+    CADACLYSM_TRY(sizes, doc.table("sizes"));
+    const std::vector<std::vector<bs::TableCell>> grouped = {{8.0, std::string("drill"), 2.0}, {10.0, std::string("drill"), 1.0}};
+    check(sizes.rows == grouped, "the grouped table's rows");
+    check(sizes.columns == std::vector<std::string>{"diameter", "note", "qty"}, "the grouped table's columns");
+    CADACLYSM_TRY(csv, doc.table_csv("sizes"));
+    check(csv == "diameter,note,qty\r\n8,drill,2\r\n10,drill,1\r\n", "the grouped table's CSV is " + csv);
+    // A node that is no table.
+    const std::string said = refusal(doc.table_csv("plate"), "table_csv of a solid");
+    check(said.rfind("document_table_csv: ", 0) == 0 && said.find("is no table") != std::string::npos, "table_csv of a solid refused with " + said);
+    has("table of a solid", refusal(doc.table("plate"), "table of a solid"), "is no table");
+    (void)edited; (void)bores; (void)sizes_id;
+    return {};
+}
+
+// ---- 17. the feature tree: folders and reorder ----------------------------------------------------
+// Python's _bored_plate and test_document_feature_tree_folders_move_and_the_file.
+static bs::FeatureTreeItem tree_node(const std::string& id, const std::string& kind) {
+    bs::FeatureTreeItem t;
+    t.id = id;
+    t.kind = kind;
+    return t;
+}
+
+static bs::FeatureTreeItem tree_folder(const std::string& name, bool collapsed, std::vector<bs::FeatureTreeItem> entries) {
+    bs::FeatureTreeItem t;
+    t.folder = true;
+    t.name = name;
+    t.collapsed = collapsed;
+    t.entries = std::move(entries);
+    return t;
+}
+
+// The ids of the document's nodes in order, read off its nodes() text.
+static std::vector<std::string> node_order(Document& doc) {
+    std::vector<std::string> ids;
+    Result<std::string> text = doc.nodes();
+    if (!text) {
+        check(false, "nodes: " + text.error().message);
+        return ids;
+    }
+    const std::string& t = text.value();
+    const std::string key = "\"id\": \"";
+    int depth = 0;
+    for (std::size_t i = 0; i < t.size(); ++i) {
+        if (t[i] == '"') {  // skip a string, taking an id key at depth 2 (a node object in the list)
+            if (depth == 2 && t.compare(i, key.size(), key) == 0) {
+                const std::size_t from = i + key.size();
+                ids.push_back(t.substr(from, t.find('"', from) - from));
+            }
+            for (++i; i < t.size() && t[i] != '"'; ++i) {
+                if (t[i] == '\\') ++i;
+            }
+        } else if (t[i] == '{' || t[i] == '[') {
+            ++depth;
+        } else if (t[i] == '}' || t[i] == ']') {
+            --depth;
+        }
+    }
+    return ids;
+}
+
+static Result<void> feature_tree() {
+    CADACLYSM_TRY(doc, Document::make("mm"));
+    const char* const ops[] = {
+        R"J({"op": "add", "node": {"id": "blank", "kind": "solid.cuboid", "x": 100, "y": 60, "z": 10}})J",
+        R"J({"op": "param", "name": "h", "value": "=blank.max.z * 4"})J",
+        R"J({"op": "add", "node": {"id": "c1", "kind": "solid.cylinder", "r": 3, "h": "=h", "at": [-30, -15, -10]}})J",
+        R"J({"op": "add", "node": {"id": "c2", "kind": "solid.cylinder", "r": 3, "h": 20, "at": [30, -15, -10]}})J",
+        R"J({"op": "add", "node": {"id": "p1", "kind": "solid.cut", "target": "blank", "tool": "c1"}})J",
+        R"J({"op": "add", "node": {"id": "p2", "kind": "solid.cut", "target": "p1", "tool": "c2"}})J",
+    };
+    for (const char* op : ops) {
+        CADACLYSM_TRY(changed, doc.apply(op));
+        (void)changed;
+    }
+    CADACLYSM_TRY(bores, doc.add_selection("bores", "p2", R"J({"faces": [{"kind": "cylinder"}]})J"));
+    CADACLYSM_TRY(mass, doc.apply(R"J({"op": "add", "node": {"id": "m", "kind": "measure.mass", "solid": "p2"}})J"));
+    (void)bores; (void)mass;
+    auto volume = [&]() -> double {
+        Result<std::string> v = doc.eval("=m.volume");
+        if (!v) {
+            check(false, "m.volume: " + v.error().message);
+            return -1.0;
+        }
+        return std::stod(v.value());
+    };
+    const double both = volume();
+    const double blank = 100.0 * 60.0 * 10.0;
+    check(both < blank, "the drilled volume is " + std::to_string(both));
+
+    CADACLYSM_TRY(f1, doc.add_folder("Bores", {"c1", "c2"}));
+    CADACLYSM_TRY(f2, doc.add_folder("Cuts", {"p1"}));
+    CADACLYSM_TRY(f3, doc.add_folder("Second", {"p2"}, std::string("Cuts")));
+    CADACLYSM_TRY(f4, doc.collapse_folder("Bores"));
+    (void)f1; (void)f2; (void)f3; (void)f4;
+    CADACLYSM_TRY(tree, doc.tree());
+    const std::vector<bs::FeatureTreeItem> want = {
+        tree_node("blank", "solid.cuboid"),
+        tree_folder("Bores", true, {tree_node("c1", "solid.cylinder"), tree_node("c2", "solid.cylinder")}),
+        tree_folder("Cuts", false, {tree_node("p1", "solid.cut"), tree_folder("Second", false, {tree_node("p2", "solid.cut")})}),
+        tree_node("bores", "selection"),
+        tree_node("m", "measure.mass"),
+    };
+    check(tree == want, "the feature tree is as made");
+    check(tree.size() == 5 && tree[1].folder && tree[1].name == "Bores" && tree[1].collapsed && tree[1].entries.size() == 2 &&
+              !tree[0].folder && tree[0].id == "blank" && tree[0].kind == "solid.cuboid" && !tree[0].suppressed,
+          "the tree's fields");
+    check(std::fabs(volume() - both) <= 1e-9 * both, "the folders leave the volume alone");
+
+    // A suppressed folder leaves out its nodes and its folders' nodes; their own flags stay.
+    CADACLYSM_TRY(s1, doc.suppress_folder("Cuts"));
+    check(std::fabs(volume() - blank) <= 1e-9 * blank, "a suppressed folder's nodes are left out: volume " + std::to_string(volume()));
+    CADACLYSM_TRY(nodes_text, doc.nodes());
+    check(nodes_text.find("\"suppressed\": true") == std::string::npos && nodes_text.find("\"suppressed\":true") == std::string::npos,
+          "no node's own suppressed flag is set");
+    CADACLYSM_TRY(s2, doc.suppress_folder("Cuts", false));
+    (void)s1; (void)s2;
+    check(std::fabs(volume() - both) <= 1e-9 * both, "the drilled volume is back");
+
+    // Reorder, and the refusals naming the dependency.
+    CADACLYSM_TRY(m1, doc.move_before("c2", "c1"));
+    (void)m1;
+    const std::vector<std::string> order = node_order(doc);
+    check(order.size() >= 3 && order[0] == "blank" && order[1] == "c2" && order[2] == "c1", "the node order starts blank, c2, c1");
+    has("move p2 before p1", refusal(doc.move_before("p2", "p1"), "move p2 before p1"), "move: `p2` reads `p1`, so it cannot go above it");
+    has("move c1 to 0", refusal(doc.move_to("c1", 0), "move c1 to 0"),
+        "move: `c1` reads `blank` through variable `h`, so it cannot go above it");
+    has("move p2 after bores", refusal(doc.move_after("p2", "bores"), "move p2 after bores"),
+        "move: selection `bores` reads `p2`, so `p2` cannot go below it");
+
+    // Removing a folder hands its nodes to its parent.
+    CADACLYSM_TRY(r1, doc.remove_folder("Second"));
+    (void)r1;
+    CADACLYSM_TRY(after, doc.tree());
+    check(after.size() == 5 && after[2].folder && after[2].entries.size() == 2 && after[2].entries[0] == tree_node("p1", "solid.cut") &&
+              after[2].entries[1] == tree_node("p2", "solid.cut"),
+          "Cuts holds p1 and p2 once Second is removed");
+    CADACLYSM_TRY(undone, doc.undo());
+    (void)undone;
+
+    // The file keeps it all, and its history.
+    CADACLYSM_TRY(saved, doc.save());
+    CADACLYSM_TRY(back, Document::load(saved));
+    CADACLYSM_TRY(back_tree, back.tree());
+    CADACLYSM_TRY(doc_tree, doc.tree());
+    check(back_tree == doc_tree, "the loaded document's tree equals the original's");
+    check(node_order(back) == node_order(doc), "the loaded document's node order is the original's");
+    check(saved.find("\"version\": 10") != std::string::npos || saved.find("\"version\":10") != std::string::npos,
+          "the saved file is version 10");
+    CADACLYSM_TRY(back_undone, back.undo());
+    (void)back_undone;
+    const std::vector<std::string> first = node_order(back);
+    check(first.size() >= 3 && first[0] == "blank" && first[1] == "c1" && first[2] == "c2", "undo on the loaded document puts c1 back before c2");
+    return {};
+}
+
 int main(int argc, char** argv) {
     if (argc > 1) {
         Result<void> loaded = bs::license(argv[1]);
@@ -1278,8 +1595,12 @@ int main(int argc, char** argv) {
         {"building_documents", building_documents},
         {"lifetime", lifetime},
         {"links", links},
+        {"deep_links", deep_links},
         {"feature_introspection", feature_introspection},
         {"jig", jig},
+        {"named_selections", named_selections},
+        {"custom_tables", custom_tables},
+        {"feature_tree", feature_tree},
     };
     for (const Test& t : tests) {
         int before = failures;

@@ -155,21 +155,28 @@ function defaultSchema() {
 
 koffi.opaque('CadaclysmBlacksmithAnimation');
 koffi.opaque('CadaclysmBlacksmithAssembly');
+koffi.opaque('CadaclysmBlacksmithCancel');
 koffi.opaque('CadaclysmBlacksmithCheck');
 koffi.opaque('CadaclysmBlacksmithClashes');
 koffi.opaque('CadaclysmBlacksmithClassifier');
 koffi.opaque('CadaclysmBlacksmithCollider');
 koffi.opaque('CadaclysmBlacksmithCollisions');
+koffi.opaque('CadaclysmBlacksmithDiagnostics');
 koffi.opaque('CadaclysmBlacksmithDocument');
+koffi.opaque('CadaclysmBlacksmithDrawingFile');
 koffi.opaque('CadaclysmBlacksmithFemMesh');
 koffi.opaque('CadaclysmBlacksmithHeal');
 koffi.opaque('CadaclysmBlacksmithHealth');
 koffi.opaque('CadaclysmBlacksmithHistory');
 koffi.opaque('CadaclysmBlacksmithHits');
 koffi.opaque('CadaclysmBlacksmithInterpolator');
+koffi.opaque('CadaclysmBlacksmithExpression');
+koffi.opaque('CadaclysmBlacksmithPartEvaluation');
 koffi.opaque('CadaclysmBlacksmithMorph');
 koffi.opaque('CadaclysmBlacksmithIntersection');
+koffi.opaque('CadaclysmBlacksmithCuttingTable');
 koffi.opaque('CadaclysmBlacksmithJob');
+koffi.opaque('CadaclysmBlacksmithMachiningTime');
 koffi.opaque('CadaclysmBlacksmithMeshThicknesses');
 koffi.opaque('CadaclysmBlacksmithNurbsCurve');
 koffi.opaque('CadaclysmBlacksmithOperations');
@@ -202,6 +209,7 @@ koffi.opaque('CadaclysmBlacksmithSquished');
 koffi.opaque('CadaclysmBlacksmithReport');
 koffi.opaque('CadaclysmBlacksmithSamples');
 koffi.opaque('CadaclysmBlacksmithCurveList');
+koffi.opaque('CadaclysmBlacksmithHatch');
 koffi.opaque('CadaclysmBlacksmithCompositeCurve');
 koffi.opaque('CadaclysmBlacksmithSketch');
 koffi.opaque('CadaclysmBlacksmithSolid');
@@ -1252,6 +1260,7 @@ const BOOLS = new Set(['thread_record', 'thread_record_form', 'path_line_to', 'p
   'naca_parse',
   // the hole series: a success flag, the handles, roles and entries in the out-arrays (`back`)
   'hole_series',
+  'hole_series_threaded', 'assembly_hole_series',
   // polygon sets: the two views and the out-arrays, behind a success flag
   'polygon_set_view', 'polygon_set_lines_view', 'polygon_set_bounds', 'polygon_set_centroid', 'polygon_set_locate',
   'mass_properties',
@@ -1298,6 +1307,9 @@ const BOOLS = new Set(['thread_record', 'thread_record_form', 'path_line_to', 'p
   // the mesh toolbox: the split's two handles (`back`), a point and a normal (OUT) and the
   // unwrap's three out-arrays (`back`), each behind a success flag
   'triangle_mesh_split', 'triangle_mesh_point_at', 'triangle_mesh_normal_at', 'triangle_mesh_unwrap',
+  // texture coordinates by projection and colours from an image: the out-array (OUT) behind a
+  // success flag
+  'triangle_mesh_project_uvs', 'triangle_mesh_vertex_colours',
   // the NURBS surface's readers: C writes each into its out-array (OUT) behind a success flag;
   // the exports return the array, and their throw is `false` and `last_error`, as C's
   'nurbs_surface_degrees', 'nurbs_surface_counts', 'nurbs_surface_domain', 'nurbs_surface_point_at', 'nurbs_surface_normal_at',
@@ -1314,6 +1326,9 @@ const BOOLS = new Set(['thread_record', 'thread_record_form', 'path_line_to', 'p
   // `add_*`, whose exports return nothing where C returns a success flag
   'hlr_line', 'hlr_line_beziers2d', 'hlr_line_beziers3d', 'hlr_report',
   'page_add_view', 'page_add_profile', 'page_add_hatch', 'page_add_text',
+  // hatches as values: the area properties (`_inspectBack`) and the frame (OUT) behind a
+  // success flag, the hatch placed on a page and a sketch hatch taken away (no return)
+  'hatch_area_properties', 'hatch_frame', 'page_add_hatch_value', 'sketch_remove_hatch',
   // the interpolator: `_at`/`_sample` write their doubles into the caller's array (see `back`),
   // C's return a success flag. `interpolator_cyclic` is absent: its C return **is** the
   // answer, as `rtree_remove`'s.
@@ -1343,7 +1358,9 @@ const BOOLS = new Set(['thread_record', 'thread_record_form', 'path_line_to', 'p
   // natively.
   'job_set_clearance', 'job_set_tolerance', 'job_set_spindle_dwell', 'job_set_resolution', 'job_set_name',
   // The four manual verbs: plain bool wasm exports too, as job_set_* above.
-  'job_face', 'job_contour', 'job_pocket', 'job_drill',
+  'job_face', 'job_contour', 'job_chamfer', 'job_pocket', 'job_drill',
+  // the cutting table's row setter: a plain bool wasm export too
+  'cutting_table_set',
   // the kernel options: `option_set` returns C's success flag, and `option_get`'s export
   // returns the value C writes through `*out` (see `back`)
   'option_set', 'option_get',
@@ -1389,7 +1406,7 @@ const BOOLS = new Set(['thread_record', 'thread_record_form', 'path_line_to', 'p
   'nurbs_curve_point', 'nurbs_curve_derivatives', 'nurbs_curve_curvature', 'nurbs_curve_length',
   'nurbs_curve_point_at_length', 'nurbs_curve_tween', 'nurbs_curve_knot_continuity',
   // the surface tweens' handles, into the caller's `out` array (`back`)
-  'nurbs_surface_tween',
+  'nurbs_surface_tween', 'nurbs_surface_tween_with',
   // the surface tweens' handles, into the caller's `out` array (`back`)
   'nurbs_surface_tween',
   // curves as objects: a success flag in C, the record in `back`
@@ -1478,8 +1495,13 @@ const FAILS = {
   // channel (0 is a channel), null for a refused name
   animation_add_track: -1, animation_track_channel: NONE, animation_target: null, animation_track_target: null,
   animation_add_camera_path: -1,
+  // a drawing file's refused names and text: null
+  drawing_file_layer_name: null, drawing_file_skipped_name: null, drawing_file_layout_name: null, drawing_file_image_path: null,
+  drawing_file_svg: null, drawing_file_dxf: null,
   // the queries: C's -1 for a refusal (0 is a count)
   query_faces: -1, query_edges: -1, query_vertices: -1,
+  // structured diagnostics: an entry's borrowed text is null for a refusal (C's NULL)
+  diagnostics_level: null, diagnostics_code: null, diagnostics_message: null, diagnostics_node: null, diagnostics_json: null,
   // the topology view: C's NONE for a refusal
   solid_shell_count: NONE, face_shell: NONE, face_loop_count: NONE,
   // the walks' int32 answers: C's -1 for a refusal (0 is "no"); the mesh's pieces: NONE; a typed
@@ -1493,7 +1515,7 @@ const FAILS = {
   solid_style_identification: null, assembly_name: null, assembly_place_solid: null,
   assembly_place_assembly: null, assembly_step: null, '3dm_bytes': null, assembly_3dm_bytes: null,
   // a mesh file's bytes: null; a face's round radius and chamfer distance: C's NaN for a bad face
-  mesh_file: null, triangle_mesh_file: null, face_round_radius: NaN, face_chamfer_distance: NaN,
+  mesh_file: null, triangle_mesh_file: null, triangle_mesh_coloured_file: null, face_round_radius: NaN, face_chamfer_distance: NaN,
   // the wasm lists an assembly's parts in one call (`Assembly.parts`): null when it threw
   assembly_parts: null,
   // the sheet-metal tables: C's int32 -1 for a table that does not read, null for a gauge's name
@@ -1501,7 +1523,7 @@ const FAILS = {
   // the assembly's mass report and the units' owned texts: null; the rollback marker: C's -1
   assembly_mass_properties: null, units_format: null, units_list: null, units_simplify: null, units_parse_unit: null, document_rollback: -1,
   // part properties, materials and the bill of materials: the owned texts null
-  solid_properties: null, materials: null, material: null, assembly_properties: null, assembly_bom: null, document_materials: null,
+  solid_properties: null, materials: null, material: null, assembly_properties: null, assembly_bom: null, document_materials: null, document_tree: null,
   // an assembly expand: C's int32 -1 for a refusal (0 is "nothing to expand")
   assembly_expand: -1,
   // the CAM getters: NONE and NaN are the C ABI's own refusals for them
@@ -1509,11 +1531,19 @@ const FAILS = {
   // the CAM lists' readers: C's UINT32_MAX for a refused count or tool, NaN for a refused figure
   operations_count: NONE, operations_param_count: NONE, operations_tool: NONE, operations_param_value: NaN,
   programs_count: NONE, programs_tool: NONE, report_count: NONE, report_bottom: NaN, report_top: NaN, report_size: NaN,
+  // feeds and speeds and machining time: C's NaN and NONE, as `_machiningTime` checks
+  cutting_table_rpm: NaN, cutting_table_feed: NaN,
+  machining_time_count: NONE, machining_time_tool: NONE, machining_time_figure_count: NONE,
+  machining_time_tool_changes: NONE, machining_time_total: NaN, machining_time_figure_value: NaN,
+  machining_time_kind: null, machining_time_figure_name: null, machining_time_sheet: null,
   // the sketch's ids start at 0, so a refused id-returning call must come back as C's NONE,
   // not the generic 0; its double readers as C's NaN; its lists as C's null
   sketch_add_point: NONE, sketch_add_line: NONE, sketch_add_circle: NONE, sketch_add_arc: NONE,
   sketch_add_bezier: NONE, sketch_add_conic: NONE, sketch_add_nurbs: NONE, sketch_kind: NONE,
   sketch_add_ellipse: NONE, sketch_add_elliptical_arc: NONE, sketch_add_fitted_spline: NONE, sketch_add_text: NONE,
+  sketch_add_region_hatch: NONE, sketch_add_boundary_hatch: NONE,
+  // a hatch's owned texts (facts, `.pat` text, a `.pat` file's names): C's null
+  hatch_info: null, hatch_pattern_pat: null, hatch_pat_names: null,
   sketch_centre: NONE, sketch_reference: NONE, sketch_constrain: NONE,
   sketch_reference_face: NONE, sketch_add_parabola: NONE, sketch_add_text_box: NONE, sketch_add_text_path: NONE,
   sketch_add_image: NONE, sketch_define_block: NONE, sketch_block_instance_count: NONE,
@@ -1563,6 +1593,8 @@ const FAILS = {
   nurbs_curve_directions_match: -1, nurbs_curve_conic_type: -1,
   // a profile list's count: C reserves NONE for a node that is not one
   document_result_profile_count: NONE,
+  // an evaluated part's body and solid counts: C's NONE for a refusal (0 is an answer)
+  part_evaluation_body_count: NONE, part_evaluation_solid_count: NONE,
   // a page's SVG and DXF: C's null
   page_svg_text: null, page_dxf_text: null,
   // sheet metal: C's int32 -1 for the bend lists, the unrolled point and the placed flat pattern
@@ -1590,6 +1622,8 @@ const FAILS = {
   // the profile toolkit's int32 answers: -1 for a refusal (0 is outside, disjoint, not convex)
   profile_contains: -1, profile_relationship: -1, profile_is_convex: -1,
   // polygon sets: C's NaN for a refused measure, int32 -1 for a refused question
+  // a face dimension: C's NaN for a refusal
+  solid_face_dimension: NaN,
   polygon_set_intersection_area: NaN, polygon_set_difference_area: NaN, polygon_set_area: NaN, polygon_set_perimeter: NaN,
   polygon_set_distance: NaN, polygon_set_distance_to_polyline: NaN, polygon_set_boundary_distance: NaN,
   polygon_set_contains: -1, polygon_set_intersects: -1, polygon_set_contains_polyline: -1, polygon_set_intersects_polyline: -1,
@@ -1597,6 +1631,8 @@ const FAILS = {
 // results that C writes into an out-array of doubles at this position, and the
 // wasm returns as an array (`bounds` fills two, `edge` and `hit` a record: see `back`)
 const OUT = {
+  // a hatch's plane (12 doubles)
+  hatch_frame: 1,
   // a morph's points
   morph_points: 3,
   // a bend table's allowance, deduction and K-factor
@@ -1645,6 +1681,8 @@ const OUT = {
   triangle_mesh_positions: 1, triangle_mesh_indices: 1, triangle_mesh_check: 1,
   // the mesh toolbox's point and unit normal on a triangle (3 doubles)
   triangle_mesh_point_at: 3, triangle_mesh_normal_at: 3,
+  // texture coordinates by projection (six a triangle) and colours from an image (four a vertex)
+  triangle_mesh_project_uvs: 6, triangle_mesh_vertex_colours: 8,
   // a NURBS surface's reads: the degrees and counts (2 `uint32_t`s), the domain (`u0, u1, v0,
   // v1`), a point and a normal (3 doubles)
   nurbs_surface_degrees: 1, nurbs_surface_counts: 1, nurbs_surface_domain: 1, nurbs_surface_point_at: 3, nurbs_surface_normal_at: 3,
@@ -1686,7 +1724,9 @@ const SHEET_RULES = { sheet_base: 2, sheet_contour: 4, sheet_lofted_flange: 4, s
 // `u64` refuses a plain number)
 const U64_ARGS = { face_with_id: [1], edge_with_id: [1], solid_point_cloud: [3] };
 // optional vectors, by position among the arguments the export takes
-const OPTIONAL_ARGS = { fill_pattern: [8], sweep_rail: [3], sweep_along: [2], loft_along: [2], split_by_curve: [2], trim_by_curve: [2], extrude_to: [2],
+const OPTIONAL_ARGS = { hatch_new: [2, 5], sketch_add_region_hatch: [4], sketch_add_boundary_hatch: [3], drawing_file_svg: [1], drawing_file_dxf: [1], fill_pattern: [8], sweep_rail: [3], sweep_along: [2], loft_along: [2], split_by_curve: [2], trim_by_curve: [2], extrude_to: [2],
+  // a curve's cutters' `faces` (null: every face of every solid)
+  nurbs_curve_extended_to: [7], nurbs_curve_trimmed_by: [4],
   // a sheet trim's `point` (null: by the side)
   trim_by_sheet: [3], mutual_trim: [3, 5],
   // a hole's `direction`, a rib's `toward` and a rectangular pattern's `direction2`
@@ -1726,14 +1766,24 @@ const OPTIONAL_ARGS = { fill_pattern: [8], sweep_rail: [3], sweep_along: [2], lo
   nurbs_surface_from_equation: [1, 2, 3, 4, 9, 15], solid_from_equation: [1, 2, 3, 4, 9, 15], nurbs_surface_from_height: [5], solid_from_height: [5],
   triangle_mesh_from_implicit: [1], solid_from_implicit: [1],
   // a feature's `target` and `bound` solids (null: a new body; the target)
-  extrude_feature: [3, 4], revolve_feature: [4, 5], sweep_feature: [4, 5] };
+  extrude_feature: [3, 4], revolve_feature: [4, 5], sweep_feature: [4, 5],
+  // relate_faces' symmetry `plane` (null: none), past the dropped face count
+  solid_relate_faces: [5] };
 // `uint64_t` returns: the export's `BigInt`, handed back as a number, as koffi does (ids count
 // up from 1 per solid, far below 2**53)
 const U64_RETURNS = new Set(['face_id', 'edge_id']);
+// `uint64_t` returns kept whole: the export's `BigInt` passes through the adapter untouched (a
+// content checksum uses all 64 bits). Not handed to the adapter, which passes through by default;
+// listed so `scripts/wasm-conventions.py --oracle` knows every `u64` return's treatment.
+const U64_BIGINT_RETURNS = new Set(['solid_checksum', 'nurbs_curve_checksum', 'nurbs_surface_checksum', 'triangle_mesh_checksum']);
 // argument positions the C call has and the wasm call does not: an array's
 // count (a typed array knows its length), the progress `user` pointer, and
 // the out-arguments above
 const DROP = {
+  // hatches as values: the out-arrays (the exports return them), the byte and id counts a typed
+  // array carries itself
+  hatch_segments: [1], hatch_area_properties: [2], hatch_frame: [1], hatch_count_3dm: [1], hatch_read_3dm: [1],
+  sketch_add_boundary_hatch: [2],
   // polygon sets: a typed array carries its own count; the views and out-arrays come back
   polygon_set_from_rings: [2, 4], polygon_set_union_all: [1], polygon_set_buffer_polyline: [1], polygon_set_locate: [2, 3],
   polygon_set_contains_polyline: [2], polygon_set_intersects_polyline: [2], polygon_set_distance_to_polyline: [2],
@@ -1753,7 +1803,7 @@ const DROP = {
   job_stock: [1, 2],
   profile_round: [3], profile_spline: [1], profile_chain: [1], profile_from_loops: [1], profile_piece_count: [2], profile_piece: [2],
   profile_trim_count: [2], profile_trim_chain: [2], loft_through: [2], loft_through_open: [2], fillet: [2, 6], chamfer: [2], shell: [3, 6], shell_varied: [3, 6, 9],
-  thicken: [4], push_pull: [5], push_pull_faces: [2, 6], split: [4], split_by_plane: [4], split_by_profile: [5], step: [1], sat_text: [1], brep: [1], svg_text: [1], drawing_svg_text: [1, 3], profile_text: [4],
+  thicken: [4], push_pull: [5], push_pull_faces: [2, 6], split: [4], split_by_plane: [4], split_by_profile: [5], step: [1], sat_text: [1], brep: [1], svg_text: [1], drawing_svg_text: [1, 3], profile_text: [4], drawing_file_read: [1],
   // a `.3dm`'s solids count and its `size_t *len`, which `back` fills from the bytes returned
   '3dm_bytes': [1, 3], assembly_3dm_bytes: [2],
   // a mesh file's solids count and its `size_t *len` (as `3dm_bytes`'), the Béziers' out-arrays
@@ -1789,6 +1839,8 @@ const DROP = {
   // the interpolator: the sample and `t` counts (a typed array knows its length), and the
   // out-array and its length, which the export returns instead
   interpolator_new: [1], interpolator_at: [3, 4], interpolator_sample: [2, 4, 5],
+  // the expression language: `at` is not passed; the thrown `Error`'s `start`/`end` are (WASM_SPECIAL)
+  expression_parse: [2], expression_evaluate: [2],
   // space morphs: the counts (a typed array knows its length), the out-arrays the exports
   // return instead, and the deviation they return after the handle (`back`)
   morph_points: [2, 3], morph_mesh: [2, 4, 5], morph_mesh_indices: [2, 4, 5],
@@ -1840,6 +1892,10 @@ const DROP = {
   // point count: the exports take typed arrays and return the answers
   nurbs_curve_torsion: [2], nurbs_curve_perpendicular_frames: [2, 3], nurbs_curve_hermite: [2],
   nurbs_curve_curvature_derivative: [2],
+  // a curve split, extended by kind / to objects / on a face and trimmed by objects: the counts (a
+  // typed array knows its length) and the joint, reached and error out-arrays (`back` fills them)
+  nurbs_curve_split: [2], nurbs_curve_extended_kind: [6], nurbs_curve_extended_to: [5, 7, 10, 13, 14],
+  nurbs_curve_trimmed_by: [2, 4, 7, 10, 12], nurbs_curve_extended_on_face: [8, 9],
   // a curve's recognition and a mesh's samples (their out-arrays), a lowered curve's deviation
   // (the export returns `[curve, deviation]`: see `back`)
   nurbs_curve_recognize: [2], triangle_mesh_sample_points: [3], nurbs_curve_reduce_degree: [3],
@@ -1855,6 +1911,10 @@ const DROP = {
   // array: see `back`)
   triangle_mesh_from_polylines: [2], triangle_mesh_split: [2, 3], triangle_mesh_collapse_short_edges: [2],
   triangle_mesh_heal_naked_edges: [2], triangle_mesh_point_at: [3], triangle_mesh_normal_at: [3], triangle_mesh_unwrap: [2, 3, 4],
+  // texture coordinates by projection: the out-array (OUT); colours from an image: the image's
+  // and the uvs' counts (a typed array knows its length) and the out-array (OUT); a coloured
+  // mesh file: the colours' count and its `size_t *len` (as `triangle_mesh_file`'s)
+  triangle_mesh_project_uvs: [6], triangle_mesh_vertex_colours: [2, 4, 8], triangle_mesh_coloured_file: [2, 5],
   // a triangle mesh made a B-rep: the two counts (a typed array knows its length) and the
   // report's out-array, which the export returns after the solid (`back`)
   from_mesh: [1, 3, 8],
@@ -1868,7 +1928,7 @@ const DROP = {
   // length), and the out-arguments the exports return instead -- a removal's count after its
   // handle, the compatible curves' handles, the Greville pair as one array, the surface reads and
   // the curvature record (OUT, `back`)
-  nurbs_curve_knots_refined: [2], nurbs_curve_knot_removed: [4], nurbs_curve_compatible: [1, 2], nurbs_curve_greville: [1, 2],
+  nurbs_curve_knots_refined: [2], nurbs_curve_set_end_condition: [3], nurbs_curve_knot_removed: [4], nurbs_curve_compatible: [1, 2], nurbs_curve_greville: [1, 2],
   nurbs_surface_control_points: [1], nurbs_surface_weights: [1], nurbs_surface_knots: [2], nurbs_surface_knots_refined: [3],
   nurbs_surface_knot_removed: [5], nurbs_surface_second_derivatives: [3], nurbs_surface_curvature: [3], nurbs_surface_hermite: [1, 3],
   // the parting-line tools: the records and the derivatives the exports return instead (OUT,
@@ -1957,6 +2017,8 @@ const DROP = {
   sheet_rule_default: [1], sheet_contour: [1], sheet_lofted_flange: [1, 3], sheet_flange: [2], sheet_hem: [2], sheet_rip: [2], sheet_fillet: [2], sheet_chamfer: [2], sheet_bend_faces: [2],
   // the queries: the ids out-array, which the export returns
   query_faces: [2], query_edges: [2], query_vertices: [2],
+  // structured diagnostics: an entry's faces and edges out-array, which the export returns whole
+  diagnostics_faces: [2], diagnostics_edges: [2],
   sheet_close_corners: [2], sheet_punch: [4], flat_pattern_formed_body: [2],
   flat_pattern_with: [5], bend_table_lookup: [4], gauge_rule: [2],
   sheet_info: [3], sheet_bends: [3], flat_pattern_frame: [1], flat_pattern_bend: [2], flat_pattern_fold_bend: [2], fold_flat: [3],
@@ -1993,7 +2055,7 @@ const DROP = {
   // out-argument, which the exports return after the solid (`back`); `n_sided_patch`'s are the
   // rewritten tuple's (see `call`)
   loft_curves: [1], sweep_rail: [2, 6], sweep_two_rails: [3, 5], sweep_along: [2, 6], varsweep: [3, 6], pipe_along: [5], loft_along: [1, 3, 7], edge_surface: [1, 3],
-  network_surface: [1, 3, 5], continuity: [7], fillet_surfaces: [9, 10, 11], fillet_varying: [2], fillet_law: [2, 5], fillet_chord: [2], fillet_shaped: [2], fillet_asymmetric: [2], fillet_rule: [2, 4],
+  network_surface: [1, 3, 5], continuity: [7], fillet_surfaces: [9, 10, 11], face_blend: [2, 6, 10, 14, 15, 16], hold_line_blend: [2, 7, 10, 11, 12], styled_blend: [2, 6, 11], fillet_varying: [2], fillet_law: [2, 5], fillet_chord: [2], fillet_shaped: [2], fillet_setback: [2], fillet_partial: [2], fillet_run_out: [2], fillet_elliptical: [2], fillet_law_expr: [2], fillet_asymmetric: [2], fillet_rule: [2, 4],
   join_sheets: [1, 3], fill_cells: [1, 3], glue: [1], compound: [1], compsolid: [1], curves_boolean: [2], n_sided_patch: [4], recess: [7], mirror_join: [4],
   // the guided patch's report and deviation (after `call`'s rewrite to ids, ranges, guides,
   // points); the matched loft's section count and two records, the matched network's counts,
@@ -2001,7 +2063,7 @@ const DROP = {
   n_sided_patch_guided: [6, 7], loft_matched: [1, 5, 6], network_surface_matched: [1, 3, 6, 7],
   // the modelling extras: the arrays' counts (a typed array knows its length), the minimal box's
   // out-param and the boolean over lists' `out`, which the exports return instead (`back`)
-  minimal_box: [2], flip_faces: [2], chamfer_two_distances: [2], chamfer_angle: [2], boolean_many: [1, 3, 6],
+  minimal_box: [2], flip_faces: [2], chamfer_two_distances: [2], chamfer_angle: [2], chamfer_varying: [2], chamfer_law: [2, 5], chamfer_offset: [2], chamfer_vertex: [3], boolean_many: [1, 3, 6],
   // holes, ribs and webs, patterns: every count (a typed array knows its length), the reports
   // and bottoms C writes, which the exports return after the solid, and the placements' `out`,
   // which the exports return instead of a count (`back`)
@@ -2021,12 +2083,15 @@ const DROP = {
   naca_parse: [1], naca_points: [4], naca_spline: [4, 5], profile_naca: [4],
   // the panel verbs: the offset's `error_out` and the panel gap's `out`, which `back` fills
   nurbs_curve_offset_on_sheet: [4], panel_gap: [5], mutual_trim: [7], imprint_bodies: [3],
-  // the offsets: each `error_out`, which `back` fills from the `[curve or surface, error]` return
+  // the offsets: each `error_out`, which `back` fills from the `[curve or surface, error]` return;
+  // a lowered surface's deviation likewise
   nurbs_curve_offset: [4], nurbs_curve_offset_normal_to_sheet: [4], nurbs_curve_offset_tangent_to_sheet: [4],
-  nurbs_surface_offset: [3],
+  nurbs_surface_offset: [3], nurbs_surface_reduce_degree: [4],
   // the surface edits: the faces' and edges' counts (a typed array knows its length) and the
   // surface tweens' `out`, which `back` fills from the export's handles
-  solid_unstitch: [2], solid_ruled_from_edges: [2], nurbs_surface_tween: [3],
+  solid_unstitch: [2], solid_ruled_from_edges: [2], nurbs_surface_tween: [3], nurbs_surface_tween_with: [7],
+  // the lined-up surface's `orientation_out`, which `back` fills from the `[surface, orientation]` return
+  nurbs_surface_lined_up: [3],
   // the surface edits: the faces' and edges' counts (a typed array knows its length) and the
   // surface tweens' `out`, which `back` fills from the export's handles
   solid_unstitch: [2], solid_ruled_from_edges: [2], nurbs_surface_tween: [3],
@@ -2037,7 +2102,7 @@ const DROP = {
   solid_replace_faces: [2],
   // the face edits: the faces' and transforms' counts (a typed array knows its length) and
   // `detect_features`' three out-arrays, which `back` fills from the export's flat answer
-  solid_delete_faces: [2], solid_move_faces: [2], solid_offset_faces: [2], solid_resize_faces: [2],
+  solid_delete_faces: [2], solid_move_faces: [2], solid_scale_faces: [2], solid_move_face_poles: [9], solid_relate_faces: [2], solid_drive_dimension: [3, 5], solid_offset_faces: [2], solid_resize_faces: [2],
   solid_detect_features: [3, 4, 5], solid_pattern_faces: [2, 4],
   // the gear profiles: each `report_out`, which `back` fills from the `[profile, 6 numbers]` return
   profile_gear_involute: [9], profile_gear_wheel_cycloidal: [8], profile_gear_pinion_cycloidal: [8],
@@ -2071,7 +2136,7 @@ const DROP = {
   // dome, fill pattern, hole series, point cloud, edge rows: `fill_pattern`'s `counts_out` and the
   // series' count (a typed array knows its length) and three out-arrays, which `back` fills from
   // the exports' returns; the cloud's and the rows' `out`, the exports returning the rows themselves
-  fill_pattern: [10], hole_series: [1, 14, 15, 16], solid_point_cloud: [5], solid_edge_deviations: [1],
+  fill_pattern: [10], hole_series: [1, 14, 15, 16], hole_series_threaded: [1, 17, 18, 19, 20], assembly_hole_series: [16, 17], solid_point_cloud: [5], solid_edge_deviations: [1],
   // the mid-surface patches' and contiguous edges' `out` (and the solids' count: a typed array
   // knows its length), the exports returning the rows themselves; the middle path's `error_out`
   solid_mid_surface_patches: [3], contiguous_edges: [1, 3], solid_middle_path: [4],
@@ -2131,6 +2196,8 @@ const _ROW_WIDTHS = { nurbs_curve_curve_hits: 19, solid_curve_hits: 18, solid_ra
   triangle_mesh_line_hits: 8, triangle_mesh_polyline_hits: 8, surface_intersect: 16, triangle_mesh_clash: 14,
   // the points projected onto bodies or meshes (7 a hit) and a profile's hatch segments (4 a segment)
   project_points_to_solids: 7, project_points_to_meshes: 7, profile_hatch_lines: 4,
+  // a hatch's segments in the world (6 a segment)
+  hatch_segments: 6,
   // the topology view's two-call readers: a face row, a coedge's 7 numbers, an edge or a vertex row
   solid_shell_faces: 1, loop_coedges: 7, loop_edges: 1, edge_vertices: 1, vertex_edges: 1,
   // the topology walks (a row, or a coedge's face, loop and coedge) and the mesh topology's rows
@@ -2144,7 +2211,7 @@ const _REPORT_AT = { wrap_curve: 8, wrap_profiles: 9, scribe: 9, emboss: 11, emb
 const _EQUATION_SOLID_REPORTS = { nurbs_surface_from_equation: 7, nurbs_surface_from_height: 7, solid_from_equation: 7, solid_from_height: 7,
   triangle_mesh_from_implicit: 5, solid_from_implicit: 5, triangle_mesh_lattice_infill: 5, solid_lattice_infill: 5 };
 function _wasmBack(short, args, result, ctx) {
-  if (short === 'mesh_file' || short === 'triangle_mesh_file' || short === 'page_pdf' || short === 'pages_pdf' || short === 'sketch_image_rgba') {
+  if (short === 'mesh_file' || short === 'triangle_mesh_file' || short === 'triangle_mesh_coloured_file' || short === 'page_pdf' || short === 'pages_pdf' || short === 'sketch_image_rgba') {
     // the bytes themselves as the "pointer", their length into the dropped `size_t *len`
     args[args.length - 1][0] = result.length;
     return result;
@@ -2299,10 +2366,23 @@ function _wasmBack(short, args, result, ctx) {
   }
   if (short === 'nurbs_curve_face_isocurves' || short === 'solid_section_curves' || short === 'solid_contour_curves' || short === 'nurbs_curve_from_two_views'
     || short === 'composite_curve_projected' || short === 'isoclines' || short === 'mesh_silhouette' || short === 'curves_boolean'
-        || short === 'triangle_mesh_plane_section') {
+        || short === 'triangle_mesh_plane_section' || short === 'nurbs_curve_split' || short === 'nurbs_curve_trimmed_by'
+        || short === 'hatch_curves_3d' || short === 'hatch_explode') {
     // `{ curves, info }`: a handle per curve and 4 numbers of facts each -- the list itself,
     // which `_curveList` reads (C's `curve_list_*` have no exports)
     return { curves: Array.from(result.curves, Number), info: Array.from(result.info, Number) };
+  }
+  if (short === 'nurbs_curve_extended_kind' || short === 'nurbs_curve_extended_to' || short === 'nurbs_curve_extended_on_face') {
+    // `[curve, ...outs]`: the joint (5) after extended_kind's curve (args[6]); the reached (7)
+    // and the joint (5) after extended_to's (args[13], args[14]); the joint (5) and the error
+    // after extended_on_face's (args[8], args[9])
+    const v = Array.from(result, Number);
+    const outs = short === 'nurbs_curve_extended_kind' ? [[6, 5]] : short === 'nurbs_curve_extended_to' ? [[13, 7], [14, 5]] : [[8, 5], [9, 1]];
+    const want = 1 + outs.reduce((s, [, n]) => s + n, 0);
+    if (v.length !== want) throw new Error(`${short}: the wasm returned ${v.length} figures, not ${want}`);
+    let at = 1;
+    for (const [i, n] of outs) { if (args[i]) args[i].set(v.slice(at, at + n)); at += n; }
+    return v[0];
   }
   if (short === 'spun_profile') {
     // `[list, deviation, fitted]`: each into its out-array (args[5], args[6]), the list returned
@@ -2311,11 +2391,13 @@ function _wasmBack(short, args, result, ctx) {
     args[5][0] = v[1]; args[6][0] = v[2];
     return v[0];
   }
-  if (short === 'fillet_surfaces') {
-    // `[sheet, rail_a, rail_b, error]`: each into its out-array (args[9], args[10], args[11])
+  if (short === 'fillet_surfaces' || short === 'face_blend' || short === 'hold_line_blend') {
+    // `[sheet, rail_a, rail_b, error]`: each into its out-array, the last three arguments
+    // (fillet_surfaces' args[9..11], face_blend's args[14..16], hold_line_blend's args[10..12])
     const v = Array.from(result, Number);
     if (v.length !== 4) throw new Error(`${short}: the wasm returned ${v.length} figures, not 4`);
-    args[9][0] = v[1]; args[10][0] = v[2]; args[11][0] = v[3];
+    const n = args.length;
+    args[n - 3][0] = v[1]; args[n - 2][0] = v[2]; args[n - 1][0] = v[3];
     return v[0];
   }
   if (short === 'join_sheets') {
@@ -2419,6 +2501,22 @@ function _wasmBack(short, args, result, ctx) {
     if (v.length % 3) throw new Error(`${short}: the wasm returned ${v.length} figures, not 3 a body`);
     const n = v.length / 3;
     for (let i = 0; i < n; i++) { args[14][i] = v[i]; args[15][i] = v[n + i]; args[16][i] = v[2 * n + i]; }
+    return true;
+  }
+  if (short === 'hole_series_threaded') {
+    // `4 n` numbers: the handles (args[17]), the roles (args[18]), the entries (args[19]) and the thread depths (args[20])
+    const v = Array.from(result, Number);
+    if (v.length % 4) throw new Error(`${short}: the wasm returned ${v.length} figures, not 4 a body`);
+    const n = v.length / 4;
+    for (let i = 0; i < n; i++) { args[17][i] = v[i]; args[18][i] = v[n + i]; args[19][i] = v[2 * n + i]; args[20][i] = v[3 * n + i]; }
+    return true;
+  }
+  if (short === 'assembly_hole_series') {
+    // `2 n` numbers for the assembly's `n` parts: the roles into `roles_out` (args[16]), then the entries into `entries_out` (args[17])
+    const v = Array.from(result, Number);
+    if (v.length % 2) throw new Error(`${short}: the wasm returned ${v.length} figures, not 2 a part`);
+    const n = v.length / 2;
+    for (let i = 0; i < n; i++) { args[16][i] = v[i]; args[17][i] = v[n + i]; }
     return true;
   }
   if (short === 'solid_point_cloud' || short === 'solid_edge_deviations' || short === 'solid_mid_surface_patches' || short === 'contiguous_edges') {
@@ -2630,6 +2728,11 @@ function _wasmBack(short, args, result, ctx) {
   if (short === 'sheet_bend_faces') {
     // the faces into C's `uint32_t` out-array at args[2]; C returns how many
     args[2].set(result);
+    return result.length;
+  }
+  if (short === 'diagnostics_faces' || short === 'diagnostics_edges') {
+    // the ids into C's `uint32_t` out-array at args[2] (null: only the count); C returns how many
+    if (args[2] != null) args[2].set(result);
     return result.length;
   }
   if (short === 'query_faces' || short === 'query_edges' || short === 'query_vertices') {
@@ -2874,7 +2977,7 @@ function _wasmBack(short, args, result, ctx) {
   }
   if (short === 'sweep_rail' || short === 'sweep_two_rails' || short === 'edge_surface' || short === 'network_surface'
     || short === 'sweep_along' || short === 'varsweep' || short === 'pipe_along' || short === 'loft_along'
-    || short === 'flange' || short === 'extrude_to' || short === 'surface_faired' || short === 'nurbs_surface_offset'
+    || short === 'flange' || short === 'extrude_to' || short === 'surface_faired' || short === 'nurbs_surface_offset' || short === 'nurbs_surface_reduce_degree' || short === 'styled_blend'
     || short === 'morph_curve' || short === 'morph_surface' || short === 'morph_solid') {
     // `[sheet, error]`: the error into the one-double `error_out` array, last, the handle returned
     const v = Array.from(result, Number);
@@ -2914,6 +3017,19 @@ function _wasmBack(short, args, result, ctx) {
     const handles = Array.from(result, Number);
     for (let i = 0; i < handles.length; i++) args[3][i] = handles[i];
     return true;
+  }
+  if (short === 'nurbs_surface_tween_with') {
+    // the tweens' handles, into the caller's `out` array (args[7])
+    const handles = Array.from(result, Number);
+    for (let i = 0; i < handles.length; i++) args[7][i] = handles[i];
+    return true;
+  }
+  if (short === 'nurbs_surface_lined_up') {
+    // `[surface, orientation]`: the orientation into the one-`uint32_t` `orientation_out` array (args[3])
+    const v = Array.from(result, Number);
+    if (v.length !== 2) throw new Error(`${short}: the wasm returned ${v.length} figures, not 2`);
+    args[3][0] = v[1];
+    return v[0];
   }
   if (short === 'nurbs_surface_tween') {
     // the tweens' handles, into the caller's `out` array (args[3])
@@ -3422,9 +3538,37 @@ function _wasmBack(short, args, result, ctx) {
  */
 const WASM_SPECIAL = (ctx) => {
   const w = ctx.exports;
+  /** An expression export's call: its answer, or null with `ctx.error` set; the span into `at`. */
+  const spanned = (short, at, args) => {
+    ctx.error = null;
+    let span = [NONE, NONE], answer = null;
+    try { answer = w['cadaclysm_blacksmith_' + short](...args); } catch (e) {
+      if (ctx.trapped(e)) throw e;
+      ctx.error = String(e && e.message ? e.message : e).replace(/^Error: /, '');
+      if (e && typeof e.start === 'number' && typeof e.end === 'number') span = [e.start, e.end];
+    }
+    if (at) { at[0] = span[0]; at[1] = span[1]; }
+    return answer;
+  };
   const shim = {
     // the two the C side owns memory for, and the browser has none
     last_error: () => ctx.error,
+    // the cancel token's calls go straight to their exports: the generic path clears
+    // `ctx.error`, which `last_error_cancelled` reads after the cancelled call failed
+    last_error_cancelled: () => typeof ctx.error === 'string' && ctx.error.startsWith('cancelled'),
+    cancel_trigger: (h) => { w.cadaclysm_blacksmith_cancel_trigger(h); },
+    cancel_triggered: (h) => Boolean(w.cadaclysm_blacksmith_cancel_triggered(h)),
+    cancel_free: (h) => { w.cadaclysm_blacksmith_cancel_free(h); },
+    cancel_arm: (h) => { w.cadaclysm_blacksmith_cancel_arm(h ?? 0); },
+    cancel_disarm: () => { w.cadaclysm_blacksmith_cancel_disarm(); },
+    // the kernel's thread count: the wasm runs on one thread, so the count reads 1 whatever is set
+    set_thread_count: (n) => { w.cadaclysm_blacksmith_set_thread_count(n); },
+    thread_count: () => Number(w.cadaclysm_blacksmith_thread_count()),
+    // the expression language: the export throws an `Error` carrying `start` and `end` where
+    // the failure has a place, and C writes those (NONE twice where there is none, and on
+    // success) into its `at`, so these do the same
+    expression_parse: (text, unit, at) => spanned('expression_parse', at, [String(text), unit ?? undefined]),
+    expression_evaluate: (h, env, at) => spanned('expression_evaluate', at, [h, env ?? undefined]),
     string_free: () => {},
     // a `.3dm`'s bytes come back as a `Uint8Array` of the page's own, nothing to release
     bytes_free: () => {},
@@ -3850,6 +3994,7 @@ function _wasmHistory(flatIn) {
 const _INSPECT_FIGURES = { face_point: 7, face_inner_point: 7, edge_point: 6, edge_inner_point: 6, face_size: 2,
   edge_convexity: 10, edges_convexity: null, tangent_faces: null, tangent_edges: null, tangent_face_groups: null,
   angle_points: 1, angle_between: 8, face_minimum_radius: 11, profile_area_properties: 17,
+  hatch_area_properties: 17,
   face_curvature_at: 18, face_curvature_map: 37, face_slope: 9, points_deviation: 14, faces_deviation: 14, face_tangent_plane_at_edge: 12 };
 /**
  * One point, edge or face query's wasm answer as the C call's: the flat numbers unpacked into
@@ -3927,7 +4072,7 @@ function _inspectBack(short, args, result) {
     out.point = v.slice(0, 3); out.normal = v.slice(3, 6); out.tangent = v.slice(6, 9); out.inward = v.slice(9, 12);
     return true;
   }
-  // profile_area_properties
+  // profile_area_properties, hatch_area_properties
   out.area = v[0]; out.area_error = v[1]; out.perimeter = v[2]; out.centroid = v.slice(3, 5); out.centroid_error = v[5];
   out.second_moments = v.slice(6, 9); out.moments_error = v[9]; out.principal_moments = v.slice(10, 12);
   out.principal_axes = v.slice(12, 16); out.accuracy_met = v[16] !== 0;
@@ -3993,7 +4138,18 @@ function _lib() {
   koffi.disposable('CadaclysmBlacksmithOwnedString', 'str', string_free);
   library = {
     last_error: f('const char *cadaclysm_blacksmith_last_error(void)'),
+    // cancelling: a token any thread may trigger, armed on the calling thread around one call
+    last_error_cancelled: f('bool cadaclysm_blacksmith_last_error_cancelled(void)'),
+    cancel_new: f('CadaclysmBlacksmithCancel *cadaclysm_blacksmith_cancel_new(double timeout_seconds)'),
+    cancel_trigger: f('void cadaclysm_blacksmith_cancel_trigger(const CadaclysmBlacksmithCancel *cancel)'),
+    cancel_triggered: f('bool cadaclysm_blacksmith_cancel_triggered(const CadaclysmBlacksmithCancel *cancel)'),
+    cancel_free: f('void cadaclysm_blacksmith_cancel_free(CadaclysmBlacksmithCancel *cancel)'),
+    cancel_arm: f('void cadaclysm_blacksmith_cancel_arm(const CadaclysmBlacksmithCancel *cancel)'),
+    cancel_disarm: f('void cadaclysm_blacksmith_cancel_disarm(void)'),
     version: f('const char *cadaclysm_blacksmith_version(void)'),
+    // the kernel's thread count, process-wide: 0 every core, 1 the calling thread only, n at most n
+    set_thread_count: f('void cadaclysm_blacksmith_set_thread_count(uint32_t count)'),
+    thread_count: f('uint32_t cadaclysm_blacksmith_thread_count(void)'),
     solid_free: f('void cadaclysm_blacksmith_solid_free(CadaclysmBlacksmithSolid *solid)'),
     // `named` returns a fresh handle (an owned pointer, not owned text); `solid_name` is a
     // **borrowed** `const char *` into the solid's own slot, so it is declared `const char *`,
@@ -4087,6 +4243,7 @@ function _lib() {
     profile_rect: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_rect(double w, double h)'),
     profile_circle: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_circle(double r)'),
     profile_slot: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_slot(double cx, double cy, double length, double r)'),
+    profile_coil_section: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_coil_section(uint32_t kind, double size, double diameter, uint32_t placement)'),
     profile_polygon: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_polygon(const double *xy, size_t count)'),
     profile_regular_polygon: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_regular_polygon(double cx, double cy, double radius, uint32_t sides, double angle)'),
     profile_circumscribed_polygon: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_circumscribed_polygon(double cx, double cy, double radius, uint32_t sides, double angle)'),
@@ -4255,6 +4412,7 @@ function _lib() {
     nurbs_curve_offset_normal_to_sheet: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_offset_normal_to_sheet(const CadaclysmBlacksmithNurbsCurve *curve, const CadaclysmBlacksmithSolid *solid, double distance, double tolerance, _Out_ double *error_out)'),
     nurbs_curve_offset_tangent_to_sheet: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_offset_tangent_to_sheet(const CadaclysmBlacksmithNurbsCurve *curve, const CadaclysmBlacksmithSolid *solid, double distance, double tolerance, _Out_ double *error_out)'),
     nurbs_surface_offset: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_offset(const CadaclysmBlacksmithNurbsSurface *surface, double distance, double tolerance, _Out_ double *error_out)'),
+    nurbs_surface_reduce_degree: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_reduce_degree(const CadaclysmBlacksmithNurbsSurface *surface, uint32_t dir, uint32_t degree, double tolerance, _Out_ double *deviation_out)'),
     nurbs_surface_rail_revolve: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_rail_revolve(const CadaclysmBlacksmithNurbsCurve *profile, const CadaclysmBlacksmithNurbsCurve *rail, const double *axis, bool scale_height)'),
     solid_offset: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_offset(const CadaclysmBlacksmithSolid *solid, double distance, double tolerance)'),
     solid_offset_face: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_offset_face(const CadaclysmBlacksmithSolid *solid, uint32_t face, double distance, double tolerance)'),
@@ -4270,6 +4428,8 @@ function _lib() {
     solid_merge_surfaces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_merge_surfaces(const CadaclysmBlacksmithSolid *a, const CadaclysmBlacksmithSolid *b, double tolerance)'),
     nurbs_surface_merge: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_merge(const CadaclysmBlacksmithNurbsSurface *a, const CadaclysmBlacksmithNurbsSurface *b, double tolerance)'),
     nurbs_surface_tween: f('bool cadaclysm_blacksmith_nurbs_surface_tween(const CadaclysmBlacksmithNurbsSurface *a, const CadaclysmBlacksmithNurbsSurface *b, uint32_t count, _Out_ CadaclysmBlacksmithNurbsSurface **out)'),
+    nurbs_surface_tween_with: f('bool cadaclysm_blacksmith_nurbs_surface_tween_with(const CadaclysmBlacksmithNurbsSurface *a, const CadaclysmBlacksmithNurbsSurface *b, uint32_t count, uint32_t method, uint32_t samples, bool align, double tolerance, _Out_ CadaclysmBlacksmithNurbsSurface **out)'),
+    nurbs_surface_lined_up: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_lined_up(const CadaclysmBlacksmithNurbsSurface *a, const CadaclysmBlacksmithNurbsSurface *b, double tolerance, _Out_ uint32_t *orientation_out)'),
     solid_untrim: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_untrim(const CadaclysmBlacksmithSolid *solid, uint32_t face, uint32_t which, double tolerance)'),
     solid_unstitch: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_unstitch(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, bool together)'),
     solid_ruled_from_edges: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_ruled_from_edges(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, uint32_t kind, double x, double y, double z, double distance, double angle, bool alternate, double tolerance)'),
@@ -4277,11 +4437,17 @@ function _lib() {
     solid_merge_surfaces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_merge_surfaces(const CadaclysmBlacksmithSolid *a, const CadaclysmBlacksmithSolid *b, double tolerance)'),
     solid_delete_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_delete_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, uint32_t mode, double tolerance)'),
     solid_move_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_move_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, const double *matrix, double tolerance)'),
+    solid_scale_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_scale_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, const double *matrix, double tolerance)'),
+    solid_move_face_poles: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_move_face_poles(const CadaclysmBlacksmithSolid *solid, uint32_t face, uint32_t degree_u, uint32_t degree_v, uint32_t spans_u, uint32_t spans_v, const uint32_t *poles, const double *offsets, const double *weights, size_t count, uint32_t flags, double tolerance)'),
+    solid_relate_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_relate_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, uint32_t reference, uint32_t relation, double distance, const double *plane, double tolerance)'),
+    solid_face_dimension: f('double cadaclysm_blacksmith_solid_face_dimension(const CadaclysmBlacksmithSolid *solid, uint32_t kind, uint32_t a, uint32_t b)'),
+    solid_drive_dimension: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_drive_dimension(const CadaclysmBlacksmithSolid *solid, uint32_t kind, const uint32_t *faces_a, size_t count_a, const uint32_t *faces_b, size_t count_b, double value, uint32_t side, double tolerance)'),
     solid_offset_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_offset_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, double distance, double tolerance)'),
     solid_resize_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_resize_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, double radius, double tolerance)'),
     solid_detect_features: f('int32_t cadaclysm_blacksmith_solid_detect_features(const CadaclysmBlacksmithSolid *solid, uint32_t kinds, double max_size, _Out_ uint32_t *face_feature, _Out_ uint32_t *feature_kinds, _Out_ double *feature_sizes)'),
     solid_remove_features: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_remove_features(const CadaclysmBlacksmithSolid *solid, uint32_t kinds, double max_size, double tolerance)'),
-    solid_pattern_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_pattern_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, const double *transforms, size_t transform_count, double tolerance)'),
+     solid_label_blends: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_label_blends(const CadaclysmBlacksmithSolid *solid, uint32_t kinds, double max_size)'),
+   solid_pattern_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_pattern_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, const double *transforms, size_t transform_count, double tolerance)'),
     solid_replace_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_replace_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, const CadaclysmBlacksmithSolid *target, uint32_t target_face, double tolerance)'),
     solid_extend_faces_to_connect: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_extend_faces_to_connect(const CadaclysmBlacksmithSolid *solid, uint32_t face_a, uint32_t face_b, double tolerance)'),
     nurbs_surface_merge: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_merge(const CadaclysmBlacksmithNurbsSurface *a, const CadaclysmBlacksmithNurbsSurface *b, double tolerance)'),
@@ -4289,8 +4455,12 @@ function _lib() {
     solid_divide_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_divide_faces(const CadaclysmBlacksmithSolid *solid, uint32_t how, double figure, double tolerance)'),
     solid_heal_small_solids: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_heal_small_solids(const CadaclysmBlacksmithSolid *solid, double volume, double width, uint32_t mode, double tolerance, _Out_ uint32_t *counts)'),
     dome: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_dome(const CadaclysmBlacksmithSolid *solid, uint32_t face, double height, uint32_t shape, bool inward, double tolerance)'),
+    dome_with: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_dome_with(const CadaclysmBlacksmithSolid *solid, uint32_t face, double height, uint32_t shape, bool inward, bool continuous, double tolerance)'),
+    slot: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_slot(const CadaclysmBlacksmithSolid *solid, uint32_t face, const double *centre, const double *direction, double length, uint32_t start_face, uint32_t end_face, uint32_t kind, const double *dims, double tolerance)'),
+    groove: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_groove(const CadaclysmBlacksmithSolid *solid, uint32_t face, const double *at, uint32_t kind, const double *dims, double tolerance)'),
     fill_pattern: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fill_pattern(const CadaclysmBlacksmithSolid *solid, uint32_t face, const CadaclysmBlacksmithSolid *tool, uint32_t op, uint32_t layout, double spacing, double margin, double angle, const double *origin, double tolerance, _Out_ uint32_t *counts_out)'),
     hole_series: f('bool cadaclysm_blacksmith_hole_series(const CadaclysmBlacksmithSolid **solids, size_t count, const double *point, const double *direction, double start_diameter, uint32_t head, double head_diameter, double head_depth, double head_angle, double middle_diameter, double end_diameter, double end_depth, double tip_angle, double tolerance, _Out_ CadaclysmBlacksmithSolid **out, _Out_ uint32_t *roles_out, _Out_ double *entries_out)'),
+    hole_series_threaded: f('bool cadaclysm_blacksmith_hole_series_threaded(const CadaclysmBlacksmithSolid **solids, size_t count, const double *point, const double *direction, double start_diameter, uint32_t head, double head_diameter, double head_depth, double head_angle, double middle_diameter, double end_diameter, double end_depth, double tip_angle, const char *designation, double thread_depth, uint32_t flags, double tolerance, _Out_ CadaclysmBlacksmithSolid **out, _Out_ uint32_t *roles_out, _Out_ double *entries_out, _Out_ double *thread_depths_out)'),
     half_space: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_half_space(const CadaclysmBlacksmithSolid *solid, uint32_t face, const double *point, const CadaclysmBlacksmithSolid *reach, double tolerance)'),
     solid_point_cloud: f('uint32_t cadaclysm_blacksmith_solid_point_cloud(const CadaclysmBlacksmithSolid *solid, uint32_t count, double density, uint64_t seed, double tolerance, _Out_ double *out)'),
     solid_edge_deviations: f('uint32_t cadaclysm_blacksmith_solid_edge_deviations(const CadaclysmBlacksmithSolid *solid, _Out_ double *out)'),
@@ -4310,6 +4480,28 @@ function _lib() {
     project_points_to_meshes: f('uint32_t cadaclysm_blacksmith_project_points_to_meshes(const CadaclysmBlacksmithTriangleMesh **meshes, size_t count, const double *points, size_t point_count, const double *direction, _Out_ double *out)'),
     triangle_mesh_sample_points: f('bool cadaclysm_blacksmith_triangle_mesh_sample_points(const CadaclysmBlacksmithTriangleMesh *mesh, uint32_t count, uint32_t seed, _Out_ double *out)'),
     profile_hatch_lines: f('uint32_t cadaclysm_blacksmith_profile_hatch_lines(const CadaclysmBlacksmithProfile *profile, const char *pattern, double angle, double scale, _Out_ double *out)'),
+    // hatches as values: an owned, immutable `CadaclysmBlacksmithHatch` (`Hatch`), its segments a
+    // two-call row query, its loops owned curve lists (`_curveList`), its texts owned strings
+    hatch_new: f('CadaclysmBlacksmithHatch *cadaclysm_blacksmith_hatch_new(const CadaclysmBlacksmithProfile *profile, const char *pattern, const char *pat, double angle, double scale, const double *frame)'),
+    hatch_free: f('void cadaclysm_blacksmith_hatch_free(CadaclysmBlacksmithHatch *hatch)'),
+    hatch_segments: f('uint32_t cadaclysm_blacksmith_hatch_segments(const CadaclysmBlacksmithHatch *hatch, _Out_ double *out)'),
+    hatch_curves_3d: f('CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_hatch_curves_3d(const CadaclysmBlacksmithHatch *hatch)'),
+    hatch_explode: f('CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_hatch_explode(const CadaclysmBlacksmithHatch *hatch)'),
+    hatch_transform: f('CadaclysmBlacksmithHatch *cadaclysm_blacksmith_hatch_transform(const CadaclysmBlacksmithHatch *hatch, const double *matrix)'),
+    hatch_area_properties: f('bool cadaclysm_blacksmith_hatch_area_properties(const CadaclysmBlacksmithHatch *hatch, double accuracy, _Out_ CadaclysmBlacksmithAreaProperties *out)'),
+    hatch_profile: f('CadaclysmBlacksmithProfile *cadaclysm_blacksmith_hatch_profile(const CadaclysmBlacksmithHatch *hatch)'),
+    hatch_frame: f('bool cadaclysm_blacksmith_hatch_frame(const CadaclysmBlacksmithHatch *hatch, _Out_ double *out)'),
+    hatch_info: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_hatch_info(const CadaclysmBlacksmithHatch *hatch)'),
+    hatch_pattern_pat: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_hatch_pattern_pat(const CadaclysmBlacksmithHatch *hatch)'),
+    hatch_pat_names: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_hatch_pat_names(const char *pat)'),
+    hatch_count_3dm: f('uint32_t cadaclysm_blacksmith_hatch_count_3dm(const uint8_t *bytes, size_t len)'),
+    hatch_read_3dm: f('CadaclysmBlacksmithHatch *cadaclysm_blacksmith_hatch_read_3dm(const uint8_t *bytes, size_t len, uint32_t index)'),
+    page_add_hatch_value: f('bool cadaclysm_blacksmith_page_add_hatch_value(CadaclysmBlacksmithPage *page, const CadaclysmBlacksmithHatch *hatch, const char *layer, double x, double y)'),
+    sketch_add_region_hatch: f('uint32_t cadaclysm_blacksmith_sketch_add_region_hatch(CadaclysmBlacksmithSketch *sketch, double x, double y, const char *pattern, const char *pat, double angle, double scale)'),
+    sketch_add_boundary_hatch: f('uint32_t cadaclysm_blacksmith_sketch_add_boundary_hatch(CadaclysmBlacksmithSketch *sketch, const uint32_t *curves, size_t count, const char *pattern, const char *pat, double angle, double scale)'),
+    sketch_hatch_count: f('uint32_t cadaclysm_blacksmith_sketch_hatch_count(const CadaclysmBlacksmithSketch *sketch)'),
+    sketch_hatch: f('CadaclysmBlacksmithHatch *cadaclysm_blacksmith_sketch_hatch(const CadaclysmBlacksmithSketch *sketch, uint32_t index, double tolerance)'),
+    sketch_remove_hatch: f('bool cadaclysm_blacksmith_sketch_remove_hatch(CadaclysmBlacksmithSketch *sketch, uint32_t index)'),
     triangle_mesh_plane_section: f('CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_triangle_mesh_plane_section(const CadaclysmBlacksmithTriangleMesh *mesh, const double *plane)'),
     wrap: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_wrap(const CadaclysmBlacksmithSolid **solids, uint32_t count, double offset, double tolerance, const double *planes, uint32_t plane_count)'),
     triangle_mesh_clash: f('uint32_t cadaclysm_blacksmith_triangle_mesh_clash(const CadaclysmBlacksmithTriangleMesh **a, uint32_t a_count, const CadaclysmBlacksmithTriangleMesh **b, uint32_t b_count, double clearance, double tolerance, const uint32_t *allowed, uint32_t allowed_count, _Out_ double *out)'),
@@ -4326,6 +4518,13 @@ function _lib() {
     nurbs_curve_reversed: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_reversed(const CadaclysmBlacksmithNurbsCurve *curve)'),
     nurbs_curve_trimmed: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_trimmed(const CadaclysmBlacksmithNurbsCurve *curve, double t0, double t1)'),
     nurbs_curve_extended: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended(const CadaclysmBlacksmithNurbsCurve *curve, bool at_start, double length)'),
+    // split, extend by kind / to objects / on a face, trim by objects: the pieces as an owned
+    // curve list (`_curveList`), the joint (5) and what was reached (7) through out-arrays
+    nurbs_curve_split: f('CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_nurbs_curve_split(const CadaclysmBlacksmithNurbsCurve *curve, const double *params, size_t count)'),
+    nurbs_curve_extended_kind: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended_kind(const CadaclysmBlacksmithNurbsCurve *curve, bool at_start, uint32_t kind, double radius, double length, double parameter, _Out_ double *joint_out)'),
+    nurbs_curve_extended_to: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended_to(const CadaclysmBlacksmithNurbsCurve *curve, bool at_start, uint32_t kind, double radius, const CadaclysmBlacksmithNurbsCurve **curves, size_t curve_count, const CadaclysmBlacksmithNurbsSurface **surfaces, size_t surface_count, const CadaclysmBlacksmithSolid **solids, const int32_t *faces, size_t solid_count, double max_length, double tolerance, _Out_ double *reached_out, _Out_ double *joint_out)'),
+    nurbs_curve_trimmed_by: f('CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_nurbs_curve_trimmed_by(const CadaclysmBlacksmithNurbsCurve *curve, const CadaclysmBlacksmithNurbsCurve **curves, size_t curve_count, const CadaclysmBlacksmithNurbsSurface **surfaces, size_t surface_count, const CadaclysmBlacksmithSolid **solids, const int32_t *faces, size_t solid_count, double tolerance, const double *pick_points, size_t pick_point_count, const uint32_t *pick_indices, size_t pick_index_count, bool keep)'),
+    nurbs_curve_extended_on_face: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended_on_face(const CadaclysmBlacksmithNurbsCurve *curve, const CadaclysmBlacksmithSolid *solid, uint32_t face, bool at_start, uint32_t kind, double radius, double length, double tolerance, _Out_ double *joint_out, _Out_ double *error_out)'),
     nurbs_curve_elevated: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_elevated(const CadaclysmBlacksmithNurbsCurve *curve, uint32_t by)'),
     nurbs_curve_joined: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_joined(const CadaclysmBlacksmithNurbsCurve **curves, size_t count, double tolerance)'),
     // the tweens' handles are written into the caller's array of `count` pointers
@@ -4350,6 +4549,7 @@ function _lib() {
     nurbs_curve_curvature_derivative: f('bool cadaclysm_blacksmith_nurbs_curve_curvature_derivative(const CadaclysmBlacksmithNurbsCurve *curve, double t, _Out_ double *out)'),
     nurbs_curve_recognize: f('bool cadaclysm_blacksmith_nurbs_curve_recognize(const CadaclysmBlacksmithNurbsCurve *curve, double tolerance, _Out_ double *out)'),
     nurbs_curve_reduce_degree: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_reduce_degree(const CadaclysmBlacksmithNurbsCurve *curve, uint32_t degree, double tolerance, _Out_ double *deviation_out)'),
+    nurbs_curve_set_end_condition: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_set_end_condition(const CadaclysmBlacksmithNurbsCurve *curve, uint32_t end, const double *values, uint32_t count)'),
     nurbs_curve_perpendicular_frames: f('bool cadaclysm_blacksmith_nurbs_curve_perpendicular_frames(const CadaclysmBlacksmithNurbsCurve *curve, const double *ts, size_t count, _Out_ double *out)'),
     nurbs_curve_hermite: f('CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_hermite(const double *points, const double *tangents, size_t count)'),
     nurbs_curve_length: f('bool cadaclysm_blacksmith_nurbs_curve_length(const CadaclysmBlacksmithNurbsCurve *curve, double accuracy, _Out_ CadaclysmBlacksmithLength *out)'),
@@ -4479,6 +4679,23 @@ function _lib() {
     flat_pattern_form_outline: f('bool cadaclysm_blacksmith_flat_pattern_form_outline(const CadaclysmBlacksmithFlatPattern *fp, uint32_t i, _Out_ double *out)'),
     flat_pattern_trim: f('CadaclysmBlacksmithFlatPattern *cadaclysm_blacksmith_flat_pattern_trim(const CadaclysmBlacksmithFlatPattern *fp, uint32_t relief, double relief_size, uint32_t corner_break, double break_size, double tolerance)'),
     flat_pattern_formed_body: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_flat_pattern_formed_body(const CadaclysmBlacksmithFlatPattern *fp, const uint32_t *forms, size_t count, double tolerance)'),
+    // a drawing file read whole: the names (layers, skipped, layouts, images) are **borrowed**
+    // `const char *`, never owned; the svg and dxf text is owned (decoded, then `string_free`d)
+    drawing_file_read: f('CadaclysmBlacksmithDrawingFile *cadaclysm_blacksmith_drawing_file_read(const uint8_t *bytes, size_t len)'),
+    drawing_file_free: f('void cadaclysm_blacksmith_drawing_file_free(CadaclysmBlacksmithDrawingFile *f)'),
+    drawing_file_entity_count: f('uint32_t cadaclysm_blacksmith_drawing_file_entity_count(const CadaclysmBlacksmithDrawingFile *f)'),
+    drawing_file_layer_count: f('uint32_t cadaclysm_blacksmith_drawing_file_layer_count(const CadaclysmBlacksmithDrawingFile *f)'),
+    drawing_file_layer_name: f('const char *cadaclysm_blacksmith_drawing_file_layer_name(const CadaclysmBlacksmithDrawingFile *f, uint32_t i)'),
+    drawing_file_skipped_count: f('uint32_t cadaclysm_blacksmith_drawing_file_skipped_count(const CadaclysmBlacksmithDrawingFile *f)'),
+    drawing_file_skipped_name: f('const char *cadaclysm_blacksmith_drawing_file_skipped_name(const CadaclysmBlacksmithDrawingFile *f, uint32_t i)'),
+    drawing_file_skipped_number: f('uint32_t cadaclysm_blacksmith_drawing_file_skipped_number(const CadaclysmBlacksmithDrawingFile *f, uint32_t i)'),
+    drawing_file_layout_count: f('uint32_t cadaclysm_blacksmith_drawing_file_layout_count(const CadaclysmBlacksmithDrawingFile *f)'),
+    drawing_file_layout_name: f('const char *cadaclysm_blacksmith_drawing_file_layout_name(const CadaclysmBlacksmithDrawingFile *f, uint32_t i)'),
+    drawing_file_svg: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_drawing_file_svg(const CadaclysmBlacksmithDrawingFile *f, const char *layout)'),
+    drawing_file_dxf: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_drawing_file_dxf(const CadaclysmBlacksmithDrawingFile *f, const char *layout)'),
+    drawing_file_profiles: f('CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_drawing_file_profiles(const CadaclysmBlacksmithDrawingFile *f, double tolerance)'),
+    drawing_file_image_count: f('uint32_t cadaclysm_blacksmith_drawing_file_image_count(const CadaclysmBlacksmithDrawingFile *f)'),
+    drawing_file_image_path: f('const char *cadaclysm_blacksmith_drawing_file_image_path(const CadaclysmBlacksmithDrawingFile *f, uint32_t i)'),
     flat_pattern_dxf: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_flat_pattern_dxf(const CadaclysmBlacksmithFlatPattern *fp, uint32_t units, uint32_t flags)'),
     flat_pattern_free: f('void cadaclysm_blacksmith_flat_pattern_free(CadaclysmBlacksmithFlatPattern *fp)'),
     // bend tables, per-bend overrides and gauge tables: the tables cross as their text; a gauge's
@@ -4638,10 +4855,19 @@ function _lib() {
     n_sided_patch: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_n_sided_patch(const CadaclysmBlacksmithPatchBoundary *boundaries, size_t count, double bulge, double tolerance, _Out_ CadaclysmBlacksmithPatchReport *report_out)'),
     n_sided_patch_guided: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_n_sided_patch_guided(const CadaclysmBlacksmithPatchBoundary *boundaries, size_t count, const CadaclysmBlacksmithNurbsCurve **guides, size_t guide_count, const double *points, size_t point_count, double bulge, double tolerance, _Out_ CadaclysmBlacksmithPatchReport *report_out, _Out_ double *guide_deviation_out)'),
     fillet_surfaces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_surfaces(const CadaclysmBlacksmithSolid *a, uint32_t face_a, const CadaclysmBlacksmithSolid *b, uint32_t face_b, double radius_start, double radius_end, bool flip_a, bool flip_b, double tolerance, _Out_ CadaclysmBlacksmithNurbsCurve **rail_a, _Out_ CadaclysmBlacksmithNurbsCurve **rail_b, _Out_ double *error_out)'),
-    fillet_varying: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_varying(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double radius_start, double radius_end, double tolerance)'),
+     face_blend: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_face_blend(const CadaclysmBlacksmithSolid *a, const uint32_t *faces_a, size_t face_count_a, bool flip_a, const CadaclysmBlacksmithSolid *b, const uint32_t *faces_b, size_t face_count_b, bool flip_b, const double *shares, const double *radii, size_t station_count, int32_t cliff_edge, const double *help, double tolerance, _Out_ CadaclysmBlacksmithNurbsCurve **rail_a, _Out_ CadaclysmBlacksmithNurbsCurve **rail_b, _Out_ double *error_out)'),
+    hold_line_blend: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_hold_line_blend(const CadaclysmBlacksmithSolid *a, const uint32_t *faces_a, size_t face_count_a, bool flip_a, const CadaclysmBlacksmithNurbsCurve *hold, const CadaclysmBlacksmithSolid *b, const uint32_t *faces_b, size_t face_count_b, bool flip_b, double tolerance, _Out_ CadaclysmBlacksmithNurbsCurve **rail_a, _Out_ CadaclysmBlacksmithNurbsCurve **rail_b, _Out_ double *error_out)'),
+    styled_blend: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_styled_blend(const CadaclysmBlacksmithSolid *a, const uint32_t *faces_a, size_t face_count_a, const CadaclysmBlacksmithNurbsCurve *hold_a, const CadaclysmBlacksmithSolid *b, const uint32_t *faces_b, size_t face_count_b, const CadaclysmBlacksmithNurbsCurve *hold_b, uint32_t level, double bulge, double tolerance, _Out_ double *error_out)'),
+   fillet_varying: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_varying(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double radius_start, double radius_end, double tolerance)'),
     fillet_law: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_law(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, const double *shares, const double *radii, size_t station_count, double tolerance)'),
     fillet_chord: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_chord(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double chord, double tolerance)'),
     fillet_shaped: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_shaped(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double radius, uint32_t shape, double rho, double tolerance)'),
+    fillet_setback: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_setback(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double radius, double setback, double tolerance)'),
+    fillet_partial: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_partial(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double radius, double start_offset, double end_offset, double tolerance)'),
+
+    fillet_run_out: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_run_out(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double radius, double start_offset, double end_offset, double run_out, double tolerance)'),
+    fillet_elliptical: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_elliptical(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, uint32_t face, double distance, double distance_other, double tolerance)'),
+    fillet_law_expr: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_law_expr(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, const char *expression, double tolerance)'),
     fillet_asymmetric: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_asymmetric(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, uint32_t face, double distance, double distance_other, double tolerance)'),
     fillet_full_round: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_full_round(const CadaclysmBlacksmithSolid *solid, uint32_t side, uint32_t centre, uint32_t other_side, double tolerance)'),
     fillet_rule: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_rule(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t face_count, const uint32_t *between, size_t between_count, uint32_t rule, double radius, double tolerance)'),
@@ -4760,11 +4986,14 @@ function _lib() {
     triangle_mesh_point_at: f('bool cadaclysm_blacksmith_triangle_mesh_point_at(const CadaclysmBlacksmithTriangleMesh *mesh, uint32_t triangle, const double *barycentric, _Out_ double *out)'),
     triangle_mesh_normal_at: f('bool cadaclysm_blacksmith_triangle_mesh_normal_at(const CadaclysmBlacksmithTriangleMesh *mesh, uint32_t triangle, const double *barycentric, _Out_ double *out)'),
     triangle_mesh_unwrap: f('bool cadaclysm_blacksmith_triangle_mesh_unwrap(const CadaclysmBlacksmithTriangleMesh *mesh, double max_angle, _Out_ double *uvs, _Out_ uint32_t *charts, _Out_ uint32_t *chart_count)'),
+    triangle_mesh_project_uvs: f('bool cadaclysm_blacksmith_triangle_mesh_project_uvs(const CadaclysmBlacksmithTriangleMesh *mesh, uint32_t projection, const double *origin, const double *z_axis, const double *x_axis, const double *size, _Out_ double *uvs)'),
+    triangle_mesh_vertex_colours: f('bool cadaclysm_blacksmith_triangle_mesh_vertex_colours(const CadaclysmBlacksmithTriangleMesh *mesh, const uint8_t *image, size_t image_len, const double *uvs, size_t uv_count, uint32_t filter, uint32_t wrap, uint32_t v_origin, _Out_ double *colours)'),
     // An untrimmed NURBS surface and the nearest points against it: the readers a success flag
     // (false and `last_error`); the queries 1 found, 0 beyond `max_distance` (`out` untouched),
     // -1 refused.
     nurbs_surface_new: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_new(const double *points, uint32_t n_u, uint32_t n_v, uint32_t degree_u, uint32_t degree_v, const double *weights, const double *knots_u, uint32_t n_knots_u, const double *knots_v, uint32_t n_knots_v)'),
     solid_face_surface: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_solid_face_surface(const CadaclysmBlacksmithSolid *solid, uint32_t face)'),
+    solid_face_poles: f('CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_solid_face_poles(const CadaclysmBlacksmithSolid *solid, uint32_t face, uint32_t degree_u, uint32_t degree_v, uint32_t spans_u, uint32_t spans_v)'),
     nurbs_surface_free: f('void cadaclysm_blacksmith_nurbs_surface_free(CadaclysmBlacksmithNurbsSurface *surface)'),
     nurbs_surface_degrees: f('bool cadaclysm_blacksmith_nurbs_surface_degrees(const CadaclysmBlacksmithNurbsSurface *surface, _Out_ uint32_t *out)'),
     nurbs_surface_counts: f('bool cadaclysm_blacksmith_nurbs_surface_counts(const CadaclysmBlacksmithNurbsSurface *surface, _Out_ uint32_t *out)'),
@@ -4925,6 +5154,21 @@ function _lib() {
     check_free: f('void cadaclysm_blacksmith_check_free(CadaclysmBlacksmithCheck *check)'),
     check_count: f('uint32_t cadaclysm_blacksmith_check_count(const CadaclysmBlacksmithCheck *check)'),
     check_finding: f('bool cadaclysm_blacksmith_check_finding(const CadaclysmBlacksmithCheck *check, uint32_t i, _Out_ CadaclysmBlacksmithFinding *out)'),
+    // Structured diagnostics: a check's findings or a document's last evaluation. `Diagnostics`
+    // reads a handle through `diagnostics_json`; the per-entry readers are for a direct `_lib()`
+    // call. Level, code, message and node are borrowed from the handle; the JSON is owned.
+    check_diagnostics: f('CadaclysmBlacksmithDiagnostics *cadaclysm_blacksmith_check_diagnostics(const CadaclysmBlacksmithCheck *check)'),
+    document_diagnostics: f('CadaclysmBlacksmithDiagnostics *cadaclysm_blacksmith_document_diagnostics(const CadaclysmBlacksmithDocument *doc)'),
+    diagnostics_free: f('void cadaclysm_blacksmith_diagnostics_free(CadaclysmBlacksmithDiagnostics *diagnostics)'),
+    diagnostics_count: f('uint32_t cadaclysm_blacksmith_diagnostics_count(const CadaclysmBlacksmithDiagnostics *diagnostics)'),
+    diagnostics_level: f('const char *cadaclysm_blacksmith_diagnostics_level(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i)'),
+    diagnostics_code: f('const char *cadaclysm_blacksmith_diagnostics_code(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i)'),
+    diagnostics_message: f('const char *cadaclysm_blacksmith_diagnostics_message(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i)'),
+    diagnostics_faces: f('uint32_t cadaclysm_blacksmith_diagnostics_faces(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i, _Out_ uint32_t *out)'),
+    diagnostics_edges: f('uint32_t cadaclysm_blacksmith_diagnostics_edges(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i, _Out_ uint32_t *out)'),
+    diagnostics_node_count: f('uint32_t cadaclysm_blacksmith_diagnostics_node_count(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i)'),
+    diagnostics_node: f('const char *cadaclysm_blacksmith_diagnostics_node(const CadaclysmBlacksmithDiagnostics *diagnostics, uint32_t i, uint32_t k)'),
+    diagnostics_json: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_diagnostics_json(const CadaclysmBlacksmithDiagnostics *diagnostics)'),
     // The collider. `a`/`b`/`box_` cross *in* as six contiguous doubles (lo then hi) -- as a
     // frame crosses in as twelve -- bit-compatible with `CadaclysmBlacksmithBox`; only an
     // out-param is the real struct.
@@ -5052,6 +5296,21 @@ function _lib() {
     interpolator_at: f('bool cadaclysm_blacksmith_interpolator_at(const CadaclysmBlacksmithInterpolator *interpolator, double t, uint32_t mode, _Out_ double *out, uint32_t out_len)'),
     interpolator_sample: f('bool cadaclysm_blacksmith_interpolator_sample(const CadaclysmBlacksmithInterpolator *interpolator, const double *ts, uint32_t n, uint32_t mode, _Out_ double *out, uint32_t out_len)'),
     interpolator_free: f('void cadaclysm_blacksmith_interpolator_free(CadaclysmBlacksmithInterpolator *interpolator)'),
+    // The expression language on its own: parsed once, evaluated against JSON environments. A
+    // failure writes its character span into `at` (NONE twice where it has none, and on success).
+    expression_parse: f('CadaclysmBlacksmithExpression *cadaclysm_blacksmith_expression_parse(const char *text, const char *unit, _Out_ uint32_t *at)'),
+    expression_evaluate: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_expression_evaluate(const CadaclysmBlacksmithExpression *expression, const char *env, _Out_ uint32_t *at)'),
+    expression_names: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_expression_names(const CadaclysmBlacksmithExpression *expression)'),
+    expression_free: f('void cadaclysm_blacksmith_expression_free(CadaclysmBlacksmithExpression *expression)'),
+    // A part document evaluated as a part: a handle read whole (JSON, then each body's name and
+    // solids, each solid owned by the caller) and freed. `configuration`, `params`, `read` may be NULL.
+    part_evaluate: f('CadaclysmBlacksmithPartEvaluation *cadaclysm_blacksmith_part_evaluate(const char *text, const char *configuration, const char *params, const char *read)'),
+    part_evaluation_json: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_part_evaluation_json(const CadaclysmBlacksmithPartEvaluation *evaluation)'),
+    part_evaluation_body_count: f('uint32_t cadaclysm_blacksmith_part_evaluation_body_count(const CadaclysmBlacksmithPartEvaluation *evaluation)'),
+    part_evaluation_body_name: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_part_evaluation_body_name(const CadaclysmBlacksmithPartEvaluation *evaluation, uint32_t body)'),
+    part_evaluation_solid_count: f('uint32_t cadaclysm_blacksmith_part_evaluation_solid_count(const CadaclysmBlacksmithPartEvaluation *evaluation, uint32_t body)'),
+    part_evaluation_solid: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_part_evaluation_solid(const CadaclysmBlacksmithPartEvaluation *evaluation, uint32_t body, uint32_t index)'),
+    part_evaluation_free: f('void cadaclysm_blacksmith_part_evaluation_free(CadaclysmBlacksmithPartEvaluation *evaluation)'),
     // Space morphs: an immutable handle per morph; a curve, surface or solid comes back with its
     // deviation in the one-double `deviation_out`, a mesh by the two-call count-then-fill pair.
     morph_twist: f('CadaclysmBlacksmithMorph *cadaclysm_blacksmith_morph_twist(const double *start, const double *end, double angle, bool infinite)'),
@@ -5267,6 +5526,7 @@ function _lib() {
     // OWNED bytes, as `3dm_bytes`': `*len` of them, freed by `bytes_free(bytes, len)`
     mesh_file: f('uint8_t *cadaclysm_blacksmith_mesh_file(const CadaclysmBlacksmithSolid **solids, size_t count, const char *format, const char **names, const double *looks, double tolerance, _Out_ size_t *len)'),
     triangle_mesh_file: f('uint8_t *cadaclysm_blacksmith_triangle_mesh_file(const CadaclysmBlacksmithTriangleMesh *mesh, const char *format, const char *name, _Out_ size_t *len)'),
+    triangle_mesh_coloured_file: f('uint8_t *cadaclysm_blacksmith_triangle_mesh_coloured_file(const CadaclysmBlacksmithTriangleMesh *mesh, const double *colours, size_t colour_count, const char *format, const char *name, _Out_ size_t *len)'),
     cuboid: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_cuboid(double x, double y, double z)'),
     cylinder: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_cylinder(double r, double h)'),
     cone: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_cone(double r, double h)'),
@@ -5358,6 +5618,7 @@ function _lib() {
     revolve: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_revolve(const CadaclysmBlacksmithProfile *profile, const double *axis, double angle)'),
     revolve_open: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_revolve_open(const CadaclysmBlacksmithProfile *profile, const double *axis, double angle)'),
     coil: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_coil(const CadaclysmBlacksmithProfile *profile, const double *axis, double pitch, double turns)'),
+    coil_shaped: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_coil_shaped(const CadaclysmBlacksmithProfile *profile, const double *axis, double pitch, double turns, double taper, double spiral)'),
     revolve_in_plane: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_revolve_in_plane(const CadaclysmBlacksmithProfile *profile, const double *frame, const double *axis, double angle)'),
     revolve_open_in_plane: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_revolve_open_in_plane(const CadaclysmBlacksmithProfile *profile, const double *frame, const double *axis, double angle)'),
     extrude_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_extrude_faces(const CadaclysmBlacksmithSolid *sheet, double height)'),
@@ -5445,6 +5706,16 @@ function _lib() {
     recognize_refused: f('uint32_t cadaclysm_blacksmith_recognize_refused(const CadaclysmBlacksmithRecognize *r, _Out_ uint32_t *items, _Out_ double *sizes)'),
     recognize_edges: f('uint32_t cadaclysm_blacksmith_recognize_edges(const CadaclysmBlacksmithRecognize *r, _Out_ uint32_t *items, _Out_ double *sizes)'),
     effective_tolerance: f('double cadaclysm_blacksmith_effective_tolerance(const CadaclysmBlacksmithSolid **solids, size_t count)'),
+    // content checksums (a `uint64_t`: koffi's number or BigInt, made a BigInt by the methods)
+    // and memory estimates in bytes; 0 only for a null handle, which the classes never pass
+    solid_checksum: f('uint64_t cadaclysm_blacksmith_solid_checksum(const CadaclysmBlacksmithSolid *solid)'),
+    solid_memory_estimate: f('uint64_t cadaclysm_blacksmith_solid_memory_estimate(const CadaclysmBlacksmithSolid *solid)'),
+    nurbs_curve_checksum: f('uint64_t cadaclysm_blacksmith_nurbs_curve_checksum(const CadaclysmBlacksmithNurbsCurve *curve)'),
+    nurbs_curve_memory_estimate: f('uint64_t cadaclysm_blacksmith_nurbs_curve_memory_estimate(const CadaclysmBlacksmithNurbsCurve *curve)'),
+    nurbs_surface_checksum: f('uint64_t cadaclysm_blacksmith_nurbs_surface_checksum(const CadaclysmBlacksmithNurbsSurface *surface)'),
+    nurbs_surface_memory_estimate: f('uint64_t cadaclysm_blacksmith_nurbs_surface_memory_estimate(const CadaclysmBlacksmithNurbsSurface *surface)'),
+    triangle_mesh_checksum: f('uint64_t cadaclysm_blacksmith_triangle_mesh_checksum(const CadaclysmBlacksmithTriangleMesh *mesh)'),
+    triangle_mesh_memory_estimate: f('uint64_t cadaclysm_blacksmith_triangle_mesh_memory_estimate(const CadaclysmBlacksmithTriangleMesh *mesh)'),
     solid_tolerances: f('bool cadaclysm_blacksmith_solid_tolerances(const CadaclysmBlacksmithSolid *solid, _Out_ double *absolute, _Out_ double *angular)'),
     solid_with_tolerances: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_with_tolerances(const CadaclysmBlacksmithSolid *solid, double absolute, double angular)'),
     vertex_tolerance: f('double cadaclysm_blacksmith_vertex_tolerance(const CadaclysmBlacksmithSolid *solid, double x, double y, double z)'),
@@ -5492,6 +5763,11 @@ function _lib() {
     chamfer: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double distance, double tolerance)'),
     chamfer_two_distances: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_two_distances(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, uint32_t face, double distance, double distance_other, double tolerance)'),
     chamfer_angle: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_angle(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, uint32_t face, double distance, double angle, double tolerance)'),
+    chamfer_varying: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_varying(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double distance_start, double distance_end, double tolerance)'),
+    chamfer_law: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_law(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, const double *shares, const double *distances, size_t station_count, double tolerance)'),
+    chamfer_offset: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_offset(const CadaclysmBlacksmithSolid *solid, const uint32_t *edges, size_t count, double offset, double tolerance)'),
+    chamfer_vertex: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_vertex(const CadaclysmBlacksmithSolid *solid, uint32_t vertex, const double *distances, size_t distance_count, double tolerance)'),
+    chamfer_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_faces(const CadaclysmBlacksmithSolid *solid, uint32_t face_a, uint32_t face_b, double distance_a, double distance_b, double tolerance)'),
     flip_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_flip_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count)'),
     reset_tolerances: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_reset_tolerances(const CadaclysmBlacksmithSolid *solid)'),
     edge_is_tolerant: f('int32_t cadaclysm_blacksmith_edge_is_tolerant(const CadaclysmBlacksmithSolid *solid, uint32_t edge, double threshold)'),
@@ -5502,7 +5778,8 @@ function _lib() {
     push_pull_faces: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_push_pull_faces(const CadaclysmBlacksmithSolid *solid, const uint32_t *faces, size_t count, double distance, double tolerance, CadaclysmBlacksmithProgress *progress, void *user)'),
     merge_flush: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_merge_flush(const CadaclysmBlacksmithSolid *solid)'),
     refillet: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_refillet(const CadaclysmBlacksmithSolid *solid, uint32_t face, double radius, double tolerance)'),
-    unfillet: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_unfillet(const CadaclysmBlacksmithSolid *solid, uint32_t face)'),
+     reorder_blends: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_reorder_blends(const CadaclysmBlacksmithSolid *solid, uint32_t first, uint32_t second, double tolerance)'),
+   unfillet: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_unfillet(const CadaclysmBlacksmithSolid *solid, uint32_t face)'),
     rechamfer: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_rechamfer(const CadaclysmBlacksmithSolid *solid, uint32_t face, double distance, double tolerance)'),
     unchamfer: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_unchamfer(const CadaclysmBlacksmithSolid *solid, uint32_t face)'),
     split: f('CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split(const CadaclysmBlacksmithSolid *solid, const CadaclysmBlacksmithSolid *tool, double tolerance, CadaclysmBlacksmithProgress *progress, void *user)'),
@@ -5532,6 +5809,7 @@ function _lib() {
     tool_flat: f('CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_flat(uint32_t number, double diameter, double flute_length, double feed, double plunge, double rpm)'),
     tool_ball: f('CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_ball(uint32_t number, double diameter, double flute_length, double feed, double plunge, double rpm)'),
     tool_drill: f('CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_drill(uint32_t number, double diameter, double flute_length, double feed, double rpm)'),
+    tool_vbit: f('CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_vbit(uint32_t number, double diameter, double angle, double flute_length, double feed, double plunge, double rpm)'),
     tool_with_ramp_angle: f('CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_with_ramp_angle(const CadaclysmBlacksmithTool *t, double angle)'),
     tool_free: f('void cadaclysm_blacksmith_tool_free(CadaclysmBlacksmithTool *t)'),
     tool_number: f('uint32_t cadaclysm_blacksmith_tool_number(const CadaclysmBlacksmithTool *t)'),
@@ -5553,6 +5831,7 @@ function _lib() {
     // job_machine's own binding below.
     job_face: f('bool cadaclysm_blacksmith_job_face(CadaclysmBlacksmithJob *j, const CadaclysmBlacksmithTool *t, double z, double stepover, double stepdown)'),
     job_contour: f('bool cadaclysm_blacksmith_job_contour(CadaclysmBlacksmithJob *j, const CadaclysmBlacksmithTool *t, const CadaclysmBlacksmithProfile *p, double top, double bottom, uint32_t side, double stepdown, bool climb, bool open)'),
+    job_chamfer: f('bool cadaclysm_blacksmith_job_chamfer(CadaclysmBlacksmithJob *j, const CadaclysmBlacksmithTool *t, const CadaclysmBlacksmithProfile *p, double top, double width, double tip_offset, uint32_t side, double stepdown, bool climb, bool open)'),
     job_pocket: f('bool cadaclysm_blacksmith_job_pocket(CadaclysmBlacksmithJob *j, const CadaclysmBlacksmithTool *t, const CadaclysmBlacksmithProfile *p, double top, double bottom, double stepover, double stepdown)'),
     job_drill: f('bool cadaclysm_blacksmith_job_drill(CadaclysmBlacksmithJob *j, const CadaclysmBlacksmithTool *t, const double *xy, size_t count, double top, double bottom, double peck)'),
     job_machine: f('CadaclysmBlacksmithReport *cadaclysm_blacksmith_job_machine(CadaclysmBlacksmithJob *j, const CadaclysmBlacksmithSolid *part, const CadaclysmBlacksmithTool *end_mill, const CadaclysmBlacksmithTool *const *drills, size_t drill_count, double stepover, double stepdown, double skin, double peck)'),
@@ -5580,6 +5859,24 @@ function _lib() {
     operations_param_name: f('const char *cadaclysm_blacksmith_operations_param_name(const CadaclysmBlacksmithOperations *l, uint32_t i, uint32_t k)'),
     operations_param_value: f('double cadaclysm_blacksmith_operations_param_value(const CadaclysmBlacksmithOperations *l, uint32_t i, uint32_t k)'),
     operations_free: f('void cadaclysm_blacksmith_operations_free(CadaclysmBlacksmithOperations *l)'),
+    // feeds and speeds: a cutting table, and a job's machining time read as `operations` is
+    cutting_table_new: f('CadaclysmBlacksmithCuttingTable *cadaclysm_blacksmith_cutting_table_new(bool starter)'),
+    cutting_table_set: f('bool cadaclysm_blacksmith_cutting_table_set(CadaclysmBlacksmithCuttingTable *t, const char *material, const char *tool_material, double surface_speed, double chip_load)'),
+    cutting_table_rpm: f('double cadaclysm_blacksmith_cutting_table_rpm(const CadaclysmBlacksmithCuttingTable *t, const char *material, const char *tool_material, double diameter, double max_rpm)'),
+    cutting_table_feed: f('double cadaclysm_blacksmith_cutting_table_feed(const CadaclysmBlacksmithCuttingTable *t, const char *material, const char *tool_material, double diameter, uint32_t flutes, double max_rpm, double max_feed)'),
+    cutting_table_tool: f('CadaclysmBlacksmithTool *cadaclysm_blacksmith_cutting_table_tool(const CadaclysmBlacksmithCuttingTable *t, const CadaclysmBlacksmithTool *tool, const char *material, const char *tool_material, uint32_t flutes, double max_rpm, double max_feed)'),
+    cutting_table_free: f('void cadaclysm_blacksmith_cutting_table_free(CadaclysmBlacksmithCuttingTable *t)'),
+    job_machining_time: f('CadaclysmBlacksmithMachiningTime *cadaclysm_blacksmith_job_machining_time(const CadaclysmBlacksmithJob *j, double rapid_rate, double max_feed, double max_rpm, double tool_change, double acceleration)'),
+    machining_time_count: f('uint32_t cadaclysm_blacksmith_machining_time_count(const CadaclysmBlacksmithMachiningTime *l)'),
+    machining_time_kind: f('const char *cadaclysm_blacksmith_machining_time_kind(const CadaclysmBlacksmithMachiningTime *l, uint32_t i)'),
+    machining_time_tool: f('uint32_t cadaclysm_blacksmith_machining_time_tool(const CadaclysmBlacksmithMachiningTime *l, uint32_t i)'),
+    machining_time_figure_count: f('uint32_t cadaclysm_blacksmith_machining_time_figure_count(const CadaclysmBlacksmithMachiningTime *l, uint32_t i)'),
+    machining_time_figure_name: f('const char *cadaclysm_blacksmith_machining_time_figure_name(const CadaclysmBlacksmithMachiningTime *l, uint32_t i, uint32_t k)'),
+    machining_time_figure_value: f('double cadaclysm_blacksmith_machining_time_figure_value(const CadaclysmBlacksmithMachiningTime *l, uint32_t i, uint32_t k)'),
+    machining_time_total: f('double cadaclysm_blacksmith_machining_time_total(const CadaclysmBlacksmithMachiningTime *l)'),
+    machining_time_tool_changes: f('uint32_t cadaclysm_blacksmith_machining_time_tool_changes(const CadaclysmBlacksmithMachiningTime *l)'),
+    machining_time_sheet: f('const char *cadaclysm_blacksmith_machining_time_sheet(const CadaclysmBlacksmithMachiningTime *l)'),
+    machining_time_free: f('void cadaclysm_blacksmith_machining_time_free(CadaclysmBlacksmithMachiningTime *l)'),
     programs_count: f('uint32_t cadaclysm_blacksmith_programs_count(const CadaclysmBlacksmithPrograms *l)'),
     programs_tool: f('uint32_t cadaclysm_blacksmith_programs_tool(const CadaclysmBlacksmithPrograms *l, uint32_t i)'),
     programs_name: f('const char *cadaclysm_blacksmith_programs_name(const CadaclysmBlacksmithPrograms *l, uint32_t i)'),
@@ -5640,6 +5937,7 @@ function _lib() {
     // as `collider_swept_clash`'s.
     assembly_swept_clash: f('CadaclysmBlacksmithSweptClashes *cadaclysm_blacksmith_assembly_swept_clash(const CadaclysmBlacksmithAssembly *assembly, const char *const *joints, const uint32_t *counts, size_t joint_count, const double *values, uint32_t key_count, const char *ground, double tolerance, double clearance, double resolution, uint32_t max_steps, const uint32_t *allowed, uint32_t allowed_count, bool joined)'),
     assembly_base: f('bool cadaclysm_blacksmith_assembly_base(CadaclysmBlacksmithAssembly *assembly, const char *link)'),
+    assembly_hole_series: f('bool cadaclysm_blacksmith_assembly_hole_series(CadaclysmBlacksmithAssembly *assembly, const double *point, const double *direction, double start_diameter, uint32_t head, double head_diameter, double head_depth, double head_angle, double middle_diameter, double end_diameter, double end_depth, double tip_angle, const char *designation, double thread_depth, uint32_t flags, double tolerance, _Out_ uint32_t *roles_out, _Out_ double *entries_out)'),
     pair_freedom_count: f('uint32_t cadaclysm_blacksmith_pair_freedom_count(const char *kind)'),
     // -- the document: every `char *` is owned text (decoded, then `string_free`d), a NULL one a
     // refusal with `last_error`; `undo`/`redo`'s text `null` is "nothing to do", not a refusal.
@@ -5668,6 +5966,7 @@ function _lib() {
     document_result_subd: f('CadaclysmBlacksmithSubd *cadaclysm_blacksmith_document_result_subd(const CadaclysmBlacksmithDocument *doc, const char *id)'),
     document_value: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_value(const CadaclysmBlacksmithDocument *doc, const char *id)'),
     document_eval: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_eval(const CadaclysmBlacksmithDocument *doc, const char *text, const char *params)'),
+    document_table_csv: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_table_csv(const CadaclysmBlacksmithDocument *doc, const char *id)'),
     document_revision: f('uint64_t cadaclysm_blacksmith_document_revision(const CadaclysmBlacksmithDocument *doc)'),
     document_rollback: f('int64_t cadaclysm_blacksmith_document_rollback(const CadaclysmBlacksmithDocument *doc)'),
     document_nodes: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_nodes(const CadaclysmBlacksmithDocument *doc, const char *ids)'),
@@ -5679,12 +5978,16 @@ function _lib() {
     document_result_beziers: f('bool cadaclysm_blacksmith_document_result_beziers(const CadaclysmBlacksmithDocument *doc, const char *id, const double *frame, _Out_ double *out)'),
     document_meta: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_meta(const CadaclysmBlacksmithDocument *doc, const char *app)'),
     document_materials: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_materials(const CadaclysmBlacksmithDocument *doc)'),
+    // the feature tree: folders and nodes in document order, as owned JSON
+    document_tree: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_tree(const CadaclysmBlacksmithDocument *doc)'),
     document_configurations: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_configurations(const CadaclysmBlacksmithDocument *doc)'),
     document_configuration: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_configuration(const CadaclysmBlacksmithDocument *doc)'),
     document_check_links: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_check_links(const CadaclysmBlacksmithDocument *doc, const char *base_dir)'),
     document_update_links: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_update_links(CadaclysmBlacksmithDocument *doc, const char *base_dir, const char *name, bool auto_only, const char *message)'),
     document_check_links_from: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_check_links_from(const CadaclysmBlacksmithDocument *doc, const char *sources)'),
     document_update_links_from: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_update_links_from(CadaclysmBlacksmithDocument *doc, const char *sources, const char *name, bool auto_only, const char *message)'),
+    document_update_links_deep: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_update_links_deep(CadaclysmBlacksmithDocument *doc, const char *base_dir, const char *name, bool auto_only, bool deep, const char *message)'),
+    document_update_links_deep_from: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_update_links_deep_from(CadaclysmBlacksmithDocument *doc, const char *sources, const char *name, bool auto_only, bool deep, const char *message)'),
     document_feature: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_feature(CadaclysmBlacksmithDocument *doc, const char *id)'),
     document_owners: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_owners(CadaclysmBlacksmithDocument *doc, const char *id)'),
     document_definition: f('CadaclysmBlacksmithOwnedString cadaclysm_blacksmith_document_definition(const CadaclysmBlacksmithDocument *doc, const char *id)'),
@@ -5768,7 +6071,7 @@ function _rows3(flat) { return [[flat[0], flat[1], flat[2]], [flat[3], flat[4], 
  * A closed solid's box on its principal axes (`Solid.orientedBox`), as a frozen record: `centre`,
  * three unit `axes` (row `i` is axis `i`, orthonormal and right-handed) and the `half` extent along
  * each. Not the minimal box in general; where two moments are equal the axes in their plane are a
- * free choice. `half` is grown by the tolerance the measurement settled on; `centre` is the box's
+ * free choice. `half` is the body's exact extent, grown by a billionth of the diagonal; `centre` is the box's
  * middle, not the centroid.
  */
 function _orientedBoxOf(raw) {
@@ -6628,8 +6931,152 @@ function _noInflection(span) {
   const [lo, hi] = span;
   return [true, lo === null || lo === undefined ? NaN : Number(lo), hi === null || hi === undefined ? NaN : Number(hi)];
 }
+// ---- cancelling ---------------------------------------------------------------------
+// Every call that hears progress takes, in its `progress` slot, either the callback itself or
+// an options object `{ progress, signal, cancel, timeout }`. `signal` is an `AbortSignal`:
+// aborting it triggers a kernel cancel token armed on this thread around the call, and the
+// call throws a `DOMException` named `AbortError` (its `cause` the signal's `reason`). A koffi
+// call is synchronous on the calling thread, so in-process the abort can only come from the
+// progress callback itself (or a `timeout`, or a `Cancel` another thread triggers); the
+// `*Async` twins and the kernel in a worker (cadaclysm_blacksmith_remote.js) take the same
+// options and are cancelled from this thread while the call runs on theirs.
+
+const _cancelFinalizer = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry((h) => { try { _lib().cancel_free(h); } catch (_) { /* exiting */ } }) : null;
+
+/**
+ * A kernel cancel token: pass it as `{ cancel }` to a call that hears progress, and `trigger()`
+ * it from anywhere (a progress callback, a timer, another thread holding its address). Once
+ * triggered it stays triggered: make a new one for the next call. `timeout` (seconds, above 0)
+ * makes it trigger itself that long after now. In the web build (the wasm route) the kernel has
+ * no clock: the deadline is kept here and checked at each progress report of the call the token
+ * is armed for, and before and after it, so a timeout takes effect at the next progress report,
+ * not between them.
+ */
+class Cancel {
+  constructor(timeout = 0) {
+    const seconds = Number(timeout);
+    // the wasm has no clock: its token is made without one, and the deadline is kept here
+    const web = seconds > 0 && _wasm() != null;
+    if (web && !(seconds < 18446744073709551616)) throw new BuildError(`cancel_new: timeout ${seconds === Infinity ? 'inf' : seconds} is out of range`);
+    const h = _checked(_lib().cancel_new(web ? 0 : seconds), 'cancel_new');
+    this._pointer = h;
+    /** The wasm route's deadline, `performance.now()` milliseconds, or null. */
+    this._deadline = web ? performance.now() + seconds * 1000 : null;
+    if (_cancelFinalizer) _cancelFinalizer.register(this, h, this);
+  }
+  get _handle() {
+    if (!this._pointer) throw new BuildError('cancel: closed');
+    return this._pointer;
+  }
+  /** The wasm route: trigger it once its deadline has passed; whether it has. */
+  _expire() {
+    if (this._deadline === null || performance.now() < this._deadline) return false;
+    if (this._pointer) _lib().cancel_trigger(this._pointer);
+    return true;
+  }
+  /** Trigger it: the call it is armed for stops at its next checkpoint and fails as cancelled. */
+  trigger() { _lib().cancel_trigger(this._handle); }
+  /** Whether it has been triggered (or its timeout has passed). */
+  get triggered() { const h = this._handle; this._expire(); return Boolean(_lib().cancel_triggered(h)); }
+  get closed() { return this._pointer === null; }
+  /** Free it now (safe while a call still has it armed: the arm holds its own reference). */
+  close() {
+    if (this._pointer === null) return;
+    const h = this._pointer; this._pointer = null;
+    if (_cancelFinalizer) _cancelFinalizer.unregister(this);
+    _lib().cancel_free(h);
+  }
+  [DISPOSE]() { this.close(); }
+}
+
+/** The options object in a `progress` slot, or null for a bare callback (or null). */
+function _callOptions(arg) {
+  if (arg == null || typeof arg === 'function') return null;
+  if (typeof arg === 'object') return arg;
+  throw new TypeError(`progress: expected a function, { progress, signal } or null, not ${typeof arg}`);
+}
+/** Whether `options` asks for cancelling at all. */
+function _wantsCancel(o) { return o != null && (o.signal != null || o.cancel != null || o.timeout != null); }
+/** The `AbortError` a cancelled call throws: a `DOMException`, `cause` the signal's reason (or the kernel's error). */
+function _abortError(signal, message, kernelError = undefined) {
+  const e = new DOMException(message, 'AbortError');
+  Object.defineProperty(e, 'cause', { value: signal ? signal.reason : kernelError, writable: true, configurable: true });
+  return e;
+}
+/** Throw the `AbortError` for a signal already aborted before the call. */
+function _throwIfAborted(o) {
+  if (o && o.signal && o.signal.aborted) throw _abortError(o.signal, 'cancelled: aborted before the call');
+}
+/**
+ * The token a call uses for options `o`: its `cancel`, else a new one (with `o.timeout`) that
+ * `release` frees; `signal`'s abort triggers it until `release`.
+ */
+function _tokenFor(o) {
+  const own = o.cancel ? null : new Cancel(o.timeout ?? 0);
+  const token = o.cancel ?? own;
+  const onAbort = () => { try { token.trigger(); } catch (_) { /* already closed */ } };
+  if (o.signal) o.signal.addEventListener('abort', onAbort);
+  return {
+    token,
+    release() {
+      if (o.signal) o.signal.removeEventListener('abort', onAbort);
+      if (own) own.close();
+    },
+  };
+}
+/**
+ * Run `run(progress)` -- one kernel call -- under `arg`'s cancel options: a token armed on this
+ * thread around it, an `AbortError` where the kernel says the call was cancelled. A bare
+ * callback (or null, or options without `signal`/`cancel`/`timeout`) just runs.
+ *
+ * A token with a timeout on the wasm route (`Cancel._deadline`) has its deadline checked before
+ * the call, at each of its progress reports -- through a callback of the wrapper's own where the
+ * caller gave none -- and at its return: one passed by then fails the call as cancelled (the
+ * sticky rule), its result dropped: `drop(result)` where `run` returns a raw handle, otherwise
+ * the wrapper's `close()` or `free()`. A `run` that takes no progress is checked before and after.
+ */
+function _cancellable(arg, run, drop = null) {
+  const o = _callOptions(arg);
+  if (!_wantsCancel(o)) return run(o ? o.progress ?? null : arg);
+  _throwIfAborted(o);
+  const l = _lib();
+  const { token, release } = _tokenFor(o);
+  let progress = o.progress ?? null;
+  const timed = token._deadline != null;
+  if (timed) {
+    token._expire();
+    const caller = progress;
+    progress = (...report) => { if (caller) caller(...report); token._expire(); };
+  }
+  l.cancel_arm(token._handle);
+  try {
+    const result = run(progress);
+    if (timed && token._expire()) {
+      // the deadline passed after the last checkpoint: the sticky rule fails the call anyway
+      try {
+        if (drop) drop(result);
+        else if (result && typeof result.close === 'function') result.close();
+        else if (result && typeof result.free === 'function') result.free();
+      } catch (_) { /* not the wrapper's */ }
+      throw _abortError(o.signal, 'cancelled');
+    }
+    return result;
+  } catch (e) {
+    if (token.triggered && l.last_error_cancelled()) throw _abortError(o.signal, e && e.message ? e.message : 'cancelled', e);
+    throw e;
+  } finally {
+    l.cancel_disarm();
+    release();
+  }
+}
+
 /** A JS `(phase, done, total)` callback as the ABI's progress pointer, or null. */
 function _progress(callback) {
+  if (callback !== null && typeof callback === 'object') {
+    if (_wantsCancel(callback)) throw new TypeError('this call takes no signal: only a progress callback');
+    callback = callback.progress;
+  }
   if (callback == null) return null;
   return (phase, done, total) => { callback(_text(phase), Number(done), Number(total)); };
 }
@@ -6773,12 +7220,31 @@ function version() { return _text(_lib().version()); }
 function buildDate() { return _text(_lib().build_date()); }
 /** The library's build: `{ branch, commit, date, time, version }` -- what an app shows as the cadaclysm it runs on. */
 function build() { return JSON.parse(_text(_lib().build())); }
+/**
+ * Set how many threads the kernel may work on, for the whole process: 0 (or null) for every core
+ * the machine offers (the default), 1 to keep every call on the calling thread, `n` for at most
+ * `n` at once. Safe at any time: a call already running keeps the count it started with, and the
+ * answers are the same on any count. In the browser (the wasm), which has no threads, the call is
+ * accepted and every call runs on one. Throws `RangeError` for a negative count.
+ */
+function setThreadCount(count) {
+  const n = count == null ? 0 : count;
+  if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 0xffffffff) {
+    throw new RangeError(`setThreadCount: ${String(count)} is not a thread count (0 or more)`);
+  }
+  _lib().set_thread_count(n);
+}
+/**
+ * How many threads the kernel may work on now: the count `setThreadCount` set, or every core the
+ * machine offers where it set none. Always 1 in the browser (the wasm).
+ */
+function threadCount() { return Number(_lib().thread_count()); }
 function license(textOrPath) { if (!_lib().license_set(String(textOrPath))) throw new BuildError(_lastError() || 'license refused'); }
 /**
  * Set a kernel option, by its name, for the whole process from the next call on:
  * `boolean.mesh_budget`, `boolean.finest_tolerance`, `profile_boolean.point_budget`,
  * `measure.default_accuracy`, `step.validation_properties`, `step.validation_accuracy`,
- * `tolerance.relative`, `tolerance.angular`, `intersect.free_form_exact`, `boolean.free_form_exact` or `boolean.fuzzy_value`.
+ * `tolerance.relative`, `tolerance.angular`, `intersect.free_form_exact`, `boolean.free_form_exact`, `boolean.fuzzy_value` or `document.nested_budget`.
  * Throws -- and changes nothing -- for a name that is not an
  * option or a value it does not take, saying which and what it takes. The step pair stamps a
  * written STEP part file with each body's measured area, volume and centroid, there for the
@@ -6795,6 +7261,10 @@ function license(textOrPath) { if (!_lib().license_set(String(textOrPath))) thro
  * `boolean.fuzzy_value` (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
  * section work at the larger of their tolerance and it, so faces, edges and vertices
  * within it of one another are taken as one.
+ * `document.nested_budget` (a whole number of evaluations, default 100000, or infinity for no limit)
+ * caps the nested evaluations one evaluation of a blacksmith document runs: component
+ * instances, derives and jig instances at any depth. Past it the instance that would run
+ * one more fails in words, naming the instances it sits in, and the document stays open.
  */
 function setOption(name, value) {
   if (!_lib().option_set(String(name), Number(value))) throw new BuildError(_lastError() || `option '${name}' refused`);
@@ -6973,7 +7443,12 @@ function _orphan(r) { if (r && typeof r.address === 'bigint') _lib().solid_free(
 async function _run(message, transfer, onProgress) {
   if (_wasm()) throw new BuildError('the async verbs run the library in a worker thread, which the wasm build has none of: call the plain verb');
   const w = _worker ?? (_worker = await import('./worker.js'));
-  return w.run('builder', message, transfer, onProgress, _orphan).catch((e) => { throw new BuildError(e.message); });
+  return w.run('builder', message, transfer, onProgress, _orphan).catch((e) => {
+    const error = new BuildError(e.message);
+    // the worker's call failed as cancelled: `_async` turns it into the `AbortError`
+    if (e.cancelled === true) Object.defineProperty(error, '_cancelled', { value: true });
+    throw error;
+  });
 }
 
 /**
@@ -6983,8 +7458,11 @@ async function _run(message, transfer, onProgress) {
  * raw address -- it only tags an existing value for a call -- so an
  * async-built `Solid` simply keeps its `_pointer` as the BigInt the worker
  * returned; koffi accepts that directly wherever a pointer argument is due.
+ * A wasm handle is a plain number and passes through, so an `*Async` call
+ * over the wasm reaches `_run`'s refusal (or an aborted signal's `AbortError`)
+ * instead of failing inside koffi.
  */
-function _addressOf(pointer) { return typeof pointer === 'bigint' ? pointer : koffi.address(pointer); }
+function _addressOf(pointer) { return typeof pointer === 'bigint' || typeof pointer === 'number' ? pointer : koffi.address(pointer); }
 
 // ---- profiles -------------------------------------------------------------------
 
@@ -7016,6 +7494,19 @@ class Profile {
     return new Profile(_lib().section_custom(k, Number(h), Number(b), Number(t), Number(tf), Number(r1), Number(r2)));
   }
   static slot([cx, cy], length, r) { return new Profile(_lib().profile_slot(cx, cy, length, r)); }
+  /**
+   * Fusion's coil section, drawn as `Solid.coil` reads a profile -- x the distance from the axis,
+   * y along it, centred on y 0: `kind` `'circle'` (`size` its diameter), `'square'`,
+   * `'triangle_out'` or `'triangle_in'` (`size` the side; an equilateral triangle pointing away
+   * from or at the axis), placed `'inside'`, `'on'` or `'outside'` the coil's `diameter`. Throws
+   * `BuildError` for another kind or placement, a size or diameter not positive and a section
+   * reaching the axis.
+   */
+  static coilSection(kind, size, diameter, placement = 'on') {
+    const k = _featureChoice(_COIL_SECTIONS, kind, 'profile_coil_section', 'kind');
+    const at = _featureChoice(_COIL_PLACEMENTS, placement, 'profile_coil_section', 'placement');
+    return new Profile(_lib().profile_coil_section(k, Number(size), Number(diameter), at));
+  }
   static polygon(points) { const xy = _flatPairs(points); return new Profile(_lib().profile_polygon(xy, xy.length / 2)); }
   /** A regular polygon of `sides` sides (at least 3) on the circle of `radius` about `centre`, its first corner at `angle` radians. */
   static regularPolygon([cx, cy], radius, sides, angle = 0) {
@@ -7463,6 +7954,16 @@ class Profile {
     const l = _lib(), pat = String(pattern), a = Number(angle), k = Number(scale);
     const buf = _queryRows(what, 4, (out) => l.profile_hatch_lines(this._handle, pat, a, k, out));
     return Array.from({ length: buf.length / 4 }, (_, i) => [[buf[4 * i], buf[4 * i + 1]], [buf[4 * i + 2], buf[4 * i + 3]]]);
+  }
+  /**
+   * This profile hatched as a value (Rhino's `Hatch.Create`): `pattern` a built-in ('SOLID', 'ANSI31',
+   * 'ANSI37', 'ANSI32' / 'STEEL', any case) or, with `pat` (`.pat` text), the pattern of that name in it,
+   * turned `angle` radians, its spacing times `scale`, on `frame` (a `Frame` or twelve numbers; null: the
+   * world's XY). Throws `BuildError` (`hatch_new: ...`) for an unknown pattern or a scale not positive.
+   */
+  hatch(pattern = 'ANSI31', angle = 0, scale = 1, pat = null, frame = null) {
+    return Hatch._of(_lib().hatch_new(this._handle, String(pattern), pat == null ? null : String(pat), Number(angle), Number(scale),
+      frame == null ? null : _frame(frame)), 'hatch_new');
   }
   /**
    * Where `point` lies against this closed profile: 'on' within `tolerance` of any loop (holes
@@ -8284,6 +8785,10 @@ function _filePartPairs(node) {
   return [];
 }
 
+/** A `uint64_t` return as a `BigInt` (all 64 bits): koffi hands back a number below 2**53 and a
+ * BigInt above it, the wasm a BigInt always. */
+function _u64(value) { return BigInt.asUintN(64, BigInt(value)); }
+
 class Solid {
   constructor(handle) {
     this._pointer = _checked(handle, 'solid');
@@ -8512,6 +9017,64 @@ class Solid {
     if (!h) _fail('fillet_surfaces');
     const railA = NurbsCurve._of(ra[0], 'fillet_surfaces'), railB = NurbsCurve._of(rb[0], 'fillet_surfaces');
     return [_sheetWithError(h, err), railA, railB];
+  }
+  /**
+   * The rolling-ball blend between face sets (NX's face blend): the ball tangent to `a`'s faces
+   * `facesA` and `b`'s faces `facesB` (NURBS faces; `a` and `b` may be the same body), rolling
+   * across the boundaries between each set's faces, on the side each face's normal points to
+   * (`flipA` / `flipB`: the other side). `radius` is a number, or a law: `[share, radius]`
+   * stations along the blend, shares rising from 0 to 1. `cliffEdge`, an edge of `a`, holds that
+   * side to the edge instead of faces (`facesA` then unused). `help` (a point) picks which of
+   * several places the ball can sit: the one nearest it. Returns `[sheet, railA, railB]`: the
+   * blend sheet (its `sheetError` set) and the contact curves on each side (`NurbsCurve`s the
+   * caller owns). Throws `BuildError` (`face_blend: ...`).
+   */
+  static faceBlend(a, facesA, b, facesB, radius, flipA = false, flipB = false, cliffEdge = null, help = null, tolerance = 1e-3) {
+    const law = typeof radius === 'number' ? [[0, radius]] : Array.from(radius, (st) => {
+      const [s, r] = Array.from(st, Number);
+      return [s, r];
+    });
+    const ka = cliffEdge == null ? _indices(facesA, 'face_blend', 'faces_a') : new Uint32Array(0);
+    const kb = _indices(facesB, 'face_blend', 'faces_b');
+    const shares = Float64Array.from(law, (st) => st[0]);
+    const radii = Float64Array.from(law, (st) => st[1]);
+    const cliff = cliffEdge == null ? -1 : _curveU32(cliffEdge, 'face_blend: cliff_edge');
+    if (cliff > 0x7fffffff) throw new BuildError(`face_blend: cliff_edge ${cliff} is past 2147483647`);
+    const at = help == null ? null : _xyz3(help, 'face_blend: help');
+    const ra = [null], rb = [null], err = new Float64Array(1);
+    const h = _lib().face_blend(a._handle, ka, ka.length, Boolean(flipA), b._handle, kb, kb.length, Boolean(flipB),
+      shares, radii, law.length, cliff, at, _tol(tolerance), ra, rb, err);
+    if (!h) _fail('face_blend');
+    const railA = NurbsCurve._of(ra[0], 'face_blend'), railB = NurbsCurve._of(rb[0], 'face_blend');
+    return [_sheetWithError(h, err), railA, railB];
+  }
+  /**
+   * The hold-line blend (ACIS's holdline blend): the rolling ball touching `a`'s faces `facesA`
+   * exactly along `hold` (a `NurbsCurve` on them) and tangent to `b`'s faces `facesB`, its radius
+   * whatever puts it there. Sides and returns as `faceBlend`; the first rail is the hold line.
+   * Throws `BuildError` (`hold_line_blend: ...`).
+   */
+  static holdLineBlend(a, facesA, hold, b, facesB, flipA = false, flipB = false, tolerance = 1e-3) {
+    const ka = _indices(facesA, 'hold_line_blend', 'faces_a'), kb = _indices(facesB, 'hold_line_blend', 'faces_b');
+    const ra = [null], rb = [null], err = new Float64Array(1);
+    const h = _lib().hold_line_blend(a._handle, ka, ka.length, Boolean(flipA), hold._handle, b._handle, kb, kb.length, Boolean(flipB),
+      _tol(tolerance), ra, rb, err);
+    if (!h) _fail('hold_line_blend');
+    const railA = NurbsCurve._of(ra[0], 'hold_line_blend'), railB = NurbsCurve._of(rb[0], 'hold_line_blend');
+    return [_sheetWithError(h, err), railA, railB];
+  }
+  /**
+   * The styled blend between two tangent hold-lines (NX's styled blend): a sheet from `holdA` on
+   * `a`'s faces `facesA` to `holdB` on `b`'s faces `facesB`, each section leaving its face square
+   * to the hold line, tangent (`level` 1) or curvature matched too (`level` 2); `bulge` scales how
+   * far the sections run along the faces. The sheet's `u` runs across from `a` to `b`, `v` along
+   * the hold lines; its `sheetError` is set. Throws `BuildError` (`styled_blend: ...`).
+   */
+  static styledBlend(a, facesA, holdA, b, facesB, holdB, level = 2, bulge = 1, tolerance = 1e-3) {
+    const ka = _indices(facesA, 'styled_blend', 'faces_a'), kb = _indices(facesB, 'styled_blend', 'faces_b');
+    const err = new Float64Array(1);
+    return _sheetWithError(_lib().styled_blend(a._handle, ka, ka.length, holdA._handle, b._handle, kb, kb.length, holdB._handle,
+      _curveU32(level, 'styled_blend: level'), Number(bulge), _tol(tolerance), err), err);
   }
   /** A sheet spanning from `a`'s side to `b`'s, meeting each at G`level` (1 or 2); `bulge` scales how far it leaves each edge along its neighbour's tangent. */
   static blendSides(a, sideA, b, sideB, level = 2, bulge = 1, faceA = 0, faceB = 0) {
@@ -8769,7 +9332,13 @@ class Solid {
    * the axis each turn: a spring, a thread. The two ends are the profile itself, flat; from a
    * full turn up the pitch must be taller than the profile.
    */
-  static coil(profile, axis, pitch, turns) { return new Solid(_lib().coil(profile._handle, _axis(axis), pitch, turns)); }
+  static coil(profile, axis, pitch, turns, taper = 0, spiral = 0) {
+    // `taper` (radians, inside +-pi/2) and `spiral` (Fusion's taper angle and spiral coil): every
+    // turn the profile also moves out from the axis by `pitch * tan(taper)` plus `spiral`
+    // (negative: in) -- a conical helix; a `pitch` of 0 with a `spiral` step is a flat spiral
+    if (taper === 0 && spiral === 0) return new Solid(_lib().coil(profile._handle, _axis(axis), pitch, turns));
+    return new Solid(_lib().coil_shaped(profile._handle, _axis(axis), Number(pitch), Number(turns), Number(taper), Number(spiral)));
+  }
   /**
    * `profile`, drawn on `frame`, swung `angle` radians about the axis through the sketch points `a`
    * and `b` (`[x, y]` on the frame): the profile and its axis drawn together. The profile may lie on
@@ -9143,6 +9712,110 @@ class Solid {
     return new Solid(_lib().solid_move_faces(this._handle, which, which.length, _matrix(transform, 'move_faces'), _tol(tolerance)));
   }
   /**
+   * This solid with the faces at `faces` scaled in place by `transform` (a `Transform` or 16
+   * numbers) -- a scale about a point, uniform or by its own positive factor along each of three
+   * square axes -- the faces beside them grown or cut back to follow (NX's local scale).
+   * `tolerance` null is the body's effective tolerance. Throws `BuildError` (`scale_faces: ...`)
+   * for no faces, one this solid has not, a transform that is not a scale, a face with no exact
+   * image under an uneven scale, or a scale the neighbours cannot absorb.
+   */
+  scaleFaces(faces, transform, tolerance = null) {
+    const which = _indices(faces, 'scale_faces', 'faces');
+    return new Solid(_lib().solid_scale_faces(this._handle, which, which.length, _matrix(transform, 'scale_faces'), _tol(tolerance)));
+  }
+  /**
+   * This solid with face `face` edited by its control points (SOLIDWORKS' freeform, NX's
+   * X-form): the face read as its exact NURBS over its own edges, raised and split by the grid
+   * `degreeU`, `degreeV`, `spansU`, `spansV` (0 leaves one as it is; the net `facePoles` gives
+   * with the same grid), and each pole `[i, j]` of `poles` (null, -1 or `NONE` for every pole
+   * that way: a whole row or column) moved by its `offsets` entry (or to it, `absolute`), its
+   * weight set to its `weights` entry where given (null keeps it; `weights` null keeps them all).
+   * Offsets on one pole add up. A pole whose basis reaches one of the face's edges is held: the
+   * edges, corners and faces round it stay exactly as they were, so the body stays closed -- a
+   * box's top pushed into a dome by its interior poles. With `free` held poles move too, and the
+   * faces round it follow on their own surfaces. Every face keeps its index, colour, id and
+   * attributes. `tolerance` null is the body's effective tolerance. Throws `BuildError`
+   * (`move_face_poles: ...`) for a face out of range, no poles, a pole outside the net, an offset
+   * or weight not finite (a weight not positive), a position for a whole row or column, a held
+   * pole moved without `free` (naming the pole, the edge, the face across it and how far the edge
+   * would move), faces round it that cannot follow a free edit, and a face that would fold over.
+   */
+  moveFacePoles(face, poles, offsets, { weights = null, degreeU = 0, degreeV = 0, spansU = 0, spansV = 0, free = false, absolute = false, tolerance = null } = {}) {
+    const what = 'move_face_poles';
+    if (poles == null || typeof poles[Symbol.iterator] !== 'function') throw new BuildError(`${what}: poles must be a list of [u, v] pairs`);
+    const pairs = [];
+    let k = 0;
+    for (const p of poles) {
+      const q = p == null || typeof p[Symbol.iterator] !== 'function' ? null : Array.from(p);
+      if (q === null || q.length !== 2) throw new BuildError(`${what}: pole ${k} is not a [u, v] pair`);
+      for (const i of q) pairs.push(i == null || i === -1 ? NONE : _curveU32(i, `${what}: pole ${k}`));
+      k++;
+    }
+    const n = k;
+    if (offsets == null || typeof offsets[Symbol.iterator] !== 'function') throw new BuildError(`${what}: offsets must be a list of points`);
+    const xyz = [];
+    for (const o of offsets) xyz.push(..._xyz3(o, `${what}: an offset`));
+    if (xyz.length !== 3 * n) throw new BuildError(`${what}: ${n} poles but ${xyz.length / 3} offsets`);
+    const w = weights == null ? new Array(n).fill(NaN) : Array.from(weights, (x) => (x == null ? NaN : Number(x)));
+    if (w.length !== n) throw new BuildError(`${what}: ${n} poles but ${w.length} weights`);
+    const grid = [[degreeU, 'degreeU'], [degreeV, 'degreeV'], [spansU, 'spansU'], [spansV, 'spansV']].map(([g, name]) => _curveU32(g, `${what}: ${name}`));
+    // koffi passes a zero-length array as null: pad each, `n` says how many count
+    const pad = (a) => (a.length ? a : [0]);
+    const flags = (free ? 1 : 0) | (absolute ? 2 : 0);
+    return new Solid(_lib().solid_move_face_poles(this._handle, _curveU32(face, `${what}: face`), ...grid,
+      Uint32Array.from(pad(pairs)), Float64Array.from(pad(xyz)), Float64Array.from(pad(w)), n, flags, _tol(tolerance)));
+  }
+  /**
+   * This solid with `faces` moved so that the first of them stands in `relation` to the face
+   * `reference` -- the shortest turn and slide that does it, the rest of `faces` riding with the
+   * first, the faces round them following (NX's relate commands): `'coplanar'`, `'parallel'`
+   * (with `distance`, set that far from the reference), `'perpendicular'`, `'coaxial'`,
+   * `'tangent'`, `'symmetric'` (onto the reference's mirror image across `plane`, a frame whose z
+   * is the normal) or `'equal_radius'`. Every face keeps its index, colour, id and attributes.
+   * `tolerance` null is the body's effective tolerance. Throws `BuildError` (`relate_faces: ...`)
+   * for no faces or one the body has not, the reference among the moved faces, a relation the
+   * faces' kinds cannot take, a distance with any relation but parallel, an unknown relation, and
+   * a move the faces round them cannot absorb.
+   */
+  relateFaces(faces, reference, relation, distance = null, plane = null, tolerance = null) {
+    const code = _featureChoice(_FACE_RELATIONS, relation, 'relate_faces', 'relation');
+    const which = _indices(faces, 'relate_faces', 'faces');
+    return new Solid(_lib().solid_relate_faces(this._handle, which, which.length, _curveU32(reference, 'relate_faces: reference'), code,
+      distance == null ? NaN : Number(distance), plane == null ? null : _frame(plane), _tol(tolerance)));
+  }
+  /**
+   * The dimension `kind` between faces `a` and `b`: `'linear'` (the distance between two parallel
+   * elements -- planes, a cylinder's, cone's or torus's axis, a sphere's centre -- along their
+   * common square), `'angular'` (the angle between two planes' outward normals, radians, 0 to pi)
+   * or `'radial'` (face `a`'s radius, `b` left out). Throws `BuildError` (`face_dimension: ...`)
+   * for a face the body has not and faces the kind does not take.
+   */
+  faceDimension(kind, a, b = null) {
+    const code = _featureChoice(_DIMENSION_KINDS, kind, 'face_dimension', 'kind');
+    const v = _lib().solid_face_dimension(this._handle, code, _curveU32(a, 'face_dimension: a'),
+      b == null ? NONE : _curveU32(b, 'face_dimension: b'));
+    if (Number.isNaN(v)) _fail('face_dimension');
+    return v;
+  }
+  /**
+   * This solid with the dimension `kind` (as `faceDimension`) between faces `a` and faces `b` set
+   * to `value`, the faces moving to make it so (NX's dimensions that drive faces). `a` and `b` are
+   * a face each, or a list whose first is the dimensioned face and the rest faces riding with it
+   * (`b` null for `'radial'`); `side` `'first'` (the default) moves `a`'s faces, `'second'` `b`'s,
+   * `'both'` each half the change the opposite ways. `tolerance` null is the body's effective
+   * tolerance. Throws `BuildError` (`drive_dimension: ...`) for a face on both sides, a value out of
+   * range, the measure's refusals, elements that coincide, parallel planes for an angle, and a move
+   * the faces round them cannot absorb.
+   */
+  driveDimension(kind, a, b, value, side = 'first', tolerance = null) {
+    const code = _featureChoice(_DIMENSION_KINDS, kind, 'drive_dimension', 'kind');
+    const which = _featureChoice(_DIMENSION_SIDES, side, 'drive_dimension', 'side');
+    const sideFaces = (v, name) => _indices(v == null ? [] : typeof v === 'number' ? [v] : v, 'drive_dimension', name);
+    const fa = sideFaces(a, 'a');
+    const fb = sideFaces(b, 'b');
+    return new Solid(_lib().solid_drive_dimension(this._handle, code, fa, fa.length, fb, fb.length, Number(value), which, _tol(tolerance)));
+  }
+  /**
    * This solid with the faces at `faces` offset along their normals by `distance`, the faces beside
    * them grown or cut back to follow. `tolerance` null is the body's effective tolerance. Throws
    * `BuildError` (`offset_faces: ...`) for no faces, one this solid has not, or a result that does
@@ -9163,9 +9836,9 @@ class Solid {
     return new Solid(_lib().solid_resize_faces(this._handle, which, which.length, radius, _tol(tolerance)));
   }
   /**
-   * The features of this solid -- holes, rounds, chamfers, bosses and pockets -- as a list of
-   * `DetectedFeature`s (`kind`, `faces` ascending, `size`). `kinds` is a list of `'hole'`, `'round'`,
-   * `'chamfer'`, `'boss'` and `'pocket'` (null: all); `maxSize` skips the features larger than it
+   * The features of this solid -- holes, rounds, chamfers, bosses, pockets and notch blends -- as a
+   * list of `DetectedFeature`s (`kind`, `faces` ascending, `size`). `kinds` is a list of `'hole'`,
+   * `'round'`, `'chamfer'`, `'boss'`, `'pocket'` and `'notch'` (null: all); `maxSize` skips the features larger than it
    * (0: any). Throws `BuildError` (`detect_features: ...`) for an unknown kind or a solid it
    * cannot read.
    */
@@ -9190,6 +9863,18 @@ class Solid {
   removeFeatures(kinds = null, maxSize = 0, tolerance = null) {
     const mask = _featureMask(kinds, 'remove_features');
     return new Solid(_lib().solid_remove_features(this._handle, mask, maxSize, _tol(tolerance)));
+  }
+  /**
+   * This solid with its blends labelled (NX's label chamfer and label notch blend): every round,
+   * chamfer and notch blend `detectFeatures` finds of `kinds` (any of `'round'`, `'chamfer'`,
+   * `'notch'`; null for all three), no larger than `maxSize` (0: any), gets the face attributes
+   * `blend` (`'round'`, `'chamfer'` or `'notch'`) and `blend_size` (its radius or distance). The
+   * labels ride with their faces through later edits. Throws `BuildError` (`label_blends: ...`)
+   * for an unknown kind or a kind that is not a blend.
+   */
+  labelBlends(kinds = null, maxSize = 0) {
+    const mask = _featureMask(kinds, 'label_blends');
+    return new Solid(_lib().solid_label_blends(this._handle, mask, maxSize));
   }
   /**
    * This solid with the faces at `faces` copied to each of `transforms` (rigid `Transform`s or 16
@@ -9356,6 +10041,15 @@ class Solid {
     return Object.freeze({ absolute: declared(absolute[0]), angular: declared(angular[0]) });
   }
   /**
+   * This solid's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its geometry and
+   * topology, as a `BigInt` -- the same on every platform, in the web build and at any thread
+   * count; equal for a copy, changed by any edit. Names, colours, ids, attributes, properties and
+   * declared tolerances do not count. `c.toString(16).padStart(16, '0')` compares across languages.
+   */
+  checksum() { return _u64(_lib().solid_checksum(this._handle)); }
+  /** About how many bytes this solid holds (Rhino's `MemoryEstimate`), its whole brep counted in full even where a copy shares it. */
+  memoryEstimate() { return Number(_lib().solid_memory_estimate(this._handle)); }
+  /**
    * A new solid: this one declaring `absolute` (a length) and `angular` (radians) instead of
    * what it declared, its name, paint and marks kept. null or undefined (or 0) declares nothing
    * for that field; a negative or infinite value throws `BuildError`.
@@ -9381,7 +10075,7 @@ class Solid {
    */
   trim(tool, keep = 'outside', tolerance = 0.05, progress = null) {
     Solid._keep(keep);
-    return new Solid(_lib().trim(this._handle, tool._handle, keep === 'inside', _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().trim(this._handle, tool._handle, keep === 'inside', _tol(tolerance), _progress(progress), null)));
   }
   static _keep(keep) { if (keep !== 'outside' && keep !== 'inside') throw new BuildError(`trim: keep must be 'outside' or 'inside', not '${keep}'`); }
   // -- moving
@@ -10078,9 +10772,51 @@ class Solid {
    * tolerance. Throws `BuildError` for another `shape`, a height not positive or a face that is not
    * planar.
    */
-  dome(face, height, shape = 'spherical', inward = false, tolerance = null) {
+  dome(face, height, shape = 'spherical', inward = false, tolerance = null, continuous = false) {
     const code = _featureChoice(_DOME_SHAPES, shape, 'dome', 'shape');
+    if (continuous) return new Solid(_lib().dome_with(this._handle, _curveU32(face, 'dome: face'), Number(height), code, Boolean(inward), true, _tol(tolerance)));
     return new Solid(_lib().dome(this._handle, _curveU32(face, 'dome: face'), Number(height), code, Boolean(inward), _tol(tolerance)));
+  }
+  /**
+   * This body with a slot (NX's slot) cut into planar face `face`: a cutter of section `kind` run
+   * along a straight line on the face through `centre` in `direction` (both laid onto the face),
+   * `length` long overall at the face. `kind` and its `dims` (one to four numbers), as NX names
+   * them: `'rectangular'` (width, depth), `'ball_end'` (ball diameter, depth), `'u'` (width,
+   * depth, corner radius), `'t'` (top width, top depth, bottom width, bottom depth),
+   * `'dovetail'` (width at the face, depth, the flanks' angle to the face in radians). Each end is
+   * half the cutter; every face exact. Throws `BuildError` for another kind or more than four
+   * dims, a dimension not positive, a section that cannot be, a face not planar, a direction along
+   * its normal or a length no longer than the width.
+   */
+  slot(face, centre, direction, length, kind, dims, tolerance = null) {
+    return this._slot(face, centre, direction, Number(length), NONE, NONE, kind, dims, tolerance);
+  }
+  /**
+   * `slot` run from where its line crosses planar face `startFace` to where it crosses `endFace`,
+   * out through both (NX's thru slot). Throws `BuildError` besides for a thru face the line runs
+   * along or the two faces the same.
+   */
+  slotThrough(face, centre, direction, startFace, endFace, kind, dims, tolerance = null) {
+    return this._slot(face, centre, direction, NaN, _curveU32(startFace, 'slot: start face'), _curveU32(endFace, 'slot: end face'), kind, dims, tolerance);
+  }
+  _slot(face, centre, direction, length, startFace, endFace, kind, dims, tolerance) {
+    const k = _featureChoice(_SLOT_KINDS, kind, 'slot', 'kind');
+    const c = _curveVec3(centre), d = _curveVec3(direction);
+    if (c === null || d === null) throw new BuildError('slot: the centre and the direction are three numbers each, not null');
+    return new Solid(_lib().slot(this._handle, _curveU32(face, 'slot: face'), c, d, length, startFace, endFace, k, _slotDims(dims, 'slot'), _tol(tolerance)));
+  }
+  /**
+   * This body with a groove (NX's groove) turned round cylindrical face `face`, centred on the
+   * station `at` (laid onto the axis): section `kind` and `dims` as `slot` reads them, the width
+   * along the axis, the depth in from a shaft's face (out from a bore's). Throws `BuildError` for
+   * another kind, `slot`'s section refusals, a face that is not a cylinder and a groove reaching
+   * the axis.
+   */
+  groove(face, at, kind, dims, tolerance = null) {
+    const k = _featureChoice(_SLOT_KINDS, kind, 'groove', 'kind');
+    const a = _curveVec3(at);
+    if (a === null) throw new BuildError('groove: the station is three numbers, not null');
+    return new Solid(_lib().groove(this._handle, _curveU32(face, 'groove: face'), a, k, _slotDims(dims, 'groove'), _tol(tolerance)));
   }
   /**
    * `tool` (a closed solid) copied over planar face `face` on a grid, as many copies as fit, and
@@ -10499,16 +11235,16 @@ class Solid {
   }
   // -- combining
   /** This solid and `other` as one; `merge` merges the flush faces the join leaves (`mergeFlush`), off by default. */
-  join(other, tolerance = 0.05, progress = null, merge = false) { return _merged(new Solid(_lib().join(this._handle, other._handle, _tol(tolerance), _progress(progress), null)), merge); }
-  cut(other, tolerance = 0.05, progress = null, merge = false) { return _merged(new Solid(_lib().cut(this._handle, other._handle, _tol(tolerance), _progress(progress), null)), merge); }
-  common(other, tolerance = 0.05, progress = null, merge = false) { return _merged(new Solid(_lib().common(this._handle, other._handle, _tol(tolerance), _progress(progress), null)), merge); }
+  join(other, tolerance = 0.05, progress = null, merge = false) { return _cancellable(progress, (progress) => _merged(new Solid(_lib().join(this._handle, other._handle, _tol(tolerance), _progress(progress), null)), merge)); }
+  cut(other, tolerance = 0.05, progress = null, merge = false) { return _cancellable(progress, (progress) => _merged(new Solid(_lib().cut(this._handle, other._handle, _tol(tolerance), _progress(progress), null)), merge)); }
+  common(other, tolerance = 0.05, progress = null, merge = false) { return _cancellable(progress, (progress) => _merged(new Solid(_lib().common(this._handle, other._handle, _tol(tolerance), _progress(progress), null)), merge)); }
   /**
    * This solid or sheet cut along `tool`'s boundary with nothing removed:
    * every face comes back as its pieces outside `tool` and then its pieces
    * inside, in this solid's own face order -- where a surface trim starts.
    * `tool` must be a closed solid.
    */
-  splitSheet(tool, tolerance = 0.05, progress = null) { return new Solid(_lib().split_sheet(this._handle, tool._handle, _tol(tolerance), _progress(progress), null)); }
+  splitSheet(tool, tolerance = 0.05, progress = null) { return _cancellable(progress, (progress) => new Solid(_lib().split_sheet(this._handle, tool._handle, _tol(tolerance), _progress(progress), null))); }
   /**
    * This solid and `other` as one body that keeps every piece -- a union that keeps the inside
    * pieces: its regions are this solid less `other`, the two together, and `other` less this one
@@ -10517,7 +11253,7 @@ class Solid {
    * chamfer, shell, thicken, the mass) refuse it; take its cells with `regions` and `regionSolid`.
    * Built exactly: both solids closed, every face a plane, cylinder, cone, sphere or torus.
    */
-  merge(other, tolerance = 0.05, progress = null) { return new Solid(_lib().merge(this._handle, other._handle, _tol(tolerance), _progress(progress), null)); }
+  merge(other, tolerance = 0.05, progress = null) { return _cancellable(progress, (progress) => new Solid(_lib().merge(this._handle, other._handle, _tol(tolerance), _progress(progress), null))); }
   /**
    * The regions of space this solid's faces bound, region 0 the infinite one, as plain
    * `{ index, finite, box, sides, shells }` objects: two for an ordinary solid (outside, inside),
@@ -10691,7 +11427,7 @@ class Solid {
    */
   intersect(other, tolerance = 0.05, progress = null) {
     const l = _lib();
-    return _intersectionOf(l, _checked(l.intersect(this._handle, other._handle, _tol(tolerance), _progress(progress), null), 'intersect'));
+    return _cancellable(progress, (progress) => _intersectionOf(l, _checked(l.intersect(this._handle, other._handle, _tol(tolerance), _progress(progress), null), 'intersect')));
   }
   /**
    * Where this solid passes through itself, at `tolerance`, as an `Intersection` --
@@ -10712,7 +11448,7 @@ class Solid {
    */
   selfIntersections(tolerance = 0.05, progress = null) {
     const l = _lib();
-    return _intersectionOf(l, _checked(l.self_intersect(this._handle, _tol(tolerance), _progress(progress), null), 'self_intersect'));
+    return _cancellable(progress, (progress) => _intersectionOf(l, _checked(l.self_intersect(this._handle, _tol(tolerance), _progress(progress), null), 'self_intersect')));
   }
   /**
    * What is wrong with this solid (and `other`, if given) as the arguments of `operation`, at
@@ -10751,7 +11487,7 @@ class Solid {
   check(other = null, operation = null, tolerance = 0.05, progress = null) {
     const l = _lib();
     const op = operation == null ? null : String(operation);
-    const h = _checked(l.check(this._handle, other == null ? null : other._handle, op, _tol(tolerance), _progress(progress), null), 'check');
+    const h = _cancellable(progress, (progress) => _checked(l.check(this._handle, other == null ? null : other._handle, op, _tol(tolerance), _progress(progress), null), 'check'), (h) => l.check_free(h));
     try {
       const out = [];
       const n = l.check_count(h);
@@ -10762,6 +11498,23 @@ class Solid {
           raw.other === NONE ? null : Number(raw.other), Number(raw.size)));
       }
       return out;
+    } finally {
+      l.check_free(h);
+    }
+  }
+  /**
+   * `check` as `Diagnostics`: one entry per finding, in order, its `code` the finding's kind.
+   * `no_faces`, `open`, `region_wall`, `non_manifold`, `face_kind`, `self_intersection`,
+   * `self_overlap` and `unmeshable` are errors, the rest warnings; `faces` and `edges` are the
+   * faces and edges the finding names (a pair's finding: the first solid's, the second's in the
+   * message). Same arguments, progress options and refusals as `check`.
+   */
+  checkDiagnostics(other = null, operation = null, tolerance = 0.05, progress = null) {
+    const l = _lib();
+    const op = operation == null ? null : String(operation);
+    const h = _cancellable(progress, (progress) => _checked(l.check(this._handle, other == null ? null : other._handle, op, _tol(tolerance), _progress(progress), null), 'check'), (h) => l.check_free(h));
+    try {
+      return _diagnosticsOf(l, l.check_diagnostics(h), 'check_diagnostics');
     } finally {
       l.check_free(h);
     }
@@ -10793,7 +11546,7 @@ class Solid {
    */
   hits(profile, frame, tolerance = 0.05, progress = null) {
     const l = _lib();
-    const h = _checked(l.solid_profile_hits(this._handle, profile._handle, _frame(frame), _tol(tolerance), _progress(progress), null), 'solid_profile_hits');
+    const h = _cancellable(progress, (progress) => _checked(l.solid_profile_hits(this._handle, profile._handle, _frame(frame), _tol(tolerance), _progress(progress), null), 'solid_profile_hits'), (h) => l.hits_free(h));
     try {
       const hits = [];
       const n = l.hit_count(h);
@@ -10970,9 +11723,9 @@ class Solid {
    * something only where `closed`; where `accuracyMet` is false the refinement stopped early and
    * the figures are honest but less certain, which the errors say.
    */
-  mass(accuracy = 0) {
+  mass(accuracy = 0, options = null) {
     const out = {};
-    if (!_lib().mass_properties(this._handle, accuracy, out)) _fail('mass_properties');
+    _cancellable(options, () => { if (!_lib().mass_properties(this._handle, accuracy, out)) _fail('mass_properties'); });
     return _mass(out);
   }
   /**
@@ -10990,7 +11743,9 @@ class Solid {
    * The box of least volume found holding this body, in any orientation (OCCT's optimal
    * `Bnd_OBB`, Rhino's `Box`), as `orientedBox`'s `{ centre, axes, half }`: axes largest extent
    * first, right-handed; volume `8 * hx * hy * hz`. Searched on the convex hull of a sample meshed
-   * at a share `accuracy` of the diagonal (0 or less: 1e-4), and grown by that much -- exact when
+   * at a share `accuracy` of the diagonal (0 or less: 1e-4), the extents along the axes found then taken
+   * exact, grown by a billionth of the diagonal (the sample's, grown by `accuracy`, where a
+   * curved face's trims cannot be drawn) -- exact when
    * the minimal box has a face flush with a face of the hull, else a local optimum; never larger
    * than the box on the hull's principal axes. Open bodies too. Throws `BuildError`
    * (`minimal_box: ...`) for an `accuracy` that is NaN, infinite or 1 or more.
@@ -11100,7 +11855,7 @@ class Solid {
    */
   closest(other, tolerance = 0.05, progress = null) {
     const out = {};
-    if (!_lib().closest(this._handle, other._handle, _tol(tolerance), _progress(progress), null, out)) _fail('closest');
+    _cancellable(progress, (progress) => { if (!_lib().closest(this._handle, other._handle, _tol(tolerance), _progress(progress), null, out)) _fail('closest'); });
     return _closestOf(out);
   }
   /**
@@ -11148,6 +11903,20 @@ class Solid {
   faceSurface(face) {
     const what = 'solid_face_surface';
     return NurbsSurface._of(_lib().solid_face_surface(this._handle, _curveU32(face, `${what}: face`)), what);
+  }
+  /**
+   * The net `moveFacePoles` moves on face `face` with the same grid, as a `NurbsSurface`: the face
+   * read as its exact NURBS (a plane, cylinder, cone, sphere, torus or swept face converted
+   * exactly, a NURBS face as it is) over its own edges' parameter box with no margin, its degree
+   * raised to at least `degreeU`, `degreeV` and its knot spans split to at least `spansU`,
+   * `spansV` (0 leaves one as it is) -- the same surface, a finer net. Pole `(i, j)` is control
+   * point `i * countV + j`. Throws for a face out of range, a surface with no exact NURBS form, a
+   * degree above 9 or more than 256 spans.
+   */
+  facePoles(face, degreeU = 0, degreeV = 0, spansU = 0, spansV = 0) {
+    const what = 'solid_face_poles';
+    const grid = [[degreeU, 'degree_u'], [degreeV, 'degree_v'], [spansU, 'spans_u'], [spansV, 'spans_v']].map(([g, name]) => _curveU32(g, `${what}: ${name}`));
+    return NurbsSurface._of(_lib().solid_face_poles(this._handle, _curveU32(face, `${what}: face`), ...grid), what);
   }
   /**
    * The nearest point to `p` of face `face` alone, inside its trims or on its boundary, as a
@@ -11209,9 +11978,12 @@ class Solid {
   }
   // -- out
   /** `{ positions, normals, indices }` as fresh typed arrays at `tolerance`. */
-  mesh(tolerance = 0.05) {
-    const m = _lib().mesh(this._handle, _tol(tolerance));
-    if (m.positions == null) _fail('mesh');
+  mesh(tolerance = 0.05, options = null) {
+    const m = _cancellable(options, () => {
+      const r = _lib().mesh(this._handle, _tol(tolerance));
+      if (r.positions == null) _fail('mesh');
+      return r;
+    });
     const n = m.vertex_count;
     return {
       positions: _floats(m.positions, n * 3) ?? new Float32Array(0),
@@ -11294,7 +12066,7 @@ class Solid {
     // null, never an empty array: the wasm export reads `null` as the identity and
     // refuses a zero-length frame as twelve numbers it did not get.
     const frame = placement == null ? null : _frame(placement);
-    return new FemMesh(_lib().fem_mesh(this._handle, frame, _femOptions(tolerance, maxSize), _progress(progress), null));
+    return _cancellable(progress, (progress) => new FemMesh(_lib().fem_mesh(this._handle, frame, _femOptions(tolerance, maxSize), _progress(progress), null)));
   }
   /** A colour per polyline of `edgePolylines(tolerance)`, as drawn: [r, g, b], or null for a polyline
    *  on no coloured edge; an empty array where the solid has no edge paint at all. Copied out, but
@@ -12234,7 +13006,7 @@ class Solid {
     if (radiusEnd != null && radiusEnd !== radius) {
       return new Solid(_lib().fillet_varying(this._handle, which, which.length, radius, Number(radiusEnd), _tol(tolerance)));
     }
-    return new Solid(_lib().fillet(this._handle, which, which.length, radius, _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().fillet(this._handle, which, which.length, radius, _tol(tolerance), _progress(progress), null)));
   }
   /**
    * A chain of spline edges rounded with the radius following a law along it: `law` is the radius
@@ -12278,6 +13050,66 @@ class Solid {
     const code = _featureChoice(_FILLET_SHAPES, shape, 'fillet_shaped', 'shape');
     const which = _indices(this._ids(edges, 'edges', 'fillet_shaped'), 'fillet_shaped', 'edges', true);
     return new Solid(_lib().fillet_shaped(this._handle, which, which.length, radius, code, rho, _tol(tolerance)));
+  }
+  /**
+   * `fillet` with every corner set back (SOLIDWORKS's setback fillet, NX's corner setback): where
+   * three or more picked edges meet at a corner each fillet stops `setback` short of the vertex,
+   * ending square across itself, and one N-sided patch fills the corner, tangent to fillets and
+   * faces. Edges of any kind, rounded by the rolling ball at `radius`; `setback` must reach past
+   * where the fillets' rails cross (`radius` on a box's corner) and leave each edge long enough.
+   * `edges`: `Edge` objects or their indices.
+   */
+  filletSetback(edges, radius, setback, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'fillet_setback'), 'fillet_setback', 'edges', true);
+    return new Solid(_lib().fillet_setback(this._handle, which, which.length, radius, setback, _tol(tolerance)));
+  }
+  /**
+   * `fillet` over part of each picked edge (NX's stop-short fillet, SOLIDWORKS's partial edge
+   * fillet): the ball of `radius` rolled from `startOffset` past the start of the edge's curve to
+   * `endOffset` short of its end, both along the edge. A positive offset stops the fillet short of
+   * that vertex against a flat cap, the edge running on sharp to the vertex; zero runs it to the
+   * vertex as `fillet` does. Open edges of any kind, each rounded on its own. `edges`: `Edge`
+   * objects or their indices.
+   */
+  filletPartial(edges, radius, startOffset, endOffset, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'fillet_partial'), 'fillet_partial', 'edges', true);
+    return new Solid(_lib().fillet_partial(this._handle, which, which.length, radius, startOffset, endOffset, _tol(tolerance)));
+  }
+  /**
+   * `filletPartial` with run-out ends (FeatureScript's and Fusion's partial fillet tapering to the
+   * edge): where an offset is positive the fillet does not end square but runs out over the
+   * `runOut` of the edge before the stop, its width falling smoothly from the ball's at `radius` to
+   * nothing where both its rails meet the edge, which runs on sharp to the vertex. `runOut` must be
+   * positive, one offset at least positive, and some of the edge must stay at full width.
+   */
+  filletRunOut(edges, radius, startOffset, endOffset, runOut, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'fillet_run_out'), 'fillet_run_out', 'edges', true);
+    return new Solid(_lib().fillet_run_out(this._handle, which, which.length, radius, startOffset, endOffset, runOut, _tol(tolerance)));
+  }
+  /**
+   * `fillet` with an elliptical section sized by two set-backs (ACIS's elliptical blend): each
+   * picked edge cut back `distance` along `face` (which every picked edge must border) and
+   * `distanceOther` along its other face, the band the ellipse tangent to both faces there --
+   * across perpendicular planes the quarter ellipse with those semi-axes. Edges of any kind, each
+   * on the general path; picked edges meeting at a corner are refused. `edges`: `Edge` objects or
+   * their indices.
+   */
+  filletElliptical(edges, face, distance, distanceOther, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'fillet_elliptical'), 'fillet_elliptical', 'edges', true);
+    face = this._one(face, 'faces', 'fillet_elliptical');
+    return new Solid(_lib().fillet_elliptical(this._handle, which, which.length, face, distance, distanceOther, _tol(tolerance)));
+  }
+  /**
+   * `filletLaw` with the radius an expression of `s`, the share of the chain's arc length from its
+   * start: `'=2 + 2 * s'`, `'1.5 + 0.5 * cos(2 * pi * s)'` in the document's expression language
+   * (angles radians, lengths in millimetres). The radius must be positive at every share; round a
+   * closed chain (a rim) the law must come back to itself, value and slope, or it is refused
+   * naming both. `edges`: `Edge` objects or their indices.
+   */
+  filletLawExpr(edges, expression, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'fillet_law_expr'), 'fillet_law_expr', 'edges', true);
+    if (typeof expression !== 'string') throw new TypeError(`fillet_law_expr: the expression is a string, not ${expression === null ? 'null' : typeof expression}`);
+    return new Solid(_lib().fillet_law_expr(this._handle, which, which.length, expression, _tol(tolerance)));
   }
   /**
    * `fillet` with two set-backs: each straight edge cut back `distance` along `face` (an index,
@@ -12347,6 +13179,76 @@ class Solid {
       Number(angle), _tol(tolerance)));
   }
   /**
+   * `chamfer` with the distance running linearly in arc length along each picked edge
+   * (SOLIDWORKS's and ACIS's variable chamfer), from `distanceStart` where the edge's curve starts
+   * to `distanceEnd` where it ends, the same on both faces. Open edges of any kind, each cut on its
+   * own; each ends against the faces at its ends. Equal distances are `chamfer`. `edges`: `Edge`
+   * objects or their indices. Throws `BuildError` (`chamfer: ...`) for a distance not positive,
+   * picked edges meeting at a corner, or a closed edge.
+   */
+  chamferVarying(edges, distanceStart, distanceEnd, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'chamfer_varying'), 'chamfer_varying', 'edges', true);
+    return new Solid(_lib().chamfer_varying(this._handle, which, which.length, Number(distanceStart), Number(distanceEnd), _tol(tolerance)));
+  }
+  /**
+   * `chamfer` with the distance following a law along one run of edges: `law` is the distance at
+   * stations along the run, each `[share, distance]` -- the share of the run's arc length from the
+   * start of the first edge's curve, 0 to 1 -- run through smoothly by a monotone cubic, never
+   * swinging past its stations, and held flat before the first station and after the last; the
+   * same on both faces. The edges (`Edge` objects or indices) must lie between one pair of faces
+   * and run end to end, of any kind. One station is the chamfer at that distance. Throws
+   * `BuildError` (`chamfer: ...`) for no station, a share outside 0 to 1, two stations at one
+   * share, a distance not positive, edges between different faces, or a closed run.
+   */
+  chamferLaw(edges, law, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'chamfer_law'), 'chamfer_law', 'edges', true);
+    const stations = Array.from(law, (st) => {
+      const [f, d] = Array.from(st, Number);
+      return [f, d];
+    });
+    const shares = Float64Array.from(stations, (st) => st[0]);
+    const distances = Float64Array.from(stations, (st) => st[1]);
+    return new Solid(_lib().chamfer_law(this._handle, which, which.length, shares, distances, stations.length, _tol(tolerance)));
+  }
+  /**
+   * `chamfer` measured by offsetting the faces (SOLIDWORKS's offset-face chamfer): both faces of
+   * each picked edge offset by `offset` into the material meet on a line, and the bevel runs
+   * between that line's feet on the faces -- `offset * cot(theta / 2)` from the edge across faces
+   * opening at `theta` (`offset` on a box, more on a sharp edge, less on an obtuse one). `edges`:
+   * `Edge` objects or their indices. Throws `BuildError` (`chamfer: ...`) for an offset not
+   * positive, faces meeting tangent, or the chamfer's own refusals.
+   */
+  chamferOffset(edges, offset, tolerance = 1e-6) {
+    const which = _indices(this._ids(edges, 'edges', 'chamfer_offset'), 'chamfer_offset', 'edges', true);
+    return new Solid(_lib().chamfer_offset(this._handle, which, which.length, Number(offset), _tol(tolerance)));
+  }
+  /**
+   * This solid with the corner at vertex `vertex` (an index into `vertexCount`'s list) cut off
+   * flat (SOLIDWORKS's vertex chamfer): the plane through the points `distances` along the
+   * vertex's three edges from it -- one distance (a number, or a list of one) for all three, or
+   * three, one per edge in the order of the edge list `fillet` takes. Exact: a box corner loses the
+   * tetrahedron `d1 * d2 * d3 / 6`. Throws `BuildError` (`chamfer: ...`) for a vertex where other
+   * than three edges meet, a distance reaching past its edge, a concave corner, or a plane cutting
+   * past the corner's faces.
+   */
+  chamferVertex(vertex, distances, tolerance = 1e-6) {
+    const d = typeof distances === 'number' ? Float64Array.of(distances) : Float64Array.from(distances, Number);
+    return new Solid(_lib().chamfer_vertex(this._handle, _rtreeU32(vertex, 'chamfer', 'vertex'), d, d.length, _tol(tolerance)));
+  }
+  /**
+   * A bevel between faces `faceA` and `faceB` (SOLIDWORKS's face-face chamfer), `distanceA` back
+   * across `faceA` and `distanceB` across `faceB` from where they meet. Faces sharing edges: those
+   * edges chamfered with the two distances. Two planes apart: the plane through the lines the
+   * distances back from where the planes meet cuts away what lies between it and that line (a
+   * convex pair) or fills it (a concave pair). Exact. Throws `BuildError` (`chamfer: ...`) for a
+   * distance not positive, one face twice, curved faces apart, parallel faces, a face lying across
+   * the line the planes meet on, or a set-back falling short of its face or past its far side.
+   */
+  chamferFaces(faceA, faceB, distanceA, distanceB, tolerance = 1e-6) {
+    return new Solid(_lib().chamfer_faces(this._handle, _rtreeU32(faceA, 'chamfer', 'face'), _rtreeU32(faceB, 'chamfer', 'face'),
+      Number(distanceA), Number(distanceB), _tol(tolerance)));
+  }
+  /**
    * This body with faces `faces` (indices) turned the other side out -- every face when `faces`
    * is null or empty: a sheet's normal flipped, some faces of it, or a solid turned inside out
    * (which then measures as inverted). Each face's loops turn with it. Throws `BuildError`
@@ -12391,7 +13293,7 @@ class Solid {
     face = this._ids(face, 'faces', 'push_pull');
     if (typeof face === 'number') {
       if (Number.isInteger(face) && face >= 0 && face <= 0xffffffff) {
-        return new Solid(_lib().push_pull(this._handle, face, distance, _tol(tolerance), _progress(progress), null));
+        return _cancellable(progress, (progress) => new Solid(_lib().push_pull(this._handle, face, distance, _tol(tolerance), _progress(progress), null)));
       }
       throw new TypeError(`pushPull: face must be a face index or a list of indices, not ${face}`);
     }
@@ -12400,7 +13302,7 @@ class Solid {
       throw new TypeError(`pushPull: face must be a face index or a list of indices, not ${described}`);
     }
     const which = _indices(face, 'pushPull', 'face');
-    return new Solid(_lib().push_pull_faces(this._handle, which, which.length, distance, _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().push_pull_faces(this._handle, which, which.length, distance, _tol(tolerance), _progress(progress), null)));
   }
   /**
    * Faces `faces` (an index or a list of them) drafted to `angle` (radians) against the pull
@@ -12418,7 +13320,7 @@ class Solid {
    */
   draft(faces, plane, angle, tolerance = null, progress = null) {
     const which = _indices(typeof faces === 'number' ? [faces] : this._ids(faces, 'faces', 'draft'), 'draft', 'face');
-    return new Solid(_lib().draft(this._handle, which, which.length, _frame(plane), angle, _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().draft(this._handle, which, which.length, _frame(plane), angle, _tol(tolerance), _progress(progress), null)));
   }
   /**
    * Faces `faces` drafted both ways from the neutral plane `plane` -- a parting line: above it
@@ -12430,8 +13332,8 @@ class Solid {
    */
   draftTwoSided(faces, plane, above, below, tolerance = null, progress = null) {
     const which = _indices(typeof faces === 'number' ? [faces] : this._ids(faces, 'faces', 'draft_two_sided'), 'draft', 'face');
-    return new Solid(_lib().draft_two_sided(this._handle, which, which.length, _frame(plane), above, below, _tol(tolerance),
-      _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().draft_two_sided(this._handle, which, which.length, _frame(plane), above, below,
+      _tol(tolerance), _progress(progress), null)));
   }
   /**
    * The whole body drafted about a planar parting line (Onshape's `opBodyDraft`): the parting
@@ -12796,12 +13698,12 @@ class Solid {
    * connected part is a body of its own.
    */
   split(tool, tolerance = 0.05, progress = null) {
-    const all = new Solid(_lib().split(this._handle, tool._handle, _tol(tolerance), _progress(progress), null));
+    const all = _cancellable(progress, (progress) => new Solid(_lib().split(this._handle, tool._handle, _tol(tolerance), _progress(progress), null)));
     try { return all.lumps(); } finally { all.close(); }
   }
   /** This solid split by the plane through `plane`'s origin, square to its z: the bodies in front of it first, then those behind. */
   splitByPlane(plane, tolerance = 0.05, progress = null) {
-    const all = new Solid(_lib().split_by_plane(this._handle, _frame(plane), _tol(tolerance), _progress(progress), null));
+    const all = _cancellable(progress, (progress) => new Solid(_lib().split_by_plane(this._handle, _frame(plane), _tol(tolerance), _progress(progress), null)));
     try { return all.lumps(); } finally { all.close(); }
   }
   /**
@@ -12877,7 +13779,7 @@ class Solid {
    * Where the plane lies along z does not matter.
    */
   splitByProfile(profile, frame, tolerance = 0.05, progress = null) {
-    const all = new Solid(_lib().split_by_profile(this._handle, profile._handle, _frame(frame), _tol(tolerance), _progress(progress), null));
+    const all = _cancellable(progress, (progress) => new Solid(_lib().split_by_profile(this._handle, profile._handle, _frame(frame), _tol(tolerance), _progress(progress), null)));
     try { return all.lumps(); } finally { all.close(); }
   }
   /** This solid's connected bodies, each a solid of its own -- faces sharing an edge are one body -- in the order of their first faces. */
@@ -12904,6 +13806,17 @@ class Solid {
   /** The round `face` belongs to taken off, the faces beside it sharp again -- the delete of a fillet face. */
   unfillet(face) { return new Solid(_lib().unfillet(this._handle, face)); }
   /**
+   * Two rounds made again in the other order (NX's reorder blends): `first` a face of the round
+   * made first, `second` one of the round made after it. Both are taken back as `unfillet` takes
+   * a round back and their edges rounded again at their own radii, `second`'s first. Throws
+   * `BuildError` (`reorder_blends: ...`) for the same round twice, a face that is not a round
+   * `unfillet` takes back, or two rounds crossing at a corner.
+   */
+  reorderBlends(first, second, tolerance = null) {
+    return new Solid(_lib().reorder_blends(this._handle, _curveU32(first, 'reorder_blends: first'),
+      _curveU32(second, 'reorder_blends: second'), _tol(tolerance)));
+  }
+  /**
    * The chamfer `face` belongs to -- its bevels, flat or round a rim, and the corner triangles
    * joined to that face -- cut again at `distance`, as a press-pull on a chamfer face.
    */
@@ -12912,7 +13825,7 @@ class Solid {
   unchamfer(face) { return new Solid(_lib().unchamfer(this._handle, face)); }
   shell(thickness, open = [], tolerance = 1e-6, progress = null) {
     const which = _indices(this._ids(open, 'faces', 'shell'), 'shell', 'open');
-    return new Solid(_lib().shell(this._handle, thickness, which, which.length, _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().shell(this._handle, thickness, which, which.length, _tol(tolerance), _progress(progress), null)));
   }
   /**
    * `shell` with walls of more than one thickness: face `faces[i]` gets wall `thicknesses[i]`,
@@ -12927,7 +13840,7 @@ class Solid {
     }
     const walls = Float64Array.from(thicknesses, Number);
     if (walls.length !== walled.length) throw new BuildError(`shell_varied: ${walled.length} faces but ${walls.length} thicknesses`);
-    return new Solid(_lib().shell_varied(this._handle, thickness, which, which.length, walled, walls, walled.length, _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().shell_varied(this._handle, thickness, which, which.length, walled, walls, walled.length, _tol(tolerance), _progress(progress), null)));
   }
   /**
    * This sheet made a solid `thickness` thick: its faces, their twins moved
@@ -12935,16 +13848,32 @@ class Solid {
    * every open edge. A closed sheet thickens to a hollow.
    */
   thicken(thickness, tolerance = 1e-6, progress = null) {
-    return new Solid(_lib().thicken(this._handle, thickness, _tol(tolerance), _progress(progress), null));
+    return _cancellable(progress, (progress) => new Solid(_lib().thicken(this._handle, thickness, _tol(tolerance), _progress(progress), null)));
   }
-  /** Run `message` on the worker with this solid (and `others`) locked as `name`. */
+  /**
+   * Run `message` on the worker with this solid (and `others`) locked as `name`. `progress` is
+   * the callback or `{ progress, signal, cancel, timeout }`: with a signal, a token made here is
+   * armed on the worker around its call and triggered from this thread on abort, while the
+   * worker is still in the call; the promise rejects with the `AbortError` once it has returned.
+   */
   async _async(name, message, others = [], progress = null) {
+    const o = _callOptions(progress);
+    const callback = o ? o.progress ?? null : progress;
     const all = [this, ...others];
     for (const s of all) { if (!s._pointer) throw new BuildError('solid: closed'); if (s._busy) throw new BuildError(`busy: ${s._busy} in progress`); }
+    _throwIfAborted(o);
+    const cancelling = _wantsCancel(o) ? _tokenFor(o) : null;
     for (const s of all) s._busy = name;
     try {
-      return await _run({ ...message, a: _addressOf(this._pointer), withProgress: progress != null }, [], progress);
-    } finally { for (const s of all) s._busy = null; }
+      const cancel = cancelling ? { cancel: _addressOf(cancelling.token._handle) } : {};
+      return await _run({ ...message, ...cancel, a: _addressOf(this._pointer), withProgress: callback != null }, [], callback);
+    } catch (e) {
+      if (cancelling && e && e._cancelled) throw _abortError(o.signal, e.message, e);
+      throw e;
+    } finally {
+      for (const s of all) s._busy = null;
+      if (cancelling) cancelling.release();
+    }
   }
   /** A newly built `Solid` from a worker reply's raw BigInt address; koffi accepts it as-is. */
   static _wrap(r) { return new Solid(r.address); }
@@ -13119,16 +14048,20 @@ class Solid {
    * `transform` does, which is where its mesh draws; a node at the identity
    * stays shared, a moved one is a moved copy. In the file's own units and
    * axes. The reader's library must come from the same release as this one's.
+   * It is named the node's name and coloured its colour where the file gives them
+   * (`name`, `colour`; a face's own colour still wins), so an assembly built from
+   * such solids writes each product under the file's name rather than "part".
    */
   static fromNode(scene, node, placed = true) {
     const cad = _reader('fromNode');
     if (!(node instanceof cad.Node)) node = new cad.Node(scene, Number(node));
     const label = `from_node: node ${node.index} (${_label(node)})`;
     const views = scene.pmiViews();
-    const solid = _fromBrep(node, label, scene.pmi(), views, node.transform, views.length ? _firstBody(scene) : null);
-    if (!solid) {
+    const brepSolid = _fromBrep(node, label, scene.pmi(), views, node.transform, views.length ? _firstBody(scene) : null);
+    if (!brepSolid) {
       throw new BuildError(`${label} has no brep: only a B-rep body has one (STEP, ACIS, Rhino, OCCT .brep, IGES, IFC, OpenSCAD), not a mesh, a curve or a CSG body`);
     }
+    const solid = _withNodeLook(brepSolid, node);
     if (!placed) return solid;
     const m = node.transform;
     if (scene.convention !== cad.Convention.NATIVE && !_isIdentity(m)) {
@@ -13139,10 +14072,12 @@ class Solid {
   }
   /**
    * The body a CAD file holds, as a solid: a STEP (AP203/214/242), ACIS `.sat`,
-   * Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD file, read where it draws, in the
+   * Parasolid `.x_t`/`.x_b`, Rhino `.3dm`, OCCT `.brep`, IGES, IFC or OpenSCAD file, read where it draws, in the
    * file's own units and axes. A file drawing several bodies opens as their
    * `Solid.compound` (each body one of its `lumps()`); `body` (0-based, in drawing
-   * order) picks one, `openAll` gives them apart. Fillet and chamfer want line and
+   * order) picks one, `openAll` gives them apart. Each body is named and coloured as its node
+   * is where the file gives them (`name`, `colour`), as `fromNode` gives it; the file's per-face
+   * colours are not carried. Fillet and chamfer want line and
    * circle edges; booleans take any surface, but the new edges they trace on a
    * free-form (NURBS) face are not always writable back to STEP; and every verb
    * meshes its operands first, so its cost grows with the body's face count.
@@ -13187,7 +14122,7 @@ class Solid {
         const node = placement.geometry;
         const what = `open: ${_label(node)}`;
         const solid = _fromBrep(node, what, pmi, views, placement.transform, first);
-        if (solid) solids.push(solid._placed(placement.transform, what));
+        if (solid) solids.push(_withNodeLook(solid, node)._placed(placement.transform, what));
       }
     } catch (e) {
       for (const s of solids) s.close();
@@ -13280,6 +14215,12 @@ class Tool {
   /** A drill, plunging at `feed`. A job takes it for automatic holes, or its own `drill`. */
   static drill(number, diameter, fluteLength, feed, rpm) {
     return new Tool(_lib().tool_drill(number, diameter, fluteLength, feed, rpm));
+  }
+  /** A V-bit (a chamfer mill), its tip a cone of full included `angle` radians, in (0, pi)
+   * -- pi/2 for a 90-degree V. A job takes it for `chamfer` only. Throws for an angle
+   * outside (0, pi) or what `flat` refuses. */
+  static vbit(number, diameter, angle, fluteLength, feed, plunge, rpm, rampAngle = Tool.DEFAULT_RAMP_ANGLE) {
+    return Tool._ramped(_lib().tool_vbit(number, diameter, angle, fluteLength, feed, plunge, rpm), rampAngle, 'tool_vbit');
   }
   /** The Grbl tool number, 1 to 255 (the `T` word). */
   get number() {
@@ -13443,6 +14384,147 @@ function _report(handle, what) {
   }
 }
 
+// The ten figures of an `OperationTime`, in the C ABI's order, and the camelCase property
+// each also reads as.
+const _TIME_FIGURES = Object.freeze({
+  diameter: 'diameter', rpm: 'rpm', feed: 'feed', plunge: 'plunge', cutting_length: 'cuttingLength',
+  rapid_length: 'rapidLength', cutting_seconds: 'cuttingSeconds', rapid_seconds: 'rapidSeconds',
+  change_seconds: 'changeSeconds', seconds: 'seconds',
+});
+
+/** One operation's figures in a `MachiningTime`, for a setup sheet: `kind`, `tool` (its Grbl
+ * T number) and `figures` -- a plain object in a fixed order: `diameter` (mm), `rpm`, `feed`
+ * and `plunge` (mm/min, capped at the machine's), `cutting_length` and `rapid_length` (mm),
+ * `cutting_seconds`, `rapid_seconds`, `change_seconds` (tool change and spindle dwell) and
+ * `seconds` (all of them). Each figure also reads as a camelCase property (`op.rpm`,
+ * `op.cuttingLength`). Read-only. */
+class OperationTime {
+  constructor(kind, tool, figures) {
+    this.kind = kind; this.tool = tool; this.figures = Object.freeze(figures);
+    for (const [name, value] of Object.entries(figures)) {
+      const prop = _TIME_FIGURES[name];
+      if (prop !== undefined) this[prop] = value;
+    }
+    Object.freeze(this);
+  }
+}
+
+/** A job's estimated machining time, read by `job.machiningTime()`: `operations` (an
+ * `OperationTime` per operation, in job order), `total` seconds, how many `toolChanges` it
+ * counts, and `sheet` -- the kernel's setup sheet, one line per operation then the total,
+ * which `toString()` also gives. Read-only. */
+class MachiningTime {
+  constructor(operations, total, toolChanges, sheet) {
+    this.operations = Object.freeze(operations); this.total = total; this.toolChanges = toolChanges; this.sheet = sheet;
+    Object.freeze(this);
+  }
+  toString() { return this.sheet; }
+}
+
+/** The estimate the library handed back (null: throw), read eagerly into a `MachiningTime`
+ * and freed: no handle from this call outlives it (mirrors Python's `_machining_time`). */
+function _machiningTime(handle, what) {
+  const l = _lib();
+  _checked(handle, what);
+  try {
+    const n = l.machining_time_count(handle);
+    if (n === NONE) _fail('machining_time_count');
+    const ops = [];
+    for (let i = 0; i < n; i++) {
+      const kind = l.machining_time_kind(handle, i);
+      const tool = l.machining_time_tool(handle, i);
+      const count = l.machining_time_figure_count(handle, i);
+      if (!kind || tool === NONE || count === NONE) _fail('machining_time');
+      const figures = {};
+      for (let k = 0; k < count; k++) {
+        const name = l.machining_time_figure_name(handle, i, k);
+        if (!name) _fail('machining_time_figure_name');
+        figures[name] = l.machining_time_figure_value(handle, i, k);
+      }
+      ops.push(new OperationTime(kind, tool, figures));
+    }
+    const total = l.machining_time_total(handle);
+    const changes = l.machining_time_tool_changes(handle);
+    const sheet = l.machining_time_sheet(handle);
+    if (Number.isNaN(total) || changes === NONE || !sheet) _fail('machining_time');
+    return new MachiningTime(ops, total, changes, sheet);
+  } finally {
+    l.machining_time_free(handle);
+  }
+}
+
+/** An optional machine limit as the C ABI spells "none": NaN for `null`/`undefined`. */
+function _limit(x) { return x === null || x === undefined ? NaN : Number(x); }
+
+/** A material name for the C call: a NUL would truncate it silently, so it is refused here. */
+function _material(s) { _rejectNul(s); return String(s); }
+
+const _cuttingTableFinalizer = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry((h) => { try { _lib().cutting_table_free(h); } catch (_) { /* exiting */ } }) : null;
+
+/**
+ * Cutting data keyed by stock material and tool material (`"hss"` or `"carbide"`): a surface
+ * speed `Vc` in m/min and a chip load per tooth `fz` in mm. A tool of diameter `D` with `z`
+ * flutes spins at `rpm = Vc * 1000 / (pi * D)` and feeds at `rpm * fz * z`, the speed capped
+ * at `maxRpm` first and the feed, from the capped speed, at `maxFeed`.
+ *
+ * `new CuttingTable()` holds the built-in starting values for `"aluminium"`, `"mild_steel"`,
+ * `"stainless"`, `"brass"`, `"plastic"` and `"wood"`, each for both tool materials --
+ * starting values for a tool of about 6 mm, to tune on the machine, not handbook data;
+ * `new CuttingTable(false)` is empty. `set` adds a row or replaces one, a starter row
+ * included. Mutable; `close()` frees this handle.
+ */
+class CuttingTable {
+  constructor(starter = true) {
+    this._handle = _checked(_lib().cutting_table_new(Boolean(starter)), 'cutting_table_new');
+    if (_cuttingTableFinalizer) _cuttingTableFinalizer.register(this, this._handle, this);
+  }
+  get _live() {
+    if (!this._handle) throw new BuildError('cutting table: closed');
+    return this._handle;
+  }
+  get closed() { return this._handle === null; }
+  close() {
+    if (this._handle === null) return;
+    const h = this._handle; this._handle = null;
+    if (_cuttingTableFinalizer) _cuttingTableFinalizer.unregister(this);
+    _lib().cutting_table_free(h);
+  }
+  [DISPOSE]() { this.close(); }
+  /** Set the row for `material` and `toolMaterial`: `surfaceSpeed` in m/min, `chipLoad` per
+   * tooth in mm. Throws `BuildError` for an empty material, an unknown tool material, or a
+   * speed or chip load not positive and finite; the table is then unchanged. */
+  set(material, toolMaterial, surfaceSpeed, chipLoad) {
+    if (!_lib().cutting_table_set(this._live, _material(material), _material(toolMaterial), surfaceSpeed, chipLoad)) {
+      _fail('cutting_table_set');
+    }
+  }
+  /** The spindle speed, in rev/min, for a tool of `diameter` mm, capped at `maxRpm` (`null`:
+   * no cap). Throws `BuildError` for no row for the pair, an unknown tool material, or a
+   * diameter not positive. */
+  rpm(material, toolMaterial, diameter, maxRpm = null) {
+    const v = _lib().cutting_table_rpm(this._live, _material(material), _material(toolMaterial), diameter, _limit(maxRpm));
+    if (Number.isNaN(v)) _fail('cutting_table_rpm');
+    return v;
+  }
+  /** The feed, in mm/min, for a tool of `diameter` mm with `flutes` teeth: the capped speed
+   * times the chip load times `flutes`, capped at `maxFeed` (`null`: no cap). Throws
+   * `BuildError` for what `rpm` refuses, or no flutes. */
+  feed(material, toolMaterial, diameter, flutes, maxRpm = null, maxFeed = null) {
+    const v = _lib().cutting_table_feed(this._live, _material(material), _material(toolMaterial), diameter, flutes,
+      _limit(maxRpm), _limit(maxFeed));
+    if (Number.isNaN(v)) _fail('cutting_table_feed');
+    return v;
+  }
+  /** A new `Tool`: `tool` with its spindle speed and feed from the table for its own
+   * diameter, and its plunge half the feed (a drill's is its feed). Throws `BuildError` for
+   * what `feed` refuses. */
+  tool(tool, material, toolMaterial, flutes, maxRpm = null, maxFeed = null) {
+    return new Tool(_checked(_lib().cutting_table_tool(this._live, tool._handle, _material(material), _material(toolMaterial),
+      flutes, _limit(maxRpm), _limit(maxFeed)), 'cutting_table_tool'));
+  }
+}
+
 const _jobFinalizer = typeof FinalizationRegistry === 'function'
   ? new FinalizationRegistry((h) => { try { _lib().job_free(h); } catch (_) { /* exiting */ } }) : null;
 
@@ -13530,6 +14612,24 @@ class Job {
     if (code === undefined) throw new BuildError("side must be 'outside', 'inside' or 'on'");
     if (!_lib().job_contour(this._live, tool._handle, profile._handle, top, bottom, code, stepdown, Boolean(climb), Boolean(open))) {
       _fail('job_contour');
+    }
+    this._keep(tool);
+  }
+  /**
+   * Bevel `profile`'s top edge at `top` with the V-bit `tool`: a 2D chamfer `width` wide
+   * across the top face, the tip `tipOffset` below the bevel so the V's point never forms
+   * it. With the V's half angle `a` the tip runs at `top - width / tan(a) - tipOffset` (in
+   * passes at most `stepdown` deep) and the tool's centre `tipOffset * tan(a)` beside the
+   * profile. `side` "outside" bevels a part inside the profile, "inside" the rim of a hole
+   * or pocket it bounds; `open` reads the outline as an open chain with the part on its
+   * left. Throws `BuildError` for any other `side`, or what the job refuses (a tool that is
+   * not a V-bit, a width not positive or past what the cone cuts, ...).
+   */
+  chamfer(tool, profile, top, width, tipOffset = 0.0, side = 'outside', stepdown = 1.0, climb = true, open = false) {
+    const code = side === 'outside' ? 0 : side === 'inside' ? 1 : undefined;
+    if (code === undefined) throw new BuildError("side must be 'outside' or 'inside'");
+    if (!_lib().job_chamfer(this._live, tool._handle, profile._handle, top, width, tipOffset, code, stepdown, Boolean(climb), Boolean(open))) {
+      _fail('job_chamfer');
     }
     this._keep(tool);
   }
@@ -13636,6 +14736,20 @@ class Job {
   /** Every operation added to this job so far, in order -- whether added by
    * `face`/`contour`/`pocket`/`drill` or by `machine`. */
   operations() { return _operations(_lib().job_operations(this._live), 'job_operations'); }
+  /**
+   * How long the job takes, per operation and in all, on a machine rapiding at `rapidRate`
+   * mm/min whose tool changes take `toolChange` seconds (charged to every program after the
+   * first), with feeds capped at `maxFeed` mm/min, the spindle at `maxRpm` and axes
+   * accelerating at `acceleration` mm/s^2 -- each `null` for none. Feed moves run at their
+   * feed, rapids at the rapid rate, every program waits the job's `spindleDwell`; with an
+   * acceleration every move ramps from and to its junctions, passing at full speed only
+   * where moves meet tangentially at one rate. Throws `BuildError` for a rate or limit not
+   * positive, a negative tool change time, or what `gcode()` refuses.
+   */
+  machiningTime(rapidRate, maxFeed = null, maxRpm = null, toolChange = 0.0, acceleration = null) {
+    return _machiningTime(_lib().job_machining_time(this._live, rapidRate, _limit(maxFeed), _limit(maxRpm), toolChange,
+      _limit(acceleration)), 'job_machining_time');
+  }
   /** The job as Grbl 1.1 programs, one per run of consecutive operations sharing a tool
    * (T1, T2, T1 gives three), each named `<name>-T<n>` (or `<name>-<k>-T<n>` for run `k`
    * of a repeated tool); an array of length 0 for a job with no operations. Throws for an
@@ -13963,6 +15077,33 @@ class Assembly {
     return out;
   }
   /**
+   * A hole series through this assembly's parts (SOLIDWORKS' hole series as an assembly feature):
+   * the axis from `point` along `direction`, both where the parts are placed; the placed parts it
+   * enters, nearest first, drilled as `holeSeries` drills bodies (the same options; `thread` taps
+   * the end, modelled). Each part is drilled in its own coordinates, once for every placement of
+   * it the axis enters, and put back in every placement of it in the whole tree. Returns an
+   * `AssemblySeriesResult`: each part's path, role and entry in `parts()` order. Throws
+   * `BuildError` for `holeSeries`' refusals and a placement that is not rigid; the assembly is
+   * then unchanged.
+   */
+  holeSeries(point, direction, startDiameter, middleDiameter, endDiameter, options = {}) {
+    const what = 'assembly_hole_series';
+    const { head = null, headDiameter = 0, headDepth = 0, headAngle = Math.PI / 2, endDepth = null, tipAngle = 118 * Math.PI / 180,
+      tolerance = null } = options;
+    const kind = _featureChoice(_HOLE_HEADS, head, what, 'head');
+    const p = _curveVec3(point), d = _curveVec3(direction);
+    if (p === null || d === null) throw new BuildError(`${what}: the point and the direction are three numbers each, not null`);
+    const [designation, threadDepth, flags] = options.thread == null ? [null, NaN, 0] : _holeThread({ ...options, threadModelled: true });
+    const names = this.parts();
+    const n = Math.max(names.length, 1);
+    const roles = new Uint32Array(n), entries = new Float64Array(n);
+    if (!_lib().assembly_hole_series(this._live, p, d, Number(startDiameter), kind, Number(headDiameter), Number(headDepth), Number(headAngle),
+      Number(middleDiameter), Number(endDiameter), endDepth == null ? NaN : Number(endDepth), Number(tipAngle), designation, threadDepth, flags,
+      _tol(tolerance), roles, entries)) _fail(what);
+    const count = names.length;
+    return new AssemblySeriesResult(names, Array.from(roles.subarray(0, count), (r) => _SERIES_ROLES[r]), Array.from(entries.subarray(0, count)));
+  }
+  /**
    * Every solid's world placement, in `parts()` order: a `Float64Array` of 12 numbers a part
    * (origin, x axis, y axis, z axis, as every frame argument), its placement frames composed
    * from the top down.
@@ -14202,6 +15343,15 @@ function _reader(what) {
 }
 function _label(node) { return node.name || node.kind || String(node.index); }
 function _isIdentity(m) { return m.every((row, i) => row.every((v, j) => v === (i === j ? 1 : 0))); }
+/** `solid` named `node`'s name and coloured its colour (rgb), each where the file gives one -- what `Solid.fromNode` carries from the node beside its brep. Closes each solid it replaces. */
+function _withNodeLook(solid, node) {
+  const step = (make) => { try { return make(); } finally { solid.close(); } };
+  const name = node.name;
+  if (name) solid = step(() => solid.named(name));
+  const color = node.color;
+  if (color) solid = step(() => solid.coloured([color[0], color[1], color[2]]));
+  return solid;
+}
 /** The address of the scene's first node's brep: the body a file's saved views showing no item come with. */
 function _firstBody(scene) {
   for (const n of scene.nodes()) {
@@ -15443,6 +16593,49 @@ class Finding {
   }
 }
 
+/**
+ * One entry of `Diagnostics`: `level` (`'info'`, `'warning'` or `'error'`), `code` (a stable short
+ * snake_case name to match on), `message` (for people), and the `faces`, `edges` and document
+ * `nodes` it is about. Frozen.
+ */
+class Diagnostic {
+  constructor(level, code, message, faces = [], edges = [], nodes = []) {
+    this.level = String(level); this.code = String(code); this.message = String(message);
+    this.faces = Object.freeze(Array.from(faces, Number));
+    this.edges = Object.freeze(Array.from(edges, Number));
+    this.nodes = Object.freeze(Array.from(nodes, String));
+    Object.freeze(this);
+  }
+}
+
+/**
+ * Structured diagnostics -- `Solid.checkDiagnostics`, `Document.diagnostics`: `entries`, the
+ * `Diagnostic`s in their source's order (iterable, `length`, `at(i)`), and `json`, the library's
+ * own JSON text, `[{"level", "code", "message", "faces", "edges", "nodes"}]`. Frozen; holds no
+ * library handle.
+ */
+class Diagnostics {
+  constructor(json) {
+    this.json = String(json);
+    this.entries = Object.freeze(JSON.parse(this.json).map((e) => new Diagnostic(e.level, e.code, e.message, e.faces ?? [], e.edges ?? [], e.nodes ?? [])));
+    Object.freeze(this);
+  }
+  get length() { return this.entries.length; }
+  /** Entry `i` (negative counts from the end), or undefined. */
+  at(i) { return this.entries.at(i); }
+  [Symbol.iterator]() { return this.entries[Symbol.iterator](); }
+}
+
+/** A diagnostics handle read out through its JSON, then freed (null: throw the library's reason). */
+function _diagnosticsOf(l, h, what) {
+  if (h == null || h === 0) _fail(what);
+  try {
+    return new Diagnostics(_ownedText(l.diagnostics_json(h), 'diagnostics_json'));
+  } finally {
+    l.diagnostics_free(h);
+  }
+}
+
 /** `box` as six contiguous doubles (lo then hi): bit-compatible with
  *  `CadaclysmBlacksmithBox`, which is how a `Box` crosses *into* a call -- as a frame
  *  does, twelve doubles rather than a `Frame` object. */
@@ -15872,6 +17065,10 @@ class TriangleMesh {
   get vertexCount() { return _lib().triangle_mesh_vertex_count(this._handle); }
   /** How many triangles the mesh holds. */
   get triangleCount() { return _lib().triangle_mesh_triangle_count(this._handle); }
+  /** This mesh's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its positions, then its triangles, as a `BigInt`; equal for a copy, changed by any edit. */
+  checksum() { return _u64(_lib().triangle_mesh_checksum(this._handle)); }
+  /** About how many bytes this mesh holds (Rhino's `MemoryEstimate`): positions, triangles and its search tree. */
+  memoryEstimate() { return Number(_lib().triangle_mesh_memory_estimate(this._handle)); }
   /** The box of every vertex as `[min, max]`. */
   get bounds() {
     const out = new Float64Array(6);
@@ -16401,7 +17598,85 @@ class TriangleMesh {
     const corners = Array.from({ length: n }, (_, t) => [0, 1, 2].map((k) => [uvs[6 * t + 2 * k], uvs[6 * t + 2 * k + 1]]));
     return new MeshUnwrap(corners, Array.from(charts), count[0]);
   }
+  /**
+   * Texture coordinates by projection (Rhino's plane, box, cylinder and sphere texture mappings):
+   * three `[u, v]` pairs a triangle, corners in index order -- the shape `unwrapped().uvs` has and
+   * `vertexColours` samples. The frame is `origin`, its `zAxis` and its `xAxis` (made square to z;
+   * y = z × x); `size` is how far along the frame's x, y and z one texture repeat reaches.
+   * `projection`: `'planar'` (0) `(x / sx, y / sy)`; `'box'` (1) each triangle onto the face its
+   * normal points most along, read from outside, upright; `'cylindrical'` (2) about z, `u` the
+   * angle from x in turns and `v = z / sz`; `'spherical'` (3) about the origin, `u` as the
+   * cylinder's and `v` the latitude from the -z pole (0) to the +z pole (1). A triangle across the
+   * cylinder's or sphere's seam keeps its coordinates together (its low side moved up a turn).
+   */
+  projectedUvs(projection = 'planar', origin = [0, 0, 0], zAxis = [0, 0, 1], xAxis = [1, 0, 0], size = [1, 1, 1]) {
+    const what = 'triangle_mesh_project_uvs';
+    const p = typeof projection === 'string' ? _UV_PROJECTIONS.indexOf(projection) : projection;
+    if (p === -1) throw new BuildError(`${what}: projection ${JSON.stringify(projection)} is not one of ${_UV_PROJECTIONS.join(', ')}`);
+    const n = this.triangleCount;
+    const out = new Float64Array(6 * n);
+    if (!_lib().triangle_mesh_project_uvs(this._handle, _rtreeU32(p, what, 'projection'), _doubles(origin, 3, `${what}: origin`),
+      _doubles(zAxis, 3, `${what}: zAxis`), _doubles(xAxis, 3, `${what}: xAxis`), _doubles(size, 3, `${what}: size`), out)) _fail(what);
+    return Array.from({ length: n }, (_, t) => [0, 1, 2].map((k) => [out[6 * t + 2 * k], out[6 * t + 2 * k + 1]]));
+  }
+  /**
+   * A colour per vertex, `[r, g, b, a]` in 0..1, sampled from `image` (a PNG or JPEG: its bytes as
+   * a `Uint8Array`, `Buffer` or array, or its path) at `uvs` (Rhino's
+   * `Mesh.CreateVertexColorsFromBitmap`). `uvs` are `[u, v]` pairs, three a triangle (nested per
+   * triangle, as `projectedUvs` and `unwrapped().uvs` give, or flat; each vertex takes the mean of
+   * its corners' samples) or one a vertex. The image covers 0..1, texel centres at (i + 0.5) / n;
+   * `filter` `'bilinear'` or `'nearest'`; `wrap` `'repeat'` or `'clamp'`; `vOrigin` `'bottom'`
+   * (v = 0 is the image's bottom row, Rhino and OpenGL) or `'top'` (glTF). The image's values are
+   * taken as stored (no colour-space conversion).
+   */
+  vertexColours(image, uvs, filter = 'bilinear', wrap = 'repeat', vOrigin = 'bottom') {
+    const what = 'triangle_mesh_vertex_colours';
+    let data = image;
+    if (typeof data === 'string') {
+      try { data = fs.readFileSync(data); } catch (e) { throw new BuildError(`${what}: ${e.message}`); }
+    }
+    data = data instanceof Uint8Array ? data : Uint8Array.from(data);
+    const flat = [];
+    for (const item of uvs) {
+      if (Array.isArray(item[0]) || ArrayBuffer.isView(item[0])) for (const pair of item) flat.push(Number(pair[0]), Number(pair[1]));
+      else flat.push(Number(item[0]), Number(item[1]));
+    }
+    const options = [['filter', ['bilinear', 'nearest'], filter], ['wrap', ['repeat', 'clamp'], wrap], ['vOrigin', ['bottom', 'top'], vOrigin]];
+    const codes = options.map(([name, table, value]) => {
+      const i = table.indexOf(value);
+      if (i === -1) throw new BuildError(`${what}: ${name} ${JSON.stringify(value)} is not one of ${table.join(', ')}`);
+      return i;
+    });
+    const nv = this.vertexCount;
+    const out = new Float64Array(4 * nv);
+    // koffi passes a zero-length array as NULL: an empty image goes as one byte beside a length of 0
+    const bytes = data.length || _wasm() ? data : new Uint8Array(1);
+    if (!_lib().triangle_mesh_vertex_colours(this._handle, bytes, data.length, Float64Array.from(flat), flat.length / 2,
+      codes[0], codes[1], codes[2], out)) _fail(what);
+    return Array.from({ length: nv }, (_, i) => Array.from(out.subarray(4 * i, 4 * i + 4)));
+  }
+  /**
+   * `file` with a colour per vertex (`colours`: `[r, g, b, a]` in 0..1, one a vertex, as
+   * `vertexColours` gives) in the formats that carry one: PLY and OBJ per vertex, glTF as
+   * `COLOR_0` under a white material, 3MF as a colour group; STL is written uncoloured.
+   */
+  colouredFile(colours, format = 'ply', name = null) {
+    const flat = Float64Array.from(Array.from(colours, (c) => Array.from(c, Number)).flat());
+    const len = _sizeSlot();
+    const l = _lib();
+    const ptr = l.triangle_mesh_coloured_file(this._handle, flat, flat.length, String(format), name == null ? null : String(name), len);
+    if (ptr == null) _fail('triangle_mesh_coloured_file');
+    if (ArrayBuffer.isView(ptr)) return _wasmBytes(ptr);   // the wasm's own bytes, nothing to free
+    const n = Number(len[0]);
+    try {
+      return Buffer.from(koffi.decode(ptr, 'uint8_t', n));
+    } finally {
+      l.bytes_free(ptr, n);
+    }
+  }
 }
+/** `TriangleMesh.projectedUvs`' projections, in their C order. */
+const _UV_PROJECTIONS = ['planar', 'box', 'cylindrical', 'spherical'];
 const _SMOOTH_METHODS = ['laplacian', 'taubin'];
 const _SHELL_DIRECTIONS = ['inside', 'outside', 'both'];
 
@@ -16629,6 +17904,10 @@ class NurbsSurface {
     if (!_lib()[short](this._handle, out)) _fail(short);
     return [out[0], out[1]];
   }
+  /** This surface's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degrees, control counts, control net, weights and knots, as a `BigInt`; equal for a copy, changed by any edit. */
+  checksum() { return _u64(_lib().nurbs_surface_checksum(this._handle)); }
+  /** About how many bytes this surface holds (Rhino's `MemoryEstimate`): its control net, weights and knots, and its kept Bezier patches once a closest-point query has cut them. */
+  memoryEstimate() { return Number(_lib().nurbs_surface_memory_estimate(this._handle)); }
   /** The degree along `u`. */
   get degreeU() { return this._pair('nurbs_surface_degrees')[0]; }
   /** The degree along `v`. */
@@ -16672,8 +17951,8 @@ class NurbsSurface {
    */
   intersect(other, tolerance = null, progress = null) {
     const l = _lib();
-    return _intersectionOf(l, _checked(l.nurbs_surface_intersect(this._handle, other._handle, _tol(tolerance), _progress(progress), null),
-      'nurbs_surface_intersect'));
+    return _cancellable(progress, (progress) => _intersectionOf(l, _checked(l.nurbs_surface_intersect(this._handle, other._handle, _tol(tolerance),
+      _progress(progress), null), 'nurbs_surface_intersect')));
   }
   /**
    * The nearest point of the surface to `p`, as a `SurfacePoint` -- exact, the lower `u`, then the
@@ -16788,6 +18067,24 @@ class NurbsSurface {
     return s;
   }
   /**
+   * This surface lowered to `degree` along `direction` (`'u'` or `'v'`) within `tolerance` (OCCT's
+   * `BSplSLib` degree reduction; null: the effective tolerance): a non-rational surface over the
+   * same domain, the other direction's degree, knots and parameters untouched. Each row of the net
+   * that way is lowered over one shared knot vector, a span split wherever any row misses;
+   * `fitError` is the worst row's deviation, a bound on the distance between the two surfaces at
+   * equal `(u, v)`. Throws `BuildError` (`nurbs_surface_reduce_degree: ...`) for a degree of 0 or
+   * not below the surface's that way, a rational surface (weights not all equal), or a tolerance no
+   * fit reaches.
+   */
+  reduceDegree(direction, degree, tolerance = null) {
+    const what = 'nurbs_surface_reduce_degree';
+    const dir = _surfaceChoice(_SURFACE_DIRECTIONS, direction, what, 'the direction');
+    const err = new Float64Array(1);
+    const s = NurbsSurface._of(_lib().nurbs_surface_reduce_degree(this._handle, dir, _curveU32(degree, `${what}: degree`), _tol(tolerance), err), what);
+    s.fitError = err[0];
+    return s;
+  }
+  /**
    * `profile` revolved once about `axis` (six numbers, or a point and a direction) while `rail`
    * scales it (Rhino's `CreateRailRevolvedSurface`): at each angle the profile is scaled about the
    * axis so that its end nearer the rail rides on the rail; with `scaleHeight` its heights along
@@ -16813,19 +18110,62 @@ class NurbsSurface {
     return NurbsSurface._of(_lib().nurbs_surface_merge(this._handle, other._handle, _tol(tolerance)), what);
   }
   /**
-   * `count` surfaces evenly between this surface and `other` (Rhino's `CreateTweenSurfaces` on
-   * matched nets), surface `i` at the fraction `(i + 1) / (count + 1)`: both reparametrised to
-   * `[0, 1]` each way and made compatible exactly (degrees elevated, knots merged), their
-   * homogeneous nets blended; `u` goes with `u` and `v` with `v`, as given. Throws `BuildError` for
-   * a count of 0.
+   * `count` surfaces evenly between this surface and `other` (Rhino's `CreateTweenSurfaces`
+   * family), surface `i` at the fraction `(i + 1) / (count + 1)`. `method`:
+   *
+   * - `'plain'`: control point by control point, points and weights each blended linearly; the
+   *   nets must share degrees, counts and knots (Rhino's `CreateTweenSurfaces`).
+   * - `'matching'` (the default): both reparametrised to `[0, 1]` each way and made compatible
+   *   exactly (degrees elevated, knots merged), their homogeneous nets blended -- rational
+   *   surfaces stay rational.
+   * - `'sampling'`: both sampled `samples` pieces each way, evenly in parameter as Rhino's
+   *   `CreateTweenSurfacesWithSampling` samples, and a bicubic interpolated through each tween's
+   *   blended grid, closed and smooth along a direction both surfaces close in; any structure.
+   * - `'arc_length'`: as sampling, the grid evenly spaced by arc length.
+   *
+   * `samples` is required by sampling and arc_length and refused otherwise. `align` lays `other`
+   * over this surface first, as `linedUpWith` does; off, `u` goes with `u` and `v` with `v`, as
+   * given. A null `tolerance` asks for the two nets' effective tolerance. With the defaults this is
+   * the plain `nurbs_surface_tween` call; otherwise `nurbs_surface_tween_with`. Throws `BuildError`
+   * for a count of 0, plain on nets that are not compatible, or too few samples.
    */
-  tween(other, count) {
-    const what = 'nurbs_surface_tween';
+  tween(other, count, method = 'matching', samples = null, align = false, tolerance = null) {
+    if (!Object.hasOwn(_SURFACE_TWEEN_METHODS, method)) {
+      throw new BuildError(`nurbs_surface_tween_with: method must be one of ${Object.keys(_SURFACE_TWEEN_METHODS).join(', ')}, not ${JSON.stringify(method)}`);
+    }
+    if (method === 'sampling' || method === 'arc_length') {
+      if (samples == null) throw new BuildError(`nurbs_surface_tween_with: ${method} needs samples`);
+    } else if (samples != null) {
+      throw new BuildError(`nurbs_surface_tween_with: samples is read only by sampling and arc_length, not ${method}`);
+    }
+    if (method === 'matching' && !align && tolerance == null) {
+      const what = 'nurbs_surface_tween';
+      const n = _curveU32(count, `${what}: count`);
+      const out = new Array(Math.max(n, 1)).fill(null);
+      if (!_lib().nurbs_surface_tween(this._handle, other._handle, n, out)) _fail(what);
+      // every handle is adopted before any can throw, so a refusal frees the rest through their owners
+      return out.slice(0, n).map((h) => NurbsSurface._of(h, what));
+    }
+    const what = 'nurbs_surface_tween_with';
     const n = _curveU32(count, `${what}: count`);
+    const s = samples == null ? 0 : _curveU32(samples, `${what}: samples`);
     const out = new Array(Math.max(n, 1)).fill(null);
-    if (!_lib().nurbs_surface_tween(this._handle, other._handle, n, out)) _fail(what);
-    // every handle is adopted before any can throw, so a refusal frees the rest through their owners
+    if (!_lib().nurbs_surface_tween_with(this._handle, other._handle, n, _SURFACE_TWEEN_METHODS[method], s, Boolean(align), _tol(tolerance ?? null), out)) _fail(what);
     return out.slice(0, n).map((h) => NurbsSurface._of(h, what));
+  }
+  /**
+   * This surface laid over `other`, and how: of its eight orientations (`u` and `v` swapped or
+   * not, each direction reversed or not) the one whose four corners and two mid-iso curves lie
+   * nearest `other`'s, and along a direction both close in its seam moved to line up too -- the
+   * same point set. `orientation` is 1 `u` reversed, 2 `v` reversed, 4 swapped (applied before the
+   * reversals), 0 as given. A null `tolerance` asks for the two nets' effective tolerance. Throws
+   * `BuildError` (`nurbs_surface_lined_up: ...`).
+   */
+  linedUpWith(other, tolerance = null) {
+    const what = 'nurbs_surface_lined_up';
+    const o = new Uint32Array(1);
+    const surface = NurbsSurface._of(_lib().nurbs_surface_lined_up(other._handle, this._handle, _tol(tolerance ?? null), o), what);
+    return { surface, orientation: o[0] };
   }
   /**
    * The point and its partial derivatives to second order at `(u, v)`: `[S, Su, Sv, Suu, Suv, Svv]`,
@@ -17163,6 +18503,12 @@ class Page {
       Number(angle), Number(scale), x, y)) _fail('page_add_hatch');
     return this;
   }
+  /** The `Hatch` `hatch` on `layer` (null: `hatch`), its plane taken as the page, moved by `at`; a pattern not built in goes to DXF with its definition. */
+  addHatchValue(hatch, at = [0, 0], layer = null) {
+    const [x, y] = _pageAt(at, 'page_add_hatch_value');
+    if (!_lib().page_add_hatch_value(this._handle, hatch._handle, layer == null ? null : String(layer), x, y)) _fail('page_add_hatch_value');
+    return this;
+  }
   /**
    * One line of `text` on `layer` (null: `text`) at `at`, `height` tall, turned `angle` radians;
    * `halign` `left`/`center`/`right`, `valign` `baseline`/`bottom`/`middle`/`top`.
@@ -17352,6 +18698,92 @@ function dxfProfiles(text, tolerance = null) {
  */
 function svgProfiles(text, tolerance = null) {
   return _profileList(_lib().svg_profiles(String(text), _tol(tolerance)), 'svg_profiles');
+}
+
+const _drawingFileFinalizer = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry((h) => { try { _lib().drawing_file_free(h); } catch (_) { /* exiting */ } }) : null;
+
+/**
+ * A drawing file read whole: a DXF file (text or binary) or a .dwg file (reads .dwg files from R2000
+ * to 2018), the reader chosen from the bytes, not the file name. Model space is
+ * drawn as it is read: frozen and off layers hidden, paper space left to the layouts. Each layout
+ * draws as its sheet: its own entities, and each viewport's view of model space placed, scaled and
+ * clipped to the viewport. `DrawingFile.read(path)` or `DrawingFile.fromBytes(data)` throw
+ * `BuildError` for a file neither reader reads, naming the format and why. `close()` frees it; so
+ * does leaving a `using` block or the garbage collector.
+ */
+class DrawingFile {
+  /** Internal: use `DrawingFile.read` or `DrawingFile.fromBytes`. */
+  constructor(pointer) {
+    this._pointer = null;
+    this._pointer = _checked(pointer, 'drawing_file_read');
+    if (_drawingFileFinalizer) _drawingFileFinalizer.register(this, this._pointer, this);
+  }
+  /** Reads a drawing file's bytes (a `Uint8Array`, `Buffer` or array of bytes). */
+  static fromBytes(data) {
+    const bytes = data instanceof Uint8Array ? data : Uint8Array.from(data);
+    return new DrawingFile(_lib().drawing_file_read(bytes, bytes.length));
+  }
+  /** Reads the drawing file at `filePath` (.dxf or .dwg; the bytes decide which). */
+  static read(filePath) {
+    let bytes;
+    try { bytes = fs.readFileSync(String(filePath)); } catch (e) { throw new BuildError(`drawing_file_read: ${e.message}`); }
+    return DrawingFile.fromBytes(bytes);
+  }
+  get _handle() {
+    if (!this._pointer) throw new BuildError('drawing_file: closed');
+    return this._pointer;
+  }
+  get closed() { return this._pointer === null; }
+  /** Free the file; a second call is a no-op, any other call after it throws `BuildError('drawing_file: closed')`. */
+  close() {
+    if (this._pointer === null) return;
+    const h = this._pointer; this._pointer = null;
+    if (_drawingFileFinalizer) _drawingFileFinalizer.unregister(this);
+    _lib().drawing_file_free(h);
+  }
+  [Symbol.for('nodejs.dispose')]() { this.close(); }
+  _names(count, name) {
+    const h = this._handle, l = _lib(), out = [];
+    for (let i = 0, n = l[`drawing_file_${count}`](h); i < n; i++) {
+      const text = l[`drawing_file_${name}`](h, i);
+      if (text === null || text === undefined) _fail(`drawing_file_${name}`);
+      out.push(text);
+    }
+    return out;
+  }
+  /** The entities model space draws. */
+  get entityCount() { return _lib().drawing_file_entity_count(this._handle); }
+  /** The layers' names, in the file's order (`0` first). */
+  get layers() { return this._names('layer_count', 'layer_name'); }
+  /** What model space's read left out, by name (`POINT (not drawn)`, `on a hidden layer`, ...), as a `Map` of the name to how many of each. */
+  get skipped() {
+    const h = this._handle, l = _lib();
+    return new Map(this._names('skipped_count', 'skipped_name').map((name, i) => [name, l.drawing_file_skipped_number(h, i)]));
+  }
+  /** The layouts' names in tab order, `Model` first (a file without layouts has `Model` alone). */
+  get layouts() { return this._names('layout_count', 'layout_name'); }
+  /** Each raster image's file as the drawing names it (often relative to the drawing), `""` where it names none. Images are not drawn. */
+  get images() { return this._names('image_count', 'image_path'); }
+  /**
+   * The drawing of `layout` (any case) as an SVG document: model space for null or `"Model"`,
+   * otherwise the layout's sheet. Throws `BuildError` for a name that is not a layout.
+   */
+  svg(layout = null) {
+    const s = _lib().drawing_file_svg(this._handle, layout == null ? null : String(layout));
+    if (s == null) _fail('drawing_file_svg');
+    return s;
+  }
+  /** The drawing of `layout`, as `svg` chooses it, as DXF R2000 text. */
+  dxf(layout = null) {
+    const s = _lib().drawing_file_dxf(this._handle, layout == null ? null : String(layout));
+    if (s == null) _fail('drawing_file_dxf');
+    return s;
+  }
+  /** Model space's closed loops as `Profile`s, chained and nested as `dxfProfiles` does (`tolerance` null: the effective tolerance over the drawing's extents). */
+  profiles(tolerance = null) {
+    return _profileList(_lib().drawing_file_profiles(this._handle, _tol(tolerance)), 'drawing_file_profiles');
+  }
 }
 
 const _colliderFinalizer = typeof FinalizationRegistry === 'function'
@@ -18813,8 +20245,151 @@ class Interpolator {
   catmullRom(t) { return this.at(t, 'catmull_rom'); }
 }
 
+// ---- the expression language --------------------------------------------------------------
+
+/**
+ * An `Expression` refused: the library's words (`expression_parse: ...`, `expression_evaluate: ...`)
+ * and the place in the text it is about. `start` and `end` are character (Unicode scalar, not
+ * UTF-16) indices -- the token or name, `start === end` at the end of the text -- both null where
+ * the error is about no one place (`division by zero`, an environment that is not a JSON object).
+ */
+class ExpressionError extends BuildError {
+  constructor(message, start = null, end = null) {
+    super(message);
+    this.name = 'ExpressionError';
+    this.start = start;
+    this.end = end;
+  }
+  /** `[start, end]`, or null where the error has no place. */
+  get span() { return this.start === null ? null : [this.start, this.end]; }
+}
+
+/** Throw `ExpressionError` with the library's reason and the span C wrote into `at`. */
+function _expressionFail(what, at) {
+  const reason = _lastError() || what;
+  if (at[0] === NONE || at[1] === NONE) throw new ExpressionError(reason);
+  throw new ExpressionError(reason, at[0], at[1]);
+}
+
+const _expressionFinalizer = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry((h) => { try { _lib().expression_free(h); } catch (_) { /* exiting */ } }) : null;
+
+/**
+ * A text in the kernel's expression language, parsed once and evaluated against many
+ * environments: `new Expression('u * 44.45 mm + base').evaluate({ u: 2, base: 100 })` is
+ * `'188.9'`. Lengths are read in `unit` (`'mm'`, `'cm'`, `'m'`, `'in'`, `'ft'`): `'1 m'` is
+ * `'1000'` in mm and `'1'` in m. Values come back as JSON text -- numbers in the parse's length
+ * unit, angles in radians, other quantities in base units.
+ *
+ * The environment's numbers are free (they count as lengths in the unit), its strings only text,
+ * its objects records; a path `rack.kw` walks records and maps over lists. An expression never
+ * changes after it is parsed. `close()` frees it (as `using` and the garbage collector do); every
+ * failure throws `ExpressionError`, carrying the place in the text it is about.
+ */
+class Expression {
+  constructor(text, unit = 'mm') {
+    this._pointer = null;
+    const at = new Uint32Array([NONE, NONE]);
+    const h = _lib().expression_parse(String(text), String(unit), at);
+    if (!h) _expressionFail('expression_parse', at);
+    this._pointer = h;
+    if (_expressionFinalizer) _expressionFinalizer.register(this, h, this);
+  }
+  /** `text` (an `=` in front optional) parsed with lengths in `unit`: as the constructor. */
+  static parse(text, unit = 'mm') { return new Expression(text, unit); }
+  get _handle() {
+    if (!this._pointer) throw new BuildError('expression: closed');
+    return this._pointer;
+  }
+  get closed() { return this._pointer === null; }
+  close() {
+    if (this._pointer === null) return;
+    const h = this._pointer; this._pointer = null;
+    if (_expressionFinalizer) _expressionFinalizer.unregister(this);
+    _lib().expression_free(h);
+  }
+  [Symbol.for('nodejs.dispose')]() { this.close(); }
+  /**
+   * The value against `env` -- JSON text of an object, an object (written as JSON), or nothing --
+   * as JSON text. Throws `ExpressionError` for an unknown name or field (with the span of where
+   * the text first reads it), an `env` that is not a JSON object, and the language's own refusals
+   * (`division by zero`, with no span).
+   */
+  evaluate(env = null) {
+    const h = this._handle;
+    const text = env == null ? null : typeof env === 'string' ? env : JSON.stringify(env);
+    const at = new Uint32Array([NONE, NONE]);
+    const raw = _lib().expression_evaluate(h, text, at);
+    if (raw == null || raw === 0) _expressionFail('expression_evaluate', at);
+    return String(raw);
+  }
+  /** The names the expression reads -- bare names and paths' heads (`rack` of `rack.kw`) -- each once, in the order the text first reads them. */
+  names() { return JSON.parse(_ownedText(_lib().expression_names(this._handle), 'expression_names')).map(String); }
+}
+
+// ---- part documents evaluated as parts ------------------------------------------------------
+
+/**
+ * A body of an evaluated part (`evaluatePart`): its name (an included part's bodies prefixed
+ * `prefix/`) and its solids (and sheets), each a `Solid` of the caller's own to close.
+ */
+class PartBody {
+  constructor(name, solids) { this.name = name; this.solids = solids; }
+}
+
+/**
+ * A part document evaluated (`evaluatePart`): `bodies`, in the part's order, and `json`, the
+ * evaluation as JSON text: `{"bodies": [{"name", "solids": n}], "connectors": [{"name", "frame"}],
+ * "joints": [{"child", "type", "frame", "range"}], "params": {name: value}, "meta": {app: data},
+ * "errors": [{"id", "state", "message"}]}`. A frame is 12 numbers (origin, x, y, z axes) or null;
+ * `errors` lists what did not evaluate.
+ */
+class PartEvaluation {
+  constructor(bodies, json) { this.bodies = bodies; this.json = json; }
+}
+
+/**
+ * Part document `text` (a saved document, its linked sub-parts embedded) evaluated as a part in
+ * one call, as a host document's `component.instance` of it would be: under `configuration`
+ * (null: the document's active one), with `params` laid over its own (an object, written as JSON,
+ * or its JSON text, as a `component.instance`'s `params`: numbers, lists and expressions such as
+ * `'=w * 2'`, so a text is quoted, `"='white'"`), reading back the params `read` names. Throws
+ * `BuildError` (`part_evaluate: ...`) for a text that does not load, an unknown configuration or
+ * param, and a part that does not evaluate. No handle is left to free: the solids are the caller's.
+ */
+function evaluatePart(text, configuration = null, params = null, read = null) {
+  const p = params == null ? null : typeof params === 'string' ? params : JSON.stringify(params);
+  const names = read == null ? [] : Array.from(read, String);
+  const lib = _lib();
+  const h = lib.part_evaluate(String(text), configuration == null ? null : String(configuration), p,
+    names.length ? JSON.stringify(names) : null);
+  if (!h) _fail('part_evaluate');
+  const bodies = [];
+  try {
+    const json = _ownedText(lib.part_evaluation_json(h), 'part_evaluation_json');
+    const count = Number(lib.part_evaluation_body_count(h));
+    if (count === NONE) _fail('part_evaluation_body_count');
+    for (let b = 0; b < count; b++) {
+      const name = _ownedText(lib.part_evaluation_body_name(h, b), 'part_evaluation_body_name');
+      const n = Number(lib.part_evaluation_solid_count(h, b));
+      if (n === NONE) _fail('part_evaluation_solid_count');
+      const body = new PartBody(name, []);
+      bodies.push(body);
+      for (let i = 0; i < n; i++) body.solids.push(new Solid(lib.part_evaluation_solid(h, b, i)));
+    }
+    return new PartEvaluation(bodies, json);
+  } catch (e) {
+    for (const body of bodies) for (const s of body.solids) s.close();
+    throw e;
+  } finally {
+    lib.part_evaluation_free(h);
+  }
+}
+
 // ---- NurbsCurve: curves in space ------------------------------------------------------------
 
+/** `NurbsSurface.tween`'s methods, as `cadaclysm_blacksmith_nurbs_surface_tween_with` numbers them. */
+const _SURFACE_TWEEN_METHODS = Object.freeze({ plain: 0, matching: 1, sampling: 2, arc_length: 3 });
 /** `NurbsCurve.tween`'s methods, as `cadaclysm_blacksmith_nurbs_curve_tween` numbers them. */
 const _TWEEN_METHODS = Object.freeze({ plain: 0, matching: 1, sampling: 2, corresponded: 3, rigid: 4 });
 /** The methods that read `samples`. */
@@ -19064,6 +20639,88 @@ class MinimumRadius {
     Object.freeze(this);
   }
 }
+
+const _hatchFinalizer = typeof FinalizationRegistry === 'function'
+  ? new FinalizationRegistry((h) => { try { _lib().hatch_free(h); } catch (_) { /* exiting */ } }) : null;
+
+/**
+ * A hatch as a value (Rhino's `Hatch`): boundary loops on a plane and the pattern that fills them --
+ * `Profile.hatch`, `Sketch.hatch` or `Hatch.read3dm`. Immutable; `transform` gives a new one.
+ * `close()` frees its handle, as leaving a `using` block or the garbage collector does.
+ */
+class Hatch {
+  _adopt(handle, what) {
+    this._pointer = _checked(handle, what);
+    if (_hatchFinalizer) _hatchFinalizer.register(this, this._pointer, this);
+    return this;
+  }
+  static _of(handle, what) { const h = Object.create(Hatch.prototype); h._pointer = null; return h._adopt(handle, what); }
+  get _handle() {
+    if (!this._pointer) throw new BuildError('hatch: closed');
+    return this._pointer;
+  }
+  get closed() { return this._pointer === null; }
+  close() {
+    if (this._pointer === null) return;
+    const h = this._pointer; this._pointer = null;
+    if (_hatchFinalizer) _hatchFinalizer.unregister(this);
+    _lib().hatch_free(h);
+  }
+  [DISPOSE]() { this.close(); }
+  /** How many hatch objects the `.3dm` file bytes `data` hold; throws `BuildError` (`hatch_count_3dm: ...`) for a file that does not read. */
+  static count3dm(data) {
+    const bytes = _hatchBytes(data);
+    const n = _lib().hatch_count_3dm(bytes, bytes.length);
+    if (n === 0 && _lastError()) _fail('hatch_count_3dm');
+    return n;
+  }
+  /** Hatch object `index` (file order) of the `.3dm` file bytes `data`, its pattern from the file's table; throws `hatch_read_3dm: ...` for an index past the last. */
+  static read3dm(data, index) {
+    const bytes = _hatchBytes(data);
+    return Hatch._of(_lib().hatch_read_3dm(bytes, bytes.length, _curveU32(index, 'hatch_read_3dm: index')), 'hatch_read_3dm');
+  }
+  /** The names of the patterns in `.pat` text `pat`, in its order; throws `hatch_pat_names: ...` for text that does not read. */
+  static patNames(pat) { return JSON.parse(_ownedText(_lib().hatch_pat_names(String(pat)), 'hatch_pat_names')).map(String); }
+  /** The pattern's segments clipped to the boundary, in the world, each `[[x0, y0, z0], [x1, y1, z1]]`; none for a solid fill. */
+  segments() {
+    const what = 'hatch_segments';
+    const l = _lib(), h = this._handle;
+    const buf = _queryRows(what, 6, (out) => l.hatch_segments(h, out));
+    return Array.from({ length: buf.length / 6 }, (_, i) => [Array.from(buf.subarray(6 * i, 6 * i + 3)), Array.from(buf.subarray(6 * i + 3, 6 * i + 6))]);
+  }
+  /** The boundary loops as closed `NurbsCurve`s in the world, outer loops first then holes (Rhino's `Get3dCurves`). */
+  curves3d() {
+    const what = 'hatch_curves_3d';
+    return _curveList(_checked(_lib().hatch_curves_3d(this._handle), what), what).map(([c]) => c);
+  }
+  /** The hatch taken apart (Rhino's `Explode`): each pattern segment as a straight `NurbsCurve`, then the boundary loops. */
+  explode() {
+    const what = 'hatch_explode';
+    return _curveList(_checked(_lib().hatch_explode(this._handle), what), what).map(([c]) => c);
+  }
+  /** This hatch carried by `t` (a `Transform`, or 16 numbers): its plane and loops mapped, its pattern scaled with it; throws `hatch_transform: ...` for a map that flattens the plane. */
+  transform(t) { return Hatch._of(_lib().hatch_transform(this._handle, _matrix(t, 'hatch_transform')), 'hatch_transform'); }
+  /** The region's `AreaProperties` in the hatch's plane, as `Profile.areaProperties` gives them; `accuracy` null is 1e-9 relative. */
+  areaProperties(accuracy = null) {
+    const out = {};
+    if (!_lib().hatch_area_properties(this._handle, _unsetNaN(accuracy), out)) _fail('hatch_area_properties');
+    return new AreaProperties(out);
+  }
+  /** The region as a `Profile` in the hatch's plane; throws `hatch_profile: ...` for more than one outer loop. */
+  profile() { return new Profile(_checked(_lib().hatch_profile(this._handle), 'hatch_profile')); }
+  /** The hatch's plane: twelve numbers, origin, x, y, z (what `Solid.faceFrame` hands back). */
+  frame() {
+    const out = new Float64Array(12);
+    if (!_lib().hatch_frame(this._handle, out)) _fail('hatch_frame');
+    return Array.from(out);
+  }
+  /** The hatch's facts: `pattern`, `description`, `solid`, `angle`, `scale`, `base`, `loops`, `outer_loops`, `segments` and the pattern's `lines`. */
+  info() { return JSON.parse(_ownedText(_lib().hatch_info(this._handle), 'hatch_info')); }
+  /** The hatch's pattern as `.pat` text, its numbers in their shortest exact form. */
+  patternPat() { return _ownedText(_lib().hatch_pattern_pat(this._handle), 'hatch_pattern_pat'); }
+}
+/** `.3dm` bytes as the C call takes them: a `Uint8Array` (a `Buffer` is one) as it is, anything else copied into one. */
+function _hatchBytes(data) { return data instanceof Uint8Array ? data : Uint8Array.from(data); }
 
 /**
  * A profile's area properties in its own plane (`Profile.areaProperties`): `secondMoments`
@@ -21353,8 +23010,11 @@ const _HOLE_EXTENTS = Object.freeze({ through: 0, blind: 1, to_face: 2, to_next:
 const _HOLE_HEADS = Object.freeze({ simple: 0, counterbore: 1, countersink: 2 });
 const _FEATURE_OPS = Object.freeze({ cut: 0, join: 1 });
 const _DELETE_MODES = Object.freeze({ heal: 0, patch: 1, open: 2 });
-const _FEATURE_KINDS = Object.freeze({ hole: 1, round: 2, chamfer: 4, boss: 8, pocket: 16 });
-const _FEATURE_KIND_NAMES = Object.freeze({ 1: 'hole', 2: 'round', 4: 'chamfer', 8: 'boss', 16: 'pocket' });
+const _FACE_RELATIONS = Object.freeze({ coplanar: 0, parallel: 1, perpendicular: 2, coaxial: 3, tangent: 4, symmetric: 5, equal_radius: 6 });
+const _DIMENSION_KINDS = Object.freeze({ linear: 0, angular: 1, radial: 2 });
+const _DIMENSION_SIDES = Object.freeze({ first: 0, second: 1, both: 2 });
+const _FEATURE_KINDS = Object.freeze({ hole: 1, round: 2, chamfer: 4, boss: 8, pocket: 16, notch: 32 });
+const _FEATURE_KIND_NAMES = Object.freeze({ 1: 'hole', 2: 'round', 4: 'chamfer', 8: 'boss', 16: 'pocket', 32: 'notch' });
 /** A list of feature kind names as the C ABI's bit mask (null or empty: 0, every kind). */
 function _featureMask(kinds, what) {
   if (kinds == null) return 0;
@@ -21450,6 +23110,18 @@ const _DOME_SHAPES = Object.freeze({ spherical: 0, elliptical: 1 });
 const _FILLET_SHAPES = Object.freeze({ circular: 0, conic: 1, curvature: 2 });
 const _FILL_LAYOUTS = Object.freeze({ square: 0, hexagonal: 1, circular: 2 });
 const _SERIES_ROLES = Object.freeze(['missed', 'start', 'middle', 'end']);
+// `Profile.coilSection`'s sections and placements, `Solid.slot`'s and `Solid.groove`'s section kinds
+const _COIL_SECTIONS = Object.freeze({ circle: 0, square: 1, triangle_out: 2, triangle_in: 3 });
+const _COIL_PLACEMENTS = Object.freeze({ inside: 0, on: 1, outside: 2 });
+const _SLOT_KINDS = Object.freeze({ rectangular: 0, ball_end: 1, u: 2, t: 3, dovetail: 4 });
+
+/** A slot's or groove's one to four dimensions as the four doubles C reads (the unread ones 0). */
+function _slotDims(dims, what) {
+  const d = Array.from(dims, Number);
+  if (d.length > 4) throw new BuildError(`${what}: at most four dims, not ${d.length}`);
+  while (d.length < 4) d.push(0);
+  return Float64Array.from(d);
+}
 
 /**
  * What `Solid.fillPattern` did: copies placed (`instances`), grid points `skipped` (inside the
@@ -21473,6 +23145,32 @@ class FillReport {
 class HoleSeriesResult {
   constructor(bodies, roles, entries) {
     this.bodies = Object.freeze(bodies);
+    this.roles = Object.freeze(roles);
+    this.entries = Object.freeze(entries);
+    if (new.target === HoleSeriesResult) Object.freeze(this);
+  }
+}
+
+/**
+ * What `holeSeries` with a `thread` did: `HoleSeriesResult`'s three and each body's thread length
+ * along the axis (`threadDepths`, NaN but for the end). Frozen.
+ */
+class TappedSeriesResult extends HoleSeriesResult {
+  constructor(bodies, roles, entries, threadDepths) {
+    super(bodies, roles, entries);
+    this.threadDepths = Object.freeze(threadDepths);
+    Object.freeze(this);
+  }
+}
+
+/**
+ * What `Assembly.holeSeries` did, per part (`Assembly.parts` order): its path, its role
+ * (`'start'`, `'middle'`, `'end'` or `'missed'`) and its entry distance along the axis (NaN for a
+ * part missed). Frozen.
+ */
+class AssemblySeriesResult {
+  constructor(parts, roles, entries) {
+    this.parts = Object.freeze(parts);
     this.roles = Object.freeze(roles);
     this.entries = Object.freeze(entries);
     Object.freeze(this);
@@ -21569,6 +23267,12 @@ class ContiguousPair {
  * (the inputs' effective tolerance); angles in radians. Returns a `HoleSeriesResult`. Throws
  * `BuildError` for another `head`, a zero direction, a diameter not positive, fewer than two
  * bodies on the axis, or a body's own hole refusals.
+ *
+ * `thread` (a designation such as `'M5'`, or a `ThreadSize`) taps the end as `Solid.hole` taps a
+ * hole: an `endDiameter` of 0 the tap drill, the thread `threadDepth` long from the end's entry
+ * (null: the bore's), modelled, or with `threadModelled` false the bore alone and a thread record
+ * on its face; `leftHanded` climbs the other way. The result is then a `TappedSeriesResult`, each
+ * body's thread length (`threadDepths`) beside.
  */
 function holeSeries(bodies, point, direction, startDiameter, middleDiameter, endDiameter, options = {}) {
   const what = 'hole_series';
@@ -21581,6 +23285,15 @@ function holeSeries(bodies, point, direction, startDiameter, middleDiameter, end
   const n = handles.length;
   const out = new Array(Math.max(n, 1)).fill(null);
   const roles = new Uint32Array(Math.max(n, 1)), entries = new Float64Array(Math.max(n, 1));
+  if (options.thread != null) {
+    const depths = new Float64Array(Math.max(n, 1));
+    const [designation, threadDepth, flags] = _holeThread(options);
+    if (!_lib().hole_series_threaded(handles, n, p, d, Number(startDiameter), kind, Number(headDiameter), Number(headDepth), Number(headAngle),
+      Number(middleDiameter), Number(endDiameter), endDepth == null ? NaN : Number(endDepth), Number(tipAngle), designation, threadDepth, flags,
+      _tol(tolerance), out, roles, entries, depths)) _fail('hole_series_threaded');
+    return new TappedSeriesResult(out.slice(0, n).map((h) => new Solid(h)), Array.from(roles.subarray(0, n), (r) => _SERIES_ROLES[r]),
+      Array.from(entries.subarray(0, n)), Array.from(depths.subarray(0, n)));
+  }
   if (!_lib().hole_series(handles, n, p, d, Number(startDiameter), kind, Number(headDiameter), Number(headDepth), Number(headAngle),
     Number(middleDiameter), Number(endDiameter), endDepth == null ? NaN : Number(endDepth), Number(tipAngle), _tol(tolerance),
     out, roles, entries)) _fail(what);
@@ -21917,6 +23630,77 @@ class Curvature {
  * turns an edge into one of these. A face here is its whole surface: projecting onto, pulling to
  * and crossing a face ignore its trims.
  */
+/**
+ * How a curve meets what an extension added to it (`NurbsCurve.extendKind`, `extendTo`,
+ * `extendOnFace`): the parameter `at` of the joint, the `gap` between the two sides, the `angle`
+ * between their tangents (radians), the size of the jump of the curvature vector (`curvature`)
+ * and the continuity reached (`level`: 0, 1 for G1, 2 for G2). Frozen. Python's `CurveJoint`.
+ */
+class CurveJoint {
+  constructor(v) {
+    this.at = v[0];
+    this.gap = v[1];
+    this.angle = v[2];
+    this.curvature = v[3];
+    this.level = Math.trunc(v[4]);
+    Object.freeze(this);
+  }
+}
+
+/** `CurveReach.kind`, by the C ABI's class number. */
+const _REACH_KINDS = Object.freeze(['curve', 'surface', 'solid']);
+
+/**
+ * What `NurbsCurve.extendTo` met: `kind` `'curve'`, `'surface'` or `'solid'`, its `index` in that
+ * list, the `point`, the result's parameter `at` there (its new end) and the `length` added.
+ * Frozen. Python's `CurveReach`.
+ */
+class CurveReach {
+  constructor(v) {
+    const kind = _REACH_KINDS[Math.trunc(v[0])];
+    if (kind === undefined) throw new BuildError(`nurbs_curve_extended_to: the library answered class ${v[0]}, not 0 to 2`);
+    this.kind = kind;
+    this.index = Math.trunc(v[1]);
+    this.point = _xyzAt(v, 2);
+    this.at = v[5];
+    this.length = v[6];
+    Object.freeze(this);
+  }
+}
+
+/** `NurbsCurve.extendKind`'s kinds, as the C ABI numbers them. */
+const _EXTEND_KINDS = Object.freeze({ smooth: 0, line: 1, arc: 2 });
+/** `kind` as the C ABI's number, refused by `what` otherwise. */
+function _extendKind(kind, what) {
+  const k = Object.prototype.hasOwnProperty.call(_EXTEND_KINDS, kind) ? _EXTEND_KINDS[kind] : undefined;
+  if (k === undefined) throw new BuildError(`${what}: kind must be 'smooth', 'line' or 'arc', not ${JSON.stringify(kind)}`);
+  return k;
+}
+/** An optional number as C takes it: NaN for null (unset). */
+const _nanOr = (v) => (v == null ? NaN : Number(v));
+
+/**
+ * The cutters of `NurbsCurve.extendTo` and `trimBy` as C takes them: the curve, surface and solid
+ * handles, and the faces (one per solid, -1 for every face; null when every solid is whole). A
+ * solid is a `Solid` (all its faces) or `[solid, face]`.
+ */
+function _curveCutters(curves, surfaces, solids, what) {
+  const cs = Array.from(curves, (c) => c._handle);
+  const ss = Array.from(surfaces, (s) => s._handle);
+  const handles = [], faces = [];
+  let i = 0;
+  for (const item of solids) {
+    const [solid, face] = item instanceof Solid ? [item, -1] : Array.from(item);
+    if (!(solid instanceof Solid)) throw new BuildError(`${what}: solid ${i}: a Solid or [solid, face]`);
+    if (face != null && face !== -1) _curveU32(face, `${what}: solid ${i}'s face`);
+    handles.push(solid._handle);
+    faces.push(face == null ? -1 : face);
+    i++;
+  }
+  const picked = faces.some((f) => f >= 0) ? Int32Array.from(faces) : null;
+  return [cs, cs.length, ss, ss.length, handles, picked, handles.length];
+}
+
 class NurbsCurve {
   /**
    * The curve with control points `points`, of `degree` (1 to 7), `weights` one per point
@@ -21927,6 +23711,8 @@ class NurbsCurve {
     this._pointer = null;
     this.fitError = null;
     this.samples = null;
+    this.joint = null;
+    this.reached = null;
     const [xyz, n] = _curveXyz(points, 'nurbs_curve_new');
     const w = weights == null ? null : Array.from(weights, Number);
     const k = knots == null ? null : Array.from(knots, Number);
@@ -21944,6 +23730,8 @@ class NurbsCurve {
     c._pointer = null;
     c.fitError = null;
     c.samples = null;
+    c.joint = null;
+    c.reached = null;
     c._adopt(handle, what, fitError);
     return c;
   }
@@ -22057,6 +23845,11 @@ class NurbsCurve {
    * (twelve numbers or a `Frame`) is where the formulas' coordinates are read; `var` renames the
    * sampling variable (default `'t'`).
    *
+   * The default fit targets position, not its derivatives: on a helix (cos t, sin t, 0.2 t over
+   * two turns) it lies 6e-5 off but its curvature is 2.3% off and its torsion 4%. For curvature
+   * or torsion work ask for `degree: 5` and `tolerance: 1e-6`: 0.02% and 0.14% off, 37 control
+   * points against 31 and about twice the time.
+   *
    * Throws `BuildError` (`nurbs_curve_from_equation: ...`) for a formula that does not parse or
    * reads an unknown name, one that fails or is not finite at some `t` (named: "y at t = 0.5:
    * sqrt of a negative number"), a coordinate that is not a length, and a tolerance not reached
@@ -22155,15 +23948,19 @@ class NurbsCurve {
    *   (degree, control-point count, knots), as Rhino's CreateTweenCurves needs.
    * - `'matching'`: the curves made compatible exactly (degree elevation, knot merging), then
    *   blended in homogeneous coordinates -- rational curves stay rational.
-   * - `'sampling'`: both divided by arc length into `samples` pieces (required here and by the
-   *   two below, refused otherwise), and a cubic interpolated through the blended samples.
+   * - `'sampling'`: both divided by arc length into `samples` pieces (required here and by
+   *   corresponded, optional for rigid, refused otherwise), and a cubic interpolated through the
+   *   blended samples.
    * - `'corresponded'`: `other`'s start and direction searched first (64 starts on a closed
    *   curve, each both ways round; an open one both ways) for the blend that bends least, then
    *   blended as sampling.
-   * - `'rigid'`: the same search, then each piece between the samples turned and scaled rather
-   *   than moved straight, so the tweens keep their length. Both avoid the pinch a mismatched
-   *   start or direction causes; flat curves that wind differently (a circle into a
-   *   figure-eight) still pass through a cusp.
+   * - `'rigid'` (the default): the same search, then each piece between the samples turned and
+   *   scaled rather than moved straight, so the tweens keep their length. Both avoid the pinch a
+   *   mismatched start or direction causes (matching pinches a circle into a trefoil); flat
+   *   curves that wind differently (a circle into a figure-eight) still pass through a cusp.
+   *   `samples` null: 64, and where rigid cannot make the tweens (curves of no length)
+   *   matching's instead, so the default tweens every pair matching does. Ask for `'matching'`
+   *   where the exact structure matters more than the shape.
    *
    * `align` turns `other`, and moves a closed curve's seam, to line it up with this one first;
    * corresponded and rigid ignore it.
@@ -22171,12 +23968,12 @@ class NurbsCurve {
    * and the other open, plain on curves that are not compatible, or too few samples throws
    * `BuildError`.
    */
-  tween(other, count, method = 'matching', samples = null, align = true, tolerance = null) {
+  tween(other, count, method = 'rigid', samples = null, align = true, tolerance = null) {
     if (!Object.hasOwn(_TWEEN_METHODS, method)) {
       throw new BuildError(`nurbs_curve_tween: method must be one of ${Object.keys(_TWEEN_METHODS).join(', ')}, not ${JSON.stringify(method)}`);
     }
     if (_TWEEN_SAMPLED.includes(method)) {
-      if (samples == null) throw new BuildError(`nurbs_curve_tween: ${method} needs samples`);
+      if (samples == null && method !== 'rigid') throw new BuildError(`nurbs_curve_tween: ${method} needs samples`);
     } else if (samples != null) {
       throw new BuildError(`nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not ${method}`);
     }
@@ -22370,6 +24167,100 @@ class NurbsCurve {
   extend(length, atStart = false) {
     return NurbsCurve._of(_lib().nurbs_curve_extended(this._handle, Boolean(atStart), Number(length)), 'nurbs_curve_extended');
   }
+  /**
+   * This curve cut at every parameter of `params` (any order; each strictly inside the domain),
+   * the pieces in order along it: each the curve itself over its own range, ending on the very
+   * control point the next starts on, so they join back exactly. No parameter gives the curve
+   * alone. Throws `BuildError` (`nurbs_curve_split: ...`) for a parameter outside the domain.
+   */
+  split(params) {
+    const what = 'nurbs_curve_split';
+    const ts = Float64Array.from(params, Number);
+    const list = _checked(_lib().nurbs_curve_split(this._handle, ts, ts.length), what);
+    return _curveList(list, what).map(([c]) => c);
+  }
+  /**
+   * This curve carried on past its end (or start, `atStart`) as `kind` says, by `length` or to
+   * the parameter `toParameter` (one of the two; the other null): `'smooth'` its own end
+   * polynomial (G2, as `extend`), `'line'` the tangent line (G1), `'arc'` a circular arc leaving
+   * along the tangent and bending toward the end's curvature -- at `radius` (G1), or the
+   * osculating circle (G2) where `radius` is null. One curve; every old parameter keeps its
+   * point, and the line or arc runs on at the end's own parameter speed. The joint is the
+   * result's `joint` (a `CurveJoint`). Throws `BuildError` (`nurbs_curve_extended_kind: ...`) for
+   * an arc at a straight end, an arc coming round a whole turn, or a joint missing the kind's
+   * continuity.
+   */
+  extendKind(kind = 'line', length = null, { atStart = false, radius = null, toParameter = null } = {}) {
+    const what = 'nurbs_curve_extended_kind';
+    const joint = new Float64Array(5);
+    const h = _lib().nurbs_curve_extended_kind(this._handle, Boolean(atStart), _extendKind(kind, what), _nanOr(radius), _nanOr(length), _nanOr(toParameter), joint);
+    const c = NurbsCurve._of(h, what);
+    c.joint = new CurveJoint(joint);
+    return c;
+  }
+  /**
+   * This curve carried on past its end (or start), as `extendKind`'s `kind` and `radius` say,
+   * until it first meets one of `curves`, the untrimmed `surfaces`, or `solids` (a `Solid`, all
+   * its faces; `[solid, face]`, that face) -- the nearest along the extension winning -- looking
+   * no farther than `maxLength` (Rhino's Extend to boundary objects). Meetings within `tolerance`
+   * (null: the inputs' effective tolerance) count; one at the end being extended is passed over.
+   * What it met is the result's `reached` (a `CurveReach`), the joint its `joint`. Throws
+   * `BuildError` (`nurbs_curve_extended_to: ...`), naming what was tried, when nothing is met
+   * within `maxLength`.
+   */
+  extendTo({ curves = [], surfaces = [], solids = [], maxLength, kind = 'line', radius = null, atStart = false, tolerance = null } = {}) {
+    const what = 'nurbs_curve_extended_to';
+    if (typeof maxLength !== 'number') throw new BuildError(`${what}: maxLength is a number, not ${String(maxLength)}`);
+    const k = _curveCutters(curves, surfaces, solids, what);
+    const reached = new Float64Array(7), joint = new Float64Array(5);
+    const h = _lib().nurbs_curve_extended_to(this._handle, Boolean(atStart), _extendKind(kind, what), _nanOr(radius), ...k,
+      maxLength, _tol(tolerance), reached, joint);
+    const c = NurbsCurve._of(h, what);
+    c.reached = new CurveReach(reached);
+    c.joint = new CurveJoint(joint);
+    return c;
+  }
+  /**
+   * This curve cut wherever `curves`, the untrimmed `surfaces` or `solids` (as `extendTo` takes
+   * them) cross it, and the pieces in order along it (Rhino's Trim). Within `tolerance` (null:
+   * the inputs' effective tolerance) a tangent touch and a near miss cut too, an overlap cuts at
+   * both its ends; a closed curve's two pieces either side of its seam are one piece. `picks` --
+   * a piece's place in order (a number), or a point (the piece nearest it) -- keeps only the
+   * picked pieces, or with `keep` false every other piece. Throws `BuildError`
+   * (`nurbs_curve_trimmed_by: ...`) when nothing cuts the curve or a pick is past the pieces.
+   */
+  trimBy({ curves = [], surfaces = [], solids = [], picks = [], keep = true, tolerance = null } = {}) {
+    const what = 'nurbs_curve_trimmed_by';
+    const k = _curveCutters(curves, surfaces, solids, what);
+    const points = [], indices = [];
+    for (const p of picks) {
+      if (typeof p === 'number') indices.push(_curveU32(p, `${what}: pick`));
+      else points.push(p);
+    }
+    const [xyz, n] = _curveXyz(points, what);
+    const list = _checked(_lib().nurbs_curve_trimmed_by(this._handle, ...k, _tol(tolerance), xyz, n,
+      Uint32Array.from(indices), indices.length, Boolean(keep)), what);
+    return _curveList(list, what).map(([c]) => c);
+  }
+  /**
+   * This curve, lying on face `face`'s surface of `solid` within `tolerance` (null: the solid's
+   * effective tolerance), carried on `length` along the surface past its end (or start) --
+   * Rhino's ExtendCrvOnSrf: its uv trace extended as `kind` says (`'smooth'`, `'line'` or
+   * `'arc'`, as `extendKind`; an arc's `radius` is in uv units) and carried back out through the
+   * surface. The face is its whole surface (its trims are not read). The result's `fitError` is
+   * its deviation from the surface, its `joint` the joint. Throws `BuildError`
+   * (`nurbs_curve_extended_on_face: ...`) for a curve off the surface, or an extension leaving
+   * the domain of a surface that does not wrap there.
+   */
+  extendOnFace(solid, face, length, { kind = 'smooth', radius = null, atStart = false, tolerance = null } = {}) {
+    const what = 'nurbs_curve_extended_on_face';
+    const joint = new Float64Array(5), error = new Float64Array(1);
+    const h = _lib().nurbs_curve_extended_on_face(this._handle, solid._handle, _curveU32(face, `${what}: face`), Boolean(atStart),
+      _extendKind(kind, what), _nanOr(radius), Number(length), _tol(tolerance), joint, error);
+    const c = NurbsCurve._of(h, what, error[0]);
+    c.joint = new CurveJoint(joint);
+    return c;
+  }
   /** The same curve at degree `degree + by` (at most 12). */
   elevate(by = 1) { return NurbsCurve._of(_lib().nurbs_curve_elevated(this._handle, _curveU32(by, 'nurbs_curve_elevated: by')), 'nurbs_curve_elevated'); }
   /** This curve through the affine map `t` (a `Transform`, or 16 numbers): its control points mapped, weights and knots kept -- exact. A singular map (a projection) is allowed. */
@@ -22489,6 +24380,10 @@ class NurbsCurve {
 
   // ---- reading --------------------------------------------------------------------------
 
+  /** This curve's content checksum (Rhino's `DataCRC`): a 64-bit FNV-1a hash of its degree, control points, weights and knots, as a `BigInt`; equal for a copy, changed by any edit. */
+  checksum() { return _u64(_lib().nurbs_curve_checksum(this._handle)); }
+  /** About how many bytes this curve holds (Rhino's `MemoryEstimate`): its control points, weights and knots. */
+  memoryEstimate() { return Number(_lib().nurbs_curve_memory_estimate(this._handle)); }
   /** The degree. */
   get degree() { return _lib().nurbs_curve_degree(this._handle); }
   /** The control points, as `[x, y, z]` arrays. */
@@ -22638,6 +24533,28 @@ class NurbsCurve {
     const err = new Float64Array(1);
     const h = _lib().nurbs_curve_reduce_degree(this._handle, _curveU32(degree, `${what}: degree`), _tol(tolerance), err);
     return NurbsCurve._of(h, what, err[0]);
+  }
+  /**
+   * This curve with one end set (Rhino's `NurbsCurve.SetEndCondition`): `end` `'start'` or `'end'`;
+   * that end moved to `point`; with `tangent`, its tangent turned to that direction (the way the
+   * curve runs; the first derivative keeps its length); with `curvature` too, its curvature vector
+   * made that (its part along the tangent dropped). Only the first one, two or three control points
+   * from that end move, the weights staying; where the curve has too few control points for them to
+   * stay clear of the other end, knots are inserted mid-span at this end first -- the other end's
+   * point, tangent and curvature never change. Throws `BuildError`
+   * (`nurbs_curve_set_end_condition: ...`) for a curvature without a tangent or on a degree-1 curve,
+   * a tangent with no direction, or numbers not finite.
+   */
+  setEndCondition(end, point, tangent = null, curvature = null) {
+    const what = 'nurbs_curve_set_end_condition';
+    if (end !== 'start' && end !== 'end') throw new BuildError(`${what}: end ${JSON.stringify(end)} is not 'start' or 'end'`);
+    if (curvature != null && tangent == null) throw new BuildError(`${what}: a curvature needs a tangent`);
+    const values = [..._xyz3(point, `${what}: point`)];
+    for (const [v, name] of [[tangent, 'tangent'], [curvature, 'curvature']]) {
+      if (v != null) values.push(..._xyz3(v, `${what}: ${name}`));
+    }
+    const h = _lib().nurbs_curve_set_end_condition(this._handle, end === 'start' ? 0 : 1, Float64Array.from(values), values.length);
+    return NurbsCurve._of(h, what);
   }
   /**
    * The torsion at `t` (Rhino's `TorsionAt`): how fast the osculating plane turns about the
@@ -24573,6 +26490,34 @@ class Sketch {
   profiles(tolerance = 1e-6) { return _profileList(_lib().sketch_profiles(this._handle, Number(tolerance ?? 1e-6)), 'sketch_profiles'); }
   /** The paths that do not close, as profiles; ends within `tolerance` join. */
   openChains(tolerance = 1e-6) { return _profileList(_lib().sketch_open_chains(this._handle, Number(tolerance ?? 1e-6)), 'sketch_open_chains'); }
+  /**
+   * Hatches the closed region round the point `at` (SOLIDWORKS' `CreateRegionHatch`) with `pattern` (a
+   * built-in, or with `pat` the pattern of that name in that `.pat` text) turned `angle` radians, its
+   * spacing times `scale`; the region is found when the hatch is read, so it follows the sketch's edits.
+   * The hatch's index; throws `BuildError` (`sketch_add_region_hatch: ...`).
+   */
+  addRegionHatch(at, pattern = 'ANSI31', angle = 0, scale = 1, pat = null) {
+    const what = 'sketch_add_region_hatch';
+    const [x, y] = _doubles(at, 2, what);
+    return _sketchId(_lib().sketch_add_region_hatch(this._handle, x, y, String(pattern), pat == null ? null : String(pat), Number(angle), Number(scale)), what);
+  }
+  /** Hatches the region the closed loops of the curves `curves` make (SOLIDWORKS' `CreateBoundaryHatch`), as `addRegionHatch` does otherwise; throws `sketch_add_boundary_hatch: ...`. */
+  addBoundaryHatch(curves, pattern = 'ANSI31', angle = 0, scale = 1, pat = null) {
+    const what = 'sketch_add_boundary_hatch';
+    const ids = Uint32Array.from(curves, (c) => this._id(c, what, 'curve'));
+    return _sketchId(_lib().sketch_add_boundary_hatch(this._handle, ids, ids.length, String(pattern), pat == null ? null : String(pat),
+      Number(angle), Number(scale)), what);
+  }
+  /** How many hatches this sketch holds. */
+  hatchCount() { return _lib().sketch_hatch_count(this._handle); }
+  /** Hatch `index` as it stands now, a `Hatch` in the sketch plane, curves joined within `tolerance` (null: the sketch's own); throws `sketch_hatch: ...`. */
+  hatch(index, tolerance = null) {
+    return Hatch._of(_lib().sketch_hatch(this._handle, this._id(index, 'sketch_hatch', 'index'), _unsetNaN(tolerance)), 'sketch_hatch');
+  }
+  /** Takes hatch `index` away; the ones after it move down one. */
+  removeHatch(index) {
+    if (!_lib().sketch_remove_hatch(this._handle, this._id(index, 'sketch_remove_hatch', 'index'))) _fail('sketch_remove_hatch');
+  }
 }
 
 /**
@@ -25643,6 +27588,73 @@ class Document {
   }
   /** A `profile.path` node holding `profile` exactly (`Profile.documentPath()`). Its id is returned; `id`, `name` and `message` as for `add`. */
   addProfile(profile, fields = {}) { return this.add('profile.path', { path: profile.documentPath(), ...fields }); }
+  /**
+   * A named selection: a `selection` node `name` holding `query` -- a `Query`
+   * (`Query.edges().of(Query.faces().planar().facing([0, 0, 1])).linear()`), its JSON text or the
+   * object it parses to -- on node `body`. A face, edge or vertex field of a feature written as
+   * the name (`{edges: 'rim'}`) takes the query, resolved afresh on the feature's own solid each
+   * time it evaluates, so it follows upstream edits; that solid must be `body` or built from it.
+   * Its id (`name`) is returned; `message` as for `add`.
+   */
+  addSelection(name, body, query, fields = {}) {
+    const q = query instanceof Query ? JSON.parse(query.toJSON()) : typeof query === 'string' ? JSON.parse(query) : query;
+    return this.add('selection', { id: name, body, query: q, ...fields });
+  }
+  /** The faces, edges or vertices selection `name` picks on its body, by index, ascending (empty where it picks none). Evaluates first. */
+  selection(name) { return this.value(name).map((r) => r.index); }
+  /**
+   * A custom table: a `table` node `name`, a list the model fills and rebuilds with it (a cut
+   * list, a hole table, part weights, an order list). `columns` maps each column's name to an
+   * expression (`'=diameter'`, `'=length + kerf'`), a number or text, in order -- an object (its
+   * key order), a `Map` or an array of `[name, value]` pairs. An expression reads the row's
+   * values -- `row` (from 1), `index`, `kind`, `center`; a solid's `volume`, `area`, `mass`,
+   * `density`, `material`, `name`, `props`, `size`, `length`, `width`, `thickness`; a face's
+   * `area`, `normal`, `radius`, `diameter`, `axis`, `depth`; an edge's `length`, `start`, `end`,
+   * `direction`, `radius`, `diameter`; a vertex's `position` -- and the document's parameters.
+   * Its rows: one per node of `solids`, or one per face, edge or vertex `rows` picks -- a
+   * selection's name (`addSelection`; its body is the table's unless `body` is given), or a
+   * `Query` (its JSON text or the object it parses to) run on `body`. `group` merges identical
+   * rows and counts them in a `qty` column; `sort` orders the rows by a column. Refused by
+   * column, row and entity (`` `columns`: `diameter`: row 1 (face 4): a plane face has no
+   * `diameter` ``). `table(name)` reads it back, `tableCsv(name)` as CSV. Its id (`name`) is
+   * returned; `message` as for `add`.
+   */
+  addTable(name, columns, { solids, rows, body, title = '', group = false, sort = '', ...fields } = {}) {
+    const entries = columns instanceof Map || Array.isArray(columns) ? [...columns] : Object.entries(columns);
+    const node = { id: name, title, columns: Object.fromEntries(entries), group: Boolean(group), sort };
+    if (solids != null) node.solids = typeof solids === 'string' ? [solids] : [...solids];
+    if (rows != null) {
+      node.rows = rows instanceof Query ? JSON.parse(rows.toJSON())
+        : typeof rows === 'string' && rows.trimStart().startsWith('{') ? JSON.parse(rows) : rows;
+    }
+    if (body != null) node.body = body;
+    return this.add('table', { ...node, ...fields });
+  }
+  /**
+   * Table `name` as the model filled it: `{title, columns, rows}` -- the column names (`qty`
+   * last where it groups) and one array of cells per row in column order, a cell a number
+   * (document units: lengths in its unit, angles in radians, masses in kg), text, a boolean or
+   * an array of numbers (a point). Evaluates first; throws `BuildError` where the table has no
+   * value (a refused column, a missing body) or the node is no table.
+   */
+  table(name) {
+    const v = this.value(name);
+    if (v === null || typeof v !== 'object' || typeof v.title !== 'string' || !Array.isArray(v.columns) || !Array.isArray(v.rows)) {
+      throw new BuildError(`document_table: \`${name}\` is no table`);
+    }
+    return { title: v.title, columns: v.columns.map(String), rows: v.rows };
+  }
+  /**
+   * Table `name` as CSV: the column names, then a line per row, each ended `\r\n` (a cell
+   * holding a comma, a quote or a line break quoted); numbers in document units, a point as its
+   * numbers between spaces. Evaluates first; throws `BuildError` (`document_table_csv: ...`) for
+   * a node with no value or one that is no table.
+   */
+  tableCsv(name) {
+    this.evaluate();
+    const key = String(name);
+    return this._text('table_csv', (l, h) => l.document_table_csv(h, key));
+  }
   /** Sets `fields` of node `id`, one commit; the changed set. `fields.message` is the commit's message, not a field. */
   set(id, fields = {}) {
     const { message = null, ...rest } = fields;
@@ -25744,21 +27756,39 @@ class Document {
 
   // -- evaluating and reading back
   /** Evaluates the stale nodes (only the cheap kinds with `cheapOnly`); the status of every node, `{id, state: 'ok'|'error'|'blocked'|'pending', ...}`. */
-  evaluate({ cheapOnly = false } = {}) { return this._json('evaluate', (l, h) => l.document_evaluate(h, Boolean(cheapOnly))); }
+  evaluate({ cheapOnly = false, signal = null, cancel = null, timeout = null } = {}) {
+    // a progress here is the wasm route's deadline check (`_cancellable`): the export that reports
+    return _cancellable({ signal, cancel, timeout }, (progress) => (progress
+      ? this._json('evaluate_with', (l, h) => l.document_evaluate_with(h, Boolean(cheapOnly), progress, null))
+      : this._json('evaluate', (l, h) => l.document_evaluate(h, Boolean(cheapOnly)))));
+  }
   /**
    * `evaluate`, every kernel call's progress heard by `progress(node, phase, done, total)`:
    * `node` the id of the node being built (a progress bar, or a note of which node was being
    * built when the process died). The same statuses; a cheap-only pass reports nothing.
    * `progress` runs on this thread, often, and must not touch the document.
    */
-  evaluateWith(progress, { cheapOnly = false } = {}) {
+  evaluateWith(progress, { cheapOnly = false, signal = null, cancel = null, timeout = null } = {}) {
     const cb = progress == null ? null : (node, phase, done, total) => { progress(_text(node), _text(phase), Number(done), Number(total)); };
-    return this._json('evaluate_with', (l, h) => l.document_evaluate_with(h, Boolean(cheapOnly), cb, null));
+    return _cancellable({ signal, cancel, timeout, progress: cb },
+      (cb) => this._json('evaluate_with', (l, h) => l.document_evaluate_with(h, Boolean(cheapOnly), cb, null)));
   }
   /** The nodes the evaluation left in error or blocked, `{id, state, message}`. */
   errors() {
     this.evaluate();
     return this._json('errors', (l, h) => l.document_errors(h));
+  }
+  /**
+   * The last evaluation as `Diagnostics`, in document order, each naming its node in `nodes`: a
+   * failed node an error `node_error` (the refusal; `faces` and `edges` those it names), a node
+   * blocked by a failed one an error `node_blocked` (`nodes` it, then the blocking one), a
+   * suppressed node info `node_suppressed`, one past the rollback marker info `node_rolled_back`;
+   * an evaluation a cancel stopped ends with an error `cancelled` naming the node. Does not
+   * evaluate: a document never evaluated has none.
+   */
+  diagnostics() {
+    const l = _lib();
+    return _diagnosticsOf(l, l.document_diagnostics(this._handle), 'document_diagnostics');
   }
   /** Node `id`'s value, parsed: a number, a list (a point), a record, text. Throws `BuildError` for a node with none. */
   value(id) {
@@ -25925,6 +27955,53 @@ class Document {
    * `part.properties` node whose `material` names one weighs by its density, before the table.
    */
   materials() { return this._json('materials', (l, h) => l.document_materials(h)); }
+  // -- feature tree
+  /**
+   * Feature-tree folder `name`, made if new, holding the nodes `entries` names besides those it
+   * holds (a node sits in one folder at most: each leaves the folder it was in), inside folder
+   * `parent` when given. Organisation only: what the document builds does not change. One
+   * undoable commit, as `apply`; the changed set.
+   */
+  addFolder(name, entries = [], parent = null, message = null) {
+    const folder = { entries: typeof entries === 'string' ? [entries] : Array.from(entries, String) };
+    if (parent != null) folder.parent = String(parent);
+    return this.apply({ op: 'folder', name: String(name), folder }, message);
+  }
+  /**
+   * Suppresses folder `name` (or, `suppressed` false, brings it back): evaluation leaves out every
+   * node in it and in the folders inside it, as if each were suppressed; the nodes' own flags are
+   * untouched. One undoable commit.
+   */
+  suppressFolder(name, suppressed = true, message = null) {
+    return this.apply({ op: 'folder', name: String(name), folder: { suppressed: !!suppressed } }, message);
+  }
+  /** Marks folder `name` shown closed (or open): a flag for the application, saved with the document, never read by evaluation. One undoable commit. */
+  collapseFolder(name, collapsed = true, message = null) {
+    return this.apply({ op: 'folder', name: String(name), folder: { collapsed: !!collapsed } }, message);
+  }
+  /** Removes folder `name`; its nodes and folders go to the folder it sat in (the top of the tree when none). One undoable commit. */
+  removeFolder(name, message = null) {
+    return this.apply({ op: 'folder', name: String(name), folder: null }, message);
+  }
+  /**
+   * Moves node `id` just before node `before`, just after node `after`, or to position `at`: give
+   * one. Document order changes no result. Throws a `BuildError` naming the dependency when it
+   * would put the node above something it reads or below a node reading it. One undoable commit.
+   */
+  move(id, { before = null, after = null, at = null, message = null } = {}) {
+    const op = { op: 'move', id: String(id) };
+    if (before != null) op.before = String(before);
+    if (after != null) op.after = String(after);
+    if (at != null) op.at = Number(at);
+    return this.apply(op, message);
+  }
+  /**
+   * The feature tree in document order: each item a node `{id, kind, suppressed}` or a folder
+   * `{folder, collapsed, suppressed, entries: [items]}`. A folder stands where its first node is
+   * (an empty one after the rest); a node's `suppressed` is whether evaluation leaves it out (its
+   * own flag, the configuration's or a suppressed folder's), a folder's its own flag.
+   */
+  tree() { return this._json('tree', (l, h) => l.document_tree(h)); }
   /**
    * The document as the active configuration makes it: `{name, params, suppressed, hidden,
    * material, label}`. What evaluation computes.
@@ -25991,6 +28068,24 @@ class Document {
   setDefinition(id, args, message = null) {
     const text = typeof args === 'string' ? args : JSON.stringify(args);
     return this._json('set_definition', (l, h) => l.document_set_definition(h, String(id), text, _documentMessage(message)));
+  }
+  /**
+   * `updateLinks` through nested components too, bottom up: each nested link (with `auto_update`
+   * when `autoOnly`) takes its source, read relative to its host's source file, the hosts above
+   * rehashed, then their own links; one commit. A source reaching back to a file on the path
+   * being updated is refused (`BuildError`) as a cycle. Nested entries carry `at` (the
+   * component's path from the top) and `resolved` (the path its source was read at).
+   */
+  updateLinksDeep(baseDir = null, name = null, autoOnly = false, message = null) {
+    const base = baseDir ? String(baseDir) : null;
+    const who = name ? String(name) : null;
+    return this._json('update_links_deep', (l, h) => l.document_update_links_deep(h, base, who, !!autoOnly, true, _documentMessage(message)));
+  }
+  /** `updateLinksDeep` with the sources handed in: a nested link's source keyed by its `resolved` path, a top link's by its own. */
+  updateLinksDeepFrom(sources, name = null, autoOnly = false, message = null) {
+    const text = typeof sources === 'string' ? sources : JSON.stringify(sources);
+    const who = name ? String(name) : null;
+    return this._json('update_links_deep_from', (l, h) => l.document_update_links_deep_from(h, text, who, !!autoOnly, true, _documentMessage(message)));
   }
 
 
@@ -26212,7 +28307,7 @@ export { load, LoadError } from './load.js';
 export {
   BuildError, NONE, UNITS, SvgView,
   libraryPath, flavour, features, defaultSchema, version, buildDate, build, license, licenseInfo, licenseNoticeCount, brepLayoutId, pairFreedomCount,
-  setOption, option, Units, Quantity, materials, material, defineMaterial, forgetMaterial, effectiveTolerance, angle,
+  setOption, option, setThreadCount, threadCount, Units, Quantity, materials, material, defineMaterial, forgetMaterial, effectiveTolerance, angle,
   svgOptionsDefaults,
   Frame, Transform, Quaternion, Interval, CurveFoot, SurfaceFoot, Line, Circle, Arc, Ellipse, Sphere, Cylinder, Cone, Torus, Cuboid, Rectangle, Triangle, Ray, Profile, Path, SweepPath, Slant, FeatureBound, FeatureSpec, Solid, Pmi, PmiView, History, Assembly, Query, Filter, X, Y, Z, neg, Edge, Curve, Intersection, Chain, Overlap, Finding, Hit, Spot, SolidHits, Piece, writeStep, writeStepText, writeSat, writeSatText, write3dm, rhino3dmBytes, meshFile, writeBrep, writeBrepText, writeSvg, writeSvgText,
   FemMesh, FemEdge, FemVertex,
@@ -26220,15 +28315,15 @@ export {
   Thickness, FaceThickness, ThicknessMesh, MeshThickness, ThicknessGauge, thickness, meshThickness,
   Classifier, Projector, PointFoot, CurvePair, Deviation, CurveBodyFoot, NearestObject, TriangleMesh, MeshUnwrap, MeshPoint, CurveMeshFoot,
   NurbsSurface, SurfacePoint, CurveSurfaceFoot, SurfaceCurvature, CurvatureDerivative, FaceArea, Isocline, CONIC_TYPES,
-  Hlr, HlrLine, Page, HLR_KINDS, PAGE_UNITS, hlr, hlrMesh, projectedOutline, SpunProfile, spunProfile, dxfProfiles, svgProfiles, pagesPdf,
+  Hlr, HlrLine, Page, HLR_KINDS, PAGE_UNITS, hlr, hlrMesh, projectedOutline, SpunProfile, spunProfile, dxfProfiles, svgProfiles, DrawingFile, pagesPdf,
   RTree, closestPoints, kNeighbors,
   PolygonSet,
-  Interpolator, Morph,
+  Interpolator, Morph, Expression, ExpressionError, PartBody, PartEvaluation, evaluatePart,
   Animation, AnimationTrack,
   NurbsCurve, SectionCurve, CompositeCurve, CompositeFoot, ProjectedCurve, Curvature, Continuity, KnotContinuity, CurvatureTurns, HighlightKink, DraftPoint, FaceDraft, MedialBranch, PatchReport, JoinReport, SymmetryReport,
   FaceCurvature, ValueRange, FaceCurvatureMap, FaceSlope, FaceDeviation, EdgeTangentPlane,
-  FacePoint, EdgePoint, EdgeConvexity, Angle, MinimumRadius, AreaProperties, GearProfile, gearCentreDistanceInvolute, Naca, Settle, SettleContact, contactSettle,
-  Pattern, PatternReport, DetectedFeature, HoleReport, FillReport, HoleSeriesResult, CloudPoint, EdgeDeviation, MidPatch, MidSurface, ContiguousPair, contiguousEdges, CurveCurveHit, CurveDeviation, FaceHit, RayBounce, ProjectedPoint, projectPointsToSolids, projectPointsToMeshes, MeshSample, CurveRecognition, RECOGNIZED_KINDS, Surface, SurfaceHit, EntityDistance, SURFACE_KINDS, ENTITY_KINDS, Shell, Loop, Coedge, FaceFlags, EdgeFlags, SHELL_KINDS, LOOP_KINDS, TRIM_TYPES, ISO_KINDS, CAP_KINDS, TOPO_KINDS, AttributeValue, MeshHit, MeshSection, rayShoot, holeSeries, ThreadSize, ThreadReport, ThreadRecord, threadSizes, threadSize, WrapReport, EmbossReport, IndentReport, StackReport, HoleElement, wrap, MeshClash, meshClash,
+  FacePoint, EdgePoint, EdgeConvexity, Angle, MinimumRadius, AreaProperties, Hatch, GearProfile, gearCentreDistanceInvolute, Naca, Settle, SettleContact, contactSettle,
+  Pattern, PatternReport, DetectedFeature, HoleReport, FillReport, HoleSeriesResult, TappedSeriesResult, AssemblySeriesResult, CloudPoint, EdgeDeviation, MidPatch, MidSurface, ContiguousPair, contiguousEdges, CurveCurveHit, CurveDeviation, CurveJoint, CurveReach, FaceHit, RayBounce, ProjectedPoint, projectPointsToSolids, projectPointsToMeshes, MeshSample, CurveRecognition, RECOGNIZED_KINDS, Surface, SurfaceHit, EntityDistance, SURFACE_KINDS, ENTITY_KINDS, Shell, Loop, Coedge, FaceFlags, EdgeFlags, SHELL_KINDS, LOOP_KINDS, TRIM_TYPES, ISO_KINDS, CAP_KINDS, TOPO_KINDS, AttributeValue, MeshHit, MeshSection, rayShoot, holeSeries, ThreadSize, ThreadReport, ThreadRecord, threadSizes, threadSize, WrapReport, EmbossReport, IndentReport, StackReport, HoleElement, wrap, MeshClash, meshClash,
   SheetRule, SheetInfo, BendInfo, FlatBend, FlatForm, FORM_KINDS, Bend, FlatPattern, Unrolled, Squished,
   BendTable, GaugeTable, BEND_KINDS,
   Section, Member, Weldment, CutGroup, CutList, SECTION_KINDS, WELD_ANCHORS, WELD_CORNERS, WELD_TRIMS, section, sectionNames, cutList,
@@ -26238,8 +28333,8 @@ export {
   LATTICES,
   HealthReport, FreeEdge, FreeWire, SmallFeature, Cracks, HealReport, HealFix, HealRefusal,
   Sketch, SolveReport, Dof, PartDof,
-  Tool, Stock, Job, Program, Operation, ReportItem,
-  Document, Commit, DocumentParams,
+  Tool, Stock, Job, Program, Operation, ReportItem, CuttingTable, MachiningTime, OperationTime,
+  Document, Commit, DocumentParams, Diagnostic, Diagnostics,
   _filterKind as kind, _filterPlanar as planar, _filterCylindrical as cylindrical, _filterConical as conical,
   _filterSpherical as spherical, _filterToroidal as toroidal, _filterLinear as linear, _filterCircular as circular,
   _filterRadius as radius, _filterArea as area, _filterLength as length, _filterFacing as facing, _filterParallel as parallel,
@@ -26247,6 +28342,7 @@ export {
   _filterWithin as within, _filterContainsPoint as containsPoint, _filterIntersectsLine as intersectsLine, _filterOnAxis as onAxis,
   _filterIntersectsPlane as intersectsPlane, _filterOnPlane as onPlane, _filterInFrontOf as inFrontOf, _filterHasAttribute as hasAttribute,
   _filterHasAttributeMatching as hasAttributeMatching,
+  Cancel, _cancellable,
   _lib, _wasmLibrary, _wasmHistory, _readHistory, _lastError, _frame, _axis, _progress, _searchedPaths, _notFoundMessage, _floats, _uint32s, _doublesAt, _svgOptions,
   _femEdgeOf, _femVertexOf, _censusRows, _femOptions, _containment, _draftRows,
   _healthReport, _healReport, _healFlags,

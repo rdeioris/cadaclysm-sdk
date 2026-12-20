@@ -158,7 +158,7 @@ final class NurbsCurveTests: XCTestCase {
         XCTAssertEqual(plain.count, 3)
         try assertEndsBlended(a, b, plain, 1e-12)
         XCTAssertLessThan(distance(try plain[1].controlPoints[1], P(3.5, 3, 2.5)), 1e-12)
-        let matching = try a.tween(b, 2)
+        let matching = try a.tween(b, 2, method: "matching")
         XCTAssertEqual(matching.count, 2)
         try assertEndsBlended(a, b, matching, 1e-12)
         let sampled = try a.tween(b, 4, method: "sampling", samples: 20)
@@ -173,11 +173,22 @@ final class NurbsCurveTests: XCTestCase {
         let q = try NurbsCurve([P(0, 1, 5), P(5, 4, 5), P(10, 1, 5)], degree: 2)
         let notCompatible = try XCTUnwrap(refusal { _ = try a.tween(q, 2, method: "plain") })
         XCTAssertTrue(notCompatible.hasPrefix("nurbs_curve_tween: ") && notCompatible.contains("compatible"), notCompatible)
-        let mixed = try a.tween(q, 2)
+        let mixed = try a.tween(q, 2, method: "matching")
         XCTAssertEqual(mixed[0].degree, 3)
         try assertEndsBlended(a, q, mixed, 1e-12)
         let zero = try XCTUnwrap(refusal { _ = try a.tween(b, 0) })
         XCTAssertTrue(zero.hasPrefix("nurbs_curve_tween: "), zero)
+
+        // The default is rigid at 64 samples: an open pair of two degrees tweens, each starting
+        // where the starts blend.
+        let open = try a.tween(q, 3)
+        XCTAssertEqual(open.count, 3)
+        let a0 = try a.point(try a.domain.0), q0 = try q.point(try q.domain.0)
+        for (i, t) in open.enumerated() {
+            let f = Double(i + 1) / 4
+            let want = P(a0.x + f * (q0.x - a0.x), a0.y + f * (q0.y - a0.y), a0.z + f * (q0.z - a0.z))
+            XCTAssertLessThan(distance(try t.point(try t.domain.0), want), 1e-9, "default tween \(i)")
+        }
     }
 
     func testTweenSamplesAndMethodAreChecked() throws {
@@ -191,6 +202,9 @@ final class NurbsCurveTests: XCTestCase {
         XCTAssertEqual(method, "nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'")
         let few = try XCTUnwrap(refusal { _ = try a.tween(b, 2, method: "sampling", samples: 1) })
         XCTAssertTrue(few.hasPrefix("nurbs_curve_tween: sampling needs at least"), few)
+        let rigidFew = try XCTUnwrap(refusal { _ = try a.tween(b, 2, method: "rigid", samples: 2) })
+        XCTAssertTrue(rigidFew.hasPrefix("nurbs_curve_tween: rigid needs at least 3 samples"), rigidFew)
+        XCTAssertEqual(try a.tween(b, 2, method: "rigid").count, 2)
     }
 
     func testTweensOfTwoCirclesAreClosedCircles() throws {
@@ -205,6 +219,17 @@ final class NurbsCurveTests: XCTestCase {
                 let p = try t.point(lo + (hi - lo) * Double(k) / 24)
                 XCTAssertEqual((p.x * p.x + p.y * p.y).squareRoot(), 2 + 2 * f, accuracy: 1e-12, "tween \(i) point \(k)")
                 XCTAssertEqual(p.z, 6 * f, accuracy: 1e-12, "tween \(i) point \(k)")
+            }
+        }
+        // On a closed pair the default is rigid's at 64 samples, not matching's.
+        let byDefault = try small.tween(big, 3), rigid = try small.tween(big, 3, method: "rigid", samples: 64)
+        for (i, t) in byDefault.enumerated() {
+            XCTAssertTrue(t.isClosed, "default ring \(i)")
+            XCTAssertNotEqual(try t.controlPoints.count, try tweens[i].controlPoints.count, "default ring \(i) is matching's")
+            let (lo, hi) = try t.domain
+            for k in 0..<24 {
+                let u = lo + (hi - lo) * Double(k) / 24
+                XCTAssertLessThan(distance(try t.point(u), try rigid[i].point(u)), 1e-12, "default ring \(i) point \(k)")
             }
         }
     }
@@ -310,7 +335,7 @@ final class NurbsCurveTests: XCTestCase {
         do {
             let a = try NurbsCurve([P(0, 0, 0), P(3, 2, 0), P(6, -1, 0), P(10, 0, 0)], degree: 3)
             let b = try NurbsCurve([P(0, 1, 5), P(4, 4, 5), P(7, -3, 6), P(10, 1, 5)], degree: 3)
-            tweens = try a.tween(b, 3)
+            tweens = try a.tween(b, 3, method: "matching")
         }
         XCTAssertEqual(tweens.count, 3)
         for t in tweens { XCTAssertEqual(try t.controlPoints.count, 4) }
@@ -394,5 +419,74 @@ final class NurbsCurveTests: XCTestCase {
         for k in seams { XCTAssertEqual(k.curvature, 0.25, accuracy: 1e-4) }
         let bad = try XCTUnwrap(refusal { _ = try block.edgeContinuity(999) })
         XCTAssertTrue(bad.hasPrefix("edge_continuity: "), bad)
+    }
+
+    func testCurvesSplitExtendAndTrimAgainstObjects() throws {
+        // Split: the pieces join back exactly and sum to the length.
+        let c = try NurbsCurve([P(0, 0, 0), P(1, 2, 0.5), P(3, -1, 1), P(4, 1, 0), P(6, 0.5, -1)], degree: 3)
+        let pieces = try c.split([0.6, 0.15, 0.4])
+        XCTAssertEqual(pieces.count, 4)
+        XCTAssertEqual(try pieces[1].domain.lo, 0.15)
+        XCTAssertEqual(try pieces[1].domain.hi, 0.4)
+        let total = try pieces.reduce(0.0) { $0 + (try $1.length().length) }
+        XCTAssertEqual(total, try c.length().length, accuracy: 1e-9)
+        let outside = try XCTUnwrap(refusal { _ = try c.split([2.0]) })
+        XCTAssertTrue(outside.hasPrefix("nurbs_curve_split: parameter 2"), outside)
+        // A quarter of the circle of radius 5: a line on from (0, 5) along (-1, 0), the circle on
+        // itself (G2), and an arc of radius 2 at the start about (3, 0) to (1, 0) after a half turn.
+        let arc = try quarterCircle(5)
+        let line = try arc.extendKind(.line, length: 3)
+        XCTAssertLessThan(distance(try line.point(line.domain.hi), P(-3, 5, 0)), 1e-9)
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(line.joint).level, 1)
+        let more = try arc.extendKind(.arc, length: 5 * Double.pi / 2)
+        XCTAssertLessThan(distance(try more.point(more.domain.hi), P(-5, 0, 0)), 1e-9)
+        XCTAssertEqual(try XCTUnwrap(more.joint).level, 2)
+        let start = try arc.extendKind(.arc, length: 2 * Double.pi, atStart: true, radius: 2)
+        XCTAssertLessThan(distance(try start.point(start.domain.lo), P(1, 0, 0)), 1e-9)
+        XCTAssertEqual(try arc.extendKind(.line, toParameter: 1.5).domain.hi, 1.5, accuracy: 1e-12)
+        let straight = try XCTUnwrap(refusal {
+            _ = try NurbsCurve([P(0, 0, 0), P(1, 0, 0)], degree: 1).extendKind(.arc, length: 1, radius: 1)
+        })
+        XCTAssertTrue(straight.hasPrefix("nurbs_curve_extended_kind: ") && straight.contains("the end is straight"), straight)
+        // Extended to the nearest of a box and a sphere: the sphere at x = -7; then a sheet first.
+        let ray = try NurbsCurve([P(-20, 0, 0), P(-15, 0, 0)], degree: 1)
+        let cube = try Solid.cuboid(10, 10, 10), ball = try Solid.sphere(7)
+        let hit = try ray.extendTo(solids: [cube, ball], maxLength: 50, tolerance: 1e-7)
+        XCTAssertLessThan(distance(try hit.point(hit.domain.hi), P(-7, 0, 0)), 1e-6)
+        let reach = try XCTUnwrap(hit.reached)
+        XCTAssertEqual(reach.kind, .solid)
+        XCTAssertEqual(reach.index, 1)
+        XCTAssertEqual(reach.length, 8, accuracy: 1e-6)
+        XCTAssertLessThan(distance(reach.point, P(-7, 0, 0)), 1e-6)
+        let sheet = try NurbsSurface([P(-12, -5, -5), P(-12, -5, 5), P(-12, 5, -5), P(-12, 5, 5)], counts: (2, 2), degreeU: 1, degreeV: 1)
+        let wallHit = try ray.extendTo(surfaces: [sheet], solids: [ball], faces: [0], maxLength: 50)
+        XCTAssertEqual(try XCTUnwrap(wallHit.reached).kind, .surface)
+        XCTAssertLessThan(distance(try wallHit.point(wallHit.domain.hi), P(-12, 0, 0)), 1e-6)
+        let short = try XCTUnwrap(refusal { _ = try ray.extendTo(solids: [ball], maxLength: 5) })
+        XCTAssertTrue(short.hasPrefix("nurbs_curve_extended_to: ") && short.contains("none of solid 0 is met within 5 of the end"), short)
+        // Trimmed by the sphere: three pieces summing to 40; the one inside picked; the rest.
+        let through = try NurbsCurve([P(-20, 0, 0), P(20, 0, 0)], degree: 1)
+        let parts = try through.trimBy(solids: [ball], tolerance: 1e-7)
+        XCTAssertEqual(parts.count, 3)
+        XCTAssertEqual(try parts.reduce(0.0) { $0 + (try $1.length().length) }, 40, accuracy: 1e-9)
+        let inside = try through.trimBy(solids: [ball], pickPoints: [P(0, 3, 0)])
+        XCTAssertEqual(inside.count, 1)
+        XCTAssertEqual(try inside[0].length().length, 14, accuracy: 1e-6)
+        XCTAssertEqual(try through.trimBy(solids: [ball], picks: [1], keep: false).count, 2)
+        // A helix stretch on a cylinder's wall carried on along it stays at the radius.
+        let can = try Solid.cylinder(3, 10)
+        let wall = try XCTUnwrap((0..<(try can.faceCount)).first { (try? can.faceKind($0)) == "cylinder" })
+        let helix = try NurbsCurve([P(0, 2, 0), P(1, 4, 0)], degree: 1).pushUp(can, wall, tolerance: 1e-8)
+        let on = try helix.extendOnFace(can, wall, length: 5, kind: .line, tolerance: 1e-6)
+        let (lo, hi) = try on.domain
+        for i in 0...50 {
+            let p = try on.point(lo + (hi - lo) * Double(i) / 50)
+            XCTAssertEqual((p.x * p.x + p.y * p.y).squareRoot(), 3, accuracy: 1e-5, "sample \(i)")
+        }
+        XCTAssertEqual(try on.length().length - helix.length().length, 5, accuracy: 1e-4)
+        XCTAssertLessThan(try XCTUnwrap(on.fitError), 1e-5)
+        XCTAssertNotNil(on.joint)
+        let off = try XCTUnwrap(refusal { _ = try NurbsCurve([P(5, 0, 1), P(5, 0, 3)], degree: 1).extendOnFace(can, wall, length: 1) })
+        XCTAssertTrue(off.hasPrefix("nurbs_curve_extended_on_face: ") && off.contains("not on the surface"), off)
     }
 }

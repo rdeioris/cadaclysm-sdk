@@ -78,13 +78,13 @@ extern "C" {
 #define CVL_PATH 4096
 #define CVL_ERROR 8192
 #define CVL_NO_NODE 0xFFFFFFFFu
-#define CVL_ABI_MINOR 41u
+#define CVL_ABI_MINOR 45u
 #define CVL_PI 3.14159265358979323846
 #define CVL_RADIANS_PER_PIXEL 0.01 /* cadaclysm_view::view::ORBIT_PER_PIXEL */
 #define CVL_ZOOM_PER_STEP 0.9      /* cadaclysm_view::view::ZOOM_PER_STEP */
 
-/* name, return type, parameters: 155 calls of cadaclysm_view.h 1.41 -- every one but 1.14's analysis calls,
- * 1.19's KMS pair, 1.12's texture targets and 1.34's image_of, which no linked wrapper uses yet -- in the header's
+/* name, return type, parameters: 165 calls of cadaclysm_view.h 1.45 -- every one but 1.14's analysis calls,
+ * 1.19's KMS pair, 1.12's texture targets, 1.34's image_of and 1.43's XR host frame, which no linked wrapper uses yet -- in the header's
  * order (a binding test counts them against the header). */
 #define CVL_CALLS(X) \
     X(abi_version, uint32_t, (void))                                                               \
@@ -102,6 +102,7 @@ extern "C" {
     X(image, bool, (CadaclysmView *, uint8_t *, size_t))                                           \
     X(show, uint32_t, (CadaclysmView *, const CadaclysmScene *))                                   \
     X(remove, bool, (CadaclysmView *, uint32_t))                                                   \
+    X(clear, bool, (CadaclysmView *))                                                              \
     X(item_count, uint32_t, (const CadaclysmView *))                                               \
     X(items, uint32_t, (const CadaclysmView *, uint32_t *, uint32_t))                              \
     X(set_grid_style, bool, (CadaclysmView *, uint32_t, double, double, uint32_t))                 \
@@ -199,6 +200,7 @@ extern "C" {
     X(aim, bool, (CadaclysmView *, uint32_t, const float *, const float *))                       \
     X(look_at, bool, (CadaclysmView *, uint32_t, const double *, const double *, const float *))  \
     X(looking_at, bool, (const CadaclysmView *, uint32_t, double *, double *, float *))           \
+    X(project_in, bool, (const CadaclysmView *, uint32_t, const double *, double *))              \
     X(set_pivot, bool, (CadaclysmView *, uint32_t, const float *))                                \
     X(set_tap, bool, (CadaclysmView *, float, double))                                            \
     X(orbit_in, void, (CadaclysmView *, uint32_t, float, float))                                  \
@@ -245,7 +247,16 @@ extern "C" {
     X(set_material_value, bool, (CadaclysmView *, uint32_t, const char *, const float *, uint32_t)) \
     X(set_material_texture, bool, (CadaclysmView *, uint32_t, const char *, const uint8_t *, size_t)) \
     X(set_samples, bool, (CadaclysmView *, uint32_t))                                              \
-    X(samples, uint32_t, (const CadaclysmView *))
+    X(samples, uint32_t, (const CadaclysmView *))                                                 \
+    X(set_line_width, bool, (CadaclysmView *, uint32_t, float))                                    \
+    X(show_fe_mesh, uint32_t, (CadaclysmView *, const CadaclysmViewFeMesh *, float *))             \
+    X(fe_pick, bool, (const CadaclysmView *, uint32_t, const float *, CadaclysmViewFePick *))      \
+    X(show_fe_vectors, uint32_t, (CadaclysmView *, const CadaclysmViewFeVectors *, float *))       \
+    X(ramp_colour, bool, (uint32_t, float, float, float, float *))                                 \
+    X(show_colour_scale, uint32_t, (CadaclysmView *, const CadaclysmViewColourScale *))            \
+    X(show_view_cube, uint32_t, (CadaclysmView *, const CadaclysmViewOrientation *))               \
+    X(show_trihedron, uint32_t, (CadaclysmView *, const CadaclysmViewOrientation *))               \
+    X(aim_cube_face, bool, (CadaclysmView *, uint32_t))
 
 typedef struct CvlTable {
     void *library;
@@ -644,7 +655,7 @@ CVL_API int cvl_find_default(int windows, const char *const *dirs, size_t count,
                            "CADACLYSM_VIEW_LIBRARY", dirs, count, out, out_size, err, n);
 }
 
-/* A library's cadaclysm_view_abi_version() answer against the table's: 1.x, x >= 41
+/* A library's cadaclysm_view_abi_version() answer against the table's: 1.x, x >= 45
  * (CVL_ABI_MINOR). 1, or 0 and the refusal (Python's words) in `err`. */
 CVL_API int cvl_check_abi(uint32_t version, const char *path, char *err, size_t n) {
     uint32_t major = version >> 16, minor = version & 0xFFFFu;

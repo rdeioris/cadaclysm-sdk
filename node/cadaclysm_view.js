@@ -70,7 +70,37 @@ const ABI_MAJOR = 1;
 // 1.41: compiled (shadewire) materials -- cadaclysm_view_set_material, _set_material_value, _set_material_texture
 // (View.setMaterial, setMaterialValue, setMaterialTexture; `materials.compile` makes what they take) -- and averaged
 // stills, cadaclysm_view_set_samples and _samples (View.setSamples, View.samples).
-const ABI_MINOR = 41;
+// 1.42: cadaclysm_view_set_line_width (Item.setLineWidth): a lines or curves item drawn wider.
+// 1.44: cadaclysm_view_project_in (View.project): a world point's pixel; CadaclysmViewMesh.colours (showMesh's
+// `colours`): a colour a vertex; cadaclysm_view_clear (View.clear): every item taken away in one call.
+// 1.43 (bound here with 1.45): an XR host's frame -- cadaclysm_view_create_on_native and _draw_into_native
+// (View.onNative, View.drawInto: drawing into a host's GPU texture with no copy); the stereo and parts calls are not bound.
+// 1.45: finite-element meshes -- cadaclysm_view_show_fe_mesh with CadaclysmViewFeMesh (View.showFeMesh): a mesh's
+// outer faces coloured by a value a node or an element through a ramp; _ramp_colour (rampColour) and
+// _show_colour_scale with CadaclysmViewColourScale (View.showColourScale); cadaclysm_view_show_fe_vectors with
+// CadaclysmViewFeVectors (View.showFeVectors): an arrow a point, coloured by its magnitude; cadaclysm_view_fe_pick
+// with CadaclysmViewFePick (FeMesh.pick): a pick's element and nearest node; cadaclysm_view_show_view_cube and
+// _show_trihedron with CadaclysmViewOrientation (View.showViewCube, View.showTrihedron): the view cube and the axes
+// over the window; _aim_cube_face (View.aimCubeFace): the camera square into a cube face.
+const ABI_MINOR = 45;
+/** Finite-element kinds by name (CADACLYSM_VIEW_FE_*, 1.45), nodes numbered as VTK's linear cells,
+ * or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved. */
+const FE_KINDS = Object.freeze({
+  tri3: 0, quad4: 1, tet4: 2, hex8: 3, wedge6: 4, pyramid5: 5,
+  tri6: 6, quad8: 7, tet10: 8, hex20: 9, wedge15: 10, pyramid13: 11,
+});
+const FE_NODES = [3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13];   // each FE kind's node count
+/** Colour ramps by name (CADACLYSM_VIEW_RAMP_*, 1.45). */
+const RAMPS = Object.freeze({ rainbow: 0, viridis: 1, grey: 2, gray: 2, 'cool-warm': 3 });
+/** The view cube's faces by name (CADACLYSM_VIEW_CUBE_*, 1.45): a pick over the cube answers one in `face`;
+ * View.aimCubeFace takes one. */
+const CUBE_FACES = Object.freeze({ top: 1, bottom: 2, front: 3, back: 4, right: 5, left: 6 });
+const NATIVE_STATES = Object.freeze({ common: 0, render_target: 1, depth_write: 2 });   // CADACLYSM_VIEW_NATIVE_STATE_*
+const NATIVE_FORMATS = [28, 29, 87, 91, 10, 24];   // CADACLYSM_VIEW_FORMAT_*: DXGI numbers
+const D32_FLOAT = 40;
+const NATIVE_DEVICE_BYTES = 104;   // CadaclysmViewNativeDevice: compushady's NativeDevice
+const NATIVE_RESOURCE_BYTES = 40;  // compushady's NativeResource: version, handles[2], offset, state
+const ADOPTED_KEPT = 17;   // the view holds the textures it drew into unreferenced: the last this many are kept alive
 const PMI_NONE = 0xFFFFFFFF;   // CADACLYSM_VIEW_PMI_NONE (1.35): no PMI item -- show_pmi's failure, set_pmi_highlight's clear
 const CLIP_PLANES = 6;   // CADACLYSM_VIEW_CLIP_PLANES
 const CLIP_VIEWPORTS = 8;   // CADACLYSM_VIEW_CLIP_VIEWPORTS
@@ -298,6 +328,7 @@ koffi.struct('CadaclysmViewMesh', {
   edges: 'const float *',
   edge_count: 'uint32_t',
   rgb: 'const float *',
+  colours: 'const float *',
 });
 koffi.struct('CadaclysmViewDecal', {
   size: 'uint32_t',
@@ -365,6 +396,84 @@ koffi.struct('CadaclysmViewOverlayImage', {
   extent: koffi.array('float', 2),
   opacity: 'float',
   order: 'int32_t',
+});
+koffi.struct('CadaclysmViewFeMesh', {
+  size: 'uint32_t',
+  node_count: 'uint32_t',
+  nodes: 'const float *',
+  elements: 'const uint32_t *',
+  element_count: 'uint32_t',
+  element_kind: 'uint32_t',
+  element_kinds: 'const uint32_t *',
+  values: 'const float *',
+  element_values: 'const float *',
+  ramp: 'uint32_t',
+  edges: 'uint32_t',
+  range: koffi.array('float', 2),
+  displacements: 'const float *',
+  deform_scale: 'float',
+  bands: 'uint32_t',
+});
+koffi.struct('CadaclysmViewFeVectors', {
+  size: 'uint32_t',
+  point_count: 'uint32_t',
+  points: 'const float *',
+  vectors: 'const float *',
+  ramp: 'uint32_t',
+  has_rgb: 'uint32_t',
+  rgb: koffi.array('float', 3),
+  scale: 'float',
+  range: koffi.array('float', 2),
+});
+koffi.struct('CadaclysmViewFePick', {
+  size: 'uint32_t',
+  element: 'uint32_t',
+  node: 'uint32_t',
+  node_point: koffi.array('float', 3),
+  distance: 'float',
+});
+koffi.struct('CadaclysmViewColourScale', {
+  size: 'uint32_t',
+  ramp: 'uint32_t',
+  range: koffi.array('float', 2),
+  anchor: 'uint32_t',
+  labels: 'uint32_t',
+  offset: koffi.array('float', 2),
+  bar: koffi.array('float', 2),
+  text_height: 'float',
+  order: 'int32_t',
+  title: 'const char *',
+  bands: 'uint32_t',
+});
+koffi.struct('CadaclysmViewOrientation', {
+  size: 'uint32_t',
+  anchor: 'uint32_t',
+  offset: koffi.array('float', 2),
+  side: 'float',
+  order: 'int32_t',
+});
+koffi.struct('CadaclysmViewNativeTexture', {
+  version: 'uint32_t',
+  state: 'uint32_t',
+  handles: koffi.array('uint64_t', 2),
+  offset: 'uint64_t',
+  width: 'uint32_t',
+  height: 'uint32_t',
+  layers: 'uint32_t',
+  format: 'uint32_t',
+});
+koffi.struct('CadaclysmViewTargetShot', {
+  size: 'uint32_t',
+  layer: 'uint32_t',
+  colour: 'CadaclysmViewNativeTexture',
+  depth: 'CadaclysmViewNativeTexture',
+  rect: koffi.array('uint32_t', 4),
+  view: koffi.array('float', 16),
+  projection: koffi.array('float', 16),
+  eye: koffi.array('float', 3),
+  layer_mask: 'uint32_t',
+  has_background: 'uint32_t',
+  background: koffi.array('float', 3),
 });
 koffi.struct('CadaclysmViewViewportCamera', {
   size: 'uint32_t',
@@ -507,6 +616,7 @@ function _bind(l) {
     draw: f('bool cadaclysm_view_draw(CadaclysmView *view)'),
     show: f('uint32_t cadaclysm_view_show(CadaclysmView *view, const void *scene)'),
     remove: f('bool cadaclysm_view_remove(CadaclysmView *view, uint32_t item)'),
+    clear: f('bool cadaclysm_view_clear(CadaclysmView *view)'),
     item_count: f('uint32_t cadaclysm_view_item_count(const CadaclysmView *view)'),
     show_instances: f('uint32_t cadaclysm_view_show_instances(CadaclysmView *view, uint32_t source, const double *placements, uint32_t count, const float *rgb)'),
     set_instances: f('bool cadaclysm_view_set_instances(CadaclysmView *view, uint32_t item, const double *placements, uint32_t count, const float *rgb)'),
@@ -515,11 +625,25 @@ function _bind(l) {
     show_decal: f('uint32_t cadaclysm_view_show_decal(CadaclysmView *view, uint32_t target, const CadaclysmViewDecal *decal)'),
     look_at: f('bool cadaclysm_view_look_at(CadaclysmView *view, uint32_t viewport, const double *eye, const double *target, const float *up)'),
     looking_at: f('bool cadaclysm_view_looking_at(const CadaclysmView *view, uint32_t viewport, _Out_ double *eye_out, _Out_ double *target_out, _Out_ float *up_out)'),
+    project_in: f('bool cadaclysm_view_project_in(const CadaclysmView *view, uint32_t viewport, const double *point, _Out_ double *out)'),
+    show_fe_mesh: f('uint32_t cadaclysm_view_show_fe_mesh(CadaclysmView *view, const CadaclysmViewFeMesh *mesh, _Out_ float *range_out)'),
+    fe_pick: f('bool cadaclysm_view_fe_pick(const CadaclysmView *view, uint32_t item, const float *point, _Inout_ CadaclysmViewFePick *out)'),
+    show_fe_vectors: f('uint32_t cadaclysm_view_show_fe_vectors(CadaclysmView *view, const CadaclysmViewFeVectors *vectors, _Out_ float *range_out)'),
+    ramp_colour: f('bool cadaclysm_view_ramp_colour(uint32_t ramp, float min, float max, float value, _Out_ float *rgb)'),
+    show_colour_scale: f('uint32_t cadaclysm_view_show_colour_scale(CadaclysmView *view, const CadaclysmViewColourScale *scale)'),
+    show_view_cube: f('uint32_t cadaclysm_view_show_view_cube(CadaclysmView *view, const CadaclysmViewOrientation *spec)'),
+    show_trihedron: f('uint32_t cadaclysm_view_show_trihedron(CadaclysmView *view, const CadaclysmViewOrientation *spec)'),
+    aim_cube_face: f('bool cadaclysm_view_aim_cube_face(CadaclysmView *view, uint32_t face)'),
+    // The device as compushady's 104 bytes (CadaclysmViewNativeDevice field for field; its queue lock's function
+    // pointers are the host's, passed through as they are).
+    create_on_native: f('CadaclysmView *cadaclysm_view_create_on_native(const void *device, uint32_t width, uint32_t height, const CadaclysmViewOptions *options)'),
+    draw_into_native: f('bool cadaclysm_view_draw_into_native(CadaclysmView *view, const CadaclysmViewTargetShot *shots, uint32_t count)'),
     set_material: f('bool cadaclysm_view_set_material(CadaclysmView *view, uint32_t item, const char *wgsl, const char *reflection, const char *values)'),
     set_material_value: f('bool cadaclysm_view_set_material_value(CadaclysmView *view, uint32_t item, const char *name, const float *value, uint32_t count)'),
     set_material_texture: f('bool cadaclysm_view_set_material_texture(CadaclysmView *view, uint32_t item, const char *name, const uint8_t *bytes, size_t len)'),
     set_samples: f('bool cadaclysm_view_set_samples(CadaclysmView *view, uint32_t samples)'),
     samples: f('uint32_t cadaclysm_view_samples(const CadaclysmView *view)'),
+    set_line_width: f('bool cadaclysm_view_set_line_width(CadaclysmView *view, uint32_t item, float width)'),
     items: f('uint32_t cadaclysm_view_items(const CadaclysmView *view, uint32_t *out, uint32_t capacity)'),
     set_grid_style: f('bool cadaclysm_view_set_grid_style(CadaclysmView *view, uint32_t axes, double step, double extent, uint32_t fit)'),
     set_surfaces: f('bool cadaclysm_view_set_surfaces(CadaclysmView *view, uint32_t surfaces)'),
@@ -1128,6 +1252,51 @@ function _name(table, value, what) {
   if (!(value in table)) throw new ViewError(`${what} ${JSON.stringify(value)}: one of ${Object.keys(table).join(', ')}`);
   return table[value];
 }
+/** A ramp's CADACLYSM_VIEW_RAMP_* code by name (RAMPS; 'cool_warm' spelled either way). */
+function _ramp(ramp, what) {
+  const key = typeof ramp === 'string' ? ramp.replace(/_/g, '-') : ramp;
+  if (typeof key !== 'string' || !Object.hasOwn(RAMPS, key)) {
+    throw new ViewError(`${what}: ramp ${JSON.stringify(ramp)}: one of ${Object.keys(RAMPS).filter((k) => k !== 'gray').join(', ')}`);
+  }
+  return RAMPS[key];
+}
+/**
+ * 1.45: the colour (`[r, g, b]`, 0..1) `value` takes on `ramp` ('rainbow', 'viridis', 'grey', 'cool-warm') from
+ * `low`, the ramp's start, to `high`, its end -- what `View.showFeMesh` paints a node of that value. Past the range
+ * clamped, NaN grey, `low === high` the ramp's middle. No view needed: the library in use answers. An unknown ramp
+ * or a range not finite or reversed throws.
+ */
+function rampColour(value, low, high, ramp = 'rainbow') {
+  const code = _ramp(ramp, 'rampColour');
+  const lib = current();
+  const out = new Float32Array(3);
+  if (!lib.fn.ramp_colour(code, Number(low), Number(high), Number(value), out)) throw new ViewError(lib.lastError() || 'rampColour: refused');
+  return [out[0], out[1], out[2]];
+}
+/** compushady's native struct of `size` bytes: a Uint8Array/Buffer/ArrayBuffer as it is, or what `obj.exportNative()` gives. */
+function _nativeBytes(obj, what, size) {
+  let data = obj != null && typeof obj.exportNative === 'function' ? obj.exportNative() : obj;
+  if (data instanceof ArrayBuffer) data = new Uint8Array(data);
+  if (!(data instanceof Uint8Array) || data.length !== size) {
+    throw new ViewError(`${what}: ${size} bytes of compushady's export_native(), or an object whose exportNative() gives them`);
+  }
+  return Uint8Array.from(data);
+}
+/** A CadaclysmViewNativeTexture of a NativeResource's 40 bytes (or an object with exportNative()), its size and format given or its own. */
+function _nativeTexture(texture, what, state, width, height, format, layers = 1) {
+  const raw = _nativeBytes(texture, what, NATIVE_RESOURCE_BYTES);
+  const dv = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+  const w = width ?? texture?.width, h = height ?? texture?.height, f = format ?? texture?.format;
+  for (const [n, x] of [['width', w], ['height', h], ['format', f]]) {
+    if (!_pixels(x)) throw new ViewError(`${what}: a ${n} (given, or the texture's own), not ${_kind(x)}`);
+  }
+  return {
+    version: dv.getUint32(0, true), state: _name(NATIVE_STATES, state, `${what} state`),
+    handles: [dv.getBigUint64(8, true), dv.getBigUint64(16, true)], offset: dv.getBigUint64(24, true),
+    width: w, height: h, layers, format: f,
+  };
+}
+const _noTexture = () => ({ version: 0, state: 0, handles: [0n, 0n], offset: 0n, width: 0, height: 0, layers: 0, format: 0 });
 
 const _CRC = (() => {
   const t = new Uint32Array(256);
@@ -1213,6 +1382,15 @@ class Item {
     const dash = style == null ? 0 : Number(style.dash);
     const gap = style == null ? 0 : Number(style.gap);
     this._ok(this.view._lib.fn.set_line_style(this.view._live('cadaclysm_view_set_line_style'), this.id, dash, gap), 'setLineStyle');
+  }
+  /**
+   * 1.42: a lines or curves item's lines `width` points wide, scaled like a point's size; 0 (or no width) is
+   * the default, 1, at most 64. Wider than a point, a lines item's segments are round-capped, and a pick reaches
+   * the whole width. A negative, NaN or infinite width, one past 64, or an item of another kind is refused.
+   */
+  setLineWidth(width) {
+    const w = width == null ? 0 : Number(width);
+    this._ok(this.view._lib.fn.set_line_width(this.view._live('cadaclysm_view_set_line_width'), this.id, w), 'setLineWidth');
   }
   /** A points item's marker: `{shape: 'disc'|'ring'|'square'|'diamond', hollow}`. */
   setPointStyle({ shape = 'disc', hollow = false } = {}) {
@@ -1391,6 +1569,27 @@ class Overlay extends Item {
   }
 }
 
+/**
+ * A finite-element mesh shown (`View.showFeMesh`, view ABI 1.45): a mesh item, with `range` the `[low, high]` its
+ * values were coloured over -- the given one, or the values' own -- for `View.showColourScale` to match.
+ */
+class FeMesh extends Item {
+  constructor(v, id, range) { super(v, id, null); this.range = range; }
+  /**
+   * 1.45: where world `point` -- a pick's `point` -- falls on this mesh (OCCT's MeshVS node and element selection):
+   * `{ element, node, nodePoint, distance }` -- the element whose drawn faces lie nearest it, that element's node
+   * nearest it (both numbered as given to `showFeMesh`), the node where it is drawn (deformed and placed as the item
+   * is), and the distance to the faces. ViewError for a point not finite, or a library that shows no finite-element
+   * meshes.
+   */
+  pick(point) {
+    const p = Float32Array.from(_fixed(point, 3, 'pick point'));
+    const out = { size: SIZE('CadaclysmViewFePick'), element: 0, node: 0, node_point: [0, 0, 0], distance: 0 };
+    this._ok(this.view._lib.fn.fe_pick(this.view._live('cadaclysm_view_fe_pick'), this.id, p, out), 'pick');
+    return { element: out.element, node: out.node, nodePoint: [out.node_point[0], out.node_point[1], out.node_point[2]], distance: out.distance };
+  }
+}
+
 /** A CAM job shown in a View (`View.showMachining`): the stock is this item; the view's timeline plays it. */
 class Machining extends Item {
   seekMove(move) {
@@ -1456,14 +1655,16 @@ class View {
       backend: options.backend ?? 0, y_up: this._yUp ? 1 : 0, title: options.title ?? null,
       width: h.width, height: h.height, offscreen: h.offscreen ? 1 : 0,
     };
-    const pointer = lib.fn.create(h.window, raw);
+    const pointer = h.native ? lib.fn.create_on_native(h.native, h.width, h.height, raw) : lib.fn.create(h.window, raw);
     if (!pointer) {
       let why = lib.lastError() || 'the view library failed';
       if (why.includes('no display')) why += ' -- draw without a display with View.offscreen(width, height), or the terminal (useTerminal())';
       throw new ViewError(why);
     }
     this._pointer = pointer;
-    this._own = !h.window && !h.offscreen;
+    this._own = !h.window && !h.offscreen && !h.native;
+    this._device = h.native ? h.device : null;   // kept alive as long as the view: the device it draws on
+    this._adopted = [];   // the textures drawInto drew into, kept alive while the view may hold them
     _finalizer.register(this, { fn: lib.fn, pointer }, this);
     this._ref = new WeakRef(this);
     _views.add(this._ref);
@@ -1483,6 +1684,19 @@ class View {
   static offscreen(width, height, options = {}) {
     _nodeOnly('View.offscreen');
     return new View(options, { [_HOW]: true, window: null, offscreen: true, width, height });
+  }
+  /**
+   * 1.43: a view on a host's own GPU device (cadaclysm_view_create_on_native), drawing into the host's textures with
+   * `drawInto` -- no copy, no texture of its own. `device`: the 104 bytes of compushady's `Device.export_native()`
+   * (CadaclysmViewNativeDevice, field for field: a Uint8Array, Buffer or ArrayBuffer), or an object whose
+   * `exportNative()` gives them; it is kept referenced, and the view shares its queues. `width` x `height` is the
+   * view's own size: its picks, its `image()`, the aspect its camera frames for. `options` as the constructor's
+   * (`surfaces`, `up`). Needs the GPU library built with compushady (the default on Windows, macOS and Linux).
+   */
+  static onNative(device, width, height, options = {}) {
+    _nodeOnly('View.onNative');
+    const native = _nativeBytes(device, 'View.onNative: device', NATIVE_DEVICE_BYTES);
+    return new View(options, { [_HOW]: true, window: null, offscreen: false, native, device, width, height });
   }
   /**
    * Browser (the wasm backend): a View drawing on `canvas` (an HTMLCanvasElement or an
@@ -1569,9 +1783,11 @@ class View {
     return item;
   }
   /**
-   * `{ positions, indices, normals?, edges?, rgb?, material?, opacity? }`: three floats a vertex, three indices a
-   * triangle, six floats an edge. `material` (1.40: setLook's names) and `opacity` (0..1): where either is given the
-   * mesh is shaded so (`Item.setLook`) as it is shown -- refused, the mesh is taken away again and the refusal thrown.
+   * `{ positions, indices, normals?, edges?, rgb?, material?, opacity?, colours? }`: three floats a vertex, three
+   * indices a triangle, six floats an edge. `material` (1.40: setLook's names) and `opacity` (0..1): where either is
+   * given the mesh is shaded so (`Item.setLook`) as it is shown -- refused, the mesh is taken away again and the
+   * refusal thrown. `colours` (1.44): three floats (RGB, 0..1) a vertex, painted over `rgb`, which stays the item's
+   * colour for a pick or a hover; a component not finite is the library's refusal.
    */
   showMesh(mesh) {
     if (mesh == null || mesh.positions == null || mesh.indices == null) throw new ViewError('showMesh: positions and indices are required');
@@ -1579,9 +1795,14 @@ class View {
     const positions = _f32(mesh.positions), normals = _f32(mesh.normals), indices = _u32(mesh.indices), edges = _f32(mesh.edges);
     if (normals && normals.length !== positions.length) throw new ViewError(`showMesh: ${positions.length / 3} positions but ${normals.length / 3} normals`);
     if (edges && edges.length % 6) throw new ViewError(`showMesh: edges are two points a segment (6 numbers), not ${edges.length}`);
+    const colours = _f32(mesh.colours);
+    if (colours && colours.length !== positions.length) {
+      throw new ViewError(`showMesh: ${positions.length / 3} positions but ${colours.length} colour numbers, not three a vertex`);
+    }
     const raw = {
       size: SIZE('CadaclysmViewMesh'), positions, vertex_count: Math.floor(positions.length / 3), normals,
       indices, index_count: indices.length, edges, edge_count: edges ? edges.length / 6 : 0, rgb: _rgb(mesh.rgb, 'showMesh rgb', this._lib),
+      colours,
     };
     const item = this._item(this._lib.fn.show_mesh(this._live('cadaclysm_view_show_mesh'), raw), null, 'showMesh');
     if (mesh.material != null || mesh.opacity != null) {
@@ -1592,6 +1813,121 @@ class View {
         throw e;
       }
     }
+    return item;
+  }
+  /**
+   * 1.45: a finite-element mesh (OCCT's MeshVS): `nodes` three numbers a node (flat or [x, y, z] rows), `elements`
+   * its elements' node numbers (flat or one array an element) of `kind` ('tri3', 'quad4', 'tet4', 'hex8', 'wedge6',
+   * 'pyramid5', numbered as VTK's linear cells, or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells,
+   * drawn curved) -- or `options.kinds`, one an element, for a mesh of mixed kinds.
+   * Its outer faces are drawn (a volume element's where no other element shares them), each corner in the colour
+   * its node's value (`options.values`, one a node, smooth between nodes) or its element's (`options.elementValues`,
+   * one an element, each element flat) takes on `options.ramp` ('rainbow') over `options.range` ([low, high]; null:
+   * the values' own); NaN grey, neither the default colour. `options.edges`: each outer face's own edges drawn.
+   * `options.displacements` (three numbers a node, flat or rows): the mesh drawn deformed (OCCT's
+   * MeshVS_DeformedDataSource), each node moved by its displacement times `options.deformScale` (null or 0: the
+   * largest displacement a tenth of the nodes' bounding box diagonal). `options.bands` (0: smooth; up to 256): banded
+   * contours, the range cut into that many even bands, each face split where a band ends and each piece flat in its
+   * band's middle colour.
+   * A `FeMesh` item whose `range` is the one used. The library refuses where it draws no vertex colours.
+   */
+  showFeMesh(nodes, elements, kind = 'tri3', options = {}) {
+    const o = options ?? {};
+    const what = 'showFeMesh';
+    if (o.values != null && o.elementValues != null) throw new ViewError(`${what}: give values a node or elementValues, not both`);
+    const flat = (a) => (a == null ? [] : ArrayBuffer.isView(a) ? a : Array.from(a, (r) => (ArrayBuffer.isView(r) ? Array.from(r) : r)).flat());
+    const p = Float32Array.from(flat(nodes), Number);
+    if (p.length === 0 || p.length % 3) throw new ViewError(`${what}: nodes is three numbers a node, not ${p.length}`);
+    const e = Uint32Array.from(flat(elements), Number);
+    const raw = {
+      size: SIZE('CadaclysmViewFeMesh'), node_count: p.length / 3, nodes: p, elements: _nonNull(e),
+      element_count: 0, element_kind: 0, element_kinds: null, values: null, element_values: null,
+      ramp: _ramp(o.ramp ?? 'rainbow', what), edges: o.edges ? 1 : 0, range: [0, 0], displacements: null, deform_scale: 0,
+      bands: 0,
+    };
+    if (o.kinds != null) {
+      const k = Uint32Array.from(Array.from(o.kinds), (x) => _name(FE_KINDS, x, `${what} element kind`));
+      Object.assign(raw, { element_kinds: _nonNull(k), element_count: k.length });
+    } else {
+      const code = _name(FE_KINDS, kind, `${what} element kind`);
+      const per = FE_NODES[code];
+      if (e.length === 0 || e.length % per) throw new ViewError(`${what}: ${e.length} node numbers are no whole ${kind} elements of ${per}`);
+      Object.assign(raw, { element_kind: code, element_count: e.length / per });
+    }
+    if (o.values != null) {
+      raw.values = Float32Array.from(o.values, Number);
+      if (raw.values.length !== raw.node_count) throw new ViewError(`${what}: ${raw.values.length} values for ${raw.node_count} nodes`);
+    }
+    if (o.elementValues != null) {
+      raw.element_values = Float32Array.from(o.elementValues, Number);
+      if (raw.element_values.length !== raw.element_count) {
+        throw new ViewError(`${what}: ${raw.element_values.length} element values for ${raw.element_count} elements`);
+      }
+    }
+    if (o.range != null) {
+      const [low, high] = _fixed(o.range, 2, `${what} range`);
+      if (!(low < high)) throw new ViewError(`${what}: range ${low}..${high}: the smaller first, not equal`);
+      raw.range = [low, high];
+    }
+    if (o.displacements != null) {
+      raw.displacements = Float32Array.from(flat(o.displacements), Number);
+      if (raw.displacements.length !== p.length) {
+        throw new ViewError(`${what}: ${raw.displacements.length} displacement numbers for ${raw.node_count} nodes, not three a node`);
+      }
+    }
+    if (o.deformScale != null) {
+      const k = _finite(o.deformScale, `${what} deformScale`);
+      if (k < 0) throw new ViewError(`${what}: deformScale ${k}: 0 (auto) or more, not negative`);
+      raw.deform_scale = k;
+    }
+    if (o.bands != null) {
+      const n = _u32Of(o.bands, `${what} bands`);
+      if (n > 256) throw new ViewError(`${what}: ${n} bands: 0 (smooth) to 256`);
+      raw.bands = n;
+    }
+    const out = new Float32Array(2);
+    const id = this._lib.fn.show_fe_mesh(this._live('cadaclysm_view_show_fe_mesh'), raw, out);
+    if (!id) throw this._lib.failure(what);
+    const item = new FeMesh(this, id, [out[0], out[1]]);
+    this._items.set(id, item);
+    return item;
+  }
+  /**
+   * 1.45: a vector a point as arrows (OCCT's MeshVS_VectorPrsBuilder): from each of `points` (three numbers a point,
+   * flat or [x, y, z] rows) along its one of `vectors` (as many), `|v| * scale` long (`options.scale`; null or 0: the
+   * longest arrow a tenth of the points' bounding box diagonal), each in the colour its magnitude takes on
+   * `options.ramp` ('rainbow') over `options.range` ([low, high]; null: the magnitudes' own) -- or every arrow in
+   * `options.colour`. A zero or NaN vector draws nothing. A `FeMesh` item whose `range` is the magnitudes' range used.
+   * The library refuses where it draws no vertex colours.
+   */
+  showFeVectors(points, vectors, options = {}) {
+    const o = options ?? {};
+    const what = 'showFeVectors';
+    const flat = (a) => (a == null ? [] : ArrayBuffer.isView(a) ? a : Array.from(a, (r) => (ArrayBuffer.isView(r) ? Array.from(r) : r)).flat());
+    const p = Float32Array.from(flat(points), Number);
+    if (p.length === 0 || p.length % 3) throw new ViewError(`${what}: points is three numbers a point, not ${p.length}`);
+    const d = Float32Array.from(flat(vectors), Number);
+    if (d.length !== p.length) throw new ViewError(`${what}: ${d.length / 3} vectors for ${p.length / 3} points`);
+    const raw = {
+      size: SIZE('CadaclysmViewFeVectors'), point_count: p.length / 3, points: p, vectors: d,
+      ramp: _ramp(o.ramp ?? 'rainbow', what), has_rgb: 0, rgb: [0, 0, 0], scale: 0, range: [0, 0],
+    };
+    if (o.colour != null) Object.assign(raw, { has_rgb: 1, rgb: Array.from(_rgb(o.colour, `${what} colour`, this._lib)) });
+    if (o.scale != null) {
+      const k = _finite(o.scale, `${what} scale`);
+      if (k < 0) throw new ViewError(`${what}: scale ${k}: 0 (auto) or more, not negative`);
+      raw.scale = k;
+    }
+    if (o.range != null) {
+      const [low, high] = _fixed(o.range, 2, `${what} range`);
+      if (!(low < high)) throw new ViewError(`${what}: range ${low}..${high}: the smaller first, not equal`);
+      raw.range = [low, high];
+    }
+    const out = new Float32Array(2);
+    const id = this._lib.fn.show_fe_vectors(this._live('cadaclysm_view_show_fe_vectors'), raw, out);
+    if (!id) throw this._lib.failure(what);
+    const item = new FeMesh(this, id, [out[0], out[1]]);
+    this._items.set(id, item);
     return item;
   }
   /**
@@ -1822,6 +2158,20 @@ class View {
     const vp = _u32Of(viewport, 'camera viewport');
     this._ok(this._lib.fn.looking_at(this._live('cadaclysm_view_looking_at'), vp, eye, target, up), 'camera');
     return { eye: Array.from(eye), target: Array.from(target), up: Array.from(up) };
+  }
+  /**
+   * 1.44: where world point `point` ([x, y, z]) is on viewport `viewport` (default 0): `[x, y]` in physical pixels
+   * from the viewport's top left, y down -- the pixel `pick(x, y, viewport)` reads at the point -- as the next frame
+   * draws it. Not clipped to the viewport; null behind the eye. A viewport past the last or a point not finite is
+   * the library's refusal.
+   */
+  project(point, viewport = 0) {
+    const v = point == null || typeof point === 'string' ? [] : Array.from(point, Number);
+    if (v.length !== 3) throw new ViewError(`project: the point is 3 numbers, not ${point == null || typeof point === 'string' ? _kind(point) : v.length}`);
+    const vp = _u32Of(viewport, 'project viewport');
+    const out = new Float64Array(2);
+    this._ok(this._lib.fn.project_in(this._live('cadaclysm_view_project_in'), vp, Float64Array.from(v), out), 'project');
+    return Number.isNaN(out[0]) || Number.isNaN(out[1]) ? null : [out[0], out[1]];
   }
   setOrthographic(on) { this._void('set_orthographic', Boolean(on)); }
   /**
@@ -2194,8 +2544,14 @@ class View {
       if (got <= total) return Array.from(out.subarray(0, got), (id) => this._items.get(id) ?? new Item(this, id, null));
     }
   }
+  /** 1.44: every item taken away in one call, overlays too: a fresh start -- the next item shown is framed as a new view's first. The camera, style, lighting and viewports stay. */
+  clear() {
+    this._ok(this._lib.fn.clear(this._live('cadaclysm_view_clear')), 'clear');
+    for (const item of this._items.values()) item.shown = null;
+    this._items.clear();
+  }
   /**
-   * 1.37: the ground grid's look. `axes` draws the coloured axis lines; `step` is the line spacing and `extent` its half-size
+   * 1.37: the ground grid's look. `axes` marks the two lines through the world origin; `step` is the line spacing and `extent` its half-size
    * in world units (absent or null: automatic, from the scene); `fit` is how automatic values follow the scene: 'steady' (the
    * default), 'follow' (laid again as items come and go) or 'hold' (kept as first laid). A negative or non-finite `step` or
    * `extent` and an unknown `fit` throw. The render-view library refuses it.
@@ -2496,6 +2852,113 @@ class View {
       opacity, order: Math.trunc(_finite(o.order ?? 0, 'showOverlayImage order')),
     };
     return this._overlay(this._lib.fn.show_overlay_image(this._live('cadaclysm_view_show_overlay_image'), raw), null, anchor, 'showOverlayImage');
+  }
+  /**
+   * 1.43: draw the view into `rect` ([x, y, width, height] from the top left; the whole texture by default) of the
+   * host's `texture`, on the device `onNative` was given, with no copy (cadaclysm_view_draw_into_native).
+   * `texture`: the 40 bytes of a compushady resource's `export_native()`, or an object whose `exportNative()` gives
+   * them -- its `width`, `height` and `format` (a DXGI number: RGBA8 or BGRA8, plain or sRGB, RGBA16F or RGB10A2)
+   * read from the object or given in `options`. `options`: `state` where the texture is and stays ('common', the
+   * default, or 'render_target'); `depth` none, or a D32_FLOAT texture of the same size given the picture's depth,
+   * reversed; `layer` the array layer (0); `background` the clear colour (the view's own by default); `camera`
+   * `{ view, projection, eye }` (16, 16 and 3 numbers, column-major, depth 0 near 1 far) to draw through instead of
+   * the view's own camera -- which is resized to the rect so it frames for the rect's aspect. Synchronous: what the
+   * host submits after it runs after it.
+   */
+  drawInto(texture, rect = null, options = {}) {
+    const o = options ?? {};
+    const what = 'drawInto';
+    const t = _nativeTexture(texture, `${what}: texture`, o.state ?? 'common', o.width, o.height, o.format);
+    if (!NATIVE_FORMATS.includes(t.format)) throw new ViewError(`${what}: texture format ${t.format}: RGBA8 or BGRA8 (plain or sRGB), RGBA16F or RGB10A2`);
+    const r = rect == null ? [0, 0, t.width, t.height] : Array.from(rect, Number);
+    if (r.length !== 4 || !r.every(_pixels)) throw new ViewError(`${what}: rect is [x, y, width, height] in pixels, not ${JSON.stringify(rect)}`);
+    const shot = {
+      size: SIZE('CadaclysmViewTargetShot'), layer: _u32Of(o.layer ?? 0, `${what} layer`), colour: t,
+      depth: o.depth == null ? _noTexture() : _nativeTexture(o.depth, `${what}: depth`, 'depth_write', t.width, t.height, D32_FLOAT),
+      rect: r, layer_mask: 0, has_background: o.background == null ? 0 : 1,
+      background: o.background == null ? [0, 0, 0] : Array.from(_rgb(o.background, `${what} background`, this._lib)),
+    };
+    if (o.camera == null) {
+      const p = this._live('cadaclysm_view_draw_into_native');
+      const [w, h] = this.size;
+      if (w !== r[2] || h !== r[3]) this.resize(r[2], r[3]);
+      const c = { size: SIZE('CadaclysmViewViewportCamera') };
+      this._ok(this._lib.fn.viewport_camera(p, 0, c), what);
+      Object.assign(shot, { view: Array.from(c.view), projection: Array.from(c.projection), eye: Array.from(c.eye) });
+    } else {
+      Object.assign(shot, {
+        view: _fixed(o.camera.view, 16, `${what} camera.view`), projection: _fixed(o.camera.projection, 16, `${what} camera.projection`),
+        eye: _fixed(o.camera.eye, 3, `${what} camera.eye`),
+      });
+    }
+    this._ok(this._lib.fn.draw_into_native(this._live('cadaclysm_view_draw_into_native'), shot, 1), what);
+    // The view keeps what it adopted unreferenced: keep the objects alive as long as it may.
+    for (const kept of [texture, o.depth]) {
+      if (kept != null && !(kept instanceof Uint8Array) && !(kept instanceof ArrayBuffer) && !this._adopted.includes(kept)) this._adopted.push(kept);
+    }
+    this._adopted.splice(0, Math.max(0, this._adopted.length - ADOPTED_KEPT));
+  }
+  /**
+   * 1.45: a colour scale over the window (OCCT's AIS_ColorScale): `options.ramp`'s bar ('rainbow'), `range[0]` at its
+   * bottom and `range[1]` at its top (a FeMesh's `range`), `options.labels` values beside it (2 to 64;
+   * null: 5, or a value at each step's end with `options.bands`, the bar in that many even steps, up to 256, as a
+   * banded showFeMesh's), `options.title` over it, white on a dark box hung `x`, `y` pixels inward from `anchor` ('top-right');
+   * `options.bar` its [width, height] ([18, 200]) and `options.textSize` the text's height (12), in pixels;
+   * `options.order` as an overlay's. An Overlay: moved and removed as one. The library refuses where it draws no
+   * overlay images (the terminal).
+   */
+  showColourScale(range, anchor = 'top-right', x = 0, y = 0, options = {}) {
+    const o = options ?? {};
+    const what = 'showColourScale';
+    const raw = {
+      size: SIZE('CadaclysmViewColourScale'), ramp: _ramp(o.ramp ?? 'rainbow', what), range: _fixed(range, 2, `${what} range`),
+      anchor: _name(ALIGN, anchor, 'anchor'), labels: _u32Of(o.labels ?? 0, `${what} labels`),
+      offset: [_finite(x, `${what} x`), _finite(y, `${what} y`)], bar: _fixed(o.bar ?? [18, 200], 2, `${what} bar`),
+      text_height: _finite(o.textSize ?? 12, `${what} textSize`), order: Math.trunc(_finite(o.order ?? 0, `${what} order`)),
+      title: o.title == null ? null : _textOf(o.title, what), bands: _u32Of(o.bands ?? 0, `${what} bands`),
+    };
+    return this._overlay(this._lib.fn.show_colour_scale(this._live('cadaclysm_view_show_colour_scale'), raw), null, anchor, what);
+  }
+  /** The shared body of showViewCube and showTrihedron. */
+  _orientation(entry, what, anchor, x, y, options) {
+    const o = options ?? {};
+    const raw = {
+      size: SIZE('CadaclysmViewOrientation'), anchor: _name(ALIGN, anchor, 'anchor'),
+      offset: [_finite(x, `${what} x`), _finite(y, `${what} y`)],
+      side: o.side == null ? 0 : _finite(o.side, `${what} side`), order: Math.trunc(_finite(o.order ?? 0, `${what} order`)),
+    };
+    return this._overlay(this._lib.fn[entry](this._live(`cadaclysm_view_${entry}`), raw), null, anchor, what);
+  }
+  /**
+   * 1.45: a view cube over the window (OCCT's AIS_ViewCube): a cube in the world's axes, each face named, turning with
+   * the camera, `options.side` pixels square (null: 96) hung `x`, `y` pixels inward from `anchor` ('top-right'),
+   * `options.order` as an overlay's. A pick over one of its faces answers the cube's id with `overlay` true and `face`
+   * the face's number (CUBE_FACES; pass it to aimCubeFace); beside its faces a pick goes through. An Overlay: moved and
+   * removed as one. The library refuses where it draws no overlay images (the terminal).
+   */
+  showViewCube(anchor = 'top-right', x = 0, y = 0, options = {}) {
+    return this._orientation('show_view_cube', 'showViewCube', anchor, x, y, options);
+  }
+  /**
+   * 1.45: the world's axes over the window (OCCT's AIS_Trihedron as a corner widget): X red, Y green, Z blue, turning
+   * with the camera, `options.side` pixels square (null: 80) hung `x`, `y` pixels inward from `anchor` ('bottom-left').
+   * A pick goes through it. An Overlay. The library refuses where it draws no overlay images.
+   */
+  showTrihedron(anchor = 'bottom-left', x = 0, y = 0, options = {}) {
+    return this._orientation('show_trihedron', 'showTrihedron', anchor, x, y, options);
+  }
+  /**
+   * 1.45: viewport 0's camera turned to look square into view cube face `face` -- a name of CUBE_FACES or the number a
+   * pick over the cube answered. An unknown name is refused here; a number past the six or a camera that cannot be
+   * aimed (a fixed one) by the library.
+   */
+  aimCubeFace(face) {
+    let code = face;
+    if (typeof face === 'string') {
+      if (!Object.hasOwn(CUBE_FACES, face)) throw new ViewError(`aimCubeFace: face ${JSON.stringify(face)}: one of ${Object.keys(CUBE_FACES).join(', ')}`);
+      code = CUBE_FACES[face];
+    }
+    this._ok(this._lib.fn.aim_cube_face(this._live('cadaclysm_view_aim_cube_face'), _u32Of(code, 'aimCubeFace face')), 'aimCubeFace');
   }
   /** One frame read back: `{ width, height, rgba }`, RGBA8, rows from the top. */
   image() {
@@ -2877,7 +3340,7 @@ const materials = {
 
 export { load, LoadError } from './load.js';
 export {
-  ViewError, View, Item, Overlay, Machining, Library, useTerminal, useWgpu, use, current, pump, loadFont, materials,
-  OPEN, CLOSED, VIEWS, CLIP_PLANES, CLIP_VIEWPORTS, PMI_NONE, _find, _findDefault, _camera, _pick, _event, _png, _reset, _open, _release, _views, _present, _aim, _shared,
+  ViewError, View, Item, Overlay, FeMesh, Machining, Library, useTerminal, useWgpu, use, current, pump, loadFont, materials,
+  rampColour, FE_KINDS, RAMPS, CUBE_FACES, OPEN, CLOSED, VIEWS, CLIP_PLANES, CLIP_VIEWPORTS, PMI_NONE, _find, _findDefault, _camera, _pick, _event, _png, _reset, _open, _release, _views, _present, _aim, _shared,
   SIZE as _sizeOf, POINT_SHAPES as _POINT_SHAPES, POINT_STATES as _POINT_STATES, GLYPH_KINDS as _GLYPH_KINDS,
 };

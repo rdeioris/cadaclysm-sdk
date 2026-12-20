@@ -37,6 +37,7 @@ private let attributed = "crates/cadaclysm-acis/tests/fixtures/fusion/attributed
 private let assembly = "android/app/src/debug/assets/as1-ac-214.stp"
 private let fusionAssembly = "crates/cadaclysm-acis/tests/fixtures/fusion/assembly.stp"
 private let extrusions = "crates/cadaclysm-acis/tests/fixtures/rhino/extrusion-objects.3dm"
+private let namedBox = "crates/cadaclysm-parasolid/tests/fixtures/made/named-box.x_b"
 
 private let identity: [Double] = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
@@ -243,6 +244,28 @@ final class ReaderTests: XCTestCase {
         // and LF elsewhere (the fixture is `text: auto`): compare the text, not the line ending.
         XCTAssertEqual(name?.text.replacingOccurrences(of: "\r\n", with: "\n"), "Корпус 部品 \nÜnïcødé")
         XCTAssertEqual(housing.attributes.first { $0.name == "id" }?.value, .text("P-2026-0913"))
+    }
+
+    func testATransmitFileOpensWithItsNameAndColour() throws {
+        guard let top = root, FileManager.default.fileExists(atPath: top.appendingPathComponent("crates/cadaclysm-acis").path) else {
+            throw XCTSkip("no crates/ tree above \(#filePath)")
+        }
+        let box = top.appendingPathComponent(namedBox).path
+        guard FileManager.default.fileExists(atPath: box) else {
+            XCTFail("\(namedBox) is missing from this checkout")
+            return
+        }
+        let scene = try Cadaclysm.open(box)
+        let drawn = scene.nodes.filter(\.canMesh)
+        XCTAssertEqual(drawn.count, 1)
+        let node = try XCTUnwrap(drawn.first)
+        XCTAssertEqual(node.name, "Tr\u{e4}ger")
+        let colour = try XCTUnwrap(node.colour)
+        XCTAssertEqual(colour[0], 0.2, accuracy: 1e-6)
+        XCTAssertEqual(colour[1], 0.4, accuracy: 1e-6)
+        XCTAssertEqual(colour[2], 0.6, accuracy: 1e-6)
+        XCTAssertEqual(colour[3], 1.0, accuracy: 1e-6)
+        XCTAssertGreaterThan(node.mesh.triangleCount, 0)
     }
 
     func testPlacementsAndInstances() throws {

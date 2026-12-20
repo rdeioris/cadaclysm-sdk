@@ -368,6 +368,27 @@ return function(t)
     scene:close()
   end)
 
+  t.test("a transmit file opens with its name and colour", function()
+    local path = t.fixture("crates/cadaclysm-parasolid/tests/fixtures/made/named-box.x_b")
+    if not path then return end
+    local scene = cadaclysm.open(path)
+    local drawn = {}
+    for _, n in ipairs(scene.nodes) do
+      if n.can_mesh then drawn[#drawn + 1] = n end
+    end
+    t.eq(#drawn, 1)
+    local node = drawn[1]
+    t.eq(node.name, "Tr\195\164ger")
+    local rgba = node.colour
+    t.ok(rgba and #rgba == 4, "the box is painted")
+    t.near(rgba[1], 0.2, 1e-6)
+    t.near(rgba[2], 0.4, 1e-6)
+    t.near(rgba[3], 0.6, 1e-6)
+    t.near(rgba[4], 1.0, 1e-6)
+    t.ok(node.mesh.triangle_count > 0)
+    scene:close()
+  end)
+
   t.test("edges, segments and copies", function()
     local path = assembly()
     if not path then return end
@@ -2047,6 +2068,26 @@ return function(t)
     t.eq(none.count, 0)
     t.eq(#none.points, 0)
     t.eq(#none.weights, 0)
+    scene:close()
+  end)
+
+  t.test("diagnostic entries are one per line with its text", function()
+    local ply = "ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\n"
+      .. "element face 2\nproperty list uchar int vertex_indices\nelement tristrips 1\nproperty list int int vertex_indices\n"
+      .. "end_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n3 0 1 9\n3 0 1 2\n"
+    local scene = cadaclysm.open_memory(ply, "ply")
+    local lines, entries = scene.diagnostics, scene.diagnostic_entries
+    t.ok(#lines >= 2, #lines)
+    t.eq(#entries, #lines)
+    local codes = {}
+    for i, e in ipairs(entries) do
+      t.eq(e.message, lines[i])
+      t.ok(e.level == "info" or e.level == "warning", e.level)
+      t.eq(#e.faces + #e.edges + #e.nodes, 0)
+      codes[e.code] = true
+    end
+    t.ok(codes.unread and codes.dropped, scene.diagnostics_json)
+    t.raises(function() cadaclysm.diagnostics_from_json('[{"level": ') end, "^diagnostics: not valid JSON")
     scene:close()
   end)
 end

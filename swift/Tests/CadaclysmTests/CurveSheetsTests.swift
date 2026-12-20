@@ -518,6 +518,40 @@ final class CurveSheetsTests: XCTestCase {
         }
     }
 
+    /// The pinned case every wrapper repeats: `a` flat at z = 0, `b` a twisted net above it (z 4,
+    /// 5, 6, 8 at its corners), `bRaw` that net with u and v swapped; `corner` is the point at
+    /// (u end, v start).
+    func testSurfaceTweenWithLinesUpAndSamples() throws {
+        let a = try NurbsSurface([P(0, 0, 0), P(0, 1, 0), P(1, 0, 0), P(1, 1, 0)], counts: (2, 2), degreeU: 1, degreeV: 1)
+        let b = try NurbsSurface([P(0, 0, 4), P(0, 1, 5), P(1, 0, 6), P(1, 1, 8)], counts: (2, 2), degreeU: 1, degreeV: 1)
+        let bRaw = try NurbsSurface([P(0, 0, 4), P(1, 0, 6), P(0, 1, 5), P(1, 1, 8)], counts: (2, 2), degreeU: 1, degreeV: 1)
+        func corner(_ s: NurbsSurface) throws -> SIMD3<Double> {
+            let d = try s.domain
+            return try s.pointAt(d.u.t1, d.v.t0)
+        }
+        func near(_ p: SIMD3<Double>, _ q: SIMD3<Double>, _ why: String) {
+            XCTAssertLessThanOrEqual(((p - q) * (p - q)).sum().squareRoot(), 1e-9, "\(why): \(p)")
+        }
+        let (lined, orientation) = try bRaw.linedUpWith(a)
+        XCTAssertEqual(orientation, 4)
+        near(try corner(lined), P(1, 0, 6), "lined up")
+        XCTAssertEqual(try b.linedUpWith(a).orientation, 0)
+        for (method, samples) in [("plain", nil), ("matching", nil), ("sampling", 4), ("arc_length", 4)] as [(String, Int?)] {
+            let aligned = try a.tween(bRaw, 3, method: method, samples: samples, align: true)
+            XCTAssertEqual(aligned.count, 3)
+            near(try corner(aligned[1]), P(1, 0, 3), "\(method) aligned")
+            let given = try a.tween(bRaw, 3, method: method, samples: samples)
+            near(try corner(given[1]), P(0.5, 0.5, 2.5), "\(method) as given")
+        }
+        let few = try XCTUnwrap(refusal { _ = try a.tween(b, 1, method: "sampling", samples: 2) })
+        XCTAssertTrue(few.hasPrefix("nurbs_surface_tween_with: ") && few.contains("at least 3 samples"), few)
+        let none = try XCTUnwrap(refusal { _ = try a.tween(b, 0, align: true) })
+        XCTAssertTrue(none.hasPrefix("nurbs_surface_tween_with: "), none)
+        XCTAssertNotNil(refusal { _ = try a.tween(b, 1, method: "rigid") })
+        XCTAssertNotNil(refusal { _ = try a.tween(b, 1, method: "sampling") })
+        XCTAssertNotNil(refusal { _ = try a.tween(b, 1, samples: 4) })
+    }
+
     /// Shape healing: faces divided, small solids healed away, sub-shapes reshaped; paint
     /// follows the face each piece comes from.
     func testFacesDividedSmallSolidsHealedAndReshaped() throws {
@@ -996,6 +1030,83 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertEqual(refusal { _ = try Solid.filletSurfaces(floor2, wall2, 0.0) }?.hasPrefix("fillet_surfaces: "), true)
     }
 
+    /// Python's "face blend rolls across a set along a law" and "blends labelled and made again in
+    /// the other order": a floor of two patches (x -2 to 1.25 and 1.25 to 4, y 0 to 10) joined
+    /// into one body and a wall x = 0 (z -2 to 4); then two apart rounds (3 and 1) on a 30x20x12
+    /// block labelled and made again in the other order.
+    func testFaceBlendsRollAcrossASetAndBlendsAreLabelledAndReordered() throws {
+        let halves = try [(-2.0, 1.25), (1.25, 4.0)].map { x0, x1 in
+            try Solid.loftCurves([line(P(x0, 0, 0), P(x0, 10, 0)), line(P(x1, 0, 0), P(x1, 10, 0))], degree: 1)
+        }
+        let (floor, report) = try Solid.joinSheets(halves, tolerance: 1e-6)
+        XCTAssertEqual(report.sewn, 1)
+        let wall = try Solid.loftCurves([line(P(0, 0, -2), P(0, 10, -2)), line(P(0, 0, 4), P(0, 10, 4))], degree: 1)
+        var found: (Bool, Bool)?
+        for (fa, fb) in [(false, false), (true, false), (false, true), (true, true)] {
+            guard let got = try? Solid.faceBlend(floor, [0, 1], wall, [0], 1.0, flipA: fa, flipB: fb, tolerance: 1e-3) else { continue }
+            if try got.railA.point(got.railA.domain.lo).x > 0 && got.railB.point(got.railB.domain.lo).z > 0 {
+                found = (fa, fb)
+                break
+            }
+        }
+        let (fa, fb) = try XCTUnwrap(found)
+        // A radius from 1 to 1.5: the rail on the floor runs 1 to 1.5 from the wall, past the patches' seam at 1.25.
+        let law = try Solid.faceBlend(floor, [0, 1], wall, [0], law: [(0, 1), (1, 1.5)], flipA: fa, flipB: fb, tolerance: 1e-3)
+        let xs = try [law.railA.domain.lo, law.railA.domain.hi].map { try law.railA.point($0).x }.sorted()
+        XCTAssertEqual(xs[0], 1.0, accuracy: 1e-3)
+        XCTAssertEqual(xs[1], 1.5, accuracy: 1e-3)
+        let e = try XCTUnwrap(law.sheet.sheetError)
+        XCTAssertTrue(e >= 0 && e <= 1e-3, "\(e)")
+        // A hold line on the floor at x = 1.5 sets the radius: 1.5.
+        let hold = try line(P(1.5, 1, 0), P(1.5, 9, 0))
+        let held = try Solid.holdLineBlend(floor, [0, 1], hold, wall, [0], flipA: fa, flipB: fb, tolerance: 1e-3)
+        for t in try [held.railB.domain.lo, held.railB.domain.hi] { XCTAssertEqual(try held.railB.point(t).z, 1.5, accuracy: 1e-3) }
+        // The styled blend between two hold lines leaves each face along it.
+        let other = try line(P(0, 1, 1.5), P(0, 9, 1.5))
+        XCTAssertEqual(try Solid.styledBlend(floor, [0, 1], hold, wall, [0], other, level: 2).faceCount, 1)
+        XCTAssertEqual(refusal { _ = try Solid.styledBlend(floor, [0, 1], hold, wall, [0], other, level: 3) }?.hasPrefix("styled_blend: "), true)
+        XCTAssertEqual(refusal { _ = try Solid.faceBlend(floor, [0, 1], wall, [0], law: [(0, 1), (0, 2)]) }?.hasPrefix("face_blend: "), true)
+
+        // Two apart rounds labelled, then made again in the other order.
+        func lineEdge(_ solid: Solid, _ position: P, _ direction: P) throws -> Int {
+            for e in 0..<(try solid.edgeRows.count) {
+                guard let ax = try? solid.axisOfEdge(e) else { continue }
+                let on = (0..<3).allSatisfy { position[$0].isNaN || abs(ax.position[$0] - position[$0]) < 1e-9 }
+                let d = ax.direction
+                if on && abs(abs(d.x * direction.x + d.y * direction.y + d.z * direction.z) - 1) < 1e-9 { return e }
+            }
+            XCTFail("no such edge")
+            return -1
+        }
+        let nan = Double.nan
+        let block = try Solid.cuboid(30, 20, 12)
+        let rounded = try block.fillet([lineEdge(block, P(nan, -10, 6), P(1, 0, 0))], 3)
+        let two = try rounded.fillet([lineEdge(rounded, P(nan, 10, -6), P(1, 0, 0))], 1)
+        var rounds: [Int] = []
+        for f in 0..<(try two.faceCount) where try two.faceKind(f) == "cylinder" { rounds.append(f) }
+        XCTAssertEqual(rounds.count, 2)
+        let labelled = try two.labelBlends()
+        XCTAssertEqual(try rounds.map { try labelled.faceAttribute($0, "blend") }, ["round", "round"])
+        let sizes = try rounds.map { try Double(XCTUnwrap(labelled.faceAttribute($0, "blend_size")))! }.sorted()
+        XCTAssertEqual(sizes[0], 1, accuracy: 1e-9)
+        XCTAssertEqual(sizes[1], 3, accuracy: 1e-9)
+        for f in 0..<(try two.faceCount) where !rounds.contains(f) { XCTAssertNil(try labelled.faceAttribute(f, "blend")) }
+        XCTAssertNil(try two.labelBlends([.chamfer]).faceAttribute(rounds[0], "blend"))
+        XCTAssertNil(try two.labelBlends([.notch]).faceAttribute(rounds[0], "blend"))
+        XCTAssertEqual(refusal { _ = try two.labelBlends([.hole]) }?.hasPrefix("label_blends: "), true)
+        // The notch kind: the C ABI's bit 32, and detectFeatures takes it.
+        XCTAssertEqual(FeatureKind.notch.rawValue, 32)
+        XCTAssertEqual(FeatureKind(rawValue: 32), .notch)
+        XCTAssertTrue(try two.detectFeatures([.notch]).isEmpty)
+        let swapped = try two.reorderBlends(rounds[0], rounds[1])
+        XCTAssertTrue(try swapped.isWatertight())
+        XCTAssertEqual(try swapped.faceCount, try two.faceCount)
+        let m0: Mass = try two.mass(), m1: Mass = try swapped.mass()
+        let v0 = m0.volume, v1 = m1.volume
+        XCTAssertEqual(v1, v0, accuracy: 1e-9 * v0)
+        XCTAssertEqual(refusal { _ = try two.reorderBlends(rounds[0], rounds[0]) }?.hasPrefix("reorder_blends: "), true)
+    }
+
     func testFilletRoundsASplineEdgeAtAConstantAndAVaryingRadius() throws {
         let shell = try fenderAndDoor()
         let crease = try shell.edgeRows.filter { $0.faces.count == 2 }
@@ -1059,6 +1170,39 @@ final class CurveSheetsTests: XCTestCase {
         XCTAssertLessThanOrEqual(abs(conicMass.volume - roundMass.volume), 1e-6 * roundMass.volume)
         let past = try XCTUnwrap(refusal { _ = try box.filletShaped([edge], 4.0, shape: .conic, rho: 1.5) })
         XCTAssertTrue(past.contains("rho"), past)
+        // Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+        XCTAssertEqual(try box.filletSetback(try box.edgeRows, 2.0, 5.0).faceCount, 66)
+        XCTAssertEqual(try box.filletPartial([edge], 2.0, 5.0, 8.0).faceCount, 9)
+        // An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+        let ellipseMass: Mass = try box.filletElliptical([edge], edge.faces[0], 6.0, 2.0).mass(1e-6)
+        XCTAssertLessThanOrEqual(abs(ellipseMass.volume - wantAsym), 1e-6 * wantAsym)
+        let lawMass: Mass = try box.filletLawExpr([edge], "=2 + 2 * s").mass(1e-6)
+        let wantLaw = 24000 - length * quarter * 28 / 3
+        // The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+        XCTAssertLessThanOrEqual(abs(lawMass.volume - wantLaw), 1e-5 * wantLaw)
+        let zeroLaw = try XCTUnwrap(refusal { _ = try box.filletLawExpr([edge], "=2 - 4 * s") })
+        XCTAssertTrue(zeroLaw.contains("a radius must be positive"), zeroLaw)
+        // A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+        let runMass: Mass = try box.filletRunOut([edge], 2.0, 2.0, 3.0, 4.0, tolerance: 1e-4).mass(1e-6)
+        let wantRun = 24000 - quarter * 4 * (length - 13 + 8 * 13 / 35)
+        XCTAssertLessThanOrEqual(abs(runMass.volume - wantRun), 1e-6 * wantRun)
+        // Chamfers on the edge at y = -15, z = 10: varying 2 to 6, the same by a law, by face offset, a corner, two faces.
+        let front = try XCTUnwrap(try box.edgeRows.first { e in
+            e.kind == "line" && e.segments.allSatisfy { s in [s.start, s.end].allSatisfy { abs($0.y + 15) < 1e-9 && abs($0.z - 10) < 1e-9 } }
+        })
+        let varying = try massOf(box.chamferVarying([front], 2.0, 6.0), 1e-6).volume
+        let wantVarying = 24000 - 40 * (4 + 12 + 36) / 6.0
+        XCTAssertLessThanOrEqual(abs(varying - wantVarying), 1e-4 * wantVarying)
+        let law = try massOf(box.chamferLaw([front], [(0.0, 2.0), (1.0, 6.0)]), 1e-6).volume
+        XCTAssertLessThanOrEqual(abs(law - varying), 1e-6 * varying)
+        let offset = try massOf(box.chamferOffset(try box.edgeRows, 2.0), 1e-6).volume
+        let even = try massOf(box.chamfer(try box.edgeRows, 2.0), 1e-6).volume
+        XCTAssertLessThanOrEqual(abs(offset - even), 1e-9)
+        let corner = try XCTUnwrap(try box.findVertex([20, 15, 10], tolerance: 1e-6))
+        let cut = try massOf(box.chamferVertex(corner, [2, 3, 4]), 1e-6).volume
+        XCTAssertLessThanOrEqual(abs(cut - 23996), 1e-7)
+        let faces = try massOf(box.chamferFaces(front.faces[0], front.faces[1], 6.0, 2.0), 1e-6).volume
+        XCTAssertLessThanOrEqual(abs(faces - 23760), 1e-6 * 23760)
     }
 
     func testFilletFullRoundAndFilletRuleRoundByFaces() throws {

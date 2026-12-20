@@ -110,6 +110,7 @@ package cadaclysm
 import "C"
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -4696,6 +4697,56 @@ func (s *Scene) Diagnostics() []string {
 		out[i] = C.GoString(C.cadaclysm_diagnostic(s.h(), C.uint32_t(i)))
 	}
 	return out
+}
+
+// Diagnostic is one structured diagnostic: Level ("info", "warning" or "error"), Code (a
+// stable short snake_case name to match on), Message (for people), and the Faces, Edges and
+// document Nodes it is about. A reader scene's (Scene.DiagnosticEntries) and the kernel's
+// (blacksmith.Diagnostics) are the same type. Its JSON form is the library's own,
+// {"level", "code", "message", "faces", "edges", "nodes"}.
+type Diagnostic struct {
+	Level   string   `json:"level"`
+	Code    string   `json:"code"`
+	Message string   `json:"message"`
+	Faces   []uint32 `json:"faces"`
+	Edges   []uint32 `json:"edges"`
+	Nodes   []string `json:"nodes"`
+}
+
+// ParseDiagnostics reads the library's diagnostics JSON, [{"level", "code", "message",
+// "faces", "edges", "nodes"}], into its entries, in order; the lists are never nil.
+func ParseDiagnostics(text string) ([]Diagnostic, error) {
+	var out []Diagnostic
+	if err := json.Unmarshal([]byte(text), &out); err != nil {
+		return nil, fmt.Errorf("diagnostics: %w", err)
+	}
+	if out == nil {
+		out = []Diagnostic{}
+	}
+	for i := range out {
+		if out[i].Faces == nil {
+			out[i].Faces = []uint32{}
+		}
+		if out[i].Edges == nil {
+			out[i].Edges = []uint32{}
+		}
+		if out[i].Nodes == nil {
+			out[i].Nodes = []string{}
+		}
+	}
+	return out, nil
+}
+
+// DiagnosticEntries is Diagnostics structured: one Diagnostic per line, in order, its
+// Message the line unchanged. The readers write prose, so Level ("info" or "warning") and
+// Code ("assumed_unit", "unread", "dropped", "unbuilt", "schema", "assumed" or "note") are
+// read off its words.
+func (s *Scene) DiagnosticEntries() ([]Diagnostic, error) {
+	raw := C.cadaclysm_diagnostics_json(s.h())
+	if raw == nil {
+		return nil, errors.New("diagnostics_json: no diagnostics")
+	}
+	return ParseDiagnostics(C.GoString(raw))
 }
 
 // Image is one image a glTF material names, encoded as the file held it, copied out of the

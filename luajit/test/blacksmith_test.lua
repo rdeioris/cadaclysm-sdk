@@ -42,6 +42,30 @@ end
 return function(t)
   local SCHEMA_AP203 = t.fixture("schemas/ap203.exp")
 
+  t.test("thread count: set, read back, and the same answers on 1 thread and on every core", function()
+    local function model()
+      local joined = bs.Solid.cuboid(10, 10, 10):join(bs.Solid.sphere(6):translate(5, 5, 10), 0.05)
+      local cut = joined:cut(bs.Solid.cylinder(2, 30):translate(5, 5, -5), 0.05)
+      return cut:checksum(), cut:mass().volume
+    end
+    local ok, err = pcall(function()
+      bs.set_thread_count(1)
+      t.eq(bs.thread_count(), 1)
+      local sum1, vol1 = model()
+      bs.set_thread_count(3)
+      t.eq(bs.thread_count(), 3)
+      bs.set_thread_count(0)
+      t.ok(bs.thread_count() >= 1, "every core")
+      local sum0, vol0 = model()
+      t.eq(sum0, sum1, "checksum on 1 thread vs every core")
+      t.eq(vol0, vol1, "volume on 1 thread vs every core")
+      t.raises(function() bs.set_thread_count(-1) end, "^set_thread_count: ")
+      t.raises(function() bs.set_thread_count(1.5) end, "^set_thread_count: ")
+    end)
+    bs.set_thread_count(0)
+    if not ok then error(err, 0) end
+  end)
+
   t.test("tolerances: a built solid declares nothing, 0 is the effective tolerance and the defaults stay", function()
     local block = bs.Solid.cuboid(10, 10, 10)
     local pin = bs.Solid.cylinder(3, 20):translate(0, 0, -5)
@@ -67,6 +91,42 @@ return function(t)
     t.eq(block:vertex_tolerance({ 5, 5, 5 }), nil)
     t.raises(function() block:with_tolerances(-1) end, "^solid_with_tolerances: ")
     t.raises(function() block:vertex_tolerance({ 1, 2 }) end, "^vertex_tolerance: ")
+  end)
+
+  t.test("content checksums (uint64_t cdata, pinned) and memory estimates on solids, curves, surfaces and meshes", function()
+    local hex = function(c) return bit.tohex(c, 16) end
+    local box = bs.Solid.cuboid(10, 20, 30)
+    local sum = box:checksum()
+    t.ok(ffi.istype("uint64_t", sum), "a uint64_t cdata")
+    t.eq(hex(sum), "415cebe0585515b8")
+    t.eq(bs.Solid.cuboid(10, 20, 30):checksum(), sum, "a second cuboid")
+    t.ok(box:translate(0, 0, 1e-9):checksum() ~= sum, "moved 1e-9")
+    t.eq(type(box:memory_estimate()), "number")
+    t.ok(box:memory_estimate() > 0)
+
+    local tet = bs.TriangleMesh.new({ { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 } },
+      { { 0, 2, 1 }, { 0, 1, 3 }, { 0, 3, 2 }, { 1, 2, 3 } })
+    t.eq(hex(tet:checksum()), "25f336327969b5b8")
+    t.ok(tet:memory_estimate() > 0)
+
+    local pts, moved = {}, {}
+    for i = 0, 39 do
+      pts[#pts + 1] = { i, math.sin(i), 0 }
+      moved[#moved + 1] = { i, math.sin(i), i == 7 and 0.5 or 0 }
+    end
+    local line = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 0, 0 } }, 1)
+    local curve = bs.NurbsCurve.new(pts, 3)
+    t.eq(bs.NurbsCurve.new(pts, 3):checksum(), curve:checksum(), "the same curve")
+    t.ok(bs.NurbsCurve.new(moved, 3):checksum() ~= curve:checksum(), "a moved point")
+    t.ok(line:memory_estimate() > 0)
+    t.ok(curve:memory_estimate() > line:memory_estimate(), "40 points outweigh 2")
+
+    local net = { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 1, 1, 0 } }
+    local surface = bs.NurbsSurface.new(net, { 2, 2 }, 1, 1)
+    t.eq(bs.NurbsSurface.new(net, { 2, 2 }, 1, 1):checksum(), surface:checksum(), "the same surface")
+    t.ok(bs.NurbsSurface.new({ { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 0 }, { 1, 1, 0.25 } }, { 2, 2 }, 1, 1):checksum()
+      ~= surface:checksum(), "a moved point")
+    t.ok(surface:memory_estimate() > 0)
   end)
 
   t.test("the library says which flavour it is", function()
@@ -3556,6 +3616,40 @@ return function(t)
     end
   end)
 
+  t.test("from_node keeps the node's name and colour", function()
+    local cad = require("cadaclysm")
+    local file = t.tmp("bracket.stp")
+    bs.Solid.cuboid(40, 20, 6):named("bracket"):coloured({ 0.75, 0.125, 0.25 }):step(file)
+    local scene = cad.open(file)
+    local node
+    for _, p in ipairs(scene.placements) do
+      local g = p.geometry
+      local b = g.brep
+      if b ~= nil then
+        if b.release then b:release() end
+        if node == nil then node = g end
+      end
+    end
+    t.ok(node, "a placement with a brep")
+    t.eq(node.name, "bracket")
+    local colour = node.colour
+    t.ok(colour, "the node has a colour")
+    for _, placed in ipairs({ true, false }) do
+      local part = bs.Solid.from_node(scene, node, placed)
+      t.eq(part.name, "bracket", "the solid takes the node's name")
+      local got = part.colour
+      t.ok(got, "the solid takes the node's colour")
+      for i = 1, 3 do
+        t.ok(math.abs(got[i] - colour[i]) <= 1e-6, ("colour component %d: %s vs %s"):format(i, got[i], colour[i]))
+      end
+      local rig = bs.Assembly("rig")
+      t.eq(rig:place(part, XY), "bracket", "the placement defaults to the file's name")
+      part:close()
+    end
+    scene:close()
+    os.remove(file)
+  end)
+
   t.test("push_pull on several faces at once", function()
     -- The box's top and +x side pushed together: 5 taller and 5 longer, each face found
     -- again after the other's push; a can's top and wall, taller and fatter.
@@ -4961,6 +5055,79 @@ return function(t)
     t.ok(is_build_error(e))
   end)
 
+  -- A 90-degree V bevelling a hole's rim: width 1, tip offset 0.5 put the tip at
+  -- 10 - 1 / tan 45 - 0.5 = 8.5 and the centre on the circle of 8 - 0.5.
+  t.test("a chamfer runs the V-bit at its hand-worked depth and offset, and refuses by name", function()
+    local vbit = bs.Tool.vbit(4, 6, math.pi / 2, 10, 500, 100, 18000)
+    local rim = bs.Profile.circle(8)
+    local job = bs.Job(bs.Stock.box({ -15, -10, 0 }, { 15, 10, 10 }), 30)
+    job:chamfer(vbit, rim, 10, 1, 0.5, "inside", 2)
+    local ops = job:operations()
+    t.eq(#ops, 1)
+    t.eq(ops[1].kind, "chamfer")
+    t.eq(ops[1].params.side, "inside")
+    t.near(ops[1].params.bottom, 8.5, 1e-12)
+    local text = job:gcode()[1].text
+    t.ok(text:find("\nX7.5 Y0\n", 1, true) ~= nil and text:find("Z8.5", 1, true) ~= nil, text)
+    local e = t.raises(function() job:chamfer(bs.Tool.flat(1, 6, 20, 800, 200, 12000), rim, 10, 1) end)
+    t.ok(is_build_error(e))
+    t.eq(e.message, "chamfer: a chamfer needs a V-bit")
+    e = t.raises(function() job:chamfer(vbit, rim, 10, 1, 0, "on") end)
+    t.eq(e.message, "side must be 'outside' or 'inside'")
+    t.eq(#job:operations(), 1)
+  end)
+
+  -- Speeds and feeds by rpm = Vc 1000 / (pi D) and F = rpm fz z, capped; a pocket in
+  -- aluminium and two drilled holes timed per operation, the drill's time by its
+  -- hand-counted moves.
+  t.test("a cutting table feeds tools and a job is timed per operation", function()
+    local table_ = bs.CuttingTable()
+    t.near(table_:rpm("aluminium", "carbide", 6), 300 * 1000 / (math.pi * 6), 1e-9)
+    t.near(table_:feed("aluminium", "carbide", 6, 2, 12000), 1200, 1e-9)
+    t.near(table_:feed("aluminium", "carbide", 6, 2, 12000, 900), 900, 1e-9)
+    local e = t.raises(function() table_:rpm("aluminium", "cobalt", 6) end)
+    t.ok(is_build_error(e))
+    t.ok(e.message:find('tool material must be "hss" or "carbide"', 1, true) ~= nil, e.message)
+    t.ok(is_build_error(t.raises(function() bs.CuttingTable(false):rpm("aluminium", "hss", 6) end)))
+    table_:set("aluminium", "hss", 90, 0.04)
+    local rpm = 90 * 1000 / (math.pi * 5)
+    t.near(table_:rpm("aluminium", "hss", 5), rpm, 1e-9)
+
+    local end_mill = table_:tool(bs.Tool.flat(1, 6, 20, 1, 1, 1), "aluminium", "carbide", 2, 12000)
+    local drill = table_:tool(bs.Tool.drill(2, 5, 30, 1, 1), "aluminium", "hss", 2)
+    local job = bs.Job(bs.Stock.box({ -20, -15, 0 }, { 20, 15, 20 }), 30)
+    job:pocket(end_mill, bs.Profile.rect(20, 10), 20, 15, 2.4, 2)
+    job:drill(drill, { { -15, -10 }, { 15, -10 } }, 20, 8)
+    local time = job:machining_time(3000, nil, nil, 30)
+    t.eq(#time.operations, 2)
+    local pocket, hole = time.operations[1], time.operations[2]
+    t.eq(pocket.kind, "pocket")
+    t.eq(pocket.tool, 1)
+    t.eq(hole.kind, "drill")
+    t.eq(hole.tool, 2)
+    t.eq(time.tool_changes, 1)
+    t.near(pocket.rpm, 12000, 1e-6)
+    t.near(pocket.feed, 1200, 1e-6)
+    local feed = rpm * 0.04 * 2
+    t.near(hole.feed, feed, 1e-6)
+    t.near(hole.cutting_length, 26, 1e-6)
+    t.near(hole.rapid_length, 74, 1e-6)
+    t.near(hole.seconds, 26 / feed * 60 + 74 / 3000 * 60 + 30 + 2, 1e-6)
+    t.near(time.total, pocket.seconds + hole.seconds, 1e-6)
+    local names = {}
+    for i, f in ipairs(hole.figures) do names[i] = f.name end
+    t.eq(table.concat(names, ","), "diameter,rpm,feed,plunge,cutting_length,rapid_length,cutting_seconds,rapid_seconds,change_seconds,seconds")
+    local last
+    for line in tostring(time):gmatch("[^\n]+") do last = line end
+    t.ok(last:sub(-#"(1 tool change)") == "(1 tool change)", last)
+    t.ok(time.sheet:find("pocket", 1, true) ~= nil, time.sheet)
+    local slower = job:machining_time(3000, nil, nil, 30, 500)
+    t.ok(slower.total > time.total, tostring(slower.total))
+    e = t.raises(function() job:machining_time(0) end)
+    t.ok(is_build_error(e))
+    t.ok(e.message:find("rapid rate must be positive", 1, true) ~= nil, e.message)
+  end)
+
   t.test("job-T1/job-T2: face, contour, pocket and drill driven by hand, side mapping and refusals", function()
     local part = bs.Solid.cuboid(40, 30, 10)
     local flat = bs.Tool.flat(1, 6, 20, 800, 200, 12000)
@@ -5489,8 +5656,12 @@ return function(t)
     same_box(cylinder:oriented_box(0), own, "accuracy 0")
     same_box(cylinder:oriented_box(-1), own, "accuracy -1")
     same_box(cylinder:oriented_box(), own, "no accuracy")
-    local grown = 1 + 3.125e-5 * math.sqrt(12)
+    local grown = 1 + 1e-9 * math.sqrt(12)  -- the exact half, grown by a billionth of the diagonal
     for i = 1, 3 do t.near(own.half[i], grown, 1e-12, "half " .. i) end
+    for _, accuracy in ipairs({1e-4, 1e-7}) do  -- no accuracy loosens or tightens the extents
+      local other = cylinder:oriented_box(accuracy)
+      for i = 1, 3 do t.near(other.half[i], grown, 1e-12, "accuracy " .. accuracy .. " half " .. i) end
+    end
     t.raises(function() cylinder:oriented_box(0 / 0) end, "^oriented_box: .*is not an accuracy")
     t.raises(function() bs.Solid.cuboid(1, 2, 3):face_sheet(0):oriented_box() end, "^oriented_box: ")
   end)
@@ -7323,6 +7494,70 @@ return function(t)
     t.ok(copy ~= c and dist(copy:point(mid), c:point(mid)) == 0, "clone")
   end)
 
+  t.test("nurbs curve: split, extended by a kind, to objects, trimmed by them and on a face", function()
+    -- Split: the pieces join back exactly and sum to the length.
+    local c = bs.NurbsCurve({ { 0, 0, 0 }, { 1, 2, 0.5 }, { 3, -1, 1 }, { 4, 1, 0 }, { 6, 0.5, -1 } }, 3)
+    local pieces = c:split({ 0.6, 0.15, 0.4 })
+    t.eq(#pieces, 4)
+    t.ok(pieces[2].domain[1] == 0.15 and pieces[2].domain[2] == 0.4, "the second piece is 0.15..0.4")
+    local sum = 0
+    for _, p in ipairs(pieces) do sum = sum + p:length().length end
+    t.near(sum, c:length().length, 1e-9)
+    t.raises(function() c:split({ 2.0 }) end, "nurbs_curve_split: parameter 2")
+    -- A quarter of the circle of radius 5: a line on from (0, 5) along (-1, 0), the circle on
+    -- itself (G2), and an arc of radius 2 at the start about (3, 0) to (1, 0) after a half turn.
+    local arc = quarter_circle(5)
+    local line = arc:extend_kind("line", 3)
+    t.ok(dist(line:point(line.domain[2]), { -3, 5, 0 }) < 1e-9 and line.joint.level >= 1, "a line on")
+    t.eq(getmetatable(line.joint), bs.CurveJoint)
+    local more = arc:extend_kind("arc", 5 * pi / 2)
+    t.ok(dist(more:point(more.domain[2]), { -5, 0, 0 }) < 1e-9, "the circle on itself")
+    t.eq(more.joint.level, 2)
+    local start = arc:extend_kind("arc", 2 * pi, { radius = 2, at_start = true })
+    t.ok(dist(start:point(start.domain[1]), { 1, 0, 0 }) < 1e-9, "an arc of radius 2 at the start")
+    t.near(arc:extend_kind("line", nil, { to_parameter = 1.5 }).domain[2], 1.5, 1e-12)
+    t.raises(function() bs.NurbsCurve({ { 0, 0, 0 }, { 1, 0, 0 } }, 1):extend_kind("arc", 1, { radius = 1 }) end,
+      "the end is straight")
+    -- Extended to the nearest of a box and a sphere: the sphere at x = -7; then a sheet first.
+    local ray = bs.NurbsCurve({ { -20, 0, 0 }, { -15, 0, 0 } }, 1)
+    local cube, ball = bs.Solid.cuboid(10, 10, 10), bs.Solid.sphere(7)
+    local hit = ray:extend_to({ solids = { cube, ball } }, 50, { tolerance = 1e-7 })
+    t.ok(dist(hit:point(hit.domain[2]), { -7, 0, 0 }) < 1e-6, "the sphere at x = -7")
+    t.eq(hit.reached.kind, "solid")
+    t.eq(hit.reached.index, 1)
+    t.near(hit.reached.length, 8, 1e-6)
+    t.ok(dist(hit.reached.point, { -7, 0, 0 }) < 1e-6, "the reached point")
+    local sheet = bs.NurbsSurface.new({ { -12, -5, -5 }, { -12, -5, 5 }, { -12, 5, -5 }, { -12, 5, 5 } }, { 2, 2 }, 1, 1)
+    hit = ray:extend_to({ surfaces = { sheet }, solids = { { ball, 0 } } }, 50)
+    t.eq(hit.reached.kind, "surface")
+    t.ok(dist(hit:point(hit.domain[2]), { -12, 0, 0 }) < 1e-6, "the sheet at x = -12")
+    t.raises(function() ray:extend_to({ solids = { ball } }, 5) end, "none of solid 0 is met within 5 of the end")
+    -- Trimmed by the sphere: three pieces summing to 40; the one inside picked; the rest.
+    local through = bs.NurbsCurve({ { -20, 0, 0 }, { 20, 0, 0 } }, 1)
+    local parts = through:trim_by({ solids = { ball } }, { tolerance = 1e-7 })
+    t.eq(#parts, 3)
+    sum = 0
+    for _, p in ipairs(parts) do sum = sum + p:length().length end
+    t.near(sum, 40, 1e-9)
+    local inside = through:trim_by({ solids = { ball } }, { picks = { { 0, 3, 0 } } })
+    t.eq(#inside, 1)
+    t.near(inside[1]:length().length, 14, 1e-6)
+    t.eq(#through:trim_by({ solids = { ball } }, { picks = { 1 }, keep = false }), 2)
+    -- A helix stretch on a cylinder's wall carried on along it stays at the radius.
+    local can = bs.Solid.cylinder(3, 10)
+    local wall = count_faces(can, "cylinder")[1]
+    local helix = bs.NurbsCurve({ { 0, 2, 0 }, { 1, 4, 0 } }, 1):push_up(can, wall, 1e-8)
+    local on = helix:extend_on_face(can, wall, 5, { kind = "line", tolerance = 1e-6 })
+    local lo, hi = on.domain[1], on.domain[2]
+    for i = 0, 50 do
+      local p = on:point(lo + (hi - lo) * i / 50)
+      t.near(math.sqrt(p[1] ^ 2 + p[2] ^ 2), 3, 1e-5)
+    end
+    t.near(on:length().length - helix:length().length, 5, 1e-4)
+    t.ok(on.fit_error < 1e-5, "the fit error")
+    t.raises(function() bs.NurbsCurve({ { 5, 0, 1 }, { 5, 0, 3 } }, 1):extend_on_face(can, wall, 1) end, "not on the surface")
+  end)
+
   t.test("nurbs curve: curves join end to end", function()
     local lead = bs.NurbsCurve({ { 2, -3, 0 }, { 2, 0, 0 } }, 1)
     local arc = quarter_circle()
@@ -7351,7 +7586,7 @@ return function(t)
     t.eq(#plain, 3)
     ends_blended(a, b, plain, 1e-12)
     t.ok(dist(plain[2].control_points[2], { 3.5, 3, 2.5 }) < 1e-12, "plain blends control points")
-    local matching = a:tween(b, 2)
+    local matching = a:tween(b, 2, "matching")
     t.eq(#matching, 2)
     ends_blended(a, b, matching, 1e-12)
     local sampled = a:tween(b, 4, "sampling", 20)
@@ -7363,10 +7598,20 @@ return function(t)
     t.eq(#a:tween(b, 3, "rigid", 20), 3)
     local q = bs.NurbsCurve({ { 0, 1, 5 }, { 5, 4, 5 }, { 10, 1, 5 } }, 2)
     t.raises(function() a:tween(q, 2, "plain") end, "^nurbs_curve_tween: .*compatible")
-    local mixed = a:tween(q, 2)
+    local mixed = a:tween(q, 2, "matching")
     t.eq(mixed[1].degree, 3)
     ends_blended(a, q, mixed, 1e-12)
     t.raises(function() a:tween(b, 0) end, "^nurbs_curve_tween: ")
+    -- The default is rigid at 64 samples: an open pair of two degrees tweens, each starting
+    -- where the starts blend.
+    local open = a:tween(q, 3)
+    t.eq(#open, 3)
+    local a0, q0 = a:point(a.domain[1]), q:point(q.domain[1])
+    for i, tw in ipairs(open) do
+      local f = i / 4
+      local want = { a0[1] + f * (q0[1] - a0[1]), a0[2] + f * (q0[2] - a0[2]), a0[3] + f * (q0[3] - a0[3]) }
+      t.ok(dist(tw:point(tw.domain[1]), want) < 1e-9, "default tween " .. i .. " starts where the starts blend")
+    end
   end)
 
   t.test("nurbs curve: tween samples and method are checked", function()
@@ -7377,6 +7622,8 @@ return function(t)
     t.raises(function() a:tween(b, 2, "loft") end,
       "^nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not 'loft'$")
     t.raises(function() a:tween(b, 2, "sampling", 1) end, "^nurbs_curve_tween: sampling needs at least")
+    t.raises(function() a:tween(b, 2, "rigid", 2) end, "^nurbs_curve_tween: rigid needs at least 3 samples")
+    t.eq(#a:tween(b, 2, "rigid"), 2)
   end)
 
   t.test("nurbs curve: tweens of two circles are closed circles", function()
@@ -7394,6 +7641,17 @@ return function(t)
           t.ok(math.abs(math.sqrt(p[1] ^ 2 + p[2] ^ 2) - (2 + 2 * f)) < tol and math.abs(p[3] - 6 * f) < tol,
             method .. " " .. i .. " " .. k)
         end
+      end
+    end
+    -- On a closed pair the default is rigid's at 64 samples, not matching's.
+    local by_default, rigid, exact = small:tween(big, 3), small:tween(big, 3, "rigid", 64), small:tween(big, 3, "matching")
+    for i, tw in ipairs(by_default) do
+      t.ok(tw.is_closed, "default ring " .. i .. " closed")
+      t.ok(#tw.control_points ~= #exact[i].control_points, "default ring " .. i .. " is not matching's")
+      local lo, hi = tw.domain[1], tw.domain[2]
+      for k = 0, 23 do
+        local u = lo + (hi - lo) * k / 24
+        t.ok(dist(tw:point(u), rigid[i]:point(u)) < 1e-12, "default ring " .. i .. " is rigid's at " .. k)
       end
     end
   end)
@@ -8487,6 +8745,35 @@ return function(t)
       t.raises(function() plain:merge_surfaces(patch(0, 1):to_sheet()) end, "^merge_surfaces: ")
       t.raises(function() patch(0, 1):merge(patch(5, 6)) end, "^nurbs_surface_merge: ")
       t.raises(function() patch(0, 1):tween(patch(5, 6), 0) end, "^nurbs_surface_tween: ")
+      -- Python's test_tween_with_lines_up_and_samples: `b` a twisted net above `a`, `b_raw` it
+      -- with u and v swapped.
+      do
+        local a = patch(0, 1)
+        local b = bs.NurbsSurface.new({ { 0, 0, 4 }, { 0, 1, 5 }, { 1, 0, 6 }, { 1, 1, 8 } }, { 2, 2 }, 1, 1)
+        local b_raw = bs.NurbsSurface.new({ { 0, 0, 4 }, { 1, 0, 6 }, { 0, 1, 5 }, { 1, 1, 8 } }, { 2, 2 }, 1, 1)
+        local function corner_near(s, want, what)
+          local dom = s.domain
+          local p = s:point_at(dom[1][2], dom[2][1])
+          for k = 1, 3 do t.near(p[k], want[k], 1e-9, what .. " [" .. k .. "]") end
+        end
+        local lined, orientation = b_raw:lined_up_with(a)
+        t.eq(orientation, 4, "lined_up_with: swapped")
+        corner_near(lined, { 1, 0, 6 }, "lined_up_with: corner")
+        local _, as_given = b:lined_up_with(a)
+        t.eq(as_given, 0, "lined_up_with: as given")
+        for _, case in ipairs({ { "plain" }, { "matching" }, { "sampling", 4 }, { "arc_length", 4 } }) do
+          local method, samples = case[1], case[2]
+          corner_near(a:tween(b_raw, 3, method, samples, true)[2], { 1, 0, 3 }, method .. " aligned")
+          corner_near(a:tween(b_raw, 3, method, samples)[2], { 0.5, 0.5, 2.5 }, method .. " as given")
+        end
+        t.raises(function() a:tween(b, 1, "sampling", 2) end, "^nurbs_surface_tween_with: .*at least 3 samples")
+        t.raises(function() a:tween(b, 0, "matching", nil, true) end, "^nurbs_surface_tween_with: ")
+        t.raises(function() a:tween(b, 1, "rigid") end,
+          "^nurbs_surface_tween_with: method must be one of plain, matching, sampling, arc_length, not 'rigid'$")
+        t.raises(function() a:tween(b, 1, "sampling") end, "^nurbs_surface_tween_with: sampling needs samples$")
+        t.raises(function() a:tween(b, 1, "matching", 4) end,
+          "^nurbs_surface_tween_with: samples is read only by sampling and arc_length, not matching$")
+      end
     end)
 
     t.test("face divide, small solids, reshape: walls in pieces, a crumb removed or kept, a top put back; refusals", function()
@@ -8592,6 +8879,17 @@ return function(t)
 
       local moved = drilled:move_faces(hole, bs.Transform.translation({ 7, -3, 0 }))
       t.near(moved:mass().volume, 4000 - 40 * pi, 1e-9 * 4000, "move volume")
+      t.near(drilled:scale_faces(hole, bs.Transform.scale({ -4, 5, 0 }, 1.5)):mass().volume, 4000 - 90 * pi, 1e-9 * 4000, "scale volume")
+      local cube = bs.Solid.cuboid(20, 20, 10)
+      local top
+      for f = 0, cube.face_count - 1 do
+        if cube:face_inner_point(f).point[3] > 5 - 1e-9 then top = f end
+      end
+      local net = cube:face_poles(top, 2, 2, 1, 1)
+      t.eq(net.counts[1], 3)
+      t.eq(net.counts[2], 3)
+      t.near(cube:move_face_poles(top, { { 1, 1 } }, { { 0, 0, 6 } }, nil, 2, 2, 1, 1):mass().volume, 4000 + 400 * 6 / 9, 1e-9 * 4000, "dome volume")
+      t.raises(function() cube:move_face_poles(top, { { 0, 1 } }, { { 0, 0, 6 } }, nil, 2, 2, 1, 1) end, "^move_face_poles: pole %(0, 1%) is held")
       t.near(drilled:resize_faces(hole, 3):mass().volume, 4000 - 90 * pi, 1e-9 * 4000, "resize volume")
       t.near(drilled:offset_faces(hole, 0.5):mass().volume, 4000 - 22.5 * pi, 1e-9 * 4000, "offset volume")
 
@@ -8617,6 +8915,47 @@ return function(t)
       t.raises(function() plain:offset_faces({ 99 }, 1) end, "^offset_faces: ")
       t.raises(function() plain:resize_faces({ 99 }, 1) end, "^resize_faces: ")
       t.raises(function() plain:pattern_faces({ 99 }, { bs.Transform.translation({ 1, 0, 0 }) }) end, "^pattern_faces: ")
+    end)
+
+    t.test("faces related and dimensions that drive faces; refusals by name", function()
+      local pi = math.pi
+      -- the block with boss A (x 0..4, y -6..0, z 5..8) and boss B (x 0..6, y 3..7, z 5..10)
+      local part = bs.Solid.cuboid(20, 20, 10):join(bs.Solid.cuboid(4, 6, 3):translate(2, -3, 6.5))
+        :join(bs.Solid.cuboid(6, 4, 5):translate(3, 5, 7.5))
+      local function at(test)
+        local found = {}
+        for f = 0, part.face_count - 1 do
+          if part:face_kind(f) == "plane" and test(part:face_inner_point(f).point) then found[#found + 1] = f end
+        end
+        t.eq(#found, 1)
+        return found[1]
+      end
+      local v0 = 4000 + 72 + 120
+      local a_right = at(function(p) return math.abs(p[1] - 4) < 1e-6 and p[2] < 0 end)
+      local b_right = at(function(p) return math.abs(p[1] - 6) < 1e-6 and p[2] > 0 end)
+      local a_left = at(function(p) return math.abs(p[1]) < 1e-6 and p[2] < 0 and p[3] > 5 end)
+      local a_top = at(function(p) return math.abs(p[3] - 8) < 1e-6 end)
+      local b_top = at(function(p) return math.abs(p[3] - 10) < 1e-6 end)
+      local top = at(function(p) return math.abs(p[3] - 5) < 1e-6 end)
+
+      t.near(part:relate_faces({ a_right }, b_right, "coplanar"):mass().volume, v0 + 36, 1e-9 * v0, "coplanar side")
+      t.near(part:relate_faces({ a_top }, b_top, "coplanar"):mass().volume, v0 + 48, 1e-9 * v0, "coplanar top")
+      t.near(part:relate_faces({ a_top }, top, "parallel", 7):mass().volume, v0 + 96, 1e-9 * v0, "parallel at 7")
+      local mid = { { 5.5, 0, 0 }, { 0, 1, 0 }, { 0, 0, 1 }, { 1, 0, 0 } }
+      t.near(part:relate_faces({ a_right }, b_right, "symmetric", nil, mid):mass().volume, v0 + 18, 1e-9 * v0, "symmetric")
+      t.raises(function() part:relate_faces({ a_top }, b_top, "coplanar", 1) end, "^relate_faces: only parallel takes a distance")
+      t.raises(function() part:relate_faces({ a_top }, b_top, "flush") end, "^relate_faces: ")
+
+      t.near(part:face_dimension("linear", a_top, top), 3, 1e-12 * 3, "linear dimension")
+      t.near(part:face_dimension("angular", a_top, a_right), pi / 2, 1e-12 * pi, "angular dimension")
+      t.raises(function() part:face_dimension("radial", a_top) end, "^face_dimension: ")
+
+      local taller = part:drive_dimension("linear", { a_top }, { top }, 7)
+      t.near(taller:mass().volume, v0 + 96, 1e-9 * v0, "driven linear")
+      t.near(taller:face_dimension("linear", a_top, top), 7, 1e-12 * 7, "driven to 7")
+      t.near(part:drive_dimension("linear", { a_right }, { a_left }, 6, "both"):mass().volume, v0 + 36, 1e-9 * v0, "driven both")
+      t.near(part:drive_dimension("angular", a_top, a_right, pi / 2 + 0.2):mass().volume, v0 - 48 * math.tan(0.2), 1e-9 * v0, "driven angle")
+      t.raises(function() part:drive_dimension("linear", { a_top }, { a_right }, 2) end, "^drive_dimension: .*not parallel")
     end)
 
     t.test("gear profiles: an involute gear's report, centre distances, a cycloidal pinion's leaf, refusals by name", function()
@@ -10031,6 +10370,99 @@ return function(t)
       t.ok(all_near(rb:point(rb.domain[1]), before_b, 1e-12), "rail b still reads")
     end)
 
+    -- A floor in two patches (x from -2 to 1.25 and 1.25 to 4, y 0 to 10) joined into one body,
+    -- and a wall x = 0 (z from -2 to 4) crossing it.
+    local function blend_floor_and_wall()
+      local halves = {}
+      for i, xs in ipairs({ { -2, 1.25 }, { 1.25, 4 } }) do
+        halves[i] = bs.Solid.loft_curves({ line({ xs[1], 0, 0 }, { xs[1], 10, 0 }), line({ xs[2], 0, 0 }, { xs[2], 10, 0 }) }, 1)
+      end
+      local floor, report = bs.Solid.join_sheets(halves, 1e-6)
+      t.eq(report.sewn, 1)
+      local wall = bs.Solid.loft_curves({ line({ 0, 0, -2 }, { 0, 10, -2 }), line({ 0, 0, 4 }, { 0, 10, 4 }) }, 1)
+      return floor, wall
+    end
+
+    t.test("sheets from curves: a face blend rolls across a set along a law, held and styled", function()
+      local floor, wall = blend_floor_and_wall()
+      local found
+      for _, flips in ipairs({ { false, false }, { true, false }, { false, true }, { true, true } }) do
+        local ok, _, ra, rb = pcall(bs.Solid.face_blend, floor, { 0, 1 }, wall, { 0 }, 1.0, flips[1], flips[2], nil, nil, 1e-3)
+        if ok and ra:point(ra.domain[1])[1] > 0 and rb:point(rb.domain[1])[3] > 0 then
+          found = flips
+          break
+        end
+      end
+      t.ok(found ~= nil, "a side with the ball in the corner")
+      local fa, fb = found[1], found[2]
+      -- a radius from 1 to 1.5: the rail on the floor runs 1 to 1.5 from the wall, past the patches' seam at 1.25
+      local sheet, ra = bs.Solid.face_blend(floor, { 0, 1 }, wall, { 0 }, { { 0, 1 }, { 1, 1.5 } }, fa, fb, nil, nil, 1e-3)
+      local xs = { ra:point(ra.domain[1])[1], ra:point(ra.domain[2])[1] }
+      table.sort(xs)
+      t.near(xs[1], 1.0, 1e-3, "the law's first radius")
+      t.near(xs[2], 1.5, 1e-3, "the law's last radius")
+      t.ok(sheet.sheet_error >= 0 and sheet.sheet_error <= 1e-3, "error " .. tostring(sheet.sheet_error))
+      -- a hold line on the floor at x = 1.5 sets the radius: 1.5
+      local hold = line({ 1.5, 1, 0 }, { 1.5, 9, 0 })
+      local _, _, rb = bs.Solid.hold_line_blend(floor, { 0, 1 }, hold, wall, { 0 }, fa, fb, 1e-3)
+      t.near(rb:point(rb.domain[1])[3], 1.5, 1e-3, "the wall rail's start")
+      t.near(rb:point(rb.domain[2])[3], 1.5, 1e-3, "the wall rail's end")
+      -- the styled blend between two hold lines leaves each face along it
+      local other = line({ 0, 1, 1.5 }, { 0, 9, 1.5 })
+      t.eq(bs.Solid.styled_blend(floor, { 0, 1 }, hold, wall, { 0 }, other, 2).face_count, 1)
+      t.raises(function() bs.Solid.styled_blend(floor, { 0, 1 }, hold, wall, { 0 }, other, 3) end, "^styled_blend: ")
+      t.raises(function() bs.Solid.face_blend(floor, { 0, 1 }, wall, { 0 }, { { 0, 1 }, { 0, 2 } }) end, "^face_blend: ")
+      t.raises(function() bs.Solid.face_blend(floor, 0, wall, { 0 }, 1.0) end, "^face_blend: faces_a must be a list")
+    end)
+
+    t.test("blends labelled and made again in the other order; notch is a feature kind", function()
+      -- The straight edge whose `axis_of_edge` starts on the line through `position` (NaN: any)
+      -- and runs along `direction` (either way).
+      local function line_edge(solid, position, direction)
+        for e = 0, #solid.edge_rows - 1 do
+          local ok, ax = pcall(solid.axis_of_edge, solid, e)
+          if ok then
+            local p, d, on = ax.position, ax.direction, true
+            for i = 1, 3 do
+              if position[i] == position[i] and math.abs(p[i] - position[i]) >= 1e-9 then on = false end
+            end
+            if on and math.abs(math.abs(d[1] * direction[1] + d[2] * direction[2] + d[3] * direction[3]) - 1) < 1e-9 then return e end
+          end
+        end
+        error("no such edge")
+      end
+      local nan = 0 / 0
+      local block = bs.Solid.cuboid(30, 20, 12)
+      local rounded = block:fillet({ line_edge(block, { nan, -10, 6 }, { 1, 0, 0 }) }, 3)
+      local two = rounded:fillet({ line_edge(rounded, { nan, 10, -6 }, { 1, 0, 0 }) }, 1)
+      local rounds = count_faces(two, "cylinder")
+      t.eq(#rounds, 2)
+      local labelled = two:label_blends()
+      local sizes = {}
+      for i, f in ipairs(rounds) do
+        t.eq(labelled:face_attribute(f, "blend"), "round")
+        sizes[i] = tonumber(labelled:face_attribute(f, "blend_size"))
+      end
+      table.sort(sizes)
+      t.near(sizes[1], 1.0, 1e-9, "the small round's size")
+      t.near(sizes[2], 3.0, 1e-9, "the large round's size")
+      for f = 0, two.face_count - 1 do
+        if f ~= rounds[1] and f ~= rounds[2] then t.eq(labelled:face_attribute(f, "blend"), nil) end
+      end
+      t.eq(two:label_blends({ "chamfer" }):face_attribute(rounds[1], "blend"), nil)
+      t.eq(two:label_blends({ "notch" }):face_attribute(rounds[1], "blend"), nil)
+      t.raises(function() two:label_blends({ "hole" }) end, "^label_blends: ")
+      t.raises(function() two:label_blends({ "nut" }) end, "^label_blends: ")
+      t.eq(#two:detect_features({ "notch" }), 0)
+      local swapped = two:reorder_blends(rounds[1], rounds[2])
+      t.ok(swapped:is_watertight())
+      t.eq(swapped.face_count, two.face_count)
+      local v = two:mass().volume
+      t.near(swapped:mass().volume, v, 1e-9 * v, "the volume")
+      t.raises(function() two:reorder_blends(rounds[1], rounds[1]) end, "^reorder_blends: ")
+      t.raises(function() two:reorder_blends(-1, rounds[1]) end, "^reorder_blends: first is out of range")
+    end)
+
     t.test("sheets from curves: a spline edge rounds at a constant and a varying radius", function()
       local length = 400.0
       local a_rows, b_rows = {}, {}
@@ -10100,6 +10532,39 @@ return function(t)
       local rho = math.sqrt(0.5) / (1 + math.sqrt(0.5))
       t.near(box:fillet_shaped({ edge }, 4.0, "conic", rho, 1e-5):mass(1e-6).volume, round, 1e-6 * round, "fillet_shaped's conic volume")
       t.raises(function() box:fillet_shaped({ edge }, 4.0, "conic", 1.5) end, "rho")
+      -- Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+      t.eq(box:fillet_setback(box.edge_rows, 2.0, 5.0).face_count, 66, "fillet_setback's faces")
+      t.eq(box:fillet_partial({ edge }, 2.0, 5.0, 8.0).face_count, 9, "fillet_partial's faces")
+      -- An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+      t.near(box:fillet_elliptical({ edge }, edge.faces[1], 6.0, 2.0):mass(1e-6).volume, want_asym, 1e-6 * want_asym,
+        "fillet_elliptical's volume")
+      local want_law = 24000 - length * quarter * 28 / 3
+      -- The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+      t.near(box:fillet_law_expr({ edge }, "=2 + 2 * s"):mass(1e-6).volume, want_law, 1e-5 * want_law, "fillet_law_expr's volume")
+      t.raises(function() box:fillet_law_expr({ edge }, "=2 - 4 * s") end, "a radius must be positive")
+      -- A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+      local want_run = 24000 - quarter * 4 * (length - 13 + 8 * 13 / 35)
+      t.near(box:fillet_run_out({ edge }, 2.0, 2.0, 3.0, 4.0, 1e-4):mass(1e-6).volume, want_run, 1e-6 * want_run, "fillet_run_out's volume")
+      -- Chamfers on the edge at y = -15, z = 10: varying 2 to 6, the same by a law, by face offset, a corner, two faces.
+      local front
+      for _, e in ipairs(box.edge_rows) do
+        local at = e.kind == "line"
+        for _, seg in ipairs(e.segments) do
+          for _, p in ipairs(seg) do at = at and math.abs(p[2] + 15) < 1e-9 and math.abs(p[3] - 10) < 1e-9 end
+        end
+        if at then front = e break end
+      end
+      t.ok(front ~= nil, "the box has an edge at y = -15, z = 10")
+      local varying = box:chamfer_varying({ front }, 2.0, 6.0):mass(1e-6).volume
+      local want_varying = 24000 - 40 * (4 + 12 + 36) / 6
+      t.near(varying, want_varying, 1e-4 * want_varying, "chamfer_varying's volume")
+      t.near(box:chamfer_law({ front }, { { 0, 2 }, { 1, 6 } }):mass(1e-6).volume, varying, 1e-6 * varying, "chamfer_law's volume")
+      t.near(box:chamfer_offset(box.edge_rows, 2.0):mass(1e-6).volume, box:chamfer(box.edge_rows, 2.0):mass(1e-6).volume, 1e-9,
+        "chamfer_offset's volume")
+      local corner = box:find_vertex({ 20, 15, 10 }, 1e-6)
+      t.near(box:chamfer_vertex(corner, { 2, 3, 4 }):mass(1e-6).volume, 23996, 1e-7, "chamfer_vertex's volume")
+      t.near(box:chamfer_faces(front.faces[1], front.faces[2], 6.0, 2.0):mass(1e-6).volume, 23760, 1e-6 * 23760,
+        "chamfer_faces's volume")
     end)
 
     t.test("fillet_full_round rounds a box top; fillet_rule rounds a plate and boss's ridges", function()
@@ -10523,6 +10988,88 @@ return function(t)
     if type(a) == "number" then return a == b end
     return same(a, b)
   end
+
+  -- ---- the expression language on its own, at parity with the Python reference's
+  -- test_expression_values_names_and_spans: a value with an environment, the unit, the names,
+  -- each error's span (and one with none), the handle's lifetime.
+  t.test("expression: values, the unit, names, spans and lifetime", function()
+    local x = bs.Expression("w + 600 mm")
+    t.eq(getmetatable(x), bs.Expression)
+    t.eq(x:evaluate('{"w": 400}'), "1000")
+    x:close()
+    t.eq(bs.Expression("1 m"):evaluate(), "1000", "no environment, lengths in mm")
+    t.eq(bs.Expression.parse("1 m", "m"):evaluate(""), "1")
+    t.eq(bs.Expression("racks.kw"):evaluate('{"racks": [{"kw": 40}, {"kw": 12}]}'), "[40, 12]")
+    local rack = bs.Expression("u * 44.45 mm + base")
+    t.ok(same(rack:names(), { "u", "base" }), "names")
+    for u, want in ipairs({ "100", "144.45", "188.9" }) do
+      t.eq(rack:evaluate(('{"u": %d, "base": 100}'):format(u - 1)), want)
+    end
+
+    local e = fails(function() bs.Expression("1 + * 2") end, "^expression_parse: expected a value, found `%*`$")
+    t.eq(e.start, 4); t.eq(e.end_, 5); t.ok(same(e.span, { 4, 5 }), "the parse error's span")
+    e = fails(function() bs.Expression("a + b * 2"):evaluate('{"a": 1}') end, "^expression_evaluate: unknown name `b`$")
+    t.eq(e.start, 4); t.eq(e.end_, 5)
+    e = fails(function() bs.Expression("1 / 0"):evaluate() end, "^expression_evaluate: division by zero$")
+    t.eq(e.start, nil); t.eq(e.end_, nil); t.eq(e.span, nil)
+
+    t.eq(rack.closed, false)
+    rack:close()
+    rack:close()
+    t.eq(rack.closed, true)
+    fails(function() rack:evaluate() end, "^expression: closed$")
+    for _ = 1, 2000 do   -- no leak: each parse and value is freed as it goes
+      local y = bs.Expression("a * 2")
+      t.eq(y:evaluate('{"a": 1}'), "2")
+      y:close()
+    end
+  end)
+
+  -- ---- a part document evaluated as a part in one call, at parity with the Rust SDK's
+  -- tests/part.rs and the Python reference's evaluate_part: bodies with their solids, the rest as
+  -- JSON; a configuration, params laid over and read back; the refusals in the kernel's words.
+  t.test("evaluate_part: bodies, a configuration, params read back, refusals", function()
+    local cabinet = [[{"format": "cadaclysm-blacksmith", "version": 7, "units": "mm", "params": {"w": 600, "n": 3, "finish": "grey"},
+  "nodes": [
+    {"id": "case", "kind": "solid.cuboid", "x": "=w", "y": 400, "z": 20, "anchor": "base"},
+    {"id": "shelf", "kind": "solid.cuboid", "x": "=w - 40", "y": 380, "z": 5, "anchor": "base", "at": "=zip(range(n) * 0, range(n) * 0, 100 + range(n) * 200)"},
+    {"id": "door", "kind": "solid.cuboid", "x": "=w", "y": 10, "z": 800, "anchor": "base", "at": [0, -205, 0]},
+    {"id": "case_body", "kind": "part.body", "body": "='case|' + finish", "solids": ["case", "shelf"]},
+    {"id": "door_body", "kind": "part.body", "body": "door|white", "solids": ["door"]},
+    {"id": "hinge", "kind": "frame.xy", "origin": ["=w / 2", -210, 0]},
+    {"id": "j", "kind": "part.joint", "joint": "door", "type": "revolute", "parent": "case_body", "child": "door_body", "frame": "hinge", "range": ["0 deg", "100 deg"]},
+    {"id": "top", "kind": "frame.xy", "origin": [0, 0, 20]},
+    {"id": "ports", "kind": "part.connector", "connector": "ports", "type": "power", "body": "case_body", "frames": ["top"], "depth": 0, "length": 0}
+  ],
+  "configurations": [{"name": "frame only", "params": {}, "suppressed": {"door": true, "door_body": true, "j": true}}],
+  "meta": {"dc": {"name": "Cabinet {w}"}},
+  "commits": [{"id": "c0", "parents": [], "ops": [], "inverses": []}], "branches": {"main": "c0"}, "branch": "main", "head": "c0"}]]
+    local function shape(e)
+      local out = {}
+      for i, b in ipairs(e.bodies) do out[i] = b.name .. " x" .. #b.solids end
+      return table.concat(out, ", ")
+    end
+    local function contains(s, part) return s:find(part, 1, true) ~= nil end
+
+    local e = bs.evaluate_part(cabinet)
+    t.eq(shape(e), "case|grey x4, door|white x1", "bodies with their solids")
+    t.eq(getmetatable(e.bodies[2].solids[1]), bs.Solid)
+    local box = e.bodies[2].solids[1].bounds
+    t.ok(math.abs(box[2][3] - box[1][3] - 800) < 1e-3, "the door is 800 tall")
+    t.ok(contains(e.json, '"connectors": [{"name": "ports", "frame": [0, 0, 20, 1, 0, 0, 0, 1, 0, 0, 0, 1]}]'), e.json)
+    t.ok(contains(e.json, '"joints": [{"child": "door|white", "type": "revolute", "frame": [300, -210, 0, '), e.json)
+    local tail = '"params": {}, "meta": {"dc": {"name": "Cabinet {w}"}}, "errors": []}'
+    t.eq(e.json:sub(-#tail), tail)
+    for _, b in ipairs(e.bodies) do for _, s in ipairs(b.solids) do s:close() end end
+
+    e = bs.evaluate_part(cabinet, "frame only", [[{"w": 800, "n": 5, "finish": "='black'"}]], { "w", "finish" })
+    t.eq(shape(e), "case|black x6", "a configuration and params laid over")
+    t.ok(contains(e.json, '"joints": [], "params": {"w": 800, "finish": "black"}'), e.json)
+
+    fails(function() bs.evaluate_part(cabinet, "huge") end, "^part_evaluate: ")
+    fails(function() bs.evaluate_part(cabinet, nil, "[1]") end, "^part_evaluate: params: not a JSON object$")
+    fails(function() bs.evaluate_part(cabinet, nil, nil, { "nope" }) end, "`nope` is not a param")
+  end)
 
   t.test("interpolator: closed forms on the squares", function()
     local sq = bs.Interpolator(SQUARES)
@@ -12624,6 +13171,31 @@ return function(t)
     t.raises(function() return page.entity_count end, "page: closed")
   end)
 
+  t.test("a drawing file reads a DXF: layers, skipped, layouts, svg, dxf and profiles", function()
+    local tokens = { "0", "SECTION", "2", "ENTITIES", "0", "LWPOLYLINE", "8", "WALLS", "90", "4", "70", "1",
+      "10", "0", "20", "0", "10", "2", "20", "0", "10", "2", "20", "2", "10", "0", "20", "2",
+      "0", "POINT", "8", "Defpoints", "10", "1", "20", "1", "0", "ENDSEC", "0", "EOF" }
+    local file = bs.DrawingFile.from_bytes(table.concat(tokens, "\n") .. "\n")
+    t.eq(file.entity_count, 1)
+    t.eq(table.concat(file.layers, ","), "0,WALLS")
+    t.eq(file.skipped["on a layer that does not plot"], 1)
+    local n = 0
+    for _ in pairs(file.skipped) do n = n + 1 end
+    t.eq(n, 1)
+    t.eq(table.concat(file.layouts, ","), "Model")
+    t.eq(#file.images, 0)
+    t.eq(#file:profiles(), 1)
+    t.eq(file:svg(), file:svg("Model"))
+    t.ok(file:svg():find("<svg", 1, true) ~= nil)
+    t.ok(file:dxf():find("LWPOLYLINE", 1, true) ~= nil)
+    t.raises(function() file:svg("Sheet9") end, "drawing_file_svg: no layout \"Sheet9\"")
+    t.raises(function() bs.DrawingFile.from_bytes("not a drawing") end, "drawing_file_read: DXF")
+    file:close()
+    file:close()
+    t.ok(file.closed)
+    t.raises(function() return file.entity_count end, "drawing_file: closed")
+  end)
+
   -- ---- animation tracks, at parity with the Python reference's test_animation_*
 
   do
@@ -13674,6 +14246,91 @@ return function(t)
       t.raises(function() bs.hole_series({ slab(2.5), aside }, { 0, 0, 15 }, { 0, 0, -1 }, 6, 6, 4) end, "enters 1 of the 2 bodies")
     end)
 
+    t.test("coil: sections, a spiral, a taper, and the taper's refusal", function()
+      local sq = bs.Profile.coil_section("square", 2, 30, "on")
+      local axis = { { 0, 0, 0 }, { 0, 0, 1 } }
+      rel(bs.Solid.coil(sq, axis, 4, 2):mass().volume, 240 * pi, 1e-4, "straight coil")
+      local flat = bs.Solid.coil_shaped(sq, axis, 0, 2, 0, 4)
+      t.ok(flat:is_watertight(), "the spiral is watertight")
+      rel(flat:mass().volume, 304 * pi, 1e-4, "flat spiral")
+      rel(bs.Solid.coil_shaped(sq, axis, 4, 2, math.atan(0.25), 0):mass().volume, 256 * pi, 1e-4, "tapering out")
+      rel(bs.Solid.coil_shaped(sq, axis, 4, 2, -math.atan(0.25), 0):mass().volume, 224 * pi, 1e-4, "tapering in")
+      t.raises(function() bs.Solid.coil_shaped(sq, axis, 4, 2, pi / 2, 0) end, "^coil_shaped: the taper must be finite and inside")
+      t.raises(function() bs.Profile.coil_section("hexagon", 2, 30) end, "^profile_coil_section: kind 'hexagon' is not one of")
+      t.raises(function() bs.Profile.coil_section("circle", 2, 30, "beside") end, "^profile_coil_section: placement 'beside'")
+    end)
+
+    t.test("dome: continuous, on a block and on a puck's side", function()
+      local block = bs.Solid.cuboid(20, 20, 10)
+      local top = 0
+      for f = 0, block.face_count - 1 do
+        if block:face_inner_point(f).point[3] > 5 - 1e-9 then top = f end
+      end
+      rel(block:dome(top, 3, { shape = "elliptical", continuous = true, tolerance = 1e-3 }):mass().volume, 4800, 1e-6, "continuous dome")
+      local puck = bs.Solid.cylinder(10, 5)
+      local side = 0
+      for f = 0, puck.face_count - 1 do
+        if puck:face_kind(f) == "cylinder" then side = f end
+      end
+      rel(puck:dome(side, 1.5, { shape = "elliptical", tolerance = 1e-3 }):mass().volume,
+        500 * pi + (pi * 5 * 1.5 / 4) * 2 * pi * (10 + 4 * 1.5 / (3 * pi)), 1e-6, "dome on a curved face")
+    end)
+
+    t.test("hole_series: a tapped end, and through an assembly", function()
+      local function slab(z) return bs.Solid.cuboid(20, 20, 5):translate(0, 0, z) end
+      local res = bs.hole_series({ slab(12.5), slab(7.5), slab(2.5) }, { 0, 0, 15 }, { 0, 0, -1 }, 5.5, 5.5, 0,
+        { thread = "M5", thread_modelled = false, tolerance = 1e-3 })
+      t.ok(same(res.roles, { "start", "middle", "end" }), table.concat(res.roles, ", "))
+      rel(res.bodies[3]:mass().volume, 2000 - pi * 2.1 ^ 2 * 5, 1e-6, "tapped end")
+      t.near(res.thread_depths[3], 5, 1e-9)
+      t.ok(res.thread_depths[1] ~= res.thread_depths[1], "only the end has a thread depth")
+      local plate, spacer = bs.Solid.cuboid(20, 20, 5), bs.Solid.cuboid(16, 16, 5)
+      local asm = bs.Assembly("stack")
+      asm:place(plate, { 0, 0, 10, 0, 1, 0, -1, 0, 0, 0, 0, 1 }, "top")
+      asm:place(spacer, { 0, 0, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "middle")
+      asm:place(plate, { 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1 }, "bottom")
+      local out = asm:hole_series({ 4, 0, 20 }, { 0, 0, -1 }, 3, 3, 2, { tolerance = 1e-3 })
+      t.eq(table.concat(out.parts, ","), "top,middle,bottom")
+      t.eq(table.concat(out.roles, ","), "start,middle,end")
+      t.near(out.entries[1], 7.5, 1e-9)
+      t.near(out.entries[3], 17.5, 1e-9)
+      local volumes = {}
+      local mass = asm:mass_properties(1)
+      for part in mass:match('"parts":%s*(%b[])'):gmatch("%b{}") do volumes[#volumes + 1] = tonumber(part:match('"volume":%s*([-%deE.+]+)')) end
+      local drilled = 2000 - pi * (1.5 ^ 2 + 1) * 5
+      rel(volumes[1], drilled, 1e-6, "top plate")
+      rel(volumes[3], drilled, 1e-6, "bottom plate")
+      rel(volumes[2], 1280 - pi * 1.5 ^ 2 * 5, 1e-6, "spacer")
+      t.raises(function() asm:hole_series({ 40, 0, 20 }, { 0, 0, -1 }, 3, 3, 2) end, "^assembly_hole_series: the axis enters 0 of the 3")
+    end)
+
+    t.test("slot and groove: sections cut into a block and round a shaft", function()
+      local block = bs.Solid.cuboid(80, 40, 20)
+      local top, left, right, lx, rx = 0, 0, 0, math.huge, -math.huge
+      for f = 0, block.face_count - 1 do
+        local p = block:face_inner_point(f).point
+        if p[3] > 10 - 1e-9 then top = f end
+        if p[1] < lx then left, lx = f, p[1] end
+        if p[1] > rx then right, rx = f, p[1] end
+      end
+      rel(block:slot(top, { 0, 0, 10 }, { 1, 0, 0 }, 40, "rectangular", { 6, 4 }, 1e-3):mass().volume, 64000 - 24 * 34 - 36 * pi, 1e-6,
+        "rectangular slot")
+      local tee = block:slot_through(top, { 0, 5, 10 }, { 1, 0, 0 }, left, right, "t", { 4, 3, 10, 4 }, 1e-3)
+      t.ok(tee:is_watertight(), "the thru slot is watertight")
+      rel(tee:mass().volume, 64000 - 52 * 80, 1e-6, "T slot through")
+      local dove = block:slot(top, { 0, 0, 10 }, { 1, 0, 0 }, 40, "dovetail", { 6, 4, math.rad(60) }, 1e-3)
+      t.ok(dove:is_watertight() and dove:mass().volume < 64000 - 24 * 34, "dovetail")
+      local shaft = bs.Solid.cylinder(20, 30)
+      local side = 0
+      for f = 0, shaft.face_count - 1 do
+        if shaft:face_kind(f) == "cylinder" then side = f end
+      end
+      rel(shaft:groove(side, { 0, 0, 15 }, "rectangular", { 4, 2 }, 1e-3):mass().volume, 12000 * pi - 304 * pi, 1e-6, "groove")
+      t.raises(function() block:slot(top, { 0, 0, 10 }, { 1, 0, 0 }, 5, "rectangular", { 6, 4 }) end,
+        "^slot: the length 5 is no longer than the width 6")
+      t.raises(function() block:slot(top, { 0, 0, 10 }, { 1, 0, 0 }, 40, "v", { 6, 4 }) end, "^slot: kind 'v' is not one of")
+    end)
+
     t.test("half_space: a plane's upper half cuts the reach at the plane", function()
       local reach, small = bs.Solid.cuboid(10, 10, 10), bs.Solid.cuboid(2, 2, 2)
       local above = small:half_space(top_of(small), { 0, 0, 5 }, reach, 1e-3)
@@ -14147,6 +14804,88 @@ return function(t)
       refused(function() cube:offset(0) end, "^triangle_mesh_offset: ")
     end)
 
+    -- A PNG of `w` x `h` RGB pixels (`rgb` a flat byte list, rows top first), deflate-stored so no
+    -- zlib is needed: the CRC32 and Adler-32 by hand.
+    local function png(w, h, rgb)
+      local bit = require("bit")
+      local crc_table = {}
+      for n = 0, 255 do
+        local c = n
+        for _ = 1, 8 do
+          if bit.band(c, 1) ~= 0 then c = bit.bxor(0xEDB88320, bit.rshift(c, 1)) else c = bit.rshift(c, 1) end
+        end
+        crc_table[n] = c
+      end
+      local function crc(s)
+        local c = 0xFFFFFFFF
+        for i = 1, #s do c = bit.bxor(crc_table[bit.band(bit.bxor(c, s:byte(i)), 0xFF)], bit.rshift(c, 8)) end
+        return bit.bxor(c, 0xFFFFFFFF)
+      end
+      local function be32(v)
+        return string.char(bit.band(bit.rshift(v, 24), 0xFF), bit.band(bit.rshift(v, 16), 0xFF), bit.band(bit.rshift(v, 8), 0xFF),
+          bit.band(v, 0xFF))
+      end
+      local function chunk(kind, data) return be32(#data) .. kind .. data .. be32(crc(kind .. data)) end
+      local raw = {}
+      for y = 0, h - 1 do
+        raw[#raw + 1] = string.char(0)
+        for x = 0, 3 * w - 1 do raw[#raw + 1] = string.char(rgb[3 * w * y + x + 1]) end
+      end
+      raw = table.concat(raw)
+      local a, b = 1, 0
+      for i = 1, #raw do
+        a = (a + raw:byte(i)) % 65521
+        b = (b + a) % 65521
+      end
+      local n = #raw
+      local zlib = string.char(0x78, 0x01, 0x01, n % 256, math.floor(n / 256), 255 - n % 256, 255 - math.floor(n / 256)) .. raw
+        .. be32(b * 65536 + a)
+      return "\137PNG\r\n\26\n" .. chunk("IHDR", be32(w) .. be32(h) .. string.char(8, 2, 0, 0, 0)) .. chunk("IDAT", zlib)
+        .. chunk("IEND", "")
+    end
+
+    t.test("mesh_toolbox: colours from an image on a unit square", function()
+      -- Top row red, green; bottom row blue, white.
+      local quad = png(2, 2, { 255, 0, 0, 0, 255, 0, 0, 0, 255, 255, 255, 255 })
+      local sq = M.plane({ 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 })
+      local uvs = sq:projected_uvs("planar")
+      t.eq(#uvs, sq.triangle_count)
+      local p = sq.positions
+      for i, tri in ipairs(sq.indices) do
+        for k = 1, 3 do
+          t.near(uvs[i][k][1], p[tri[k] + 1][1], 1e-12, "u")
+          t.near(uvs[i][k][2], p[tri[k] + 1][2], 1e-12, "v")
+        end
+      end
+      local function want(right, upper)
+        if not right and not upper then return { 0, 0, 1, 1 } end -- blue
+        if right and not upper then return { 1, 1, 1, 1 } end -- white
+        if not right and upper then return { 1, 0, 0, 1 } end -- red
+        return { 0, 1, 0, 1 } -- green
+      end
+      local function same(got, expected, message)
+        for k = 1, 4 do t.near(got[k], expected[k], 1e-9, message) end
+      end
+      local got = sq:vertex_colours(quad, uvs, "nearest", "clamp")
+      t.eq(#got, sq.vertex_count)
+      for i, q in ipairs(p) do same(got[i], want(q[1] > 0.5, q[2] > 0.5), "nearest bottom") end
+      -- Top origin: the rows swap.
+      local top = sq:vertex_colours(quad, uvs, "nearest", "clamp", "top")
+      for i, q in ipairs(p) do same(top[i], want(q[1] > 0.5, q[2] <= 0.5), "nearest top") end
+      -- One coordinate a vertex: the image's centre blends all four texels equally.
+      local centre = {}
+      for i = 1, sq.vertex_count do centre[i] = { 0.5, 0.5 } end
+      for _, c in ipairs(sq:vertex_colours(quad, centre)) do same(c, { 0.5, 0.5, 0.5, 1 }, "bilinear centre") end
+      local ply = sq:coloured_file(got, "ply-ascii")
+      t.ok(ply:find("property uchar red", 1, true) ~= nil, "ply has colours")
+      t.ok(ply:find(" 0 255 0 255", 1, true) ~= nil, "ply has green")
+      t.ok(sq:coloured_file(got, "gltf"):find("COLOR_0", 1, true) ~= nil, "gltf has COLOR_0")
+      refused(function() sq:projected_uvs(7) end, "^triangle_mesh_project_uvs: projection 7")
+      refused(function() sq:vertex_colours("not a png", uvs) end, "^triangle_mesh_vertex_colours: the image could not be decoded")
+      refused(function() sq:vertex_colours(quad, uvs, "bilinear", "mirror") end, "^triangle_mesh_vertex_colours: wrap must be one of")
+      refused(function() sq:coloured_file({ got[1] }, "ply") end, "^triangle_mesh_coloured_file: ")
+    end)
+
   end
   do
     -- Feature extents: the Python reference's test (test_feature_extents), figure for figure.
@@ -14478,6 +15217,49 @@ return function(t)
     t.eq(q.degree, 2)
     t.ok(q.fit_error ~= nil and q.fit_error < 1e-9, tostring(q.fit_error))
     t.raises(function() cubic:reduce_degree(3, 1e-9) end, "nurbs_curve_reduce_degree")
+  end)
+
+  -- Python's test_nurbs_surface_reduce_degree_and_curve_end_condition.
+  t.test("nurbs surface reduce degree and curve end condition", function()
+    -- A surface quadratic in u (z = 2u(1-u) at its middle control point), linear in v.
+    local net = { { 0, 0, 0 }, { 0, 1, 0 }, { 1, 0, 1 }, { 1, 1, 1 }, { 2, 0, 0 }, { 2, 1, 0 } }
+    local s = bs.NurbsSurface.new(net, { 3, 2 }, 2, 1)
+    local e = s:elevate("u")
+    local r = e:reduce_degree("u", 2, 1e-9)
+    t.eq(r.degree_u, 2)
+    t.eq(r.degree_v, 1)
+    t.ok(r.fit_error ~= nil and r.fit_error < 1e-9, tostring(r.fit_error))
+    t.ok(all_near(r:point_at(0.3, 0.6), s:point_at(0.3, 0.6), 1e-9), "the lowered surface keeps its points")
+    local flat = s:reduce_degree("u", 1, 0.05)
+    t.eq(flat.degree_u, 1)
+    t.ok(flat.counts[1] > 2, tostring(flat.counts[1]))
+    t.eq(flat.counts[2], 2)
+    t.ok(flat.fit_error <= 0.05, tostring(flat.fit_error))
+    local fd, sd = flat.domain, s.domain
+    t.ok(same(fd[1], sd[1]) and same(fd[2], sd[2]), "the domain kept")
+    local err = t.raises(function() e:reduce_degree("u", 3, 1e-9) end, "nurbs_surface_reduce_degree: ")
+    t.ok(is_build_error(err), tostring(err))
+    local rational = bs.NurbsSurface.new(net, { 3, 2 }, 2, 1, { 1, 1, 2, 2, 1, 1 })
+    t.raises(function() rational:reduce_degree("u", 1, 0.1) end, "nurbs_surface_reduce_degree: .*rational")
+    -- A cubic Bezier's ends set: only the nearest control points move, the other end holds.
+    local cubic = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 1, 0 }, { 2, 1, 0 }, { 3, 0, 0 } }, 3)
+    local lo, hi = cubic.domain[1], cubic.domain[2]
+    local p = cubic:set_end_condition("start", { 0, -1, 0 })
+    local pc, cc = p.control_points, cubic.control_points
+    t.eq(#pc, 4)
+    t.ok(all_near(p:point(lo), { 0, -1, 0 }, 1e-12), "the start moved")
+    for i = 2, 4 do t.ok(same(pc[i], cc[i]), "control point " .. i .. " unchanged") end
+    local c = cubic:set_end_condition("end", { 3, 0, 1 }, { 0, 0, 1 }, { 0, 1, 0 })
+    t.eq(#c.control_points, 6)
+    t.ok(all_near(c:point(hi), { 3, 0, 1 }, 1e-12), "the end moved")
+    t.ok(all_near(c:point(lo), { 0, 0, 0 }, 1e-12), "the start held")
+    t.near(c:curvature(hi).kappa, 1, 1e-9)
+    t.near(c:curvature(lo).kappa, cubic:curvature(lo).kappa, 1e-9)
+    local line = bs.NurbsCurve.new({ { 0, 0, 0 }, { 1, 0, 0 } }, 1)
+    t.raises(function() line:set_end_condition("start", { 0, 0, 0 }, { 1, 0, 0 }, { 0, 1, 0 }) end, "nurbs_curve_set_end_condition: ")
+    t.raises(function() cubic:set_end_condition("middle", { 0, 0, 0 }) end, "nurbs_curve_set_end_condition: ")
+    t.raises(function() cubic:set_end_condition("end", { 0, 0, 0 }, nil, { 0, 1, 0 }) end,
+      "nurbs_curve_set_end_condition: a curvature needs a tangent")
   end)
 
   t.test("points projected onto solids and meshes", function()
@@ -15086,6 +15868,257 @@ return function(t)
       local b = bs.Solid.cuboid(2, 2, 2)
       t.eq(#b:faces():intersects_line({ 0.5, 0.5, 0 }, { 0, 0, 1 }):all(), 2)
       t.eq(#b:faces():matching(Q.faces():planar():max(bs.Z)):all(), 1)
+    end)
+  end
+
+  -- ---- cancelling a call ----
+
+  local function cancel_pair()
+    return bs.Solid.sphere(10), bs.Solid.sphere(10):translate(8, 0, 0)
+  end
+
+  local function volume_of(solid) return solid:mass(1e-4).volume end
+
+  t.test("cancel: a token triggered from a boolean's progress cancels it, the inputs unchanged", function()
+    local a, b = cancel_pair()
+    local va, vb = volume_of(a), volume_of(b)
+    local cancel = bs.Cancel()
+    t.eq(cancel.triggered, false)
+    local reports = 0
+    local err = t.raises(function()
+      a:join(b, nil, { cancel = cancel, progress = function()
+        reports = reports + 1
+        cancel:trigger()
+      end })
+    end, "^cancelled")
+    t.ok(reports > 0, "the join reported progress")
+    t.ok(bs.is_cancelled(err), "is_cancelled")
+    t.ok(is_build_error(err), "a BuildError")
+    t.eq(err.cancelled, true)
+    t.eq(cancel.triggered, true)
+    t.eq(volume_of(a), va)
+    t.eq(volume_of(b), vb)
+    -- disarmed after: the same join, no token, succeeds
+    t.ok(volume_of(a:join(b)) > va)
+  end)
+
+  t.test("cancel: an untriggered token gives the same result, any way it is passed", function()
+    local a, b = cancel_pair()
+    local plain = volume_of(a:join(b))
+    local cancel = bs.Cancel()
+    t.eq(volume_of(a:join(b, nil, { cancel = cancel })), plain)
+    t.eq(volume_of(cancel:run(a.join, a, b)), plain)
+    t.eq(a:mass(1e-4, { cancel = cancel }).volume, volume_of(a))
+    t.eq(cancel.triggered, false)
+    t.ok(not bs.is_cancelled(t.raises(function() bs.Solid.cuboid(1, 1, 1):faces():kind("sphere"):one() end)))
+  end)
+
+  t.test("cancel: a token triggered before the call cancels it whichever way it is passed", function()
+    local a, b = cancel_pair()
+    local cancel = bs.Cancel()
+    cancel:trigger()
+    t.ok(bs.is_cancelled(t.raises(function() cancel:run(a.cut, a, b) end, "^cancelled")))
+    t.ok(bs.is_cancelled(t.raises(function() a:mesh(0.5, { cancel = cancel }) end, "^cancelled")))
+    t.ok(bs.is_cancelled(t.raises(function() a:mass(0, { cancel = cancel }) end, "^cancelled")))
+    -- a progress-less call armed through the options table
+    t.ok(bs.is_cancelled(t.raises(function() a:common(b, nil, { cancel = cancel }) end, "^cancelled")))
+    t.raises(function() a:join(b, nil, { cancel = "no" }) end, "expected a Cancel")
+    t.eq(volume_of(a:join(b)) > 0, true)
+  end)
+
+  t.test("cancel: a timeout triggers the token; a document evaluation stops", function()
+    local timed = bs.Cancel(0.01)
+    local t0 = os.clock()
+    while not timed.triggered and os.clock() - t0 < 5 do end
+    t.eq(timed.triggered, true)
+    local doc = bs.Document("mm")
+    doc:apply('{"op": "add", "node": {"id": "a", "kind": "solid.sphere", "r": 10}}')
+    doc:apply('{"op": "add", "node": {"id": "b", "kind": "solid.sphere", "r": 10, "at": [8, 0, 0]}}')
+    doc:apply('{"op": "add", "node": {"id": "j", "kind": "solid.join", "solids": ["a", "b"]}}')
+    local cancel = bs.Cancel()
+    t.ok(bs.is_cancelled(t.raises(function()
+      doc:evaluate_with({ cancel = cancel, progress = function() cancel:trigger() end })
+    end, "^cancelled")))
+    t.ok(not doc:evaluate():find('"error"', 1, true), "a later evaluation resumes")
+    local pre = bs.Cancel()
+    pre:trigger()
+    t.ok(bs.is_cancelled(t.raises(function() doc:evaluate(false, { cancel = pre }) end, "^cancelled")))
+  end)
+
+  -- ---- structured diagnostics ----
+
+  -- `entries` (Diagnostic values) and the plain tables `rows` hold the same fields.
+  local function same_entries(entries, rows)
+    if #entries ~= #rows then return false end
+    for i = 1, #rows do
+      local a, b = entries[i], rows[i]
+      if a.level ~= b.level or a.code ~= b.code or a.message ~= b.message then return false end
+      if not same(a.faces, b.faces) or not same(a.edges, b.edges) or not same(a.nodes, b.nodes) then return false end
+    end
+    return true
+  end
+
+  t.test("diagnostics: a thin slab's check gives its slivers as warnings with their faces", function()
+    local thin = bs.Solid.cuboid(4, 4, 0.01)
+    local found = thin:check(nil, nil, 0.05)
+    local report = thin:check_diagnostics(nil, nil, 0.05)
+    t.eq(getmetatable(report), bs.Diagnostics)
+    t.eq(#report, #found)
+    local slivers, faces = 0, {}
+    for i, d in ipairs(report) do
+      if d.code == "sliver_face" then
+        slivers = slivers + 1
+        t.eq(getmetatable(d), bs.Diagnostic)
+        t.eq(d.level, "warning")
+        t.eq(found[i].kind, "sliver_face")
+        t.ok(same(d.faces, { found[i].index }), tostring(d))
+        t.eq(#d.edges, 0)
+        t.eq(#d.nodes, 0)
+        t.eq(d.message:sub(1, #("sliver_face: the first solid, face " .. found[i].index)), "sliver_face: the first solid, face " .. found[i].index)
+        faces[d.faces[1]] = true
+      end
+    end
+    t.eq(slivers, 4, tostring(report))
+    local distinct = 0
+    for _ in pairs(faces) do distinct = distinct + 1 end
+    t.eq(distinct, 4, "four distinct faces")
+    t.ok(same_entries(report, require("cadaclysm").diagnostics_from_json(report.json)), "the JSON is the same entries")
+    t.raises(function() thin:check_diagnostics(nil, nil, -1) end, "^check: tolerance must be positive and finite$")
+  end)
+
+  t.test("diagnostics: a failed document node is an error entry naming it", function()
+    local doc = bs.Document("mm")
+    doc:apply('{"op": "add", "node": {"id": "fine", "kind": "solid.sphere", "r": 10}}')
+    doc:apply('{"op": "param", "name": "k", "value": -1}')
+    doc:apply('{"op": "add", "node": {"id": "bad", "kind": "solid.sphere", "r": "=k"}}')
+    t.eq(#doc:diagnostics(), 0, "not evaluated yet")
+    doc:evaluate()
+    local report = doc:diagnostics()
+    t.eq(#report, 1, tostring(report))
+    t.eq(report[1].level, "error")
+    t.eq(report[1].code, "node_error")
+    t.ok(same(report[1].nodes, { "bad" }), tostring(report[1]))
+    t.ok(report[1].message ~= "")
+    t.ok(report.json:find('"nodes":["bad"]', 1, true), report.json)
+    t.ok(same_entries(report, require("cadaclysm").diagnostics_from_json(report.json)), "the JSON is the same entries")
+  end)
+
+  do
+    -- ---- hatches as values (the figures test_cadaclysm_blacksmith.py pins) ----
+
+    local MINE = "*MINE, dash dot\n0, 0,0, 0,4, 6,-2,0,-2\n90, 1,0, 0,8\n"
+
+    local function hatch_plate()
+      return bs.Profile.rect(100, 60):translate(50, 30):with_hole(bs.Profile.circle(10):translate(30, 30))
+    end
+
+    local function hatch_total(h)
+      local segs, sum = h:segments(), 0
+      for _, s in ipairs(segs) do
+        local a, b = s[1], s[2]
+        sum = sum + math.sqrt((b[1] - a[1]) ^ 2 + (b[2] - a[2]) ^ 2 + (b[3] - a[3]) ^ 2)
+      end
+      return #segs, sum
+    end
+
+    local function rel(got, want, what)
+      t.near(got, want, 1e-9 * math.max(math.abs(want), 1), what)
+    end
+
+    t.test("hatch values: the plate, a custom pattern, transforms and refusals", function()
+      local plate = hatch_plate()
+      local h = plate:hatch("ANSI31")
+      t.eq(getmetatable(h), bs.Hatch)
+      local n, len = hatch_total(h)
+      t.eq(n, 43)
+      rel(len, 1789.8485299343522, "ANSI31 total")
+      local ap = h:area_properties()
+      rel(ap.area, 5685.84073464102, "area")
+      rel(ap.area, 6000 - 100 * math.pi, "area = 6000 - 100 pi")
+      rel(ap.centroid[1], 51.10505826673956, "centroid x")
+      rel(ap.centroid[2], 30, "centroid y")
+      rel(ap.perimeter, 382.8318530717958, "perimeter")
+      t.eq(#h:curves_3d(), 2)
+      t.eq(getmetatable(h:curves_3d()[1]), bs.NurbsCurve)
+      t.eq(#h:explode(), 45)
+      local info = h:info():gsub("%s", "")
+      for _, want in ipairs({ '"pattern":"ANSI31"', '"loops":2', '"outer_loops":1', '"segments":43', '"solid":false' }) do
+        t.ok(info:find(want, 1, true), want .. " in " .. info)
+      end
+      rel(h:profile():area_properties().area, 5685.84073464102, "profile area")
+
+      local names = bs.Hatch.pat_names(MINE)
+      t.eq(#names, 1)
+      t.eq(names[1], "MINE")
+      local mine = plate:hatch("MINE", 0.5, 2.0, MINE)
+      n, len = hatch_total(mine)
+      t.eq(n, 89)
+      rel(len, 783.5973511041998, "MINE total")
+      t.eq(mine:pattern_pat(), "*MINE, dash dot\n0, 0,0, 0,4, 6, -2, 0, -2\n90, 1,0, 0,8\n")
+
+      local moved = h:transform(bs.Transform.translation({ 10, 20, 5 }))
+      n, len = hatch_total(moved)
+      t.eq(n, 43)
+      rel(len, 1789.8485299343522, "moved total")
+      local f = moved:frame()
+      local want = { 10, 20, 5, 1, 0, 0, 0, 1, 0, 0, 0, 1 }
+      for i = 1, 12 do t.near(f[i], want[i], 1e-12, "frame " .. i) end
+      local big = h:transform(bs.Transform.scale({ 0, 0, 0 }, 2))
+      n, len = hatch_total(big)
+      t.eq(n, 43)
+      rel(len, 3579.6970598687044, "scaled total")
+      rel(big:area_properties().area, 4 * 5685.84073464102, "scaled area")
+
+      t.raises(function() plate:hatch("BRICK") end, "BRICK")
+      t.raises(function() plate:hatch("ANSI31", 0, 0) end, "hatch_new")
+    end)
+
+    t.test("hatches read from a .3dm", function()
+      local path = t.fixture("crates/cadaclysm-rhino3dm/tests/models/hatches.3dm")
+      if not path then return end
+      local file = assert(io.open(path, "rb"))
+      local data = file:read("*a")
+      file:close()
+      t.eq(bs.Hatch.count_3dm(data), 6)
+      local ap = bs.Hatch.read_3dm(data, 0):area_properties()
+      rel(ap.area, 5293.141652942297, "plate area")
+      rel(ap.area, 6000 - 225 * math.pi, "plate area = 6000 - 225 pi")
+      rel(ap.centroid[1], 50, "plate centroid x")
+      rel(ap.centroid[2], 30, "plate centroid y")
+      rel(bs.Hatch.read_3dm(data, 5):area_properties().area, 3000, "dashes area")
+      t.raises(function() bs.Hatch.read_3dm(data, 99) end)
+    end)
+
+    t.test("sketch region and boundary hatches, a custom pattern on a page", function()
+      local s = bs.Sketch.new()
+      local p = {}
+      for i, q in ipairs({ { 0, 0 }, { 100, 0 }, { 100, 60 }, { 0, 60 } }) do p[i] = s:add_point(q[1], q[2]) end
+      for i = 1, 4 do s:add_line(p[i], p[i % 4 + 1]) end
+      local circle = s:add_circle(s:add_point(30, 30), 10)
+      t.eq(s:add_region_hatch({ 80, 30 }, "ANSI31"), 0)
+      local n, len = hatch_total(s:hatch(0))
+      t.eq(n, 43)
+      rel(len, 1789.8485299343522, "region total")
+      t.eq(s:add_boundary_hatch({ circle }, "ANSI37", 0, 2), 1)
+      rel(s:hatch(1):area_properties().area, 100 * math.pi, "boundary area")
+      t.eq(s:hatch_count(), 2)
+      s:remove_hatch(0)
+      t.eq(s:hatch_count(), 1)
+
+      local page = bs.Page("mm")
+      t.eq(page:add_hatch_value(hatch_plate():hatch("MINE", 0.5, 2.0, MINE)), page)
+      local lines = {}
+      for line in page:dxf():gmatch("[^\r\n]+") do lines[#lines + 1] = line:match("^%s*(.-)%s*$") end
+      local at
+      for i = 1, #lines - 1 do
+        if lines[i] == "2" and lines[i + 1] == "MINE" then at = i break end
+      end
+      t.ok(at, "group 2 MINE")
+      local custom = false
+      for i = at or #lines, #lines - 1 do
+        if lines[i] == "76" and lines[i + 1] == "2" then custom = true break end
+      end
+      t.ok(custom, "group 76 = 2 after MINE")
     end)
   end
 end

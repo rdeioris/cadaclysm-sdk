@@ -270,6 +270,7 @@ internal struct RawViewMesh
     public IntPtr Edges;
     public uint EdgeCount;
     public IntPtr Rgb;
+    public IntPtr Colours;
 }
 
 /// <summary>CadaclysmViewDecal (1.40): 152 bytes on a 64-bit target, the C layout's padding
@@ -348,6 +349,76 @@ internal unsafe struct RawViewOverlayImage
     public fixed float Offset[2];
     public fixed float Extent[2];
     public float Opacity;
+    public int Order;
+}
+
+/// <summary>CadaclysmViewFeMesh (1.45): 88 bytes, `Displacements` at 72, `DeformScale` at 80, `Bands` at 84.</summary>
+internal unsafe struct RawViewFeMesh
+{
+    public uint Size;
+    public uint NodeCount;
+    public IntPtr Nodes;
+    public IntPtr Elements;
+    public uint ElementCount;
+    public uint ElementKind;
+    public IntPtr ElementKinds;
+    public IntPtr Values;
+    public IntPtr ElementValues;
+    public uint Ramp;
+    public uint Edges;
+    public fixed float Range[2];
+    public IntPtr Displacements;
+    public float DeformScale;
+    public uint Bands;
+}
+
+/// <summary>CadaclysmViewFeVectors (1.45): 56 bytes, no padding.</summary>
+internal unsafe struct RawViewFeVectors
+{
+    public uint Size;
+    public uint PointCount;
+    public IntPtr Points;
+    public IntPtr Vectors;
+    public uint Ramp;
+    public uint HasRgb;
+    public fixed float Rgb[3];
+    public float Scale;
+    public fixed float Range[2];
+}
+
+/// <summary>CadaclysmViewFePick (1.45): 28 bytes, no padding; `Size` set by the caller, never written.</summary>
+internal unsafe struct RawViewFePick
+{
+    public uint Size;
+    public uint Element;
+    public uint Node;
+    public fixed float NodePoint[3];
+    public float Distance;
+}
+
+/// <summary>CadaclysmViewColourScale (1.45): 64 bytes, `Bands` at 56, 4 bytes tail padding.</summary>
+internal unsafe struct RawViewColourScale
+{
+    public uint Size;
+    public uint Ramp;
+    public fixed float Range[2];
+    public uint Anchor;
+    public uint Labels;
+    public fixed float Offset[2];
+    public fixed float Bar[2];
+    public float TextHeight;
+    public int Order;
+    public IntPtr Title;
+    public uint Bands;
+}
+
+/// <summary>CadaclysmViewOrientation (1.45): 24 bytes, no padding; the view cube's or the axes' place and size.</summary>
+internal unsafe struct RawViewOrientation
+{
+    public uint Size;
+    public uint Anchor;
+    public fixed float Offset[2];
+    public float Side;
     public int Order;
 }
 
@@ -514,6 +585,8 @@ internal static unsafe class ViewNative
     [DllImport(Lib)] internal static extern uint cadaclysm_view_show(ViewHandle view, SceneHandle scene);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_remove(ViewHandle view, uint item);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_clear(ViewHandle view);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_item_count(ViewHandle view);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_items(ViewHandle view, uint* output, uint capacity);
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
@@ -733,6 +806,24 @@ internal static unsafe class ViewNative
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_set_samples(ViewHandle view, uint samples);
     [DllImport(Lib)] internal static extern uint cadaclysm_view_samples(ViewHandle view);
+    // 1.42: line widths.
+    // 1.43: an XR host's frame -- create_on_native, draw_into_native and the rest (C only for now).
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_set_line_width(ViewHandle view, uint item, float width);
+    // 1.44: a world point's pixel.
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_project_in(ViewHandle view, uint viewport, double* point, double* pixelOut);
+    // 1.45: finite-element meshes, the ramps and the colour scale.
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_fe_mesh(ViewHandle view, RawViewFeMesh* mesh, float* rangeOut);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_fe_vectors(ViewHandle view, RawViewFeVectors* vectors, float* rangeOut);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] internal static extern bool cadaclysm_view_fe_pick(ViewHandle view, uint item, float* point, RawViewFePick* pick);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool cadaclysm_view_ramp_colour(uint ramp, float min, float max, float value, float* rgb);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_colour_scale(ViewHandle view, RawViewColourScale* scale);
+    // 1.45: the view cube and the axes.
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_view_cube(ViewHandle view, RawViewOrientation* spec);
+    [DllImport(Lib)] internal static extern uint cadaclysm_view_show_trihedron(ViewHandle view, RawViewOrientation* spec);
+    [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)] internal static extern bool cadaclysm_view_aim_cube_face(ViewHandle view, uint face);
     // 1.10: the viewport cameras (bound; C#'s own API for them comes later).
     [DllImport(Lib)] [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool cadaclysm_view_viewport_camera(ViewHandle view, uint viewport, RawViewViewportCamera* camera);
@@ -947,8 +1038,8 @@ public static unsafe class ViewLibrary
     }
 
     /// <summary>Why the library at `path`, answering `version` from cadaclysm_view_abi_version, is
-    /// refused -- null when this wrapper takes it (1.41 or a later 1.x).</summary>
-    internal const uint AbiMinor = 41;
+    /// refused -- null when this wrapper takes it (1.45 or a later 1.x).</summary>
+    internal const uint AbiMinor = 45;
 
     internal static string? AbiRefusal(string path, uint version)
     {
@@ -978,6 +1069,10 @@ public static unsafe class ViewLibrary
         // Item.SetInstances, Item.InstanceCount, Item.SetLook, ShowMesh's material and opacity, ShowDecal).
         // 1.41: set_material, set_material_value, set_material_texture, set_samples and samples (Item.SetMaterial,
         // Item.SetMaterialValue, Item.SetMaterialTexture, View.Samples).
+        // 1.42: set_line_width. 1.43: the XR host's frame (C only for now). 1.44: project_in, the mesh's colours and clear.
+        // 1.45: show_fe_mesh, ramp_colour, show_colour_scale and show_fe_vectors (ShowFeMesh, FeMesh.Range, View.RampColour,
+        // ShowColourScale, ShowFeVectors); fe_pick (FeMesh.Pick); show_view_cube, show_trihedron and aim_cube_face
+        // (ShowViewCube, ShowTrihedron, AimCubeFace).
         return major != 1 || minor < AbiMinor ? $"{path}: view ABI {major}.{minor}, this wrapper needs 1.{AbiMinor} or a later 1.x" : null;
     }
 
@@ -1176,6 +1271,55 @@ public sealed class DecalOptions
     public uint[]? Faces { get; init; }
 }
 
+/// <summary>ShowFeMesh's options (view ABI 1.45): `Kinds` one kind an element for a mesh of mixed kinds (null: every
+/// element the call's kind); `Values` one a node (the colour smooth between nodes) or `ElementValues` one an element (each
+/// element flat), not both -- neither, the default colour; NaN draws grey. `Ramp` "rainbow", "viridis", "grey" or
+/// "cool-warm"; `Range` the values at the ramp's start and end, the smaller first (null: the values' own); `Edges` each
+/// outer face's own edges drawn. `Displacements` three floats a node (null: none): the mesh drawn deformed (OCCT's
+/// MeshVS_DeformedDataSource), each node moved by its displacement times `DeformScale` (0: the largest displacement a
+/// tenth of the nodes' bounding box diagonal; not negative). `Bands` (0: smooth; up to 256): banded contours, the range
+/// cut into that many even bands, each face split where a band ends and each piece flat in its band's middle colour.</summary>
+public sealed class FeMeshOptions
+{
+    public string[]? Kinds { get; init; }
+    public float[]? Values { get; init; }
+    public float[]? ElementValues { get; init; }
+    public string Ramp { get; init; } = "rainbow";
+    public float[]? Range { get; init; }
+    public bool Edges { get; init; }
+    public float[]? Displacements { get; init; }
+    public float DeformScale { get; init; }
+    public uint Bands { get; init; }
+}
+
+/// <summary>ShowFeVectors' options (view ABI 1.45): `Ramp` "rainbow", "viridis", "grey" or "cool-warm" over `Range`, the
+/// magnitudes at the ramp's start and end, the smaller first (null: the magnitudes' own) -- or every arrow in `Colour`
+/// (three numbers in 0..1) or `ColourName` ("#rgb", "#rrggbb" or a CSS colour name), not both; `Scale` model units an
+/// arrow is long a unit of magnitude (0: the longest arrow a tenth of the points' bounding box diagonal).</summary>
+public sealed class FeVectorsOptions
+{
+    public string Ramp { get; init; } = "rainbow";
+    public float[]? Colour { get; init; }
+    public string? ColourName { get; init; }
+    public float Scale { get; init; }
+    public float[]? Range { get; init; }
+}
+
+/// <summary>ShowColourScale's options (view ABI 1.45): the ramp, a title over the bar (null: none), `Labels` values beside
+/// it (2 to 64; 0: 5, or a value at each step's end with `Bands`), the bar's width and height and the text's height in
+/// pixels, the overlay order; `Bands` the bar drawn in that many even steps (up to 256), as a banded ShowFeMesh's (0:
+/// smooth).</summary>
+public sealed class ColourScaleOptions
+{
+    public string Ramp { get; init; } = "rainbow";
+    public string? Title { get; init; }
+    public uint Labels { get; init; }
+    public float[] Bar { get; init; } = { 18f, 200f };
+    public float TextSize { get; init; } = 12f;
+    public int Order { get; init; }
+    public uint Bands { get; init; }
+}
+
 /// <summary>ShowText's options: a white 12 px label, bottom-left on its anchor, by default.</summary>
 public sealed class TextOptions
 {
@@ -1232,6 +1376,11 @@ public sealed record MachiningOptions(double? Cell = null, double? Tolerance = n
 public sealed record ViewStats(ulong FramesDrawn, float LastFrameMs, float LastGpuMs, ulong Triangles, uint DrawCalls);
 
 public sealed record MachiningInfo(uint Moves, uint Move, uint Nx, uint Ny, float Cell, float[] Min, double CycleTime);
+
+/// <summary><see cref="FeMesh.Pick"/> (view ABI 1.45): the element whose drawn faces lie nearest the point, that
+/// element's node nearest it (both numbered as given), the node where it is drawn (deformed and placed as the item is),
+/// and the distance to the faces.</summary>
+public sealed record FePick(uint Element, uint Node, float[] NodePoint, float Distance);
 
 /// <summary>A CAM job shown in a View (View.ShowMachining): the stock is this item; the view's timeline plays it.</summary>
 public sealed unsafe class Machining : Item
@@ -1303,6 +1452,10 @@ public sealed record SnapGuide(double[] From, double[] To);
 /// row). So (TopRight, 10, 10) is 10 pixels in from the right and from the top.</summary>
 public enum Anchor { TopLeft, Top, TopRight, Left, Centre, Right, BottomLeft, Bottom, BottomRight }
 
+/// <summary>A face of the view cube (CADACLYSM_VIEW_CUBE_*, view ABI 1.45): what a pick over the cube answers in `Face`,
+/// and what <see cref="View.AimCubeFace(CubeFace)"/> takes.</summary>
+public enum CubeFace : uint { Top = 1, Bottom = 2, Front = 3, Back = 4, Right = 5, Left = 6 }
+
 /// <summary>How <see cref="View.ShowOverlay(Profile, Anchor, float, float, OverlayStyle?)"/> draws a shape.
 /// A profile is a sketch, so it draws as its outline by default. The stroke: <see cref="Stroke"/>
 /// where set ("none" for no stroke), else the profile's own colour (<see cref="Profile.Coloured(string)"/>),
@@ -1333,6 +1486,29 @@ public sealed class OverlayStyle
 /// and stroke, or text's glyphs, in place) and, for text, SetText work as on any item; the item calls
 /// that mean nothing for an overlay -- Colour on an image, Placement, Xray, the edge, curve and node
 /// colours, Frame -- throw a ViewException saying it is an overlay.</summary>
+/// <summary>A finite-element mesh shown (<see cref="View.ShowFeMesh"/>, view ABI 1.45): a mesh item, with `Range` the
+/// (low, high) its values were coloured over -- the given one, or the values' own -- for <see cref="View.ShowColourScale"/>
+/// to match.</summary>
+public sealed unsafe class FeMesh : Item
+{
+    internal FeMesh(View view, uint id, float low, float high) : base(view, id, null) { Range = (low, high); }
+
+    /// <summary>The (low, high) the values were coloured over.</summary>
+    public (float Low, float High) Range { get; }
+
+    /// <summary>Where world `point` (three floats, a pick's Point) falls on this mesh (view ABI 1.45, OCCT's MeshVS node
+    /// and element selection): the element whose drawn faces lie nearest it, that element's node nearest it, the node's
+    /// drawn position and the distance to the faces. The library refuses a point not finite, or where it shows no
+    /// finite-element meshes, in its own words.</summary>
+    public FePick Pick(float[] point)
+    {
+        if (point is null || point.Length != 3) throw new ViewException($"pick: point is 3 numbers, not {point?.Length ?? 0}");
+        var raw = new RawViewFePick { Size = (uint)sizeof(RawViewFePick) };
+        fixed (float* p = point) Ok(ViewNative.cadaclysm_view_fe_pick(View.Live("cadaclysm_view_fe_pick"), Id, p, &raw));
+        return new FePick(raw.Element, raw.Node, new[] { raw.NodePoint[0], raw.NodePoint[1], raw.NodePoint[2] }, raw.Distance);
+    }
+}
+
 public sealed unsafe class Overlay : Item
 {
     internal Overlay(View view, uint id, object? shown, Anchor anchor) : base(view, id, shown) { Anchor = anchor; }
@@ -1523,6 +1699,13 @@ public unsafe class Item
     /// <summary>Draws the item's lines in its own dash: <paramref name="dash"/> points on, <paramref name="gap"/> off; 0 is solid.</summary>
     public void SetLineStyle(float dash = 0f, float gap = 0f) =>
         Ok(ViewNative.cadaclysm_view_set_line_style(View.Live("cadaclysm_view_set_line_style"), Id, dash, gap));
+
+    /// <summary>1.42: a lines or curves item's lines <paramref name="width"/> points wide, scaled like a point's
+    /// size; 0 is the default, 1, at most 64. Wider than a point, a lines item's segments are round-capped, and a
+    /// pick reaches the whole width. A negative, NaN or infinite width, one past 64, or an item of another kind is
+    /// refused in the library's words.</summary>
+    public void SetLineWidth(float width = 0f) =>
+        Ok(ViewNative.cadaclysm_view_set_line_width(View.Live("cadaclysm_view_set_line_width"), Id, width));
 
     /// <summary>A points item's marker: "disc", "ring", "square" or "diamond", filled or hollow.</summary>
     public void SetPointStyle(string shape = "disc", bool hollow = false)
@@ -1818,6 +2001,16 @@ public sealed unsafe class View : IDisposable
 {
     private static readonly Dictionary<string, uint> Standards = new() { ["top"] = 0, ["front"] = 1, ["right"] = 2, ["iso"] = 3 };
     private static readonly Dictionary<string, uint> Layers = new() { ["surfaces"] = 0, ["edges"] = 1, ["curves"] = 2, ["isocurves"] = 3, ["grid"] = 4, ["text"] = 5 };
+    /// <summary>Finite-element kinds by name (CADACLYSM_VIEW_FE_*, view ABI 1.45), nodes numbered as VTK's linear cells,
+    /// or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved.</summary>
+    internal static readonly Dictionary<string, uint> FeKinds = new()
+    {
+        ["tri3"] = 0, ["quad4"] = 1, ["tet4"] = 2, ["hex8"] = 3, ["wedge6"] = 4, ["pyramid5"] = 5,
+        ["tri6"] = 6, ["quad8"] = 7, ["tet10"] = 8, ["hex20"] = 9, ["wedge15"] = 10, ["pyramid13"] = 11,
+    };
+    private static readonly int[] FeNodes = { 3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13 };
+    /// <summary>Colour ramps by name (CADACLYSM_VIEW_RAMP_*, view ABI 1.45); "cool_warm" is read as "cool-warm".</summary>
+    internal static readonly Dictionary<string, uint> Ramps = new() { ["rainbow"] = 0, ["viridis"] = 1, ["grey"] = 2, ["gray"] = 2, ["cool-warm"] = 3 };
     private static readonly Dictionary<string, uint> Aligns = new()
     {
         ["top-left"] = 0, ["top"] = 1, ["top-right"] = 2, ["left"] = 3, ["centre"] = 4, ["center"] = 4,
@@ -2097,18 +2290,21 @@ public sealed unsafe class View : IDisposable
     /// is not NULL, so an empty list stays an empty list here too; the count passed is still 0.</summary>
     internal static T[] NonNull<T>(T[] a) where T : unmanaged => a.Length == 0 ? new T[1] : a;
 
-    /// <summary><see cref="ShowMesh(float[], uint[], float[], float[], float[], string, float?)"/> with the colour as text.</summary>
-    public Item ShowMesh(float[] positions, uint[] indices, float[]? normals, float[]? edges, string rgb, string? material = null, float? opacity = null) =>
-        ShowMesh(positions, indices, normals, edges, ViewNative.Colour(rgb), material, opacity);
+    /// <summary><see cref="ShowMesh(float[], uint[], float[], float[], float[], string, float?, float[])"/> with the colour as text.</summary>
+    public Item ShowMesh(float[] positions, uint[] indices, float[]? normals, float[]? edges, string rgb, string? material = null, float? opacity = null,
+        float[]? colours = null) =>
+        ShowMesh(positions, indices, normals, edges, ViewNative.Colour(rgb), material, opacity, colours);
 
     /// <summary>Three floats a vertex, three indices a triangle; normals (one a position) and edges (six floats a segment) may be null.
     /// `material` and `opacity` (view ABI 1.40): either given, <see cref="Item.SetLook"/> right after the show (a material
-    /// unset is "default", an opacity 1); a refusal there removes the item and is thrown.</summary>
+    /// unset is "default", an opacity 1); a refusal there removes the item and is thrown. `colours` (view ABI 1.44): null, or
+    /// three floats (RGB, 0..1) a vertex, painted over `rgb`, which stays the item's colour for a pick or a hover; a component
+    /// not finite is the library's refusal.</summary>
     public Item ShowMesh(float[] positions, uint[] indices, float[]? normals = null, float[]? edges = null, float[]? rgb = null,
-        string? material = null, float? opacity = null)
+        string? material = null, float? opacity = null, float[]? colours = null)
     {
         if (material is not null) MaterialOf(material);
-        var item = ShowMeshOnly(positions, indices, normals, edges, rgb);
+        var item = ShowMeshOnly(positions, indices, normals, edges, rgb, colours);
         if (material is null && opacity is null) return item;
         try
         {
@@ -2122,21 +2318,25 @@ public sealed unsafe class View : IDisposable
         return item;
     }
 
-    private Item ShowMeshOnly(float[] positions, uint[] indices, float[]? normals, float[]? edges, float[]? rgb)
+    private Item ShowMeshOnly(float[] positions, uint[] indices, float[]? normals, float[]? edges, float[]? rgb, float[]? colours)
     {
         if (positions is null || indices is null) throw new ViewException("showMesh: positions and indices are required");
         if (normals is not null && normals.Length != positions.Length)
             throw new ViewException($"showMesh: {positions.Length / 3} positions but {normals.Length / 3} normals");
         if (edges is not null && edges.Length % 6 != 0)
             throw new ViewException($"showMesh: edges are two points a segment (6 numbers), not {edges.Length}");
+        if (colours is not null && colours.Length != positions.Length)
+            throw new ViewException($"showMesh: {positions.Length / 3} positions but {colours.Length} colour numbers, not three a vertex");
         Exact(rgb, 3, "showMesh rgb");
         var h = Live("cadaclysm_view_show_mesh");
         fixed (float* p = positions) fixed (uint* i = indices) fixed (float* n = normals) fixed (float* e = edges) fixed (float* c = rgb)
+        fixed (float* vc = colours)
         {
             var m = new RawViewMesh
             {
                 Size = (uint)sizeof(RawViewMesh), Positions = (IntPtr)p, VertexCount = (uint)positions.Length / 3, Normals = (IntPtr)n,
                 Indices = (IntPtr)i, IndexCount = (uint)indices.Length, Edges = (IntPtr)e, EdgeCount = (uint)(edges?.Length ?? 0) / 6, Rgb = (IntPtr)c,
+                Colours = (IntPtr)vc,
             };
             return NewItem(ViewNative.cadaclysm_view_show_mesh(h, &m), null);
         }
@@ -2684,6 +2884,201 @@ public sealed unsafe class View : IDisposable
         finally { Marshal.FreeCoTaskMem(utf8); }
     }
 
+    internal static uint RampOf(string? ramp, string what) => Named(Ramps, ramp?.Replace('_', '-'), $"{what}: ramp");
+
+    /// <summary>The colour (r, g, b in 0..1) `value` takes on `ramp` ("rainbow", "viridis", "grey", "cool-warm") from `low`,
+    /// the ramp's start, to `high`, its end (view ABI 1.45) -- what <see cref="ShowFeMesh"/> paints a node of that value. Past
+    /// the range clamped, NaN grey, `low == high` the ramp's middle. No view needed: it binds the library as a view does. An
+    /// unknown ramp, or a range not finite or reversed, is refused.</summary>
+    public static float[] RampColour(float value, float low, float high, string ramp = "rainbow")
+    {
+        uint code = RampOf(ramp, "rampColour");
+        ViewLibrary.Bind();
+        var rgb = new float[3];
+        fixed (float* c = rgb)
+            if (!ViewNative.cadaclysm_view_ramp_colour(code, low, high, value, c)) throw ViewNative.Failure();
+        return rgb;
+    }
+
+    /// <summary>A finite-element mesh (view ABI 1.45, OCCT's MeshVS): `nodes` three floats a node, `elements` its elements'
+    /// node numbers, element after element, of `kind` ("tri3", "quad4", "tet4", "hex8", "wedge6", "pyramid5", numbered as
+    /// VTK's linear cells, or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved) -- or
+    /// <see cref="FeMeshOptions.Kinds"/>, one an element. Its outer faces are drawn (a volume
+    /// element's where no other element shares them), coloured as `options` says. A <see cref="FeMesh"/> whose Range is the
+    /// range used, for <see cref="ShowColourScale"/> to match. The library refuses where it draws no vertex colours (the
+    /// render view library) and a node number past the last, in its own words.</summary>
+    public FeMesh ShowFeMesh(float[] nodes, uint[] elements, string kind = "tri3", FeMeshOptions? options = null)
+    {
+        var o = options ?? new FeMeshOptions();
+        const string what = "showFeMesh";
+        if (o.Values is not null && o.ElementValues is not null) throw new ViewException($"{what}: give values a node or elementValues, not both");
+        if (nodes is null || nodes.Length == 0 || nodes.Length % 3 != 0) throw new ViewException($"{what}: nodes is three numbers a node, not {nodes?.Length ?? 0}");
+        if (elements is null) throw new ViewException($"{what}: elements, not null");
+        uint nodeCount = (uint)(nodes.Length / 3), elementCount, elementKind = 0;
+        uint[]? kinds = null;
+        uint ramp = RampOf(o.Ramp, what);
+        if (o.Kinds is not null)
+        {
+            kinds = new uint[o.Kinds.Length];
+            for (int i = 0; i < kinds.Length; i++) kinds[i] = Named(FeKinds, o.Kinds[i], $"{what}: element kind");
+            elementCount = (uint)kinds.Length;
+        }
+        else
+        {
+            elementKind = Named(FeKinds, kind, $"{what}: element kind");
+            int per = FeNodes[elementKind];
+            if (elements.Length == 0 || elements.Length % per != 0)
+                throw new ViewException($"{what}: {elements.Length} node numbers are no whole {kind} elements of {per}");
+            elementCount = (uint)(elements.Length / per);
+        }
+        if (o.Values is not null && o.Values.Length != nodeCount) throw new ViewException($"{what}: {o.Values.Length} values for {nodeCount} nodes");
+        if (o.ElementValues is not null && o.ElementValues.Length != elementCount)
+            throw new ViewException($"{what}: {o.ElementValues.Length} element values for {elementCount} elements");
+        if (o.Range is not null)
+        {
+            Exact(o.Range, 2, $"{what} range");
+            if (!(o.Range[0] < o.Range[1])) throw new ViewException($"{what}: range {o.Range[0]}..{o.Range[1]}: the smaller first, not equal");
+        }
+        if (o.Displacements is not null && o.Displacements.Length != nodes.Length)
+            throw new ViewException($"{what}: {o.Displacements.Length} displacement numbers for {nodeCount} nodes, not three a node");
+        if (!(o.DeformScale >= 0) || float.IsInfinity(o.DeformScale))
+            throw new ViewException($"{what}: deformScale {o.DeformScale}: 0 (auto) or more, not negative");
+        if (o.Bands > 256) throw new ViewException($"{what}: {o.Bands} bands: 0 (smooth) to 256");
+        var h = Live("cadaclysm_view_show_fe_mesh");
+        var range = new float[2];
+        fixed (float* n = nodes) fixed (uint* e = NonNull(elements)) fixed (uint* k = kinds is null ? null : NonNull(kinds))
+        fixed (float* v = o.Values) fixed (float* ev = o.ElementValues) fixed (float* r = range)
+        fixed (float* d = o.Displacements)
+        {
+            var m = new RawViewFeMesh
+            {
+                Size = (uint)sizeof(RawViewFeMesh), NodeCount = nodeCount, Nodes = (IntPtr)n, Elements = (IntPtr)e,
+                ElementCount = elementCount, ElementKind = elementKind, ElementKinds = (IntPtr)k, Values = (IntPtr)v,
+                ElementValues = (IntPtr)ev, Ramp = ramp, Edges = o.Edges ? 1u : 0u, Displacements = (IntPtr)d,
+                DeformScale = o.DeformScale, Bands = o.Bands,
+            };
+            if (o.Range is not null) { m.Range[0] = o.Range[0]; m.Range[1] = o.Range[1]; }
+            uint id = ViewNative.cadaclysm_view_show_fe_mesh(h, &m, r);
+            if (id == 0) throw ViewNative.Failure();
+            var item = new FeMesh(this, id, range[0], range[1]);
+            lock (Registry) Registry[id] = item;
+            return item;
+        }
+    }
+
+    /// <summary>A vector a point as arrows (view ABI 1.45, OCCT's MeshVS_VectorPrsBuilder): from each of `points` (three
+    /// floats a point) along its one of `vectors` (as many), `|v| * Scale` long, each in the colour its magnitude takes on
+    /// the ramp -- or all in one colour -- as `options` says. A zero or NaN vector draws nothing. A <see cref="FeMesh"/>
+    /// whose Range is the magnitudes' range used, for <see cref="ShowColourScale"/> to match. The library refuses where
+    /// it draws no vertex colours (the render view library), in its own words.</summary>
+    public FeMesh ShowFeVectors(float[] points, float[] vectors, FeVectorsOptions? options = null)
+    {
+        var o = options ?? new FeVectorsOptions();
+        const string what = "showFeVectors";
+        if (points is null || points.Length == 0 || points.Length % 3 != 0) throw new ViewException($"{what}: points is three numbers a point, not {points?.Length ?? 0}");
+        int n = vectors?.Length ?? 0;
+        if (n != points.Length) throw new ViewException($"{what}: {n / 3} vectors for {points.Length / 3} points");
+        uint ramp = RampOf(o.Ramp, what);
+        if (o.Colour is not null && o.ColourName is not null) throw new ViewException($"{what}: give Colour or ColourName, not both");
+        var rgb = o.ColourName is not null ? ViewNative.Colour(o.ColourName) : Exact(o.Colour, 3, $"{what} colour");
+        if (!(o.Scale >= 0) || float.IsInfinity(o.Scale)) throw new ViewException($"{what}: scale {o.Scale}: 0 (auto) or more, not negative");
+        if (o.Range is not null)
+        {
+            Exact(o.Range, 2, $"{what} range");
+            if (!(o.Range[0] < o.Range[1])) throw new ViewException($"{what}: range {o.Range[0]}..{o.Range[1]}: the smaller first, not equal");
+        }
+        var h = Live("cadaclysm_view_show_fe_vectors");
+        var range = new float[2];
+        fixed (float* p = points) fixed (float* d = vectors) fixed (float* r = range)
+        {
+            var m = new RawViewFeVectors
+            {
+                Size = (uint)sizeof(RawViewFeVectors), PointCount = (uint)(points.Length / 3), Points = (IntPtr)p,
+                Vectors = (IntPtr)d, Ramp = ramp, HasRgb = rgb is null ? 0u : 1u, Scale = o.Scale,
+            };
+            if (rgb is not null) { m.Rgb[0] = rgb[0]; m.Rgb[1] = rgb[1]; m.Rgb[2] = rgb[2]; }
+            if (o.Range is not null) { m.Range[0] = o.Range[0]; m.Range[1] = o.Range[1]; }
+            uint id = ViewNative.cadaclysm_view_show_fe_vectors(h, &m, r);
+            if (id == 0) throw ViewNative.Failure();
+            var item = new FeMesh(this, id, range[0], range[1]);
+            lock (Registry) Registry[id] = item;
+            return item;
+        }
+    }
+
+    /// <summary>A colour scale over the window (view ABI 1.45, OCCT's AIS_ColorScale): the ramp's bar, `low` at its bottom
+    /// and `high` at its top (a <see cref="FeMesh.Range"/>), values beside it and a title over it, white on a dark box hung
+    /// `x`, `y` pixels inward from `anchor`. An <see cref="Overlay"/>: moved and removed as one. The library refuses where it
+    /// draws no overlay images (the terminal and render view libraries).</summary>
+    public Overlay ShowColourScale((float Low, float High) range, Anchor anchor = Anchor.TopRight, float x = 0, float y = 0,
+        ColourScaleOptions? options = null)
+    {
+        var o = options ?? new ColourScaleOptions();
+        const string what = "showColourScale";
+        Exact(o.Bar, 2, $"{what} bar");
+        uint ramp = RampOf(o.Ramp, what);
+        var h = Live("cadaclysm_view_show_colour_scale");
+        IntPtr title = o.Title is null ? IntPtr.Zero : Marshal.StringToCoTaskMemUTF8(ViewNative.TextOf(o.Title));
+        try
+        {
+            var s = new RawViewColourScale
+            {
+                Size = (uint)sizeof(RawViewColourScale), Ramp = ramp, Anchor = (uint)anchor, Labels = o.Labels,
+                TextHeight = o.TextSize, Order = o.Order, Title = title, Bands = o.Bands,
+            };
+            s.Range[0] = range.Low;
+            s.Range[1] = range.High;
+            s.Offset[0] = x;
+            s.Offset[1] = y;
+            if (o.Bar is not null) { s.Bar[0] = o.Bar[0]; s.Bar[1] = o.Bar[1]; }
+            return NewOverlay(ViewNative.cadaclysm_view_show_colour_scale(h, &s), null, anchor);
+        }
+        finally { if (title != IntPtr.Zero) Marshal.FreeCoTaskMem(title); }
+    }
+
+    /// <summary>The view cube's faces by name (CADACLYSM_VIEW_CUBE_*, 1.45).</summary>
+    internal static readonly Dictionary<string, uint> CubeFaces = new()
+    {
+        ["top"] = 1, ["bottom"] = 2, ["front"] = 3, ["back"] = 4, ["right"] = 5, ["left"] = 6,
+    };
+
+    private Overlay ShowOrientation(string call, Anchor anchor, float x, float y, float side, int order)
+    {
+        var h = Live(call);
+        var s = new RawViewOrientation { Size = (uint)sizeof(RawViewOrientation), Anchor = (uint)anchor, Side = side, Order = order };
+        s.Offset[0] = x;
+        s.Offset[1] = y;
+        uint id = call == "cadaclysm_view_show_view_cube" ? ViewNative.cadaclysm_view_show_view_cube(h, &s)
+            : ViewNative.cadaclysm_view_show_trihedron(h, &s);
+        return NewOverlay(id, null, anchor);
+    }
+
+    /// <summary>A view cube over the window (view ABI 1.45, OCCT's AIS_ViewCube): a cube in the world's axes, each face
+    /// named, turning with the camera, `side` pixels square (0: 96) hung `x`, `y` pixels inward from `anchor`. A pick over
+    /// one of its faces answers the cube's id with `Overlay` true and `Face` the face (a <see cref="CubeFace"/>; pass it to
+    /// <see cref="AimCubeFace(uint)"/>); beside its faces a pick goes through. An <see cref="Overlay"/>: moved and removed
+    /// as one. The library refuses where it draws no overlay images (the terminal and render view libraries).</summary>
+    public Overlay ShowViewCube(Anchor anchor = Anchor.TopRight, float x = 0, float y = 0, float side = 0, int order = 0) =>
+        ShowOrientation("cadaclysm_view_show_view_cube", anchor, x, y, side, order);
+
+    /// <summary>The world's axes over the window (view ABI 1.45, OCCT's AIS_Trihedron as a corner widget): X red, Y green,
+    /// Z blue, turning with the camera, `side` pixels square (0: 80) hung `x`, `y` pixels inward from `anchor`. A pick goes
+    /// through it. An <see cref="Overlay"/>. The library refuses where it draws no overlay images.</summary>
+    public Overlay ShowTrihedron(Anchor anchor = Anchor.BottomLeft, float x = 0, float y = 0, float side = 0, int order = 0) =>
+        ShowOrientation("cadaclysm_view_show_trihedron", anchor, x, y, side, order);
+
+    /// <summary>Viewport 0's camera turned to look square into view cube face `face` (view ABI 1.45). A camera that cannot
+    /// be aimed (a fixed one) is refused.</summary>
+    public void AimCubeFace(CubeFace face) => AimCubeFace((uint)face);
+
+    /// <summary>As <see cref="AimCubeFace(CubeFace)"/> with the number a pick over the cube answered in `Face`; a number
+    /// past the six is the library's refusal.</summary>
+    public void AimCubeFace(uint face) => Ok(ViewNative.cadaclysm_view_aim_cube_face(Live("cadaclysm_view_aim_cube_face"), face));
+
+    /// <summary>As <see cref="AimCubeFace(CubeFace)"/> with the face's name ("top", "front", ...); an unknown name is
+    /// refused before the library.</summary>
+    public void AimCubeFace(string name) => AimCubeFace(Named(CubeFaces, name, "aimCubeFace: face"));
+
     /// <summary>An image over the window: `rgba` (width x height x 4 bytes, rows from the top, straight
     /// alpha), its box hanging from `anchor` by the same point, `x`, `y` pixels inward, drawn `drawWidth`
     /// x `drawHeight` pixels (0: its own size) at `opacity`.</summary>
@@ -2781,6 +3176,21 @@ public sealed unsafe class View : IDisposable
         fixed (float* u = up)
             Ok(ViewNative.cadaclysm_view_looking_at(h, viewport, e, t, u));
         return new CameraLook(eye, target, up);
+    }
+
+    /// <summary>Where world point `point` is on viewport `viewport` (view ABI 1.44): its pixel {x, y} in physical pixels
+    /// from the viewport's top left, y down -- the pixel <see cref="Pick(uint, uint, uint)"/> reads at the point -- as the next frame draws
+    /// it. Not clipped to the viewport; null behind the eye.</summary>
+    /// <remarks>The library refuses a viewport past the last or a point not finite with its own reason.</remarks>
+    public double[]? Project(double[] point, uint viewport = 0)
+    {
+        Exact(point ?? throw new ViewException("project point: 3 numbers, not null"), 3, "project point");
+        var pixel = new double[2];
+        var h = Live("cadaclysm_view_project_in");
+        fixed (double* p = point)
+        fixed (double* o = pixel)
+            Ok(ViewNative.cadaclysm_view_project_in(h, viewport, p, o));
+        return double.IsNaN(pixel[0]) || double.IsNaN(pixel[1]) ? null : pixel;
     }
 
     public void SetViewports(IReadOnlyList<Viewport> list)
@@ -3302,7 +3712,19 @@ public sealed unsafe class View : IDisposable
         }
     }
 
-    /// <summary>The ground grid's look (view ABI 1.37): `axes` draws the coloured axis lines, `step` is the line spacing
+    /// <summary>Takes every item away in one call (view ABI 1.44), overlays too: a fresh start -- the next item shown is
+    /// framed as a new view's first. The camera, style, lighting and viewports stay.</summary>
+    public void Clear()
+    {
+        Ok(ViewNative.cadaclysm_view_clear(Live("cadaclysm_view_clear")));
+        lock (Registry)
+        {
+            foreach (var item in Registry.Values) item.Shown = null;
+            Registry.Clear();
+        }
+    }
+
+    /// <summary>The ground grid's look (view ABI 1.37): `axes` marks the two lines through the world origin, `step` is the line spacing
     /// and `extent` its half-size in world units (null: automatic, from the scene), and `fit` is how automatic values
     /// follow the scene: "steady" (the default), "follow" (laid again as items come and go) or "hold" (kept as first
     /// laid).</summary>

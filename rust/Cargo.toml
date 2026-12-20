@@ -1,9 +1,9 @@
 [package]
 name = "cadaclysm-sdk"
-version = "0.17.0"
+version = "0.17.1"
 edition = "2021"
 rust-version = "1.70"
-description = "Read CAD files (STEP, IGES, IFC, Rhino 3dm, ACIS SAT, OCCT BREP, OpenSCAD) and build exact B-rep solids, over the prebuilt cadaclysm libraries loaded at run time."
+description = "Read CAD files (STEP, IGES, IFC, Rhino 3dm, ACIS SAT, Parasolid, OCCT BREP, OpenSCAD) and build exact B-rep solids, over the prebuilt cadaclysm libraries loaded at run time."
 # The wrapper's own source, like every wrapper in the SDK; the libraries it loads are
 # proprietary, downloaded from the SDK's releases.
 license = "Apache-2.0"
@@ -29,10 +29,15 @@ download = []
 # `view::RawWindow::of`/`from_handles`: a winit, egui or other host's window, through the
 # `raw-window-handle` 0.6 traits, for `View::in_window`.
 raw-window-handle = ["dep:raw-window-handle"]
+# `expr::Expression::evaluate_value` and `expr::evaluate_value`: environments and values as
+# `serde_json::Value` instead of JSON text.
+serde_json = ["dep:serde_json"]
 
 [dependencies]
 # Optional, for the feature above; no C toolchain either.
 raw-window-handle = { version = "0.6", optional = true }
+# Optional, for the feature above.
+serde_json = { version = "1", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The one dependency always built off the web: the library is opened when the program

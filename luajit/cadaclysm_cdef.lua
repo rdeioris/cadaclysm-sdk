@@ -837,6 +837,8 @@ uint32_t cadaclysm_diagnostic_count(const struct CadaclysmScene *scene);
 
 const char *cadaclysm_diagnostic(const struct CadaclysmScene *scene, uint32_t index);
 
+const char *cadaclysm_diagnostics_json(const struct CadaclysmScene *scene);
+
 uint32_t cadaclysm_geometry_diagnostic_count(const struct CadaclysmScene *scene);
 
 const char *cadaclysm_geometry_diagnostic(const struct CadaclysmScene *scene, uint32_t index);

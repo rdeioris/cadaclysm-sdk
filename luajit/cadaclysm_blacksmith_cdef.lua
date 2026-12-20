@@ -84,6 +84,16 @@ static const uint32_t CADACLYSM_BLACKSMITH_DOME_SPHERICAL = 0;
 
 static const uint32_t CADACLYSM_BLACKSMITH_DOME_ELLIPTICAL = 1;
 
+static const uint32_t CADACLYSM_BLACKSMITH_SLOT_RECTANGULAR = 0;
+
+static const uint32_t CADACLYSM_BLACKSMITH_SLOT_BALL_END = 1;
+
+static const uint32_t CADACLYSM_BLACKSMITH_SLOT_U = 2;
+
+static const uint32_t CADACLYSM_BLACKSMITH_SLOT_T = 3;
+
+static const uint32_t CADACLYSM_BLACKSMITH_SLOT_DOVETAIL = 4;
+
 static const uint32_t CADACLYSM_BLACKSMITH_FILL_SQUARE = 0;
 
 static const uint32_t CADACLYSM_BLACKSMITH_FILL_HEXAGONAL = 1;
@@ -367,6 +377,20 @@ static const uint32_t CADACLYSM_BLACKSMITH_SVG_SILHOUETTES = 16;
 static const uint32_t CADACLYSM_BLACKSMITH_SVG_HIDDEN_REMOVED = 32;
 
 static const uint32_t CADACLYSM_BLACKSMITH_SVG_HIDDEN_DASHED = 64;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_CIRCLE = 0;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_SQUARE = 1;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_TRIANGLE_OUT = 2;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_TRIANGLE_IN = 3;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_INSIDE = 0;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_ON = 1;
+
+static const uint32_t CADACLYSM_BLACKSMITH_COIL_OUTSIDE = 2;
 
 static const uint32_t CADACLYSM_BLACKSMITH_CONTAINS_OUTSIDE = 0;
 
@@ -856,6 +880,8 @@ typedef struct CadaclysmBlacksmithAnimation CadaclysmBlacksmithAnimation;
 
 typedef struct CadaclysmBlacksmithAssembly CadaclysmBlacksmithAssembly;
 
+typedef struct CadaclysmBlacksmithCancel CadaclysmBlacksmithCancel;
+
 typedef struct CadaclysmBlacksmithCheck CadaclysmBlacksmithCheck;
 
 typedef struct CadaclysmBlacksmithClashes CadaclysmBlacksmithClashes;
@@ -874,15 +900,25 @@ typedef struct CadaclysmBlacksmithCurveList CadaclysmBlacksmithCurveList;
 
 typedef struct CadaclysmBlacksmithCutList CadaclysmBlacksmithCutList;
 
+typedef struct CadaclysmBlacksmithCuttingTable CadaclysmBlacksmithCuttingTable;
+
+typedef struct CadaclysmBlacksmithDiagnostics CadaclysmBlacksmithDiagnostics;
+
 typedef struct CadaclysmBlacksmithDocument CadaclysmBlacksmithDocument;
 
 typedef struct CadaclysmBlacksmithDraftAnalysis CadaclysmBlacksmithDraftAnalysis;
+
+typedef struct CadaclysmBlacksmithDrawingFile CadaclysmBlacksmithDrawingFile;
+
+typedef struct CadaclysmBlacksmithExpression CadaclysmBlacksmithExpression;
 
 typedef struct CadaclysmBlacksmithFemMesh CadaclysmBlacksmithFemMesh;
 
 typedef struct CadaclysmBlacksmithFlatPattern CadaclysmBlacksmithFlatPattern;
 
 typedef struct CadaclysmBlacksmithGarment CadaclysmBlacksmithGarment;
+
+typedef struct CadaclysmBlacksmithHatch CadaclysmBlacksmithHatch;
 
 typedef struct CadaclysmBlacksmithHeal CadaclysmBlacksmithHeal;
 
@@ -902,6 +938,8 @@ typedef struct CadaclysmBlacksmithJob CadaclysmBlacksmithJob;
 
 typedef struct CadaclysmBlacksmithJointCandidates CadaclysmBlacksmithJointCandidates;
 
+typedef struct CadaclysmBlacksmithMachiningTime CadaclysmBlacksmithMachiningTime;
+
 typedef struct CadaclysmBlacksmithMedialAxis CadaclysmBlacksmithMedialAxis;
 
 typedef struct CadaclysmBlacksmithMeshThicknesses CadaclysmBlacksmithMeshThicknesses;
@@ -917,6 +955,8 @@ typedef struct CadaclysmBlacksmithNurbsSurface CadaclysmBlacksmithNurbsSurface;
 typedef struct CadaclysmBlacksmithOperations CadaclysmBlacksmithOperations;
 
 typedef struct CadaclysmBlacksmithPage CadaclysmBlacksmithPage;
+
+typedef struct CadaclysmBlacksmithPartEvaluation CadaclysmBlacksmithPartEvaluation;
 
 typedef struct CadaclysmBlacksmithPath CadaclysmBlacksmithPath;
 
@@ -2161,6 +2201,24 @@ int32_t cadaclysm_blacksmith_animation_add_camera_path(struct CadaclysmBlacksmit
 
 void cadaclysm_blacksmith_animation_free(struct CadaclysmBlacksmithAnimation *animation);
 
+struct CadaclysmBlacksmithCancel *cadaclysm_blacksmith_cancel_new(double timeout_seconds);
+
+void cadaclysm_blacksmith_cancel_trigger(const struct CadaclysmBlacksmithCancel *cancel);
+
+bool cadaclysm_blacksmith_cancel_triggered(const struct CadaclysmBlacksmithCancel *cancel);
+
+void cadaclysm_blacksmith_cancel_free(struct CadaclysmBlacksmithCancel *cancel);
+
+void cadaclysm_blacksmith_cancel_arm(const struct CadaclysmBlacksmithCancel *cancel);
+
+void cadaclysm_blacksmith_cancel_disarm(void);
+
+bool cadaclysm_blacksmith_last_error_cancelled(void);
+
+void cadaclysm_blacksmith_set_thread_count(uint32_t count);
+
+uint32_t cadaclysm_blacksmith_thread_count(void);
+
 bool cadaclysm_blacksmith_edge_point_at_length(const struct CadaclysmBlacksmithSolid *solid,
                                                uint32_t edge,
                                                double s,
@@ -2412,6 +2470,14 @@ struct CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_drill(uint32_t number,
                                                                 double feed,
                                                                 double rpm);
 
+struct CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_vbit(uint32_t number,
+                                                               double diameter,
+                                                               double angle,
+                                                               double flute_length,
+                                                               double feed,
+                                                               double plunge,
+                                                               double rpm);
+
 struct CadaclysmBlacksmithTool *cadaclysm_blacksmith_tool_with_ramp_angle(const struct CadaclysmBlacksmithTool *t,
                                                                           double angle);
 
@@ -2469,6 +2535,17 @@ bool cadaclysm_blacksmith_job_contour(struct CadaclysmBlacksmithJob *j,
                                       const struct CadaclysmBlacksmithProfile *p,
                                       double top,
                                       double bottom,
+                                      uint32_t side,
+                                      double stepdown,
+                                      bool climb,
+                                      bool open);
+
+bool cadaclysm_blacksmith_job_chamfer(struct CadaclysmBlacksmithJob *j,
+                                      const struct CadaclysmBlacksmithTool *t,
+                                      const struct CadaclysmBlacksmithProfile *p,
+                                      double top,
+                                      double width,
+                                      double tip_offset,
                                       uint32_t side,
                                       double stepdown,
                                       bool climb,
@@ -2590,6 +2667,88 @@ double cadaclysm_blacksmith_operations_param_value(const struct CadaclysmBlacksm
 
 void cadaclysm_blacksmith_operations_free(struct CadaclysmBlacksmithOperations *l);
 
+struct CadaclysmBlacksmithCuttingTable *cadaclysm_blacksmith_cutting_table_new(bool starter);
+
+bool cadaclysm_blacksmith_cutting_table_set(struct CadaclysmBlacksmithCuttingTable *t,
+                                            const char *material,
+                                            const char *tool_material,
+                                            double surface_speed,
+                                            double chip_load);
+
+double cadaclysm_blacksmith_cutting_table_rpm(const struct CadaclysmBlacksmithCuttingTable *t,
+                                              const char *material,
+                                              const char *tool_material,
+                                              double diameter,
+                                              double max_rpm);
+
+double cadaclysm_blacksmith_cutting_table_feed(const struct CadaclysmBlacksmithCuttingTable *t,
+                                               const char *material,
+                                               const char *tool_material,
+                                               double diameter,
+                                               uint32_t flutes,
+                                               double max_rpm,
+                                               double max_feed);
+
+struct CadaclysmBlacksmithTool *cadaclysm_blacksmith_cutting_table_tool(const struct CadaclysmBlacksmithCuttingTable *t,
+                                                                        const struct CadaclysmBlacksmithTool *tool,
+                                                                        const char *material,
+                                                                        const char *tool_material,
+                                                                        uint32_t flutes,
+                                                                        double max_rpm,
+                                                                        double max_feed);
+
+void cadaclysm_blacksmith_cutting_table_free(struct CadaclysmBlacksmithCuttingTable *t);
+
+struct CadaclysmBlacksmithMachiningTime *cadaclysm_blacksmith_job_machining_time(const struct CadaclysmBlacksmithJob *j,
+                                                                                 double rapid_rate,
+                                                                                 double max_feed,
+                                                                                 double max_rpm,
+                                                                                 double tool_change,
+                                                                                 double acceleration);
+
+uint32_t cadaclysm_blacksmith_machining_time_count(const struct CadaclysmBlacksmithMachiningTime *l);
+
+const char *cadaclysm_blacksmith_machining_time_kind(const struct CadaclysmBlacksmithMachiningTime *l,
+                                                     uint32_t i);
+
+uint32_t cadaclysm_blacksmith_machining_time_tool(const struct CadaclysmBlacksmithMachiningTime *l,
+                                                  uint32_t i);
+
+uint32_t cadaclysm_blacksmith_machining_time_figure_count(const struct CadaclysmBlacksmithMachiningTime *l,
+                                                          uint32_t i);
+
+const char *cadaclysm_blacksmith_machining_time_figure_name(const struct CadaclysmBlacksmithMachiningTime *l,
+                                                            uint32_t i,
+                                                            uint32_t k);
+
+double cadaclysm_blacksmith_machining_time_figure_value(const struct CadaclysmBlacksmithMachiningTime *l,
+                                                        uint32_t i,
+                                                        uint32_t k);
+
+double cadaclysm_blacksmith_machining_time_total(const struct CadaclysmBlacksmithMachiningTime *l);
+
+uint32_t cadaclysm_blacksmith_machining_time_tool_changes(const struct CadaclysmBlacksmithMachiningTime *l);
+
+const char *cadaclysm_blacksmith_machining_time_sheet(const struct CadaclysmBlacksmithMachiningTime *l);
+
+void cadaclysm_blacksmith_machining_time_free(struct CadaclysmBlacksmithMachiningTime *l);
+
+uint64_t cadaclysm_blacksmith_solid_checksum(const struct CadaclysmBlacksmithSolid *solid);
+
+uint64_t cadaclysm_blacksmith_solid_memory_estimate(const struct CadaclysmBlacksmithSolid *solid);
+
+uint64_t cadaclysm_blacksmith_nurbs_curve_checksum(const struct CadaclysmBlacksmithNurbsCurve *curve);
+
+uint64_t cadaclysm_blacksmith_nurbs_curve_memory_estimate(const struct CadaclysmBlacksmithNurbsCurve *curve);
+
+uint64_t cadaclysm_blacksmith_nurbs_surface_checksum(const struct CadaclysmBlacksmithNurbsSurface *surface);
+
+uint64_t cadaclysm_blacksmith_nurbs_surface_memory_estimate(const struct CadaclysmBlacksmithNurbsSurface *surface);
+
+uint64_t cadaclysm_blacksmith_triangle_mesh_checksum(const struct CadaclysmBlacksmithTriangleMesh *mesh);
+
+uint64_t cadaclysm_blacksmith_triangle_mesh_memory_estimate(const struct CadaclysmBlacksmithTriangleMesh *mesh);
+
 struct CadaclysmBlacksmithClashes *cadaclysm_blacksmith_collider_clash(struct CadaclysmBlacksmithCollider *collider,
                                                                        const double *frames,
                                                                        uint32_t frame_count,
@@ -2654,6 +2813,13 @@ uint8_t *cadaclysm_blacksmith_triangle_mesh_file(const struct CadaclysmBlacksmit
                                                  const char *format,
                                                  const char *name,
                                                  size_t *len);
+
+uint8_t *cadaclysm_blacksmith_triangle_mesh_coloured_file(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                          const double *colours,
+                                                          size_t colour_count,
+                                                          const char *format,
+                                                          const char *name,
+                                                          size_t *len);
 
 uint32_t cadaclysm_blacksmith_pattern_rectangular(const double *direction1,
                                                   uint32_t count1,
@@ -2877,6 +3043,32 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_dome(const struct Cadaclys
                                                            bool inward,
                                                            double tolerance);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_dome_with(const struct CadaclysmBlacksmithSolid *solid,
+                                                                uint32_t face,
+                                                                double height,
+                                                                uint32_t shape,
+                                                                bool inward,
+                                                                bool continuous,
+                                                                double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_slot(const struct CadaclysmBlacksmithSolid *solid,
+                                                           uint32_t face,
+                                                           const double *centre,
+                                                           const double *direction,
+                                                           double length,
+                                                           uint32_t start_face,
+                                                           uint32_t end_face,
+                                                           uint32_t kind,
+                                                           const double *dims,
+                                                           double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_groove(const struct CadaclysmBlacksmithSolid *solid,
+                                                             uint32_t face,
+                                                             const double *at,
+                                                             uint32_t kind,
+                                                             const double *dims,
+                                                             double tolerance);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fill_pattern(const struct CadaclysmBlacksmithSolid *solid,
                                                                    uint32_t face,
                                                                    const struct CadaclysmBlacksmithSolid *tool,
@@ -2906,6 +3098,47 @@ bool cadaclysm_blacksmith_hole_series(const struct CadaclysmBlacksmithSolid *con
                                       struct CadaclysmBlacksmithSolid **out,
                                       uint32_t *roles_out,
                                       double *entries_out);
+
+bool cadaclysm_blacksmith_hole_series_threaded(const struct CadaclysmBlacksmithSolid *const *solids,
+                                               size_t count,
+                                               const double *point,
+                                               const double *direction,
+                                               double start_diameter,
+                                               uint32_t head,
+                                               double head_diameter,
+                                               double head_depth,
+                                               double head_angle,
+                                               double middle_diameter,
+                                               double end_diameter,
+                                               double end_depth,
+                                               double tip_angle,
+                                               const char *designation,
+                                               double thread_depth,
+                                               uint32_t flags,
+                                               double tolerance,
+                                               struct CadaclysmBlacksmithSolid **out,
+                                               uint32_t *roles_out,
+                                               double *entries_out,
+                                               double *thread_depths_out);
+
+bool cadaclysm_blacksmith_assembly_hole_series(struct CadaclysmBlacksmithAssembly *assembly,
+                                               const double *point,
+                                               const double *direction,
+                                               double start_diameter,
+                                               uint32_t head,
+                                               double head_diameter,
+                                               double head_depth,
+                                               double head_angle,
+                                               double middle_diameter,
+                                               double end_diameter,
+                                               double end_depth,
+                                               double tip_angle,
+                                               const char *designation,
+                                               double thread_depth,
+                                               uint32_t flags,
+                                               double tolerance,
+                                               uint32_t *roles_out,
+                                               double *entries_out);
 
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_half_space(const struct CadaclysmBlacksmithSolid *solid,
                                                                  uint32_t face,
@@ -3350,6 +3583,9 @@ struct CadaclysmBlacksmithSubd *cadaclysm_blacksmith_document_result_subd(const 
 char *cadaclysm_blacksmith_document_value(const struct CadaclysmBlacksmithDocument *doc,
                                           const char *id);
 
+char *cadaclysm_blacksmith_document_table_csv(const struct CadaclysmBlacksmithDocument *doc,
+                                              const char *id);
+
 char *cadaclysm_blacksmith_document_eval(const struct CadaclysmBlacksmithDocument *doc,
                                          const char *text,
                                          const char *params);
@@ -3389,7 +3625,20 @@ int64_t cadaclysm_blacksmith_document_rollback(const struct CadaclysmBlacksmithD
 
 char *cadaclysm_blacksmith_document_materials(const struct CadaclysmBlacksmithDocument *doc);
 
+char *cadaclysm_blacksmith_document_tree(const struct CadaclysmBlacksmithDocument *doc);
+
 bool cadaclysm_blacksmith_document_clear_history(struct CadaclysmBlacksmithDocument *doc);
+
+bool cadaclysm_blacksmith_document_set_author(struct CadaclysmBlacksmithDocument *doc,
+                                              const char *author);
+
+char *cadaclysm_blacksmith_document_save_state(const struct CadaclysmBlacksmithDocument *doc);
+
+bool cadaclysm_blacksmith_document_provide_blob(struct CadaclysmBlacksmithDocument *doc,
+                                                const char *hash,
+                                                const char *text);
+
+char *cadaclysm_blacksmith_document_missing_blobs(const struct CadaclysmBlacksmithDocument *doc);
 
 char *cadaclysm_blacksmith_document_head(const struct CadaclysmBlacksmithDocument *doc);
 
@@ -3423,6 +3672,11 @@ char *cadaclysm_blacksmith_document_meta(const struct CadaclysmBlacksmithDocumen
 
 char *cadaclysm_blacksmith_document_configurations(const struct CadaclysmBlacksmithDocument *doc);
 
+char *cadaclysm_blacksmith_document_interfaces(const struct CadaclysmBlacksmithDocument *doc);
+
+char *cadaclysm_blacksmith_document_resolved(const struct CadaclysmBlacksmithDocument *doc,
+                                             const char *path);
+
 char *cadaclysm_blacksmith_document_configuration(const struct CadaclysmBlacksmithDocument *doc);
 
 char *cadaclysm_blacksmith_document_check_links(const struct CadaclysmBlacksmithDocument *doc,
@@ -3434,6 +3688,13 @@ char *cadaclysm_blacksmith_document_update_links(struct CadaclysmBlacksmithDocum
                                                  bool auto_only,
                                                  const char *message);
 
+char *cadaclysm_blacksmith_document_update_links_deep(struct CadaclysmBlacksmithDocument *doc,
+                                                      const char *base_dir,
+                                                      const char *name,
+                                                      bool auto_only,
+                                                      bool deep,
+                                                      const char *message);
+
 char *cadaclysm_blacksmith_document_check_links_from(const struct CadaclysmBlacksmithDocument *doc,
                                                      const char *sources);
 
@@ -3442,6 +3703,13 @@ char *cadaclysm_blacksmith_document_update_links_from(struct CadaclysmBlacksmith
                                                       const char *name,
                                                       bool auto_only,
                                                       const char *message);
+
+char *cadaclysm_blacksmith_document_update_links_deep_from(struct CadaclysmBlacksmithDocument *doc,
+                                                           const char *sources,
+                                                           const char *name,
+                                                           bool auto_only,
+                                                           bool deep,
+                                                           const char *message);
 
 char *cadaclysm_blacksmith_document_feature(struct CadaclysmBlacksmithDocument *doc,
                                             const char *id);
@@ -4244,6 +4512,39 @@ bool cadaclysm_blacksmith_interpolator_sample(const struct CadaclysmBlacksmithIn
 
 void cadaclysm_blacksmith_interpolator_free(struct CadaclysmBlacksmithInterpolator *interpolator);
 
+struct CadaclysmBlacksmithExpression *cadaclysm_blacksmith_expression_parse(const char *text,
+                                                                            const char *unit,
+                                                                            uint32_t *at);
+
+char *cadaclysm_blacksmith_expression_evaluate(const struct CadaclysmBlacksmithExpression *expression,
+                                               const char *env,
+                                               uint32_t *at);
+
+char *cadaclysm_blacksmith_expression_names(const struct CadaclysmBlacksmithExpression *expression);
+
+void cadaclysm_blacksmith_expression_free(struct CadaclysmBlacksmithExpression *expression);
+
+struct CadaclysmBlacksmithPartEvaluation *cadaclysm_blacksmith_part_evaluate(const char *text,
+                                                                             const char *configuration,
+                                                                             const char *params,
+                                                                             const char *read);
+
+char *cadaclysm_blacksmith_part_evaluation_json(const struct CadaclysmBlacksmithPartEvaluation *evaluation);
+
+uint32_t cadaclysm_blacksmith_part_evaluation_body_count(const struct CadaclysmBlacksmithPartEvaluation *evaluation);
+
+char *cadaclysm_blacksmith_part_evaluation_body_name(const struct CadaclysmBlacksmithPartEvaluation *evaluation,
+                                                     uint32_t body);
+
+uint32_t cadaclysm_blacksmith_part_evaluation_solid_count(const struct CadaclysmBlacksmithPartEvaluation *evaluation,
+                                                          uint32_t body);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_part_evaluation_solid(const struct CadaclysmBlacksmithPartEvaluation *evaluation,
+                                                                            uint32_t body,
+                                                                            uint32_t i);
+
+void cadaclysm_blacksmith_part_evaluation_free(struct CadaclysmBlacksmithPartEvaluation *evaluation);
+
 struct CadaclysmBlacksmithCheck *cadaclysm_blacksmith_check(const struct CadaclysmBlacksmithSolid *a,
                                                             const struct CadaclysmBlacksmithSolid *b,
                                                             const char *operation,
@@ -4258,6 +4559,40 @@ uint32_t cadaclysm_blacksmith_check_count(const struct CadaclysmBlacksmithCheck 
 bool cadaclysm_blacksmith_check_finding(const struct CadaclysmBlacksmithCheck *check,
                                         uint32_t i,
                                         struct CadaclysmBlacksmithFinding *out);
+
+struct CadaclysmBlacksmithDiagnostics *cadaclysm_blacksmith_check_diagnostics(const struct CadaclysmBlacksmithCheck *check);
+
+struct CadaclysmBlacksmithDiagnostics *cadaclysm_blacksmith_document_diagnostics(const struct CadaclysmBlacksmithDocument *doc);
+
+void cadaclysm_blacksmith_diagnostics_free(struct CadaclysmBlacksmithDiagnostics *diagnostics);
+
+uint32_t cadaclysm_blacksmith_diagnostics_count(const struct CadaclysmBlacksmithDiagnostics *diagnostics);
+
+const char *cadaclysm_blacksmith_diagnostics_level(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                   uint32_t i);
+
+const char *cadaclysm_blacksmith_diagnostics_code(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                  uint32_t i);
+
+const char *cadaclysm_blacksmith_diagnostics_message(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                     uint32_t i);
+
+uint32_t cadaclysm_blacksmith_diagnostics_faces(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                uint32_t i,
+                                                uint32_t *out);
+
+uint32_t cadaclysm_blacksmith_diagnostics_edges(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                uint32_t i,
+                                                uint32_t *out);
+
+uint32_t cadaclysm_blacksmith_diagnostics_node_count(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                     uint32_t i);
+
+const char *cadaclysm_blacksmith_diagnostics_node(const struct CadaclysmBlacksmithDiagnostics *diagnostics,
+                                                  uint32_t i,
+                                                  uint32_t k);
+
+char *cadaclysm_blacksmith_diagnostics_json(const struct CadaclysmBlacksmithDiagnostics *diagnostics);
 
 struct CadaclysmBlacksmithIntersection *cadaclysm_blacksmith_intersect(const struct CadaclysmBlacksmithSolid *a,
                                                                        const struct CadaclysmBlacksmithSolid *b,
@@ -4808,6 +5143,12 @@ struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_offse
                                                                                   double tolerance,
                                                                                   double *error_out);
 
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_reduce_degree(const struct CadaclysmBlacksmithNurbsSurface *surface,
+                                                                                         uint32_t dir,
+                                                                                         uint32_t degree,
+                                                                                         double tolerance,
+                                                                                         double *deviation_out);
+
 struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_extended(const struct CadaclysmBlacksmithNurbsSurface *surface,
                                                                                     uint32_t side,
                                                                                     double length);
@@ -4820,6 +5161,20 @@ bool cadaclysm_blacksmith_nurbs_surface_tween(const struct CadaclysmBlacksmithNu
                                               const struct CadaclysmBlacksmithNurbsSurface *b,
                                               uint32_t count,
                                               struct CadaclysmBlacksmithNurbsSurface **out);
+
+bool cadaclysm_blacksmith_nurbs_surface_tween_with(const struct CadaclysmBlacksmithNurbsSurface *a,
+                                                   const struct CadaclysmBlacksmithNurbsSurface *b,
+                                                   uint32_t count,
+                                                   uint32_t method,
+                                                   uint32_t samples,
+                                                   bool align,
+                                                   double tolerance,
+                                                   struct CadaclysmBlacksmithNurbsSurface **out);
+
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_nurbs_surface_lined_up(const struct CadaclysmBlacksmithNurbsSurface *a,
+                                                                                    const struct CadaclysmBlacksmithNurbsSurface *b,
+                                                                                    double tolerance,
+                                                                                    uint32_t *orientation_out);
 
 bool cadaclysm_blacksmith_nurbs_surface_second_derivatives(const struct CadaclysmBlacksmithNurbsSurface *surface,
                                                            double u,
@@ -5061,6 +5416,24 @@ bool cadaclysm_blacksmith_triangle_mesh_unwrap(const struct CadaclysmBlacksmithT
                                                uint32_t *charts,
                                                uint32_t *chart_count);
 
+bool cadaclysm_blacksmith_triangle_mesh_project_uvs(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                    uint32_t projection,
+                                                    const double *origin,
+                                                    const double *z_axis,
+                                                    const double *x_axis,
+                                                    const double *size,
+                                                    double *uvs);
+
+bool cadaclysm_blacksmith_triangle_mesh_vertex_colours(const struct CadaclysmBlacksmithTriangleMesh *mesh,
+                                                       const uint8_t *image,
+                                                       size_t image_len,
+                                                       const double *uvs,
+                                                       size_t uv_count,
+                                                       uint32_t filter,
+                                                       uint32_t wrap,
+                                                       uint32_t v_origin,
+                                                       double *colours);
+
 struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_new(const double *xyz,
                                                                            size_t count,
                                                                            const double *weights,
@@ -5281,6 +5654,11 @@ struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_reduce_de
                                                                                      double tolerance,
                                                                                      double *deviation_out);
 
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_set_end_condition(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                         uint32_t end,
+                                                                                         const double *values,
+                                                                                         uint32_t count);
+
 struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_hermite(const double *points,
                                                                                const double *tangents,
                                                                                size_t count);
@@ -5459,6 +5837,51 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_surfaces(const stru
                                                                       struct CadaclysmBlacksmithNurbsCurve **rail_a,
                                                                       struct CadaclysmBlacksmithNurbsCurve **rail_b,
                                                                       double *error_out);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_face_blend(const struct CadaclysmBlacksmithSolid *a,
+                                                                 const uint32_t *faces_a,
+                                                                 size_t face_count_a,
+                                                                 bool flip_a,
+                                                                 const struct CadaclysmBlacksmithSolid *b,
+                                                                 const uint32_t *faces_b,
+                                                                 size_t face_count_b,
+                                                                 bool flip_b,
+                                                                 const double *shares,
+                                                                 const double *radii,
+                                                                 size_t station_count,
+                                                                 int32_t cliff_edge,
+                                                                 const double *help,
+                                                                 double tolerance,
+                                                                 struct CadaclysmBlacksmithNurbsCurve **rail_a,
+                                                                 struct CadaclysmBlacksmithNurbsCurve **rail_b,
+                                                                 double *error_out);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_hold_line_blend(const struct CadaclysmBlacksmithSolid *a,
+                                                                      const uint32_t *faces_a,
+                                                                      size_t face_count_a,
+                                                                      bool flip_a,
+                                                                      const struct CadaclysmBlacksmithNurbsCurve *hold,
+                                                                      const struct CadaclysmBlacksmithSolid *b,
+                                                                      const uint32_t *faces_b,
+                                                                      size_t face_count_b,
+                                                                      bool flip_b,
+                                                                      double tolerance,
+                                                                      struct CadaclysmBlacksmithNurbsCurve **rail_a,
+                                                                      struct CadaclysmBlacksmithNurbsCurve **rail_b,
+                                                                      double *error_out);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_styled_blend(const struct CadaclysmBlacksmithSolid *a,
+                                                                   const uint32_t *faces_a,
+                                                                   size_t face_count_a,
+                                                                   const struct CadaclysmBlacksmithNurbsCurve *hold_a,
+                                                                   const struct CadaclysmBlacksmithSolid *b,
+                                                                   const uint32_t *faces_b,
+                                                                   size_t face_count_b,
+                                                                   const struct CadaclysmBlacksmithNurbsCurve *hold_b,
+                                                                   uint32_t level,
+                                                                   double bulge,
+                                                                   double tolerance,
+                                                                   double *error_out);
 
 struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_knot_inserted(const struct CadaclysmBlacksmithNurbsCurve *curve,
                                                                                      double t,
@@ -5742,6 +6165,60 @@ struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_solid_contour_curves(c
                                                                                const double *to,
                                                                                double interval,
                                                                                double tolerance);
+
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_nurbs_curve_split(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                            const double *params,
+                                                                            size_t count);
+
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended_kind(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                     bool at_start,
+                                                                                     uint32_t kind,
+                                                                                     double radius,
+                                                                                     double length,
+                                                                                     double parameter,
+                                                                                     double *joint_out);
+
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended_to(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                   bool at_start,
+                                                                                   uint32_t kind,
+                                                                                   double radius,
+                                                                                   const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                                                   size_t curve_count,
+                                                                                   const struct CadaclysmBlacksmithNurbsSurface *const *surfaces,
+                                                                                   size_t surface_count,
+                                                                                   const struct CadaclysmBlacksmithSolid *const *solids,
+                                                                                   const int32_t *faces,
+                                                                                   size_t solid_count,
+                                                                                   double max_length,
+                                                                                   double tolerance,
+                                                                                   double *reached_out,
+                                                                                   double *joint_out);
+
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_nurbs_curve_trimmed_by(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                 const struct CadaclysmBlacksmithNurbsCurve *const *curves,
+                                                                                 size_t curve_count,
+                                                                                 const struct CadaclysmBlacksmithNurbsSurface *const *surfaces,
+                                                                                 size_t surface_count,
+                                                                                 const struct CadaclysmBlacksmithSolid *const *solids,
+                                                                                 const int32_t *faces,
+                                                                                 size_t solid_count,
+                                                                                 double tolerance,
+                                                                                 const double *pick_points,
+                                                                                 size_t pick_point_count,
+                                                                                 const uint32_t *pick_indices,
+                                                                                 size_t pick_index_count,
+                                                                                 bool keep);
+
+struct CadaclysmBlacksmithNurbsCurve *cadaclysm_blacksmith_nurbs_curve_extended_on_face(const struct CadaclysmBlacksmithNurbsCurve *curve,
+                                                                                        const struct CadaclysmBlacksmithSolid *solid,
+                                                                                        uint32_t face,
+                                                                                        bool at_start,
+                                                                                        uint32_t kind,
+                                                                                        double radius,
+                                                                                        double length,
+                                                                                        double tolerance,
+                                                                                        double *joint_out,
+                                                                                        double *error_out);
 
 struct CadaclysmBlacksmithCompositeCurve *cadaclysm_blacksmith_composite_curve_new(const struct CadaclysmBlacksmithNurbsCurve *const *curves,
                                                                                    size_t count,
@@ -6033,6 +6510,45 @@ void cadaclysm_blacksmith_gpu_surfaces_free(struct CadaclysmBlacksmithGpuSurface
 
 void cadaclysm_blacksmith_string_free(char *s);
 
+struct CadaclysmBlacksmithDrawingFile *cadaclysm_blacksmith_drawing_file_read(const uint8_t *bytes,
+                                                                              size_t len);
+
+void cadaclysm_blacksmith_drawing_file_free(struct CadaclysmBlacksmithDrawingFile *f);
+
+uint32_t cadaclysm_blacksmith_drawing_file_entity_count(const struct CadaclysmBlacksmithDrawingFile *f);
+
+uint32_t cadaclysm_blacksmith_drawing_file_layer_count(const struct CadaclysmBlacksmithDrawingFile *f);
+
+const char *cadaclysm_blacksmith_drawing_file_layer_name(const struct CadaclysmBlacksmithDrawingFile *f,
+                                                         uint32_t i);
+
+uint32_t cadaclysm_blacksmith_drawing_file_skipped_count(const struct CadaclysmBlacksmithDrawingFile *f);
+
+const char *cadaclysm_blacksmith_drawing_file_skipped_name(const struct CadaclysmBlacksmithDrawingFile *f,
+                                                           uint32_t i);
+
+uint32_t cadaclysm_blacksmith_drawing_file_skipped_number(const struct CadaclysmBlacksmithDrawingFile *f,
+                                                          uint32_t i);
+
+uint32_t cadaclysm_blacksmith_drawing_file_layout_count(const struct CadaclysmBlacksmithDrawingFile *f);
+
+const char *cadaclysm_blacksmith_drawing_file_layout_name(const struct CadaclysmBlacksmithDrawingFile *f,
+                                                          uint32_t i);
+
+char *cadaclysm_blacksmith_drawing_file_svg(const struct CadaclysmBlacksmithDrawingFile *f,
+                                            const char *layout);
+
+char *cadaclysm_blacksmith_drawing_file_dxf(const struct CadaclysmBlacksmithDrawingFile *f,
+                                            const char *layout);
+
+struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_drawing_file_profiles(const struct CadaclysmBlacksmithDrawingFile *f,
+                                                                                  double tolerance);
+
+uint32_t cadaclysm_blacksmith_drawing_file_image_count(const struct CadaclysmBlacksmithDrawingFile *f);
+
+const char *cadaclysm_blacksmith_drawing_file_image_path(const struct CadaclysmBlacksmithDrawingFile *f,
+                                                         uint32_t i);
+
 struct CadaclysmBlacksmithPage *cadaclysm_blacksmith_page_new(uint32_t units);
 
 bool cadaclysm_blacksmith_page_add_view(struct CadaclysmBlacksmithPage *page,
@@ -6130,6 +6646,76 @@ struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_svg_profiles(const c
 
 struct CadaclysmBlacksmithProfileList *cadaclysm_blacksmith_dxf_profiles(const char *text,
                                                                          double tolerance);
+
+struct CadaclysmBlacksmithHatch *cadaclysm_blacksmith_hatch_new(const struct CadaclysmBlacksmithProfile *profile,
+                                                                const char *pattern,
+                                                                const char *pat,
+                                                                double angle,
+                                                                double scale,
+                                                                const double *frame);
+
+void cadaclysm_blacksmith_hatch_free(struct CadaclysmBlacksmithHatch *hatch);
+
+uint32_t cadaclysm_blacksmith_hatch_segments(const struct CadaclysmBlacksmithHatch *hatch,
+                                             double *out);
+
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_hatch_curves_3d(const struct CadaclysmBlacksmithHatch *hatch);
+
+struct CadaclysmBlacksmithCurveList *cadaclysm_blacksmith_hatch_explode(const struct CadaclysmBlacksmithHatch *hatch);
+
+struct CadaclysmBlacksmithHatch *cadaclysm_blacksmith_hatch_transform(const struct CadaclysmBlacksmithHatch *hatch,
+                                                                      const double *matrix);
+
+bool cadaclysm_blacksmith_hatch_area_properties(const struct CadaclysmBlacksmithHatch *hatch,
+                                                double accuracy,
+                                                struct CadaclysmBlacksmithAreaProperties *out);
+
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_hatch_profile(const struct CadaclysmBlacksmithHatch *hatch);
+
+bool cadaclysm_blacksmith_hatch_frame(const struct CadaclysmBlacksmithHatch *hatch, double *out);
+
+char *cadaclysm_blacksmith_hatch_info(const struct CadaclysmBlacksmithHatch *hatch);
+
+char *cadaclysm_blacksmith_hatch_pattern_pat(const struct CadaclysmBlacksmithHatch *hatch);
+
+char *cadaclysm_blacksmith_hatch_pat_names(const char *pat);
+
+uint32_t cadaclysm_blacksmith_hatch_count_3dm(const uint8_t *bytes, size_t len);
+
+struct CadaclysmBlacksmithHatch *cadaclysm_blacksmith_hatch_read_3dm(const uint8_t *bytes,
+                                                                     size_t len,
+                                                                     uint32_t index);
+
+bool cadaclysm_blacksmith_page_add_hatch_value(struct CadaclysmBlacksmithPage *page,
+                                               const struct CadaclysmBlacksmithHatch *hatch,
+                                               const char *layer,
+                                               double x,
+                                               double y);
+
+uint32_t cadaclysm_blacksmith_sketch_add_region_hatch(struct CadaclysmBlacksmithSketch *sketch,
+                                                      double x,
+                                                      double y,
+                                                      const char *pattern,
+                                                      const char *pat,
+                                                      double angle,
+                                                      double scale);
+
+uint32_t cadaclysm_blacksmith_sketch_add_boundary_hatch(struct CadaclysmBlacksmithSketch *sketch,
+                                                        const uint32_t *curves,
+                                                        size_t count,
+                                                        const char *pattern,
+                                                        const char *pat,
+                                                        double angle,
+                                                        double scale);
+
+uint32_t cadaclysm_blacksmith_sketch_hatch_count(const struct CadaclysmBlacksmithSketch *sketch);
+
+struct CadaclysmBlacksmithHatch *cadaclysm_blacksmith_sketch_hatch(const struct CadaclysmBlacksmithSketch *sketch,
+                                                                   uint32_t index,
+                                                                   double tolerance);
+
+bool cadaclysm_blacksmith_sketch_remove_hatch(struct CadaclysmBlacksmithSketch *sketch,
+                                              uint32_t index);
 
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_split_edge(const struct CadaclysmBlacksmithSolid *solid,
                                                                  uint32_t edge,
@@ -6326,6 +6912,11 @@ struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_slot(double cx,
                                                                      double cy,
                                                                      double length,
                                                                      double r);
+
+struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_coil_section(uint32_t kind,
+                                                                             double size,
+                                                                             double diameter,
+                                                                             uint32_t placement);
 
 struct CadaclysmBlacksmithProfile *cadaclysm_blacksmith_profile_polygon(const double *xy,
                                                                         size_t count);
@@ -7958,6 +8549,13 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_coil(const struct Cadaclys
                                                            double pitch,
                                                            double turns);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_coil_shaped(const struct CadaclysmBlacksmithProfile *profile,
+                                                                  const double *axis,
+                                                                  double pitch,
+                                                                  double turns,
+                                                                  double taper,
+                                                                  double spiral);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_revolve_open(const struct CadaclysmBlacksmithProfile *profile,
                                                                    const double *axis,
                                                                    double angle);
@@ -8213,6 +8811,12 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_law(const struct Ca
                                                                  size_t station_count,
                                                                  double tolerance);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_law_expr(const struct CadaclysmBlacksmithSolid *solid,
+                                                                      const uint32_t *edges,
+                                                                      size_t count,
+                                                                      const char *expression,
+                                                                      double tolerance);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_shaped(const struct CadaclysmBlacksmithSolid *solid,
                                                                     const uint32_t *edges,
                                                                     size_t count,
@@ -8221,6 +8825,30 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_shaped(const struct
                                                                     double rho,
                                                                     double tolerance);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_setback(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const uint32_t *edges,
+                                                                     size_t count,
+                                                                     double radius,
+                                                                     double setback,
+                                                                     double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_partial(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const uint32_t *edges,
+                                                                     size_t count,
+                                                                     double radius,
+                                                                     double start_offset,
+                                                                     double end_offset,
+                                                                     double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_run_out(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const uint32_t *edges,
+                                                                     size_t count,
+                                                                     double radius,
+                                                                     double start_offset,
+                                                                     double end_offset,
+                                                                     double run_out,
+                                                                     double tolerance);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_chord(const struct CadaclysmBlacksmithSolid *solid,
                                                                    const uint32_t *edges,
                                                                    size_t count,
@@ -8228,6 +8856,14 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_chord(const struct 
                                                                    double tolerance);
 
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_asymmetric(const struct CadaclysmBlacksmithSolid *solid,
+                                                                        const uint32_t *edges,
+                                                                        size_t count,
+                                                                        uint32_t face,
+                                                                        double distance,
+                                                                        double distance_other,
+                                                                        double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_fillet_elliptical(const struct CadaclysmBlacksmithSolid *solid,
                                                                         const uint32_t *edges,
                                                                         size_t count,
                                                                         uint32_t face,
@@ -8260,6 +8896,11 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_refillet(const struct Cada
                                                                uint32_t face,
                                                                double radius,
                                                                double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_reorder_blends(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     uint32_t first,
+                                                                     uint32_t second,
+                                                                     double tolerance);
 
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_unfillet(const struct CadaclysmBlacksmithSolid *solid,
                                                                uint32_t face);
@@ -9448,6 +10089,40 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_angle(const struct
                                                                     double angle,
                                                                     double tolerance);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_varying(const struct CadaclysmBlacksmithSolid *solid,
+                                                                      const uint32_t *edges,
+                                                                      size_t count,
+                                                                      double distance_start,
+                                                                      double distance_end,
+                                                                      double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_law(const struct CadaclysmBlacksmithSolid *solid,
+                                                                  const uint32_t *edges,
+                                                                  size_t count,
+                                                                  const double *shares,
+                                                                  const double *distances,
+                                                                  size_t station_count,
+                                                                  double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_offset(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     const uint32_t *edges,
+                                                                     size_t count,
+                                                                     double offset,
+                                                                     double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_vertex(const struct CadaclysmBlacksmithSolid *solid,
+                                                                     uint32_t vertex,
+                                                                     const double *distances,
+                                                                     size_t distance_count,
+                                                                     double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_chamfer_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                    uint32_t face_a,
+                                                                    uint32_t face_b,
+                                                                    double distance_a,
+                                                                    double distance_b,
+                                                                    double tolerance);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_reset_tolerances(const struct CadaclysmBlacksmithSolid *solid);
 
 int32_t cadaclysm_blacksmith_edge_is_tolerant(const struct CadaclysmBlacksmithSolid *solid,
@@ -9478,6 +10153,12 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_move_faces(const str
                                                                        const double *matrix,
                                                                        double tolerance);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_scale_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                        const uint32_t *faces,
+                                                                        size_t count,
+                                                                        const double *matrix,
+                                                                        double tolerance);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_offset_faces(const struct CadaclysmBlacksmithSolid *solid,
                                                                          const uint32_t *faces,
                                                                          size_t count,
@@ -9497,6 +10178,10 @@ int32_t cadaclysm_blacksmith_solid_detect_features(const struct CadaclysmBlacksm
                                                    uint32_t *feature_kinds,
                                                    double *feature_sizes);
 
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_label_blends(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         uint32_t kinds,
+                                                                         double max_size);
+
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_remove_features(const struct CadaclysmBlacksmithSolid *solid,
                                                                             uint32_t kinds,
                                                                             double max_size,
@@ -9508,6 +10193,50 @@ struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_pattern_faces(const 
                                                                           const double *transforms,
                                                                           size_t transform_count,
                                                                           double tolerance);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_relate_faces(const struct CadaclysmBlacksmithSolid *solid,
+                                                                         const uint32_t *faces,
+                                                                         size_t count,
+                                                                         uint32_t reference,
+                                                                         uint32_t relation,
+                                                                         double distance,
+                                                                         const double *plane,
+                                                                         double tolerance);
+
+double cadaclysm_blacksmith_solid_face_dimension(const struct CadaclysmBlacksmithSolid *solid,
+                                                 uint32_t kind,
+                                                 uint32_t a,
+                                                 uint32_t b);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_drive_dimension(const struct CadaclysmBlacksmithSolid *solid,
+                                                                            uint32_t kind,
+                                                                            const uint32_t *faces_a,
+                                                                            size_t count_a,
+                                                                            const uint32_t *faces_b,
+                                                                            size_t count_b,
+                                                                            double value,
+                                                                            uint32_t side,
+                                                                            double tolerance);
+
+struct CadaclysmBlacksmithNurbsSurface *cadaclysm_blacksmith_solid_face_poles(const struct CadaclysmBlacksmithSolid *solid,
+                                                                              uint32_t face,
+                                                                              uint32_t degree_u,
+                                                                              uint32_t degree_v,
+                                                                              uint32_t spans_u,
+                                                                              uint32_t spans_v);
+
+struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_solid_move_face_poles(const struct CadaclysmBlacksmithSolid *solid,
+                                                                            uint32_t face,
+                                                                            uint32_t degree_u,
+                                                                            uint32_t degree_v,
+                                                                            uint32_t spans_u,
+                                                                            uint32_t spans_v,
+                                                                            const uint32_t *poles,
+                                                                            const double *offsets,
+                                                                            const double *weights,
+                                                                            size_t count,
+                                                                            uint32_t flags,
+                                                                            double tolerance);
 
 struct CadaclysmBlacksmithSolid *cadaclysm_blacksmith_wrap(const struct CadaclysmBlacksmithSolid *const *solids,
                                                            uint32_t count,

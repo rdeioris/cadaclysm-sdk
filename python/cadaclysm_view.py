@@ -1,18 +1,21 @@
 """Draw SDK objects through a view library -- `solid.show()`, `scene.view()`.
 
 A view library implements `cadaclysm_view.h`. The one in use is, in order: the last
-`use(library)`; the library named by `CADACLYSM_VIEW`; the default -- on Windows the
-wgpu library (`cadaclysm_view`, a GPU window) where it is found, else the terminal
-library bundled with the SDK (`cadaclysm_terminal`); elsewhere the terminal library,
-else the wgpu one. `use()` takes the two words `"terminal"` and
-`"wgpu"` (`cadaclysm_view`, a GPU window), a path to a view library, or -- for tests
--- an object implementing the contract's functions directly; `CADACLYSM_VIEW` takes
-the same two words or a path. Importing this module loads no library.
+`use(library)`; the library named by `CADACLYSM_VIEW`; the default -- the GPU library
+(`cadaclysm_view`, a window drawn through compushady) where it is found, else the terminal
+library bundled with the SDK (`cadaclysm_terminal`). The default falls back by itself: when
+the GPU library cannot open a window of its own here -- no display (an SSH session, CI, a
+container), no GPU that presents to one -- the terminal library draws instead, from that
+view on, and one line on stderr says why. A library chosen by `use()` or `CADACLYSM_VIEW`
+never falls back. `use()` takes the words `"gpu"` (`"wgpu"`, its older name, too) and
+`"terminal"`, a path to a view library, or -- for tests -- an object implementing the
+contract's functions directly; `CADACLYSM_VIEW` takes the same words or a path. Importing
+this module loads no library.
 
 `View`/`pump` are elsewhere; nothing here is needed directly except `use()`.
 
-The objects' `show`/`view` methods call `present()`, by handle on every library: on wgpu
-into the one shared window (or a fresh one for `view()`); on the terminal (or a library of
+The objects' `show`/`view` methods call `present()`, by handle on every library: on the GPU
+library into the one shared window (or a fresh one for `view()`); on the terminal (or a library of
 your own) `show` prints one still from a fresh view, `view` runs it.
 """
 
@@ -31,7 +34,7 @@ import threading
 import time
 import weakref
 from ctypes import POINTER, c_bool, c_char_p, c_double, c_float, c_size_t, c_uint32, c_void_p
-from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, TypedDict, Union
+from typing import TYPE_CHECKING, Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, TypedDict, Union
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -88,7 +91,27 @@ ABI_MAJOR = 1
 #       `_set_material_texture` (`View.set_material`, `.set_material_value`, `.set_material_texture`;
 #       `materials.compile` makes what they take) -- and averaged stills, `_set_samples` and `_samples`
 #       (`View.set_samples`, `.samples`).
-ABI_MINOR = 41
+# 1.42: `cadaclysm_view_set_line_width` (`Item.set_line_width`): a lines or curves item drawn wider.
+# 1.43: an XR host's frame -- `cadaclysm_view_create_on_native` and `_draw_into_native` (`View.on_native`,
+#       `View.draw_into`: drawing into a compushady texture with no copy); the stereo and parts calls are not bound here.
+# 1.44: `cadaclysm_view_project_in` (`View.project`): a world point's pixel on a viewport; and
+#       `CadaclysmViewMesh.colours` (`show_mesh(colours=)`): a colour a vertex; and
+#       `cadaclysm_view_clear` (`View.clear`): every item taken away in one call.
+# 1.45: finite-element meshes -- `cadaclysm_view_show_fe_mesh` with `CadaclysmViewFeMesh` (`View.show_fe_mesh`):
+#       a mesh's outer faces coloured by a value a node or an element through a ramp; `_ramp_colour`
+#       (`ramp_colour`) and `_show_colour_scale` with `CadaclysmViewColourScale` (`View.show_colour_scale`);
+#       `_show_fe_vectors` with `CadaclysmViewFeVectors` (`View.show_fe_vectors`): an arrow a point.
+ABI_MINOR = 45
+
+#: Finite-element kinds by name (`CADACLYSM_VIEW_FE_*`, 1.45), nodes numbered as VTK's linear cells.
+FE_KINDS = {"tri3": 0, "quad4": 1, "tet4": 2, "hex8": 3, "wedge6": 4, "pyramid5": 5,
+            "tri6": 6, "quad8": 7, "tet10": 8, "hex20": 9, "wedge15": 10, "pyramid13": 11}
+
+#: Colour ramps by name (`CADACLYSM_VIEW_RAMP_*`, 1.45).
+RAMPS = {"rainbow": 0, "viridis": 1, "grey": 2, "gray": 2, "cool-warm": 3}
+#: The view cube's faces (CADACLYSM_VIEW_CUBE_*, 1.45), as a pick over the cube answers them in
+#: `face` and `View.aim_cube_face` takes them.
+CUBE_FACES = {"top": 1, "bottom": 2, "front": 3, "back": 4, "right": 5, "left": 6}
 
 #: No PMI item (`CADACLYSM_VIEW_PMI_NONE`, 1.35): `show_pmi`'s failure, `pmi_at`'s "nothing".
 PMI_NONE = 0xFFFFFFFF
@@ -195,10 +218,47 @@ class _Viewport(ctypes.Structure):
 
 
 class _Mesh(ctypes.Structure):
-    #: CadaclysmViewMesh, cadaclysm_view.h 1.1.
+    #: CadaclysmViewMesh, cadaclysm_view.h 1.1 (1.44: `colours`, a colour a vertex).
     _fields_ = [("size", c_uint32), ("positions", POINTER(c_float)), ("vertex_count", c_uint32),
                 ("normals", POINTER(c_float)), ("indices", POINTER(c_uint32)), ("index_count", c_uint32),
-                ("edges", POINTER(c_float)), ("edge_count", c_uint32), ("rgb", POINTER(c_float))]
+                ("edges", POINTER(c_float)), ("edge_count", c_uint32), ("rgb", POINTER(c_float)),
+                ("colours", POINTER(c_float))]
+
+
+class _FeMesh(ctypes.Structure):
+    #: CadaclysmViewFeMesh, cadaclysm_view.h 1.45.
+    _fields_ = [("size", c_uint32), ("node_count", c_uint32), ("nodes", POINTER(c_float)),
+                ("elements", POINTER(c_uint32)), ("element_count", c_uint32), ("element_kind", c_uint32),
+                ("element_kinds", POINTER(c_uint32)), ("values", POINTER(c_float)),
+                ("element_values", POINTER(c_float)), ("ramp", c_uint32), ("edges", c_uint32),
+                ("range", c_float * 2), ("displacements", POINTER(c_float)), ("deform_scale", c_float),
+                ("bands", c_uint32)]
+
+
+class _FeVectors(ctypes.Structure):
+    #: CadaclysmViewFeVectors, cadaclysm_view.h 1.45.
+    _fields_ = [("size", c_uint32), ("point_count", c_uint32), ("points", POINTER(c_float)),
+                ("vectors", POINTER(c_float)), ("ramp", c_uint32), ("has_rgb", c_uint32), ("rgb", c_float * 3),
+                ("scale", c_float), ("range", c_float * 2)]
+
+
+class _Orientation(ctypes.Structure):
+    #: CadaclysmViewOrientation, cadaclysm_view.h 1.45.
+    _fields_ = [("size", c_uint32), ("anchor", c_uint32), ("offset", c_float * 2), ("side", c_float),
+                ("order", ctypes.c_int32)]
+
+
+class _FePick(ctypes.Structure):
+    #: CadaclysmViewFePick, cadaclysm_view.h 1.45.
+    _fields_ = [("size", c_uint32), ("element", c_uint32), ("node", c_uint32), ("node_point", c_float * 3),
+                ("distance", c_float)]
+
+
+class _ColourScale(ctypes.Structure):
+    #: CadaclysmViewColourScale, cadaclysm_view.h 1.45.
+    _fields_ = [("size", c_uint32), ("ramp", c_uint32), ("range", c_float * 2), ("anchor", c_uint32),
+                ("labels", c_uint32), ("offset", c_float * 2), ("bar", c_float * 2), ("text_height", c_float),
+                ("order", ctypes.c_int32), ("title", c_char_p), ("bands", c_uint32)]
 
 
 class _Decal(ctypes.Structure):
@@ -491,6 +551,73 @@ class _ViewportCamera(ctypes.Structure):
                 ("height", c_float), ("axis_view", c_float * 3), ("axis_right", c_float * 3), ("axis_up", c_float * 3)]
 
 
+class _NativeLock(ctypes.Structure):
+    #: CadaclysmViewNativeLock, cadaclysm_view.h 1.43: compushady's NativeLock.
+    _fields_ = [("ctx", c_void_p), ("lock", c_void_p), ("unlock", c_void_p)]
+
+
+class _NativeDevice(ctypes.Structure):
+    #: CadaclysmViewNativeDevice, cadaclysm_view.h 1.43: compushady's NativeDevice, the 104 bytes of
+    #: its `Device.export_native()`.
+    _fields_ = [("version", c_uint32), ("backend", c_uint32), ("handles", ctypes.c_uint64 * 8),
+                ("features", ctypes.c_uint64), ("queue_lock", _NativeLock)]
+
+
+class _CompushadyResource(ctypes.Structure):
+    #: compushady's NativeResource, the 40 bytes of its `Resource.export_native()`.
+    _fields_ = [("version", c_uint32), ("handles", ctypes.c_uint64 * 2), ("offset", ctypes.c_uint64), ("state", c_uint32)]
+
+
+class _NativeTexture(ctypes.Structure):
+    #: CadaclysmViewNativeTexture, cadaclysm_view.h 1.43.
+    _fields_ = [("version", c_uint32), ("state", c_uint32), ("handles", ctypes.c_uint64 * 2), ("offset", ctypes.c_uint64),
+                ("width", c_uint32), ("height", c_uint32), ("layers", c_uint32), ("format", c_uint32)]
+
+
+class _TargetShot(ctypes.Structure):
+    #: CadaclysmViewTargetShot, cadaclysm_view.h 1.43.
+    _fields_ = [("size", c_uint32), ("layer", c_uint32), ("colour", _NativeTexture), ("depth", _NativeTexture),
+                ("rect", c_uint32 * 4), ("view", c_float * 16), ("projection", c_float * 16), ("eye", c_float * 3),
+                ("layer_mask", c_uint32), ("has_background", c_uint32), ("background", c_float * 3)]
+
+
+_NATIVE_VERSION = 1
+#: Textures the view adopts and keeps without a reference of its own (cadaclysm_view.h: "until 16
+#: others have been seen since"): the last this many a View drew into are kept alive here.
+_ADOPTED_KEPT = 17
+#: CADACLYSM_VIEW_NATIVE_STATE_*: where a texture is, and where every draw leaves it.
+_NATIVE_STATES = {"common": 0, "render_target": 1, "depth_write": 2}
+#: CADACLYSM_VIEW_FORMAT_*: DXGI numbers, as compushady.formats numbers them.
+_NATIVE_FORMATS = (28, 29, 87, 91, 10, 24)
+_D32_FLOAT = 40
+
+
+def _native_bytes(obj, name: str, size: int) -> bytes:
+    """`obj` as the `size` bytes of compushady's native struct: bytes as they are, or what its
+    `export_native()` gives (a compushady Device or Resource)."""
+    data = obj.export_native() if hasattr(obj, "export_native") else obj
+    if not isinstance(data, (bytes, bytearray)) or len(data) != size:
+        raise ViewError(f"{name}: {size} bytes of compushady's export_native(), or an object that has export_native()")
+    return bytes(data)
+
+
+def _native_texture(texture, name: str, state: str, width=None, height=None, format=None, layers: int = 1) -> _NativeTexture:
+    """A CadaclysmViewNativeTexture of a compushady Texture2D (its own size and format), or of the
+    40 bytes of a NativeResource with `width`, `height` and `format` given."""
+    raw = _native_bytes(texture, name, ctypes.sizeof(_CompushadyResource))
+    r = _CompushadyResource.from_buffer_copy(raw)
+    t = _NativeTexture()
+    t.version, t.handles[0], t.handles[1], t.offset = r.version, r.handles[0], r.handles[1], r.offset
+    if state not in _NATIVE_STATES:
+        raise ValueError(f"state {state!r}: one of {', '.join(_NATIVE_STATES)}")
+    t.state = _NATIVE_STATES[state]
+    t.width = int(width if width is not None else texture.width)
+    t.height = int(height if height is not None else texture.height)
+    t.format = int(format if format is not None else texture.format)
+    t.layers = int(layers if layers is not None else getattr(texture, "slices", 1))
+    return t
+
+
 V = c_void_p
 F = POINTER(c_float)
 
@@ -510,6 +637,7 @@ _SIGNATURES = {
     "cadaclysm_view_image": (c_bool, [V, POINTER(ctypes.c_uint8), ctypes.c_size_t]),
     "cadaclysm_view_show": (c_uint32, [V, V]),
     "cadaclysm_view_remove": (c_bool, [V, c_uint32]),
+    "cadaclysm_view_clear": (c_bool, [V]),
     "cadaclysm_view_item_count": (c_uint32, [V]),
     "cadaclysm_view_items": (c_uint32, [V, POINTER(c_uint32), c_uint32]),
     "cadaclysm_view_set_grid_style": (c_bool, [V, c_uint32, c_double, c_double, c_uint32]),
@@ -608,6 +736,8 @@ _SIGNATURES = {
     "cadaclysm_view_focus": (c_bool, [V, F]),
     "cadaclysm_view_navigation": (c_uint32, [V]),
     "cadaclysm_view_viewport_camera": (c_bool, [V, c_uint32, POINTER(_ViewportCamera)]),
+    "cadaclysm_view_create_on_native": (V, [POINTER(_NativeDevice), c_uint32, c_uint32, POINTER(_Options)]),
+    "cadaclysm_view_draw_into_native": (c_bool, [V, POINTER(_TargetShot), c_uint32]),
     "cadaclysm_view_set_viewport_camera": (c_bool, [V, c_uint32, POINTER(_ViewportCamera)]),
     "cadaclysm_view_set_viewport_rects": (c_bool, [V, POINTER(c_uint32), c_uint32]),
     "cadaclysm_view_aim": (c_bool, [V, c_uint32, F, F]),
@@ -658,6 +788,16 @@ _SIGNATURES = {
     "cadaclysm_view_set_material_texture": (c_bool, [V, c_uint32, c_char_p, POINTER(ctypes.c_uint8), c_size_t]),
     "cadaclysm_view_set_samples": (c_bool, [V, c_uint32]),
     "cadaclysm_view_samples": (c_uint32, [V]),
+    "cadaclysm_view_set_line_width": (c_bool, [V, c_uint32, c_float]),
+    "cadaclysm_view_project_in": (c_bool, [V, c_uint32, POINTER(c_double), POINTER(c_double)]),
+    "cadaclysm_view_show_fe_mesh": (c_uint32, [V, POINTER(_FeMesh), F]),
+    "cadaclysm_view_ramp_colour": (c_bool, [c_uint32, c_float, c_float, c_float, F]),
+    "cadaclysm_view_show_colour_scale": (c_uint32, [V, POINTER(_ColourScale)]),
+    "cadaclysm_view_show_fe_vectors": (c_uint32, [V, POINTER(_FeVectors), F]),
+    "cadaclysm_view_fe_pick": (c_bool, [V, c_uint32, F, POINTER(_FePick)]),
+    "cadaclysm_view_show_view_cube": (c_uint32, [V, POINTER(_Orientation)]),
+    "cadaclysm_view_show_trihedron": (c_uint32, [V, POINTER(_Orientation)]),
+    "cadaclysm_view_aim_cube_face": (c_bool, [V, c_uint32]),
 }
 
 _TOOL_SHAPES = {"flat": 0, "ball": 1, "drill": 2, "vbit": 3, "bullnose": 4}
@@ -683,9 +823,10 @@ class Library:
 
     @property
     def kind(self) -> str:
-        """"wgpu" (cadaclysm_view), "terminal" (cadaclysm_terminal), or "other" (a library of your own)."""
+        """"gpu" (cadaclysm_view, which drew through wgpu before compushady and answered "wgpu"),
+        "terminal" (cadaclysm_terminal), or "other" (a library of your own)."""
         if self.name.startswith("cadaclysm-view "):
-            return "wgpu"
+            return "gpu"
         return "terminal" if self.name.startswith("cadaclysm-terminal ") else "other"
 
     def __repr__(self) -> str:
@@ -733,8 +874,8 @@ def _library_file(stem: str) -> str:
     return f"lib{stem}.dylib" if sys.platform == "darwin" else f"lib{stem}.so"
 
 
-def wgpu_library_path() -> Path:
-    """Where `cadaclysm_view` (the wgpu library) is: CADACLYSM_VIEW_LIBRARY (the library, or a
+def gpu_library_path() -> Path:
+    """Where `cadaclysm_view` (the GPU library) is: CADACLYSM_VIEW_LIBRARY (the library, or a
     directory holding it; authoritative), beside this module, its parent (the wheel's package),
     then `lib/`, `target/release/` or `target/debug/` in an ancestor (a checkout)."""
     from pathlib import Path
@@ -760,26 +901,36 @@ def wgpu_library_path() -> Path:
     raise error
 
 
+wgpu_library_path = gpu_library_path  # its name before the GPU library drew through compushady
+
+
+#: `use`'s words for the GPU library: "gpu", and "wgpu", its name before it drew through compushady.
+_GPU_WORDS = ("gpu", "wgpu")
+
+
 def _resolve(word):
-    """A path for `use`'s argument: the two words, else the path itself."""
+    """A path for `use`'s argument: the words, else the path itself."""
     if word == "terminal":
         path = _bundled()
         if not path:
             raise _no_library("nothing")
         return path
-    if word == "wgpu":
-        return wgpu_library_path()
+    if word in _GPU_WORDS:
+        return gpu_library_path()
     return word
 
 
 def use(library: Union[str, os.PathLike[str], Any]) -> Library:
-    """Draw with `library` from now on: "terminal" (the default off Windows), "wgpu" (cadaclysm_view,
-    a GPU window; the default on Windows where found), a path to a view library, or (tests) an object with the contract's functions."""
-    global _current
+    """Draw with `library` from now on, with no fallback: "gpu" (cadaclysm_view, a GPU window; "wgpu"
+    too), "terminal", a path to a view library, or (tests) an object with the contract's functions.
+    Nothing chosen, the GPU library is the default and falls back to the terminal where it cannot
+    open a window (see the module docstring)."""
+    global _current, _defaulted
     if isinstance(library, (str, os.PathLike)):
-        _current = _load(_resolve(library) if library in ("terminal", "wgpu") else library)
+        _current = _load(_resolve(library) if library in ("terminal", *_GPU_WORDS) else library)
     else:
         _current = Library(library)
+    _defaulted = False
     return _current
 
 
@@ -792,12 +943,13 @@ def _no_library(searched: str) -> ViewError:
 
 
 def _default(platform: str = "") -> Any:
-    """The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: on
-    Windows the wgpu library where it is found, else the terminal; elsewhere the terminal, else
-    the wgpu library. Only a library the search did not find falls back: a CADACLYSM_VIEW_LIBRARY
-    or CADACLYSM_TERMINAL_LIBRARY naming nothing, or a library that will not import, raises.
-    `platform` stands in for sys.platform (tests)."""
-    order = ("wgpu", "terminal") if (platform or sys.platform) == "win32" else ("terminal", "wgpu")
+    """The default library's path, when nothing was chosen and CADACLYSM_VIEW is unset: the GPU
+    library where it is found, else the terminal, on every platform -- a GPU library that then
+    opens no window falls back to the terminal at that window (`_fall_back`). Only a library the
+    search did not find falls back here: a CADACLYSM_VIEW_LIBRARY or CADACLYSM_TERMINAL_LIBRARY
+    naming nothing, or a library that will not import, raises. `platform` stands in for
+    sys.platform (tests; the order no longer depends on it)."""
+    order = ("gpu", "terminal")
     searched = []
     for word in order:
         try:
@@ -840,13 +992,47 @@ def _bundled():
 
 def current() -> Library:
     """The view library `show`/`view` draw with (see the module docstring for the order)."""
-    global _current
+    global _current, _defaulted
     if _current is None:
         if sys.platform == "emscripten":
             raise ViewError("in the notebook, draw with show(obj)")
         chosen = os.environ.get("CADACLYSM_VIEW")
         _current = _load(_resolve(chosen) if chosen else _default())
+        _defaulted = not chosen
     return _current
+
+
+_defaulted = False  # `_current` is the default library, not one `use()` or CADACLYSM_VIEW chose
+
+
+def _fall_back(error: ViewError) -> Optional[Library]:
+    """The terminal library, made the one in use, when the default GPU library could not open a
+    window of its own (`error`, the create's): a window `show`/`view`/`View()` asked for. None --
+    the caller raises `error` -- where the library was chosen (`use`, CADACLYSM_VIEW), is not the
+    GPU one, or no terminal library is here. Said once on stderr: the picture moved to the terminal."""
+    global _current, _defaulted
+    if not _defaulted or _current is None or _current.kind != "gpu":
+        return None
+    try:
+        terminal = _load(_resolve("terminal"))
+    except ViewError:
+        return None
+    print(f"cadaclysm.view: no window here ({error}); drawing in the terminal "
+          "-- cadaclysm.view.use(\"gpu\") makes this an error instead", file=sys.stderr)
+    _current, _defaulted = terminal, False
+    return terminal
+
+
+_said_terminal = False
+
+
+def _say_terminal(refused: str) -> None:
+    """Once on stderr: the GPU library opened no window (`refused`, why) and prints to the terminal."""
+    global _said_terminal
+    if not _said_terminal:
+        print(f"cadaclysm.view: no window here ({refused}); the GPU's picture goes to the terminal "
+              "-- CADACLYSM_VIEW_TERMINAL=0 makes this an error instead", file=sys.stderr)
+        _said_terminal = True
 
 
 def _reset() -> None:
@@ -854,9 +1040,10 @@ def _reset() -> None:
     (`_hook`, `_windows`, `_shared`, `_atexit_registered`, `_repl_function`): tests
     must pass whatever order they run in, so nothing of this module's own leaks between
     them (P12)."""
-    global _current, _hook, _repl_function, _atexit_registered, _shared
+    global _current, _defaulted, _hook, _repl_function, _atexit_registered, _shared, _said_terminal
+    _said_terminal = False
     _remove_hook()   # a REPL/IPython/Jupyter hook a test installed must not outlive it
-    _current = None
+    _current, _defaulted = None, False
     _hook = None
     _repl_function = None
     _atexit_registered = False
@@ -951,6 +1138,27 @@ def load_font(font: Union[bytes, str, "os.PathLike[str]"]) -> int:
     if not font_id:
         raise ValueError(_text(lib.cadaclysm_view_last_error()) or "load_font: refused")
     return int(font_id)
+
+
+def _ramp(ramp: str, name: str) -> int:
+    """A ramp's `CADACLYSM_VIEW_RAMP_*` code by name (`RAMPS`)."""
+    key = ramp.replace("_", "-") if isinstance(ramp, str) else ramp
+    if key not in RAMPS:
+        raise ValueError(f"{name}: ramp {ramp!r}: one of {', '.join(k for k in RAMPS if k != 'gray')}")
+    return RAMPS[key]
+
+
+def ramp_colour(value: float, low: float, high: float, ramp: str = "rainbow") -> Tuple[float, float, float]:
+    """The colour (three floats in 0..1) `value` takes on `ramp` ("rainbow", "viridis", "grey",
+    "cool-warm") from `low`, the ramp's start, to `high`, its end -- what `View.show_fe_mesh`
+    paints a node of that value (view ABI 1.45). Past the range clamped, NaN grey, `low ==
+    high` the ramp's middle. ValueError for an unknown ramp or a range not finite or reversed."""
+    code = _ramp(ramp, "ramp_colour")
+    lib = current()._library
+    out = (c_float * 3)()
+    if not lib.cadaclysm_view_ramp_colour(code, float(low), float(high), float(value), out):
+        raise ValueError(_text(lib.cadaclysm_view_last_error()) or "ramp_colour: refused")
+    return (out[0], out[1], out[2])
 
 
 def _rgb3(rgb: Optional[Colour], lib: Any = None):
@@ -1068,6 +1276,12 @@ def _anchor(anchor: str) -> int:
     return _ALIGN[key]
 
 
+def _fe_kind(kind: str) -> str:
+    if kind not in FE_KINDS:
+        raise ValueError(f"show_fe_mesh: element kind {kind!r}: one of {', '.join(FE_KINDS)}")
+    return kind
+
+
 def _anchor_name(code: int) -> str:
     return next(name for name, c in _ALIGN.items() if c == code)
 
@@ -1117,23 +1331,30 @@ def _camera(cam: _Camera, pick: _Pick, y_up: bool) -> dict:
             "pick": _pick_dict(pick) if pick.item or pick.viewport_label >= 0 else None}
 
 
-_shared = None   # the one window `obj.show()` draws into, on the wgpu library
+_shared = None   # the one window `obj.show()` draws into, on the GPU library
 
 
 @contextlib.contextmanager
 def _hint(hint):
     """`hint=` ("sixel", "kitty", "blocks") as CADACLYSM_TERMINAL_GRAPHICS around a create only."""
-    old = os.environ.get("CADACLYSM_TERMINAL_GRAPHICS")
-    if hint:
-        os.environ["CADACLYSM_TERMINAL_GRAPHICS"] = hint
+    with _environ("CADACLYSM_TERMINAL_GRAPHICS", hint):
+        yield
+
+
+@contextlib.contextmanager
+def _environ(name, value):
+    """`name` set to `value` (None or "": left as it is) for the library's reads in the block."""
+    old = os.environ.get(name)
+    if value:
+        os.environ[name] = value
     try:
         yield
     finally:
-        if hint:
+        if value:
             if old is None:
-                os.environ.pop("CADACLYSM_TERMINAL_GRAPHICS", None)
+                os.environ.pop(name, None)
             else:
-                os.environ["CADACLYSM_TERMINAL_GRAPHICS"] = old
+                os.environ[name] = old
 
 
 def _shared_view(opts, title):
@@ -1142,7 +1363,11 @@ def _shared_view(opts, title):
         _shared.close()
         _shared = None
     if _shared is None:
-        _shared = View(title=title, width=opts["width"], height=opts["height"], up="y" if opts["up"] else "z")
+        with _hint(opts["hint"]):
+            view = View(title=title, width=opts["width"], height=opts["height"], up="y" if opts["up"] else "z")
+        if view._terminal:
+            return view  # it prints to the terminal (no window here): not kept as the shared window
+        _shared = view
     return _shared
 
 
@@ -1190,7 +1415,7 @@ def present(mode: str, obj: Any, *, name: str, default_view: Union[str, Tuple[fl
             keywords: Dict[str, Any], owner: str, tolerance: float = 0.05,
             transforms: Optional[Iterable[Sequence[float]]] = None,
             machining: Optional[Dict[str, Any]] = None) -> Optional[Dict[str, Any]]:
-    """`obj.show()` / `obj.view()`, by handle on every library. The wgpu library: `show`
+    """`obj.show()` / `obj.view()`, by handle on every library. The GPU library: `show`
     replaces what the shared window shows and returns. The terminal (or a library of your
     own): `show` prints one still from a fresh view. `view` everywhere: a fresh view, run until
     closed; the camera and last pick come back and `announce` prints them. `transforms`, for a
@@ -1199,16 +1424,19 @@ def present(mode: str, obj: Any, *, name: str, default_view: Union[str, Tuple[fl
     real time, not looping, its stock coloured by deviation from the part where one is given --
     `show` returns at once, `view` until the window closes."""
     library = current()
-    if machining is not None and library.kind == "terminal":
-        raise ViewError(f"{owner}.{mode} needs the GPU view library: import cadaclysm.view.wgpu "
-                        "(or cadaclysm_view.use(\"wgpu\")) -- the terminal library draws on the CPU and "
-                        "cannot cut a stock")
+    _refuse_machining(library, machining, owner, mode)
     _on_a_terminal(library)
     opts = options(default_view, **keywords)
-    shared = library.kind == "wgpu" and mode == "show"
+    shared = library.kind == "gpu" and mode == "show"
     if shared:
         view = _shared_view(opts, name)
-        view._clear()
+        if view._terminal:
+            # No window here: this view prints to the terminal (the GPU library's own, or the
+            # terminal library's after a fall back), and `show` prints a still and closes it.
+            shared = False
+            _refuse_machining(view._library, machining, owner, mode, view)
+        else:
+            view._clear()
     else:
         for stream in (sys.stdout, sys.stderr):
             try:
@@ -1217,6 +1445,7 @@ def present(mode: str, obj: Any, *, name: str, default_view: Union[str, Tuple[fl
                 pass
         with _hint(opts["hint"]):
             view = View(title=name, width=opts["width"], height=opts["height"], up="y" if opts["up"] else "z")
+        _refuse_machining(view._library, machining, owner, mode, view)
     try:
         kind = type(obj).__name__
         if machining is not None:
@@ -1252,6 +1481,17 @@ def present(mode: str, obj: Any, *, name: str, default_view: Union[str, Tuple[fl
     return last
 
 
+def _refuse_machining(library, machining, owner, mode, view=None) -> None:
+    """A job played (`machining`) needs the GPU library: refused on the terminal, `view` (one the
+    fall back made) closed first."""
+    if machining is None or library.kind != "terminal":
+        return
+    if view is not None:
+        view.close()
+    raise ViewError(f"{owner}.{mode} needs the GPU view library, which opened no window here: "
+                    "the terminal library draws on the CPU and cannot cut a stock")
+
+
 def announce(owner: str, last: Optional[Dict[str, Any]]) -> None:
     """After `view()`: the call that shows where the user left the camera."""
     if last:
@@ -1261,7 +1501,7 @@ def announce(owner: str, last: Optional[Dict[str, Any]]) -> None:
 # ---- views ----------------------------------------------------------------------
 
 
-_windows = []      # windows of the views' own on the wgpu library, open, in the order made
+_windows = []      # windows of the views' own on the GPU library, open, in the order made
 _hook = None       # what keeps them live: "repl", "ipython", "jupyter", "script" or None
 _repl_function = None
 _HOOK_TYPE = ctypes.CFUNCTYPE(ctypes.c_int)   # PyOS_InputHook runs without the GIL; CFUNCTYPE takes it
@@ -1746,6 +1986,13 @@ class Item:
         a "dashed" item's hidden stretch keeps the view-wide occluded style."""
         self.view._ok("cadaclysm_view_set_line_style", self.id, float(dash), float(gap))
 
+    def set_line_width(self, width: float = 0) -> None:
+        """A lines or curves item's lines `width` points wide (1.42), scaled like a point's
+        size; 0 (the default) is 1, at most 64. Wider than a point, a lines item's segments
+        are round-capped, and a pick reaches the whole width. A negative, NaN or infinite
+        width, one past 64, or an item of another kind is refused in the library's words."""
+        self.view._ok("cadaclysm_view_set_line_width", self.id, float(width))
+
     def set_point_style(self, shape: str = "disc", hollow: bool = False) -> None:
         """A points item's marker: "disc" (the default), "ring", "square" or "diamond", filled
         or `hollow`."""
@@ -1910,6 +2157,41 @@ class Item:
         self.view._ok("cadaclysm_view_set_pmi_highlight", self.id, pmi, None if packed is None else packed[1])
 
 
+class FeMesh(Item):
+    """A finite-element mesh shown (`View.show_fe_mesh`, view ABI 1.45): a mesh item, with
+    `range` the (low, high) its values were coloured over -- the given one, or the values' own
+    -- for `View.show_colour_scale` to match."""
+
+    __slots__ = ("range",)
+
+    def __init__(self, view: View, item_id: int, value_range: Tuple[float, float]):
+        super().__init__(view, item_id)
+        self.range = value_range
+
+    def __repr__(self) -> str:
+        return f"<FeMesh {self.id} {self.range[0]:g}..{self.range[1]:g}>"
+
+    def pick(self, point: Sequence[float]) -> "FePick":
+        """Where world `point` -- a `Pick.point` -- falls on this mesh (view ABI 1.45, OCCT's
+        MeshVS node and element selection): the element whose drawn faces lie nearest it, that
+        element's node nearest it (both numbered as given to `show_fe_mesh`), the node where it
+        is drawn (deformed and placed as the item is), and the distance to the faces. ViewError
+        for a point not finite, or a library that shows no finite-element meshes."""
+        out = _FePick()
+        out.size = ctypes.sizeof(_FePick)
+        p = _f32(point, 3)
+        self.view._ok("cadaclysm_view_fe_pick", self.id, p, ctypes.byref(out))
+        return FePick(out.element, out.node, (out.node_point[0], out.node_point[1], out.node_point[2]), out.distance)
+
+
+class FePick(NamedTuple):
+    """Where a point falls on a finite-element mesh (`FeMesh.pick`)."""
+    element: int
+    node: int
+    node_point: Tuple[float, float, float]
+    distance: float
+
+
 class Overlay(Item):
     """An overlay shown (view ABI 1.24): a shape, text or an image hung from an anchor of the
     window, drawn over everything, untouched by the camera. `remove`, `View.set_item_layer`,
@@ -2026,7 +2308,7 @@ def kms_probe(connector: int = 0, fd: Optional[int] = None, width: int = 0, heig
     onto its display, found without taking it: the dict `View.kms_info()` gives, or `ViewError` with
     the reason the view would be refused (another master such as a compositor, no connected output,
     no Vulkan device). The defaults are the display a window of the view's own takes at a console.
-    Linux and the wgpu library only; slow, as it enumerates the Vulkan devices."""
+    Linux and the GPU library only; slow, as it enumerates the Vulkan devices."""
     lib = current()._library
     w = _window_struct(connector, fd, "kms", width, height)
     i = _KmsInfo()
@@ -2038,31 +2320,65 @@ def kms_probe(connector: int = 0, fd: Optional[int] = None, width: int = 0, heig
 
 class View:
     """A view of `cadaclysm_view.h`: a window of its own (no `window`; at a Linux console
-    with no window system, the wgpu library's is the whole display, driven by its keyboard and
-    mouse -- `use("wgpu")`, as the default terminal library draws in the terminal), a host's
+    with no window system, the GPU library's is the whole display, driven by its keyboard and
+    mouse -- `use("gpu")`; where the default GPU library opens no window, the terminal library draws it), a host's
     window (`window=` its handle), a Linux display with no window system (`kind="kms"`: `window=` the
     connector id, `display=` a DRM fd, `width`/`height` a mode -- each optional; feed it input
     with `input()`), or `View.offscreen(width, height)`. Belongs to the thread that made it."""
 
     def __init__(self, window: Optional[int] = None, display: Optional[int] = None, *, kind: Optional[str] = None,
                  title: Optional[str] = None, width: int = 0, height: int = 0, surfaces: str = "exact",
-                 up: str = "z", _offscreen: bool = False):
+                 up: str = "z", _offscreen: bool = False, _native: Any = None):
         if surfaces not in _SURFACES:
             raise ValueError(f"surfaces {surfaces!r}: 'exact' or 'triangles'")
         if up not in ("y", "z"):
             raise ValueError(f"up {up!r}: 'y' or 'z'")
         self._v = None
         library = current()
+        if not _offscreen and window is None and kind != "kms" and library.kind == "terminal":
+            _on_a_terminal(library)
         self._library, self._lib = library, library._library
         self._thread = threading.get_ident()
         self._items, self._closed, self._up, self._drawn = {}, False, 1 if up == "y" else 0, False
-        self._own = window is None and not _offscreen and kind != "kms"
+        self._own = window is None and not _offscreen and kind != "kms" and _native is None
+        # Whether it prints to the terminal rather than to a window: the terminal library's own
+        # view, or the GPU library's where no window opens. Not a window: no exit wait, no hook.
+        self._terminal = self._own and library.kind == "terminal"
+        self._device = _native  # kept alive as long as the view: the device it draws on
+        self._adopted: List[Any] = []  # the textures it drew into, kept alive while it may hold them
+        self._texture: Any = None      # texture()'s own, a compushady Texture2D
         o = _Options()
         o.size, o.surfaces, o.y_up = ctypes.sizeof(_Options), _SURFACES[surfaces], self._up
         o.title = (title or "Cadaclysm").encode("utf-8", "replace")
         o.width, o.height, o.offscreen = int(width), int(height), 1 if _offscreen else 0
-        w = None if window is None and kind != "kms" else _window_struct(window, display, kind, width, height)
-        v = self._lib.cadaclysm_view_create(None if w is None else ctypes.byref(w), ctypes.byref(o))
+        if _native is not None:
+            d = _NativeDevice.from_buffer_copy(_native_bytes(_native, "View.on_native: device", ctypes.sizeof(_NativeDevice)))
+            self._device_struct = d
+            v = self._lib.cadaclysm_view_create_on_native(ctypes.byref(d), int(width), int(height), ctypes.byref(o))
+        else:
+            w = None if window is None and kind != "kms" else _window_struct(window, display, kind, width, height)
+            if self._own and library.kind == "gpu" and os.environ.get("CADACLYSM_VIEW_TERMINAL", "").strip() != "0":
+                # A window first, the terminal refused: so the wrapper knows which it made.
+                with _environ("CADACLYSM_VIEW_TERMINAL", "0"):
+                    v = self._lib.cadaclysm_view_create(None, ctypes.byref(o))
+                if not v:
+                    # No window here: the GPU library prints its picture to the terminal where
+                    # standard input and output are one (a library before that refuses again).
+                    refused = _text(self._lib.cadaclysm_view_last_error())
+                    v = self._lib.cadaclysm_view_create(None, ctypes.byref(o))
+                    if v:
+                        self._terminal = True
+                        _say_terminal(refused)
+            else:
+                v = self._lib.cadaclysm_view_create(None if w is None else ctypes.byref(w), ctypes.byref(o))
+        if not v and self._own and library.kind == "gpu":
+            # The default GPU library made no view of its own here: the terminal library draws it.
+            terminal = _fall_back(ViewError(_text(self._lib.cadaclysm_view_last_error())))
+            if terminal is not None:
+                _on_a_terminal(terminal)
+                library, self._library, self._lib = terminal, terminal, terminal._library
+                v = self._lib.cadaclysm_view_create(None, ctypes.byref(o))
+                self._terminal = True
         if not v:
             message = _text(self._lib.cadaclysm_view_last_error())
             if "no display" in message:
@@ -2070,13 +2386,99 @@ class View:
             raise ViewError(message)
         self._v = v
         _views.add(self)
-        if self._own and library.kind == "wgpu":
+        if self._own and not self._terminal:
             _opened(self)
 
     @classmethod
     def offscreen(cls, width: int, height: int, *, surfaces: str = "exact", up: str = "z") -> View:
         """A view with no window and no display, read with `image()`/`save()`."""
         return cls(width=width, height=height, surfaces=surfaces, up=up, _offscreen=True)
+
+    @classmethod
+    def on_native(cls, device: Any, width: int, height: int, *, surfaces: str = "exact", up: str = "z") -> View:
+        """A view on a host's own GPU device (`cadaclysm_view_create_on_native`), drawing into the
+        host's textures with `draw_into` -- no copy, no texture of its own. `device`: a compushady
+        Device (`compushady.get_current_device()`) or the 104 bytes of its `export_native()`; it
+        is kept referenced, and the view shares its queues, so what the host submits after a
+        `draw_into` runs after it. `width` x `height` is the view's own size: its picks, its
+        `image()`, and the aspect its camera frames for. Needs the GPU library built with
+        compushady (the default on Windows, macOS and Linux)."""
+        return cls(width=width, height=height, surfaces=surfaces, up=up, _native=device)
+
+    def draw_into(self, texture: Any, rect: Optional[Sequence[int]] = None, *, depth: Any = None,
+                  state: str = "common", layer: int = 0, background: Optional[Colour] = None,
+                  camera: Optional[Dict[str, Sequence[float]]] = None, width: Optional[int] = None,
+                  height: Optional[int] = None, format: Optional[int] = None) -> None:
+        """Draw the view into `rect` (x, y, width, height from the top left; the whole texture
+        by default) of the host's `texture`, on the device `on_native` was given, with no copy
+        (`cadaclysm_view_draw_into_native`). `texture`: a compushady Texture2D -- RGBA8 or BGRA8
+        (plain or sRGB), RGBA16F or RGB10A2, one sample -- or the 40 bytes of a resource's
+        `export_native()` with `width`, `height` and `format` given. `state`: where the texture
+        is and stays, "common" (a compushady texture exported to Python rests there) or
+        "render_target". `depth`: none, or a D32_FLOAT texture of the same size that gets the
+        picture's depth, reversed (1 near, 0 where nothing is drawn). The camera is the view's
+        own (`orbit`, `zoom`, `frame` and `input` move it), the view resized to the rect so it
+        frames for the rect's aspect; `camera=` a dict of "view" and "projection" (16 floats,
+        column-major; depth 0 near, 1 far) and "eye" draws through that one instead.
+        `background`: the clear colour; the view's own by default. The view clears the whole
+        layer, not only the rect, so a host drawing its own things into the same texture draws
+        them after this call. Synchronous: submitted on the device's queue before it returns,
+        and what the host submits after it runs after it."""
+        t = _native_texture(texture, "View.draw_into: texture", state, width, height, format)
+        if t.format not in _NATIVE_FORMATS:
+            raise ViewError(f"View.draw_into: texture format {t.format}: RGBA8 or BGRA8 (plain or sRGB), RGBA16F or RGB10A2")
+        x, y, w, h = (0, 0, t.width, t.height) if rect is None else (int(c) for c in rect)
+        shot = _TargetShot()
+        shot.size, shot.layer, shot.colour = ctypes.sizeof(_TargetShot), int(layer), t
+        if depth is not None:
+            shot.depth = _native_texture(depth, "View.draw_into: depth", "depth_write", t.width, t.height, _D32_FLOAT)
+        shot.rect[:] = [x, y, w, h]
+        if camera is None:
+            if self.size != (w, h):
+                self.resize(w, h)
+            c = _ViewportCamera()
+            c.size = ctypes.sizeof(_ViewportCamera)
+            if not self._call("cadaclysm_view_viewport_camera", 0, ctypes.byref(c)):
+                raise self._error()
+            shot.view[:], shot.projection[:], shot.eye[:] = c.view[:], c.projection[:], c.eye[:]
+        else:
+            shot.view[:] = [float(f) for f in camera["view"]]
+            shot.projection[:] = [float(f) for f in camera["projection"]]
+            shot.eye[:] = [float(f) for f in camera["eye"]]
+        if background is not None:
+            shot.has_background = 1
+            shot.background[:] = _colour(background, self._lib)[:3]
+        self._ok("cadaclysm_view_draw_into_native", ctypes.byref(shot), 1)
+        # The view keeps what it adopted, unreferenced: keep the objects alive as long as it may.
+        for kept in (texture, depth):
+            if kept is not None and not isinstance(kept, (bytes, bytearray)) and not any(k is kept for k in self._adopted):
+                self._adopted.append(kept)
+        del self._adopted[:-_ADOPTED_KEPT]
+
+    def texture(self, format: Optional[int] = None, *, draw: bool = True) -> Any:
+        """The view's picture as a compushady Texture2D on the device `on_native` was given --
+        the view's own, view-sized, drawn into with no copy (`draw_into`), for the host to
+        sample, copy or present. `draw=False` hands it back as last drawn. A new texture after
+        `resize` (the old one stays valid, as it was last drawn); the same one otherwise.
+        `format`: a compushady.formats number, R8G8B8A8_UNORM by default (any `draw_into`
+        takes). Rests in compushady's COMMON state, as every compushady texture between
+        submissions. Drawn as `draw_into` draws: no ground grid, which `image()` has. Needs
+        `on_native` given the compushady Device, not its bytes."""
+        device = self._device
+        if device is None or not hasattr(device, "export_native") or not hasattr(device, "name"):
+            raise ViewError("View.texture: a view made by View.on_native(compushady Device, ...)")
+        import compushady
+        from compushady.formats import R8G8B8A8_UNORM
+        fmt = R8G8B8A8_UNORM if format is None else int(format)
+        w, h = self.size
+        t = self._texture
+        if t is None or (t.width, t.height, t.format) != (w, h, fmt):
+            t = compushady.Texture2D(w, h, fmt, device=device)
+            self._texture = t
+            draw = True
+        if draw:
+            self.draw_into(t)
+        return t
 
     def __repr__(self) -> str:
         return f"<View {self._library.name}{' closed' if self._v is None else ''}>"
@@ -2350,7 +2752,7 @@ class View:
 
     def show_mesh(self, positions: Any, indices: Any, normals: Any = None, edges: Any = None,
                   rgb: Optional[Colour] = None, material: Optional[str] = None,
-                  opacity: Optional[float] = None) -> Item:
+                  opacity: Optional[float] = None, colours: Any = None) -> Item:
         """`positions`/`indices`/`normals`/`edges` are read into the C struct via `.ctypes.data_as`
         pointers; the backing numpy arrays (`p`, `i`, `n`, `e`) are kept alive by staying local
         variables in scope for the whole call (no separate `keep` list is needed).
@@ -2363,7 +2765,11 @@ class View:
 
         `material` (1.40: "default", "plastic", "metal", "matte", "paint", "brushed" or "glass")
         and `opacity` (0..1): where either is given the mesh is shaded so (`Item.set_look`) as it
-        is shown -- refused, the mesh is taken away again and the refusal raised."""
+        is shown -- refused, the mesh is taken away again and the refusal raised.
+
+        `colours` (1.44): None, or one RGB (three numbers, 0..1) a vertex, painted over `rgb`,
+        which stays the item's colour for a pick or a hover; checked against `positions` like
+        `normals`. A component not finite is refused in the library's words."""
         import numpy as np
         if material is not None:
             _material(material, "show_mesh")
@@ -2376,6 +2782,10 @@ class View:
             n, m.normals = _floats(normals)
             if n.size != p.size:
                 raise ValueError(f"a mesh has {p.size // 3} positions but {n.size // 3} normals")
+        if colours is not None:
+            c, m.colours = _floats(colours)
+            if c.size != p.size:
+                raise ValueError(f"a mesh has {p.size // 3} positions but {c.size / 3:g} colours")
         if edges is not None:
             e, m.edges = _floats(edges)
             if e.size % 6:
@@ -2392,6 +2802,176 @@ class View:
                 item.remove()
                 raise
         return item
+
+    def show_fe_mesh(self, nodes: Any, elements: Any, kind: str = "tri3", *, kinds: Optional[Sequence[str]] = None,
+                     values: Any = None, element_values: Any = None, ramp: str = "rainbow",
+                     range: Optional[Sequence[float]] = None, edges: bool = False, displacements: Any = None,
+                     deform_scale: Optional[float] = None, bands: int = 0) -> FeMesh:
+        """A finite-element mesh (view ABI 1.45, OCCT's MeshVS): `nodes` an (n, 3) array, `elements`
+        its elements' node numbers ((m, k) or flat) of `kind` ("tri3", "quad4", "tet4", "hex8",
+        "wedge6", "pyramid5", numbered as VTK's linear cells; or the quadratic "tri6", "quad8",
+        "tet10", "hex20", "wedge15", "pyramid13", numbered as VTK's quadratic cells and drawn
+        curved through their edge nodes) -- or `kinds`, one a element, for a
+        mesh of mixed kinds with `elements` flat. Its outer faces are drawn (a volume element's
+        where no other element shares them), each corner in the colour its node's value (`values`,
+        one a node, smooth between nodes) or its element's (`element_values`, one an element, each
+        element flat) takes on `ramp` over `range` (low, high; None: the values' own); NaN grey,
+        neither array the default colour. `edges`: each outer face's own edges drawn. A `FeMesh`
+        item whose `range` is the one used. `displacements` (an (n, 3) array, one row a node): the
+        mesh drawn deformed (OCCT's MeshVS_DeformedDataSource), each node moved by its row times
+        `deform_scale` (None: the largest displacement a tenth of the nodes' extent); show the
+        mesh again without them for the undeformed shape. `bands` (up to 256): banded contours,
+        the range cut into that many even bands, each face split where a band ends and each piece
+        flat in its band's middle colour. ViewError where the library draws no
+        vertex colours (the render view library) or refuses the mesh."""
+        import numpy as np
+        if values is not None and element_values is not None:
+            raise ValueError("show_fe_mesh: give values a node or element_values, not both")
+        p, pp = _floats(nodes)
+        if p.size == 0 or p.size % 3:
+            raise ValueError(f"show_fe_mesh: nodes is three numbers a node, not {p.size}")
+        e = np.ascontiguousarray(elements, dtype=np.uint32).reshape(-1)
+        m = _FeMesh()
+        m.size, m.node_count, m.nodes = ctypes.sizeof(_FeMesh), p.size // 3, pp
+        m.elements = e.ctypes.data_as(POINTER(c_uint32))
+        if kinds is not None:
+            k = np.ascontiguousarray([FE_KINDS[_fe_kind(x)] for x in kinds], dtype=np.uint32)
+            m.element_kinds, m.element_count = k.ctypes.data_as(POINTER(c_uint32)), k.size
+        else:
+            code = FE_KINDS[_fe_kind(kind)]
+            per = (3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13)[code]
+            if e.size == 0 or e.size % per:
+                raise ValueError(f"show_fe_mesh: {e.size} node numbers are no whole {kind} elements of {per}")
+            m.element_kind, m.element_count = code, e.size // per
+        if values is not None:
+            v, m.values = _floats(values)
+            if v.size != m.node_count:
+                raise ValueError(f"show_fe_mesh: {v.size} values for {m.node_count} nodes")
+        if element_values is not None:
+            ev, m.element_values = _floats(element_values)
+            if ev.size != m.element_count:
+                raise ValueError(f"show_fe_mesh: {ev.size} element values for {m.element_count} elements")
+        m.ramp = _ramp(ramp, "show_fe_mesh")
+        m.edges = 1 if edges else 0
+        if displacements is not None:
+            dv, m.displacements = _floats(displacements)
+            if dv.size != p.size:
+                raise ValueError(f"show_fe_mesh: {dv.size} displacement numbers for {m.node_count} nodes: three a node")
+        if deform_scale is not None:
+            if not float(deform_scale) > 0 or float(deform_scale) == float("inf"):
+                raise ValueError(f"show_fe_mesh: deform_scale {deform_scale}: finite and positive, or None for the automatic one")
+            m.deform_scale = float(deform_scale)
+        if not 0 <= int(bands) <= 256:
+            raise ValueError(f"show_fe_mesh: {bands} bands: 0 (smooth) to 256")
+        m.bands = int(bands)
+        if range is not None:
+            low, high = (float(x) for x in range)
+            if not low < high:
+                raise ValueError(f"show_fe_mesh: range {low:g}..{high:g}: the smaller first, not equal")
+            m.range[:] = (low, high)
+        out = (c_float * 2)()
+        item_id = self._ok("cadaclysm_view_show_fe_mesh", ctypes.byref(m), out)
+        item = FeMesh(self, item_id, (out[0], out[1]))
+        self._items[item_id] = item
+        return item
+
+    def show_fe_vectors(self, points: Any, vectors: Any, *, ramp: str = "rainbow", colour: Optional[Colour] = None,
+                        scale: Optional[float] = None, range: Optional[Sequence[float]] = None) -> FeMesh:
+        """Vectors as arrows (view ABI 1.45, OCCT's MeshVS_VectorPrsBuilder): from each of
+        `points` (an (n, 3) array: nodes, element centres) along its row of `vectors` ((n, 3)),
+        `|v| * scale` model units long (`scale` None: the longest arrow a tenth of the points'
+        bounding box diagonal), a solid shaft and cone head, each arrow in the colour its magnitude
+        takes on `ramp` over `range` (low, high; None: the magnitudes' own) -- or every arrow in
+        `colour`. A zero or NaN vector draws nothing. A `FeMesh` item whose `range` is the
+        magnitudes' range used, for `show_colour_scale`. ViewError where the library draws no
+        vertex colours (the render view library) or refuses them (no vector has a length)."""
+        p, pp = _floats(points)
+        if p.size == 0 or p.size % 3:
+            raise ValueError(f"show_fe_vectors: points is three numbers a point, not {p.size}")
+        d, dp = _floats(vectors)
+        if d.size != p.size:
+            raise ValueError(f"show_fe_vectors: {d.size // 3 if d.size % 3 == 0 else d.size} vectors for {p.size // 3} points")
+        m = _FeVectors()
+        m.size, m.point_count, m.points, m.vectors = ctypes.sizeof(_FeVectors), p.size // 3, pp, dp
+        m.ramp = _ramp(ramp, "show_fe_vectors")
+        if colour is not None:
+            m.has_rgb = 1
+            m.rgb[:] = _colour(colour, self._lib)[:3]
+        if scale is not None:
+            if not float(scale) > 0:
+                raise ValueError(f"show_fe_vectors: scale {scale}: positive, or None for the automatic one")
+            m.scale = float(scale)
+        if range is not None:
+            low, high = (float(x) for x in range)
+            if not low < high:
+                raise ValueError(f"show_fe_vectors: range {low:g}..{high:g}: the smaller first, not equal")
+            m.range[:] = (low, high)
+        out = (c_float * 2)()
+        item_id = self._ok("cadaclysm_view_show_fe_vectors", ctypes.byref(m), out)
+        item = FeMesh(self, item_id, (out[0], out[1]))
+        self._items[item_id] = item
+        return item
+
+    def show_colour_scale(self, range: Sequence[float], anchor: str = "top-right", x: float = 0.0, y: float = 0.0, *,
+                          ramp: str = "rainbow", title: Optional[str] = None, labels: Optional[int] = None,
+                          bar: Sequence[float] = (18.0, 200.0), text_size: float = 12.0, order: int = 0,
+                          bands: int = 0) -> Overlay:
+        """A colour scale over the window (view ABI 1.45, OCCT's AIS_ColorScale): `ramp`'s bar,
+        `range[0]` at its bottom and `range[1]` at its top (a `FeMesh`'s `range`), `labels`
+        values beside it (2 to 64), `title` over it, white on a dark box hung `x`, `y` pixels
+        inward from `anchor`; `bar` its width and height and `text_size` the text's height, in
+        pixels. `bands`: the bar in that many even steps (up to 256), as a banded `show_fe_mesh`'s;
+        `labels` None: 5, or a value at each step's end with `bands`. An `Overlay`: moved and
+        removed as one. ViewError where the library draws no overlay images (the terminal and
+        render view libraries)."""
+        code = _anchor(anchor)
+        s = _ColourScale()
+        s.size, s.ramp, s.anchor = ctypes.sizeof(_ColourScale), _ramp(ramp, "show_colour_scale"), code
+        s.range[:] = _f32(range, 2)
+        s.labels, s.order, s.bands = 0 if labels is None else int(labels), int(order), int(bands)
+        s.offset[:] = (float(x), float(y))
+        s.bar[:] = _f32(bar, 2)
+        s.text_height = float(text_size)
+        encoded = None if title is None else _text_bytes(title)
+        s.title = encoded
+        return self._overlay(self._ok("cadaclysm_view_show_colour_scale", ctypes.byref(s)), code)
+
+    def _orientation(self, call: str, anchor: str, x: float, y: float, side: Optional[float], order: int) -> Overlay:
+        code = _anchor(anchor)
+        s = _Orientation()
+        s.size, s.anchor, s.order = ctypes.sizeof(_Orientation), code, int(order)
+        s.offset[:] = (float(x), float(y))
+        s.side = 0.0 if side is None else float(side)
+        return self._overlay(self._ok(call, ctypes.byref(s)), code)
+
+    def show_view_cube(self, anchor: str = "top-right", x: float = 0.0, y: float = 0.0, *,
+                       side: Optional[float] = None, order: int = 0) -> Overlay:
+        """A view cube over the window (view ABI 1.45, OCCT's AIS_ViewCube): a cube in the world's
+        axes, each face named, turning with the camera, `side` pixels square (None: 96) hung `x`,
+        `y` pixels inward from `anchor`. A `View.pick` over one of its faces answers the cube's id
+        with `overlay` True and `face` the face's number (`CUBE_FACES`; pass it to
+        `aim_cube_face`); beside its faces a pick goes through. An `Overlay`: moved and removed
+        as one. ViewError where the library draws no overlay images (the terminal and render
+        view libraries)."""
+        return self._orientation("cadaclysm_view_show_view_cube", anchor, x, y, side, order)
+
+    def show_trihedron(self, anchor: str = "bottom-left", x: float = 0.0, y: float = 0.0, *,
+                       side: Optional[float] = None, order: int = 0) -> Overlay:
+        """The world's axes over the window (view ABI 1.45, OCCT's AIS_Trihedron as a corner
+        widget): X red, Y green, Z blue, turning with the camera, `side` pixels square (None:
+        80) hung `x`, `y` pixels inward from `anchor`. A pick goes through it. An `Overlay`.
+        ViewError where the library draws no overlay images."""
+        return self._orientation("cadaclysm_view_show_trihedron", anchor, x, y, side, order)
+
+    def aim_cube_face(self, face: Union[int, str]) -> None:
+        """Viewport 0's camera turned to look square into view cube face `face` -- a name of
+        `CUBE_FACES` or the number a pick over the cube answered (view ABI 1.45). ValueError for
+        an unknown name; ViewError for a camera that cannot be aimed or a number past the six."""
+        if isinstance(face, str):
+            if face not in CUBE_FACES:
+                raise ValueError(f"aim_cube_face: face {face!r}: one of {', '.join(CUBE_FACES)}")
+            face = CUBE_FACES[face]
+        self._ok("cadaclysm_view_aim_cube_face", int(face))
 
     def show_instances(self, source: Any, placements: Iterable[Sequence[float]],
                        colours: Optional[Iterable[Optional[Colour]]] = None) -> Item:
@@ -2803,6 +3383,18 @@ class View:
         self._ok("cadaclysm_view_looking_at", _u32(viewport, "viewport"), e, t, u)
         return tuple(e), tuple(t), tuple(u)
 
+    def project(self, point: Sequence[float], viewport: int = 0) -> Optional[Tuple[float, float]]:
+        """Where world `point` (3 numbers) is on viewport `viewport` (1.44): `(x, y)` in
+        physical pixels from the viewport's top left, y down -- the pixel `pick(x, y, viewport)`
+        reads at the point -- as the next frame will draw it (a camera moved since counts). Not
+        clipped to the viewport. None for a point behind the eye. ViewError past the last
+        viewport or for a point that is not finite."""
+        out = (c_double * 2)()
+        self._ok("cadaclysm_view_project_in", _u32(viewport, "viewport"), _f64(point, 3), out)
+        if math.isnan(out[0]) or math.isnan(out[1]):
+            return None
+        return out[0], out[1]
+
     def set_double_click_frames(self, on: bool) -> None:
         """Whether a double click frames what it hit (off by default: it is a pick answered
         with `clicks` 2 and the camera stays). Applies where the view takes the pick itself
@@ -3037,9 +3629,17 @@ class View:
                 break
         return [self._items.get(i) or self._item(i) for i in ids]
 
+    def clear(self) -> None:
+        """Takes every item away in one call (1.44), overlays too: a fresh start -- the next item
+        shown is framed as a new view's first. The camera, style, lighting and viewports stay."""
+        self._ok("cadaclysm_view_clear")
+        for item in self._items.values():
+            item._keeps = None
+        self._items.clear()
+
     def set_grid(self, axes: bool = False, step: Optional[float] = None, extent: Optional[float] = None,
                  fit: str = "steady") -> None:
-        """The ground grid's look (1.37): `axes` draws the coloured axis lines, `step` is the
+        """The ground grid's look (1.37): `axes` marks the two lines through the world origin, `step` is the
         line spacing and `extent` its half-size in world units (None: automatic, from the
         scene), and `fit` is how automatic values follow the scene: "steady" (the default),
         "follow" (re-fitted as items come and go) or "hold" (kept as first fitted). A

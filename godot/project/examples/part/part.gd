@@ -1,5 +1,5 @@
 # A CAD part turning on its stand: `godot --path project res://examples/part/part.tscn
-# -- part.step`, or drop a STEP, IGES, IFC, SAT, 3DM or BREP file on the window.
+# -- part.step`, or drop a STEP, IGES, IFC, SAT, X_T, 3DM or BREP file on the window.
 extends Node3D
 
 var model: Node3D

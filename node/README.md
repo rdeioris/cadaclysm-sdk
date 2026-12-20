@@ -356,6 +356,50 @@ thread: `cancel()`, and `realized` / `realizeTotal`, which is how a
 rejects the call with its error, but the lock holds until the worker's own
 reply arrives -- the C call is still reading those handles until then.
 
+## Cancelling
+
+Every kernel call that hears progress takes, in its progress slot, the callback
+or `{ progress, signal, cancel, timeout }` (`mesh`, `mass` and
+`Document.evaluate` take the same options without `progress`). Aborting the
+`AbortSignal` cancels the call: it throws, or rejects, a `DOMException` named
+`AbortError` whose `cause` is `signal.reason`; a signal already aborted throws
+before the call. The inputs are left as they were.
+
+```js
+const controller = new AbortController();
+const part = await plate.joinAsync(pin, 0.05, { signal: controller.signal });
+// elsewhere: controller.abort()
+```
+
+A plain call runs synchronously on the calling thread, so nothing else on that
+thread can abort it while it runs: abort from its own progress callback, give a
+`timeout` (seconds), or trigger a `Cancel` from another thread. The `...Async`
+twins and the kernel in a worker (`startBlacksmith`) are aborted from the main
+thread while they run: the abort triggers a cancel token armed on the worker's
+thread (the worker is never terminated), and the promise rejects once the
+worker's call has returned.
+
+In the web build (the wasm route) the kernel has no clock: the wrapper keeps a
+`timeout`'s deadline itself and checks it at each of the call's progress reports
+(with a callback of its own where you gave none), and before and after the call.
+A timeout there takes effect at the next progress report, not between them; a
+call that reports no progress (`mesh`, `mass`) is checked only before and after.
+
+## Structured diagnostics
+
+`solid.checkDiagnostics(other, operation, tolerance)` is `check` as `Diagnostics`: one
+`Diagnostic` per finding -- `level` (`'info'`, `'warning'` or `'error'`), `code` (the finding's
+kind), `message`, and the `faces`, `edges` and document `nodes` it names. `doc.diagnostics()`
+gives a `Document`'s last evaluation the same way (a failed node a `node_error` naming it), and
+a reader `Scene`'s `diagnosticEntries()` gives `diagnostics()` structured. `Diagnostics` is
+iterable, has `length`, `at(i)` and `json` (the library's own JSON text), and holds no handle.
+
+```js
+for (const d of thin.checkDiagnostics(null, null, 0.05)) {
+  if (d.level === 'error') console.log(d.code, d.faces, d.message);
+}
+```
+
 ## TypeScript
 
 Typings ship beside the modules: `import * as cad from 'cadaclysm'`,

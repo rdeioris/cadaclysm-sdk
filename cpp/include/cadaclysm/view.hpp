@@ -120,6 +120,40 @@ static_assert(sizeof(void*) != 8 || (sizeof(CadaclysmViewDecal) == 152 && offset
                                      offsetof(CadaclysmViewDecal, repeat) == 124 && offsetof(CadaclysmViewDecal, faces) == 136 &&
                                      offsetof(CadaclysmViewDecal, face_count) == 144),
               "CadaclysmViewDecal (1.40) is 152 bytes, centre at 24, mode at 120, faces at 136");
+// The FE mesh and colour scale as 1.45 reads them (64-bit): size, node_count, nodes, elements,
+// element_count, element_kind, element_kinds, values, element_values, ramp, edges, range[2] --
+// 72 bytes, displacements, deform_scale, bands -- 88; size, ramp, range[2], anchor, labels,
+// offset[2], bar[2], text_height, order, title, bands -- 64 bytes.
+static_assert(sizeof(void*) != 8 || (sizeof(CadaclysmViewFeMesh) == 88 && offsetof(CadaclysmViewFeMesh, nodes) == 8 &&
+                                     offsetof(CadaclysmViewFeMesh, element_count) == 24 &&
+                                     offsetof(CadaclysmViewFeMesh, element_kinds) == 32 &&
+                                     offsetof(CadaclysmViewFeMesh, ramp) == 56 && offsetof(CadaclysmViewFeMesh, range) == 64 &&
+                                     offsetof(CadaclysmViewFeMesh, displacements) == 72 &&
+                                     offsetof(CadaclysmViewFeMesh, deform_scale) == 80 &&
+                                     offsetof(CadaclysmViewFeMesh, bands) == 84),
+              "CadaclysmViewFeMesh (1.45) is 88 bytes, nodes at 8, element_count at 24, ramp at 56, range at 64, "
+              "displacements at 72, deform_scale at 80, bands at 84");
+// The FE vectors as 1.45 reads them (64-bit): size, point_count, points, vectors, ramp, has_rgb,
+// rgb[3], scale, range[2] -- 56 bytes.
+static_assert(sizeof(void*) != 8 || (sizeof(CadaclysmViewFeVectors) == 56 && offsetof(CadaclysmViewFeVectors, points) == 8 &&
+                                     offsetof(CadaclysmViewFeVectors, vectors) == 16 &&
+                                     offsetof(CadaclysmViewFeVectors, ramp) == 24 && offsetof(CadaclysmViewFeVectors, rgb) == 32 &&
+                                     offsetof(CadaclysmViewFeVectors, scale) == 44 && offsetof(CadaclysmViewFeVectors, range) == 48),
+              "CadaclysmViewFeVectors (1.45) is 56 bytes, points at 8, ramp at 24, rgb at 32, scale at 44, range at 48");
+// The FE pick as 1.45 writes it: size, element, node, node_point[3], distance -- 28 bytes.
+static_assert(sizeof(CadaclysmViewFePick) == 28 && offsetof(CadaclysmViewFePick, node_point) == 12 &&
+                  offsetof(CadaclysmViewFePick, distance) == 24,
+              "CadaclysmViewFePick (1.45) is 28 bytes, node_point at 12, distance at 24");
+static_assert(sizeof(void*) != 8 || (sizeof(CadaclysmViewColourScale) == 64 &&
+                                     offsetof(CadaclysmViewColourScale, anchor) == 16 &&
+                                     offsetof(CadaclysmViewColourScale, offset) == 24 &&
+                                     offsetof(CadaclysmViewColourScale, order) == 44 &&
+                                     offsetof(CadaclysmViewColourScale, title) == 48 &&
+                                     offsetof(CadaclysmViewColourScale, bands) == 56),
+              "CadaclysmViewColourScale (1.45) is 64 bytes, anchor at 16, offset at 24, order at 44, title at 48, bands at 56");
+static_assert(sizeof(CadaclysmViewOrientation) == 24 && offsetof(CadaclysmViewOrientation, offset) == 8 &&
+                  offsetof(CadaclysmViewOrientation, side) == 16 && offsetof(CadaclysmViewOrientation, order) == 20,
+              "CadaclysmViewOrientation (1.45) is 24 bytes, offset at 8, side at 16, order at 20");
 
 namespace cadaclysm {
 inline namespace CADACLYSM_ABI {
@@ -623,9 +657,84 @@ struct SolidOptions {
 // How View::show_mesh shades a mesh (view ABI 1.40): `material` one of SolidOptions' seven
 // names (empty: as shown, the default) and `opacity` 0..1 (none: opaque). Either given,
 // show_mesh calls Item::set_look right after the show, and a refusal there removes the item.
+// `colours` (1.44): empty, or three floats (RGB, 0..1) a vertex, painted over the mesh's colour,
+// which stays the item's for a pick or a hover; a component not finite is the library's refusal.
 struct MeshOptions {
     std::string material;
     std::optional<float> opacity;
+    std::vector<float> colours;
+};
+
+// How View::show_fe_mesh draws a finite-element mesh (view ABI 1.45), as Python's show_fe_mesh:
+// `kind` every element's ("tri3", "quad4", "tet4", "hex8", "wedge6", "pyramid5", numbered as VTK's
+// linear cells, or the quadratic tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn
+// curved), or `kinds` one an element for a mesh of mixed kinds (non-empty: `kind` unused);
+// `values` one a node (smooth between nodes) or `element_values` one an element (each element in
+// one colour), not both, coloured on `ramp` ("rainbow", "viridis", "grey", "cool-warm") over
+// `range` (low, high; std::nullopt: the values' own); a NaN draws grey, neither array the default
+// colour. `edges`: each outer face's own edges drawn. `displacements` (three numbers a node; empty:
+// none): the mesh drawn deformed (OCCT's MeshVS_DeformedDataSource), each node moved by its
+// displacement times `deform_scale` (model units a unit of displacement; 0: the largest
+// displacement a tenth of the nodes' bounding box diagonal); show the mesh again without them for
+// the undeformed shape. `bands` (0: smooth; up to 256): banded contours, the range cut into that
+// many even bands, each face split where a band ends and each piece flat in its band's middle
+// colour.
+struct FeMeshOptions {
+    std::string kind = "tri3";
+    std::vector<std::string> kinds;
+    std::vector<float> values;
+    std::vector<float> element_values;
+    std::string ramp = "rainbow";
+    std::optional<std::array<float, 2>> range;
+    bool edges = false;
+    std::vector<float> displacements;
+    float deform_scale = 0.0f;
+    std::uint32_t bands = 0;
+};
+
+// How View::show_fe_vectors draws its arrows (view ABI 1.45), as Python's show_fe_vectors: each
+// in the colour its magnitude takes on `ramp` (as FeMeshOptions') over `range` (low, high;
+// std::nullopt: the magnitudes' own), or every arrow in `colour`; `scale` model units an arrow is
+// long a unit of magnitude (std::nullopt: the longest arrow a tenth of the points' bounding box
+// diagonal).
+struct FeVectorsOptions {
+    std::string ramp = "rainbow";
+    std::optional<Colour> colour;
+    std::optional<float> scale;
+    std::optional<std::array<float, 2>> range;
+};
+
+// How View::show_colour_scale draws a colour scale (view ABI 1.45): `ramp` as FeMeshOptions';
+// `title` written over the bar (std::nullopt: none); `labels` values beside it, 2 to 64 (0: 5, or
+// a value at each step's end with `bands`); `bar` its width and height and `text_size` the text's
+// height, in pixels; `order` as OverlayStyle's; `bands` the bar drawn in that many even steps (up
+// to 256), as a banded show_fe_mesh's (0: smooth).
+struct ColourScaleOptions {
+    std::string ramp = "rainbow";
+    std::optional<std::string> title;
+    std::uint32_t labels = 0;
+    std::array<float, 2> bar{18.0f, 200.0f};
+    float text_size = 12.0f;
+    std::int32_t order = 0;
+    std::uint32_t bands = 0;
+};
+
+// A face of the view cube (CADACLYSM_VIEW_CUBE_*, view ABI 1.45): what a Pick over the cube
+// answers in `face`, and what View::aim_cube_face takes.
+enum class CubeFace : std::uint32_t {
+    top = CADACLYSM_VIEW_CUBE_TOP,
+    bottom = CADACLYSM_VIEW_CUBE_BOTTOM,
+    front = CADACLYSM_VIEW_CUBE_FRONT,
+    back = CADACLYSM_VIEW_CUBE_BACK,
+    right = CADACLYSM_VIEW_CUBE_RIGHT,
+    left = CADACLYSM_VIEW_CUBE_LEFT,
+};
+
+// How View::show_view_cube and View::show_trihedron draw (view ABI 1.45): `side` the square's
+// side in pixels, at most 1024 (0: 96 for the cube, 80 for the axes); `order` as OverlayStyle's.
+struct OrientationOptions {
+    float side = 0.0f;
+    std::int32_t order = 0;
 };
 
 // An image laid on an item's faces by View::show_decal (view ABI 1.40), in the item's own
@@ -782,6 +891,12 @@ struct ViewState {
         dropped = std::move(it->second.owner);
         shown.erase(it);
         // `dropped` is declared before `lock`, so it dies after the unlock.
+    }
+    // Drops what every item kept (View::clear), outside the lock, as forget does.
+    void forget_all() {
+        std::map<std::uint32_t, ViewShown> dropped;
+        std::lock_guard<std::mutex> lock(view_registry().views_mutex);
+        dropped.swap(shown);
     }
 };
 
@@ -1102,6 +1217,39 @@ inline Result<std::uint32_t> pump(double seconds = 0.0);
 }  // namespace view
 
 namespace detail {
+// A ramp's name (FeMeshOptions, ColourScaleOptions, view::ramp_colour) as its
+// CADACLYSM_VIEW_RAMP_*, "_" taken for "-" and "gray" for "grey", as Python's _ramp.
+inline Result<std::uint32_t> ramp_of(std::string_view ramp, const char* call) {
+    std::string key(ramp);
+    std::replace(key.begin(), key.end(), '_', '-');
+    static constexpr std::pair<std::string_view, std::uint32_t> ramps[] = {
+        {"rainbow", CADACLYSM_VIEW_RAMP_RAINBOW}, {"viridis", CADACLYSM_VIEW_RAMP_VIRIDIS},
+        {"grey", CADACLYSM_VIEW_RAMP_GREY},       {"gray", CADACLYSM_VIEW_RAMP_GREY},
+        {"cool-warm", CADACLYSM_VIEW_RAMP_COOL_WARM}};
+    const auto* found = std::find_if(std::begin(ramps), std::end(ramps), [&](const auto& r) { return r.first == key; });
+    if (found == std::end(ramps))
+        return view_error(std::string(call) + ": ramp '" + std::string(ramp) +
+                          "': one of rainbow, viridis, grey, cool-warm");
+    return found->second;
+}
+// A view cube face's name ("top", "bottom", "front", "back", "right", "left") as its
+// CADACLYSM_VIEW_CUBE_*, as Python's CUBE_FACES.
+inline Result<std::uint32_t> cube_face_of(std::string_view name) {
+    static constexpr std::string_view names[] = {"top", "bottom", "front", "back", "right", "left"};
+    for (std::uint32_t k = 0; k < 6; ++k)
+        if (names[k] == name) return k + 1;
+    return view_error("aim_cube_face: face '" + std::string(name) + "': one of top, bottom, front, back, right, left");
+}
+// A finite-element kind's name (FeMeshOptions) as its CADACLYSM_VIEW_FE_*.
+inline Result<std::uint32_t> fe_kind_of(std::string_view kind) {
+    static constexpr std::string_view kinds[] = {"tri3", "quad4", "tet4",  "hex8",  "wedge6",  "pyramid5",
+                                                 "tri6", "quad8", "tet10", "hex20", "wedge15", "pyramid13"};
+    for (std::uint32_t k = 0; k < 12; ++k)
+        if (kinds[k] == kind) return k;
+    return view_error("show_fe_mesh: element kind '" + std::string(kind) +
+                      "': one of tri3, quad4, tet4, hex8, wedge6, pyramid5, tri6, quad8, tet10, hex20, "
+                      "wedge15, pyramid13");
+}
 // A material name (SolidOptions, MeshOptions, Item::set_look) as its CADACLYSM_VIEW_MATERIAL_*.
 inline Result<std::uint32_t> material_of(std::string_view name) {
     static constexpr std::pair<std::string_view, std::uint32_t> materials[] = {
@@ -1187,6 +1335,24 @@ inline Result<std::string> material_values_json(const std::map<std::string, std:
 }
 }  // namespace detail
 
+namespace view {
+// 1.45: the colour (three floats in 0..1) `value` takes on `ramp` ("rainbow", "viridis", "grey",
+// "cool-warm") from `low`, the ramp's start, to `high`, its end -- what View::show_fe_mesh paints
+// a node of that value -- through the library in use; no view needed. Past the range clamped, a
+// NaN grey, `low == high` the ramp's middle; a range not finite or reversed is the library's
+// refusal.
+inline Result<std::array<float, 3>> ramp_colour(float value, float low, float high, std::string_view ramp = "rainbow") {
+    auto code = detail::ramp_of(ramp, "ramp_colour");
+    if (!code) return code.error();
+    auto lib = current();
+    if (!lib) return lib.error();
+    const CvlTable& t = detail::ViewAccess::table(**lib);
+    std::array<float, 3> rgb{};
+    if (!t.ramp_colour(*code, low, high, value, rgb.data())) return detail::view_error(cvl_error(&t));
+    return rgb;
+}
+}  // namespace view
+
 class View;
 
 // One thing shown in a View. Copyable; it refers to its view, which it does not keep alive.
@@ -1269,6 +1435,14 @@ public:
     Result<void> set_line_style(float dash = 0.0f, float gap = 0.0f) {
         return ok("cadaclysm_view_set_line_style",
                   [&](detail::ViewState& s) { return s.t->set_line_style(s.handle, id_, dash, gap); });
+    }
+    // 1.42: a lines or curves item's lines `width` points wide, scaled like a point's size; 0 is the
+    // default, 1, at most 64. Wider than a point, a lines item's segments are round-capped, and a
+    // pick reaches the whole width. A negative, NaN or infinite width, one past 64, or an item of
+    // another kind is refused in the library's words.
+    Result<void> set_line_width(float width = 0.0f) {
+        return ok("cadaclysm_view_set_line_width",
+                  [&](detail::ViewState& s) { return s.t->set_line_width(s.handle, id_, width); });
     }
     // A points item's marker: "disc", "ring", "square" or "diamond", filled or hollow.
     Result<void> set_point_style(std::string_view shape = "disc", bool hollow = false) {
@@ -1781,6 +1955,47 @@ private:
     Anchor anchor_ = Anchor::top_left;
 };
 
+// Where a point falls on a finite-element mesh (FeMesh::pick, view ABI 1.45), as Python's FePick:
+// the element whose drawn faces lie nearest it, that element's node nearest it (both numbered as
+// given), the node where it is drawn (deformed and placed as the item is), and the distance to
+// the faces.
+struct FePick {
+    std::uint32_t element = 0;
+    std::uint32_t node = 0;
+    std::array<float, 3> node_point{};
+    float distance = 0.0f;
+};
+
+// A finite-element mesh shown (View::show_fe_mesh, view ABI 1.45) or its vectors
+// (View::show_fe_vectors): a mesh item, with range() the (low, high) its values (or magnitudes)
+// were coloured over -- the given one, or the values' own -- for
+// View::show_colour_scale to match. Every Item member works on it.
+class FeMesh : public Item {
+public:
+    std::array<float, 2> range() const noexcept { return range_; }
+    // 1.45 (OCCT's MeshVS node and element selection): where world `point` -- a Pick's point --
+    // falls on this mesh (see FePick). The library refuses a point not finite, a vectors item,
+    // or where it shows no finite-element meshes (the render view library), in its own words.
+    Result<FePick> pick(const std::array<float, 3>& point) {
+        CadaclysmViewFePick out{};
+        out.size = sizeof out;
+        Result<void> done = ok("cadaclysm_view_fe_pick",
+                               [&](detail::ViewState& s) { return s.t->fe_pick(s.handle, id_, point.data(), &out); });
+        if (!done) return done.error();
+        FePick p;
+        p.element = out.element;
+        p.node = out.node;
+        p.node_point = {out.node_point[0], out.node_point[1], out.node_point[2]};
+        p.distance = out.distance;
+        return p;
+    }
+
+private:
+    friend class View;
+    FeMesh(const Item& item, std::array<float, 2> range) : Item(item), range_(range) {}
+    std::array<float, 2> range_{};
+};
+
 // The colour every edge, curve or isocurve draws in, as Python's LineColour: `set_colour`
 // (0..1 RGB), or each part's own colour where `from_part`.
 struct LineColour {
@@ -2007,6 +2222,9 @@ public:
                                       std::to_string(normals.size() / 3) + " normals");
         if (edges.size() % 6)
             return detail::view_error("edges is two points a segment (6 numbers), not " + std::to_string(edges.size()));
+        if (!options.colours.empty() && options.colours.size() != positions.size())
+            return detail::view_error("a mesh has " + std::to_string(positions.size() / 3) + " positions but " +
+                                      std::to_string(options.colours.size()) + " colour numbers, not three a vertex");
         auto vertices = detail::count_of(positions.size() / 3, "show_mesh positions");
         if (!vertices) return vertices.error();
         auto index_count = detail::count_of(indices.size(), "show_mesh indices");
@@ -2025,6 +2243,7 @@ public:
         m.edges = edges.empty() ? nullptr : edges.data();
         m.edge_count = *edge_count;
         m.rgb = c->data();
+        m.colours = options.colours.empty() ? nullptr : options.colours.data();
         Result<Item> item =
             add("cadaclysm_view_show_mesh", [&](detail::ViewState& s) { return s.t->show_mesh(s.handle, &m); }, {});
         if (!item || !look) return item;
@@ -2526,6 +2745,220 @@ public:
         return Overlay(*item, anchor);
     }
 
+    // 1.45 (OCCT's MeshVS): a finite-element mesh, `nodes` three floats a node and `elements` its
+    // elements' node numbers, element after element, drawn as its outer faces (a volume element's
+    // where no other element shares them) coloured as `options` says (see FeMeshOptions). A FeMesh
+    // whose range() is the one used. The render view library refuses it (no vertex colours).
+    Result<FeMesh> show_fe_mesh(const std::vector<float>& nodes, const std::vector<std::uint32_t>& elements,
+                                const FeMeshOptions& options = {}) {
+        if (!options.values.empty() && !options.element_values.empty())
+            return detail::view_error("show_fe_mesh: give values a node or element_values, not both");
+        if (nodes.empty() || nodes.size() % 3)
+            return detail::view_error("show_fe_mesh: nodes is three numbers a node, not " + std::to_string(nodes.size()));
+        auto node_count = detail::count_of(nodes.size() / 3, "show_fe_mesh nodes");
+        if (!node_count) return node_count.error();
+        CadaclysmViewFeMesh m{};
+        m.size = sizeof m;
+        m.node_count = *node_count;
+        m.nodes = nodes.data();
+        m.elements = detail::non_null(elements);
+        std::vector<std::uint32_t> kinds;
+        if (!options.kinds.empty()) {
+            kinds.reserve(options.kinds.size());
+            for (const std::string& k : options.kinds) {
+                auto code = detail::fe_kind_of(k);
+                if (!code) return code.error();
+                kinds.push_back(*code);
+            }
+            auto count = detail::count_of(kinds.size(), "show_fe_mesh kinds");
+            if (!count) return count.error();
+            m.element_kinds = kinds.data();
+            m.element_count = *count;
+        } else {
+            auto code = detail::fe_kind_of(options.kind);
+            if (!code) return code.error();
+            static constexpr std::size_t per_kind[] = {3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13};
+            std::size_t per = per_kind[*code];
+            if (elements.empty() || elements.size() % per)
+                return detail::view_error("show_fe_mesh: " + std::to_string(elements.size()) + " node numbers are no whole " +
+                                          options.kind + " elements of " + std::to_string(per));
+            auto count = detail::count_of(elements.size() / per, "show_fe_mesh elements");
+            if (!count) return count.error();
+            m.element_kind = *code;
+            m.element_count = *count;
+        }
+        if (!options.values.empty()) {
+            if (options.values.size() != m.node_count)
+                return detail::view_error("show_fe_mesh: " + std::to_string(options.values.size()) + " values for " +
+                                          std::to_string(m.node_count) + " nodes");
+            m.values = options.values.data();
+        }
+        if (!options.element_values.empty()) {
+            if (options.element_values.size() != m.element_count)
+                return detail::view_error("show_fe_mesh: " + std::to_string(options.element_values.size()) +
+                                          " element values for " + std::to_string(m.element_count) + " elements");
+            m.element_values = options.element_values.data();
+        }
+        auto ramp = detail::ramp_of(options.ramp, "show_fe_mesh");
+        if (!ramp) return ramp.error();
+        m.ramp = *ramp;
+        m.edges = options.edges ? 1u : 0u;
+        if (!options.displacements.empty()) {
+            if (options.displacements.size() != nodes.size())
+                return detail::view_error("show_fe_mesh: " + std::to_string(options.displacements.size()) +
+                                          " displacement numbers for " + std::to_string(m.node_count) +
+                                          " nodes: three a node");
+            m.displacements = options.displacements.data();
+        }
+        if (!std::isfinite(options.deform_scale) || options.deform_scale < 0.0f)
+            return detail::view_error("show_fe_mesh: deform_scale " + std::to_string(options.deform_scale) +
+                                      ": finite and positive, or 0 for the automatic one");
+        m.deform_scale = options.deform_scale;
+        if (options.bands > 256)
+            return detail::view_error("show_fe_mesh: " + std::to_string(options.bands) + " bands: 0 (smooth) to 256");
+        m.bands = options.bands;
+        if (options.range) {
+            const std::array<float, 2>& r = *options.range;
+            if (!(r[0] < r[1]))
+                return detail::view_error("show_fe_mesh: range " + std::to_string(r[0]) + ".." + std::to_string(r[1]) +
+                                          ": the smaller first, not equal");
+            m.range[0] = r[0];
+            m.range[1] = r[1];
+        }
+        std::array<float, 2> used{};
+        Result<Item> item = add("cadaclysm_view_show_fe_mesh",
+                                [&](detail::ViewState& s) { return s.t->show_fe_mesh(s.handle, &m, used.data()); }, {});
+        if (!item) return item.error();
+        return FeMesh(*item, used);
+    }
+    // 1.45 (OCCT's MeshVS_VectorPrsBuilder): vectors as arrows, from each of `points` (three
+    // floats a point: nodes, element centres) along its three floats of `vectors`, a solid shaft
+    // and cone head, coloured as `options` says (see FeVectorsOptions). A zero or NaN vector draws
+    // nothing. A FeMesh whose range() is the magnitudes' range used, for show_colour_scale. The
+    // render view library refuses it (no vertex colours).
+    Result<FeMesh> show_fe_vectors(const std::vector<float>& points, const std::vector<float>& vectors,
+                                   const FeVectorsOptions& options = {}) {
+        if (points.empty() || points.size() % 3)
+            return detail::view_error("show_fe_vectors: points is three numbers a point, not " +
+                                      std::to_string(points.size()));
+        if (vectors.size() != points.size())
+            return detail::view_error("show_fe_vectors: " +
+                                      std::to_string(vectors.size() % 3 ? vectors.size() : vectors.size() / 3) +
+                                      " vectors for " + std::to_string(points.size() / 3) + " points");
+        auto point_count = detail::count_of(points.size() / 3, "show_fe_vectors points");
+        if (!point_count) return point_count.error();
+        CadaclysmViewFeVectors m{};
+        m.size = sizeof m;
+        m.point_count = *point_count;
+        m.points = points.data();
+        m.vectors = vectors.data();
+        auto ramp = detail::ramp_of(options.ramp, "show_fe_vectors");
+        if (!ramp) return ramp.error();
+        m.ramp = *ramp;
+        if (options.scale) {
+            if (!(*options.scale > 0.0f))
+                return detail::view_error("show_fe_vectors: scale " + std::to_string(*options.scale) +
+                                          ": positive, or std::nullopt for the automatic one");
+            m.scale = *options.scale;
+        }
+        if (options.range) {
+            const std::array<float, 2>& r = *options.range;
+            if (!(r[0] < r[1]))
+                return detail::view_error("show_fe_vectors: range " + std::to_string(r[0]) + ".." + std::to_string(r[1]) +
+                                          ": the smaller first, not equal");
+            m.range[0] = r[0];
+            m.range[1] = r[1];
+        }
+        auto c = detail::paint_for(state_.get(), "cadaclysm_view_show_fe_vectors", options.colour);
+        if (!c) return c.error();
+        if (c->given) {
+            m.has_rgb = 1;
+            m.rgb[0] = c->values[0];
+            m.rgb[1] = c->values[1];
+            m.rgb[2] = c->values[2];
+        }
+        std::array<float, 2> used{};
+        Result<Item> item = add("cadaclysm_view_show_fe_vectors",
+                                [&](detail::ViewState& s) { return s.t->show_fe_vectors(s.handle, &m, used.data()); }, {});
+        if (!item) return item.error();
+        return FeMesh(*item, used);
+    }
+    // 1.45 (OCCT's AIS_ColorScale): a colour scale over the window, `options.ramp`'s bar with
+    // `range[0]` at its bottom and `range[1]` at its top (a FeMesh's range()), values beside it
+    // and the title over it, white on a dark box hung `x`, `y` pixels inward from `anchor`. An
+    // Overlay: moved and removed as one. The terminal and render view libraries refuse it.
+    Result<Overlay> show_colour_scale(const std::array<float, 2>& range, Anchor anchor = Anchor::top_right, float x = 0.0f,
+                                      float y = 0.0f, const ColourScaleOptions& options = {}) {
+        auto ramp = detail::ramp_of(options.ramp, "show_colour_scale");
+        if (!ramp) return ramp.error();
+        std::optional<std::string> title;
+        if (options.title) {
+            Result<std::string> text = detail::text_of(*options.title);
+            if (!text) return text.error();
+            title = std::move(*text);
+        }
+        CadaclysmViewColourScale raw{};
+        raw.size = sizeof raw;
+        raw.ramp = *ramp;
+        raw.range[0] = range[0];
+        raw.range[1] = range[1];
+        raw.anchor = static_cast<std::uint32_t>(anchor);
+        raw.labels = options.labels;
+        raw.offset[0] = x;
+        raw.offset[1] = y;
+        raw.bar[0] = options.bar[0];
+        raw.bar[1] = options.bar[1];
+        raw.text_height = options.text_size;
+        raw.order = options.order;
+        raw.title = title ? title->c_str() : nullptr;
+        raw.bands = options.bands;
+        Result<Item> item = add("cadaclysm_view_show_colour_scale",
+                                [&](detail::ViewState& s) { return s.t->show_colour_scale(s.handle, &raw); }, {});
+        if (!item) return item.error();
+        return Overlay(*item, anchor);
+    }
+    // 1.45 (OCCT's AIS_ViewCube): a view cube over the window, a cube in the world's axes, each
+    // face named, turning with the camera, `options.side` pixels square hung `x`, `y` pixels
+    // inward from `anchor`. A pick over one of its faces answers the cube's id with `overlay`
+    // true and `face` the face (a CubeFace; pass it to aim_cube_face); beside its faces a pick
+    // goes through. An Overlay: moved and removed as one. The terminal and render view libraries
+    // refuse it.
+    Result<Overlay> show_view_cube(Anchor anchor = Anchor::top_right, float x = 0.0f, float y = 0.0f,
+                                   const OrientationOptions& options = {}) {
+        CadaclysmViewOrientation raw = orientation(anchor, x, y, options);
+        Result<Item> item = add("cadaclysm_view_show_view_cube",
+                                [&](detail::ViewState& s) { return s.t->show_view_cube(s.handle, &raw); }, {});
+        if (!item) return item.error();
+        return Overlay(*item, anchor);
+    }
+    // 1.45 (OCCT's AIS_Trihedron as a corner widget): the world's axes over the window, X red, Y
+    // green, Z blue, turning with the camera, `options.side` pixels square hung `x`, `y` pixels
+    // inward from `anchor`. A pick goes through it. An Overlay. The terminal and render view
+    // libraries refuse it.
+    Result<Overlay> show_trihedron(Anchor anchor = Anchor::bottom_left, float x = 0.0f, float y = 0.0f,
+                                   const OrientationOptions& options = {}) {
+        CadaclysmViewOrientation raw = orientation(anchor, x, y, options);
+        Result<Item> item = add("cadaclysm_view_show_trihedron",
+                                [&](detail::ViewState& s) { return s.t->show_trihedron(s.handle, &raw); }, {});
+        if (!item) return item.error();
+        return Overlay(*item, anchor);
+    }
+    // 1.45: viewport 0's camera turned to look square into view cube face `face`. A camera that
+    // cannot be aimed (a fixed one) is the library's refusal.
+    Result<void> aim_cube_face(CubeFace face) { return aim_cube_face(static_cast<std::uint32_t>(face)); }
+    // As aim_cube_face(CubeFace) with the number a pick over the cube answered in `face`; a number
+    // past the six is the library's refusal.
+    Result<void> aim_cube_face(std::uint32_t face) {
+        return ok("cadaclysm_view_aim_cube_face", [&](detail::ViewState& s) { return s.t->aim_cube_face(s.handle, face); });
+    }
+    // As aim_cube_face(CubeFace) with the face's name ("top", "front", ...); an unknown name is
+    // refused before the library.
+    Result<void> aim_cube_face(std::string_view name) {
+        auto face = detail::cube_face_of(name);
+        if (!face) return face.error();
+        return aim_cube_face(*face);
+    }
+
     // -- the camera
     Result<void> orbit(float dx, float dy) {
         return act("cadaclysm_view_orbit", [&](detail::ViewState& s) { s.t->orbit(s.handle, dx, dy); });
@@ -2590,6 +3023,18 @@ public:
         if (!state_->t->looking_at(state_->handle, viewport, look.eye.data(), look.target.data(), look.up.data()))
             return detail::library_error(*state_);
         return look;
+    }
+    // 1.44: where world `point` is on viewport `viewport`: its pixel {x, y} in physical pixels from
+    // the viewport's top left, y down -- the pixel a pick there reads at the point -- as the next
+    // frame draws it. Not clipped to the viewport; std::nullopt behind the eye. A viewport past
+    // the last or a point not finite is the library's refusal.
+    Result<std::optional<std::array<double, 2>>> project(const std::array<double, 3>& point, std::uint32_t viewport = 0) {
+        if (std::optional<Error> no = detail::refusal(state_.get(), "cadaclysm_view_project_in")) return *no;
+        std::array<double, 2> pixel{};
+        if (!state_->t->project_in(state_->handle, viewport, point.data(), pixel.data()))
+            return detail::library_error(*state_);
+        if (std::isnan(pixel[0]) || std::isnan(pixel[1])) return std::optional<std::array<double, 2>>{};
+        return std::optional<std::array<double, 2>>{pixel};
     }
     // How a left drag moves the camera (see Navigation).
     Result<Navigation> navigation() {
@@ -3137,6 +3582,13 @@ public:
             return out;
         }
     }
+    // Takes every item away in one call (1.44), overlays too: a fresh start -- the next item
+    // shown is framed as a new view's first. Camera, style, lighting and viewports stay.
+    Result<void> clear() {
+        Result<void> done = ok("cadaclysm_view_clear", [&](detail::ViewState& s) { return s.t->clear(s.handle); });
+        if (done) state_->forget_all();
+        return done;
+    }
     // The ground grid's layout (1.37), as the web View's setGrid: `axes` marks the two lines
     // through the world origin; `step` is a fixed step between lines in model units (std::nullopt:
     // the 1/2/5 step sized to the model); `extent` a fixed half-width, with which the grid is the
@@ -3434,6 +3886,18 @@ public:
 
 private:
     explicit View(std::shared_ptr<detail::ViewState> s) : state_(std::move(s)) {}
+
+    // show_view_cube's and show_trihedron's CadaclysmViewOrientation.
+    static CadaclysmViewOrientation orientation(Anchor anchor, float x, float y, const OrientationOptions& options) {
+        CadaclysmViewOrientation raw{};
+        raw.size = sizeof raw;
+        raw.anchor = static_cast<std::uint32_t>(anchor);
+        raw.offset[0] = x;
+        raw.offset[1] = y;
+        raw.side = options.side;
+        raw.order = options.order;
+        return raw;
+    }
 
     static Result<View> make(const CadaclysmViewWindow* window, const ViewOptions& o, std::uint32_t width,
                              std::uint32_t height, std::uint32_t offscreen) {

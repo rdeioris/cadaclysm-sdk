@@ -15,6 +15,7 @@
 //   { kind: "batch", ops: [{ id, op: "get"|"call"|"apply"|"new", target, name?, args? }] }
 //       target is { root: name } (an export) or { id } (an earlier result)
 //   { kind: "fetch", id }  -> { kind: "result", id, ok, value? | error? }
+//   { kind: "abort", sid }  the page's AbortSignal `sid` aborted: handled at once, not queued
 //   { kind: "release", ids, dispose }
 //       dispose true (an explicit dispose): each object is freed ([Symbol.dispose]) once no
 //       id holds it; false (a collection): only the ids go, the objects are left to the
@@ -25,11 +26,20 @@
 //   { kind: "event", cb, args }  a progress callback's call
 //   { kind: "drop", cbs }        the call those callbacks belonged to is over
 // A reference inside an argument or a value is tagged: { __cadaclysmRef: id, cls?, snapshot?,
-// items? }, { __cadaclysmRoot: name }, { __cadaclysmFn: cb }.
+// items? }, { __cadaclysmRoot: name }, { __cadaclysmFn: cb }, { __cadaclysmSignal: sid, aborted, flag }.
+//
+// Cancelling: an AbortSignal in an argument (the wrapper's `{ progress, signal }` options) crosses
+// as a stand-in the worker turns into a signal of its own, which the sync wrapper arms a kernel
+// cancel token on. Aborting the page's signal posts `abort`, and -- where a SharedArrayBuffer
+// can cross -- sets the stand-in's shared `flag`, which the worker reads at each progress report
+// of the call, so a call already running in the worker is cancelled at its next report, not
+// after it. Either way the page's promise rejects with an `AbortError` (its `cause` the signal's
+// `reason`) once the worker's answer is in -- never by terminating the worker.
 
 const REF = '__cadaclysmRef';
 const ROOT = '__cadaclysmRoot';
 const FN = '__cadaclysmFn';
+const SIGNAL = '__cadaclysmSignal';
 // As the wrapper names them (cadaclysm_blacksmith.js), so `[DISPOSE]` reaches its objects.
 const DISPOSE = typeof Symbol.dispose === 'symbol' ? Symbol.dispose : Symbol.for('nodejs.dispose');
 const ASYNC_DISPOSE = typeof Symbol.asyncDispose === 'symbol' ? Symbol.asyncDispose : Symbol.for('nodejs.asyncDispose');
@@ -175,18 +185,30 @@ function encodeError(error) {
 
 /** An error rebuilt on the page as its class from `errors`; its stack the call's site when recorded. */
 function rebuildError(error, errors, recordedAt) {
-  const C = errors[error.cls] || Error;
-  const e = new C(error.message);
-  if (e.name !== error.name) e.name = error.name;
+  let e;
+  if (error.name === 'AbortError') e = abortError(error.message, undefined);   // its name is the class's own
+  else {
+    const C = errors[error.cls] || Error;
+    e = new C(error.message);
+    if (e.name !== error.name) e.name = error.name;
+  }
   Object.assign(e, error.props);
   e.kernelStack = error.stack;
   if (recordedAt && typeof recordedAt.stack === 'string') {
     const frames = recordedAt.stack.split('\n').slice(1).filter((line) => !line.includes(CORE_FILE));
-    e.stack = `${e.name}: ${e.message}\n${frames.join('\n')}`;
+    try { e.stack = `${e.name}: ${e.message}\n${frames.join('\n')}`; } catch (_) { /* a read-only stack */ }
   }
   return e;
 }
 const BUILTIN_ERRORS = { Error, TypeError, RangeError, ReferenceError, SyntaxError };
+
+const isAbortSignal = (v) => typeof AbortSignal === 'function' && v instanceof AbortSignal;
+/** The `AbortError` a cancelled call rejects with: a `DOMException` where there is one, `cause` set. */
+function abortError(message, cause) {
+  const e = typeof DOMException === 'function' ? new DOMException(message, 'AbortError') : Object.assign(new Error(message), { name: 'AbortError' });
+  Object.defineProperty(e, 'cause', { value: cause, writable: true, configurable: true });
+  return e;
+}
 
 // ---- the worker half ----
 
@@ -197,6 +219,9 @@ function serve(endpoint, exports) {
   const wanted = new WeakSet(); // wrapper objects the page disposed explicitly: freed at count 0
   const moved = new WeakSet();  // buffers already moved to the page: never transferred twice
   let nextId = -1;           // ids for wrapper objects found inside a fetched value
+  const live = new Map();    // page signal id -> the worker's AbortControllers standing in for it now
+  const abortedSids = new Set(); // page signals that have aborted (an abort may beat its batch here)
+  const polls = new WeakMap(); // a stand-in signal -> { flag, controller }: polled at each progress report
 
   const hello = [];
   for (const name of Object.keys(exports)) {
@@ -213,8 +238,38 @@ function serve(endpoint, exports) {
 
   let chain = Promise.resolve();
   endpoint.listen((message) => {
+    // an abort is not queued behind the batches: those still waiting see their signal aborted
+    if (message.kind === 'abort') { abortSignal(message.sid); return; }
     chain = chain.then(() => handle(message)).catch((error) => { if (typeof console !== 'undefined') console.error(error); });
   });
+
+  const abortReason = () => abortError('aborted on the page', undefined);
+  function abortSignal(sid) {
+    abortedSids.add(sid);
+    for (const c of live.get(sid) || []) if (!c.signal.aborted) c.abort(abortReason());
+  }
+  /** The worker's own signal for the page's stand-in, aborted already where the page's is. */
+  function signalOf(stand, scope) {
+    const sid = stand[SIGNAL];
+    const c = new AbortController();
+    if (stand.aborted || abortedSids.has(sid) || (stand.flag && Atomics.load(stand.flag, 0))) c.abort(abortReason());
+    let set = live.get(sid);
+    if (!set) live.set(sid, set = new Set());
+    set.add(c);
+    scope.push([sid, c]);
+    if (stand.flag) polls.set(c.signal, { flag: stand.flag, controller: c });
+    return c.signal;
+  }
+  function forget(scope) {
+    for (const [sid, c] of scope) {
+      const set = live.get(sid);
+      if (set) { set.delete(c); if (!set.size) live.delete(sid); }
+    }
+  }
+  /** A progress callback that posts the page's callback `cb` its call. */
+  function forward(cb) {
+    return (...a) => { try { endpoint.post({ kind: 'event', cb, args: a }); } catch (_) { /* an uncloneable argument is dropped */ } };
+  }
 
   async function handle(message) {
     if (message.kind === 'batch') { for (const op of message.ops) await run(op); }
@@ -283,7 +338,12 @@ function serve(endpoint, exports) {
     // Every progress callback the page sent with this op, collected before anything can throw:
     // the page drops them on a `drop`, which is sent whatever the outcome.
     const cbs = [];
-    for (const arg of op.args || []) if (arg !== null && typeof arg === 'object' && FN in arg && arg[FN]) cbs.push(arg[FN]);
+    for (const arg of op.args || []) {
+      if (arg !== null && typeof arg === 'object' && FN in arg && arg[FN]) cbs.push(arg[FN]);
+      // the options object's own `progress` (`{ progress, signal }`)
+      else if (isContainer(arg) && !Array.isArray(arg) && isContainer(arg.progress) && FN in arg.progress && arg.progress[FN]) cbs.push(arg.progress[FN]);
+    }
+    const scope = [];   // the signals this op stands in for, forgotten when it is over
     try {
       const where = label(op);
       let value;
@@ -292,24 +352,25 @@ function serve(endpoint, exports) {
         const self = target(op.target);
         const fn = self == null ? undefined : self[op.name];
         if (typeof fn !== 'function') throw new TypeError(`${where} is not a function`);
-        value = fn.apply(self, decodeArgs(op.args, fn, where));
+        value = fn.apply(self, decodeArgs(op.args, fn, where, scope));
       } else if (op.op === 'apply') {
         const fn = target(op.target);
         if (typeof fn !== 'function') throw new TypeError(`${where} is not a function`);
-        value = fn(...decodeArgs(op.args, fn, where));
+        value = fn(...decodeArgs(op.args, fn, where, scope));
       } else {
         const C = target(op.target);
-        value = Reflect.construct(C, decodeArgs(op.args, C, where));
+        value = Reflect.construct(C, decodeArgs(op.args, C, where, scope));
       }
       if (value !== null && typeof value === 'object' && typeof value.then === 'function') value = await value;
       store(op.id, { ok: true, value, op: op.op });
     } catch (error) {
       store(op.id, { ok: false, error, op: op.op });
     }
+    forget(scope);
     if (cbs.length) endpoint.post({ kind: 'drop', cbs });
   }
 
-  function decodeArgs(args, fn, where) {
+  function decodeArgs(args, fn, where, scope) {
     let names = null;
     return (args || []).map((arg, i) => {
       if (arg !== null && typeof arg === 'object' && FN in arg) {
@@ -317,20 +378,33 @@ function serve(endpoint, exports) {
         if (!/^(progress|onProgress)$/.test(names[i] || '')) {
           throw new TypeError(`${where}: argument ${i + 1} is a function; only progress callbacks cross to the kernel worker`);
         }
-        const cb = arg[FN];
-        return (...a) => { try { endpoint.post({ kind: 'event', cb, args: a }); } catch (_) { /* an uncloneable argument is dropped */ } };
+        return forward(arg[FN]);
       }
-      return decode(arg, where);
+      return decode(arg, where, scope, true);
     });
   }
-  function decode(value, where) {
+  function decode(value, where, scope, top = false) {
     if (!isContainer(value)) return value;
-    if (Array.isArray(value)) return value.map((v) => decode(v, where));
+    if (Array.isArray(value)) return value.map((v) => decode(v, where, scope));
     if (REF in value) return valueOf(value[REF]);
     if (ROOT in value) return target({ root: value[ROOT] });
+    if (SIGNAL in value) return signalOf(value, scope);
     if (FN in value) throw new TypeError(`${where}: a function inside an argument cannot cross to the kernel worker`);
     const out = {};
-    for (const k of Object.keys(value)) out[k] = decode(value[k], where);
+    for (const k of Object.keys(value)) {
+      const v = value[k];
+      // an argument's options object may carry its progress callback (`{ progress, signal }`)
+      out[k] = top && k === 'progress' && isContainer(v) && FN in v && v[FN] ? forward(v[FN]) : decode(v, where, scope);
+    }
+    // a signal whose abort can be read while the call runs: read it at each progress report
+    const polled = top && isAbortSignal(out.signal) ? polls.get(out.signal) : undefined;
+    if (polled) {
+      const inner = typeof out.progress === 'function' ? out.progress : null;
+      out.progress = (...a) => {
+        if (!polled.controller.signal.aborted && Atomics.load(polled.flag, 0)) polled.controller.abort(abortReason());
+        if (inner) inner(...a);
+      };
+    }
     return out;
   }
 
@@ -463,6 +537,9 @@ function makeKernel(endpoint, exports, { name, traces, onTerminate }) {
   let releaseScheduled = false;
   let nextId = 1;
   let nextCb = 1;
+  let nextSignal = 1;
+  const signalIds = new WeakMap(); // the page's AbortSignal -> { sid, flag }
+  let encodingSignals = null;      // the signals the op being recorded carries
   let dead = null;
   const registry = new FinalizationRegistry((id) => {
     releases.push(id);
@@ -554,7 +631,12 @@ function makeKernel(endpoint, exports, { name, traces, onTerminate }) {
     const node = { slot, trace: recordedAt };
     if (dead) return node;
     op.id = slot.id;
-    if (op.args) op.args = op.args.map((a) => encode(a, true));
+    const signals = [];
+    encodingSignals = signals;
+    try {
+      if (op.args) op.args = op.args.map((a) => encode(a, true));
+    } finally { encodingSignals = null; }
+    if (signals.length) slot.signals = signals;
     queue.push(op);
     registry.register(slot, slot.id, slot);
     if (!scheduled) { scheduled = true; queueMicrotask(flush); }
@@ -570,6 +652,25 @@ function makeKernel(endpoint, exports, { name, traces, onTerminate }) {
     return node.root ? { root: node.root } : { id: slotOf(node).id };
   }
 
+  /** The stand-in for `signal`: its id, whether it has aborted, and a shared flag where one can cross. */
+  function signalRef(signal) {
+    let entry = signalIds.get(signal);
+    if (!entry) {
+      const flag = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
+      entry = { sid: nextSignal++, flag };
+      signalIds.set(signal, entry);
+      const onAbort = () => {
+        if (entry.flag) Atomics.store(entry.flag, 0, 1);
+        if (dead) return;
+        flush(); // what was recorded with this signal goes first, so the abort finds it
+        try { endpoint.post({ kind: 'abort', sid: entry.sid }); } catch (_) { /* closed */ }
+      };
+      if (signal.aborted) { if (entry.flag) Atomics.store(entry.flag, 0, 1); } else signal.addEventListener('abort', onAbort, { once: true });
+    }
+    if (encodingSignals) encodingSignals.push(signal);
+    return { [SIGNAL]: entry.sid, aborted: signal.aborted, flag: entry.flag };
+  }
+
   function encode(value, top) {
     const node = (typeof value === 'function' || (value !== null && typeof value === 'object')) ? NODES.get(value) : undefined;
     if (node) {
@@ -581,6 +682,7 @@ function makeKernel(endpoint, exports, { name, traces, onTerminate }) {
       if (!transfers.includes(buffer)) transfers.push(buffer);
       return value.value;
     }
+    if (isAbortSignal(value)) return signalRef(value);
     if (typeof value === 'function') {
       if (!top) return { [FN]: 0 };
       const cb = nextCb++;
@@ -590,7 +692,8 @@ function makeKernel(endpoint, exports, { name, traces, onTerminate }) {
     if (!isContainer(value)) return value;
     if (Array.isArray(value)) return value.map((v) => encode(v, false));
     const o = {};
-    for (const k of Object.keys(value)) o[k] = encode(value[k], false);
+    // an argument's options object may carry its progress callback (`{ progress, signal }`)
+    for (const k of Object.keys(value)) o[k] = encode(value[k], top === true && k === 'progress');
     return o;
   }
 
@@ -637,8 +740,15 @@ function makeKernel(endpoint, exports, { name, traces, onTerminate }) {
       const entry = pending.get(message.id);
       if (!entry) return;
       pending.delete(message.id);
-      if (message.ok) entry.resolve(decodeValue(message.value, entry.node));
-      else entry.reject(rebuildError(message.error, errors, entry.node.trace));
+      // a signal of this call aborted before its answer came: the answer is not wanted
+      const aborted = entry.node.slot && entry.node.slot.signals ? entry.node.slot.signals.find((s) => s.aborted) : undefined;
+      if (message.ok && aborted) entry.reject(abortError('cancelled: aborted', aborted.reason));
+      else if (message.ok) entry.resolve(decodeValue(message.value, entry.node));
+      else {
+        const error = rebuildError(message.error, errors, entry.node.trace);
+        if (error.name === 'AbortError' && aborted) error.cause = aborted.reason;
+        entry.reject(error);
+      }
     } else if (message.kind === 'event') {
       const fn = callbacks.get(message.cb);
       if (fn) {

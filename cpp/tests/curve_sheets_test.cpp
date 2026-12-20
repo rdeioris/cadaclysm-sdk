@@ -1,5 +1,6 @@
 // Sheets from curves -- loft_curves, sweep_rail, sweep_two_rails, sweep_along, pipe_along, loft_along, edge_surface, network_surface,
-// continuity, matched, blend_sides, n_sided_patch, fillet_surfaces, the varying-radius fillet,
+// continuity, matched, blend_sides, n_sided_patch, fillet_surfaces, face_blend, hold_line_blend, styled_blend,
+// label_blends, reorder_blends, the varying-radius fillet,
 // split_by_curve, trim_by_curve, join_sheets, flange, extrude_to, faired, curvature_turns and
 // highlight_kink, dome, fill_pattern, hole_series, half_space, point_cloud, edge_deviations, mid_surface, middle_path, contiguous_edges and the intersection queries, with the Continuity, PatchReport, JoinReport, CurvatureTurns and HighlightKink records -- at parity with the Python reference's tests of the same names in
 // test_cadaclysm_blacksmith.py. The kernel's own correctness is the kernel's tests' job. Needs the
@@ -746,6 +747,42 @@ static Result<void> surface_edits_keep_paint_and_ids() {
     return {};
 }
 
+// 6h': the pinned surface tween every wrapper repeats: `a` flat at z = 0, `b` a twisted net above
+// it (z 4, 5, 6, 8 at its corners), `b_raw` that net with u and v swapped; `corner` is the point at
+// (u end, v start)
+static Vec3 corner_of(const NurbsSurface& s) {
+    std::pair<std::pair<double, double>, std::pair<double, double>> d = must(s.domain(), "domain");
+    return must(s.point_at(d.first.second, d.second.first), "point_at");
+}
+
+static bool near3(const Vec3& p, const Vec3& q) {
+    return std::sqrt((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])) <= 1e-9;
+}
+
+static Result<void> surface_tween_with_lines_up_and_samples() {
+    NurbsSurface a = patch(0, 1);
+    NurbsSurface b = must(NurbsSurface::make({{0, 0, 4}, {0, 1, 5}, {1, 0, 6}, {1, 1, 8}}, {2, 2}, 1, 1), "b");
+    NurbsSurface b_raw = must(NurbsSurface::make({{0, 0, 4}, {1, 0, 6}, {0, 1, 5}, {1, 1, 8}}, {2, 2}, 1, 1), "b_raw");
+    std::pair<NurbsSurface, std::uint32_t> lined = must(b_raw.lined_up_with(a), "lined_up_with");
+    check(lined.second == 4, "lined_up_with: orientation " + num(lined.second) + ", wanted 4");
+    check(near3(corner_of(lined.first), {1, 0, 6}), "lined_up_with: the corner is not (1, 0, 6)");
+    check(must(b.lined_up_with(a), "lined_up_with").second == 0, "lined_up_with: b is not as given");
+    const std::pair<std::string, std::optional<std::uint32_t>> methods[] = {
+        {"plain", std::nullopt}, {"matching", std::nullopt}, {"sampling", 4u}, {"arc_length", 4u}};
+    for (const auto& m : methods) {
+        std::vector<NurbsSurface> aligned = must(a.tween(b_raw, 3, m.first, m.second, true), "tween aligned");
+        check(aligned.size() == 3 && near3(corner_of(aligned[1]), {1, 0, 3}), "tween " + m.first + " aligned: the corner is not (1, 0, 3)");
+        std::vector<NurbsSurface> given = must(a.tween(b_raw, 3, m.first, m.second), "tween as given");
+        check(near3(corner_of(given[1]), {0.5, 0.5, 2.5}), "tween " + m.first + " as given: the corner is not (0.5, 0.5, 2.5)");
+    }
+    refused(a.tween(b, 1, "sampling", 2u), "nurbs_surface_tween_with: ", "at least 3 samples", "tween two samples");
+    refused(a.tween(b, 0, "matching", std::nullopt, true), "nurbs_surface_tween_with: ", "", "tween_with a count of 0");
+    refused(a.tween(b, 1, "rigid"), "nurbs_surface_tween_with: ", "method must be one of", "tween an unknown method");
+    refused(a.tween(b, 1, "sampling"), "nurbs_surface_tween_with: ", "needs samples", "tween sampling without samples");
+    refused(a.tween(b, 1, "matching", 4u), "nurbs_surface_tween_with: ", "samples is read only", "tween matching with samples");
+    return {};
+}
+
 // 6i: shape healing (OCCT's ShapeUpgrade_ShapeDivide*, ShapeFix_FixSmallSolid, BRepTools_ReShape)
 // -- faces divided, small solids healed away, sub-shapes reshaped; paint follows each piece's face
 static Result<void> faces_divided_small_solids_healed_and_reshaped() {
@@ -1022,6 +1059,119 @@ static Result<void> fillet_surfaces_rolls_a_ball_between_two_sheets() {
     return {};
 }
 
+// A floor in two patches (x from -2 to 1.25 and 1.25 to 4, y 0 to 10) joined into one body, and a
+// wall x = 0 (z from -2 to 4) crossing it.
+static std::pair<Solid, Solid> blend_floor_and_wall() {
+    std::vector<Solid> halves;
+    const double xs[2][2] = {{-2, 1.25}, {1.25, 4}};
+    for (const auto& x : xs)
+        halves.push_back(must(Solid::loft_curves(many(line({x[0], 0, 0}, {x[0], 10, 0}), line({x[1], 0, 0}, {x[1], 10, 0})), 1), "half"));
+    JoinedSheets floor = must(Solid::join_sheets(Solids{halves[0], halves[1]}, 1e-6), "floor");
+    check(floor.report.sewn == 1, "blend floor: one seam sewn");
+    Solid wall = must(Solid::loft_curves(many(line({0, 0, -2}, {0, 10, -2}), line({0, 0, 4}, {0, 10, 4})), 1), "wall");
+    return {std::move(floor.solid), std::move(wall)};
+}
+
+// face_blend_rolls_across_a_set_along_a_law
+static Result<void> face_blend_rolls_across_a_set_along_a_law() {
+    auto [floor, wall] = blend_floor_and_wall();
+    const std::vector<std::uint32_t> both = {0, 1}, one = {0};
+    std::optional<std::pair<bool, bool>> found;
+    const bool flips[4][2] = {{false, false}, {true, false}, {false, true}, {true, true}};
+    for (const auto& f : flips) {
+        Result<SurfaceFillet> got = Solid::face_blend(floor, both, wall, one, 1.0, f[0], f[1], std::nullopt, std::nullopt, 1e-3);
+        if (!got) continue;
+        SurfaceFillet blend = std::move(got).value();
+        if (first_point(blend.rail_a, 0) > 0 && first_point(blend.rail_b, 2) > 0) {
+            found = std::make_pair(f[0], f[1]);
+            break;
+        }
+    }
+    check(found.has_value(), "face_blend: a flip choice rolls the ball inside the corner");
+    if (!found) return {};
+    auto [fa, fb] = *found;
+    // a radius from 1 to 1.5: the rail on the floor runs 1 to 1.5 from the wall, past the patches' seam at 1.25
+    SurfaceFillet law = must(Solid::face_blend(floor, both, wall, one, std::vector<std::pair<double, double>>{{0.0, 1.0}, {1.0, 1.5}}, fa, fb,
+                                               std::nullopt, std::nullopt, 1e-3),
+                             "face_blend law");
+    std::pair<double, double> d = must(law.rail_a.domain(), "domain");
+    double x0 = must(law.rail_a.point(d.first), "point")[0], x1 = must(law.rail_a.point(d.second), "point")[0];
+    if (x0 > x1) std::swap(x0, x1);
+    check(std::fabs(x0 - 1.0) <= 1e-3 && std::fabs(x1 - 1.5) <= 1e-3, "face_blend law: rail from " + num(x0) + " to " + num(x1));
+    double error = law.sheet.sheet_error().value_or(-1.0);
+    check(error >= 0 && error <= 1e-3, "face_blend law: sheet_error " + num(error));
+    // a hold line on the floor at x = 1.5 sets the radius: 1.5
+    NurbsCurve hold = line({1.5, 1, 0}, {1.5, 9, 0});
+    SurfaceFillet held = must(Solid::hold_line_blend(floor, both, hold, wall, one, fa, fb, 1e-3), "hold_line_blend");
+    std::pair<double, double> e = must(held.rail_b.domain(), "domain");
+    check(std::fabs(must(held.rail_b.point(e.first), "point")[2] - 1.5) <= 1e-3 &&
+              std::fabs(must(held.rail_b.point(e.second), "point")[2] - 1.5) <= 1e-3,
+          "hold_line_blend: the wall rail at z = 1.5");
+    // the styled blend between two hold lines leaves each face along it
+    NurbsCurve other = line({0, 1, 1.5}, {0, 9, 1.5});
+    Solid styled = must(Solid::styled_blend(floor, both, hold, wall, one, other, 2), "styled_blend");
+    check(styled.face_count() == 1, "styled_blend: one face");
+    refused(Solid::styled_blend(floor, both, hold, wall, one, other, 3), "styled_blend: ", "", "styled_blend level 3");
+    refused(Solid::face_blend(floor, both, wall, one, std::vector<std::pair<double, double>>{{0.0, 1.0}, {0.0, 2.0}}), "face_blend: ", "",
+            "face_blend law out of order");
+    refused(Solid::face_blend(floor, both, wall, one, 1.0, false, false, 0x80000000u), "face_blend: ", "out of range", "face_blend cliff edge");
+    return {};
+}
+
+// The straight edge whose axis_of_edge starts on the line through `position` (NaN: any) and runs
+// along `direction` (either way).
+static std::uint32_t line_edge(const Solid& solid, const Vec3& position, const Vec3& direction) {
+    std::vector<bs::Edge> edges = must(solid.edge_rows(), "edges");
+    for (std::uint32_t e = 0; e < edges.size(); ++e) {
+        Result<bs::Ray> ax = solid.axis_of_edge(e);
+        if (!ax) continue;
+        Vec3 p = ax->position(), d = ax->direction();
+        bool on = true;
+        for (int i = 0; i < 3; ++i) {
+            if (!std::isnan(position[i]) && !(std::fabs(p[i] - position[i]) < 1e-9)) on = false;
+        }
+        if (on && std::fabs(std::fabs(d[0] * direction[0] + d[1] * direction[1] + d[2] * direction[2]) - 1) < 1e-9) return e;
+    }
+    std::fprintf(stderr, "FAIL: no such edge\n");
+    std::exit(1);
+}
+
+// blends_labelled_and_made_again_in_the_other_order, and notch as a feature kind
+static Result<void> blends_labelled_and_made_again_in_the_other_order() {
+    double nan = std::nan("");
+    Solid block = must(Solid::cuboid(30, 20, 12), "block");
+    Solid rounded = must(block.fillet({line_edge(block, {nan, -10, 6}, {1, 0, 0})}, 3), "round 3");
+    Solid two = must(rounded.fillet({line_edge(rounded, {nan, 10, -6}, {1, 0, 0})}, 1), "round 1");
+    std::vector<std::uint32_t> rounds;
+    for (std::uint32_t f = 0; f < two.face_count(); ++f)
+        if (must(two.face_kind(f), "face_kind") == "cylinder") rounds.push_back(f);
+    check(rounds.size() == 2, "two rounds");
+    if (rounds.size() != 2) return {};
+    Solid labelled = must(two.label_blends(), "label_blends");
+    std::vector<double> sizes;
+    for (std::uint32_t f : rounds) {
+        check(must(labelled.face_attribute(f, "blend"), "blend") == std::optional<std::string>("round"), "label_blends: blend round");
+        sizes.push_back(std::stod(must(labelled.face_attribute(f, "blend_size"), "blend_size").value_or("nan")));
+    }
+    std::sort(sizes.begin(), sizes.end());
+    check(std::fabs(sizes[0] - 1.0) <= 1e-9 && std::fabs(sizes[1] - 3.0) <= 1e-9, "label_blends: sizes 1 and 3");
+    for (std::uint32_t f = 0; f < two.face_count(); ++f)
+        if (f != rounds[0] && f != rounds[1]) check(!must(labelled.face_attribute(f, "blend"), "blend"), "label_blends: no label off the rounds");
+    check(!must(must(two.label_blends({bs::FeatureKind::chamfer}), "chamfers").face_attribute(rounds[0], "blend"), "blend"),
+          "label_blends chamfer: a round unlabelled");
+    check(!must(must(two.label_blends({bs::FeatureKind::notch}), "notches").face_attribute(rounds[0], "blend"), "blend"),
+          "label_blends notch: a round unlabelled");
+    check(must(two.detect_features({bs::FeatureKind::notch}), "detect notches").empty(), "detect_features notch: none on convex rounds");
+    check(static_cast<std::uint32_t>(bs::FeatureKind::notch) == 32, "notch is bit 32");
+    refused(two.label_blends({bs::FeatureKind::hole}), "label_blends: ", "", "label_blends hole");
+    Solid swapped = must(two.reorder_blends(rounds[0], rounds[1]), "reorder_blends");
+    check(must(swapped.is_watertight(), "watertight") && swapped.face_count() == two.face_count(), "reorder_blends: watertight, same faces");
+    double v = volume_of(two);
+    check(std::fabs(volume_of(swapped) - v) <= 1e-9 * v, "reorder_blends: volume " + num(volume_of(swapped)) + " vs " + num(v));
+    refused(two.reorder_blends(rounds[0], rounds[0]), "reorder_blends: ", "", "reorder_blends same round");
+    return {};
+}
+
 // Two bicubic patches -- a fender's top and a door's side -- sharing the crease row, joined.
 static Solid fender_and_door() {
     double length = 400.0;
@@ -1119,6 +1269,51 @@ static Result<void> fillet_chord_and_fillet_asymmetric_round_a_box_edge() {
     double conic = volume_of(must(box.fillet_shaped({edge}, 4.0, bs::FilletShape::conic, rho, 1e-5), "fillet_shaped"));
     check(std::fabs(conic - round_) <= 1e-6 * round_, "fillet_shaped's conic volume " + num(conic) + " against " + num(round_));
     refused(box.fillet_shaped({edge}, 4.0, bs::FilletShape::conic, 1.5), "", "rho", "a rho past 1");
+    // Every edge with each corner set back 5; one edge rounded from 5 past its start to 8 short of its end.
+    std::vector<std::uint32_t> every;
+    for (const bs::Edge& e : must(box.edge_rows(), "edges")) every.push_back(e.index);
+    std::uint32_t set_back = must(box.fillet_setback(every, 2.0, 5.0), "fillet_setback").face_count();
+    check(set_back == 66, "fillet_setback gave " + num(set_back) + " faces, want 66");
+    std::uint32_t partial = must(box.fillet_partial({edge}, 2.0, 5.0, 8.0), "fillet_partial").face_count();
+    check(partial == 9, "fillet_partial gave " + num(partial) + " faces, want 9");
+    // An ellipse 6 by 2 across the right angle; a radius law "2 + 2 s" along the edge.
+    double ellipse = volume_of(must(box.fillet_elliptical({edge}, face, 6.0, 2.0), "fillet_elliptical"));
+    check(std::fabs(ellipse - want_asym) <= 1e-6 * want_asym, "fillet_elliptical's volume " + num(ellipse) + " against " + num(want_asym));
+    double law = volume_of(must(box.fillet_law_expr({edge}, "=2 + 2 * s"), "fillet_law_expr"));
+    double want_law = 24000.0 - length * quarter * 28.0 / 3.0;
+    // The ball's envelope leans out of the sections by the square of the law's slope: to 1e-5.
+    check(std::fabs(law - want_law) <= 1e-5 * want_law, "fillet_law_expr's volume " + num(law) + " against " + num(want_law));
+    refused(box.fillet_law_expr({edge}, "=2 - 4 * s"), "", "a radius must be positive", "a law through zero");
+    // A run-out: 2 short of the start and 3 of the end, each over 4 -- the smoothstep's 13/35 there.
+    double run_out = volume_of(must(box.fillet_run_out({edge}, 2.0, 2.0, 3.0, 4.0, 1e-4), "fillet_run_out"));
+    double want_run = 24000.0 - quarter * 4.0 * (length - 13.0 + 8.0 * 13.0 / 35.0);
+    check(std::fabs(run_out - want_run) <= 1e-6 * want_run, "fillet_run_out's volume " + num(run_out) + " against " + num(want_run));
+    // Chamfers on the edge at y = -15, z = 10: varying 2 to 6, the same by a law, by face offset, a corner, two faces.
+    auto volume6 = [](Result<Solid> made, const std::string& what) { return must(must(std::move(made), what).mass(1e-6), "mass").volume; };
+    std::optional<bs::Edge> front;
+    for (const bs::Edge& e : must(box.edge_rows(), "edges")) {
+        bool at = e.is_line();
+        for (const std::array<bs::Vec3, 2>& seg : e.segments)
+            for (const bs::Vec3& p : seg) at = at && std::fabs(p[1] + 15.0) < 1e-9 && std::fabs(p[2] - 10.0) < 1e-9;
+        if (at) {
+            front = e;
+            break;
+        }
+    }
+    check(front.has_value(), "a box has an edge at y = -15, z = 10");
+    double varying = volume6(box.chamfer_varying({front->index}, 2.0, 6.0), "chamfer_varying");
+    double want_varying = 24000.0 - 40.0 * (4.0 + 12.0 + 36.0) / 6.0;
+    check(std::fabs(varying - want_varying) <= 1e-4 * want_varying, "chamfer_varying's volume " + num(varying) + " against " + num(want_varying));
+    double claw = volume6(box.chamfer_law({front->index}, {{0.0, 2.0}, {1.0, 6.0}}), "chamfer_law");
+    check(std::fabs(claw - varying) <= 1e-6 * varying, "chamfer_law's volume " + num(claw) + " against " + num(varying));
+    double offset = volume6(box.chamfer_offset(every, 2.0), "chamfer_offset"), even = volume6(box.chamfer(every, 2.0), "chamfer");
+    check(std::fabs(offset - even) <= 1e-9, "chamfer_offset's volume " + num(offset) + " against " + num(even));
+    std::optional<std::uint32_t> corner = must(box.find_vertex({20.0, 15.0, 10.0}, 1e-6), "find_vertex");
+    check(corner.has_value(), "a box has a vertex at (20, 15, 10)");
+    double cut = volume6(box.chamfer_vertex(corner.value_or(0), {2.0, 3.0, 4.0}), "chamfer_vertex");
+    check(std::fabs(cut - 23996.0) <= 1e-7, "chamfer_vertex's volume " + num(cut));
+    double faces = volume6(box.chamfer_faces(front->faces[0], front->faces[1], 6.0, 2.0), "chamfer_faces");
+    check(std::fabs(faces - 23760.0) <= 1e-6 * 23760.0, "chamfer_faces's volume " + num(faces));
     return {};
 }
 
@@ -1439,6 +1634,135 @@ static std::uint32_t bottom_face(const Solid& s) {
     return best;
 }
 
+// The volumes of an Assembly::mass_properties JSON's "parts", in order.
+static std::vector<double> part_volumes(const std::string& json) {
+    std::vector<double> out;
+    std::size_t at = json.find("\"parts\"");
+    while (at != std::string::npos && (at = json.find("\"volume\"", at)) != std::string::npos) {
+        at = json.find(':', at);
+        out.push_back(std::strtod(json.c_str() + at + 1, nullptr));
+    }
+    return out;
+}
+
+// The face of `s` whose inner point is furthest along (or, `least`, least along) coordinate `axis`.
+static std::uint32_t extreme_face(const Solid& s, int axis, bool least) {
+    std::uint32_t best = 0;
+    double v = least ? 1e300 : -1e300;
+    for (std::uint32_t f = 0; f < s.face_count(); ++f) {
+        double c = must(s.face_inner_point(f), "face_inner_point").point[axis];
+        if (least ? c < v : c > v) {
+            v = c;
+            best = f;
+        }
+    }
+    return best;
+}
+
+// Profile::coil_section, Solid::coil_shaped, Solid::dome_with, the tapped Solid::hole_series,
+// Assembly::hole_series, Solid::slot, slot_through and groove, at parity with the Python
+// reference's test_coil_spiral_taper_and_sections, test_continuous_and_curved_domes,
+// test_hole_series_tapped_end_and_through_an_assembly and test_slots_and_grooves.
+static Result<void> primitives_rows() {
+    // Coils.
+    Profile square = must(Profile::coil_section(bs::CoilSection::square, 2, 30, bs::CoilPlacement::on), "coil_section");
+    const bs::AxisLine axis{Vec3{0, 0, 0}, Vec3{0, 0, 1}};
+    double v = volume_of(must(Solid::coil(square, axis, 4, 2), "coil"));
+    check(near(v, 240 * PI, 1e-4), "coil square: volume " + num(v));
+    Solid flat = must(Solid::coil_shaped(square, axis, 0, 2, 0, 4), "coil_shaped spiral");
+    check(must(flat.is_watertight(), "is_watertight"), "coil_shaped spiral: watertight");
+    v = volume_of(flat);
+    check(near(v, 304 * PI, 1e-4), "coil_shaped spiral: volume " + num(v));
+    v = volume_of(must(Solid::coil_shaped(square, axis, 4, 2, std::atan(0.25), 0), "coil_shaped taper"));
+    check(near(v, 256 * PI, 1e-4), "coil_shaped taper: volume " + num(v));
+    v = volume_of(must(Solid::coil_shaped(square, axis, 4, 2, -std::atan(0.25), 0), "coil_shaped negative taper"));
+    check(near(v, 224 * PI, 1e-4), "coil_shaped negative taper: volume " + num(v));
+    refused(Solid::coil_shaped(square, axis, 4, 2, PI / 2, 0), "coil_shaped: the taper must be finite and inside", "", "coil_shaped taper pi/2");
+    refused(Profile::coil_section(bs::CoilSection::circle, 4, 3, bs::CoilPlacement::inside), "profile_coil_section: the section would reach the axis",
+            "", "coil_section reaching the axis");
+
+    // Domes.
+    Solid blk = must(Solid::cuboid(20, 20, 10), "cuboid");
+    std::uint32_t top = 0;
+    for (std::uint32_t f = 0; f < blk.face_count(); ++f) {
+        if (must(blk.face_inner_point(f), "face_inner_point").point[2] > 5 - 1e-9) top = f;
+    }
+    v = volume_of(must(blk.dome_with(top, 3, bs::DomeShape::elliptical, false, true, 1e-3), "dome_with continuous"));
+    check(near(v, 4800, 1e-6), "dome_with continuous: volume " + num(v));
+    Solid puck = must(Solid::cylinder(10, 5), "cylinder");
+    std::uint32_t side = 0;
+    for (std::uint32_t f = 0; f < puck.face_count(); ++f) {
+        if (must(puck.face_kind(f), "face_kind") == "cylinder") side = f;
+    }
+    v = volume_of(must(puck.dome(side, 1.5, bs::DomeShape::elliptical), "dome of a cylinder's side"));
+    check(near(v, 500 * PI + (PI * 5 * 1.5 / 4) * 2 * PI * (10 + 4 * 1.5 / (3 * PI)), 1e-6), "dome of a side: volume " + num(v));
+
+    // A tapped hole series.
+    Solid s1 = block(20, 20, 5, 0, 0, 12.5), s2 = block(20, 20, 5, 0, 0, 7.5), s3 = block(20, 20, 5, 0, 0, 2.5);
+    bs::HoleSeriesOptions tapped;
+    tapped.thread = "M5";
+    tapped.thread_modelled = false;
+    tapped.tolerance = 1e-3;
+    bs::HoleSeriesResult res = must(bs::hole_series(Solids{std::cref(s1), std::cref(s2), std::cref(s3)}, Vec3{0, 0, 15}, Vec3{0, 0, -1},
+                                                    5.5, 5.5, 0, tapped),
+                                    "hole_series tapped");
+    check(res.roles == std::vector<bs::SeriesRole>{bs::SeriesRole::start, bs::SeriesRole::middle, bs::SeriesRole::end},
+          "hole_series tapped: roles");
+    v = volume_of(res.bodies[2]);
+    check(near(v, 2000 - PI * 2.1 * 2.1 * 5, 1e-6), "hole_series tapped end: volume " + num(v));
+    check(res.thread_depths.size() == 3 && std::abs(res.thread_depths[2] - 5) < 1e-9 && std::isnan(res.thread_depths[0]),
+          "hole_series tapped: thread depths");
+
+    // A hole series through an assembly.
+    Solid plate = must(Solid::cuboid(20, 20, 5), "cuboid");
+    Solid spacer = must(Solid::cuboid(16, 16, 5), "cuboid");
+    CADACLYSM_TRY(stack, bs::Assembly::create("stack"));
+    CADACLYSM_TRY(at_top, Frame::make({0, 0, 10}, {0, 1, 0}, {-1, 0, 0}, {0, 0, 1}));
+    CADACLYSM_TRY(at_middle, Frame::xy({0, 0, 5}));
+    CADACLYSM_TRY(at_bottom, Frame::xy({0, 0, 0}));
+    CADACLYSM_TRY(top_name, stack.place_solid(plate, at_top, "top"));
+    CADACLYSM_TRY(middle_name, stack.place_solid(spacer, at_middle, "middle"));
+    CADACLYSM_TRY(bottom_name, stack.place_solid(plate, at_bottom, "bottom"));
+    (void)top_name, (void)middle_name, (void)bottom_name;
+    bs::HoleSeriesOptions through;
+    through.tolerance = 1e-3;
+    bs::AssemblySeriesResult out = must(stack.hole_series(Vec3{4, 0, 20}, Vec3{0, 0, -1}, 3, 3, 2, through), "assembly hole_series");
+    check(out.parts == std::vector<std::string>{"top", "middle", "bottom"}, "assembly hole_series: parts");
+    check(out.roles == std::vector<bs::SeriesRole>{bs::SeriesRole::start, bs::SeriesRole::middle, bs::SeriesRole::end},
+          "assembly hole_series: roles");
+    check(std::abs(out.entries[0] - 7.5) < 1e-9 && std::abs(out.entries[2] - 17.5) < 1e-9,
+          "assembly hole_series: entries " + num(out.entries[0]) + " " + num(out.entries[2]));
+    CADACLYSM_TRY(json, stack.mass_properties());
+    std::vector<double> vols = part_volumes(json);
+    check(vols.size() == 3, "assembly mass: three parts");
+    if (vols.size() == 3) {
+        const double drilled = 2000 - PI * (1.5 * 1.5 + 1) * 5;
+        check(near(vols[0], drilled, 1e-6) && near(vols[2], drilled, 1e-6) && near(vols[1], 1280 - PI * 1.5 * 1.5 * 5, 1e-6),
+              "assembly hole_series: volumes " + num(vols[0]) + " " + num(vols[1]) + " " + num(vols[2]));
+    }
+
+    // Slots and grooves.
+    Solid wide = must(Solid::cuboid(80, 40, 20), "cuboid");
+    std::uint32_t wtop = top_face(wide);
+    v = volume_of(must(wide.slot(wtop, Vec3{0, 0, 10}, Vec3{1, 0, 0}, 40, bs::SlotKind::rectangular, {6, 4}, 1e-3), "slot"));
+    check(near(v, 64000 - 24 * 34 - 36 * PI, 1e-6), "slot rectangular: volume " + num(v));
+    Solid tee = must(wide.slot_through(wtop, Vec3{0, 5, 10}, Vec3{1, 0, 0}, extreme_face(wide, 0, true), extreme_face(wide, 0, false),
+                                       bs::SlotKind::t, {4, 3, 10, 4}, 1e-3),
+                     "slot_through");
+    v = volume_of(tee);
+    check(must(tee.is_watertight(), "is_watertight") && near(v, 64000 - 52 * 80, 1e-6), "slot_through t: volume " + num(v));
+    Solid shaft = must(Solid::cylinder(20, 30), "cylinder");
+    std::uint32_t shaft_side = 0;
+    for (std::uint32_t f = 0; f < shaft.face_count(); ++f) {
+        if (must(shaft.face_kind(f), "face_kind") == "cylinder") shaft_side = f;
+    }
+    v = volume_of(must(shaft.groove(shaft_side, Vec3{0, 0, 15}, bs::SlotKind::rectangular, {4, 2}, 1e-3), "groove"));
+    check(near(v, 12000 * PI - 304 * PI, 1e-6), "groove rectangular: volume " + num(v));
+    refused(wide.slot(wtop, Vec3{0, 0, 10}, Vec3{1, 0, 0}, 5, bs::SlotKind::rectangular, {6, 4}),
+            "slot: the length 5 is no longer than the width 6", "", "slot shorter than its width");
+    return {};
+}
+
 // mid_surface, middle_path and contiguous_edges, at parity with the Python reference's
 // test_mid_surface.
 static Result<void> mid_surface() {
@@ -1664,6 +1988,23 @@ static Result<void> face_edits() {
     Transform slide = must(Transform::translation({7, -3, 0}), "translation");
     Solid moved = must(part.move_faces(hole, slide), "move_faces");
     check(near(volume_of(moved), 4000 - 40 * PI, 1e-9), "moved volume " + num(volume_of(moved)));
+    Transform grow = must(Transform::scale({-4, 5, 0}, 1.5), "scale");
+    check(near(volume_of(must(part.scale_faces(hole, grow), "scale_faces")), 4000 - 90 * PI, 1e-9), "scaled volume");
+    {
+        Solid cube = must(Solid::cuboid(20, 20, 10), "cuboid");
+        std::uint32_t top = cube.face_count();
+        for (std::uint32_t f = 0; f < cube.face_count(); ++f) {
+            if (must(cube.face_inner_point(f), "face_inner_point").point[2] > 5 - 1e-9) top = f;
+        }
+        check(top < cube.face_count(), "face_poles: the cube has a top face");
+        auto counts = must(must(cube.face_poles(top, 2, 2, 1, 1), "face_poles").counts(), "face_poles counts");
+        check(counts.first == 3 && counts.second == 3,
+              "face_poles counts " + std::to_string(counts.first) + "x" + std::to_string(counts.second));
+        Solid dome = must(cube.move_face_poles(top, {bs::PoleMove{1u, 1u, {0, 0, 6}, std::nullopt}}, 2, 2, 1, 1), "move_face_poles");
+        check(near(volume_of(dome), 4000 + 400.0 * 6 / 9, 1e-9), "move_face_poles volume " + num(volume_of(dome)));
+        refused(cube.move_face_poles(top, {bs::PoleMove{0u, 1u, {0, 0, 6}, std::nullopt}}, 2, 2, 1, 1),
+                "move_face_poles: pole (0, 1) is held", "", "move_face_poles held pole");
+    }
     check(near(volume_of(must(part.resize_faces(hole, 3), "resize_faces")), 4000 - 90 * PI, 1e-9), "resized volume");
     check(near(volume_of(must(part.offset_faces(hole, 0.5), "offset_faces")), 4000 - 22.5 * PI, 1e-9), "offset volume");
 
@@ -1683,6 +2024,63 @@ static Result<void> face_edits() {
 
     Solid cube = must(Solid::cuboid(10, 10, 10), "cube");
     refused(cube.delete_faces({1}), "delete_faces: ", "", "delete_faces on a cube's top");
+    return {};
+}
+
+// Faces made related and dimensions that drive faces, on the block with box bosses A (x 0..4,
+// y -6..0, z 5..8) and B (x 0..6, y 3..7, z 5..10) -- at parity with the Python reference's
+// test_faces_related and test_dimensions_drive_faces.
+static Result<void> faces_related_and_dimensions_drive_faces() {
+    Solid part = must(must(must(Solid::cuboid(20, 20, 10), "cuboid")
+                                .join(must(must(Solid::cuboid(4, 6, 3), "boss A").translate(2, -3, 6.5), "translate A")),
+                           "join A")
+                          .join(must(must(Solid::cuboid(6, 4, 5), "boss B").translate(3, 5, 7.5), "translate B")),
+                      "join B");
+    auto at = [&](auto test, const char* what) {
+        std::vector<std::uint32_t> found;
+        for (std::uint32_t f = 0; f < part.face_count(); ++f) {
+            if (must(part.face_kind(f), "face_kind") == "plane" && test(must(part.face_inner_point(f), "face_inner_point").point)) {
+                found.push_back(f);
+            }
+        }
+        check(found.size() == 1, std::string(what) + ": " + std::to_string(found.size()) + " faces found");
+        return found.empty() ? 0u : found[0];
+    };
+    const double v0 = 4000 + 72 + 120;
+    std::uint32_t a_right = at([](const Vec3& p) { return std::abs(p[0] - 4) < 1e-6 && p[1] < 0; }, "A's +x side");
+    std::uint32_t b_right = at([](const Vec3& p) { return std::abs(p[0] - 6) < 1e-6 && p[1] > 0; }, "B's +x side");
+    std::uint32_t a_left = at([](const Vec3& p) { return std::abs(p[0]) < 1e-6 && p[1] < 0 && p[2] > 5; }, "A's -x side");
+    std::uint32_t a_top = at([](const Vec3& p) { return std::abs(p[2] - 8) < 1e-6; }, "A's top");
+    std::uint32_t b_top = at([](const Vec3& p) { return std::abs(p[2] - 10) < 1e-6; }, "B's top");
+    std::uint32_t top = at([](const Vec3& p) { return std::abs(p[2] - 5) < 1e-6; }, "the block's top");
+
+    check(near(volume_of(must(part.relate_faces({a_right}, b_right, bs::FaceRelation::coplanar), "coplanar sides")), v0 + 36, 1e-9),
+          "relate_faces coplanar sides");
+    check(near(volume_of(must(part.relate_faces({a_top}, b_top, bs::FaceRelation::coplanar), "coplanar tops")), v0 + 48, 1e-9),
+          "relate_faces coplanar tops");
+    check(near(volume_of(must(part.relate_faces({a_top}, top, bs::FaceRelation::parallel, 7.0), "parallel at 7")), v0 + 96, 1e-9),
+          "relate_faces parallel at a distance");
+    Frame mid = must(Frame::make({5.5, 0, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 0}), "mid plane");
+    check(near(volume_of(must(part.relate_faces({a_right}, b_right, bs::FaceRelation::symmetric, std::nullopt, mid), "symmetric")),
+               v0 + 18, 1e-9),
+          "relate_faces symmetric");
+    refused(part.relate_faces({a_top}, b_top, bs::FaceRelation::coplanar, 1.0), "relate_faces: only parallel takes a distance", "",
+            "relate_faces coplanar with a distance");
+
+    check(near(must(part.face_dimension(bs::DimensionKind::linear, a_top, top), "linear"), 3, 1e-12), "face_dimension linear");
+    check(near(must(part.face_dimension(bs::DimensionKind::angular, a_top, a_right), "angular"), PI / 2, 1e-12),
+          "face_dimension angular");
+    refused(part.face_dimension(bs::DimensionKind::radial, a_top), "face_dimension: ", "has no radius", "face_dimension radial on a plane");
+
+    Solid taller = must(part.drive_dimension(bs::DimensionKind::linear, {a_top}, {top}, 7), "drive linear");
+    check(near(volume_of(taller), v0 + 96, 1e-9), "drive_dimension linear volume " + num(volume_of(taller)));
+    check(near(must(taller.face_dimension(bs::DimensionKind::linear, a_top, top), "driven linear"), 7, 1e-12), "driven to 7");
+    Solid wider = must(part.drive_dimension(bs::DimensionKind::linear, {a_right}, {a_left}, 6, bs::DimensionSide::both), "drive both");
+    check(near(volume_of(wider), v0 + 36, 1e-9), "drive_dimension both volume " + num(volume_of(wider)));
+    Solid turned = must(part.drive_dimension(bs::DimensionKind::angular, {a_top}, {a_right}, PI / 2 + 0.2), "drive angular");
+    check(near(volume_of(turned), v0 - 48 * std::tan(0.2), 1e-9), "drive_dimension angular volume " + num(volume_of(turned)));
+    refused(part.drive_dimension(bs::DimensionKind::linear, {a_top}, {a_right}, 2), "drive_dimension: ", "not parallel",
+            "drive_dimension linear across square faces");
     return {};
 }
 
@@ -1716,11 +2114,14 @@ int main(int argc, char** argv) {
         {"faces_split_along_curves_and_silhouettes", faces_split_along_curves_and_silhouettes},
         {"a_curved_sheet_splits_trims_and_imprints", a_curved_sheet_splits_trims_and_imprints},
         {"surface_edits_keep_paint_and_ids", surface_edits_keep_paint_and_ids},
+        {"surface_tween_with_lines_up_and_samples", surface_tween_with_lines_up_and_samples},
         {"faces_divided_small_solids_healed_and_reshaped", faces_divided_small_solids_healed_and_reshaped},
         {"replace_faces_raises_a_cube_top", replace_faces_raises_a_cube_top},
         {"continuity_match_and_blend", continuity_match_and_blend},
         {"n_sided_patch_fills_a_pentagon_of_strips", n_sided_patch_fills_a_pentagon_of_strips},
         {"fillet_surfaces_rolls_a_ball_between_two_sheets", fillet_surfaces_rolls_a_ball_between_two_sheets},
+        {"face_blend_rolls_across_a_set_along_a_law", face_blend_rolls_across_a_set_along_a_law},
+        {"blends_labelled_and_made_again_in_the_other_order", blends_labelled_and_made_again_in_the_other_order},
         {"fillet_rounds_a_spline_edge_at_a_constant_and_a_varying_radius", fillet_rounds_a_spline_edge_at_a_constant_and_a_varying_radius},
         {"fillet_law_with_stations_at_the_ends_is_the_varying_fillet", fillet_law_with_stations_at_the_ends_is_the_varying_fillet},
         {"fillet_chord_and_fillet_asymmetric_round_a_box_edge", fillet_chord_and_fillet_asymmetric_round_a_box_edge},
@@ -1734,11 +2135,13 @@ int main(int argc, char** argv) {
         {"highlight_kink_runs_straight_across_planes_and_kinks_at_a_fillet_seam",
          highlight_kink_runs_straight_across_planes_and_kinks_at_a_fillet_seam},
         {"dome_fill_series_half_space_cloud_and_edge_rows", dome_fill_series_half_space_cloud_and_edge_rows},
+        {"primitives_rows", primitives_rows},
         {"mid_surface", mid_surface},
         {"sweep_along", sweep_along},
         {"varsweep", varsweep},
         {"intersection_queries", intersection_queries},
         {"face_edits", face_edits},
+        {"faces_related_and_dimensions_drive_faces", faces_related_and_dimensions_drive_faces},
     };
     for (const Test& t : tests) {
         int before = failures;

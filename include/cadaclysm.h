@@ -2728,6 +2728,21 @@ uint32_t cadaclysm_diagnostic_count(const struct CadaclysmScene *scene);
 const char *cadaclysm_diagnostic(const struct CadaclysmScene *scene, uint32_t index);
 
 /**
+ * The diagnostics as structured JSON: `[{"level", "code", "message", "faces",
+ * "edges", "nodes"}]`, one object per [`cadaclysm_diagnostic`] in the same order,
+ * its `message` that line unchanged. The readers write their lines as prose, so
+ * `level` (`"info"` or `"warning"`; a reader that fails gives no scene) and `code`
+ * are read off the words: `"assumed_unit"`, `"unread"`, `"dropped"`, `"unbuilt"`,
+ * `"schema"`, `"assumed"` or `"note"` (see `cadaclysm::diagnostics::classify`).
+ * `faces`, `edges` and `nodes` are empty. Null for a null scene; otherwise
+ * borrowed from the scene, built on the first call.
+ *
+ * # Safety
+ * `scene` must be null or a handle from [`cadaclysm_open`].
+ */
+const char *cadaclysm_diagnostics_json(const struct CadaclysmScene *scene);
+
+/**
  * How many things **meshing** has complained about so far.
  *
  * [`cadaclysm_diagnostic`] answers for the *parse*: a fixed list, settled the
@@ -4520,7 +4535,7 @@ const char *cadaclysm_brep_layout_id(void);
  * Null, with [`cadaclysm_last_error`](crate::cadaclysm_last_error) saying why,
  * where the part is not a B-rep: a mesh, a curve, a CSG or tessellated body, a
  * mesh-only part (an open OpenSCAD polyhedron, or an OpenSCAD file read without the
- * kernel). The B-rep readers are STEP (AP203/214/242), ACIS, Rhino, OCCT
+ * kernel). The B-rep readers are STEP (AP203/214/242), ACIS, Parasolid, Rhino, OCCT
  * `.brep`, IGES (each surface a one-face sheet), IFC (a product's solids,
  * openings cut, as one brep) and OpenSCAD (each region's solid, where the
  * kernel is linked). Built on first ask where the reader had not built it

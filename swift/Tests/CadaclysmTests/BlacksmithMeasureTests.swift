@@ -46,7 +46,7 @@ final class BlacksmithMeasureTests: XCTestCase {
     func testOrientedBoxDefaultsAndErrors() throws {
         let cylinder = try Solid.cylinder(1, 2)
         let standard = try cylinder.orientedBox(1e-5)
-        let grown = 1 + 3.125e-5 * 12.0.squareRoot()
+        let grown = 1 + 1e-9 * 12.0.squareRoot()  // the exact half, grown by a billionth of the diagonal
         for accuracy in [0.0, -1.0] {
             let box = try cylinder.orientedBox(accuracy)
             XCTAssertEqual(box, standard)
@@ -56,6 +56,12 @@ final class BlacksmithMeasureTests: XCTestCase {
         }
         let defaulted = try cylinder.orientedBox()
         XCTAssertEqual(defaulted, standard)
+        for accuracy in [1e-4, 1e-7] {  // no accuracy loosens or tightens the extents
+            let box = try cylinder.orientedBox(accuracy)
+            for h in [box.half.x, box.half.y, box.half.z] {
+                XCTAssertEqual(h, grown, accuracy: 1e-12, "accuracy \(accuracy)")
+            }
+        }
         let nan = refusal { _ = try cylinder.orientedBox(.nan) }
         XCTAssertNotNil(nan)
         XCTAssertTrue(nan?.hasPrefix("oriented_box: ") ?? false, nan ?? "")

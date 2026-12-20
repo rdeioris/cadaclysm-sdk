@@ -110,6 +110,18 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE_DIR:cadaclysm_lightmap_test>")
   add_test(NAME lightmap COMMAND cadaclysm_lightmap_test "${_cadaclysm_faced}")
 
+  # A transmit file opened by path: its node's name, colour and triangles; skipped without a crates/ tree; a missing fixture fails.
+  set(_cadaclysm_transmit "${CMAKE_CURRENT_SOURCE_DIR}/../../../cadaclysm-parasolid/tests/fixtures/made/named-box.x_b")
+  if(NOT IS_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/../../../cadaclysm-acis")  # an SDK checkout: no crates/
+    set(_cadaclysm_transmit "-")
+  endif()
+  add_executable(cadaclysm_transmit_test tests/transmit_test.cpp)
+  target_link_libraries(cadaclysm_transmit_test PRIVATE cadaclysm::reader)
+  add_custom_command(TARGET cadaclysm_transmit_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE_DIR:cadaclysm_transmit_test>")
+  add_test(NAME transmit COMMAND cadaclysm_transmit_test "${_cadaclysm_transmit}")
+
   # view_loader.h alone: the search, its messages, the camera maths and the PNG writer,
   # and cvl_draw_object/cvl_pick over a table of fakes; cvl_open over a stand-in library
   # that answers zero. No view library and no GPU; the build directory is the empty place
@@ -651,6 +663,21 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_profile_toolkit_test>")
   add_test(NAME profile_toolkit COMMAND cadaclysm_profile_toolkit_test ${CADACLYSM_LICENSE})
 
+  # Hatches as values: Profile::hatch, Hatch, Page::add_hatch_value and the sketch's region and
+  # boundary hatches, at parity with the Python reference's hatch pins. The Rhino sample lives in
+  # the repository, which the SDK does not carry: the test skips it where the manifest beside it
+  # is missing.
+  add_executable(cadaclysm_hatch_test tests/hatch_test.cpp)
+  target_link_libraries(cadaclysm_hatch_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  target_compile_definitions(cadaclysm_hatch_test PRIVATE
+    CADACLYSM_HATCHES_3DM="${CMAKE_CURRENT_SOURCE_DIR}/../../../cadaclysm-rhino3dm/tests/models/hatches.3dm"
+    CADACLYSM_REPO_MANIFEST="${CMAKE_CURRENT_SOURCE_DIR}/../../../cadaclysm-rhino3dm/Cargo.toml")
+  add_custom_command(TARGET cadaclysm_hatch_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_hatch_test>")
+  add_test(NAME hatch COMMAND cadaclysm_hatch_test ${CADACLYSM_LICENSE})
+
   # Planar constructions: the 2D spline through and fitted to points, the medial axis, the draft
   # sheet and the evolved solid, at parity with the Python reference's tests. Needs a license, no
   # sample file.
@@ -810,6 +837,26 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_identity_test>")
   add_test(NAME identity COMMAND cadaclysm_identity_test ${CADACLYSM_LICENSE})
 
+  # Content checksums and memory estimates on solids, curves, surfaces and meshes, with the
+  # cross-language pins. No sample file.
+  add_executable(cadaclysm_checksum_test tests/checksum_test.cpp)
+  target_link_libraries(cadaclysm_checksum_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_checksum_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_checksum_test>")
+  add_test(NAME checksum COMMAND cadaclysm_checksum_test ${CADACLYSM_LICENSE})
+
+  # The kernel's thread count: set_thread_count / thread_count, and the same answer on one
+  # thread and on every core. No sample file.
+  add_executable(cadaclysm_thread_count_test tests/thread_count_test.cpp)
+  target_link_libraries(cadaclysm_thread_count_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_thread_count_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_thread_count_test>")
+  add_test(NAME thread_count COMMAND cadaclysm_thread_count_test ${CADACLYSM_LICENSE})
+
   # Solid::pmi and the PMI verbs, at parity with the Python reference's test_pmi_* tests, and
   # Solid::from_node keeping samples/pmi-block.stp's items, beside the same sample.
   if(CADACLYSM_SAMPLE)
@@ -917,6 +964,26 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE_DIR:cadaclysm_interpolator_merge_test>")
   add_test(NAME interpolator_merge COMMAND cadaclysm_interpolator_merge_test ${CADACLYSM_LICENSE})
 
+  # Expression, the kernel's expression language on its own, at parity with the Python
+  # reference's test_expression_values_names_and_spans. No sample file.
+  add_executable(cadaclysm_expression_test tests/expression_test.cpp)
+  target_link_libraries(cadaclysm_expression_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_expression_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_expression_test>")
+  add_test(NAME expression COMMAND cadaclysm_expression_test ${CADACLYSM_LICENSE})
+
+  # evaluate_part, a part document evaluated as a part in one call, at parity with the Rust SDK's
+  # tests/part.rs and the Python reference's evaluate_part. No sample file.
+  add_executable(cadaclysm_part_evaluate_test tests/part_evaluate_test.cpp)
+  target_link_libraries(cadaclysm_part_evaluate_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_part_evaluate_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_part_evaluate_test>")
+  add_test(NAME part_evaluate COMMAND cadaclysm_part_evaluate_test ${CADACLYSM_LICENSE})
+
   # Morph (space morphs), at parity with the Python reference's test_morph_*. No sample file.
   add_executable(cadaclysm_morph_test tests/morph_test.cpp)
   target_link_libraries(cadaclysm_morph_test PRIVATE cadaclysm::blacksmith Threads::Threads)
@@ -958,6 +1025,37 @@ if(CADACLYSM_LIBRARY_DIR)
             "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
             "$<TARGET_FILE_DIR:cadaclysm_document_test>")
   add_test(NAME document COMMAND cadaclysm_document_test ${CADACLYSM_LICENSE})
+
+  # Structured diagnostics: Solid::check_diagnostics, Document::diagnostics and the reader's
+  # Scene::diagnostic_entries, at parity with the Python reference's tests. Needs a license, no
+  # sample file.
+  add_executable(cadaclysm_diagnostics_test tests/diagnostics_test.cpp)
+  target_link_libraries(cadaclysm_diagnostics_test PRIVATE cadaclysm::blacksmith Threads::Threads)
+  add_custom_command(TARGET cadaclysm_diagnostics_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+            "$<TARGET_FILE_DIR:cadaclysm_diagnostics_test>")
+  add_test(NAME diagnostics COMMAND cadaclysm_diagnostics_test ${CADACLYSM_LICENSE})
+
+  # Cancelling a kernel call: Cancel, the heavy calls' `const Cancel&` overloads, Error::cancelled.
+  # Built again as C++20 for the std::stop_token overloads by MSVC only: Clang over the MSVC
+  # library refuses the header as C++20 (its constexpr std::vector destructor meets vectors of
+  # classes declared later, in default arguments). Needs a license, no sample file.
+  set(_cadaclysm_cancel_stds 17)
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
+    list(APPEND _cadaclysm_cancel_stds 20)
+  endif()
+  foreach(_cadaclysm_std IN LISTS _cadaclysm_cancel_stds)
+    set(_cadaclysm_cancel cadaclysm_cancel${_cadaclysm_std}_test)
+    add_executable(${_cadaclysm_cancel} tests/cancel_test.cpp)
+    set_target_properties(${_cadaclysm_cancel} PROPERTIES CXX_STANDARD ${_cadaclysm_std})
+    target_link_libraries(${_cadaclysm_cancel} PRIVATE cadaclysm::blacksmith Threads::Threads)
+    add_custom_command(TARGET ${_cadaclysm_cancel} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+              "$<TARGET_FILE:cadaclysm::reader>" "$<TARGET_FILE:cadaclysm::blacksmith>"
+              "$<TARGET_FILE_DIR:${_cadaclysm_cancel}>")
+    add_test(NAME cancel_cxx${_cadaclysm_std} COMMAND ${_cadaclysm_cancel} ${CADACLYSM_LICENSE})
+  endforeach()
 
   # The forge's general kernel calls: Document::revision/nodes/inputs/readers/probe/
   # result_beziers/meta and Profile::from_pieces/pieces_json/fillet_corner/bounds/reversed, at

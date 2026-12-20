@@ -15,8 +15,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
 #include <functional>
 #include <initializer_list>
+#include <iterator>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -26,6 +28,13 @@
 #include <sstream>
 #include <string_view>
 #include <variant>
+// std::stop_token overloads of the cancellable calls, where the library has them (C++20).
+#if defined(__cpp_lib_jthread) && __cpp_lib_jthread >= 201911L
+#include <stop_token>
+#define CADACLYSM_STOP_TOKEN 1
+#else
+#define CADACLYSM_STOP_TOKEN 0
+#endif
 
 namespace cadaclysm {
 inline namespace CADACLYSM_ABI {
@@ -50,6 +59,7 @@ inline constexpr double HIT_TOLERANCE = 1e-6;
 // its inputs', and Solid::with_tolerances sets it. tolerance.angular (default one degree) stands
 // in where nothing declares an angle.
 using Tolerances = cadaclysm::Tolerances;
+using Diagnostic = cadaclysm::Diagnostic;
 
 using BuildError = Error;
 using Vec2 = std::array<double, 2>;
@@ -96,6 +106,64 @@ using MeshData64 = cadaclysm::MeshData64;
 using Progress = std::function<void(std::string_view phase, std::size_t done, std::size_t total)>;
 // A document evaluation's progress: the id of the node being built, then as `Progress`.
 using DocumentProgress = std::function<void(std::string_view node, std::string_view phase, std::size_t done, std::size_t total)>;
+
+// A cancel token (cadaclysm_blacksmith_cancel_new), freed with it. Pass it to a heavy call's
+// `const Cancel&` overload -- join, cut, common, fillet, shell, thicken, mesh, mass, check,
+// closest, Document::evaluate -- or arm it around any calls with `run(f)`; `trigger()`, from
+// any thread, a timer or the call's own progress callback, makes them stop at their next
+// checkpoint and fail with an Error whose `cancelled` is true (message `cancelled`, or
+// `cancelled: <where>`). The solids such a call was given are left as they were. Once
+// triggered it stays triggered: one per call. With C++20's <stop_token>, each of those calls
+// also has a `std::stop_token` overload that triggers a token of its own on a stop request.
+class Cancel {
+public:
+    // A token, not triggered; `timeout_seconds` above 0 triggers it then (0: never).
+    explicit Cancel(double timeout_seconds = 0.0) : handle_(::cadaclysm_blacksmith_cancel_new(timeout_seconds)) {}
+    ~Cancel() { ::cadaclysm_blacksmith_cancel_free(handle_); }
+    Cancel(const Cancel&) = delete;
+    Cancel& operator=(const Cancel&) = delete;
+    Cancel(Cancel&& other) noexcept : handle_(other.handle_) { other.handle_ = nullptr; }
+    Cancel& operator=(Cancel&& other) noexcept {
+        if (this != &other) {
+            ::cadaclysm_blacksmith_cancel_free(handle_);
+            handle_ = other.handle_;
+            other.handle_ = nullptr;
+        }
+        return *this;
+    }
+
+    // Every call it is armed for stops at its next checkpoint. Any thread; idempotent.
+    void trigger() const { ::cadaclysm_blacksmith_cancel_trigger(handle_); }
+    // Whether it has been triggered (or its timeout has passed).
+    bool triggered() const { return ::cadaclysm_blacksmith_cancel_triggered(handle_); }
+    // The C token; null after a move.
+    const CadaclysmBlacksmithCancel* raw() const { return handle_; }
+
+    // `f()` with this token armed on the calling thread, disarmed after: what `f` returns.
+    // Not nested: an inner run disarms the outer one's token when it ends.
+    template <class F>
+    auto run(F&& f) const -> decltype(std::forward<F>(f)()) {
+        struct Disarm {
+            ~Disarm() { ::cadaclysm_blacksmith_cancel_disarm(); }
+        };
+        ::cadaclysm_blacksmith_cancel_arm(handle_);
+        Disarm disarm;
+        return std::forward<F>(f)();
+    }
+
+#if CADACLYSM_STOP_TOKEN
+    // `f()` with a fresh token armed that a stop request on `stop` triggers.
+    template <class F>
+    static auto run(std::stop_token stop, F&& f) -> decltype(std::forward<F>(f)()) {
+        Cancel cancel;
+        std::stop_callback on_stop(stop, [&cancel] { cancel.trigger(); });
+        return cancel.run(std::forward<F>(f));
+    }
+#endif
+
+private:
+    CadaclysmBlacksmithCancel* handle_ = nullptr;
+};
 
 /// The tightest box aligned with a solid's principal axes of inertia (not a minimal box: where two
 /// moments are equal the axes are a free choice). `axes` is three rows of three, row `i` the
@@ -328,6 +396,24 @@ enum class SmoothMethod : std::uint32_t { laplacian = 0, taubin = 1 };
 /// (the mesh is the inner face) or half each way.
 enum class ShellDirection : std::uint32_t { inside = 0, outside = 1, both = 2 };
 
+/// How TriangleMesh::projected_uvs maps a point to texture coordinates (Rhino's plane, box,
+/// cylinder and sphere texture mappings): planar `(x / sx, y / sy)`; box onto the face each
+/// triangle's normal points most along; cylindrical about z, `u` the angle in turns and
+/// `v = z / sz`; spherical about the origin, `v` the latitude from the -z pole (0) to +z (1).
+enum class UvProjection : std::uint32_t { planar = 0, box = 1, cylindrical = 2, spherical = 3 };
+
+/// How TriangleMesh::vertex_colours reads the image between texel centres: bilinear (the four
+/// texels around the point) or nearest.
+enum class TextureFilter : std::uint32_t { bilinear = 0, nearest = 1 };
+
+/// What TriangleMesh::vertex_colours reads outside 0..1: repeat (the image tiled) or clamp (the
+/// edge texels carried outward).
+enum class TextureWrap : std::uint32_t { repeat = 0, clamp = 1 };
+
+/// Which image row TriangleMesh::vertex_colours puts at v = 0: bottom (Rhino, OpenGL) or top
+/// (glTF, DirectX).
+enum class TextureOrigin : std::uint32_t { bottom = 0, top = 1 };
+
 /// The nearest point of a NurbsSurface to a query point (NurbsSurface::closest_point). Exact.
 /// `point` lies on the surface, `distance` from the query point, at the surface's parameters `u`
 /// and `v`: among equal distances the lower `u`, then the lower `v`, answers. `normal` is the
@@ -482,11 +568,33 @@ enum class FeatureOp : std::uint32_t { cut = 0, join = 1 };
 // on their own surfaces until they close it, `patch` fills each ring of edges with a flat face,
 // `open` leaves the gap open (a sheet).
 enum class DeleteMode : std::uint32_t { heal = 0, patch = 1, open = 2 };
+// How Solid::relate_faces makes the moved face stand to its reference, the C ABI's relation
+// code: `coplanar` (two planes), `parallel` (two planes' normals or two axes, optionally at a
+// distance), `perpendicular`, `coaxial` (two of cylinder, cone and torus), `tangent`,
+// `symmetric` (the reference's mirror image across a plane) and `equal_radius`.
+enum class FaceRelation : std::uint32_t {
+    coplanar = 0,
+    parallel = 1,
+    perpendicular = 2,
+    coaxial = 3,
+    tangent = 4,
+    symmetric = 5,
+    equal_radius = 6
+};
+// The dimension Solid::face_dimension reads and Solid::drive_dimension sets: `linear` (the
+// distance between two parallel elements), `angular` (between two planes' outward normals,
+// radians) or `radial` (one face's radius).
+enum class DimensionKind : std::uint32_t { linear = 0, angular = 1, radial = 2 };
+// Which faces Solid::drive_dimension moves: the `first` list, the `second`, or `both`, half the
+// change each the opposite ways.
+enum class DimensionSide : std::uint32_t { first = 0, second = 1, both = 2 };
 // A kind of feature Solid::detect_features finds and Solid::remove_features removes, the C ABI's
-// mask bits (1 hole, 2 round, 4 chamfer, 8 boss, 16 pocket).
-enum class FeatureKind : std::uint32_t { hole = 1, round = 2, chamfer = 4, boss = 8, pocket = 16 };
+// mask bits (1 hole, 2 round, 4 chamfer, 8 boss, 16 pocket, 32 notch: a notch blend, a concave
+// round between two planes facing each other across it).
+enum class FeatureKind : std::uint32_t { hole = 1, round = 2, chamfer = 4, boss = 8, pocket = 16, notch = 32 };
 // One feature Solid::detect_features found: its `kind`, its `faces` (ascending) and its `size` (a
-// hole's diameter, a round's radius, a chamfer's distance, a boss's or a pocket's largest extent).
+// hole's diameter, a round's or a notch blend's radius, a chamfer's distance, a boss's or a
+// pocket's largest extent).
 struct DetectedFeature {
     FeatureKind kind = FeatureKind::hole;
     std::vector<std::uint32_t> faces;
@@ -639,6 +747,17 @@ enum class DomeShape : std::uint32_t { spherical = 0, elliptical = 1 };
 // The cross-section Solid::fillet_shaped rolls: the circular arc (the fillet itself), a conic of
 // `rho`, or a curvature-continuous (G2) blend.
 enum class FilletShape : std::uint32_t { circular = 0, conic = 1, curvature = 2 };
+// The section Profile::coil_section draws (CADACLYSM_BLACKSMITH_COIL_*): a circle of diameter
+// `size`, a square, or a triangle with its point out from the axis or in toward it.
+enum class CoilSection : std::uint32_t { circle = 0, square = 1, triangle_out = 2, triangle_in = 3 };
+// Where Profile::coil_section's section lies against the coil's diameter: wholly `inside` it,
+// centred `on` it, or wholly `outside` it.
+enum class CoilPlacement : std::uint32_t { inside = 0, on = 1, outside = 2 };
+// The cutter section of Solid::slot, Solid::slot_through and Solid::groove
+// (CADACLYSM_BLACKSMITH_SLOT_*), with the `dims` each reads: rectangular (width, depth), ball_end
+// (diameter, depth), u (width, depth, radius), t (top width, top depth, bottom width, bottom
+// depth), dovetail (width, depth, angle in radians).
+enum class SlotKind : std::uint32_t { rectangular = 0, ball_end = 1, u = 2, t = 3, dovetail = 4 };
 // The grid Solid::fill_pattern lays (CADACLYSM_BLACKSMITH_FILL_*): rows and columns `spacing`
 // apart, each copy `spacing` from its six neighbours, or rings `spacing` apart round the origin.
 enum class FillLayout : std::uint32_t { square = 0, hexagonal = 1, circular = 2 };
@@ -945,6 +1064,7 @@ class ThicknessGauge;
 struct FaceThickness;
 class Subd;
 class Sketch;
+class Hatch;
 class Tool;
 class Stock;
 class Job;
@@ -967,15 +1087,28 @@ using Poses = std::vector<std::vector<std::reference_wrapper<const Frame>>>;
 namespace detail {
 using cadaclysm::detail::text;
 
+// Whether a refusal reading `message` was a cancellation (the call's armed token triggered).
+inline bool cancelled(const std::string& message) {
+    return message.compare(0, 9, "cancelled") == 0 && ::cadaclysm_blacksmith_last_error_cancelled();
+}
+
 inline Error kernel_error(const char* fallback) {
     std::string message = text(::cadaclysm_blacksmith_last_error());
     if (message.empty()) message = fallback;
-    return Error{std::move(message), Origin::kernel};
+    bool was_cancelled = cancelled(message);
+    return Error{std::move(message), Origin::kernel, {}, {}, was_cancelled};
 }
 
 // A verb's distance tolerance as the C ABI takes it: nullopt is unset, NaN, which the library
 // works at the inputs' effective_tolerance (as it does 0).
 inline double unset_tolerance(std::optional<double> tolerance) { return tolerance ? *tolerance : std::nan(""); }
+// Slot/groove section dimensions padded with zeros to the four the C ABI reads (1 to 4 given).
+inline Result<std::array<double, 4>> slot_dims(const std::vector<double>& dims, const char* what) {
+    if (dims.empty() || dims.size() > 4) return Error{std::string(what) + ": dims takes one to four numbers", Origin::kernel};
+    std::array<double, 4> out{0.0, 0.0, 0.0, 0.0};
+    for (std::size_t i = 0; i < dims.size(); ++i) out[i] = dims[i];
+    return out;
+}
 // A closed choice as the C ABI takes it: nullopt -1 (close where the sides meet), false 0, true 1.
 inline std::int32_t closed_code(std::optional<bool> closed) { return closed ? (*closed ? 1 : 0) : -1; }
 // FeatureKinds as C's mask; none given is 0, every kind.
@@ -1011,7 +1144,8 @@ inline Error tessellation_error(const char* name) {
         message = std::string(name) + ":" + message.substr(prefix.size());
     }
     if (message.empty()) message = name;
-    return Error{std::move(message), Origin::kernel};
+    bool was_cancelled = cancelled(message);
+    return Error{std::move(message), Origin::kernel, {}, {}, was_cancelled};
 }
 
 inline Error refuse(std::string message) { return Error{std::move(message), Origin::kernel}; }
@@ -1077,6 +1211,22 @@ inline std::string first_added(const std::string& changed) {
         id.push_back(changed[i]);
     }
     return {};
+}
+
+// Each record's `"index"` in `records` (a selection's value: a JSON list of records), in order.
+inline std::vector<std::uint32_t> json_indices(const std::string& records) {
+    static const char* const space = " \t\r\n";
+    std::vector<std::uint32_t> out;
+    for (std::size_t at = records.find("\"index\""); at != std::string::npos; at = records.find("\"index\"", at + 7)) {
+        std::size_t colon = records.find_first_not_of(space, at + 7);
+        if (colon == std::string::npos || records[colon] != ':') continue;
+        std::size_t digit = records.find_first_not_of(space, colon + 1);
+        std::uint32_t n = 0;
+        bool any = false;
+        for (; digit < records.size() && records[digit] >= '0' && records[digit] <= '9'; ++digit, any = true) n = n * 10 + static_cast<std::uint32_t>(records[digit] - '0');
+        if (any) out.push_back(n);
+    }
+    return out;
 }
 
 inline Length length_of(const CadaclysmBlacksmithLength& raw) {
@@ -1366,7 +1516,7 @@ inline Result<void> license(const std::string& text_or_path) {
 // "boolean.mesh_budget", "boolean.finest_tolerance", "profile_boolean.point_budget",
 // "measure.default_accuracy", "step.validation_properties",
 // "step.validation_accuracy", "tolerance.relative", "tolerance.angular",
-// "intersect.free_form_exact", "boolean.free_form_exact" or "boolean.fuzzy_value". An Error -- and nothing changed -- for a name that is not an
+// "intersect.free_form_exact", "boolean.free_form_exact", "boolean.fuzzy_value" or "document.nested_budget". An Error -- and nothing changed -- for a name that is not an
 // option or a value it does not take, saying which and what it takes. The step pair stamps a
 // written STEP part file with each body's measured area, volume and centroid, there for the
 // kernel that reads the file to check the transfer against; off by default, since it
@@ -1382,10 +1532,22 @@ inline Result<void> license(const std::string& text_or_path) {
 // "boolean.fuzzy_value" (a length, default 0: off) is OpenCascade's fuzzy value: join, cut, common and
 // section work at the larger of their tolerance and it, so faces, edges and vertices
 // within it of one another are taken as one.
+// "document.nested_budget" (a whole number of evaluations, default 100000, or infinity for no limit)
+// caps the nested evaluations one evaluation of a blacksmith document runs: component
+// instances, derives and jig instances at any depth. Past it the instance that would run
+// one more fails in words, naming the instances it sits in, and the document stays open.
 inline Result<void> set_option(const std::string& name, double value) {
     if (!::cadaclysm_blacksmith_option_set(name.c_str(), value)) return detail::kernel_error("option refused");
     return {};
 }
+// Set how many threads the kernel may work on, for the whole process: 0 for every core the
+// machine offers (the default), 1 to keep every call on the calling thread, n for at most n at
+// once. Safe at any time from any thread: a call already running keeps the count it started
+// with, and the answers are the same on any count.
+inline void set_thread_count(std::uint32_t count) { ::cadaclysm_blacksmith_set_thread_count(count); }
+// How many threads the kernel may work on now: the count set_thread_count set, or every core
+// the machine offers where it set none.
+inline std::uint32_t thread_count() { return ::cadaclysm_blacksmith_thread_count(); }
 // A kernel option's value, by its name: what set_option last set, else its default. An
 // Error for a name that is not an option, listing the ones there are.
 inline Result<double> option(const std::string& name) {
@@ -3207,9 +3369,11 @@ inline std::string query_check(const Query& q) {
     return query_check_steps(QueryAccess::steps(q), q.entity());
 }
 
-// A parsed JSON value: all a query ever holds (null, true and false are valid JSON and never part of one).
+// A parsed JSON value: all a query ever holds (null, true and false are valid JSON and never part
+// of one), and true or false (a table's cell).
 struct JValue {
-    enum class T { other, num, str, arr, obj } t = T::other;
+    enum class T { other, num, str, arr, obj, boolean } t = T::other;
+    bool flag = false;  // a boolean's value
     double num = 0.0;
     std::string str;
     std::vector<JValue> items;      // an array's items, or an object's values
@@ -3313,8 +3477,12 @@ struct JsonReader {
             v.str = std::move(text);
             return v;
         }
-        if (c == 't') return word("true");
-        if (c == 'f') return word("false");
+        if (c == 't' || c == 'f') {
+            CADACLYSM_TRY(b, word(c == 't' ? "true" : "false"));
+            b.t = JValue::T::boolean;
+            b.flag = c == 't';
+            return b;
+        }
         if (c == 'n') return word("null");
         if (c == 'N' || c == 'I') return refuse("query: NaN or Infinity is not a JSON number");
         return number();
@@ -5287,6 +5455,15 @@ public:
     static Result<Profile> slot(const Vec2& centre, double length, double r) {
         return wrap(::cadaclysm_blacksmith_profile_slot(centre[0], centre[1], length, r));
     }
+    // Fusion's coil section, drawn as Solid::coil reads a profile (x the distance from the axis, y
+    // along it, centred on y 0): `kind` of `size`, `placement` against the coil's `diameter`.
+    // Refused ("profile_coil_section: ...") for a size or diameter not positive and finite, and a
+    // section that would reach the axis.
+    static Result<Profile> coil_section(CoilSection kind, double size, double diameter, CoilPlacement placement = CoilPlacement::on) {
+        return wrap(::cadaclysm_blacksmith_profile_coil_section(static_cast<std::uint32_t>(kind), size, diameter,
+                                                                static_cast<std::uint32_t>(placement)),
+                    "profile_coil_section");
+    }
     static Result<Profile> polygon(const std::vector<Vec2>& points) {
         std::vector<double> flat = flatten(points);
         return wrap(::cadaclysm_blacksmith_profile_polygon(flat.data(), points.size()));
@@ -5714,6 +5891,12 @@ public:
     // ("profile_hatch_lines: ...") for an unknown pattern or a scale not positive.
     Result<std::vector<std::pair<Vec2, Vec2>>> hatch_lines(const std::string& pattern = "ANSI31", double angle = 0.0,
                                                            double scale = 1.0) const;
+    // This profile hatched as a value (Rhino's Hatch.Create): `pattern` a built-in ("SOLID",
+    // "ANSI31", "ANSI37", "ANSI32" / "STEEL", any case) or, with `pat` (.pat text), the pattern of
+    // that name in it, turned `angle` radians, its spacing times `scale`, on `frame` (nullopt: the
+    // world's XY). Refused ("hatch_new: ...") for an unknown pattern or a scale not positive.
+    Result<Hatch> hatch(const std::string& pattern = "ANSI31", double angle = 0.0, double scale = 1.0,
+                        const std::optional<std::string>& pat = std::nullopt, const std::optional<Frame>& frame = std::nullopt) const;
 
     // Where `point` lies against this closed profile: Containment::on within `tolerance` of
     // any loop (holes included; the distance exact to lines, arcs and splines), else inside
@@ -5954,6 +6137,7 @@ private:
     friend class Document;
     friend class FlatPattern;
     friend struct Naca;
+    friend class Hatch;
 
     explicit Profile(CadaclysmBlacksmithProfile* raw) : state_(std::make_shared<detail::ProfileState>(raw)) {}
 
@@ -7145,6 +7329,10 @@ inline Result<std::vector<std::uint8_t>> mesh_file(const Solids& solids, const s
 inline Result<void> write_3dm(const std::string& path, const Solids& solids, Unit unit);
 inline Result<std::string> write_brep_text(const Solids& solids);
 inline Result<void> write_brep(const std::string& path, const Solids& solids);
+struct PartEvaluation;
+inline Result<PartEvaluation> evaluate_part(const std::string& text, const std::optional<std::string>& configuration = std::nullopt,
+                                            const std::optional<std::string>& params = std::nullopt,
+                                            const std::vector<std::string>& read = {});
 inline Result<std::string> write_svg_text(const Solids& solids, const SvgOptions& options);
 inline Result<void> write_svg(const std::string& path, const Solids& solids, const SvgOptions& options);
 // The drawing pair widens write_svg_text/write_svg to profiles as well as solids: a
@@ -7444,6 +7632,17 @@ public:
     Result<std::uint32_t> triangle_count() const {
         if (!ptr_) return detail::refuse("triangle_mesh: closed");
         return ::cadaclysm_blacksmith_triangle_mesh_triangle_count(ptr_.get());
+    }
+    // This mesh's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its positions, then
+    // its triangles; equal for a copy, changed by any edit.
+    Result<std::uint64_t> checksum() const {
+        if (!ptr_) return detail::refuse("triangle_mesh: closed");
+        return ::cadaclysm_blacksmith_triangle_mesh_checksum(ptr_.get());
+    }
+    // About how many bytes this mesh holds (Rhino's MemoryEstimate): positions, triangles and its search tree.
+    Result<std::uint64_t> memory_estimate() const {
+        if (!ptr_) return detail::refuse("triangle_mesh: closed");
+        return ::cadaclysm_blacksmith_triangle_mesh_memory_estimate(ptr_.get());
     }
     // The box of every vertex.
     Result<::cadaclysm::Bounds64> bounds() const {
@@ -7804,6 +8003,80 @@ public:
         }
         return out;
     }
+    // Texture coordinates by projection (Rhino's plane, box, cylinder and sphere texture
+    // mappings): three (u, v) pairs a triangle, corners in index order -- the shape
+    // unwrapped().uvs has and vertex_colours samples. The frame is `origin`, its `z_axis` and its
+    // `x_axis` (made square to z; y = z x x); `size` is how far along the frame's x, y and z one
+    // texture repeat reaches (see UvProjection). A triangle across the cylinder's or sphere's seam
+    // keeps its coordinates together. Refused ("triangle_mesh_project_uvs: ...") for a frame not
+    // finite, a z axis with no length or an x axis along it, or a size the projection uses not
+    // positive and finite.
+    Result<std::vector<std::array<Vec2, 3>>> projected_uvs(UvProjection projection = UvProjection::planar,
+                                                           const Vec3& origin = {0, 0, 0}, const Vec3& z_axis = {0, 0, 1},
+                                                           const Vec3& x_axis = {1, 0, 0}, const Vec3& size = {1, 1, 1}) const {
+        if (!ptr_) return detail::refuse("triangle_mesh: closed");
+        const std::size_t n = ::cadaclysm_blacksmith_triangle_mesh_triangle_count(ptr_.get());
+        std::vector<double> uvs(6 * n + 1);
+        if (!::cadaclysm_blacksmith_triangle_mesh_project_uvs(ptr_.get(), static_cast<std::uint32_t>(projection), origin.data(),
+                                                              z_axis.data(), x_axis.data(), size.data(), uvs.data())) {
+            return detail::kernel_error("triangle_mesh_project_uvs");
+        }
+        std::vector<std::array<Vec2, 3>> out(n);
+        for (std::size_t t = 0; t < n; ++t) {
+            for (std::size_t k = 0; k < 3; ++k) out[t][k] = {uvs[6 * t + 2 * k], uvs[6 * t + 2 * k + 1]};
+        }
+        return out;
+    }
+    // A colour per vertex, RGBA in 0..1, sampled from `image` (a PNG or JPEG file's bytes) at
+    // `uvs`, three (u, v) pairs a triangle as projected_uvs and unwrapped().uvs give (Rhino's
+    // Mesh.CreateVertexColorsFromBitmap): each vertex takes the mean of its corners' samples, a
+    // vertex no triangle names opaque white. The image covers 0..1, texel i of n centred on
+    // (i + 0.5) / n; its values are taken as stored (no colour-space conversion). Refused
+    // ("triangle_mesh_vertex_colours: ...") for an image that does not decode, a uv count not
+    // three a triangle, or a uv not finite.
+    Result<std::vector<std::array<double, 4>>> vertex_colours(const std::vector<std::uint8_t>& image,
+                                                              const std::vector<std::array<Vec2, 3>>& uvs,
+                                                              TextureFilter filter = TextureFilter::bilinear,
+                                                              TextureWrap wrap = TextureWrap::repeat,
+                                                              TextureOrigin v_origin = TextureOrigin::bottom) const {
+        std::vector<double> flat;
+        flat.reserve(6 * uvs.size());
+        for (const std::array<Vec2, 3>& tri : uvs) {
+            for (const Vec2& uv : tri) flat.insert(flat.end(), {uv[0], uv[1]});
+        }
+        return vertex_colours_flat(image, flat, filter, wrap, v_origin);
+    }
+    // vertex_colours with one (u, v) pair a vertex.
+    Result<std::vector<std::array<double, 4>>> vertex_colours(const std::vector<std::uint8_t>& image, const std::vector<Vec2>& uvs,
+                                                              TextureFilter filter = TextureFilter::bilinear,
+                                                              TextureWrap wrap = TextureWrap::repeat,
+                                                              TextureOrigin v_origin = TextureOrigin::bottom) const {
+        std::vector<double> flat;
+        flat.reserve(2 * uvs.size());
+        for (const Vec2& uv : uvs) flat.insert(flat.end(), {uv[0], uv[1]});
+        return vertex_colours_flat(image, flat, filter, wrap, v_origin);
+    }
+    // file() with a colour per vertex (`colours`: RGBA in 0..1, one a vertex, as vertex_colours
+    // gives) in the formats that carry one: PLY and OBJ per vertex, glTF as COLOR_0 under a white
+    // material, 3MF as a colour group; STL is written uncoloured. `name` the body's (empty:
+    // "Mesh"). Refused ("triangle_mesh_coloured_file: ...") for a colour count not one a vertex, a
+    // colour not finite or an unknown format.
+    Result<std::vector<std::uint8_t>> coloured_file(const std::vector<std::array<double, 4>>& colours,
+                                                    const std::string& format = "ply", const std::string& name = "") const {
+        if (!ptr_) return detail::refuse("triangle_mesh: closed");
+        std::vector<double> flat;
+        flat.reserve(4 * colours.size() + 1);
+        for (const std::array<double, 4>& c : colours) flat.insert(flat.end(), c.begin(), c.end());
+        const std::size_t count = flat.size();
+        flat.push_back(0.0);  // never a null pointer for no colours
+        std::size_t len = 0;
+        std::uint8_t* raw = ::cadaclysm_blacksmith_triangle_mesh_coloured_file(ptr_.get(), flat.data(), count, format.c_str(),
+                                                                                name.empty() ? nullptr : name.c_str(), &len);
+        if (!raw) return detail::kernel_error("triangle_mesh_coloured_file");
+        std::vector<std::uint8_t> out(raw, raw + len);
+        ::cadaclysm_blacksmith_bytes_free(raw, len);
+        return out;
+    }
     // Where the line `origin + t direction`, `t` in [t0, t1], passes through this mesh's
     // triangles, in increasing `t`, as MeshHits: the default range is a ray (Rhino's
     // Intersection.MeshRay), (0, 1) the segment to `origin + direction` (MeshLine), (-inf, inf) a
@@ -7855,6 +8128,24 @@ private:
     Result<TriangleMesh> boolean(const TriangleMesh& other, std::uint32_t op) const {
         if (!ptr_ || !other.ptr_) return detail::refuse("triangle_mesh: closed");
         return adopt(::cadaclysm_blacksmith_triangle_mesh_boolean(ptr_.get(), other.ptr_.get(), op), "triangle_mesh_boolean");
+    }
+    // vertex_colours over flat (u, v) doubles, per corner or per vertex.
+    Result<std::vector<std::array<double, 4>>> vertex_colours_flat(const std::vector<std::uint8_t>& image, std::vector<double> uvs,
+                                                                   TextureFilter filter, TextureWrap wrap, TextureOrigin v_origin) const {
+        if (!ptr_) return detail::refuse("triangle_mesh: closed");
+        const std::size_t n = ::cadaclysm_blacksmith_triangle_mesh_vertex_count(ptr_.get());
+        const std::size_t pairs = uvs.size() / 2;
+        uvs.push_back(0.0);  // never a null pointer for no coordinates
+        const std::uint8_t none = 0;
+        std::vector<double> colours(4 * n + 1);
+        if (!::cadaclysm_blacksmith_triangle_mesh_vertex_colours(ptr_.get(), image.empty() ? &none : image.data(), image.size(), uvs.data(),
+                                                                 pairs, static_cast<std::uint32_t>(filter), static_cast<std::uint32_t>(wrap),
+                                                                 static_cast<std::uint32_t>(v_origin), colours.data())) {
+            return detail::kernel_error("triangle_mesh_vertex_colours");
+        }
+        std::vector<std::array<double, 4>> out(n);
+        for (std::size_t i = 0; i < n; ++i) out[i] = {colours[4 * i], colours[4 * i + 1], colours[4 * i + 2], colours[4 * i + 3]};
+        return out;
     }
 
     Result<std::vector<Silhouette>> silhouette_of(bool perspective, const Vec3& v, bool boundary,
@@ -7994,6 +8285,18 @@ public:
     void close() noexcept { ptr_.reset(); }
     bool closed() const noexcept { return !ptr_; }
 
+    // This surface's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its degrees,
+    // control counts, control net, weights and knots; equal for a copy, changed by any edit.
+    Result<std::uint64_t> checksum() const {
+        if (!ptr_) return detail::refuse("nurbs_surface: closed");
+        return ::cadaclysm_blacksmith_nurbs_surface_checksum(ptr_.get());
+    }
+    // About how many bytes this surface holds (Rhino's MemoryEstimate): its control net, weights
+    // and knots, and its kept Bezier patches once a closest-point query has cut them.
+    Result<std::uint64_t> memory_estimate() const {
+        if (!ptr_) return detail::refuse("nurbs_surface: closed");
+        return ::cadaclysm_blacksmith_nurbs_surface_memory_estimate(ptr_.get());
+    }
     // The degree along `u`.
     Result<std::uint32_t> degree_u() const {
         Result<std::pair<std::uint32_t, std::uint32_t>> d = degrees();
@@ -8256,6 +8559,21 @@ public:
         return wrap(raw, "nurbs_surface_offset", error);
     }
 
+    // This surface lowered to `degree` along `direction` within `tolerance` (OCCT's BSplSLib
+    // degree reduction; nothing: the effective tolerance): a non-rational surface over the same
+    // domain, the other direction's degree, knots and parameters untouched; fit_error() bounds
+    // the distance between the two at equal (u, v). Refused ("nurbs_surface_reduce_degree: ...")
+    // for a degree of 0 or not below the surface's that way, a rational surface, or a tolerance
+    // no fit reaches.
+    Result<NurbsSurface> reduce_degree(SurfaceDirection direction, std::uint32_t degree,
+                                       std::optional<double> tolerance = std::nullopt) const {
+        if (!ptr_) return detail::refuse("nurbs_surface: closed");
+        double error = 0.0;
+        CadaclysmBlacksmithNurbsSurface* raw = ::cadaclysm_blacksmith_nurbs_surface_reduce_degree(
+            ptr_.get(), static_cast<std::uint32_t>(direction), degree, detail::unset_tolerance(tolerance), &error);
+        return wrap(raw, "nurbs_surface_reduce_degree", error);
+    }
+
     // This surface and `other` joined along a side they share into one surface (Rhino's
     // MergeSurfaces): a side of each, any of the four either way along, must be the same curve
     // within `tolerance` (nothing: the two nets' effective tolerance); `other` is turned to
@@ -8268,21 +8586,69 @@ public:
         return wrap(::cadaclysm_blacksmith_nurbs_surface_merge(ptr_.get(), other.ptr_.get(), detail::unset_tolerance(tolerance)),
                     "nurbs_surface_merge");
     }
-    // `count` surfaces evenly between this surface and `other` (Rhino's CreateTweenSurfaces on
-    // matched nets), surface `i` at the fraction (i + 1) / (count + 1): both reparametrised to
-    // [0, 1] each way and made compatible exactly (degrees elevated, knots merged), their
-    // homogeneous nets blended; `u` goes with `u` and `v` with `v`, as given. A count of 0 is
-    // refused.
-    Result<std::vector<NurbsSurface>> tween(const NurbsSurface& other, std::uint32_t count) const {
-        if (!ptr_ || !other.ptr_) return detail::refuse("nurbs_surface: closed");
-        std::vector<CadaclysmBlacksmithNurbsSurface*> raw(count == 0 ? 1 : count, nullptr);
-        if (!::cadaclysm_blacksmith_nurbs_surface_tween(ptr_.get(), other.ptr_.get(), count, raw.data())) {
-            return detail::kernel_error("nurbs_surface_tween");
+    // `count` surfaces evenly between this surface and `other` (Rhino's CreateTweenSurfaces
+    // family), surface `i` at the fraction (i + 1) / (count + 1). `method`, spelled as the other
+    // wrappers:
+    //   "plain"     control point by control point, points and weights each blended linearly;
+    //               the nets must share degrees, counts and knots;
+    //   "matching"  (the default) both reparametrised to [0, 1] each way and made compatible
+    //               exactly (degrees elevated, knots merged), their homogeneous nets blended;
+    //   "sampling"  both sampled `samples` pieces each way, evenly in parameter, and a bicubic
+    //               interpolated through each tween's blended grid; any structure;
+    //   "arc_length"  as sampling, the grid evenly spaced by arc length.
+    // `samples` is required by sampling and arc_length and refused otherwise. `align` lays `other`
+    // over this surface first, as lined_up_with does; off, `u` goes with `u` and `v` with `v`, as
+    // given. Nothing for `tolerance` asks for the two nets' effective tolerance. With the defaults
+    // this is the plain nurbs_surface_tween call; otherwise nurbs_surface_tween_with. A count of 0,
+    // plain on nets that are not compatible, or too few samples is refused.
+    Result<std::vector<NurbsSurface>> tween(const NurbsSurface& other, std::uint32_t count, const std::string& method = "matching",
+                                            std::optional<std::uint32_t> samples = std::nullopt, bool align = false,
+                                            std::optional<double> tolerance = std::nullopt) const {
+        std::uint32_t code = 0;
+        if (method == "plain") {
+            code = 0;
+        } else if (method == "matching") {
+            code = 1;
+        } else if (method == "sampling") {
+            code = 2;
+        } else if (method == "arc_length") {
+            code = 3;
+        } else {
+            return detail::refuse("nurbs_surface_tween_with: method must be one of plain, matching, sampling, arc_length, not '" + method + "'");
         }
+        if (code >= 2) {
+            if (!samples) return detail::refuse("nurbs_surface_tween_with: " + method + " needs samples");
+        } else if (samples) {
+            return detail::refuse("nurbs_surface_tween_with: samples is read only by sampling and arc_length, not " + method);
+        }
+        if (!ptr_ || !other.ptr_) return detail::refuse("nurbs_surface: closed");
+        const bool plain_call = code == 1 && !align && !tolerance;
+        const char* what = plain_call ? "nurbs_surface_tween" : "nurbs_surface_tween_with";
+        std::vector<CadaclysmBlacksmithNurbsSurface*> raw(count == 0 ? 1 : count, nullptr);
+        const bool ok = plain_call
+            ? ::cadaclysm_blacksmith_nurbs_surface_tween(ptr_.get(), other.ptr_.get(), count, raw.data())
+            : ::cadaclysm_blacksmith_nurbs_surface_tween_with(ptr_.get(), other.ptr_.get(), count, code, samples ? *samples : 0, align,
+                                                              detail::unset_tolerance(tolerance), raw.data());
+        if (!ok) return detail::kernel_error(what);
         std::vector<NurbsSurface> out;
         out.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) out.push_back(NurbsSurface(raw[i]));
         return out;
+    }
+    // This surface laid over `other`, and how: of its eight orientations (`u` and `v` swapped or
+    // not, each direction reversed or not) the one whose four corners and two mid-iso curves lie
+    // nearest `other`'s, and along a direction both close in its seam moved to line up too -- the
+    // same point set. The orientation (second) is 1 `u` reversed, 2 `v` reversed, 4 swapped
+    // (applied before the reversals), 0 as given. Nothing for `tolerance` asks for the two nets'
+    // effective tolerance.
+    Result<std::pair<NurbsSurface, std::uint32_t>> lined_up_with(const NurbsSurface& other,
+                                                                 std::optional<double> tolerance = std::nullopt) const {
+        if (!ptr_ || !other.ptr_) return detail::refuse("nurbs_surface: closed");
+        std::uint32_t orientation = 0;
+        CadaclysmBlacksmithNurbsSurface* raw = ::cadaclysm_blacksmith_nurbs_surface_lined_up(
+            other.ptr_.get(), ptr_.get(), detail::unset_tolerance(tolerance), &orientation);
+        if (!raw) return detail::kernel_error("nurbs_surface_lined_up");
+        return std::pair<NurbsSurface, std::uint32_t>(NurbsSurface(raw), orientation);
     }
 
     // The fit's bound on the distance from the exact surface: set only on a surface from offset(),
@@ -8571,6 +8937,62 @@ struct Finding {
     std::optional<std::uint32_t> other;
     double size = 0.0;
 };
+
+// Structured diagnostics -- Solid::check_diagnostics, Document::diagnostics: the `entries`
+// (Diagnostic, the reader header's type), in their source's order, and `json`, the library's
+// own JSON text, `[{"level", "code", "message", "faces", "edges", "nodes"}]`
+// (cadaclysm::parse_diagnostics reads it back to the same entries).
+struct Diagnostics {
+    std::vector<Diagnostic> entries;
+    std::string json;
+
+    std::size_t size() const noexcept { return entries.size(); }
+    bool empty() const noexcept { return entries.empty(); }
+    const Diagnostic& operator[](std::size_t i) const { return entries[i]; }
+    std::vector<Diagnostic>::const_iterator begin() const noexcept { return entries.begin(); }
+    std::vector<Diagnostic>::const_iterator end() const noexcept { return entries.end(); }
+};
+
+namespace detail {
+
+// A diagnostics handle read into owned values, entry by entry and as JSON, then freed (null:
+// the library's reason, `call` where it gave none).
+inline Result<Diagnostics> diagnostics_of(CadaclysmBlacksmithDiagnostics* d, const char* call) {
+    if (!d) return kernel_error(call);
+    struct Free {
+        CadaclysmBlacksmithDiagnostics* p;
+        ~Free() { ::cadaclysm_blacksmith_diagnostics_free(p); }
+    } release{d};
+    Diagnostics out;
+    const std::uint32_t n = ::cadaclysm_blacksmith_diagnostics_count(d);
+    out.entries.reserve(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        Diagnostic e;
+        const char* level = ::cadaclysm_blacksmith_diagnostics_level(d, i);
+        const char* code = ::cadaclysm_blacksmith_diagnostics_code(d, i);
+        const char* message = ::cadaclysm_blacksmith_diagnostics_message(d, i);
+        if (!level || !code || !message) return kernel_error("diagnostics_level");
+        e.level = level;
+        e.code = code;
+        e.message = message;
+        e.faces.resize(::cadaclysm_blacksmith_diagnostics_faces(d, i, nullptr));
+        if (!e.faces.empty()) e.faces.resize(::cadaclysm_blacksmith_diagnostics_faces(d, i, e.faces.data()));
+        e.edges.resize(::cadaclysm_blacksmith_diagnostics_edges(d, i, nullptr));
+        if (!e.edges.empty()) e.edges.resize(::cadaclysm_blacksmith_diagnostics_edges(d, i, e.edges.data()));
+        const std::uint32_t nodes = ::cadaclysm_blacksmith_diagnostics_node_count(d, i);
+        for (std::uint32_t k = 0; k < nodes; ++k) {
+            const char* node = ::cadaclysm_blacksmith_diagnostics_node(d, i, k);
+            if (!node) return kernel_error("diagnostics_node");
+            e.nodes.emplace_back(node);
+        }
+        out.entries.push_back(std::move(e));
+    }
+    CADACLYSM_TRY(json, document_text(::cadaclysm_blacksmith_diagnostics_json(d), "diagnostics_json"));
+    out.json = std::move(json);
+    return out;
+}
+
+}  // namespace detail
 
 // What a mesh of the body shows (Solid::health with `mesh`): whether it is `watertight`,
 // how many mesh edges are `open` or `folded`, how many `crossings`, and the brep `edges`
@@ -9343,6 +9765,16 @@ struct FlatForm {
     bool lanced = false;
 };
 
+// One pole edit for Solid::move_face_poles: the pole at `u`, `v` of the face's net (nullopt for
+// every pole that way -- a whole row or column), moved by `offset` (or to it, `absolute`), its
+// weight set to `weight` where given (nullopt keeps it).
+struct PoleMove {
+    std::optional<std::uint32_t> u;
+    std::optional<std::uint32_t> v;
+    Vec3 offset = {};
+    std::optional<double> weight;
+};
+
 // Where a point lies against a face (Solid::face_point, Solid::face_inner_point): its nearest
 // `point` of the face, that point's `uv` on the face's surface, the `distance` to it, and
 // `where` -- "inside", "boundary" or "off".
@@ -10006,6 +10438,17 @@ public:
         detail::axis_raw(axis, raw_axis);
         return wrap(::cadaclysm_blacksmith_coil(profile.ptr(), raw_axis, pitch, turns));
     }
+    // Solid::coil tapered and spiralled (Fusion's taper angle and spiral coil): every turn the
+    // profile also moves out from the axis by `pitch * tan(taper)` plus `spiral` (negative: in);
+    // `taper` in radians inside +-pi/2; a `pitch` of 0 with a `spiral` step is a flat spiral.
+    // Refused ("coil_shaped: ...") as coil is, for a taper or step not finite or a taper not
+    // inside +-pi/2, and for turns that run into each other.
+    static Result<Solid> coil_shaped(const Profile& profile, const AxisLine& axis, double pitch, double turns, double taper = 0.0,
+                                     double spiral = 0.0) {
+        double raw_axis[6];
+        detail::axis_raw(axis, raw_axis);
+        return wrap(::cadaclysm_blacksmith_coil_shaped(profile.ptr(), raw_axis, pitch, turns, taper, spiral), "coil_shaped");
+    }
     static Result<Solid> pipe(const SweepPath& path, double radius, double thickness = 0.0) {
         CADACLYSM_TRY(p, path.live());
         return wrap(::cadaclysm_blacksmith_pipe(p, radius, thickness));
@@ -10159,7 +10602,10 @@ public:
     }
     // The body `node` draws, sharing the reader's brep (not copying it); the scene can
     // close first. `placed` moves it where the node's transform draws it (the scene must
-    // then be open NATIVE unless that transform is the identity).
+    // then be open NATIVE unless that transform is the identity). It is named the node's
+    // name and coloured its colour where the file gives them (name(), colour(); a face's own
+    // colour still wins), so an assembly built from such solids writes each product under
+    // the file's name rather than "part".
     static Result<Solid> from_node(const cadaclysm::Node& node, bool placed = true);
     // `solid` (node `node`'s body) with the file's PMI items that annotate that node and no
     // other, handed across one item at a time: the reader's fields and targets, its edge ids
@@ -10173,9 +10619,10 @@ public:
     static Result<Solid> with_file_views(const Solid& solid, const std::vector<cadaclysm::Pmi>& items,
                                          const std::vector<std::optional<std::uint32_t>>& kept, std::uint32_t node,
                                          const std::vector<cadaclysm::PmiView>& views, const Matrix4& m, bool first);
-    // The body a CAD file holds (STEP, ACIS, Rhino, OCCT .brep, IGES, IFC, OpenSCAD); a file
+    // The body a CAD file holds (STEP, ACIS, Parasolid, Rhino, OCCT .brep, IGES, IFC, OpenSCAD); a file
     // drawing several opens as their compound() (each body one of its lumps()); `body` (0-based,
-    // in drawing order) picks one, open_all gives them apart.
+    // in drawing order) picks one, open_all gives them apart. Each body is named and coloured as
+    // its node is where the file gives them, as from_node gives it; per-face colours are not carried.
     static Result<Solid> open(const std::string& path, std::optional<std::size_t> body = std::nullopt);
     // Every body a CAD file draws, one per placement.
     static Result<std::vector<Solid>> open_all(const std::string& path);
@@ -10609,6 +11056,84 @@ public:
                                                          detail::progress_fn(progress), detail::progress_user(progress))),
                       merge);
     }
+    // The booleans, cancellable: `cancel` armed around the call (see Cancel).
+    Result<Solid> join(const Solid& other, const Cancel& cancel, std::optional<double> tolerance = DEFAULT_TOLERANCE,
+                       const Progress& progress = {}, bool merge = false) const {
+        return cancel.run([&] { return join(other, tolerance, progress, merge); });
+    }
+    Result<Solid> cut(const Solid& other, const Cancel& cancel, std::optional<double> tolerance = DEFAULT_TOLERANCE,
+                      const Progress& progress = {}, bool merge = false) const {
+        return cancel.run([&] { return cut(other, tolerance, progress, merge); });
+    }
+    Result<Solid> common(const Solid& other, const Cancel& cancel, std::optional<double> tolerance = DEFAULT_TOLERANCE,
+                         const Progress& progress = {}, bool merge = false) const {
+        return cancel.run([&] { return common(other, tolerance, progress, merge); });
+    }
+#if CADACLYSM_STOP_TOKEN
+    Result<Solid> join(const Solid& other, std::stop_token stop, std::optional<double> tolerance = DEFAULT_TOLERANCE,
+                       const Progress& progress = {}, bool merge = false) const {
+        return Cancel::run(stop, [&] { return join(other, tolerance, progress, merge); });
+    }
+    Result<Solid> cut(const Solid& other, std::stop_token stop, std::optional<double> tolerance = DEFAULT_TOLERANCE,
+                      const Progress& progress = {}, bool merge = false) const {
+        return Cancel::run(stop, [&] { return cut(other, tolerance, progress, merge); });
+    }
+    Result<Solid> common(const Solid& other, std::stop_token stop, std::optional<double> tolerance = DEFAULT_TOLERANCE,
+                         const Progress& progress = {}, bool merge = false) const {
+        return Cancel::run(stop, [&] { return common(other, tolerance, progress, merge); });
+    }
+#endif
+    // fillet, shell, thicken, mesh, mass, check, check_diagnostics and closest, cancellable as the booleans are.
+    Result<Solid> fillet(const EdgeIds& edge_ids, double radius, const Cancel& cancel, std::optional<double> tolerance = FILLET_TOLERANCE, const Progress& progress = {}, std::optional<double> radius_end = std::nullopt) const {
+        return cancel.run([&] { return fillet(edge_ids, radius, tolerance, progress, radius_end); });
+    }
+    Result<Solid> shell(double thickness, const Cancel& cancel, const FaceIds& open_face_ids = {}, std::optional<double> tolerance = FILLET_TOLERANCE, const Progress& progress = {}) const {
+        return cancel.run([&] { return shell(thickness, open_face_ids, tolerance, progress); });
+    }
+    Result<Solid> thicken(double thickness, const Cancel& cancel, std::optional<double> tolerance = FILLET_TOLERANCE, const Progress& progress = {}) const {
+        return cancel.run([&] { return thicken(thickness, tolerance, progress); });
+    }
+    Result<Mesh> mesh(const Cancel& cancel, std::optional<double> tolerance = DEFAULT_TOLERANCE) const {
+        return cancel.run([&] { return mesh(tolerance); });
+    }
+    Result<Mass> mass(const Cancel& cancel, double accuracy = 0.0) const {
+        return cancel.run([&] { return mass(accuracy); });
+    }
+    Result<std::vector<Finding>> check(const Cancel& cancel, const Solid* other = nullptr, std::optional<std::string_view> operation = std::nullopt, std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return cancel.run([&] { return check(other, operation, tolerance, progress); });
+    }
+    Result<Diagnostics> check_diagnostics(const Cancel& cancel, const Solid* other = nullptr, std::optional<std::string_view> operation = std::nullopt, std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return cancel.run([&] { return check_diagnostics(other, operation, tolerance, progress); });
+    }
+    Result<Closest> closest(const Solid& other, const Cancel& cancel, std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return cancel.run([&] { return closest(other, tolerance, progress); });
+    }
+#if CADACLYSM_STOP_TOKEN
+    Result<Solid> fillet(const EdgeIds& edge_ids, double radius, std::stop_token stop, std::optional<double> tolerance = FILLET_TOLERANCE, const Progress& progress = {}, std::optional<double> radius_end = std::nullopt) const {
+        return Cancel::run(stop, [&] { return fillet(edge_ids, radius, tolerance, progress, radius_end); });
+    }
+    Result<Solid> shell(double thickness, std::stop_token stop, const FaceIds& open_face_ids = {}, std::optional<double> tolerance = FILLET_TOLERANCE, const Progress& progress = {}) const {
+        return Cancel::run(stop, [&] { return shell(thickness, open_face_ids, tolerance, progress); });
+    }
+    Result<Solid> thicken(double thickness, std::stop_token stop, std::optional<double> tolerance = FILLET_TOLERANCE, const Progress& progress = {}) const {
+        return Cancel::run(stop, [&] { return thicken(thickness, tolerance, progress); });
+    }
+    Result<Mesh> mesh(std::stop_token stop, std::optional<double> tolerance = DEFAULT_TOLERANCE) const {
+        return Cancel::run(stop, [&] { return mesh(tolerance); });
+    }
+    Result<Mass> mass(std::stop_token stop, double accuracy = 0.0) const {
+        return Cancel::run(stop, [&] { return mass(accuracy); });
+    }
+    Result<std::vector<Finding>> check(std::stop_token stop, const Solid* other = nullptr, std::optional<std::string_view> operation = std::nullopt, std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return Cancel::run(stop, [&] { return check(other, operation, tolerance, progress); });
+    }
+    Result<Diagnostics> check_diagnostics(std::stop_token stop, const Solid* other = nullptr, std::optional<std::string_view> operation = std::nullopt, std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return Cancel::run(stop, [&] { return check_diagnostics(other, operation, tolerance, progress); });
+    }
+    Result<Closest> closest(const Solid& other, std::stop_token stop, std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return Cancel::run(stop, [&] { return closest(other, tolerance, progress); });
+    }
+#endif
     // This solid and `other` as one body that keeps every piece -- a union that keeps the inside
     // pieces: its regions are this solid less `other`, the two together, and `other` less this
     // one (those that are not empty), and the walls between them are faces of both. The body is
@@ -10856,6 +11381,29 @@ public:
     // check() of this solid alone, under no operation.
     Result<std::vector<Finding>> check(std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
         return check(nullptr, std::nullopt, tolerance, progress);
+    }
+
+    // check() as Diagnostics: one entry per finding, in order, its `code` the finding's kind.
+    // "no_faces", "open", "region_wall", "non_manifold", "face_kind", "self_intersection",
+    // "self_overlap" and "unmeshable" are errors, the rest warnings; `faces` and `edges` are the
+    // faces and edges the finding names (a pair's finding: the first solid's, the second's in
+    // the message). Same arguments and refusals as check().
+    Result<Diagnostics> check_diagnostics(const Solid* other, std::optional<std::string_view> operation,
+                                          std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        std::optional<std::string> op = operation ? std::optional<std::string>(*operation) : std::nullopt;
+        CadaclysmBlacksmithCheck* found =
+            ::cadaclysm_blacksmith_check(raw_handle("check"), other ? other->raw_handle("check") : nullptr, op ? op->c_str() : nullptr,
+                                         detail::unset_tolerance(tolerance), detail::progress_fn(progress), detail::progress_user(progress));
+        if (!found) return detail::kernel_error("check");
+        struct Free {
+            CadaclysmBlacksmithCheck* p;
+            ~Free() { ::cadaclysm_blacksmith_check_free(p); }
+        } release{found};
+        return detail::diagnostics_of(::cadaclysm_blacksmith_check_diagnostics(found), "check_diagnostics");
+    }
+    // check_diagnostics() of this solid alone, under no operation.
+    Result<Diagnostics> check_diagnostics(std::optional<double> tolerance = DEFAULT_TOLERANCE, const Progress& progress = {}) const {
+        return check_diagnostics(nullptr, std::nullopt, tolerance, progress);
     }
 
     // Where `profile`, placed on `frame`, pierces this solid's faces, and the pieces its
@@ -11169,6 +11717,16 @@ public:
         Result<Solid> body = wrap(::cadaclysm_blacksmith_recognize_body(h.get()), "recognized");
         if (!body) return body.error();
         return std::pair<Solid, RecognizeReport>(std::move(body).value(), std::move(report).value());
+    }
+    // This solid's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its geometry and
+    // topology -- the same on every platform, in the web build and at any thread count; equal for
+    // a copy, changed by any edit. Names, colours, ids, attributes, properties and declared
+    // tolerances do not count. Print it as 16 lowercase hex digits to compare across languages.
+    std::uint64_t checksum() const { return ::cadaclysm_blacksmith_solid_checksum(raw_handle("solid_checksum")); }
+    // About how many bytes this solid holds (Rhino's MemoryEstimate): the solid and its whole
+    // brep, counted in full even where a copy shares it.
+    std::uint64_t memory_estimate() const {
+        return ::cadaclysm_blacksmith_solid_memory_estimate(raw_handle("solid_memory_estimate"));
     }
     // What this solid declares about its own precision, as Tolerances: read from its file,
     // inherited through every verb from the loosest of its inputs, or set by with_tolerances();
@@ -12236,6 +12794,42 @@ public:
                                                          static_cast<std::uint32_t>(shape), rho, detail::unset_tolerance(tolerance)),
                     "fillet_shaped");
     }
+    // `fillet` with every corner set back (SOLIDWORKS's setback fillet, NX's corner setback): where
+    // three or more picked edges meet at a corner each fillet stops `setback` short of the vertex,
+    // ending square across itself, and one N-sided patch fills the corner, tangent to fillets and
+    // faces. Edges of any kind, rounded by the rolling ball at `radius`; `setback` must reach past
+    // where the fillets' rails cross (`radius` on a box's corner) and leave each edge long enough.
+    Result<Solid> fillet_setback(const EdgeIds& edge_ids, double radius, double setback,
+                                 std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "fillet_setback"));
+        return wrap(::cadaclysm_blacksmith_fillet_setback(raw_handle("fillet_setback"), edge_indices.data(), edge_indices.size(), radius,
+                                                          setback, detail::unset_tolerance(tolerance)),
+                    "fillet_setback");
+    }
+    // `fillet` over part of each picked edge (NX's stop-short fillet, SOLIDWORKS's partial edge
+    // fillet): the ball of `radius` rolled from `start_offset` past the start of the edge's curve to
+    // `end_offset` short of its end, both along the edge. A positive offset stops the fillet short
+    // of that vertex against a flat cap, the edge running on sharp to the vertex; zero runs it to
+    // the vertex as `fillet` does. Open edges of any kind, each rounded on its own.
+    Result<Solid> fillet_partial(const EdgeIds& edge_ids, double radius, double start_offset, double end_offset,
+                                 std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "fillet_partial"));
+        return wrap(::cadaclysm_blacksmith_fillet_partial(raw_handle("fillet_partial"), edge_indices.data(), edge_indices.size(), radius,
+                                                          start_offset, end_offset, detail::unset_tolerance(tolerance)),
+                    "fillet_partial");
+    }
+    // `fillet_partial` with run-out ends (FeatureScript's and Fusion's partial fillet tapering to
+    // the edge): where an offset is positive the fillet does not end square but runs out over the
+    // `run_out` of the edge before the stop, its width falling smoothly from the ball's at `radius`
+    // to nothing where both its rails meet the edge, which runs on sharp to the vertex. `run_out`
+    // must be positive, one offset at least positive, and some of the edge must stay at full width.
+    Result<Solid> fillet_run_out(const EdgeIds& edge_ids, double radius, double start_offset, double end_offset, double run_out,
+                                 std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "fillet_run_out"));
+        return wrap(::cadaclysm_blacksmith_fillet_run_out(raw_handle("fillet_run_out"), edge_indices.data(), edge_indices.size(), radius,
+                                                          start_offset, end_offset, run_out, detail::unset_tolerance(tolerance)),
+                    "fillet_run_out");
+    }
     // `fillet` with two set-backs: each straight edge cut back `distance` along face `f` (which
     // every picked edge must border) and `distance_other` along its other face, the band the conic
     // tangent to both -- the rolling ball's arc stretched, that arc when the two agree. Edges
@@ -12249,6 +12843,31 @@ public:
         return wrap(::cadaclysm_blacksmith_fillet_asymmetric(raw_handle("fillet_asymmetric"), edge_indices.data(), edge_indices.size(), f,
                                                              distance, distance_other, detail::unset_tolerance(tolerance)),
                     "fillet_asymmetric");
+    }
+    // `fillet` with an elliptical section sized by two set-backs (ACIS's elliptical blend): each
+    // picked edge cut back `distance` along face `f` (which every picked edge must border) and
+    // `distance_other` along its other face, the band the ellipse tangent to both faces there --
+    // across perpendicular planes the quarter ellipse with those semi-axes. Edges of any kind, each
+    // on the general path; picked edges meeting at a corner are refused.
+    Result<Solid> fillet_elliptical(const EdgeIds& edge_ids, const FaceId& face_id, double distance, double distance_other,
+                                    std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "fillet_elliptical"));
+        CADACLYSM_TRY(f, face_id.resolve(*this, "fillet_elliptical"));
+        return wrap(::cadaclysm_blacksmith_fillet_elliptical(raw_handle("fillet_elliptical"), edge_indices.data(), edge_indices.size(), f,
+                                                             distance, distance_other, detail::unset_tolerance(tolerance)),
+                    "fillet_elliptical");
+    }
+    // `fillet_law` with the radius an expression of `s`, the share of the chain's arc length from
+    // its start: "=2 + 2 * s", "1.5 + 0.5 * cos(2 * pi * s)" in the document's expression language
+    // (angles radians, lengths in millimetres). The radius must be positive at every share; round a
+    // closed chain (a rim) the law must come back to itself, value and slope, or it is refused
+    // naming both.
+    Result<Solid> fillet_law_expr(const EdgeIds& edge_ids, std::string_view expression, std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "fillet_law_expr"));
+        std::string e(expression);
+        return wrap(::cadaclysm_blacksmith_fillet_law_expr(raw_handle("fillet_law_expr"), edge_indices.data(), edge_indices.size(), e.c_str(),
+                                                           detail::unset_tolerance(tolerance)),
+                    "fillet_law_expr");
     }
     // A full round: face `centre` replaced by a round tangent to faces `side` and `other_side`
     // either side of it -- a rib's top becomes a half cylinder, a tube's top (a ring between two
@@ -12721,6 +13340,41 @@ public:
                                                  std::optional<double> radius_end = std::nullopt, bool flip_a = false,
                                                  bool flip_b = false, std::optional<double> tolerance = 1e-3, std::uint32_t face_a = 0,
                                                  std::uint32_t face_b = 0);
+    // The rolling-ball blend between face sets (NX's face blend): the ball tangent to `a`'s faces
+    // `faces_a` and `b`'s faces `faces_b` (NURBS faces; `a` and `b` may be the same body), rolling
+    // across the boundaries between each set's faces, on the side each face's normal points to
+    // (`flip_a`/`flip_b`: the other side). `law` is the radius at `(share, radius)` stations along
+    // the blend, shares rising from 0 to 1 (one station: a constant radius). `cliff_edge`, an
+    // edge of `a`, holds that side to the edge instead of faces (`faces_a` then unused). `help`
+    // picks which of several places the ball can sit: the one nearest the point. The sheet
+    // (sheet_error() set) and the contact curves on each side. Refused ("face_blend: ...") for a
+    // face that is not a NURBS face, a law out of order or not positive, or no place both sides
+    // hold the ball.
+    static Result<SurfaceFillet> face_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const Solid& b,
+                                            const std::vector<std::uint32_t>& faces_b, const std::vector<std::pair<double, double>>& law,
+                                            bool flip_a = false, bool flip_b = false, std::optional<std::uint32_t> cliff_edge = std::nullopt,
+                                            const std::optional<Vec3>& help = std::nullopt, std::optional<double> tolerance = 1e-3);
+    // face_blend at the constant `radius`.
+    static Result<SurfaceFillet> face_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const Solid& b,
+                                            const std::vector<std::uint32_t>& faces_b, double radius, bool flip_a = false,
+                                            bool flip_b = false, std::optional<std::uint32_t> cliff_edge = std::nullopt,
+                                            const std::optional<Vec3>& help = std::nullopt, std::optional<double> tolerance = 1e-3);
+    // The hold-line blend (ACIS's holdline blend): the rolling ball touching `a`'s faces `faces_a`
+    // exactly along `hold` (a curve on them) and tangent to `b`'s faces `faces_b`, its radius
+    // whatever puts it there. Sides and returns as face_blend; rail_a is the hold line. Refused
+    // as "hold_line_blend: ...".
+    static Result<SurfaceFillet> hold_line_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const NurbsCurve& hold,
+                                                 const Solid& b, const std::vector<std::uint32_t>& faces_b, bool flip_a = false,
+                                                 bool flip_b = false, std::optional<double> tolerance = 1e-3);
+    // The styled blend between two tangent hold-lines (NX's styled blend): a sheet from `hold_a`
+    // on `a`'s faces `faces_a` to `hold_b` on `b`'s faces `faces_b`, each section leaving its face
+    // square to the hold line, tangent (`level` 1) or curvature matched too (`level` 2); `bulge`
+    // scales how far the sections run along the faces. The sheet's `u` runs across from `a` to
+    // `b`, `v` along the hold lines; sheet_error() is set. Refused ("styled_blend: ...") for a
+    // level not 1 or 2, a bulge not positive, a face not a NURBS face, or hold lines that touch.
+    static Result<Solid> styled_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const NurbsCurve& hold_a, const Solid& b,
+                                      const std::vector<std::uint32_t>& faces_b, const NurbsCurve& hold_b, std::uint32_t level = 2,
+                                      double bulge = 1.0, std::optional<double> tolerance = 1e-3);
     // This sheet cut along `curve` and nothing removed: every face comes back in its pieces
     // outside the cutter, then its pieces inside. The cutter is `curve` run along `direction`
     // (nothing: the mean of the sheet's normals along the curve) through the whole sheet.
@@ -12827,6 +13481,109 @@ public:
                                                             transform.rows().data(), detail::unset_tolerance(tolerance)),
                     "move_faces");
     }
+    // This body with `faces` scaled in place by `transform` -- a scale about a point, uniform
+    // (Transform::scale) or by its own positive factor along each of three square axes
+    // (Transform::scale_xyz) -- and the faces round them following (NX's local scale): a boss
+    // made larger or taller on its base, a hole widened. Every face keeps its index, colour, id
+    // and attributes. Refused ("scale_faces: ...") for no faces or one the body has not, a map
+    // that is not a scale, a face with no exact image under an uneven scale (a cylinder off its
+    // axes, a sphere, a torus), and a scale the faces round them cannot absorb.
+    Result<Solid> scale_faces(const std::vector<std::uint32_t>& faces, const Transform& transform,
+                              std::optional<double> tolerance = std::nullopt) const {
+        return wrap(::cadaclysm_blacksmith_solid_scale_faces(raw_handle("scale_faces"), faces.data(), faces.size(),
+                                                             transform.rows().data(), detail::unset_tolerance(tolerance)),
+                    "scale_faces");
+    }
+    // This body with face `face` edited by its control points (SOLIDWORKS' freeform, NX's
+    // X-form): the face read as its exact NURBS over its own edges, raised to at least
+    // `degree_u`, `degree_v` and split to at least `spans_u`, `spans_v` knot spans (0 leaves one as
+    // it is; the net face_poles gives with the same grid), and each pole of `moves` moved by its
+    // offset (or to it, `absolute`), its weight set where given. Offsets on one pole add up. A
+    // pole whose basis reaches one of the face's edges is held: the edges, corners and faces round
+    // it stay exactly as they were, so the body stays closed -- a box's top pushed into a dome by
+    // its interior poles. With `free` held poles move too, and the faces round it grow or shrink
+    // on their own surfaces to meet the new one. Every face keeps its index, colour, id and
+    // attributes. Refused ("move_face_poles: ...") for a face out of range, no poles, a pole
+    // outside the net, an offset or weight not finite (a weight not positive), a position for a
+    // whole row or column, a held pole moved without `free` (naming the pole, the edge, the face
+    // across it and how far the edge would move), faces round it that cannot follow a free edit,
+    // and a face that would fold over.
+    Result<Solid> move_face_poles(std::uint32_t face, const std::vector<PoleMove>& moves, std::uint32_t degree_u = 0,
+                                  std::uint32_t degree_v = 0, std::uint32_t spans_u = 0, std::uint32_t spans_v = 0,
+                                  bool free = false, bool absolute = false,
+                                  std::optional<double> tolerance = std::nullopt) const {
+        std::vector<std::uint32_t> poles;
+        std::vector<double> offsets;
+        std::vector<double> weights;
+        poles.reserve(2 * moves.size());
+        offsets.reserve(3 * moves.size());
+        weights.reserve(moves.size());
+        for (const PoleMove& m : moves) {
+            poles.push_back(m.u.value_or(0xFFFFFFFFu));
+            poles.push_back(m.v.value_or(0xFFFFFFFFu));
+            offsets.insert(offsets.end(), m.offset.begin(), m.offset.end());
+            weights.push_back(m.weight.value_or(std::numeric_limits<double>::quiet_NaN()));
+        }
+        const std::uint32_t flags = (free ? 1u : 0u) | (absolute ? 2u : 0u);
+        return wrap(::cadaclysm_blacksmith_solid_move_face_poles(raw_handle("move_face_poles"), face, degree_u, degree_v, spans_u,
+                                                                 spans_v, poles.data(), offsets.data(), weights.data(),
+                                                                 moves.size(), flags, detail::unset_tolerance(tolerance)),
+                    "move_face_poles");
+    }
+    // This body with `faces` moved so that the first of them stands in `relation` to the face
+    // `reference` -- the shortest turn and slide that does it, the rest of `faces` riding with
+    // the first, the faces round them following, each grown or cut back on its own surface (NX's
+    // relate commands). `distance` (parallel only) sets a moved plane or axis that far from the
+    // reference, out along its outward normal where positive; `plane` (symmetric only, and
+    // needed there) is the mirror plane, its z the normal. A turn is made about the moved face's
+    // centre; faces already related come back as they are. Every face keeps its index, colour, id
+    // and attributes. Refused ("relate_faces: ...") for no faces or one the body has not, the
+    // reference among the moved faces, a relation the faces' kinds cannot take, a distance with
+    // any relation but parallel, a plane with any but symmetric (or none with symmetric), and a
+    // move the faces round them cannot absorb.
+    Result<Solid> relate_faces(const std::vector<std::uint32_t>& faces, std::uint32_t reference, FaceRelation relation,
+                               std::optional<double> distance = std::nullopt, const std::optional<Frame>& plane = std::nullopt,
+                               std::optional<double> tolerance = std::nullopt) const {
+        return wrap(::cadaclysm_blacksmith_solid_relate_faces(raw_handle("relate_faces"), faces.data(), faces.size(), reference,
+                                                              static_cast<std::uint32_t>(relation),
+                                                              distance ? *distance : std::numeric_limits<double>::quiet_NaN(),
+                                                              plane ? plane->raw().data() : nullptr, detail::unset_tolerance(tolerance)),
+                    "relate_faces");
+    }
+    // The dimension `kind` between faces `a` and `b`: linear (the distance between two parallel
+    // elements -- planes, a cylinder's, cone's or torus's axis, a sphere's centre -- along their
+    // common square), angular (the angle between two planes' outward normals, radians, 0 to pi)
+    // or radial (face `a`'s radius -- a cylinder's, a sphere's, a torus's tube -- `b` left out).
+    // Refused ("face_dimension: ...") for a face the body has not and faces the kind does not
+    // take (a linear one across faces that are not parallel, an angular one off two planes, a
+    // radial one on a plane or a cone).
+    Result<double> face_dimension(DimensionKind kind, std::uint32_t a, std::optional<std::uint32_t> b = std::nullopt) const {
+        double v = ::cadaclysm_blacksmith_solid_face_dimension(raw_handle("face_dimension"), static_cast<std::uint32_t>(kind), a,
+                                                               b ? *b : CADACLYSM_BLACKSMITH_NONE);
+        if (std::isnan(v)) return detail::kernel_error("face_dimension");
+        return v;
+    }
+    // This body with the dimension `kind` (as face_dimension) between the first of `faces_a` and
+    // the first of `faces_b` set to `value`, the faces moving to make it so (NX's dimensions that
+    // drive faces); the rest of each list ride with its first. `side` first moves `faces_a`,
+    // second `faces_b`, both each half the change the opposite ways; the faces round them follow.
+    // A linear dimension slides along its common square; an angular one (radians) turns about the
+    // line the two planes meet on; a radial one gives each of `faces_a` the radius `value`
+    // (`faces_b` empty). A value it already has gives the body back as it is. Every face keeps its
+    // index, colour, id and attributes. Refused ("drive_dimension: ...") for no faces on a side
+    // that needs them, a face on both sides, a value that is not finite (negative for a distance,
+    // outside 0 to pi for an angle, not positive for a radius), the measure's refusals, elements
+    // that coincide, parallel planes for an angle, and a move the faces round them cannot absorb.
+    Result<Solid> drive_dimension(DimensionKind kind, const std::vector<std::uint32_t>& faces_a,
+                                  const std::vector<std::uint32_t>& faces_b, double value,
+                                  DimensionSide side = DimensionSide::first,
+                                  std::optional<double> tolerance = std::nullopt) const {
+        return wrap(::cadaclysm_blacksmith_solid_drive_dimension(raw_handle("drive_dimension"), static_cast<std::uint32_t>(kind),
+                                                                 faces_a.data(), faces_a.size(), faces_b.data(), faces_b.size(),
+                                                                 value, static_cast<std::uint32_t>(side),
+                                                                 detail::unset_tolerance(tolerance)),
+                    "drive_dimension");
+    }
     // This body with `faces` pushed out along their normals by `distance` (negative: in) and the
     // faces round them following, as move_faces does. Every face keeps its index, colour, id and
     // attributes. Refused ("offset_faces: ...") for no faces or one the body has not, a distance
@@ -12866,6 +13623,16 @@ public:
                                                                  detail::unset_tolerance(tolerance)),
                     "remove_features");
     }
+    // This body with its blends labelled (NX's label chamfer and label notch blend): every round,
+    // chamfer and notch blend detect_features finds of `kinds` (round, chamfer, notch; none given
+    // for all three) no larger than `max_size` (0 for any) gets the face attributes `blend`
+    // ("round", "chamfer" or "notch") and `blend_size` (its radius or distance). The labels ride
+    // with their faces through later edits. Refused ("label_blends: ...") for a kind that is not a
+    // blend and a size negative or not finite.
+    Result<Solid> label_blends(const std::vector<FeatureKind>& kinds = {}, double max_size = 0.0) const {
+        return wrap(::cadaclysm_blacksmith_solid_label_blends(raw_handle("label_blends"), detail::feature_mask(kinds), max_size),
+                    "label_blends");
+    }
     // This body with the feature `faces` make -- a boss, a rib, a pocket, a hole -- copied at each
     // of `transforms` (rigid or a mirror), the copies joined where the faces were added and cut
     // where they were sunk. Refused ("pattern_faces: ...") for no faces or one the body has not, no
@@ -12896,6 +13663,50 @@ public:
         return wrap(::cadaclysm_blacksmith_dome(raw_handle("dome"), face, height, static_cast<std::uint32_t>(shape), inward,
                                                 detail::unset_tolerance(tolerance)),
                     "dome");
+    }
+    // Solid::dome with `continuous` (SOLIDWORKS' continuous dome): true raises the cap with each
+    // edge's wall an exact elliptic cylinder meeting its neighbours in exact hips, on a planar
+    // convex polygon face without holes; false is dome(). Refused ("dome_with: ...").
+    Result<Solid> dome_with(std::uint32_t face, double height, DomeShape shape, bool inward, bool continuous,
+                            std::optional<double> tolerance = std::nullopt) const {
+        return wrap(::cadaclysm_blacksmith_dome_with(raw_handle("dome_with"), face, height, static_cast<std::uint32_t>(shape), inward,
+                                                     continuous, detail::unset_tolerance(tolerance)),
+                    "dome_with");
+    }
+    // This body with a slot (NX's slot) of section `kind` and `dims` (1 to 4 numbers, as SlotKind
+    // names them) cut into planar face `face`, run along a line on the face through `centre` in
+    // `direction`, `length` long overall at the face. Refused ("slot: ...") for a dimension not
+    // positive and finite, a section that cannot be, a face not planar, a length no longer than the
+    // width, and the booleans' own refusals.
+    Result<Solid> slot(std::uint32_t face, const Vec3& centre, const Vec3& direction, double length, SlotKind kind,
+                       const std::vector<double>& dims, std::optional<double> tolerance = std::nullopt) const {
+        CADACLYSM_TRY(d, detail::slot_dims(dims, "slot"));
+        return wrap(::cadaclysm_blacksmith_slot(raw_handle("slot"), face, centre.data(), direction.data(), length,
+                                                CADACLYSM_BLACKSMITH_NONE, CADACLYSM_BLACKSMITH_NONE, static_cast<std::uint32_t>(kind),
+                                                d.data(), detail::unset_tolerance(tolerance)),
+                    "slot");
+    }
+    // slot() as a thru slot, from where its line crosses planar face `start_face` to where it
+    // crosses `end_face`, out through both. Refused ("slot: ...") as slot() is, and for a thru face
+    // the line runs along.
+    Result<Solid> slot_through(std::uint32_t face, const Vec3& centre, const Vec3& direction, std::uint32_t start_face,
+                               std::uint32_t end_face, SlotKind kind, const std::vector<double>& dims,
+                               std::optional<double> tolerance = std::nullopt) const {
+        CADACLYSM_TRY(d, detail::slot_dims(dims, "slot"));
+        return wrap(::cadaclysm_blacksmith_slot(raw_handle("slot"), face, centre.data(), direction.data(), 0.0, start_face, end_face,
+                                                static_cast<std::uint32_t>(kind), d.data(), detail::unset_tolerance(tolerance)),
+                    "slot");
+    }
+    // This body with a groove (NX's groove) of section `kind` and `dims` (as slot() reads them)
+    // turned round cylindrical face `face`, centred on the station `at` on its axis: in from a
+    // shaft's face, out from a bore's. Refused ("groove: ...") for a face not a cylinder, a groove
+    // reaching the axis, and the section refusals of slot().
+    Result<Solid> groove(std::uint32_t face, const Vec3& at, SlotKind kind, const std::vector<double>& dims,
+                         std::optional<double> tolerance = std::nullopt) const {
+        CADACLYSM_TRY(d, detail::slot_dims(dims, "groove"));
+        return wrap(::cadaclysm_blacksmith_groove(raw_handle("groove"), face, at.data(), static_cast<std::uint32_t>(kind), d.data(),
+                                                  detail::unset_tolerance(tolerance)),
+                    "groove");
     }
     // `tool` (a closed solid) copied over planar face `face` on a grid, as many copies as fit, and
     // applied by `op` -- SOLIDWORKS' fill pattern -- with a FillReport. `layout` square (rows and
@@ -13225,6 +14036,71 @@ public:
                                                          detail::unset_tolerance(tolerance)),
                     "chamfer");
     }
+    // chamfer with the distance running linearly in arc length along each picked edge
+    // (SOLIDWORKS's and ACIS's variable chamfer), from `distance_start` where the edge's curve
+    // starts to `distance_end` where it ends, the same on both faces. Open edges of any kind, each
+    // cut on its own and ending against the faces at its ends; equal distances are the chamfer
+    // itself. Refused ("chamfer: ...") for picked edges meeting at a corner.
+    Result<Solid> chamfer_varying(const EdgeIds& edge_ids, double distance_start, double distance_end,
+                                  std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "chamfer_varying"));
+        return wrap(::cadaclysm_blacksmith_chamfer_varying(raw_handle("chamfer_varying"), edge_indices.data(), edge_indices.size(),
+                                                           distance_start, distance_end, detail::unset_tolerance(tolerance)),
+                    "chamfer_varying");
+    }
+    // chamfer with the distance following a law along one run of edges: `law` is the distance at
+    // stations along the run, each {share, distance} -- the share of the run's arc length from the
+    // start of the first edge's curve, 0 to 1 -- run through smoothly by a monotone cubic and held
+    // flat before the first station and after the last; the same on both faces. The edges must lie
+    // between one pair of faces and run end to end, of any kind. One station is the chamfer at
+    // that distance.
+    Result<Solid> chamfer_law(const EdgeIds& edge_ids, const std::vector<std::pair<double, double>>& law,
+                              std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "chamfer_law"));
+        std::vector<double> shares, distances;
+        for (const std::pair<double, double>& station : law) {
+            shares.push_back(station.first);
+            distances.push_back(station.second);
+        }
+        return wrap(::cadaclysm_blacksmith_chamfer_law(raw_handle("chamfer_law"), edge_indices.data(), edge_indices.size(), shares.data(),
+                                                       distances.data(), law.size(), detail::unset_tolerance(tolerance)),
+                    "chamfer_law");
+    }
+    // chamfer measured by offsetting the faces (SOLIDWORKS's offset-face chamfer): both faces of
+    // each picked edge offset by `offset` into the material meet on a line, and the bevel runs
+    // between that line's feet on the faces -- `offset * cot(theta / 2)` from the edge across faces
+    // opening at `theta` (`offset` on a box, more on a sharp edge, less on an obtuse one). Refused
+    // ("chamfer: ...") for faces meeting tangent.
+    Result<Solid> chamfer_offset(const EdgeIds& edge_ids, double offset, std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        CADACLYSM_TRY(edge_indices, edge_ids.resolve(*this, "chamfer_offset"));
+        return wrap(::cadaclysm_blacksmith_chamfer_offset(raw_handle("chamfer_offset"), edge_indices.data(), edge_indices.size(), offset,
+                                                          detail::unset_tolerance(tolerance)),
+                    "chamfer_offset");
+    }
+    // This solid with the corner at vertex `vertex` (an index into vertex_count's list) cut off
+    // flat (SOLIDWORKS's vertex chamfer): the plane through the points `distances` along the
+    // vertex's three edges from it -- one distance for all three, or three, one per edge in the
+    // order of the edge list fillet takes. Exact: a box corner loses the tetrahedron
+    // d1 * d2 * d3 / 6. Refused ("chamfer: ...") for a vertex where other than three edges meet, a
+    // distance reaching past its edge, or a concave corner.
+    Result<Solid> chamfer_vertex(std::uint32_t vertex, const std::vector<double>& distances,
+                                 std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        return wrap(::cadaclysm_blacksmith_chamfer_vertex(raw_handle("chamfer_vertex"), vertex, distances.data(), distances.size(),
+                                                          detail::unset_tolerance(tolerance)),
+                    "chamfer_vertex");
+    }
+    // A bevel between faces `face_a` and `face_b` (SOLIDWORKS's face-face chamfer), `distance_a`
+    // back across `face_a` and `distance_b` across `face_b` from where they meet. Faces sharing
+    // edges: those edges chamfered with the two distances; two planes apart: the plane through the
+    // lines the distances back from where the planes meet cuts away (a convex pair) or fills (a
+    // concave pair) what lies between. Exact. Refused ("chamfer: ...") for curved faces apart or
+    // parallel faces.
+    Result<Solid> chamfer_faces(std::uint32_t face_a, std::uint32_t face_b, double distance_a, double distance_b,
+                                std::optional<double> tolerance = FILLET_TOLERANCE) const {
+        return wrap(::cadaclysm_blacksmith_chamfer_faces(raw_handle("chamfer_faces"), face_a, face_b, distance_a, distance_b,
+                                                         detail::unset_tolerance(tolerance)),
+                    "chamfer_faces");
+    }
     // This body with faces `faces` (indices) turned the other side out -- every face when `faces`
     // is empty: a sheet's normal flipped, some faces of it, or a solid turned inside out (which
     // then measures as inverted). Each face's loops turn with it. Refused ("flip: ...") for a face
@@ -13319,6 +14195,15 @@ public:
     }
     // The round a fillet face belongs to, taken back to its sharp edges.
     Result<Solid> unfillet(std::uint32_t f) const { return wrap(::cadaclysm_blacksmith_unfillet(raw_handle("unfillet"), f)); }
+    // Two rounds made again in the other order (NX's reorder blends): `first` a face of the round
+    // made first, `second` one of the round made after it. Both are taken back as unfillet takes a
+    // round back and their edges rounded again at their own radii, `second`'s first. Refused
+    // ("reorder_blends: ...") for the same round twice, a face that is not a round unfillet takes
+    // back, or a radius that no longer fits.
+    Result<Solid> reorder_blends(std::uint32_t first, std::uint32_t second, std::optional<double> tolerance = std::nullopt) const {
+        return wrap(::cadaclysm_blacksmith_reorder_blends(raw_handle("reorder_blends"), first, second, detail::unset_tolerance(tolerance)),
+                    "reorder_blends");
+    }
     // The chamfer a face belongs to, cut again at `distance`.
     Result<Solid> rechamfer(std::uint32_t f, double distance, std::optional<double> tolerance = FILLET_TOLERANCE) const {
         return wrap(::cadaclysm_blacksmith_rechamfer(raw_handle("rechamfer"), f, distance, detail::unset_tolerance(tolerance)));
@@ -13593,6 +14478,21 @@ public:
         if (!raw) return detail::kernel_error("solid_face_surface");
         return NurbsSurface(raw);
     }
+    // The net move_face_poles moves on face `face` with the same grid: the face read as its exact
+    // NURBS over its own edges (a plane, cylinder, cone, sphere, torus or swept face converted
+    // exactly, a NURBS face as it is) over its trims' parameter box with no margin, its degree
+    // raised to at least `degree_u`, `degree_v` and its knot spans split to at least `spans_u`,
+    // `spans_v` (0 leaves one as it is) -- the same surface, a finer net. Pole (i, j) is
+    // control_points()[i * count_v + j]. The surface is a copy. Refused ("solid_face_poles: ...")
+    // for a face out of range, a surface with no exact NURBS form, a degree above 9 or more than
+    // 256 spans.
+    Result<NurbsSurface> face_poles(std::uint32_t face, std::uint32_t degree_u = 0, std::uint32_t degree_v = 0,
+                                    std::uint32_t spans_u = 0, std::uint32_t spans_v = 0) const {
+        CadaclysmBlacksmithNurbsSurface* raw = ::cadaclysm_blacksmith_solid_face_poles(raw_handle("solid_face_poles"), face, degree_u,
+                                                                                        degree_v, spans_u, spans_v);
+        if (!raw) return detail::kernel_error("solid_face_poles");
+        return NurbsSurface(raw);
+    }
     // The nearest point to `p` of face `face` alone, inside its trims or on its boundary: exact,
     // no mesh, always refined.
     Result<PointFoot> face_closest_point(std::uint32_t face, const Vec3& p) const {
@@ -13645,6 +14545,8 @@ private:
                                                        const std::optional<std::vector<std::array<double, 6>>>&, std::optional<double>);
     friend Result<void> write_3dm(const std::string&, const Solids&, Unit);
     friend Result<std::string> write_brep_text(const Solids&);
+    friend Result<PartEvaluation> evaluate_part(const std::string&, const std::optional<std::string>&, const std::optional<std::string>&,
+                                                const std::vector<std::string>&);
     friend Result<void> write_brep(const std::string&, const Solids&);
     friend Result<std::string> write_svg_text(const Solids&, const SvgOptions&);
     friend Result<void> write_svg(const std::string&, const Solids&, const SvgOptions&);
@@ -13755,6 +14657,9 @@ private:
     // `solid` with the part properties of reader node `node`, or of its nearest ancestor carrying
     // one (part:<key>); as it is where none has any.
     static Result<Solid> with_node_properties(Result<Solid> solid, const cadaclysm::Node& node);
+    // `solid` named `node`'s name and coloured its colour (rgb), each where the file gives
+    // one: what from_node carries from the node beside its brep.
+    static Result<Solid> with_node_look(Result<Solid> solid, const cadaclysm::Node& node);
 
     Result<std::uint32_t> face_or_none(std::optional<std::uint32_t> f, const char* what) const {
         if (!f) return NONE;
@@ -13778,6 +14683,10 @@ private:
         if (!state_->live()) cadaclysm::detail::bad_access(what, "the solid is closed");
         return state_->handle;
     }
+
+    // The sheet and the two rails a blend returned, or its refusal with both rails freed.
+    static Result<SurfaceFillet> blend_result(Result<Solid> sheet, CadaclysmBlacksmithNurbsCurve* rail_a,
+                                              CadaclysmBlacksmithNurbsCurve* rail_b, double error, const char* call);
 
     std::shared_ptr<detail::SolidState> state_;
     // What inexact_trims() reads: written by transform, convert_to_nurbs and purge_placement.
@@ -13845,6 +14754,55 @@ private:
     const NurbsSurface* surface_ = nullptr;
 };
 
+// How an extension carries a curve on (NurbsCurve::extend_kind, extend_to, extend_on_face):
+// `smooth` along its own end polynomial (G2), `line` along the tangent line (G1), `arc` along a
+// circular arc leaving along the tangent and bending toward the end's curvature.
+enum class ExtendKind : std::uint32_t { smooth = 0, line = 1, arc = 2 };
+
+// What a CurveCutter is, and what NurbsCurve::extend_to met.
+enum class CutterKind : std::uint32_t { curve = 0, surface = 1, solid = 2 };
+
+// How a curve meets what an extension added to it: the parameter `at` of the joint, the `gap`
+// between the two sides, the `angle` between their tangents (radians), the size of the jump of
+// the curvature vector (`curvature`) and the continuity reached (`level`: 0, 1 for G1, 2 for G2).
+struct CurveJoint {
+    double at = 0.0;
+    double gap = 0.0;
+    double angle = 0.0;
+    double curvature = 0.0;
+    std::uint32_t level = 0;
+};
+
+// What NurbsCurve::extend_to met: a cutter of `kind`, its `index` among the cutters of that
+// kind (in the order given), the `point`, the result's parameter `at` there (its new end) and
+// the `length` added.
+struct CurveReach {
+    CutterKind kind = CutterKind::curve;
+    std::uint32_t index = 0;
+    Vec3 point = {};
+    double at = 0.0;
+    double length = 0.0;
+};
+
+// One of what NurbsCurve::extend_to runs up to and trim_by cuts with: a curve, an untrimmed
+// NURBS surface, a solid (every face), or face `face` of a solid. Borrowed: what it names must
+// outlive the call.
+class CurveCutter {
+public:
+    CurveCutter(const NurbsCurve& curve) : kind_(CutterKind::curve), curve_(&curve) {}
+    CurveCutter(const NurbsSurface& surface) : kind_(CutterKind::surface), surface_(&surface) {}
+    CurveCutter(const Solid& solid) : kind_(CutterKind::solid), solid_(&solid) {}
+    CurveCutter(const Solid& solid, std::uint32_t face) : kind_(CutterKind::solid), solid_(&solid), face_(face) {}
+
+private:
+    friend class NurbsCurve;
+    CutterKind kind_ = CutterKind::curve;
+    const NurbsCurve* curve_ = nullptr;
+    const NurbsSurface* surface_ = nullptr;
+    const Solid* solid_ = nullptr;
+    std::optional<std::uint32_t> face_;
+};
+
 // A curve in space -- always a NURBS, so a line, an arc or a conic is an exact rational one --
 // to model with: built through points, read off an edge or a face, projected onto a plane or
 // a face, trimmed, extended and blended; asked for its points, derivatives, curvature,
@@ -13860,12 +14818,15 @@ public:
     NurbsCurve& operator=(NurbsCurve&&) noexcept = default;
     // The library's clone. A copy of an empty (moved-from) curve is empty; a failing clone is
     // out of memory and goes the way of any other misuse, through bad_access.
-    NurbsCurve(const NurbsCurve& other) : ptr_(copy_of(other)), fit_error_(other.fit_error_), samples_(other.samples_) {}
+    NurbsCurve(const NurbsCurve& other)
+        : ptr_(copy_of(other)), fit_error_(other.fit_error_), samples_(other.samples_), joint_(other.joint_), reached_(other.reached_) {}
     NurbsCurve& operator=(const NurbsCurve& other) {
         if (this != &other) {
             ptr_.reset(copy_of(other));
             fit_error_ = other.fit_error_;
             samples_ = other.samples_;
+            joint_ = other.joint_;
+            reached_ = other.reached_;
         }
         return *this;
     }
@@ -13942,6 +14903,11 @@ public:
     // Refused ("nurbs_curve_from_equation: ...") for a formula that does not parse or reads an
     // unknown name, one that fails or is not finite at some t ("y at t = 0.5: sqrt of a negative
     // number"), a coordinate that is not a length, and a tolerance not reached within max_points.
+    //
+    // The default fit targets position, not its derivatives: on a helix (cos t, sin t, 0.2 t
+    // over two turns) it lies 6e-5 off but its curvature is 2.3% off and its torsion 4%. For
+    // curvature or torsion work ask for `degree` 5 and `tolerance` 1e-6: 0.02% and 0.14% off,
+    // 37 control points against 31 and about twice the time.
     static Result<NurbsCurve> from_equation(const std::string& x, const std::string& y = "0", const std::string& z = "0",
                                             std::pair<double, double> t = {0.0, 1.0}, const std::string& params_json = "",
                                             std::optional<double> tolerance = 1e-4, std::uint32_t degree = 3,
@@ -14052,21 +15018,25 @@ public:
     //               structure (degree, control-point count, knots);
     //   "matching"  the curves made compatible exactly (degree elevation, knot merging), then
     //               blended in homogeneous coordinates -- rational curves stay rational;
-    //   "sampling"  both divided by arc length into `samples` pieces (required here and by the
-    //               two below, refused otherwise), and a cubic interpolated through the blended
-    //               samples;
+    //   "sampling"  both divided by arc length into `samples` pieces (required here and by
+    //               corresponded, optional for rigid, refused otherwise), and a cubic
+    //               interpolated through the blended samples;
     //   "corresponded"  `other`'s start and direction searched first (64 starts on a closed
     //               curve, each both ways round; an open one both ways) for the blend that bends
     //               least, then blended as sampling;
-    //   "rigid"     the same search, then each piece between the samples turned and scaled, so
-    //               the tweens keep their length. Both avoid the pinch a mismatched start or
-    //               direction causes; flat curves that wind differently (a circle into a
-    //               figure-eight) still pass through a cusp.
+    //   "rigid"     (the default) the same search, then each piece between the samples turned
+    //               and scaled, so the tweens keep their length. Both avoid the pinch a
+    //               mismatched start or direction causes (matching pinches a circle into a
+    //               trefoil); flat curves that wind differently (a circle into a figure-eight)
+    //               still pass through a cusp. No `samples`: 64, and where rigid cannot make the
+    //               tweens (curves of no length) matching's instead, so the default tweens every
+    //               pair matching does. Ask for "matching" where the exact structure matters
+    //               more than the shape.
     // `align` turns `other`, and moves a closed curve's seam, to line it up with this one
     // first; corresponded and rigid ignore it. Nothing for `tolerance` asks for the inputs' effective tolerance. A count of 0, one
     // curve closed and the other open, plain on curves that are not compatible, or too few
     // samples is refused.
-    Result<std::vector<NurbsCurve>> tween(const NurbsCurve& other, std::uint32_t count, const std::string& method = "matching",
+    Result<std::vector<NurbsCurve>> tween(const NurbsCurve& other, std::uint32_t count, const std::string& method = "rigid",
                                           std::optional<std::uint32_t> samples = std::nullopt, bool align = true,
                                           std::optional<double> tolerance = std::nullopt) const {
         std::uint32_t code = 0;
@@ -14084,7 +15054,7 @@ public:
             return detail::refuse("nurbs_curve_tween: method must be one of plain, matching, sampling, corresponded, rigid, not '" + method + "'");
         }
         if (code >= 2) {
-            if (!samples) return detail::refuse("nurbs_curve_tween: " + method + " needs samples");
+            if (!samples && code != 4) return detail::refuse("nurbs_curve_tween: " + method + " needs samples");
         } else if (samples) {
             return detail::refuse("nurbs_curve_tween: samples is read only by sampling, corresponded and rigid, not " + method);
         }
@@ -14334,6 +15304,89 @@ public:
         return wrap(::cadaclysm_blacksmith_nurbs_curve_extended(raw_handle("nurbs_curve_extended"), at_start, length),
                     "nurbs_curve_extended");
     }
+    // This curve cut at every parameter of `params` (any order; each strictly inside the
+    // domain), the pieces in order along it: each the curve itself over its own range, ending on
+    // the very control point the next starts on, so they join back exactly. No parameter gives
+    // the curve alone. A parameter outside the domain is refused.
+    Result<std::vector<NurbsCurve>> split(const std::vector<double>& params) const;
+    // This curve carried on `length` past its end (or its start) as `kind` says: `smooth` its own
+    // end polynomial (G2, as extend), `line` the tangent line (G1), `arc` a circular arc leaving
+    // along the tangent and bending toward the end's curvature -- at `radius` (G1), or the
+    // osculating circle (G2) where `radius` is empty. One curve; every old parameter keeps its
+    // point, and the line or arc runs on at the end's own parameter speed. joint() is the joint.
+    // Refused for an arc at a straight end, an arc coming round a whole turn, or a joint missing
+    // the kind's continuity.
+    Result<NurbsCurve> extend_kind(ExtendKind kind, double length, bool at_start = false,
+                                   std::optional<double> radius = std::nullopt) const {
+        return extended_kind(kind, length, std::numeric_limits<double>::quiet_NaN(), at_start, radius);
+    }
+    // extend_kind, carried on to the parameter `parameter` (past the end, or before the start)
+    // rather than by a length: the line or arc runs at the end's parameter speed, so to the
+    // parameter T past the end is the length (T - hi) |C'(hi)|.
+    Result<NurbsCurve> extend_kind_to_parameter(ExtendKind kind, double parameter, bool at_start = false,
+                                                std::optional<double> radius = std::nullopt) const {
+        return extended_kind(kind, std::numeric_limits<double>::quiet_NaN(), parameter, at_start, radius);
+    }
+    // This curve carried on past its end (or its start), as extend_kind's `kind` and `radius`
+    // say, until it first meets one of `cutters` -- curves, untrimmed NURBS surfaces, solids
+    // (every face) or one face of a solid -- the nearest along the extension winning, looking no
+    // farther than `max_length` (Rhino's Extend to boundary objects, FeatureScript's
+    // opMoveCurveBoundary). Meetings within `tolerance` (empty: the inputs' effective tolerance)
+    // count, tangent touches and near misses included; one at the end being extended is passed
+    // over. reached() is what it met, joint() the joint. Refused, naming what was tried, when
+    // nothing is met within `max_length`.
+    Result<NurbsCurve> extend_to(const std::vector<CurveCutter>& cutters, double max_length, ExtendKind kind = ExtendKind::line,
+                                 bool at_start = false, std::optional<double> radius = std::nullopt,
+                                 std::optional<double> tolerance = std::nullopt) const {
+        const char* what = "nurbs_curve_extended_to";
+        Result<Cutters> k = cutters_of(cutters, what);
+        if (!k) return k.error();
+        double reached[7] = {};
+        double joint[5] = {};
+        Result<NurbsCurve> c = wrap(::cadaclysm_blacksmith_nurbs_curve_extended_to(
+                                        raw_handle(what), at_start, static_cast<std::uint32_t>(kind), radius.value_or(0.0), k->curve_data(),
+                                        k->curves.size(), k->surface_data(), k->surfaces.size(), k->solid_data(), k->face_data(),
+                                        k->solids.size(), max_length, detail::unset_tolerance(tolerance), reached, joint),
+                                    what);
+        if (c) {
+            c->reached_ = CurveReach{static_cast<CutterKind>(static_cast<std::uint32_t>(reached[0])), static_cast<std::uint32_t>(reached[1]),
+                                     Vec3{reached[2], reached[3], reached[4]}, reached[5], reached[6]};
+            c->joint_ = joint_of(joint);
+        }
+        return c;
+    }
+    // This curve cut wherever `cutters` (as extend_to takes them) cross it, and the pieces in
+    // order along it (Rhino's Trim, FeatureScript's trimCurve). Within `tolerance` (empty: the
+    // inputs' effective tolerance) a tangent touch and a near miss cut too, an overlap cuts at
+    // both its ends, cuts closer than the tolerance are one and none falls within it of the
+    // curve's own ends; a closed curve's two pieces either side of its seam are one piece. Picks
+    // -- `pick_indices` (a piece's place in order) and `pick_points` (the piece nearest each) --
+    // keep only the picked pieces, or with `keep` false every other piece (Rhino's Trim deletes
+    // what is picked); no picks gives every piece. Refused when nothing cuts the curve or a pick
+    // is past the pieces.
+    Result<std::vector<NurbsCurve>> trim_by(const std::vector<CurveCutter>& cutters, const std::vector<std::uint32_t>& pick_indices = {},
+                                            const std::vector<Vec3>& pick_points = {}, bool keep = true,
+                                            std::optional<double> tolerance = std::nullopt) const;
+    // This curve, lying on face `face`'s surface of `solid` within `tolerance` (empty: the
+    // solid's effective tolerance), carried on `length` along the surface past its end (or its
+    // start) -- Rhino's ExtendCrvOnSrf: its uv trace extended as `kind` says (as extend_kind; an
+    // arc's `radius` is in uv units) and carried back out through the surface, this curve itself
+    // unchanged. The face is its whole surface (its trims are not read). fit_error() is the
+    // result's deviation from the surface, joint() the joint. Refused for a curve off the
+    // surface, or an extension leaving the domain of a surface that does not wrap there.
+    Result<NurbsCurve> extend_on_face(const Solid& solid, std::uint32_t face, double length, ExtendKind kind = ExtendKind::smooth,
+                                      bool at_start = false, std::optional<double> radius = std::nullopt,
+                                      std::optional<double> tolerance = std::nullopt) const {
+        const char* what = "nurbs_curve_extended_on_face";
+        double joint[5] = {};
+        double error = 0.0;
+        CadaclysmBlacksmithNurbsCurve* raw = ::cadaclysm_blacksmith_nurbs_curve_extended_on_face(
+            raw_handle(what), solid.raw_handle(what), face, at_start, static_cast<std::uint32_t>(kind), radius.value_or(0.0), length,
+            detail::unset_tolerance(tolerance), joint, &error);
+        Result<NurbsCurve> c = wrap(raw, what, error);
+        if (c) c->joint_ = joint_of(joint);
+        return c;
+    }
     // The same curve at degree degree() + `by` (at most 12).
     Result<NurbsCurve> elevate(std::uint32_t by = 1) const {
         return wrap(::cadaclysm_blacksmith_nurbs_curve_elevated(raw_handle("nurbs_curve_elevated"), by), "nurbs_curve_elevated");
@@ -14403,7 +15456,11 @@ public:
     // A copy, through the library; the copy constructor does the same.
     Result<NurbsCurve> clone() const {
         Result<NurbsCurve> out = wrap(::cadaclysm_blacksmith_nurbs_curve_clone(raw_handle("nurbs_curve_clone")), "nurbs_curve_clone", fit_error_);
-        if (out) out->samples_ = samples_;
+        if (out) {
+            out->samples_ = samples_;
+            out->joint_ = joint_;
+            out->reached_ = reached_;
+        }
         return out;
     }
 
@@ -14412,6 +15469,11 @@ public:
     const std::optional<double>& fit_error() const noexcept { return fit_error_; }
     // How many samples from_equation took: set only on a curve from from_equation.
     const std::optional<std::uint32_t>& samples() const noexcept { return samples_; }
+    // The joint where an extension meets this curve: set only on a curve from extend_kind,
+    // extend_kind_to_parameter, extend_to or extend_on_face.
+    const std::optional<CurveJoint>& joint() const noexcept { return joint_; }
+    // What extend_to ran up to: set only on a curve from extend_to.
+    const std::optional<CurveReach>& reached() const noexcept { return reached_; }
 
     // -- meeting other curves
 
@@ -14428,6 +15490,13 @@ public:
 
     // -- reading
 
+    // This curve's content checksum (Rhino's DataCRC): a 64-bit FNV-1a hash of its degree,
+    // control points, weights and knots; equal for a copy, changed by any edit.
+    std::uint64_t checksum() const { return ::cadaclysm_blacksmith_nurbs_curve_checksum(raw_handle("nurbs_curve_checksum")); }
+    // About how many bytes this curve holds (Rhino's MemoryEstimate): its control points, weights and knots.
+    std::uint64_t memory_estimate() const {
+        return ::cadaclysm_blacksmith_nurbs_curve_memory_estimate(raw_handle("nurbs_curve_memory_estimate"));
+    }
     std::uint32_t degree() const { return ::cadaclysm_blacksmith_nurbs_curve_degree(raw_handle("nurbs_curve_degree")); }
     // The control points, as given.
     Result<std::vector<Vec3>> control_points() const {
@@ -14569,6 +15638,24 @@ public:
         CadaclysmBlacksmithNurbsCurve* raw = ::cadaclysm_blacksmith_nurbs_curve_reduce_degree(
             raw_handle("nurbs_curve_reduce_degree"), degree, detail::unset_tolerance(tolerance), &error);
         return wrap(raw, "nurbs_curve_reduce_degree", error);
+    }
+    // This curve with one end set (Rhino's NurbsCurve.SetEndCondition), the start if `at_start`
+    // else the end: that end moved to `point`; with `tangent`, its tangent turned that way (the
+    // first derivative keeps its length); with `curvature` too, its curvature vector made that.
+    // Only the first one to three control points from that end move; knots are inserted at that
+    // end first where needed, so the other end's point, tangent and curvature never change.
+    // Refused ("nurbs_curve_set_end_condition: ...") for a curvature on a degree-1 curve or
+    // without a tangent, a tangent with no direction, or numbers not finite.
+    Result<NurbsCurve> set_end_condition(bool at_start, const Vec3& point, const std::optional<Vec3>& tangent = std::nullopt,
+                                         const std::optional<Vec3>& curvature = std::nullopt) const {
+        const char* what = "nurbs_curve_set_end_condition";
+        if (curvature && !tangent) return detail::refuse("nurbs_curve_set_end_condition: a curvature needs a tangent");
+        std::vector<double> values(point.begin(), point.end());
+        if (tangent) values.insert(values.end(), tangent->begin(), tangent->end());
+        if (curvature) values.insert(values.end(), curvature->begin(), curvature->end());
+        return wrap(::cadaclysm_blacksmith_nurbs_curve_set_end_condition(raw_handle(what), at_start ? 0u : 1u, values.data(),
+                                                                         static_cast<std::uint32_t>(values.size())),
+                    what);
     }
     // Rotation-minimising frames at the parameters `ts` (Rhino's GetPerpendicularFrames): each
     // Frame's origin on the curve, its x the unit tangent, its y and z turned about it no more
@@ -14865,6 +15952,50 @@ private:
 
     // Every curve of an owned curve list with its facts, the list freed on every path.
     static Result<std::vector<SectionCurve>> curve_list(CadaclysmBlacksmithCurveList* list, const char* what);
+    // Just the curves of an owned curve list.
+    friend class Hatch;
+    static Result<std::vector<NurbsCurve>> curves_of(CadaclysmBlacksmithCurveList* list, const char* what);
+
+    // The cutters of extend_to and trim_by as the C ABI takes them: the handles of each kind and
+    // a face per solid (-1 every face); a NULL pointer for an empty list.
+    struct Cutters {
+        std::vector<const CadaclysmBlacksmithNurbsCurve*> curves;
+        std::vector<const CadaclysmBlacksmithNurbsSurface*> surfaces;
+        std::vector<const CadaclysmBlacksmithSolid*> solids;
+        std::vector<std::int32_t> faces;
+        const CadaclysmBlacksmithNurbsCurve* const* curve_data() const { return curves.empty() ? nullptr : curves.data(); }
+        const CadaclysmBlacksmithNurbsSurface* const* surface_data() const { return surfaces.empty() ? nullptr : surfaces.data(); }
+        const CadaclysmBlacksmithSolid* const* solid_data() const { return solids.empty() ? nullptr : solids.data(); }
+        const std::int32_t* face_data() const { return faces.empty() ? nullptr : faces.data(); }
+    };
+    static Result<Cutters> cutters_of(const std::vector<CurveCutter>& items, const char* what) {
+        Cutters k;
+        for (const CurveCutter& item : items) {
+            if (item.kind_ == CutterKind::curve) {
+                k.curves.push_back(item.curve_->raw_handle(what));
+            } else if (item.kind_ == CutterKind::surface) {
+                if (item.surface_->closed()) return detail::refuse(std::string(what) + ": nurbs_surface: closed");
+                k.surfaces.push_back(item.surface_->handle());
+            } else {
+                if (item.face_ && *item.face_ > static_cast<std::uint32_t>((std::numeric_limits<std::int32_t>::max)())) {
+                    return detail::refuse(std::string(what) + ": face " + std::to_string(*item.face_) + " is out of range");
+                }
+                k.solids.push_back(item.solid_->raw_handle(what));
+                k.faces.push_back(item.face_ ? static_cast<std::int32_t>(*item.face_) : -1);
+            }
+        }
+        return k;
+    }
+    static CurveJoint joint_of(const double* v) { return CurveJoint{v[0], v[1], v[2], v[3], static_cast<std::uint32_t>(v[4])}; }
+    Result<NurbsCurve> extended_kind(ExtendKind kind, double length, double parameter, bool at_start, std::optional<double> radius) const {
+        const char* what = "nurbs_curve_extended_kind";
+        double joint[5] = {};
+        Result<NurbsCurve> c = wrap(::cadaclysm_blacksmith_nurbs_curve_extended_kind(raw_handle(what), at_start, static_cast<std::uint32_t>(kind),
+                                                                                    radius.value_or(0.0), length, parameter, joint),
+                                    what);
+        if (c) c->joint_ = joint_of(joint);
+        return c;
+    }
 
     static CadaclysmBlacksmithNurbsCurve* copy_of(const NurbsCurve& other) {
         if (!other.ptr_) return nullptr;
@@ -14881,6 +16012,8 @@ private:
     std::unique_ptr<CadaclysmBlacksmithNurbsCurve, Free> ptr_;
     std::optional<double> fit_error_;
     std::optional<std::uint32_t> samples_;
+    std::optional<CurveJoint> joint_;
+    std::optional<CurveReach> reached_;
 };
 
 // The curve's exact NURBS form: a line is degree 1, a circle, an arc and an ellipse the
@@ -14926,6 +16059,34 @@ inline Result<std::vector<SectionCurve>> NurbsCurve::curve_list(CadaclysmBlacksm
         out.push_back(SectionCurve{std::move(curve).value(), info.plane, info.closed != 0, info.exact != 0, info.error});
     }
     return out;
+}
+
+inline Result<std::vector<NurbsCurve>> NurbsCurve::curves_of(CadaclysmBlacksmithCurveList* list, const char* what) {
+    Result<std::vector<SectionCurve>> rows = curve_list(list, what);
+    if (!rows) return rows.error();
+    std::vector<NurbsCurve> out;
+    out.reserve(rows->size());
+    for (SectionCurve& row : *rows) out.push_back(std::move(row.curve));
+    return out;
+}
+
+inline Result<std::vector<NurbsCurve>> NurbsCurve::split(const std::vector<double>& params) const {
+    const char* what = "nurbs_curve_split";
+    return curves_of(::cadaclysm_blacksmith_nurbs_curve_split(raw_handle(what), params.empty() ? nullptr : params.data(), params.size()), what);
+}
+
+inline Result<std::vector<NurbsCurve>> NurbsCurve::trim_by(const std::vector<CurveCutter>& cutters, const std::vector<std::uint32_t>& pick_indices,
+                                                           const std::vector<Vec3>& pick_points, bool keep, std::optional<double> tolerance) const {
+    const char* what = "nurbs_curve_trimmed_by";
+    Result<Cutters> k = cutters_of(cutters, what);
+    if (!k) return k.error();
+    std::vector<double> xyz = detail::flat_points(pick_points);
+    return curves_of(::cadaclysm_blacksmith_nurbs_curve_trimmed_by(raw_handle(what), k->curve_data(), k->curves.size(), k->surface_data(),
+                                                                   k->surfaces.size(), k->solid_data(), k->face_data(), k->solids.size(),
+                                                                   detail::unset_tolerance(tolerance), xyz.empty() ? nullptr : xyz.data(),
+                                                                   pick_points.size(), pick_indices.empty() ? nullptr : pick_indices.data(),
+                                                                   pick_indices.size(), keep),
+                     what);
 }
 
 inline Result<std::vector<NurbsCurve>> NurbsCurve::face_isocurves(const Solid& solid, std::uint32_t face, bool along_u, double at,
@@ -15545,12 +16706,31 @@ struct HoleSeriesOptions {
     std::optional<double> end_depth;
     double tip_angle = 118.0 * 3.14159265358979323846 / 180.0;
     std::optional<double> tolerance;
+    // A tapped end: the thread table's designation ("M5") for the end body's hole, cut for
+    // `thread_depth` from its entry (nullopt: the whole bore); `thread_modelled` false makes it
+    // cosmetic (a bore alone and a thread record; not for Assembly::hole_series); `left_handed`
+    // cuts it the other way.
+    std::optional<std::string> thread;
+    std::optional<double> thread_depth;
+    bool thread_modelled = true;
+    bool left_handed = false;
 };
 
 // What Solid::hole_series did: the `bodies` in the order given (drilled, or as they were), each
 // one's role and its entry distance along the axis from the point (NaN for a body missed).
 struct HoleSeriesResult {
     std::vector<Solid> bodies;
+    std::vector<SeriesRole> roles;
+    std::vector<double> entries;
+    // With a tapped end (HoleSeriesOptions::thread): each body's thread length along the axis (NaN
+    // but for the end). Empty for an untapped series.
+    std::vector<double> thread_depths;
+};
+
+// What Assembly::hole_series did: `parts` the assembly's part paths (Assembly::parts's order),
+// each part's `roles` and entry distance `entries` along the axis (NaN for a part missed).
+struct AssemblySeriesResult {
+    std::vector<std::string> parts;
     std::vector<SeriesRole> roles;
     std::vector<double> entries;
 };
@@ -16958,6 +18138,83 @@ inline Result<SurfaceFillet> Solid::fillet_surfaces(const Solid& a, const Solid&
     return SurfaceFillet{std::move(fillet_sheet), std::move(on_a), std::move(on_b)};
 }
 
+inline Result<SurfaceFillet> Solid::blend_result(Result<Solid> sheet, CadaclysmBlacksmithNurbsCurve* rail_a,
+                                                 CadaclysmBlacksmithNurbsCurve* rail_b, double error, const char* call) {
+    if (!sheet || !rail_a || !rail_b) {
+        Error refusal = sheet ? detail::kernel_error(call) : sheet.error();
+        if (rail_a) ::cadaclysm_blacksmith_nurbs_curve_free(rail_a);
+        if (rail_b) ::cadaclysm_blacksmith_nurbs_curve_free(rail_b);
+        return refusal;
+    }
+    NurbsCurve on_a(rail_a, std::nullopt);
+    NurbsCurve on_b(rail_b, std::nullopt);
+    Solid blend_sheet = std::move(sheet).value();
+    blend_sheet.sheet_error_ = error;
+    return SurfaceFillet{std::move(blend_sheet), std::move(on_a), std::move(on_b)};
+}
+
+inline Result<SurfaceFillet> Solid::face_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const Solid& b,
+                                               const std::vector<std::uint32_t>& faces_b, const std::vector<std::pair<double, double>>& law,
+                                               bool flip_a, bool flip_b, std::optional<std::uint32_t> cliff_edge,
+                                               const std::optional<Vec3>& help, std::optional<double> tolerance) {
+    if (cliff_edge && *cliff_edge > 0x7FFFFFFFu)
+        return detail::refuse("face_blend: cliff_edge " + std::to_string(*cliff_edge) + " is out of range");
+    std::vector<double> shares, radii;
+    for (const std::pair<double, double>& station : law) {
+        shares.push_back(station.first);
+        radii.push_back(station.second);
+    }
+    const std::uint32_t none = 0;
+    const std::uint32_t* ka = cliff_edge ? &none : faces_a.data();
+    std::size_t na = cliff_edge ? 0 : faces_a.size();
+    CadaclysmBlacksmithNurbsCurve* rail_a = nullptr;
+    CadaclysmBlacksmithNurbsCurve* rail_b = nullptr;
+    double error = 0.0;
+    Result<Solid> sheet = wrap(::cadaclysm_blacksmith_face_blend(a.raw_handle("face_blend"), ka, na, flip_a, b.raw_handle("face_blend"),
+                                                                 faces_b.data(), faces_b.size(), flip_b, shares.data(), radii.data(), law.size(),
+                                                                 cliff_edge ? static_cast<std::int32_t>(*cliff_edge) : -1,
+                                                                 help ? help->data() : nullptr, detail::unset_tolerance(tolerance), &rail_a,
+                                                                 &rail_b, &error),
+                               "face_blend");
+    return blend_result(std::move(sheet), rail_a, rail_b, error, "face_blend");
+}
+
+inline Result<SurfaceFillet> Solid::face_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const Solid& b,
+                                               const std::vector<std::uint32_t>& faces_b, double radius, bool flip_a, bool flip_b,
+                                               std::optional<std::uint32_t> cliff_edge, const std::optional<Vec3>& help,
+                                               std::optional<double> tolerance) {
+    return face_blend(a, faces_a, b, faces_b, std::vector<std::pair<double, double>>{{0.0, radius}}, flip_a, flip_b, cliff_edge, help, tolerance);
+}
+
+inline Result<SurfaceFillet> Solid::hold_line_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const NurbsCurve& hold,
+                                                    const Solid& b, const std::vector<std::uint32_t>& faces_b, bool flip_a, bool flip_b,
+                                                    std::optional<double> tolerance) {
+    CadaclysmBlacksmithNurbsCurve* rail_a = nullptr;
+    CadaclysmBlacksmithNurbsCurve* rail_b = nullptr;
+    double error = 0.0;
+    Result<Solid> sheet = wrap(::cadaclysm_blacksmith_hold_line_blend(a.raw_handle("hold_line_blend"), faces_a.data(), faces_a.size(), flip_a,
+                                                                      hold.raw_handle("hold_line_blend"), b.raw_handle("hold_line_blend"),
+                                                                      faces_b.data(), faces_b.size(), flip_b, detail::unset_tolerance(tolerance),
+                                                                      &rail_a, &rail_b, &error),
+                               "hold_line_blend");
+    return blend_result(std::move(sheet), rail_a, rail_b, error, "hold_line_blend");
+}
+
+inline Result<Solid> Solid::styled_blend(const Solid& a, const std::vector<std::uint32_t>& faces_a, const NurbsCurve& hold_a, const Solid& b,
+                                         const std::vector<std::uint32_t>& faces_b, const NurbsCurve& hold_b, std::uint32_t level, double bulge,
+                                         std::optional<double> tolerance) {
+    double error = 0.0;
+    Result<Solid> sheet = wrap(::cadaclysm_blacksmith_styled_blend(a.raw_handle("styled_blend"), faces_a.data(), faces_a.size(),
+                                                                   hold_a.raw_handle("styled_blend"), b.raw_handle("styled_blend"),
+                                                                   faces_b.data(), faces_b.size(), hold_b.raw_handle("styled_blend"), level,
+                                                                   bulge, detail::unset_tolerance(tolerance), &error),
+                               "styled_blend");
+    if (!sheet) return sheet;
+    Solid out = std::move(sheet).value();
+    out.sheet_error_ = error;
+    return out;
+}
+
 inline Result<std::optional<CurveBodyFoot>> Solid::curve_closest_points(const NurbsCurve& curve, std::optional<double> max_distance,
                                                                         std::optional<double> tolerance) const {
     CadaclysmBlacksmithCurveBodyFoot out{};
@@ -17441,6 +18698,14 @@ inline Result<Filled> Solid::fill_pattern(std::uint32_t face, const Solid& tool,
     return Filled{std::move(out).value(), FillReport{counts[0], counts[1], counts[2], counts[3]}};
 }
 
+namespace detail {
+inline double or_nan(const std::optional<double>& v) { return v ? *v : std::nan(""); }
+inline std::uint32_t series_thread_flags(const HoleSeriesOptions& options) {
+    return (options.thread_modelled ? 0u : static_cast<std::uint32_t>(CADACLYSM_BLACKSMITH_THREAD_COSMETIC)) |
+           (options.left_handed ? static_cast<std::uint32_t>(CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED) : 0u);
+}
+}  // namespace detail
+
 inline Result<HoleSeriesResult> Solid::hole_series(const Solids& bodies, const Vec3& point, const Vec3& direction, double start_diameter,
                                                    double middle_diameter, double end_diameter, const HoleSeriesOptions& options) {
     const std::size_t n = bodies.size();
@@ -17451,13 +18716,21 @@ inline Result<HoleSeriesResult> Solid::hole_series(const Solids& bodies, const V
     std::vector<CadaclysmBlacksmithSolid*> out(n + 1, nullptr);
     std::vector<std::uint32_t> roles(n + 1, 0);
     std::vector<double> entries(n + 1, 0.0);
-    if (!::cadaclysm_blacksmith_hole_series(handles.data(), n, point.data(), direction.data(), start_diameter,
-                                            static_cast<std::uint32_t>(options.head), options.head_diameter, options.head_depth,
-                                            options.head_angle, middle_diameter, end_diameter,
-                                            options.end_depth ? *options.end_depth : std::nan(""), options.tip_angle,
-                                            detail::unset_tolerance(options.tolerance), out.data(), roles.data(), entries.data())) {
-        return detail::kernel_error("hole_series");
-    }
+    std::vector<double> thread_depths(n + 1, 0.0);
+    const bool bad =
+        options.thread
+            ? !::cadaclysm_blacksmith_hole_series_threaded(
+                  handles.data(), n, point.data(), direction.data(), start_diameter, static_cast<std::uint32_t>(options.head),
+                  options.head_diameter, options.head_depth, options.head_angle, middle_diameter, end_diameter,
+                  options.end_depth ? *options.end_depth : std::nan(""), options.tip_angle, options.thread->c_str(),
+                  detail::or_nan(options.thread_depth), detail::series_thread_flags(options),
+                  detail::unset_tolerance(options.tolerance), out.data(), roles.data(), entries.data(), thread_depths.data())
+            : !::cadaclysm_blacksmith_hole_series(handles.data(), n, point.data(), direction.data(), start_diameter,
+                                                  static_cast<std::uint32_t>(options.head), options.head_diameter, options.head_depth,
+                                                  options.head_angle, middle_diameter, end_diameter,
+                                                  options.end_depth ? *options.end_depth : std::nan(""), options.tip_angle,
+                                                  detail::unset_tolerance(options.tolerance), out.data(), roles.data(), entries.data());
+    if (bad) return detail::kernel_error(options.thread ? "hole_series_threaded" : "hole_series");
     HoleSeriesResult result;
     result.bodies.reserve(n);
     for (std::size_t i = 0; i < n; ++i) {
@@ -17469,6 +18742,7 @@ inline Result<HoleSeriesResult> Solid::hole_series(const Solids& bodies, const V
         result.bodies.push_back(std::move(body).value());
         result.roles.push_back(static_cast<SeriesRole>(roles[i]));
         result.entries.push_back(entries[i]);
+        if (options.thread) result.thread_depths.push_back(thread_depths[i]);
     }
     return result;
 }
@@ -17600,8 +18874,6 @@ inline Result<std::uint32_t> thread_flags(const ThreadOptions& options, const ch
     return (options.left_handed ? static_cast<std::uint32_t>(CADACLYSM_BLACKSMITH_THREAD_LEFT_HANDED) : 0u) |
            (options.reverse ? static_cast<std::uint32_t>(CADACLYSM_BLACKSMITH_THREAD_REVERSE) : 0u) | starts;
 }
-
-inline double or_nan(const std::optional<double>& v) { return v ? *v : std::nan(""); }
 }  // namespace detail
 
 inline Result<Drilled> Solid::hole(const std::vector<Vec3>& points, double diameter, const HoleOptions& options) const {
@@ -18023,6 +19295,14 @@ public:
     static Result<Tool> drill(std::uint32_t number, double diameter, double flute_length, double feed, double rpm) {
         return wrap(::cadaclysm_blacksmith_tool_drill(number, diameter, flute_length, feed, rpm), "tool_drill");
     }
+    // A V-bit (a chamfer mill): as flat, its tip a cone of full included `angle` radians,
+    // in (0, pi) -- pi/2 for a 90-degree V. A job takes it for Job::chamfer only. Fails
+    // for an angle outside (0, pi) or what flat refuses.
+    static Result<Tool> vbit(std::uint32_t number, double diameter, double angle, double flute_length, double feed,
+                             double plunge, double rpm, double ramp_angle = default_ramp_angle) {
+        return ramped(::cadaclysm_blacksmith_tool_vbit(number, diameter, angle, flute_length, feed, plunge, rpm),
+                      ramp_angle, "tool_vbit");
+    }
     // A new tool: this one, ramping into its cuts at `angle` radians from the horizontal
     // instead. Fails for an angle outside (0, pi/2].
     Result<Tool> with_ramp_angle(double angle) const {
@@ -18035,6 +19315,7 @@ public:
 
 private:
     friend class Job;
+    friend class CuttingTable;
 
     struct Free {
         void operator()(CadaclysmBlacksmithTool* p) const noexcept { ::cadaclysm_blacksmith_tool_free(p); }
@@ -18163,6 +19444,36 @@ struct Report {
     bool empty() const noexcept { return items.empty(); }
 };
 
+// One operation's figures in a MachiningTime, for a setup sheet: `kind`, `tool` (its Grbl
+// `T` number) and `figures`, name and value in the library's fixed order -- `diameter`
+// (mm), `rpm`, `feed` and `plunge` (mm/min, capped at the machine's), `cutting_length` and
+// `rapid_length` (mm), `cutting_seconds`, `rapid_seconds`, `change_seconds` (tool change
+// and spindle dwell) and `seconds` (all of them). Copied out; immutable.
+struct OperationTime {
+    std::string kind;
+    std::uint32_t tool = 0;
+    std::vector<std::pair<std::string, double>> figures;
+
+    // The figure called `name` (`op.figure("rpm")`), or nullopt for a name it has not.
+    std::optional<double> figure(const std::string& name) const {
+        for (const auto& [key, value] : figures) {
+            if (key == name) return value;
+        }
+        return std::nullopt;
+    }
+};
+
+// A job's estimated machining time, read by Job::machining_time: `operations` (an
+// OperationTime per operation, in job order), `total` seconds, how many `tool_changes` it
+// counts, and `sheet` -- the kernel's setup sheet, one line per operation then the total.
+// Copied out; immutable.
+struct MachiningTime {
+    std::vector<OperationTime> operations;
+    double total = 0.0;
+    std::uint32_t tool_changes = 0;
+    std::string sheet;
+};
+
 namespace detail {
 
 // `side`'s library code, or the refusal for any other side -- checked here so a bad spelling never
@@ -18252,7 +19563,144 @@ inline std::vector<Operation> operations_of(CadaclysmBlacksmithOperations* raw) 
     return out;
 }
 
+// One job_machining_time estimate (null: the refusal), read field by field, the list freed
+// on every path.
+inline Result<MachiningTime> machining_time_of(CadaclysmBlacksmithMachiningTime* raw, const char* what) {
+    if (!raw) return detail::kernel_error(what);
+    struct Free {
+        CadaclysmBlacksmithMachiningTime* p;
+        ~Free() { ::cadaclysm_blacksmith_machining_time_free(p); }
+    } guard{raw};
+    constexpr std::uint32_t none = std::numeric_limits<std::uint32_t>::max();
+    std::uint32_t n = ::cadaclysm_blacksmith_machining_time_count(raw);
+    if (n == none) return detail::kernel_error("machining_time_count");
+    MachiningTime out;
+    out.operations.reserve(n);
+    for (std::uint32_t i = 0; i < n; ++i) {
+        const char* kind = ::cadaclysm_blacksmith_machining_time_kind(raw, i);
+        std::uint32_t tool = ::cadaclysm_blacksmith_machining_time_tool(raw, i);
+        std::uint32_t count = ::cadaclysm_blacksmith_machining_time_figure_count(raw, i);
+        if (!kind || tool == none || count == none) return detail::kernel_error("machining_time");
+        OperationTime op;
+        op.kind = kind;
+        op.tool = tool;
+        op.figures.reserve(count);
+        for (std::uint32_t k = 0; k < count; ++k) {
+            const char* name = ::cadaclysm_blacksmith_machining_time_figure_name(raw, i, k);
+            if (!name) return detail::kernel_error("machining_time_figure_name");
+            op.figures.emplace_back(name, ::cadaclysm_blacksmith_machining_time_figure_value(raw, i, k));
+        }
+        out.operations.push_back(std::move(op));
+    }
+    out.total = ::cadaclysm_blacksmith_machining_time_total(raw);
+    out.tool_changes = ::cadaclysm_blacksmith_machining_time_tool_changes(raw);
+    const char* sheet = ::cadaclysm_blacksmith_machining_time_sheet(raw);
+    if (std::isnan(out.total) || out.tool_changes == none || !sheet) return detail::kernel_error("machining_time");
+    out.sheet = sheet;
+    return out;
+}
+
 }  // namespace detail
+
+// Cutting data keyed by stock material and tool material ("hss" or "carbide"): a surface
+// speed Vc in m/min and a chip load per tooth fz in mm. A tool of diameter D with z flutes
+// spins at rpm = Vc * 1000 / (pi * D) and feeds at rpm * fz * z, the speed capped at
+// `max_rpm` first and the feed, from the capped speed, at `max_feed` -- each nullopt for
+// none. make() holds the built-in starting values for "aluminium", "mild_steel",
+// "stainless", "brass", "plastic" and "wood", each for both tool materials -- starting
+// values for a tool of about 6 mm, to tune on the machine, not handbook data; make(false)
+// is empty. set adds a row or replaces one, a starter row included. Mutable; move-only,
+// freed by its own unique_ptr, as Tool.
+class CuttingTable {
+public:
+    CuttingTable(CuttingTable&&) noexcept = default;
+    CuttingTable& operator=(CuttingTable&&) noexcept = default;
+    CuttingTable(const CuttingTable&) = delete;
+    CuttingTable& operator=(const CuttingTable&) = delete;
+
+    // The starter table (`starter` true) or an empty one.
+    static Result<CuttingTable> make(bool starter = true) {
+        CadaclysmBlacksmithCuttingTable* raw = ::cadaclysm_blacksmith_cutting_table_new(starter);
+        if (!raw) return detail::kernel_error("cutting_table_new");
+        return CuttingTable(raw);
+    }
+
+    // Set the row for `material` and `tool_material`: `surface_speed` in m/min,
+    // `chip_load` per tooth in mm. Fails for an empty material, an unknown tool material,
+    // or a speed or chip load not positive and finite; the table is then unchanged.
+    Result<void> set(const std::string& material, const std::string& tool_material, double surface_speed,
+                     double chip_load) {
+        CADACLYSM_TRY_VOID(names(material, tool_material));
+        if (!::cadaclysm_blacksmith_cutting_table_set(raw_handle("cutting_table_set"), material.c_str(),
+                                                      tool_material.c_str(), surface_speed, chip_load)) {
+            return detail::kernel_error("cutting_table_set");
+        }
+        return {};
+    }
+    // The spindle speed, in rev/min, for a tool of `diameter` mm, capped at `max_rpm`.
+    // Fails for no row for the pair, an unknown tool material, or a diameter not positive.
+    Result<double> rpm(const std::string& material, const std::string& tool_material, double diameter,
+                       std::optional<double> max_rpm = std::nullopt) const {
+        CADACLYSM_TRY_VOID(names(material, tool_material));
+        double v = ::cadaclysm_blacksmith_cutting_table_rpm(raw_handle("cutting_table_rpm"), material.c_str(),
+                                                            tool_material.c_str(), diameter, limit(max_rpm));
+        if (std::isnan(v)) return detail::kernel_error("cutting_table_rpm");
+        return v;
+    }
+    // The feed, in mm/min, for a tool of `diameter` mm with `flutes` teeth: the capped
+    // speed times the chip load times `flutes`, capped at `max_feed`. Fails for what rpm
+    // refuses, or no flutes.
+    Result<double> feed(const std::string& material, const std::string& tool_material, double diameter,
+                        std::uint32_t flutes, std::optional<double> max_rpm = std::nullopt,
+                        std::optional<double> max_feed = std::nullopt) const {
+        CADACLYSM_TRY_VOID(names(material, tool_material));
+        double v = ::cadaclysm_blacksmith_cutting_table_feed(raw_handle("cutting_table_feed"), material.c_str(),
+                                                             tool_material.c_str(), diameter, flutes, limit(max_rpm),
+                                                             limit(max_feed));
+        if (std::isnan(v)) return detail::kernel_error("cutting_table_feed");
+        return v;
+    }
+    // A new Tool: `tool` with its spindle speed and feed from the table for its own
+    // diameter, and its plunge half the feed (a drill's is its feed). Fails for what feed
+    // refuses.
+    Result<Tool> tool(const Tool& tool, const std::string& material, const std::string& tool_material,
+                      std::uint32_t flutes, std::optional<double> max_rpm = std::nullopt,
+                      std::optional<double> max_feed = std::nullopt) const {
+        CADACLYSM_TRY_VOID(names(material, tool_material));
+        return Tool::wrap(::cadaclysm_blacksmith_cutting_table_tool(raw_handle("cutting_table_tool"),
+                                                                    tool.raw_handle("cutting_table_tool"),
+                                                                    material.c_str(), tool_material.c_str(), flutes,
+                                                                    limit(max_rpm), limit(max_feed)),
+                          "cutting_table_tool");
+    }
+
+    // The C handle, for code that calls the C ABI directly. Owned by this CuttingTable.
+    const CadaclysmBlacksmithCuttingTable* handle() const noexcept { return ptr_.get(); }
+
+private:
+    struct Free {
+        void operator()(CadaclysmBlacksmithCuttingTable* p) const noexcept { ::cadaclysm_blacksmith_cutting_table_free(p); }
+    };
+
+    explicit CuttingTable(CadaclysmBlacksmithCuttingTable* raw) : ptr_(raw) {}
+
+    // A material name with a NUL in it is refused in the kernel's words before the library
+    // is asked, as the Python SDK does.
+    static Result<void> names(const std::string& material, const std::string& tool_material) {
+        if (material.find('\0') != std::string::npos || tool_material.find('\0') != std::string::npos) {
+            return detail::refuse(detail::job_nul_name_error);
+        }
+        return {};
+    }
+    static double limit(std::optional<double> x) { return x.value_or(std::numeric_limits<double>::quiet_NaN()); }
+
+    CadaclysmBlacksmithCuttingTable* raw_handle(const char* what) const {
+        if (!ptr_) cadaclysm::detail::bad_access(what, "the cutting table is empty (moved from)");
+        return ptr_.get();
+    }
+
+    std::unique_ptr<CadaclysmBlacksmithCuttingTable, Free> ptr_;
+};
 
 // A machining job on a Stock: operations kept in the order they are added, written as
 // one Grbl 1.1 program per run of operations sharing a tool. Mutable -- each operation
@@ -18322,6 +19770,31 @@ public:
         if (!::cadaclysm_blacksmith_job_contour(handle, tool.raw_handle("job_contour"), profile.ptr(), top, bottom,
                                                 code, stepdown, climb, open)) {
             return detail::kernel_error("job_contour");
+        }
+        return {};
+    }
+    // Bevel `profile`'s top edge at `top` with the V-bit `tool`: a 2D chamfer `width`
+    // wide across the top face, the tip `tip_offset` below the bevel so the V's point
+    // never forms it. With the V's half angle `a` the tip runs at
+    // `top - width / tan(a) - tip_offset` (in passes at most `stepdown` deep) and the
+    // tool's centre `tip_offset * tan(a)` beside the profile. `side` "outside" bevels a
+    // part inside the profile, "inside" the rim of a hole or pocket it bounds; `open`
+    // reads the outline as an open chain with the part on its left. Fails for any other
+    // `side`, or what the job refuses (a tool that is not a V-bit, a width not positive
+    // or past what the cone cuts, a negative tip offset, ...).
+    Result<void> chamfer(const Tool& tool, const Profile& profile, double top, double width, double tip_offset = 0.0,
+                         const std::string& side = "outside", double stepdown = 1.0, bool climb = true,
+                         bool open = false) {
+        CADACLYSM_TRY(handle, live());
+        std::uint32_t code = 0;
+        if (side == "inside") {
+            code = 1;
+        } else if (side != "outside") {
+            return detail::refuse("side must be 'outside' or 'inside'");
+        }
+        if (!::cadaclysm_blacksmith_job_chamfer(handle, tool.raw_handle("job_chamfer"), profile.ptr(), top, width,
+                                                tip_offset, code, stepdown, climb, open)) {
+            return detail::kernel_error("job_chamfer");
         }
         return {};
     }
@@ -18422,6 +19895,25 @@ public:
         CadaclysmBlacksmithOperations* raw = ::cadaclysm_blacksmith_job_operations(handle);
         if (!raw) return detail::kernel_error("job_operations");
         return detail::operations_of(raw);
+    }
+    // How long the job takes, per operation and in all, on a machine rapiding at
+    // `rapid_rate` mm/min whose tool changes take `tool_change` seconds (charged to every
+    // program after the first), with feeds capped at `max_feed` mm/min, the spindle at
+    // `max_rpm` and axes accelerating at `acceleration` mm/s^2 -- each nullopt for none.
+    // Feed moves run at their feed, rapids at the rapid rate, every program waits the
+    // job's `spindle_dwell`; with an acceleration every move ramps from and to its
+    // junctions, passing at full speed only where moves meet tangentially at one rate.
+    // Fails for a rate or limit not positive, a negative tool change time, or what gcode()
+    // refuses.
+    Result<MachiningTime> machining_time(double rapid_rate, std::optional<double> max_feed = std::nullopt,
+                                         std::optional<double> max_rpm = std::nullopt, double tool_change = 0.0,
+                                         std::optional<double> acceleration = std::nullopt) const {
+        CADACLYSM_TRY(handle, live());
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        return detail::machining_time_of(
+            ::cadaclysm_blacksmith_job_machining_time(handle, rapid_rate, max_feed.value_or(nan), max_rpm.value_or(nan),
+                                                      tool_change, acceleration.value_or(nan)),
+            "job_machining_time");
     }
     // The job as Grbl 1.1 programs, one per run of consecutive operations sharing a
     // tool (T1, T2, T1 gives three), each named `<name>-T<n>` (or `<name>-<k>-T<n>` for
@@ -20329,6 +21821,216 @@ private:
     std::unique_ptr<CadaclysmBlacksmithInterpolator, Free> ptr_;
 };
 
+// ---- expressions ------------------------------------------------------------------------
+
+// A text in the kernel's expression language, parsed once and evaluated against many
+// environments: Expression::parse("u * 44.45 mm + base") evaluated against
+// R"({"u": 2, "base": 100})" is "188.9". Lengths are read in `unit` ("mm", "cm", "m", "in",
+// "ft"): "1 m" is "1000" in mm and "1" in m. Values come back as JSON text -- numbers in the
+// parse's length unit, angles in radians, other quantities in base units. The environment's
+// numbers are free (they count as lengths in the unit), its strings only text, its objects
+// records; a path `rack.kw` walks records and maps over lists. Every refusal's Error carries
+// `span`, the place in the text it is about (nullopt where it has none). Immutable, so one may be
+// read from many threads; move-only; the destructor frees it, as close() does early. A call on a
+// closed or moved-from expression is refused, "expression: closed". Python's Expression.
+class Expression {
+public:
+    Expression(Expression&&) noexcept = default;
+    Expression& operator=(Expression&&) noexcept = default;
+    Expression(const Expression&) = delete;
+    Expression& operator=(const Expression&) = delete;
+
+    // `text` (an `=` in front optional) parsed with lengths in `unit`. A text that does not parse
+    // is refused with the span of the token the parser stopped at; an unknown unit is refused.
+    static Result<Expression> parse(const std::string& text, const std::string& unit = "mm") {
+        std::uint32_t at[2] = {CADACLYSM_BLACKSMITH_NONE, CADACLYSM_BLACKSMITH_NONE};
+        CadaclysmBlacksmithExpression* raw = ::cadaclysm_blacksmith_expression_parse(text.c_str(), unit.c_str(), at);
+        if (!raw) return spanned("expression_parse", at);
+        return Expression(raw);
+    }
+
+    void close() noexcept { ptr_.reset(); }
+    bool closed() const noexcept { return !ptr_; }
+
+    // The value against `env` -- the JSON text of an object, or "" for none -- as JSON text. An
+    // unknown name or field is refused with the span of where the text first reads it; an `env`
+    // that is not a JSON object, and the language's own refusals (`division by zero`), with none.
+    Result<std::string> evaluate(const std::string& env = "") const {
+        if (!ptr_) return closed_error();
+        std::uint32_t at[2] = {CADACLYSM_BLACKSMITH_NONE, CADACLYSM_BLACKSMITH_NONE};
+        char* raw = ::cadaclysm_blacksmith_expression_evaluate(ptr_.get(), env.c_str(), at);
+        if (!raw) return spanned("expression_evaluate", at);
+        std::string out(raw);
+        ::cadaclysm_blacksmith_string_free(raw);
+        return out;
+    }
+
+    // The names the expression reads -- bare names and paths' heads (`rack` of `rack.kw`) -- each
+    // once, in the order the text first reads them: what an environment must hold.
+    Result<std::vector<std::string>> names() const {
+        if (!ptr_) return closed_error();
+        Result<std::string> json = detail::document_text(::cadaclysm_blacksmith_expression_names(ptr_.get()), "expression_names");
+        if (!json) return json.error();
+        return json_texts(json.value());
+    }
+
+    // The C handle, for code that calls the C ABI directly. Owned by this Expression.
+    const CadaclysmBlacksmithExpression* handle() const noexcept { return ptr_.get(); }
+
+private:
+    struct Free {
+        void operator()(CadaclysmBlacksmithExpression* p) const noexcept { ::cadaclysm_blacksmith_expression_free(p); }
+    };
+    explicit Expression(CadaclysmBlacksmithExpression* raw) : ptr_(raw) {}
+
+    // The library's refusal, with the span C wrote into `at` (NONE twice: none).
+    static Error spanned(const char* call, const std::uint32_t at[2]) {
+        Error e = detail::kernel_error(call);
+        if (at[0] != CADACLYSM_BLACKSMITH_NONE && at[1] != CADACLYSM_BLACKSMITH_NONE) e.span = std::make_pair(at[0], at[1]);
+        return e;
+    }
+    static Error closed_error() { return detail::refuse("expression: closed"); }
+
+    // The texts of a JSON array of texts as the library writes it (`["a","b"]`), escapes read.
+    static Result<std::vector<std::string>> json_texts(const std::string& json) {
+        std::vector<std::string> out;
+        std::size_t i = 0;
+        auto bad = [&]() { return detail::refuse("expression_names: the library wrote " + json); };
+        auto skip = [&]() { while (i < json.size() && (json[i] == ' ' || json[i] == '\n' || json[i] == '\r' || json[i] == '\t')) ++i; };
+        skip();
+        if (i >= json.size() || json[i] != '[') return bad();
+        ++i;
+        skip();
+        if (i < json.size() && json[i] == ']') return out;
+        for (;;) {
+            skip();
+            if (i >= json.size() || json[i] != '"') return bad();
+            ++i;
+            std::string item;
+            while (i < json.size() && json[i] != '"') {
+                char c = json[i++];
+                if (c != '\\') { item += c; continue; }
+                if (i >= json.size()) return bad();
+                char e = json[i++];
+                switch (e) {
+                    case '"': case '\\': case '/': item += e; break;
+                    case 'b': item += '\b'; break;
+                    case 'f': item += '\f'; break;
+                    case 'n': item += '\n'; break;
+                    case 'r': item += '\r'; break;
+                    case 't': item += '\t'; break;
+                    case 'u': {
+                        auto hex = [&](std::uint32_t& v) {
+                            if (i + 4 > json.size()) return false;
+                            v = 0;
+                            for (int k = 0; k < 4; ++k) {
+                                char h = json[i++];
+                                v <<= 4;
+                                if (h >= '0' && h <= '9') v |= static_cast<std::uint32_t>(h - '0');
+                                else if (h >= 'a' && h <= 'f') v |= static_cast<std::uint32_t>(h - 'a' + 10);
+                                else if (h >= 'A' && h <= 'F') v |= static_cast<std::uint32_t>(h - 'A' + 10);
+                                else return false;
+                            }
+                            return true;
+                        };
+                        std::uint32_t cp = 0;
+                        if (!hex(cp)) return bad();
+                        if (cp >= 0xD800 && cp < 0xDC00) {
+                            std::uint32_t lo = 0;
+                            if (i + 2 > json.size() || json[i] != '\\' || json[i + 1] != 'u') return bad();
+                            i += 2;
+                            if (!hex(lo) || lo < 0xDC00 || lo >= 0xE000) return bad();
+                            cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        }
+                        if (cp < 0x80) item += static_cast<char>(cp);
+                        else if (cp < 0x800) { item += static_cast<char>(0xC0 | (cp >> 6)); item += static_cast<char>(0x80 | (cp & 0x3F)); }
+                        else if (cp < 0x10000) { item += static_cast<char>(0xE0 | (cp >> 12)); item += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)); item += static_cast<char>(0x80 | (cp & 0x3F)); }
+                        else { item += static_cast<char>(0xF0 | (cp >> 18)); item += static_cast<char>(0x80 | ((cp >> 12) & 0x3F)); item += static_cast<char>(0x80 | ((cp >> 6) & 0x3F)); item += static_cast<char>(0x80 | (cp & 0x3F)); }
+                        break;
+                    }
+                    default: return bad();
+                }
+            }
+            if (i >= json.size()) return bad();
+            ++i;
+            out.push_back(std::move(item));
+            skip();
+            if (i < json.size() && json[i] == ',') { ++i; continue; }
+            if (i < json.size() && json[i] == ']') return out;
+            return bad();
+        }
+    }
+
+    std::unique_ptr<CadaclysmBlacksmithExpression, Free> ptr_;
+};
+
+// ---- part documents evaluated as parts ---------------------------------------------------
+
+// A body of an evaluated part (evaluate_part): its name (an included part's bodies prefixed
+// `prefix/`) and its solids (and sheets), each a Solid of the caller's own.
+struct PartBody {
+    std::string name;
+    std::vector<Solid> solids;
+};
+
+// A part document evaluated (evaluate_part): `bodies`, in the part's order, and `json`, the
+// evaluation as JSON text: {"bodies": [{"name", "solids": n}], "connectors": [{"name", "frame"}],
+// "joints": [{"child", "type", "frame", "range"}], "params": {name: value}, "meta": {app: data},
+// "errors": [{"id", "state", "message"}]}. A frame is 12 numbers (origin, x, y, z axes) or null;
+// `errors` lists what did not evaluate.
+struct PartEvaluation {
+    std::vector<PartBody> bodies;
+    std::string json;
+};
+
+// Part document `text` (a saved document, its linked sub-parts embedded) evaluated as a part in
+// one call, as a host document's `component.instance` of it would be: under `configuration`
+// (nullopt: the document's active one), with `params` laid over its own (nullopt: none; else the
+// JSON text of an object, as a `component.instance`'s `params` takes it: numbers, lists and
+// expressions such as "=w * 2", so a text is quoted, "='white'"), reading back the params `read`
+// names. The evaluation's handle is freed before this returns; the solids are the caller's. A
+// refusal (`part_evaluate: ...`) for a text that does not load, an unknown configuration or
+// param, and a part that does not evaluate. Python's evaluate_part.
+inline Result<PartEvaluation> evaluate_part(const std::string& text, const std::optional<std::string>& configuration,
+                                            const std::optional<std::string>& params, const std::vector<std::string>& read) {
+    std::string names;
+    if (!read.empty()) {
+        names = "[";
+        for (std::size_t i = 0; i < read.size(); ++i) {
+            if (i) names += ',';
+            names += detail::json_quote(read[i]);
+        }
+        names += ']';
+    }
+    CadaclysmBlacksmithPartEvaluation* raw = ::cadaclysm_blacksmith_part_evaluate(
+        text.c_str(), configuration ? configuration->c_str() : nullptr, params ? params->c_str() : nullptr,
+        read.empty() ? nullptr : names.c_str());
+    if (!raw) return detail::kernel_error("part_evaluate");
+    struct Free {
+        void operator()(CadaclysmBlacksmithPartEvaluation* p) const noexcept { ::cadaclysm_blacksmith_part_evaluation_free(p); }
+    };
+    std::unique_ptr<CadaclysmBlacksmithPartEvaluation, Free> h(raw);
+    PartEvaluation out;
+    CADACLYSM_TRY(json, detail::document_text(::cadaclysm_blacksmith_part_evaluation_json(h.get()), "part_evaluation_json"));
+    out.json = std::move(json);
+    std::uint32_t count = ::cadaclysm_blacksmith_part_evaluation_body_count(h.get());
+    if (count == CADACLYSM_BLACKSMITH_NONE) return detail::kernel_error("part_evaluation_body_count");
+    out.bodies.reserve(count);
+    for (std::uint32_t b = 0; b < count; ++b) {
+        CADACLYSM_TRY(name, detail::document_text(::cadaclysm_blacksmith_part_evaluation_body_name(h.get(), b), "part_evaluation_body_name"));
+        std::uint32_t n = ::cadaclysm_blacksmith_part_evaluation_solid_count(h.get(), b);
+        if (n == CADACLYSM_BLACKSMITH_NONE) return detail::kernel_error("part_evaluation_solid_count");
+        PartBody body{std::move(name), {}};
+        body.solids.reserve(n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            CADACLYSM_TRY(solid, Solid::wrap(::cadaclysm_blacksmith_part_evaluation_solid(h.get(), b, i), "part_evaluation_solid"));
+            body.solids.push_back(std::move(solid));
+        }
+        out.bodies.push_back(std::move(body));
+    }
+    return out;
+}
+
 // ---- space morphs -----------------------------------------------------------------------
 
 // A mesh a Morph moved: its positions and its triangles (three vertex indices each).
@@ -21684,6 +23386,182 @@ struct SketchOffset {
 // using a point (empty when it names none). The SolveReports of solve, drag, set_value,
 // set_driving and update_reference carry a returned report's ids the same way. A call on a
 // closed sketch is the error "sketch: closed".
+// A hatch as a value (Rhino's Hatch): boundary loops on a plane and the pattern that fills them --
+// Profile::hatch, Sketch::hatch or Hatch::read_3dm. Immutable; transform gives a new one.
+// Move-only; the destructor frees it. A call on a moved-from hatch is a bad access.
+class Hatch {
+public:
+    Hatch(Hatch&&) noexcept = default;
+    Hatch& operator=(Hatch&&) noexcept = default;
+    Hatch(const Hatch&) = delete;
+    Hatch& operator=(const Hatch&) = delete;
+
+    // How many hatch objects the .3dm file bytes hold, in file order. Refused
+    // ("hatch_count_3dm: ...") for a file that does not read.
+    static Result<std::uint32_t> count_3dm(const std::uint8_t* data, std::size_t size) {
+        const std::uint32_t n = ::cadaclysm_blacksmith_hatch_count_3dm(data, size);
+        if (n == 0 && !detail::text(::cadaclysm_blacksmith_last_error()).empty()) return detail::kernel_error("hatch_count_3dm");
+        return n;
+    }
+    static Result<std::uint32_t> count_3dm(const std::vector<std::uint8_t>& data) { return count_3dm(data.data(), data.size()); }
+    static Result<std::uint32_t> count_3dm(const std::string& data) {
+        return count_3dm(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    }
+    // Hatch object `index` (file order) of the .3dm file bytes, its pattern from the file's
+    // hatch-pattern table, in the file's units. Refused ("hatch_read_3dm: ...") for an index past
+    // the last.
+    static Result<Hatch> read_3dm(const std::uint8_t* data, std::size_t size, std::uint32_t index) {
+        return adopt(::cadaclysm_blacksmith_hatch_read_3dm(data, size, index), "hatch_read_3dm");
+    }
+    static Result<Hatch> read_3dm(const std::vector<std::uint8_t>& data, std::uint32_t index) {
+        return read_3dm(data.data(), data.size(), index);
+    }
+    static Result<Hatch> read_3dm(const std::string& data, std::uint32_t index) {
+        return read_3dm(reinterpret_cast<const std::uint8_t*>(data.data()), data.size(), index);
+    }
+    // The names of the patterns in .pat text `pat`, in its order. Refused ("hatch_pat_names: ...")
+    // for text that does not read.
+    static Result<std::vector<std::string>> pat_names(const std::string& pat) {
+        Result<std::string> json = detail::document_text(::cadaclysm_blacksmith_hatch_pat_names(pat.c_str()), "hatch_pat_names");
+        if (!json) return json.error();
+        return json_names(*json);
+    }
+
+    // The pattern's segments clipped to the boundary (Rhino's display lines), in the world, each
+    // its two ends; none for a solid fill.
+    Result<std::vector<std::pair<Vec3, Vec3>>> segments() const {
+        const CadaclysmBlacksmithHatch* h = live();
+        Result<std::vector<double>> buf =
+            detail::two_call_rows("hatch_segments", 6, [&](double* out) { return ::cadaclysm_blacksmith_hatch_segments(h, out); });
+        if (!buf) return buf.error();
+        std::vector<std::pair<Vec3, Vec3>> out;
+        out.reserve(buf->size() / 6);
+        for (std::size_t i = 0; i + 6 <= buf->size(); i += 6) {
+            const double* r = &(*buf)[i];
+            out.emplace_back(Vec3{r[0], r[1], r[2]}, Vec3{r[3], r[4], r[5]});
+        }
+        return out;
+    }
+    // The boundary loops as closed curves in the world, outer loops first then holes (Rhino's
+    // Get3dCurves).
+    Result<std::vector<NurbsCurve>> curves_3d() const {
+        return NurbsCurve::curves_of(::cadaclysm_blacksmith_hatch_curves_3d(live()), "hatch_curves_3d");
+    }
+    // The hatch taken apart (Rhino's Explode): each pattern segment as a straight curve, then the
+    // boundary loops.
+    Result<std::vector<NurbsCurve>> explode() const {
+        return NurbsCurve::curves_of(::cadaclysm_blacksmith_hatch_explode(live()), "hatch_explode");
+    }
+    // This hatch carried by `t`: its plane and loops mapped, its pattern scaled with it. Refused
+    // for a projective map or one that flattens the plane.
+    Result<Hatch> transform(const Transform& t) const { return transform(t.rows()); }
+    // transformed by 16 numbers, row-major.
+    Result<Hatch> transform(const std::array<double, 16>& matrix) const {
+        return adopt(::cadaclysm_blacksmith_hatch_transform(live(), matrix.data()), "hatch_transform");
+    }
+    // The region's area properties in the hatch's plane, as Profile::area_properties gives a
+    // profile's. `accuracy` (relative) nullopt is 1e-9.
+    Result<AreaProperties> area_properties(std::optional<double> accuracy = std::nullopt) const {
+        CadaclysmBlacksmithAreaProperties raw{};
+        if (!::cadaclysm_blacksmith_hatch_area_properties(live(), detail::unset_tolerance(accuracy), &raw)) {
+            return detail::kernel_error("hatch_area_properties");
+        }
+        AreaProperties a;
+        a.area = raw.area;
+        a.area_error = raw.area_error;
+        a.perimeter = raw.perimeter;
+        a.centroid = Vec2{raw.centroid[0], raw.centroid[1]};
+        a.centroid_error = raw.centroid_error;
+        a.second_moments = {raw.second_moments[0], raw.second_moments[1], raw.second_moments[2]};
+        a.moments_error = raw.moments_error;
+        a.principal_moments = Vec2{raw.principal_moments[0], raw.principal_moments[1]};
+        a.principal_axes = {Vec2{raw.principal_axes[0], raw.principal_axes[1]}, Vec2{raw.principal_axes[2], raw.principal_axes[3]}};
+        a.accuracy_met = raw.accuracy_met;
+        return a;
+    }
+    // The region as a profile in the hatch's plane: outline and holes, lines and arcs recognised.
+    // Refused ("hatch_profile: ...") for more than one outer loop.
+    Result<Profile> profile() const { return Profile::wrap(::cadaclysm_blacksmith_hatch_profile(live()), "hatch_profile"); }
+    // The hatch's plane, as Solid::face_frame gives a face's.
+    Result<Frame> frame() const {
+        std::array<double, 12> out{};
+        if (!::cadaclysm_blacksmith_hatch_frame(live(), out.data())) return detail::kernel_error("hatch_frame");
+        return Frame::of(out);
+    }
+    // The hatch's facts as JSON text: "pattern", "description", "solid", "angle", "scale",
+    // "base", "loops", "outer_loops", "segments" and the pattern's "lines".
+    Result<std::string> info() const { return detail::document_text(::cadaclysm_blacksmith_hatch_info(live()), "hatch_info"); }
+    // The hatch's pattern as .pat text, its numbers in their shortest exact form.
+    Result<std::string> pattern_pat() const {
+        return detail::document_text(::cadaclysm_blacksmith_hatch_pattern_pat(live()), "hatch_pattern_pat");
+    }
+
+    // The C handle, for code that calls the C ABI directly. Owned by this Hatch.
+    const CadaclysmBlacksmithHatch* handle() const noexcept { return ptr_.get(); }
+
+private:
+    friend class Profile;
+    friend class Sketch;
+
+    struct Free {
+        void operator()(CadaclysmBlacksmithHatch* h) const noexcept { ::cadaclysm_blacksmith_hatch_free(h); }
+    };
+    explicit Hatch(CadaclysmBlacksmithHatch* raw) noexcept : ptr_(raw) {}
+    static Result<Hatch> adopt(CadaclysmBlacksmithHatch* raw, const char* what) {
+        if (!raw) return detail::kernel_error(what);
+        return Hatch(raw);
+    }
+    const CadaclysmBlacksmithHatch* live() const {
+        if (!ptr_) cadaclysm::detail::bad_access("Hatch", "the hatch is empty (moved from)");
+        return ptr_.get();
+    }
+    // The texts of the JSON array of names the library writes (`["A","B"]`), its escapes read.
+    static Result<std::vector<std::string>> json_names(const std::string& json) {
+        std::vector<std::string> out;
+        auto bad = [&]() { return detail::refuse("hatch_pat_names: the library wrote " + json); };
+        std::size_t i = 0;
+        auto skip = [&]() { while (i < json.size() && (json[i] == ' ' || json[i] == '\n' || json[i] == '\r' || json[i] == '\t')) ++i; };
+        skip();
+        if (i >= json.size() || json[i++] != '[') return bad();
+        skip();
+        if (i < json.size() && json[i] == ']') return out;
+        for (;;) {
+            skip();
+            if (i >= json.size() || json[i++] != '"') return bad();
+            std::string item;
+            while (i < json.size() && json[i] != '"') {
+                char c = json[i++];
+                if (c != '\\') { item += c; continue; }
+                if (i >= json.size()) return bad();
+                char e = json[i++];
+                if (e == '"' || e == '\\' || e == '/') item += e;
+                else if (e == 'n') item += '\n';
+                else if (e == 't') item += '\t';
+                else if (e == 'r') item += '\r';
+                else return bad();
+            }
+            if (i >= json.size()) return bad();
+            ++i;
+            out.push_back(std::move(item));
+            skip();
+            if (i < json.size() && json[i] == ',') { ++i; continue; }
+            if (i < json.size() && json[i] == ']') return out;
+            return bad();
+        }
+    }
+
+    std::unique_ptr<CadaclysmBlacksmithHatch, Free> ptr_;
+};
+
+inline Result<Hatch> Profile::hatch(const std::string& pattern, double angle, double scale, const std::optional<std::string>& pat,
+                                    const std::optional<Frame>& frame) const {
+    std::array<double, 12> placed{};
+    if (frame) placed = frame->raw();
+    return Hatch::adopt(::cadaclysm_blacksmith_hatch_new(ptr(), pattern.c_str(), pat ? pat->c_str() : nullptr, angle, scale,
+                                                         frame ? placed.data() : nullptr),
+                        "hatch_new");
+}
+
 class Sketch {
 public:
     // Hand-written, not `= default`: see Collider.
@@ -23084,6 +24962,46 @@ public:
         return Profile::list(::cadaclysm_blacksmith_sketch_open_chains(h, detail::unset_tolerance(tolerance)), "sketch_open_chains");
     }
 
+    // -- hatches
+
+    // Hatches the closed region round the point `at` (SOLIDWORKS' CreateRegionHatch) with
+    // `pattern` (a built-in, or with `pat` the pattern of that name in that .pat text) turned
+    // `angle` radians, its spacing times `scale`; the region is found when the hatch is read, so it
+    // follows the sketch's edits. The hatch's index.
+    Result<std::uint32_t> add_region_hatch(const Vec2& at, const std::string& pattern = "ANSI31", double angle = 0.0, double scale = 1.0,
+                                           const std::optional<std::string>& pat = std::nullopt) {
+        CADACLYSM_SKETCH_LIVE_(h);
+        return got_id(::cadaclysm_blacksmith_sketch_add_region_hatch(h, at[0], at[1], pattern.c_str(), pat ? pat->c_str() : nullptr, angle,
+                                                                     scale),
+                      "sketch_add_region_hatch");
+    }
+    // Hatches the region the closed loops of the curves `curves` make (SOLIDWORKS'
+    // CreateBoundaryHatch), as add_region_hatch does otherwise. The hatch's index.
+    Result<std::uint32_t> add_boundary_hatch(const std::vector<std::uint32_t>& curves, const std::string& pattern = "ANSI31",
+                                             double angle = 0.0, double scale = 1.0,
+                                             const std::optional<std::string>& pat = std::nullopt) {
+        CADACLYSM_SKETCH_LIVE_(h);
+        return got_id(::cadaclysm_blacksmith_sketch_add_boundary_hatch(h, detail::sketch_nonnull(curves), curves.size(), pattern.c_str(),
+                                                                       pat ? pat->c_str() : nullptr, angle, scale),
+                      "sketch_add_boundary_hatch");
+    }
+    // How many hatches the sketch holds.
+    Result<std::uint32_t> hatch_count() const {
+        CADACLYSM_SKETCH_LIVE_(h);
+        return ::cadaclysm_blacksmith_sketch_hatch_count(h);
+    }
+    // Hatch `index` as it stands now, a hatch in the sketch plane, curves joined within
+    // `tolerance` (nullopt: the sketch's own).
+    Result<Hatch> hatch(std::uint32_t index, std::optional<double> tolerance = std::nullopt) const {
+        CADACLYSM_SKETCH_LIVE_(h);
+        return Hatch::adopt(::cadaclysm_blacksmith_sketch_hatch(h, index, detail::unset_tolerance(tolerance)), "sketch_hatch");
+    }
+    // Takes hatch `index` away; the ones after it move down one.
+    Result<void> remove_hatch(std::uint32_t index) {
+        CADACLYSM_SKETCH_LIVE_(h);
+        return detail::sketch_done(::cadaclysm_blacksmith_sketch_remove_hatch(h, index), "sketch_remove_hatch");
+    }
+
 private:
     friend class StructureSystem;
     explicit Sketch(CadaclysmBlacksmithSketch* raw) noexcept : handle_(raw) {}
@@ -23789,7 +25707,7 @@ inline Result<Solid> Solid::from_node(const cadaclysm::Node& node, bool placed) 
     std::vector<cadaclysm::PmiView> views = cadaclysm::detail::read_pmi_views(scene);
     const CadaclysmBrep* first = views.empty() ? nullptr : first_body(scene);
     Matrix4 m = node.transform();
-    if (!placed) return with_node_properties(share_with_pmi(*brep, m, pmi, node.index(), views, first), node);
+    if (!placed) return with_node_look(with_node_properties(share_with_pmi(*brep, m, pmi, node.index(), views, first), node), node);
     if (cadaclysm::detail::Access::convention(node) != static_cast<std::uint32_t>(Convention::native) &&
         !detail::is_identity(m)) {
         // Python's order: a brep the kernel will not take is reported before the convention.
@@ -23799,7 +25717,20 @@ inline Result<Solid> Solid::from_node(const cadaclysm::Node& node, bool placed) 
             "from_node: placed=True needs the scene opened with Convention.NATIVE -- the brep is in the file's own "
             "axes and the node's transform is not; open NATIVE, or pass placed=False");
     }
-    return with_node_properties(share_placed(*brep, m, "from_node", pmi, node.index(), views, first), node);
+    return with_node_look(with_node_properties(share_placed(*brep, m, "from_node", pmi, node.index(), views, first), node), node);
+}
+
+inline Result<Solid> Solid::with_node_look(Result<Solid> solid, const cadaclysm::Node& node) {
+    if (!solid) return solid;
+    std::string name = node.name();
+    if (!name.empty()) {
+        solid = solid->named(name);
+        if (!solid) return solid;
+    }
+    if (std::optional<std::array<float, 4>> colour = node.colour()) {
+        solid = solid->coloured(Vec3{(*colour)[0], (*colour)[1], (*colour)[2]});
+    }
+    return solid;
 }
 
 inline Result<Solid> Solid::with_node_properties(Result<Solid> solid, const cadaclysm::Node& node) {
@@ -23893,7 +25824,7 @@ inline Result<std::vector<Solid>> Solid::open_all(const std::string& path) {
         std::optional<cadaclysm::Brep> brep = node.brep();
         if (!brep) continue;
         Result<Solid> placed_solid =
-            with_node_properties(share_placed(*brep, placement.transform(), what, pmi, node.index(), views, first), node);
+            with_node_look(with_node_properties(share_placed(*brep, placement.transform(), what, pmi, node.index(), views, first), node), node);
         if (!placed_solid) return placed_solid.error();
         solids.push_back(std::move(*placed_solid));
     }
@@ -24242,6 +26173,37 @@ public:
             ::cadaclysm_blacksmith_string_free(raw);
         }
         return out;
+    }
+
+    // A hole series through this assembly's parts (SOLIDWORKS' hole series as an assembly feature):
+    // the axis from `point` along `direction` in the assembly's coordinates; the placed parts it
+    // enters, nearest first, drilled as Solid::hole_series drills bodies (same arguments and
+    // options; a `thread` taps the end, modelled only). Each part is drilled in its own
+    // coordinates and put back in every placement of it in the tree. Refused
+    // ("assembly_hole_series: ...") as hole_series is, for a placement that is not rigid, and for a
+    // cosmetic thread; the assembly is left as it was.
+    Result<AssemblySeriesResult> hole_series(const Vec3& point, const Vec3& direction, double start_diameter, double middle_diameter,
+                                             double end_diameter, const HoleSeriesOptions& options = HoleSeriesOptions()) const {
+        CadaclysmBlacksmithAssembly* h = raw_handle("assembly_hole_series");
+        CADACLYSM_TRY(names, parts());
+        const std::size_t n = names.size();
+        std::vector<std::uint32_t> roles(n + 1, 0);
+        std::vector<double> entries(n + 1, 0.0);
+        if (!::cadaclysm_blacksmith_assembly_hole_series(
+                h, point.data(), direction.data(), start_diameter,
+                static_cast<std::uint32_t>(options.head), options.head_diameter, options.head_depth, options.head_angle, middle_diameter,
+                end_diameter, options.end_depth ? *options.end_depth : std::nan(""), options.tip_angle,
+                options.thread ? options.thread->c_str() : nullptr, detail::or_nan(options.thread_depth),
+                detail::series_thread_flags(options), detail::unset_tolerance(options.tolerance), roles.data(), entries.data())) {
+            return detail::kernel_error("assembly_hole_series");
+        }
+        AssemblySeriesResult result;
+        result.parts = std::move(names);
+        for (std::size_t i = 0; i < n; ++i) {
+            result.roles.push_back(static_cast<SeriesRole>(roles[i]));
+            result.entries.push_back(entries[i]);
+        }
+        return result;
     }
 
     // Expand compound parts into assemblies (OCCT's XCAFDoc_Editor::Expand): a placed part whose
@@ -24694,6 +26656,63 @@ template <class F>
 using ProbeResult = typename ScopeOf<std::invoke_result_t<F, const std::string&>>::type;
 }  // namespace detail
 
+// ---- custom tables ----------------------------------------------------------------------
+
+// What a custom table's column reads in each row: an expression ("=diameter",
+// "=length + kerf") or plain text, or a number.
+using TableEntry = std::variant<std::string, double>;
+// A custom table's columns, in order: each column's name and its entry.
+using TableColumns = std::vector<std::pair<std::string, TableEntry>>;
+
+// Document::add_table's optional arguments -- Python's add_table keywords. The rows are one
+// per node of `solids`, or one per face, edge or vertex `rows` picks: a selection's name
+// (Document::add_selection; its body is the table's unless `body` is set), or a query's JSON
+// text (Query::to_json, starting `{`) run on `body`.
+struct TableOptions {
+    // One row per solid node, in order.
+    std::optional<std::vector<std::string>> solids;
+    // A selection's name, or a face, edge or vertex query's JSON text.
+    std::optional<std::string> rows;
+    // The node `rows` reads; optional where `rows` names a selection.
+    std::optional<std::string> body;
+    std::string title;
+    // Identical rows merged, counted in a `qty` column appended last.
+    bool group = false;
+    // The column the rows are ordered by; empty keeps their order.
+    std::string sort;
+};
+
+// One cell of a custom table: a number (document units: lengths in its unit, angles in
+// radians, masses in kg), text, true or false, or a point's coordinates.
+using TableCell = std::variant<double, std::string, bool, std::vector<double>>;
+
+// A custom table as the model filled it (Document::table): its title, its column names (`qty`
+// last where it groups) and its rows, one cell per column in column order.
+struct Table {
+    std::string title;
+    std::vector<std::string> columns;
+    std::vector<std::vector<TableCell>> rows;
+};
+
+// One item of the feature tree (Document::tree): a node (`folder` false: `id`, `kind`) or a
+// folder (`folder` true: `name`, `collapsed`, `entries`). `suppressed` on both: for a node
+// whether evaluation leaves it out (its own flag, the configuration's or a suppressed
+// folder's), for a folder its own flag.
+struct FeatureTreeItem {
+    bool folder = false;
+    std::string id;    // a node's id
+    std::string kind;  // a node's kind
+    std::string name;  // a folder's name
+    bool collapsed = false;
+    bool suppressed = false;
+    std::vector<FeatureTreeItem> entries;  // a folder's items, in order
+    bool operator==(const FeatureTreeItem& o) const {
+        return folder == o.folder && id == o.id && kind == o.kind && name == o.name && collapsed == o.collapsed &&
+               suppressed == o.suppressed && entries == o.entries;
+    }
+    bool operator!=(const FeatureTreeItem& o) const { return !(*this == o); }
+};
+
 // A model as data: a graph of nodes (`profile.rect`, `solid.extrude`, `measure.mass`, ...),
 // each a blacksmith verb reading other nodes by id, with named parameters any number can be
 // an "=expression" of, evaluated incrementally, and edited by ops that are undoable and
@@ -24808,6 +26827,123 @@ public:
         CADACLYSM_TRY_VOID(live());
         CADACLYSM_TRY(path, profile.document_path());
         return add_holding("{\"op\": \"add\", \"node\": {\"kind\": \"profile.path\", \"path\": " + path + "}}");
+    }
+    // A named selection: a `selection` node `name` holding `query_json` -- a query of faces,
+    // edges or vertices as its JSON (Query::to_json) -- on node `body`. A face, edge or vertex
+    // field of a feature written as `name` ({"edges": "rim"}) takes the query, resolved afresh
+    // on the feature's own solid each time it evaluates, so it follows upstream edits; that
+    // solid must be `body` or built from it. Its id (`name`) is returned.
+    Result<std::string> add_selection(const std::string& name, const std::string& body, const std::string& query_json) {
+        CADACLYSM_TRY_VOID(live());
+        return add_holding("{\"op\": \"add\", \"node\": {\"id\": " + detail::json_quote(name) + ", \"kind\": \"selection\", \"body\": " +
+                           detail::json_quote(body) + ", \"query\": " + query_json + "}}");
+    }
+    Result<std::string> add_selection(const std::string& name, const std::string& body, const Query& query) {
+        CADACLYSM_TRY(json, query.to_json());
+        return add_selection(name, body, json);
+    }
+    // The faces, edges or vertices selection `name` picks on its body, by index, ascending
+    // (empty where it picks none). Evaluates first; refused where the node has no value.
+    Result<std::vector<std::uint32_t>> selection(const std::string& name) {
+        CADACLYSM_TRY(records, value(name));
+        return detail::json_indices(records);
+    }
+    // A custom table: a `table` node `name`, a list the model fills and rebuilds with it (a cut
+    // list, a hole table, part weights, an order list). Its rows are as `options` says
+    // (TableOptions); `columns` gives each column's name and entry, in order. An expression
+    // reads the row's values -- `row` (from 1), `index`, `kind`, `center`; a solid's `volume`,
+    // `area`, `mass`, `density`, `material`, `name`, `props`, `size`, `length`, `width`,
+    // `thickness`; a face's `area`, `normal`, `radius`, `diameter`, `axis`, `depth`; an edge's
+    // `length`, `start`, `end`, `direction`, `radius`, `diameter`; a vertex's `position` -- and
+    // the document's parameters. Refused by column, row and entity ("`columns`: `diameter`: row
+    // 1 (face 4): a plane face has no `diameter`"). table() reads it back, table_csv() as CSV.
+    // Its id (`name`) is returned.
+    Result<std::string> add_table(const std::string& name, const TableColumns& columns, const TableOptions& options = {}) {
+        CADACLYSM_TRY_VOID(live());
+        std::string cols = "{";
+        for (const std::pair<std::string, TableEntry>& column : columns) {
+            if (cols.size() > 1) cols += ", ";
+            cols += detail::json_quote(column.first) + ": ";
+            if (const std::string* text = std::get_if<std::string>(&column.second)) {
+                cols += detail::json_quote(*text);
+            } else {
+                CADACLYSM_TRY(number, detail::property_number(std::get<double>(column.second), "add_table"));
+                cols += number;
+            }
+        }
+        cols += "}";
+        std::string node = "{\"id\": " + detail::json_quote(name) + ", \"kind\": \"table\", \"title\": " + detail::json_quote(options.title) +
+                           ", \"columns\": " + cols + ", \"group\": " + (options.group ? "true" : "false") +
+                           ", \"sort\": " + detail::json_quote(options.sort);
+        if (options.solids) node += ", \"solids\": " + detail::json_list(*options.solids);
+        if (options.rows) {
+            const std::size_t first = options.rows->find_first_not_of(" \t\r\n");
+            const bool query = first != std::string::npos && (*options.rows)[first] == '{';
+            node += ", \"rows\": " + (query ? *options.rows : detail::json_quote(*options.rows));
+        }
+        if (options.body) node += ", \"body\": " + detail::json_quote(*options.body);
+        return add_holding("{\"op\": \"add\", \"node\": " + node + "}}");
+    }
+    // Table `name` as the model filled it. Evaluates first; refused where the node has no
+    // value (a refused column, a missing body) or its value is no table.
+    Result<Table> table(const std::string& name) {
+        CADACLYSM_TRY(text, value(name));
+        detail::JsonReader reader{text, 0};
+        Result<detail::JValue> parsed = reader.document();
+        const Error no_table = detail::refuse("document_table: `" + name + "` is no table");
+        if (!parsed) return no_table;
+        const detail::JValue& v = parsed.value();
+        if (v.t != detail::JValue::T::obj) return no_table;
+        const detail::JValue* title = nullptr;
+        const detail::JValue* names = nullptr;
+        const detail::JValue* rows = nullptr;
+        for (std::size_t k = 0; k < v.keys.size(); ++k) {
+            if (v.keys[k] == "title") title = &v.items[k];
+            if (v.keys[k] == "columns") names = &v.items[k];
+            if (v.keys[k] == "rows") rows = &v.items[k];
+        }
+        if (!title || !names || !rows || title->t != detail::JValue::T::str || names->t != detail::JValue::T::arr ||
+            rows->t != detail::JValue::T::arr) {
+            return no_table;
+        }
+        Table out;
+        out.title = title->str;
+        for (const detail::JValue& c : names->items) {
+            if (c.t != detail::JValue::T::str) return no_table;
+            out.columns.push_back(c.str);
+        }
+        for (const detail::JValue& r : rows->items) {
+            if (r.t != detail::JValue::T::arr) return no_table;
+            std::vector<TableCell> cells;
+            for (const detail::JValue& c : r.items) {
+                if (c.t == detail::JValue::T::num) {
+                    cells.emplace_back(c.num);
+                } else if (c.t == detail::JValue::T::str) {
+                    cells.emplace_back(c.str);
+                } else if (c.t == detail::JValue::T::boolean) {
+                    cells.emplace_back(c.flag);
+                } else if (c.t == detail::JValue::T::arr) {
+                    std::vector<double> point;
+                    for (const detail::JValue& x : c.items) {
+                        if (x.t != detail::JValue::T::num) return no_table;
+                        point.push_back(x.num);
+                    }
+                    cells.emplace_back(std::move(point));
+                } else {
+                    return no_table;
+                }
+            }
+            out.rows.push_back(std::move(cells));
+        }
+        return out;
+    }
+    // Table `name` as CSV: the column names, then a line per row, each ended CRLF (a cell
+    // holding a comma, a quote or a line break quoted); numbers in document units, a point as
+    // its numbers between spaces. Evaluates first; refused (document_table_csv: ...) for a node
+    // with no value or one that is no table.
+    Result<std::string> table_csv(const std::string& name) {
+        CADACLYSM_TRY(h, evaluated());
+        return detail::document_text(::cadaclysm_blacksmith_document_table_csv(h, name.c_str()), "document_table_csv");
     }
     // The parameters as the JSON text of an object, name to value (a number, or an
     // "=expression"). Read-only: set one with a param op through apply().
@@ -24936,6 +27072,22 @@ public:
     // `node` the id of the node being built (a progress bar, or a note of which node was being
     // built when the process died). The same statuses; a cheap-only pass reports nothing.
     // `progress` runs on this thread, often, and must not touch the document; empty is silent.
+    // evaluate and evaluate_with, cancellable (see Cancel): a cancel stops before the next node;
+    // the nodes already rebuilt stay rebuilt and the rest stale, so a later evaluate resumes.
+    Result<std::string> evaluate(const Cancel& cancel, bool cheap_only = false) {
+        return cancel.run([&] { return evaluate(cheap_only); });
+    }
+    Result<std::string> evaluate_with(const DocumentProgress& progress, const Cancel& cancel, bool cheap_only = false) {
+        return cancel.run([&] { return evaluate_with(progress, cheap_only); });
+    }
+#if CADACLYSM_STOP_TOKEN
+    Result<std::string> evaluate(std::stop_token stop, bool cheap_only = false) {
+        return Cancel::run(stop, [&] { return evaluate(cheap_only); });
+    }
+    Result<std::string> evaluate_with(const DocumentProgress& progress, std::stop_token stop, bool cheap_only = false) {
+        return Cancel::run(stop, [&] { return evaluate_with(progress, cheap_only); });
+    }
+#endif
     Result<std::string> evaluate_with(const DocumentProgress& progress, bool cheap_only = false) {
         CADACLYSM_TRY(h, live());
         return detail::document_text(::cadaclysm_blacksmith_document_evaluate_with(h, cheap_only,
@@ -24947,6 +27099,16 @@ public:
     Result<std::string> errors() {
         CADACLYSM_TRY(h, evaluated());
         return detail::document_text(::cadaclysm_blacksmith_document_errors(h), "document_errors");
+    }
+    // The last evaluation as Diagnostics, in document order, each naming its node in `nodes`: a
+    // failed node an error "node_error" (the refusal; `faces` and `edges` those it names), a node
+    // blocked by a failed one an error "node_blocked" (`nodes` it, then the blocking one), a
+    // suppressed node info "node_suppressed", one past the rollback marker info
+    // "node_rolled_back"; an evaluation a cancel stopped ends with an error "cancelled" naming
+    // the node. Does not evaluate: a document never evaluated has none.
+    Result<Diagnostics> diagnostics() {
+        CADACLYSM_TRY(h, live());
+        return detail::diagnostics_of(::cadaclysm_blacksmith_document_diagnostics(h), "document_diagnostics");
     }
     // Node `id`'s value as JSON text: a number, a point or list, a record, text. Refused for a
     // node with none (missing, or in error).
@@ -25132,6 +27294,68 @@ public:
         CADACLYSM_TRY(h, live());
         return detail::document_text(::cadaclysm_blacksmith_document_materials(h), "document_materials");
     }
+    // -- feature tree
+
+    // Feature-tree folder `name`, made if new, holding the nodes `entries` names besides those
+    // it holds (a node sits in one folder at most: each leaves the folder it was in), inside
+    // folder `parent` when given. Organisation only: what the document builds does not change.
+    // One undoable commit, as apply(); its changed set.
+    Result<std::string> add_folder(const std::string& name, const std::vector<std::string>& entries = {},
+                                   const std::optional<std::string>& parent = std::nullopt,
+                                   const std::optional<std::string>& message = std::nullopt) {
+        std::string op = "{\"op\": \"folder\", \"name\": " + detail::json_quote(name) + ", \"folder\": {\"entries\": " + ids_json(entries);
+        if (parent) op += ", \"parent\": " + detail::json_quote(*parent);
+        return apply(op + "}}", message);
+    }
+    // Suppresses folder `name` (or, `suppressed` false, brings it back): evaluation leaves out
+    // every node in it and in the folders inside it, as if each were suppressed; the nodes' own
+    // flags are untouched. One undoable commit.
+    Result<std::string> suppress_folder(const std::string& name, bool suppressed = true,
+                                        const std::optional<std::string>& message = std::nullopt) {
+        return apply("{\"op\": \"folder\", \"name\": " + detail::json_quote(name) + ", \"folder\": {\"suppressed\": " +
+                         (suppressed ? "true" : "false") + "}}",
+                     message);
+    }
+    // Marks folder `name` shown closed (or, `collapsed` false, open): a flag for the
+    // application, saved with the document, never read by evaluation. One undoable commit.
+    Result<std::string> collapse_folder(const std::string& name, bool collapsed = true,
+                                        const std::optional<std::string>& message = std::nullopt) {
+        return apply("{\"op\": \"folder\", \"name\": " + detail::json_quote(name) + ", \"folder\": {\"collapsed\": " +
+                         (collapsed ? "true" : "false") + "}}",
+                     message);
+    }
+    // Removes folder `name`; its nodes and folders go to the folder it sat in (the top of the
+    // tree when none). One undoable commit.
+    Result<std::string> remove_folder(const std::string& name, const std::optional<std::string>& message = std::nullopt) {
+        return apply("{\"op\": \"folder\", \"name\": " + detail::json_quote(name) + ", \"folder\": null}", message);
+    }
+    // Moves node `id` just before node `other`. Document order changes no result. Refused,
+    // naming the dependency, when it would put the node above something it reads (a node it
+    // names, a variable reading one, a selection, a relation, a driving dimension) or below a
+    // node reading it: "move: `p2` reads `p1`, so it cannot go above it". One undoable commit.
+    Result<std::string> move_before(const std::string& id, const std::string& other,
+                                    const std::optional<std::string>& message = std::nullopt) {
+        return apply("{\"op\": \"move\", \"id\": " + detail::json_quote(id) + ", \"before\": " + detail::json_quote(other) + "}", message);
+    }
+    // Moves node `id` just after node `other`; as move_before().
+    Result<std::string> move_after(const std::string& id, const std::string& other,
+                                   const std::optional<std::string>& message = std::nullopt) {
+        return apply("{\"op\": \"move\", \"id\": " + detail::json_quote(id) + ", \"after\": " + detail::json_quote(other) + "}", message);
+    }
+    // Moves node `id` to position `at` in the document order; as move_before().
+    Result<std::string> move_to(const std::string& id, std::int64_t at, const std::optional<std::string>& message = std::nullopt) {
+        return apply("{\"op\": \"move\", \"id\": " + detail::json_quote(id) + ", \"at\": " + std::to_string(at) + "}", message);
+    }
+    // The feature tree in document order: each item a node (id, kind, suppressed) or a folder
+    // (name, collapsed, suppressed, entries). A folder stands where its first node is (an empty
+    // one after the rest).
+    Result<std::vector<FeatureTreeItem>> tree() const {
+        CADACLYSM_TRY(h, live());
+        CADACLYSM_TRY(text, detail::document_text(::cadaclysm_blacksmith_document_tree(h), "document_tree"));
+        detail::JsonReader reader{text, 0};
+        CADACLYSM_TRY(parsed, reader.document());
+        return tree_items(parsed, "document_tree");
+    }
     // The document as the active configuration makes it, as JSON text: {"name", "params",
     // "suppressed", "hidden", "material", "label"}. What evaluate() computes.
     Result<std::string> configuration() const {
@@ -25208,6 +27432,28 @@ public:
                                                                                         c_or_null(message)),
                                      "document_update_links_from");
     }
+    // update_links() through nested components too, bottom up: each nested link (with
+    // auto_update when `auto_only`) takes its source, read relative to its host's source file,
+    // the hosts above rehashed, then their own links; one commit. A source reaching back to a
+    // file on the path being updated is refused as a cycle. Nested entries carry "at" (the
+    // component's path from the top) and "resolved" (the path its source was read at).
+    Result<std::string> update_links_deep(const std::optional<std::string>& base_dir = std::nullopt,
+                                          const std::optional<std::string>& name = std::nullopt, bool auto_only = false,
+                                          const std::optional<std::string>& message = std::nullopt) {
+        CADACLYSM_TRY(h, live());
+        return detail::document_text(::cadaclysm_blacksmith_document_update_links_deep(h, c_or_null(base_dir), c_or_null(name), auto_only,
+                                                                                        true, c_or_null(message)),
+                                     "document_update_links_deep");
+    }
+    // update_links_deep() with the sources handed in: a nested link's source keyed by its
+    // "resolved" path, a top link's by its own path.
+    Result<std::string> update_links_deep_from(const std::string& sources, const std::optional<std::string>& name = std::nullopt,
+                                               bool auto_only = false, const std::optional<std::string>& message = std::nullopt) {
+        CADACLYSM_TRY(h, live());
+        return detail::document_text(::cadaclysm_blacksmith_document_update_links_deep_from(h, sources.c_str(), c_or_null(name), auto_only,
+                                                                                             true, c_or_null(message)),
+                                     "document_update_links_deep_from");
+    }
 
     // The C handle, for code that calls the C ABI directly. Owned by this Document.
     const CadaclysmBlacksmithDocument* handle() const noexcept { return ptr_.get(); }
@@ -25235,6 +27481,32 @@ private:
     }
 
     // `ids` as the JSON text of a list of strings, for nodes() and probe().
+    static Result<std::vector<FeatureTreeItem>> tree_items(const detail::JValue& list, const char* call) {
+        const Error bad = detail::refuse(std::string(call) + ": not a feature tree");
+        if (list.t != detail::JValue::T::arr) return bad;
+        std::vector<FeatureTreeItem> out;
+        for (const detail::JValue& item : list.items) {
+            if (item.t != detail::JValue::T::obj) return bad;
+            FeatureTreeItem t;
+            for (std::size_t k = 0; k < item.keys.size(); ++k) {
+                const std::string& key = item.keys[k];
+                const detail::JValue& v = item.items[k];
+                if (key == "id" && v.t == detail::JValue::T::str) t.id = v.str;
+                else if (key == "kind" && v.t == detail::JValue::T::str) t.kind = v.str;
+                else if (key == "folder" && v.t == detail::JValue::T::str) {
+                    t.folder = true;
+                    t.name = v.str;
+                } else if (key == "collapsed") t.collapsed = v.flag;
+                else if (key == "suppressed") t.suppressed = v.flag;
+                else if (key == "entries") {
+                    CADACLYSM_TRY(inner, tree_items(v, call));
+                    t.entries = std::move(inner);
+                }
+            }
+            out.push_back(std::move(t));
+        }
+        return out;
+    }
     static std::string ids_json(const std::vector<std::string>& ids) {
         std::string out = "[";
         for (std::size_t i = 0; i < ids.size(); ++i) {
@@ -26161,6 +28433,17 @@ public:
         return {};
     }
 
+    // The hatch `hatch` on `layer` (nullopt: hatch), its plane taken as the page, moved by `at`; a
+    // pattern not built in goes to DXF with its definition.
+    Result<void> add_hatch_value(const Hatch& hatch, const std::array<double, 2>& at = {0.0, 0.0},
+                                 const std::optional<std::string>& layer = std::nullopt) {
+        if (!ptr_) return detail::refuse("page: closed");
+        if (!::cadaclysm_blacksmith_page_add_hatch_value(ptr_.get(), hatch.handle(), layer ? layer->c_str() : nullptr, at[0], at[1])) {
+            return detail::kernel_error("page_add_hatch_value");
+        }
+        return {};
+    }
+
     // One line of `text` on `layer` (nullopt: text) at `at`, `height` tall, turned `angle`
     // radians; `halign` "left"/"center"/"right" and `valign` "baseline"/"bottom"/"middle"/"top"
     // say where `at` sits on it.
@@ -26438,6 +28721,143 @@ inline Result<std::vector<Profile>> dxf_profiles(const std::string& text, std::o
 inline Result<std::vector<Profile>> svg_profiles(const std::string& text, std::optional<double> tolerance = std::nullopt) {
     return Profile::list(::cadaclysm_blacksmith_svg_profiles(text.c_str(), tolerance.value_or(0.0)), "svg_profiles");
 }
+
+// A drawing file read whole: a DXF file (text or binary) or a .dwg file (reads .dwg files from
+// R2000 to 2018), the reader chosen from the bytes, not the file name.
+// Model space is drawn as it is read: frozen and off layers hidden, paper space left to the
+// layouts. Each layout draws as its sheet: its own entities, and each viewport's view of model
+// space placed, scaled and clipped to the viewport. read() and from_bytes() refuse a file
+// neither reader reads, naming the format and why. Move-only; the destructor frees it, as
+// close() does early. A call that answers a Result on a closed or moved-from file is refused,
+// "drawing_file: closed"; entity_count() on one is a bad access. Python's DrawingFile.
+class DrawingFile {
+public:
+    DrawingFile(DrawingFile&&) noexcept = default;
+    DrawingFile& operator=(DrawingFile&&) noexcept = default;
+    DrawingFile(const DrawingFile&) = delete;
+    DrawingFile& operator=(const DrawingFile&) = delete;
+
+    // Reads a drawing file's bytes.
+    static Result<DrawingFile> from_bytes(const std::uint8_t* data, std::size_t size) {
+        return adopt(::cadaclysm_blacksmith_drawing_file_read(data, size), "drawing_file_read");
+    }
+    static Result<DrawingFile> from_bytes(const std::vector<std::uint8_t>& data) { return from_bytes(data.data(), data.size()); }
+    static Result<DrawingFile> from_bytes(const std::string& data) {
+        return from_bytes(reinterpret_cast<const std::uint8_t*>(data.data()), data.size());
+    }
+
+    // Reads the drawing file at `path` (.dxf or .dwg; the bytes decide which).
+    static Result<DrawingFile> read(const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        if (!in) return detail::refuse("drawing_file_read: cannot open " + path);
+        std::string data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        return from_bytes(data);
+    }
+
+    void close() noexcept { ptr_.reset(); }
+    bool closed() const noexcept { return !ptr_; }
+
+    // The entities model space draws. On a closed file, a bad access.
+    std::size_t entity_count() const { return ::cadaclysm_blacksmith_drawing_file_entity_count(live()); }
+
+    // The layers' names, in the file's order ("0" first).
+    Result<std::vector<std::string>> layers() const {
+        if (!ptr_) return closed_error();
+        return names(::cadaclysm_blacksmith_drawing_file_layer_count(ptr_.get()),
+                     [this](std::uint32_t i) { return ::cadaclysm_blacksmith_drawing_file_layer_name(ptr_.get(), i); },
+                     "drawing_file_layer_name");
+    }
+
+    // What model space's read left out, by name ("POINT (not drawn)", "on a hidden layer", ...),
+    // with how many of each.
+    Result<std::map<std::string, std::uint32_t>> skipped() const {
+        if (!ptr_) return closed_error();
+        Result<std::vector<std::string>> list =
+            names(::cadaclysm_blacksmith_drawing_file_skipped_count(ptr_.get()),
+                     [this](std::uint32_t i) { return ::cadaclysm_blacksmith_drawing_file_skipped_name(ptr_.get(), i); },
+                     "drawing_file_skipped_name");
+        if (!list) return list.error();
+        std::map<std::string, std::uint32_t> out;
+        for (std::size_t i = 0; i < list->size(); ++i) {
+            out[(*list)[i]] = ::cadaclysm_blacksmith_drawing_file_skipped_number(ptr_.get(), static_cast<std::uint32_t>(i));
+        }
+        return out;
+    }
+
+    // The layouts' names in tab order, "Model" first (a file without layouts has "Model" alone).
+    Result<std::vector<std::string>> layouts() const {
+        if (!ptr_) return closed_error();
+        return names(::cadaclysm_blacksmith_drawing_file_layout_count(ptr_.get()),
+                     [this](std::uint32_t i) { return ::cadaclysm_blacksmith_drawing_file_layout_name(ptr_.get(), i); },
+                     "drawing_file_layout_name");
+    }
+
+    // Each raster image's file as the drawing names it (often relative to the drawing), "" where
+    // it names none. Images are not drawn.
+    Result<std::vector<std::string>> images() const {
+        if (!ptr_) return closed_error();
+        return names(::cadaclysm_blacksmith_drawing_file_image_count(ptr_.get()),
+                     [this](std::uint32_t i) { return ::cadaclysm_blacksmith_drawing_file_image_path(ptr_.get(), i); },
+                     "drawing_file_image_path");
+    }
+
+    // The drawing of `layout` (any case) as an SVG document: model space for nothing or "Model",
+    // otherwise the layout's sheet. Refused for a name that is not a layout.
+    Result<std::string> svg(const std::optional<std::string>& layout = std::nullopt) const {
+        if (!ptr_) return closed_error();
+        if (layout && layout->find('\0') != std::string::npos) return detail::refuse("drawing_file_svg: layout holds a NUL byte");
+        return detail::document_text(::cadaclysm_blacksmith_drawing_file_svg(ptr_.get(), layout ? layout->c_str() : nullptr), "drawing_file_svg");
+    }
+
+    // The drawing of `layout`, as svg() chooses it, as DXF R2000 text.
+    Result<std::string> dxf(const std::optional<std::string>& layout = std::nullopt) const {
+        if (!ptr_) return closed_error();
+        if (layout && layout->find('\0') != std::string::npos) return detail::refuse("drawing_file_dxf: layout holds a NUL byte");
+        return detail::document_text(::cadaclysm_blacksmith_drawing_file_dxf(ptr_.get(), layout ? layout->c_str() : nullptr), "drawing_file_dxf");
+    }
+
+    // Model space's closed loops as profiles, chained and nested as dxf_profiles does (nothing
+    // or 0: the effective tolerance over the drawing's extents).
+    Result<std::vector<Profile>> profiles(std::optional<double> tolerance = std::nullopt) const {
+        if (!ptr_) return closed_error();
+        return Profile::list(::cadaclysm_blacksmith_drawing_file_profiles(ptr_.get(), tolerance.value_or(0.0)), "drawing_file_profiles");
+    }
+
+    // The C handle, for code that calls the C ABI directly. Owned by this DrawingFile.
+    const CadaclysmBlacksmithDrawingFile* handle() const noexcept { return ptr_.get(); }
+
+private:
+    struct Free {
+        void operator()(CadaclysmBlacksmithDrawingFile* p) const noexcept { ::cadaclysm_blacksmith_drawing_file_free(p); }
+    };
+    explicit DrawingFile(CadaclysmBlacksmithDrawingFile* raw) : ptr_(raw) {}
+
+    static Result<DrawingFile> adopt(CadaclysmBlacksmithDrawingFile* raw, const char* call) {
+        if (!raw) return detail::kernel_error(call);
+        return DrawingFile(raw);
+    }
+    static Error closed_error() { return detail::refuse("drawing_file: closed"); }
+    const CadaclysmBlacksmithDrawingFile* live() const {
+        if (!ptr_) cadaclysm::detail::bad_access("drawing_file", "closed");
+        return ptr_.get();
+    }
+    // A list of borrowed names the library keeps: copied out, a null one the library's refusal.
+    // `n` names from `name(i)`; each caller names its entry points in a call, so the parity
+    // gate (crates/cadaclysm-capi/tests/bindings.rs) sees them.
+    template <class Name>
+    static Result<std::vector<std::string>> names(std::uint32_t n, Name name, const char* call) {
+        std::vector<std::string> out;
+        out.reserve(n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            const char* raw = name(i);
+            if (!raw) return detail::kernel_error(call);
+            out.emplace_back(raw);
+        }
+        return out;
+    }
+
+    std::unique_ptr<CadaclysmBlacksmithDrawingFile, Free> ptr_;
+};
 
 inline Result<std::pair<Solid, double>> Solid::weld_bead(std::uint32_t edge, double size) const {
     double length = 0.0;

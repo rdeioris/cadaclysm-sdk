@@ -356,6 +356,48 @@ public func loadFont(path: String) throws -> UInt32 {
     return try loadFont([UInt8](data))
 }
 
+/// A finite-element's kind (view ABI 1.45, `View.showFeMesh`), the `CADACLYSM_VIEW_FE_*` codes as
+/// raw values, its nodes numbered as VTK numbers its linear cells -- or the quadratic
+/// tri6 .. pyramid13, numbered as VTK's quadratic cells, drawn curved.
+public enum FeKind: UInt32, CaseIterable, Sendable {
+    case tri3 = 0, quad4, tet4, hex8, wedge6, pyramid5
+    case tri6, quad8, tet10, hex20, wedge15, pyramid13
+    /// How many node numbers an element of this kind takes.
+    public var nodes: Int { [3, 4, 4, 8, 6, 5, 6, 8, 10, 20, 15, 13][Int(rawValue)] }
+}
+
+/// A colour ramp (view ABI 1.45, `View.showFeMesh`, `View.showColourScale`, `rampColour`), the
+/// `CADACLYSM_VIEW_RAMP_*` codes as raw values: blue through green to red, viridis, black to
+/// white, and Moreland's cool-warm (blue through grey to red, for values about a middle).
+public enum Ramp: UInt32, CaseIterable, Sendable {
+    case rainbow = 0, viridis, grey, coolWarm
+}
+
+/// A face of the view cube (view ABI 1.45, `View.showViewCube`, `View.aimCubeFace`), the
+/// `CADACLYSM_VIEW_CUBE_*` codes as raw values: what a pick over the cube answers in `face`.
+public enum CubeFace: UInt32, CaseIterable, Sendable {
+    case top = 1, bottom, front, back, right, left
+
+    /// The face called `name`: "top", "bottom", "front", "back", "right" or "left".
+    public init(name: String) throws {
+        guard let face = CubeFace.allCases.first(where: { "\($0)" == name }) else {
+            throw ViewError("aimCubeFace: face \(quoted(name)): one of \(CubeFace.allCases.map { "\($0)" }.joined(separator: ", "))")
+        }
+        self = face
+    }
+}
+
+/// The colour (three floats in 0..1) `value` takes on `ramp` from `low`, the ramp's start, to
+/// `high`, its end -- what `View.showFeMesh` paints a node of that value (view ABI 1.45) --
+/// through the library in use; no view needed. Past the range clamped, a NaN grey, `low ==
+/// high` the ramp's middle; a range not finite or reversed is the library's refusal.
+public func rampColour(_ value: Float, low: Float, high: Float, ramp: Ramp = .rainbow) throws -> SIMD3<Float> {
+    let t = try ViewLibrary.current().table
+    var rgb: [Float] = [0, 0, 0]
+    if !t.pointee.ramp_colour!(ramp.rawValue, low, high, value, &rgb) { throw libraryError(t) }
+    return SIMD3(rgb[0], rgb[1], rgb[2])
+}
+
 // ---- values ----------------------------------------------------------------------------------
 
 /// The colour every edge, curve or isocurve draws in (view ABI 1.23), as Python's
@@ -791,6 +833,13 @@ public class Item {
     /// 511.5, or a dash with no gap.
     public func setLineStyle(dash: Float = 0, gap: Float = 0) throws {
         try ok("cadaclysm_view_set_line_style") { t, v in t.pointee.set_line_style!(v, id, dash, gap) }
+    }
+    /// Draws a lines or curves item's lines `width` points wide (1.42), scaled like a point's
+    /// size; 0 is the default, 1, at most 64. Wider than a point, a lines item's segments are
+    /// round-capped, and a pick reaches the whole width. Refused for a negative, NaN or infinite
+    /// width, one past 64, or an item of another kind.
+    public func setLineWidth(_ width: Float = 0) throws {
+        try ok("cadaclysm_view_set_line_width") { t, v in t.pointee.set_line_width!(v, id, width) }
     }
     /// A points item's marker (1.28): `shape`, filled or `hollow`. Refused for an item that is
     /// not points.
@@ -1335,6 +1384,42 @@ public final class Overlay: Item {
     }
 }
 
+/// A finite-element mesh shown (`View.showFeMesh`, view ABI 1.45) or its vectors
+/// (`View.showFeVectors`): a mesh item, with `range` the (low, high) its values (or magnitudes)
+/// were coloured over -- the given one, or the values' own -- for `View.showColourScale` to match. Every `Item` member works on it.
+public final class FeMesh: Item {
+    /// The values at the ramp's start and end.
+    public let range: SIMD2<Float>
+    init(view: View, id: UInt32, range: SIMD2<Float>) {
+        self.range = range
+        super.init(view: view, id: id)
+    }
+
+    /// Where world `point` -- a `ViewPick`'s `point` -- falls on this mesh (view ABI 1.45, OCCT's
+    /// MeshVS node and element selection): see `FePick`. The library refuses a point not finite,
+    /// a vectors item, or where it shows no finite-element meshes (the render view library), in
+    /// its own words.
+    public func pick(_ point: SIMD3<Float>) throws -> FePick {
+        var out = CadaclysmViewFePick()
+        out.size = UInt32(MemoryLayout<CadaclysmViewFePick>.size)
+        var p: [Float] = [point.x, point.y, point.z]
+        try ok("cadaclysm_view_fe_pick") { t, v in t.pointee.fe_pick!(v, id, &p, &out) }
+        return FePick(element: out.element, node: out.node,
+                      nodePoint: SIMD3(out.node_point.0, out.node_point.1, out.node_point.2), distance: out.distance)
+    }
+}
+
+/// Where a point falls on a finite-element mesh (`FeMesh.pick`, view ABI 1.45), as Python's
+/// FePick: the element whose drawn faces lie nearest it, that element's node nearest it (both
+/// numbered as given), the node where it is drawn (deformed and placed as the item is), and the
+/// distance to the faces.
+public struct FePick: Equatable {
+    public let element: UInt32
+    public let node: UInt32
+    public let nodePoint: SIMD3<Float>
+    public let distance: Float
+}
+
 // ---- views -----------------------------------------------------------------------------------
 
 /// One view: a window of its own, an offscreen one, or one in a host's window.
@@ -1543,6 +1628,14 @@ public final class View {
         View.lock.unlock()
         withExtendedLifetime(dropped) {}
     }
+    /// Drops what every item kept (`clear`), after the unlock.
+    func forgetAll() {
+        View.lock.lock()
+        let dropped = owners
+        owners.removeAll()
+        View.lock.unlock()
+        withExtendedLifetime(dropped) {}
+    }
 
     // -- showing: each returns the Item
 
@@ -1581,10 +1674,15 @@ public final class View {
     /// `normals` (nil or empty: none) one a position, `edges` (nil or empty: none) two points a
     /// segment; `rgb` a Colour, nil the library's default. Copied before this returns. A
     /// `material` or an `opacity` (view ABI 1.40) is set with `Item.setLook` right after the
-    /// show; where the library refuses it the mesh is removed and its refusal thrown.
+    /// show; where the library refuses it the mesh is removed and its refusal thrown. `colours`
+    /// (view ABI 1.44; nil or empty: none) is three floats (RGB, 0..1) a vertex, painted over
+    /// `rgb`, which stays the item's colour for a pick or a hover; a component not finite is the
+    /// library's refusal.
     public func showMesh(positions: [Float], indices: [UInt32], normals: [Float]? = nil, edges: [Float]? = nil,
-                         rgb: (any Colour)? = nil, material: Material? = nil, opacity: Float? = nil) throws -> Item {
-        let item = try showMesh(positions: positions, indices: indices, normals: normals, edges: edges, rgb: rgb)
+                         rgb: (any Colour)? = nil, material: Material? = nil, opacity: Float? = nil,
+                         colours: [Float]? = nil) throws -> Item {
+        let item = try showMesh(positions: positions, indices: indices, normals: normals, edges: edges, rgb: rgb,
+                                colours: colours)
         if material == nil && opacity == nil { return item }
         do {
             try item.setLook(material ?? .default, opacity: opacity ?? 1)
@@ -1595,20 +1693,23 @@ public final class View {
         return item
     }
     private func showMesh(positions: [Float], indices: [UInt32], normals: [Float]?, edges: [Float]?,
-                          rgb: (any Colour)?) throws -> Item {
-        let normals = normals ?? [], edges = edges ?? []
+                          rgb: (any Colour)?, colours: [Float]?) throws -> Item {
+        let normals = normals ?? [], edges = edges ?? [], colours = colours ?? []
         if positions.count % 3 != 0 { throw ViewError("positions is three numbers a point, not \(positions.count)") }
         if !normals.isEmpty && normals.count != positions.count {
             throw ViewError("a mesh has \(positions.count / 3) positions but \(normals.count / 3) normals")
         }
         if edges.count % 6 != 0 { throw ViewError("edges is two points a segment (6 numbers), not \(edges.count)") }
+        if !colours.isEmpty && colours.count != positions.count {
+            throw ViewError("a mesh has \(positions.count / 3) positions but \(colours.count) colour numbers, not three a vertex")
+        }
         let vertices = try count(positions.count / 3, "show_mesh positions")
         let indexCount = try count(indices.count, "show_mesh indices")
         let edgeCount = try count(edges.count / 6, "show_mesh edges")
         let c = try paint("cadaclysm_view_show_mesh", rgb)
         return try add("cadaclysm_view_show_mesh", owner: nil) { t, v in
             withFloats(positions) { pp in withUInt32s(indices) { ip in withFloats(normals) { np in withFloats(edges) { ep in
-                withColour(c) { cp -> UInt32 in
+                withFloats(colours) { vp in withColour(c) { cp -> UInt32 in
                     var m = CadaclysmViewMesh()
                     m.size = UInt32(MemoryLayout<CadaclysmViewMesh>.size)
                     m.positions = pp
@@ -1619,8 +1720,9 @@ public final class View {
                     m.edges = edges.isEmpty ? nil : ep
                     m.edge_count = edgeCount
                     m.rgb = cp
+                    m.colours = colours.isEmpty ? nil : vp
                     return t.pointee.show_mesh!(v, &m)
-                }
+                } }
             } } } }
         }
     }
@@ -2119,6 +2221,207 @@ public final class View {
         }
     }
 
+    /// A finite-element mesh (view ABI 1.45, OCCT's MeshVS): `nodes` three floats a node and
+    /// `elements` its elements' node numbers, element after element, of `kind` -- or `kinds`, one
+    /// an element, for a mesh of mixed kinds. Its outer faces are drawn (a volume element's where
+    /// no other element shares them), each corner in the colour its node's value (`values`, one a
+    /// node, smooth between nodes) or its element's (`elementValues`, one an element, each element
+    /// flat) takes on `ramp` over `range` (low, high; nil: the values' own); a NaN grey, neither
+    /// array the default colour. `edges`: each outer face's own edges drawn. `displacements`
+    /// (three floats a node): the mesh drawn deformed (OCCT's MeshVS_DeformedDataSource), each
+    /// node moved by its displacement times `deformScale` (model units a unit of displacement; 0:
+    /// the largest displacement a tenth of the nodes' bounding box diagonal); show the mesh again
+    /// without them for the undeformed shape. `bands` (0: smooth; up to 256): banded contours, the
+    /// range cut into that many even bands, each face split where a band ends and each piece flat
+    /// in its band's middle colour. A `FeMesh` whose `range` is the one used. The render view
+    /// library refuses it (no vertex colours).
+    public func showFeMesh(nodes: [Float], elements: [UInt32], kind: FeKind = .tri3, kinds: [FeKind]? = nil,
+                           values: [Float]? = nil, elementValues: [Float]? = nil, ramp: Ramp = .rainbow,
+                           range: SIMD2<Float>? = nil, edges: Bool = false, displacements: [Float]? = nil,
+                           deformScale: Float = 0, bands: UInt32 = 0) throws -> FeMesh {
+        let values = values ?? [], elementValues = elementValues ?? [], displacements = displacements ?? []
+        if !values.isEmpty && !elementValues.isEmpty {
+            throw ViewError("show_fe_mesh: give values a node or element_values, not both")
+        }
+        if nodes.isEmpty || nodes.count % 3 != 0 {
+            throw ViewError("show_fe_mesh: nodes is three numbers a node, not \(nodes.count)")
+        }
+        let nodeCount = try count(nodes.count / 3, "show_fe_mesh nodes")
+        let codes = (kinds ?? []).map { $0.rawValue }
+        let elementCount: UInt32
+        if !codes.isEmpty {
+            elementCount = try count(codes.count, "show_fe_mesh kinds")
+        } else {
+            if elements.isEmpty || elements.count % kind.nodes != 0 {
+                throw ViewError("show_fe_mesh: \(elements.count) node numbers are no whole \(kind) elements of \(kind.nodes)")
+            }
+            elementCount = try count(elements.count / kind.nodes, "show_fe_mesh elements")
+        }
+        if !values.isEmpty && values.count != Int(nodeCount) {
+            throw ViewError("show_fe_mesh: \(values.count) values for \(nodeCount) nodes")
+        }
+        if !elementValues.isEmpty && elementValues.count != Int(elementCount) {
+            throw ViewError("show_fe_mesh: \(elementValues.count) element values for \(elementCount) elements")
+        }
+        if !displacements.isEmpty && displacements.count != nodes.count {
+            throw ViewError("show_fe_mesh: \(displacements.count) displacement numbers for \(nodeCount) nodes: three a node")
+        }
+        if !deformScale.isFinite || deformScale < 0 {
+            throw ViewError("show_fe_mesh: deform scale \(deformScale): finite and positive, or 0 for the automatic one")
+        }
+        if bands > 256 {
+            throw ViewError("show_fe_mesh: \(bands) bands: 0 (smooth) to 256")
+        }
+        if let range, !(range.x < range.y) {
+            throw ViewError("show_fe_mesh: range \(range.x)..\(range.y): the smaller first, not equal")
+        }
+        var used: [Float] = [0, 0]
+        return try add("cadaclysm_view_show_fe_mesh", owner: nil,
+                       make: { FeMesh(view: $0, id: $1, range: SIMD2(used[0], used[1])) }) { t, v in
+            withFloats(nodes) { np in withUInt32s(elements) { ep in withUInt32s(codes) { kp in
+                withFloats(values) { vp in withFloats(elementValues) { evp in withFloats(displacements) { dp -> UInt32 in
+                    var m = CadaclysmViewFeMesh()
+                    m.size = UInt32(MemoryLayout<CadaclysmViewFeMesh>.size)
+                    m.node_count = nodeCount
+                    m.nodes = np
+                    m.elements = ep
+                    m.element_count = elementCount
+                    m.element_kind = codes.isEmpty ? kind.rawValue : 0
+                    m.element_kinds = codes.isEmpty ? nil : kp
+                    m.values = values.isEmpty ? nil : vp
+                    m.element_values = elementValues.isEmpty ? nil : evp
+                    m.ramp = ramp.rawValue
+                    m.edges = edges ? 1 : 0
+                    if let range { m.range = (range.x, range.y) }
+                    m.displacements = displacements.isEmpty ? nil : dp
+                    m.deform_scale = deformScale
+                    m.bands = bands
+                    return t.pointee.show_fe_mesh!(v, &m, &used)
+                } } }
+            } } }
+        }
+    }
+    /// Vectors as arrows (view ABI 1.45, OCCT's MeshVS_VectorPrsBuilder): from each of `points`
+    /// (three floats a point: nodes, element centres) along its three floats of `vectors`,
+    /// `|v| * scale` model units long (`scale` nil: the longest arrow a tenth of the points'
+    /// bounding box diagonal), a solid shaft and cone head, each arrow in the colour its
+    /// magnitude takes on `ramp` over `range` (low, high; nil: the magnitudes' own) -- or every
+    /// arrow in `colour`. A zero or NaN vector draws nothing. A `FeMesh` whose `range` is the
+    /// magnitudes' range used, for `showColourScale`. The render view library refuses it (no
+    /// vertex colours).
+    public func showFeVectors(points: [Float], vectors: [Float], ramp: Ramp = .rainbow, colour: (any Colour)? = nil,
+                              scale: Float? = nil, range: SIMD2<Float>? = nil) throws -> FeMesh {
+        if points.isEmpty || points.count % 3 != 0 {
+            throw ViewError("show_fe_vectors: points is three numbers a point, not \(points.count)")
+        }
+        if vectors.count != points.count {
+            let n = vectors.count % 3 == 0 ? vectors.count / 3 : vectors.count
+            throw ViewError("show_fe_vectors: \(n) vectors for \(points.count / 3) points")
+        }
+        let pointCount = try count(points.count / 3, "show_fe_vectors points")
+        if let scale, !(scale > 0) {
+            throw ViewError("show_fe_vectors: scale \(scale): positive, or nil for the automatic one")
+        }
+        if let range, !(range.x < range.y) {
+            throw ViewError("show_fe_vectors: range \(range.x)..\(range.y): the smaller first, not equal")
+        }
+        let c = try paint("cadaclysm_view_show_fe_vectors", colour)
+        var used: [Float] = [0, 0]
+        return try add("cadaclysm_view_show_fe_vectors", owner: nil,
+                       make: { FeMesh(view: $0, id: $1, range: SIMD2(used[0], used[1])) }) { t, v in
+            withFloats(points) { pp in withFloats(vectors) { vp -> UInt32 in
+                var m = CadaclysmViewFeVectors()
+                m.size = UInt32(MemoryLayout<CadaclysmViewFeVectors>.size)
+                m.point_count = pointCount
+                m.points = pp
+                m.vectors = vp
+                m.ramp = ramp.rawValue
+                if let c {
+                    m.has_rgb = 1
+                    m.rgb = (c[0], c[1], c[2])
+                }
+                if let scale { m.scale = scale }
+                if let range { m.range = (range.x, range.y) }
+                return t.pointee.show_fe_vectors!(v, &m, &used)
+            } }
+        }
+    }
+    /// A colour scale over the window (view ABI 1.45, OCCT's AIS_ColorScale): `ramp`'s bar,
+    /// `range.x` at its bottom and `range.y` at its top (a `FeMesh`'s `range`), `labels` values
+    /// beside it (2 to 64; nil: 5, or a value at each step's end with `bands`), `title` over it,
+    /// white on a dark box hung `x`, `y` pixels inward from `anchor`; `bar` its width and height
+    /// and `textSize` the text's height, in pixels; `bands` the bar drawn in that many even steps
+    /// (up to 256), as a banded `showFeMesh`'s (0: smooth). An `Overlay`: moved and removed as one. The terminal and render view libraries refuse it.
+    public func showColourScale(range: SIMD2<Float>, anchor: Anchor = .topRight, x: Float = 0, y: Float = 0,
+                                ramp: Ramp = .rainbow, title: String? = nil, labels: UInt32? = nil,
+                                bar: SIMD2<Float> = SIMD2(18, 200), textSize: Float = 12,
+                                order: Int32 = 0, bands: UInt32 = 0) throws -> Overlay {
+        let title = try title.map(checkedText)
+        return try add("cadaclysm_view_show_colour_scale", owner: nil, make: { Overlay(view: $0, id: $1, anchor: anchor) }) { t, v in
+            func show(_ text: UnsafePointer<CChar>?) -> UInt32 {
+                var s = CadaclysmViewColourScale()
+                s.size = UInt32(MemoryLayout<CadaclysmViewColourScale>.size)
+                s.ramp = ramp.rawValue
+                s.range = (range.x, range.y)
+                s.anchor = anchor.rawValue
+                s.labels = labels ?? 0
+                s.offset = (x, y)
+                s.bar = (bar.x, bar.y)
+                s.text_height = textSize
+                s.order = order
+                s.title = text
+                s.bands = bands
+                return t.pointee.show_colour_scale!(v, &s)
+            }
+            if let title { return title.withCString { show($0) } }
+            return show(nil)
+        }
+    }
+    private func orientation(_ anchor: Anchor, _ x: Float, _ y: Float, _ side: Float?, _ order: Int32) -> CadaclysmViewOrientation {
+        var s = CadaclysmViewOrientation()
+        s.size = UInt32(MemoryLayout<CadaclysmViewOrientation>.size)
+        s.anchor = anchor.rawValue
+        s.offset = (x, y)
+        s.side = side ?? 0
+        s.order = order
+        return s
+    }
+    /// A view cube over the window (view ABI 1.45, OCCT's AIS_ViewCube): a cube in the world's
+    /// axes, each face named, turning with the camera, `side` pixels square (nil: 96) hung `x`,
+    /// `y` pixels inward from `anchor`, in `order`. A pick over one of its faces answers the
+    /// cube's id with `overlay` true and `face` the face (`CubeFace(rawValue:)`; pass it to
+    /// `aimCubeFace`); beside its faces a pick goes through. An `Overlay`: moved and removed as
+    /// one. The terminal and render view libraries refuse it.
+    public func showViewCube(anchor: Anchor = .topRight, x: Float = 0, y: Float = 0,
+                             side: Float? = nil, order: Int32 = 0) throws -> Overlay {
+        var s = orientation(anchor, x, y, side, order)
+        return try add("cadaclysm_view_show_view_cube", owner: nil, make: { Overlay(view: $0, id: $1, anchor: anchor) }) { t, v in
+            t.pointee.show_view_cube!(v, &s)
+        }
+    }
+    /// The world's axes over the window (view ABI 1.45, OCCT's AIS_Trihedron as a corner widget):
+    /// X red, Y green, Z blue, turning with the camera, `side` pixels square (nil: 80) hung `x`,
+    /// `y` pixels inward from `anchor`. A pick goes through it. An `Overlay`. The terminal and
+    /// render view libraries refuse it.
+    public func showTrihedron(anchor: Anchor = .bottomLeft, x: Float = 0, y: Float = 0,
+                              side: Float? = nil, order: Int32 = 0) throws -> Overlay {
+        var s = orientation(anchor, x, y, side, order)
+        return try add("cadaclysm_view_show_trihedron", owner: nil, make: { Overlay(view: $0, id: $1, anchor: anchor) }) { t, v in
+            t.pointee.show_trihedron!(v, &s)
+        }
+    }
+    /// Viewport 0's camera turned to look square into view cube face `face` (view ABI 1.45). A
+    /// camera that cannot be aimed (a fixed one) is the library's refusal.
+    public func aimCubeFace(_ face: CubeFace) throws { try aimCubeFace(face.rawValue) }
+    /// As `aimCubeFace(_: CubeFace)` with the number a pick over the cube answered in `face`; a
+    /// number past the six is the library's refusal.
+    public func aimCubeFace(_ face: UInt32) throws {
+        try ok("cadaclysm_view_aim_cube_face") { t, v in t.pointee.aim_cube_face!(v, face) }
+    }
+    /// As `aimCubeFace(_: CubeFace)` with the face's name ("top", "front", ...); an unknown name
+    /// is refused before the library.
+    public func aimCubeFace(_ name: String) throws { try aimCubeFace(CubeFace(name: name)) }
+
     // -- the camera
 
     /// Turns the camera by a drag of dx, dy pixels.
@@ -2167,6 +2470,17 @@ public final class View {
         var e = [0.0, 0.0, 0.0], c = [0.0, 0.0, 0.0], u: [Float] = [0, 0, 0]
         try ok("cadaclysm_view_looking_at") { t, v in t.pointee.looking_at!(v, viewport, &e, &c, &u) }
         return (SIMD3(e[0], e[1], e[2]), SIMD3(c[0], c[1], c[2]), SIMD3(u[0], u[1], u[2]))
+    }
+    /// Where world point `point` is on viewport `viewport` (1.44): its pixel in physical pixels
+    /// from the viewport's top left, y down -- the pixel `pick` reads at the point -- as the next
+    /// frame draws it. Not clipped to the viewport; nil behind the eye. A viewport past the last
+    /// or a point not finite is the library's refusal.
+    public func project(_ point: SIMD3<Double>, viewport: UInt32 = 0) throws -> SIMD2<Double>? {
+        let p = [point.x, point.y, point.z]
+        var out = [0.0, 0.0]
+        try ok("cadaclysm_view_project_in") { t, v in t.pointee.project_in!(v, viewport, p, &out) }
+        if out[0].isNaN || out[1].isNaN { return nil }
+        return SIMD2(out[0], out[1])
     }
     /// Whether a double click frames what it hit (off by default: it is a pick answered with
     /// `clicks` 2 and the camera stays). Applies where the view takes the pick itself (its own
@@ -2737,6 +3051,12 @@ public final class View {
             if total > n { continue }  // it grew between the two calls
             return ids.prefix(Int(total)).map { Item(view: self, id: $0) }
         }
+    }
+    /// Takes every item away in one call (view ABI 1.44), overlays too: a fresh start -- the next
+    /// item shown is framed as a new view's first. The camera, style, lighting and viewports stay.
+    public func clear() throws {
+        try ok("cadaclysm_view_clear") { t, v in t.pointee.clear!(v) }
+        forgetAll()
     }
     /// Lays the ground grid out (view ABI 1.37), as the web View's `setGrid`: `axes` marks the two
     /// lines through the world origin; `step` is a fixed step between lines in model units, `extent`

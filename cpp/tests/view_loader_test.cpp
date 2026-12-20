@@ -838,20 +838,22 @@ static void test_snap() {
     CHECK(fake::snap_waits == 800, "%d waits answered, not 200", 1000 - fake::snap_waits);
 }
 
-// ---- the ABI the table needs: 1.41 (parse_colour 1.5; load_font, show_text, set_text 1.6; set_double_click_frames,
+// ---- the ABI the table needs: 1.45 (parse_colour 1.5; load_font, show_text, set_text 1.6; set_double_click_frames,
 // focus, navigation 1.8; set_lighting, lighting 1.9; the viewport cameras 1.10; show_points 1.11; set_occluded 1.13;
 // set_finish 1.18; set_occluded_style, occluded_style 1.20; show_solid_faces 1.21; the six snap calls 1.22;
 // set_line_colour, line_colour, set_item_line_colour 1.23; show_overlay, show_overlay_image, move_overlay 1.24; stats 1.25;
-// next_event, close 1.26; set_item_visible, set_node_ghosts, play_animation, timeline_remove 1.27; the seven drafting calls 1.28; set_lines, set_curves, set_points, set_mesh_positions, show_glyphs 1.29; set_snap_points, set_snap_base, set_pick_aperture, pick_rect 1.30; set_clip_plane, clip_plane 1.31; set_clip_mode, clip_mode, set_viewport_clip_plane, viewport_clip_plane, set_viewport_clip_mode, viewport_clip_mode 1.32; set_textures, textures 1.33; show_pmi, hide_pmi, pmi_at, set_pmi_highlight 1.35; show_nurbs, show_profiles 1.36; item_count, items, set_grid_style 1.37; show_instances, set_instances, instance_count, set_look, show_decal, look_at, looking_at 1.40; set_material, set_material_value, set_material_texture, set_samples, samples 1.41) ---
+// next_event, close 1.26; set_item_visible, set_node_ghosts, play_animation, timeline_remove 1.27; the seven drafting calls 1.28; set_lines, set_curves, set_points, set_mesh_positions, show_glyphs 1.29; set_snap_points, set_snap_base, set_pick_aperture, pick_rect 1.30; set_clip_plane, clip_plane 1.31; set_clip_mode, clip_mode, set_viewport_clip_plane, viewport_clip_plane, set_viewport_clip_mode, viewport_clip_mode 1.32; set_textures, textures 1.33; show_pmi, hide_pmi, pmi_at, set_pmi_highlight 1.35; show_nurbs, show_profiles 1.36; item_count, items, set_grid_style 1.37; show_instances, set_instances, instance_count, set_look, show_decal, look_at, looking_at 1.40; set_material, set_material_value, set_material_texture, set_samples, samples 1.41; set_line_width 1.42; project_in, clear 1.44; show_fe_mesh, fe_pick, show_fe_vectors, ramp_colour, show_colour_scale, show_view_cube, show_trihedron, aim_cube_face 1.45) ---
 
 static void test_abi() {
     std::vector<char> err(CVL_ERROR, 0);
-    CHECK(cvl_check_abi(0x10029u, "lib", err.data(), err.size()), "1.41 refused: %s", err.data());
-    CHECK(cvl_check_abi(0x1002Au, "lib", err.data(), err.size()), "1.42 refused: %s", err.data());
-    CHECK(!cvl_check_abi(0x10028u, "lib", err.data(), err.size()), "1.40 accepted");
-    CHECK(std::string(err.data()) == "lib: view ABI 1.40, this SDK needs 1.41 or a later 1.x", "%s", err.data());
+    CHECK(cvl_check_abi(0x1002Du, "lib", err.data(), err.size()), "1.45 refused: %s", err.data());
+    CHECK(cvl_check_abi(0x1002Eu, "lib", err.data(), err.size()), "1.46 refused: %s", err.data());
+    CHECK(!cvl_check_abi(0x1002Cu, "lib", err.data(), err.size()), "1.44 accepted");
+    CHECK(std::string(err.data()) == "lib: view ABI 1.44, this SDK needs 1.45 or a later 1.x", "%s", err.data());
+    CHECK(!cvl_check_abi(0x1002Bu, "lib", err.data(), err.size()), "1.43 accepted");
+    CHECK(std::string(err.data()) == "lib: view ABI 1.43, this SDK needs 1.45 or a later 1.x", "%s", err.data());
     CHECK(!cvl_check_abi(0x20025u, "lib", err.data(), err.size()), "2.37 accepted");
-    CHECK(std::string(err.data()) == "lib: view ABI 2.37, this SDK needs 1.41 or a later 1.x", "%s", err.data());
+    CHECK(std::string(err.data()) == "lib: view ABI 2.37, this SDK needs 1.45 or a later 1.x", "%s", err.data());
 }
 
 // ---- a real (stand-in) library through cvl_open --------------------------------------------
@@ -863,7 +865,7 @@ static void test_fake_library(const char* path) {
     CHECK(cvl_open(&t, path, err.data(), err.size()), "%s", err.data());
     CHECK(t.label[0] == 0 && !cvl_is_terminal(&t) && !cvl_is_wgpu(&t), "label '%s'", t.label);
     CHECK(t.show_solid != nullptr && t.parse_colour != nullptr && t.set_text != nullptr && t.standard_in != nullptr &&
-          t.abi_version() == 0x10029u,
+          t.abi_version() == 0x1002Du,
           "the table is not bound");
     CHECK(t.set_double_click_frames != nullptr && t.focus != nullptr && t.navigation != nullptr,
           "1.8's calls are not bound");
@@ -919,14 +921,21 @@ static void test_fake_library(const char* path) {
     CHECK(t.set_material != nullptr && t.set_material_value != nullptr && t.set_material_texture != nullptr &&
               t.set_samples != nullptr && t.samples != nullptr,
           "1.41's materials and samples are not bound");
-    // A library older than the table (1.40: no set_material) is refused before any call is bound, in
+    CHECK(t.set_line_width != nullptr, "1.42's set_line_width is not bound");
+    CHECK(t.project_in != nullptr && t.clear != nullptr, "1.44's project_in and clear are not bound");
+    CHECK(t.show_fe_mesh != nullptr && t.fe_pick != nullptr && t.show_fe_vectors != nullptr && t.ramp_colour != nullptr &&
+              t.show_colour_scale != nullptr && t.show_view_cube != nullptr && t.show_trihedron != nullptr &&
+              t.aim_cube_face != nullptr,
+          "1.45's show_fe_mesh, fe_pick, show_fe_vectors, ramp_colour, show_colour_scale, show_view_cube, show_trihedron and "
+          "aim_cube_face are not bound");
+    // A library older than the table (1.44: no show_fe_mesh) is refused before any call is bound, in
     // Python's words.
     static CvlTable old;
-    cvl_setenv("CVL_FAKE_ABI_MINOR", "40");
+    cvl_setenv("CVL_FAKE_ABI_MINOR", "44");
     int opened = cvl_open(&old, path, err.data(), err.size());
     cvl_setenv("CVL_FAKE_ABI_MINOR", nullptr);
-    CHECK(!opened, "a view library of ABI 1.40 was opened");
-    CHECK(std::string(err.data()) == std::string(path) + ": view ABI 1.40, this SDK needs 1.41 or a later 1.x", "%s",
+    CHECK(!opened, "a view library of ABI 1.44 was opened");
+    CHECK(std::string(err.data()) == std::string(path) + ": view ABI 1.44, this SDK needs 1.45 or a later 1.x", "%s",
           err.data());
     CHECK(old.library == nullptr && old.show_solid == nullptr, "a refused library filled the table");
     CHECK(std::strcmp(cvl_error(&t), "the view library failed") == 0, "NULL last_error: %s", cvl_error(&t));

@@ -490,7 +490,7 @@ public final class Cad {
             NODE_TRANSFORM, NODE_ATTRIBUTE_COUNT, NODE_ATTRIBUTE, PLACEMENT_COUNT,
             PLACEMENT_GEOMETRY, PLACEMENT_SELECT, PLACEMENT_TRANSFORM, NODE_CAN_MESH,
             NODE_MESH, NODE_SURFACES, SURFACE_MATRIX, NODE_BOUNDS, NODE_INSTANCE_OF,
-            NODE_SELECT_AS, NODE_GENERATOR, DIAGNOSTIC_COUNT, DIAGNOSTIC, NODE_EDGES,
+            NODE_SELECT_AS, NODE_GENERATOR, DIAGNOSTIC_COUNT, DIAGNOSTIC, DIAGNOSTICS_JSON, NODE_EDGES,
             NODE_CURVES, NODE_ISOCURVES, REALIZE_ALL, REALIZED, REALIZE_TOTAL, CANCEL,
             NODE_BREP, BREP_RELEASE, BREP_LAYOUT_ID, BREP_MANIFOLD, BREP_SEW, MESH_FORMAT_LABEL,
             BREP_HEALTH, BREP_HEALTH_FREE, BREP_HEALTH_SUMMARY, BREP_HEALTH_FREE_EDGES, BREP_HEALTH_WIRES,
@@ -608,6 +608,7 @@ public final class Cad {
         NODE_GENERATOR = bind(linker, lib, "cadaclysm_node_generator", FunctionDescriptor.of(A, A, I));
         DIAGNOSTIC_COUNT = bind(linker, lib, "cadaclysm_diagnostic_count", FunctionDescriptor.of(I, A));
         DIAGNOSTIC = bind(linker, lib, "cadaclysm_diagnostic", FunctionDescriptor.of(A, A, I));
+        DIAGNOSTICS_JSON = bind(linker, lib, "cadaclysm_diagnostics_json", FunctionDescriptor.of(A, A));
         NODE_EDGES = bind(linker, lib, "cadaclysm_node_edges", FunctionDescriptor.of(POLYLINES, A, I));
         NODE_EDGE_COLORS = bind(linker, lib, "cadaclysm_node_edge_colors", FunctionDescriptor.of(EDGE_COLORS, A, I));
         NODE_CURVES = bind(linker, lib, "cadaclysm_node_curves", FunctionDescriptor.of(POLYLINES, A, I));
@@ -984,6 +985,143 @@ public final class Cad {
      *  a length in the file's own unit, and {@code angular}, in radians -- each null where the
      *  file said nothing. */
     public record Tolerances(Double absolute, Double angular) {
+    }
+
+    /** One structured diagnostic: {@code level} ("info", "warning" or "error"), {@code code} (a
+     *  stable short snake_case name to match on), {@code message} (for people), and the
+     *  {@code faces}, {@code edges} and document {@code nodes} it is about. A reader scene's
+     *  ({@link Scene#diagnosticEntries()}) and the kernel's ({@code Blacksmith.Diagnostics})
+     *  are the same type; the lists are unmodifiable, so two are equal when every field is. */
+    public record Diagnostic(String level, String code, String message, List<Integer> faces, List<Integer> edges,
+                             List<String> nodes) {
+        public Diagnostic {
+            faces = List.copyOf(faces);
+            edges = List.copyOf(edges);
+            nodes = List.copyOf(nodes);
+        }
+
+        /** The entries of the library's diagnostics JSON, {@code [{"level", "code", "message",
+         *  "faces", "edges", "nodes"}]}, in order. */
+        public static List<Diagnostic> parse(String json) {
+            DiagnosticsJson in = new DiagnosticsJson(json);
+            List<Diagnostic> found = new ArrayList<>();
+            in.expect('[');
+            if (!in.next(']')) {
+                do {
+                    String level = null, code = null, message = null;
+                    List<Integer> faces = List.of(), edges = List.of();
+                    List<String> nodes = List.of();
+                    in.expect('{');
+                    if (!in.next('}')) {
+                        do {
+                            String key = in.string();
+                            in.expect(':');
+                            switch (key) {
+                                case "level" -> level = in.string();
+                                case "code" -> code = in.string();
+                                case "message" -> message = in.string();
+                                case "faces" -> faces = in.indices();
+                                case "edges" -> edges = in.indices();
+                                case "nodes" -> nodes = in.strings();
+                                default -> throw new IllegalArgumentException("diagnostics JSON: unknown key " + key);
+                            }
+                        } while (in.next(','));
+                        in.expect('}');
+                    }
+                    if (level == null || code == null || message == null) {
+                        throw new IllegalArgumentException("diagnostics JSON: an entry without level, code or message");
+                    }
+                    found.add(new Diagnostic(level, code, message, faces, edges, nodes));
+                } while (in.next(','));
+                in.expect(']');
+            }
+            in.end();
+            return List.copyOf(found);
+        }
+    }
+
+    /** Just enough JSON for {@link Diagnostic#parse}: the library's own text, so no recovery. */
+    private static final class DiagnosticsJson {
+        private final String s;
+        private int i;
+
+        DiagnosticsJson(String s) {
+            this.s = s;
+        }
+
+        private void space() {
+            while (i < s.length() && Character.isWhitespace(s.charAt(i))) i++;
+        }
+
+        /** Whether the next character is c, taking it if so. */
+        boolean next(char c) {
+            space();
+            if (i < s.length() && s.charAt(i) == c) {
+                i++;
+                return true;
+            }
+            return false;
+        }
+
+        void expect(char c) {
+            if (!next(c)) throw new IllegalArgumentException("diagnostics JSON: expected '" + c + "' at " + i);
+        }
+
+        void end() {
+            space();
+            if (i != s.length()) throw new IllegalArgumentException("diagnostics JSON: trailing text at " + i);
+        }
+
+        String string() {
+            expect('"');
+            StringBuilder b = new StringBuilder();
+            while (true) {
+                char c = s.charAt(i++);
+                if (c == '"') return b.toString();
+                if (c != '\\') {
+                    b.append(c);
+                    continue;
+                }
+                char e = s.charAt(i++);
+                switch (e) {
+                    case 'n' -> b.append('\n');
+                    case 't' -> b.append('\t');
+                    case 'r' -> b.append('\r');
+                    case 'b' -> b.append('\b');
+                    case 'f' -> b.append('\f');
+                    case 'u' -> {
+                        b.append((char) Integer.parseInt(s.substring(i, i + 4), 16));
+                        i += 4;
+                    }
+                    default -> b.append(e);
+                }
+            }
+        }
+
+        List<Integer> indices() {
+            List<Integer> found = new ArrayList<>();
+            expect('[');
+            if (next(']')) return found;
+            do {
+                space();
+                int start = i;
+                while (i < s.length() && Character.isDigit(s.charAt(i))) i++;
+                found.add(Integer.parseUnsignedInt(s.substring(start, i)));
+            } while (next(','));
+            expect(']');
+            return found;
+        }
+
+        List<String> strings() {
+            List<String> found = new ArrayList<>();
+            expect('[');
+            if (next(']')) return found;
+            do {
+                found.add(string());
+            } while (next(','));
+            expect(']');
+            return found;
+        }
     }
 
     /** One format {@link Node#saveMesh} writes: its bare name, its file extension, and a
@@ -6094,6 +6232,21 @@ public final class Cad {
             List<String> found = new ArrayList<>(count);
             for (int i = 0; i < count; i++) found.add(string(invokeStringAt(DIAGNOSTIC, handle(), i)));
             return found;
+        }
+
+        /** {@link #diagnostics()} structured: one {@link Diagnostic} per line, in order, its
+         *  {@code message} the line unchanged. The readers write prose, so {@code level}
+         *  ("info" or "warning") and {@code code} ("assumed_unit", "unread", "dropped",
+         *  "unbuilt", "schema", "assumed" or "note") are read off its words. */
+        public List<Diagnostic> diagnosticEntries() {
+            MemorySegment raw;
+            try {
+                raw = (MemorySegment) DIAGNOSTICS_JSON.invokeExact(handle());
+            } catch (Throwable t) {
+                throw unchecked(t);
+            }
+            if (raw.address() == 0) throw new CadaclysmException("diagnostics_json: " + lastError());
+            return Diagnostic.parse(string(raw));
         }
 
         /** The rigid bodies of the file's mechanism, in the file's order: each names the
